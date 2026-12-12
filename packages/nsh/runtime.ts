@@ -30,6 +30,22 @@ const unwrapRaw = (raw: (path: string, method?: string, body?: unknown) => Promi
   throw Object.assign(new Error(`HTTP ${r.status}: ${String(b.message || b.error || '')}`), { status: r.status, ...(typeof b.code === 'string' ? { code: b.code } : {}) });
 };
 
+const COALESCEABLE_READ_PREFIXES = [
+  '/api/config/catalog/providers',
+  '/api/agent',
+  '/api/session/active',
+  '/api/config/settings',
+  '/api/git/status',
+  '/api/yuri/assistants/snapshot',
+];
+const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
+
+function isCoalesceableReadPath(path: string): boolean {
+  const q = path.indexOf('?');
+  const pathname = q >= 0 ? path.slice(0, q) : path;
+  return COALESCEABLE_READ_PREFIXES.includes(pathname);
+}
+
 /** Capture once at owner creation; every continuation keeps this same immutable lease. */
 export function bindRawRequest(scope: RuntimeScope | null) {
   const expectedHost = runtimeScopeFrom(scope);
@@ -37,7 +53,21 @@ export function bindRawRequest(scope: RuntimeScope | null) {
     const verb = method.toUpperCase();
     if (!/^[A-Z]+$/.test(verb)) throw new Error('invalid_http_method');
     if (verb !== 'GET' && !expectedHost) throw new Error('scope_required');
-    const timeout = verb === 'POST' && (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) ? 45_000 : undefined;
+    let timeout: number | undefined;
+    if (verb === 'POST') {
+      if (/^\/api\/session\/[^/?]+\/generate(?:\?|$)/.test(path)) timeout = 0;
+      else if (path === '/api/quota/magpie/refresh' || path.startsWith('/api/quota/magpie/refresh?')) timeout = 45_000;
+    }
+    if (verb === 'GET' && expectedHost && body === undefined && isCoalesceableReadPath(path)) {
+      const key = `${expectedHost.hostID}\0${expectedHost.lease}\0${path}`;
+      const existing = inFlightSafeReads.get(key);
+      if (existing) return existing;
+      const flight = callRaw('runtime.request', { path, method: verb, expectedHost }, timeout);
+      const clear = () => { if (inFlightSafeReads.get(key) === flight) inFlightSafeReads.delete(key); };
+      void flight.then(clear, clear);
+      inFlightSafeReads.set(key, flight);
+      return flight;
+    }
     return callRaw('runtime.request', { path, method: verb, ...(body === undefined ? {} : { body }), ...(expectedHost ? { expectedHost } : {}) }, timeout);
   };
 }
@@ -109,8 +139,7 @@ function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFe
         if (isCurrent(epoch)) catalogRetry = setTimeout(() => loadCatalog(epoch, Math.min(delay * 2, 30000)), delay);
       });
     };
-    const offEvent = host.on('runtime.event', value => {
-      const event = record(value);
+    const handleFrame = (event: Record<string, unknown>) => {
       if (!matches(event)) return;
       if (event.type === 'reconnected') { resetFeed(); loadCatalog(++connectionEpoch, 1000); return; }
       if (typeof event.data !== 'string') return;
@@ -137,13 +166,20 @@ function retainRemoteFeed(scope: RuntimeScope, hubId: string, observer: RemoteFe
       if (item?.available === false || item?.generation !== undefined && item.generation !== props.generation || item?.scopeGeneration && item.generation === undefined || typeof payload.type !== 'string') return;
       if (active.catalogObservers.size && REMOTE_CATALOG_EVENT.test(payload.type.replace(/\.\d+$/, ''))) invalidateCatalog();
       active.observers.forEach(obs => { if (obs.ready && obs.target.hostId === hostId) obs.callbacks.onEvent({ generation: props.generation as string, payload, ...(typeof props.directory === 'string' ? { directory: props.directory } : {}) }); });
+    };
+    const offEvent = host.on('runtime.event', value => handleFrame(record(value)));
+    // Desktop batches SSE frames into `runtime.events` ({ items, key, expectedHost }).
+    const offEvents = host.on('runtime.events', value => {
+      const envelope = record(value);
+      if (!Array.isArray(envelope.items)) return;
+      for (const item of envelope.items) if (typeof item === 'string') handleFrame({ key: envelope.key, expectedHost: envelope.expectedHost, data: item });
     });
     const offDisconnected = host.on('runtime.disconnected', value => { const e = record(value); if (matches(e)) disconnected(typeof e.reason === 'string' ? e.reason : undefined); });
     remoteFeeds.set(identity, feed = active);
     const started = native('runtime.stream', { expectedHost, key, path: '/api/global/event' });
     void started.catch(() => { if (isCurrent()) disconnected('stream_failed'); });
     active.stop = () => {
-      clearCatalogRetry(); offEvent(); offDisconnected();
+      clearCatalogRetry(); offEvent(); offEvents(); offDisconnected();
       // Stop after admission settles so disposal can also cancel a queued start.
       void started.then(() => native('runtime.stop', { key, expectedHost })).catch(() => {});
     };

@@ -149,7 +149,7 @@ public final class SessionMessageStream {
         Map<String, Object> value = RuntimeBridgeJson.object(body);
         String token = value == null ? null : RuntimeBridgeJson.string(value.get("token"));
         Double expiry = value == null ? null : RuntimeBridgeJson.number(value.get("expiresAt"));
-        String date = headers == null ? null : headers.get("date");
+        String date = headerIgnoreCase(headers, "date");
         if (token == null || token.isEmpty() || token.equals(credential)
                 || RuntimeHostText.utf8Length(token) > 8192 || !RuntimeHostText.printableAscii(token)
                 || expiry == null || !Double.isFinite(expiry) || date == null) {
@@ -161,6 +161,38 @@ public final class SessionMessageStream {
         UrlToken receipt = new UrlToken(token, requestStartedAt + (long) remaining);
         receipt.value(now);
         return receipt;
+    }
+
+    /**
+     * Immediate single-use WebSocket URL token (GUI network, terminal, remote desktop, dictation).
+     * Mirrors iOS TerminalTransportWire.token: uses Host Date when present, and falls back to
+     * wall-clock expiresAt validation when an older Host dispatches /auth/url-token over Relay without Date.
+     */
+    public static String socketUrlToken(int status, Map<String, String> headers, Object body, String credential,
+                                        long requestStartedAt, long now, long wallClockMs) throws Exception {
+        if (headerIgnoreCase(headers, "date") != null) {
+            return urlToken(status, headers, body, credential, requestStartedAt, now).value(now);
+        }
+        if (status != 200) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.DISCONNECTED);
+        Map<String, Object> value = RuntimeBridgeJson.object(body);
+        String token = value == null ? null : RuntimeBridgeJson.string(value.get("token"));
+        Double expiry = value == null ? null : RuntimeBridgeJson.number(value.get("expiresAt"));
+        if (token == null || token.isEmpty() || token.equals(credential)
+                || RuntimeHostText.utf8Length(token) > 8192 || !RuntimeHostText.printableAscii(token)
+                || expiry == null || !Double.isFinite(expiry) || !(expiry > wallClockMs)) {
+            throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+        }
+        return token;
+    }
+
+    private static String headerIgnoreCase(Map<String, String> headers, String name) {
+        if (headers == null) return null;
+        String exact = headers.get(name);
+        if (exact != null) return exact;
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) return entry.getValue();
+        }
+        return null;
     }
 
     private static long parseDate(String value) throws Exception {

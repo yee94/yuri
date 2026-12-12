@@ -77,7 +77,7 @@ function LinkFixture() {
 function Fixture() {
   const source = signal(message(true)), active = signal(true), opened = signal(''), revision = signal(0), reads = signal(0);
   const contact = signal(false), remote = signal(false), tool = signal(false), remoteCalls = signal(0);
-  const links = signal(false), markdownFile = signal(false), mediaPresented = signal('');
+  const links = signal(false), markdownFile = signal(false), brokenInline = signal(false), mediaPresented = signal('');
   const readImage = signal<'embedded' | 'remote' | 'path' | null>(null), imageLeaseCount = signal('0/0');
   const imageLeases = new Set<string>();
   let issuedImageLeases = 0;
@@ -137,6 +137,11 @@ function Fixture() {
     id: `image-${index}`, type: 'file', filename: `image-${index}.png`, mime: 'image/png', url: pixel,
   })) })!;
   const contactRow = nativeBodyRows([reply], [], bot.id)[0]!;
+  const brokenInlineRow = nativeBodyRows([messageFrom({
+    id: 'broken-inline-user',
+    type: 'user',
+    content: [{ type: 'text', text: '你给我随便返回一个\n![broken](/work/missing.png)\n图片地址我实时' }],
+  })!])[0]!;
   const materializer = createActivityMaterializer({ current: active, message: () => source(), changed: () => revision.set(revision() + 1),
     read: async () => { reads.set(reads() + 1); return message(false); }, apply: (full, expected) => { if (source() !== expected) return false; source.set(full); return true; } });
   const rows = computed(() => nativeBodyRows([source()]));
@@ -153,13 +158,14 @@ function Fixture() {
     <Button testID="media-remote" onPress={() => { app.runtimeScope.set({ hostID: 'synthetic-media', lease: 'renewed-authority' }); remote.set(true); }}><Text>Remote</Text></Button>
     <Button testID="media-links" onPress={() => { app.runtimeScope.set(linkScope); links.set(true); }}><Text class="text-foreground">Links</Text></Button>
     <Button testID="media-markdown-file" onPress={() => { app.runtimeScope.set(linkScope); markdownFile.set(true); }}><Text class="text-foreground">Markdown file</Text></Button>
+    <Button testID="media-broken-inline" onPress={() => { app.runtimeScope.set(linkScope); brokenInline.set(true); }}><Text class="text-foreground">Broken inline image</Text></Button>
     <Text>{`presented:${mediaPresented()}`}</Text>
     <View class="flex-row gap-2">
       <Button testID="media-read-image" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('embedded'); }}><Text>Read image</Text></Button>
       <Button testID="media-read-image-remote" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('remote'); }}><Text>Remote Read</Text></Button>
       <Button testID="media-read-image-path" onPress={() => { app.runtimeScope.set(linkScope); readImage.set('path'); }}><Text>Read path</Text></Button>
     </View>
-    <If when={readImage()} else={<If when={markdownFile()} else={
+    <If when={readImage()} else={<If when={brokenInline()} else={<If when={markdownFile()} else={
     <If when={links()} else={
     <If when={remote()} else={<If when={contact()} else={<>
       <Each of={rows()}>{row => <NativeTranscriptBody row={row()} target={{ kind: 'session', id: 's', title: '', directory: '/work' }} current={active} renderCard={() => null}
@@ -181,7 +187,8 @@ function Fixture() {
         onOpenFile={() => opened.set('file')} childExecuting={() => { throw new Error('Unexpected local child lookup'); }} />
     </If>
     }><LinkFixture /></If>
-    }><View testID="media-markdown-surface" class="flex-1" onPress={() => {}}><ResourcePreview directory="/work" path="/work/docs/readme.md" /></View></If>}>
+    }><View testID="media-markdown-surface" class="flex-1" onPress={() => {}}><ResourcePreview directory="/work" path="/work/docs/readme.md" /></View></If>
+    }><View testID="media-broken-inline-col" style={{ width: 260 }}><NativeTranscriptBody row={brokenInlineRow} target={linkSession} current={active} containerWidth={() => 260} renderCard={() => null} /></View></If>}>
       <Text>{`image-leases:${imageLeaseCount()}`}</Text>
       <Each of={[readImage()]}>{mode => <ReadImageFixture remote={mode() === 'remote'} pathOnly={mode() === 'path'} />}</Each>
     </If>

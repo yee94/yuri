@@ -95,7 +95,7 @@ describe('native new-session durable draft and handoff', () => {
       await failure;
     }
     expect(draft.durable.attachments()).toEqual([file]);
-    expect(draft.creationUnknown()).toBe(true);
+    expect(draft.phase()).toBe('draft'); expect(draft.durable.pendingSend()).toBeNull();
   });
   it('disabled ordinary persistence preserves created receipt, frozen sidecars and actual Chat handoff after reopening', async () => {
     const draft = await open({ project, active: () => true, deviceChatPreferences }); await draft.ready;
@@ -127,16 +127,17 @@ describe('native new-session durable draft and handoff', () => {
     expect(second.durable.draft()).toBe(''); expect(second.inputID()).toBe(frozenID);
     const handoff = await second.submit(); expect(handoff?.inputID).toBe(frozenID); expect(creates()).toHaveLength(1);
   });
-  it('the own UI fixture bridge supports real create/unknown recovery/config/Chat admission without running an engine', async () => {
+  it('the UI fixture bridge admits the next send after losing the first create response', async () => {
     const fake = (await import('./tests/new-session-host.js')).createHost();
     harness.call.mockImplementation(async (name, input) => fake.call(name, input));
     await (await import('./state')).loadConnections();
     fake.call('runtime.request', { path: '/__fixture/new-session/lose-create', method: 'GET' });
     const draft = await open(); await draft.ready; draft.setDraftText('fixture pipeline'); await draft.select({ agent: 'plan', model: { providerID: 'fixture', id: 'gpt-model', variant: 'high' } });
-    await expect(draft.submit()).rejects.toThrow('lost session creation response'); await draft.recoverCreatedSession('ses_draft_1');
+    await expect(draft.submit()).rejects.toThrow('lost session creation response');
+    draft.setDraftText('fixture pipeline retried');
     const token = (await draft.submit())!, chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session');
     expect(await sendNewSessionHandoff(chat, token)).toBe(true); await draft.complete(token);
-    const stats = fake.call('runtime.request', { path: '/__fixture/new-session/stats', method: 'GET' }); expect(stats.body.creates).toBe(1); expect(stats.body.prompts).toHaveLength(1);
+    const stats = fake.call('runtime.request', { path: '/__fixture/new-session/stats', method: 'GET' }); expect(stats.body.creates).toBe(2); expect(stats.body.prompts).toHaveLength(1);
   });
   it('opening, 200 edits and local configuration have zero runtime requests and coalesced text writes', async () => {
     const draft = await open(); await draft.ready; harness.get.mockClear(); harness.set.mockClear();
@@ -172,7 +173,7 @@ describe('native new-session durable draft and handoff', () => {
   it('an explicit worktree directory wins over project.path and attachment-only drafts can send', async () => {
     const draft = await open({ project, directory: '/repo/worktree', active: () => true }); await draft.ready; draft.setAttachments([file]);
     const token = (await draft.submit())!; expect(token.target.directory).toBe('/repo/worktree');
-    expect(creates()[0]?.body).toEqual({ location: { directory: '/repo/worktree' }, metadata: { yuri: { workspaceId: 'project' } } });
+    expect(creates()[0]?.body).toEqual({ id: expect.stringMatching(/^ses_/), location: { directory: '/repo/worktree' }, metadata: { yuri: { workspaceId: 'project' } } });
     const chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session'); expect(await sendNewSessionHandoff(chat, token)).toBe(true);
     expect(prompts()[0]?.path).toContain('directory=%2Frepo%2Fworktree'); expect(prompts()[0]?.body.files).toEqual([{ uri: file.uri, name: file.name }]);
   });
@@ -191,7 +192,7 @@ describe('native new-session durable draft and handoff', () => {
     const recovered = await open({ project: { ...workspace, name: 'Renamed', paths: ['/main', '/replacement'] }, active: () => true }); await recovered.ready;
     const token = (await recovered.submit())!, chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session');
     expect(token.inputID).toBe(stableID); expect(creates()).toHaveLength(1);
-    expect(creates()[0].body).toEqual({ location: { directory: '/main' }, metadata: { yuri: { workspaceId: 'ws_team' } } });
+    expect(creates()[0].body).toEqual({ id: expect.stringMatching(/^ses_/), location: { directory: '/main' }, metadata: { yuri: { workspaceId: 'ws_team' } } });
     expect(chat.draft()).toBe('Review @src/a.ts ');
     expect(await sendNewSessionHandoff(chat, token)).toBe(true);
     const context = buildWorkspacePromptContext({ ...workspace, label: workspace.name }, '/main');
@@ -211,7 +212,7 @@ describe('native new-session durable draft and handoff', () => {
     expect(draft.durable.draft()).toBe(''); draft.setDraftText('Check secondary');
     const token = (await draft.submit())!;
     expect(token.target.directory).toBe('/secondary'); expect(token.workspaceContext).toContain('Shell commands start in /secondary');
-    expect(creates()[0].body).toEqual({ location: { directory: '/secondary' }, metadata: { ...metadata, yuri: { ...metadata.yuri, workspaceId: 'ws_team' } } });
+    expect(creates()[0].body).toEqual({ id: expect.stringMatching(/^ses_/), location: { directory: '/secondary' }, metadata: { ...metadata, yuri: { ...metadata.yuri, workspaceId: 'ws_team' } } });
     expect(other.durable.draft()).toBe('Other workspace');
   });
   it('invalid attachment bodies fail persistence before any session creation', async () => {
@@ -244,7 +245,7 @@ describe('native new-session durable draft and handoff', () => {
     draft.insertReference({ kind: 'agent', value: 'explore', label: 'explore' }); draft.insertReference({ kind: 'skill', value: 'review', label: 'Review' }); draft.durable.attachments.set([file]);
     await draft.select({ agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } });
     const first = draft.submit(); expect(draft.submit()).toBe(first); const token = (await first)!;
-    expect(creates()).toHaveLength(1); expect(creates()[0]?.body).toEqual({ location: { directory: '/repo' }, metadata: { yuri: { workspaceId: 'project' } } }); expect(prompts()).toEqual([]);
+    expect(creates()).toHaveLength(1); expect(creates()[0]?.body).toEqual({ id: expect.stringMatching(/^ses_/), location: { directory: '/repo' }, metadata: { yuri: { workspaceId: 'project' } }, agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } }); expect(prompts()).toEqual([]);
     const chat = await mountChat(token);
     expect(chat.pendingSend()?.id).toBe(token.inputID); expect(chat.references()).toHaveLength(3); expect(chat.attachments()).toEqual([file]);
     expect(chat.referenceDocument().scope).toEqual(chat.referenceScope); expect(chat.pendingSend()?.references?.scope).toEqual(chat.referenceScope);
@@ -254,6 +255,27 @@ describe('native new-session durable draft and handoff', () => {
     expect(prompts()[0]?.body.files).toContainEqual({ uri: 'file:///repo/src/a.ts', name: 'a.ts' });
     expect(await sendNewSessionHandoff(chat, token)).toBe(true); expect(prompts()).toHaveLength(1);
     await draft.complete(token); expect(draft.phase()).toBe('draft'); expect(draft.durable.draft()).toBe('');
+  });
+  it('a Host that applies create-time selection needs no configuration writes, verification read or first-send reconcile', async () => {
+    const original = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/session' && method === 'POST') { Object.assign(authority, { id: body.id, metadata: body.metadata, agent: body.agent, model: body.model }); return { data: { ...authority } }; }
+      if (path.includes('/prompt?')) { const item = { id: body.id, sessionID: authority.id, type: 'user', payload: { text: body.text } }; inbox.push(item); return item; }
+      if (path.startsWith(`/api/session/${String(authority.id)}?`)) return { ...authority };
+      return original(path, method, body);
+    };
+    const draft = await open(); await draft.ready; draft.setDraftText('hello');
+    await draft.select({ agent: 'build', model: { providerID: 'p', id: 'm', variant: 'high' } });
+    const token = (await draft.submit())!;
+    expect(token.target.id).toBe(creates()[0]?.body.id);
+    expect(requests().map(input => `${input.method} ${input.path.split('?')[0]}`)).toEqual(['POST /api/session']);
+    const state = await import('./state'), chat = state.createChat(token.target, { createdRootSession: true, disableInitialContextFill: true }); await chat.draftReady; await flush();
+    const before = requests().length;
+    const { sendNewSessionHandoff } = await import('./new-session'); expect(await sendNewSessionHandoff(chat, token)).toBe(true);
+    const firstSend = requests().slice(before).map(input => `${input.method} ${input.path.split('?')[0].replace(token.target.id, ':id').replace(token.inputID, ':input')}`);
+    const dispatched = firstSend.indexOf('POST /api/session/:id/prompt');
+    expect(dispatched).toBeGreaterThanOrEqual(0);
+    expect(firstSend.slice(0, dispatched).filter(call => call.endsWith('/inbox') || call.endsWith('/message/:input'))).toEqual([]);
   });
   it('configuration failure resumes the same created session using the frozen snapshot', async () => {
     const draft = await open(); await draft.ready; draft.setDraftText('text'); await draft.select({ agent: 'build' });
@@ -289,37 +311,55 @@ describe('native new-session durable draft and handoff', () => {
     await draft.submit();
     expect(requests().find(input => input.path.includes('/model?'))?.body).toEqual({ model: { providerID: 'p', id: 'picked' } });
   });
-  it('unknown session creation stays blocked across reopen rather than issuing another POST', async () => {
+  it('a lost or invalid create response releases the composer and sends only the next explicit submission', async () => {
+    const draft = await open(); await draft.ready; draft.setDraftText('first attempt');
+    const original = handle;
+    handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost response'); return original(path, method, body); };
+    await expect(draft.submit()).rejects.toThrow('lost response');
+    expect(draft.phase()).toBe('draft'); expect(draft.durable.pendingSend()).toBeNull();
+    expect(draft.durable.draft()).toBe('first attempt');
+    handle = (path, method, body) => path === '/api/session' ? {} : original(path, method, body);
+    await expect(draft.submit()).rejects.toThrow('Server returned no session ID');
+    expect(draft.phase()).toBe('draft'); expect(draft.durable.pendingSend()).toBeNull();
+    expect(creates()).toHaveLength(2); expect(prompts()).toEqual([]);
+    draft.setDraftText('latest text'); handle = original;
+    const token = (await draft.submit())!;
+    const chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session');
+    expect(await sendNewSessionHandoff(chat, token)).toBe(true);
+    expect(creates()).toHaveLength(3); expect(prompts().map(input => input.body.text)).toEqual(['latest text']);
+  });
+  it.each(['creating', 'rejected'] as const)('clears a persisted %s attempt on open and preserves the latest draft', async phase => {
+    const draft = await open(); await draft.ready; await draft.select({ agent: 'build' });
+    draft.setDraftText('Current input ');
+    draft.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts', scope: draft.durable.scope });
+    draft.setAttachments([file]);
+    draft.durable.pendingSend.set({ id: 'msg_old', text: 'old snapshot', files: [], delivery: 'steer', uncertain: false });
+    await draft.close();
+    const [key, raw] = receiptEntry();
+    harness.storage.set(key, JSON.stringify({ ...JSON.parse(raw), ...(phase === 'creating' ? { phase, inputID: 'msg_old' } : { createRejected: true }) }));
+
+    const reopened = await open(); await reopened.ready;
+    expect(reopened.phase()).toBe('draft'); expect(reopened.durable.pendingSend()).toBeNull();
+    expect(reopened.durable.draft()).toBe('Current input @a.ts ');
+    expect(reopened.durable.references()).toHaveLength(1); expect(reopened.durable.attachments()).toEqual([file]);
+    expect(reopened.selection()).toEqual({ agent: 'build' }); expect(requests()).toEqual([]);
+    const handoff = await reopened.submit();
+    expect(handoff?.inputID).not.toBe('msg_old'); expect(creates()).toHaveLength(1);
+  });
+  it('retries local cleanup if the failed create receipt cannot be reset', async () => {
     const draft = await open(); await draft.ready; draft.setDraftText('text');
-    const original = handle; handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost response'); return original(path, method, body); };
-    await expect(draft.submit()).rejects.toThrow('lost response'); expect(draft.phase()).toBe('creating');
-    await expect(draft.submit()).rejects.toThrow('create-outcome-unknown'); await draft.close();
-    const reopened = await open(); await reopened.ready; await expect(reopened.submit()).rejects.toThrow('create-outcome-unknown');
-    expect(creates()).toHaveLength(1); expect(reopened.durable.draft()).toBe('text'); expect(reopened.durable.pendingSend()?.id).toBe(draft.durable.pendingSend()?.id);
-  });
-  it('explicit recovery binds only an authoritative empty idle session in the same directory', async () => {
-    const draft = await open(); await draft.ready; draft.setDraftText('text'); const original = handle;
-    handle = (path, method, body) => { if (path === '/api/session') { original(path, method, body); throw new Error('lost'); } return original(path, method, body); };
-    await expect(draft.submit()).rejects.toThrow('lost'); const inputID = draft.inputID();
-    handle = original; authority.location = { directory: '/wrong' };
-    await expect(draft.recoverCreatedSession('created')).rejects.toThrow('directory-mismatch'); expect(draft.creationUnknown()).toBe(true);
-    const workspaceMetadata = authority.metadata;
-    authority.location = { directory: '/repo' }; authority.metadata = { yuri: { workspaceId: 'other' } };
-    await expect(draft.recoverCreatedSession('created')).rejects.toThrow('directory-mismatch'); expect(draft.creationUnknown()).toBe(true);
-    authority.metadata = workspaceMetadata;
-    authority.location = { directory: '/repo' }; inbox.push({ id: 'other', sessionID: 'created' });
-    await expect(draft.recoverCreatedSession('created')).rejects.toThrow('not-empty'); expect(draft.inputID()).toBe(inputID);
-    inbox = []; await draft.recoverCreatedSession('created'); expect(draft.phase()).toBe('created');
-    const token = (await draft.submit())!; expect(token.inputID).toBe(inputID); expect(creates()).toHaveLength(1);
-    const chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session'); expect(await sendNewSessionHandoff(chat, token)).toBe(true);
-  });
-  it('Host switch during recovery never adopts the old Host candidate', async () => {
-    const draft = await open(); await draft.ready; draft.setDraftText('text'); const original = handle;
+    const original = handle, persist = harness.set.getMockImplementation()!;
     handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost'); return original(path, method, body); };
-    await expect(draft.submit()).rejects.toThrow('lost'); authority.location = { directory: '/repo' };
-    const gate = deferred<unknown>(); handle = (path, method, body) => path.startsWith('/api/session/created?') ? gate.promise : original(path, method, body);
-    const recovery = draft.recoverCreatedSession('created'); await flush(); selected = 'two'; const state = await import('./state'); await state.loadConnections(); gate.resolve({ ...authority });
-    await expect(recovery).rejects.toThrow('scope-changed'); expect(draft.phase()).toBe('creating'); expect(creates()).toHaveLength(1);
+    harness.set.mockImplementation(async (key, raw) => {
+      if (key.startsWith('nsh:new-session:') && JSON.parse(raw).phase === 'draft') throw new Error('disk');
+      return persist(key, raw);
+    });
+    await expect(draft.submit()).rejects.toThrow('disk');
+    expect(draft.error()).toBe('new-session-restore-failed'); expect(draft.durable.draft()).toBe('text');
+    harness.set.mockImplementation(persist); handle = original;
+    await draft.retryStorage(); expect(draft.phase()).toBe('draft'); expect(draft.durable.pendingSend()).toBeNull();
+    expect(creates()).toHaveLength(1);
+    expect(await draft.submit()).toBeTruthy(); expect(creates()).toHaveLength(2);
   });
   it('transferred owner survives page unmount, confirms admission and releases explicitly once', async () => {
     const api = await import('./new-session'), page = api.createNativeNewSessionOwnership({ project, active: () => true }); stores.push(page.owner); await page.owner.ready;
@@ -348,7 +388,7 @@ describe('native new-session durable draft and handoff', () => {
     const chat = await mountChat(token), { sendNewSessionHandoff } = await import('./new-session'); expect(await sendNewSessionHandoff(chat, token)).toBe(true); await draft.complete(token);
     draft.setDraftText('second'); const original = handle;
     handle = (path, method, body) => { if (path === '/api/session') throw new Error('lost second create'); return original(path, method, body); };
-    await expect(draft.submit()).rejects.toThrow('lost second create'); await expect(draft.submit()).rejects.toThrow('create-outcome-unknown');
+    await expect(draft.submit()).rejects.toThrow('lost second create'); expect(draft.durable.pendingSend()).toBeNull();
     expect(creates()).toHaveLength(2); expect(prompts()).toHaveLength(1); expect(draft.target()).toBeNull(); expect(draft.durable.draft()).toBe('second');
   });
   it('Host switch during create never configures or hands old scope to the new Host', async () => {
@@ -359,7 +399,7 @@ describe('native new-session durable draft and handoff', () => {
     await expect(flight).rejects.toThrow('scope-changed');
     expect(requests().some(input => input.path.includes('/agent?'))).toBe(false); expect(prompts()).toEqual([]); expect(draft.setDraftText('wrong Host')).toBe(false);
     selected = 'one'; await state.loadConnections(); const reopened = await open(); await reopened.ready;
-    await expect(reopened.submit()).rejects.toThrow('create-outcome-unknown'); expect(creates()).toHaveLength(1);
+    expect(reopened.phase()).toBe('draft'); expect(reopened.durable.pendingSend()).toBeNull(); expect(creates()).toHaveLength(1);
   });
   it('page hiding during create preserves the known target without applying config', async () => {
     let active = true; const draft = await open({ project, active: () => active }); await draft.ready; draft.setDraftText('text');

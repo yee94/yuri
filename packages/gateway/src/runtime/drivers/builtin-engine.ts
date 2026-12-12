@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Effect } from 'effect';
+import { guard } from 'radashi';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
 import type { RuntimeRequestKind } from '../../core/types.ts';
+import { isRecord } from '../../core/values.ts';
 
 export interface BuiltinSessionInfo {
   id: string;
@@ -108,9 +110,6 @@ interface ActiveTurn {
 }
 
 const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(6).toString('hex')}`;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const notFound = (message: string) => Response.json({ _tag: 'NotFoundError', message }, { status: 404 });
 const invalid = (message: string) => Response.json({ _tag: 'InvalidRequestError', message }, { status: 400 });
@@ -722,12 +721,10 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
   const readBody = async (request: Request): Promise<Record<string, unknown> | null> => {
     const text = await request.text();
     if (!text.trim()) return {};
-    try {
+    return guard(() => {
       const value: unknown = JSON.parse(text);
       return isRecord(value) ? value : null;
-    } catch {
-      return null;
-    }
+    }) ?? null;
   };
 
   const handleSession = async (request: Request, url: URL, segments: string[]): Promise<Response | null> => {

@@ -139,6 +139,15 @@ describe('native assistant contracts', () => {
     expect(result.incomplete).toBe(false);
     expect(result.tasks.map(entry => [entry.projectId, record(entry.task).id])).toEqual([['p /', 'a'], ['p /', 'z'], ['p /', 'paused']]);
   });
+  it('keeps global script tasks (projectID "") linked to an assistant', () => {
+    const script = { id: 'g', name: 'Global', enabled: true, schedule: { kind: 'daily' }, execution: { kind: 'script', source: 'return 1' } };
+    const result = assistantScheduledTasks({ tasks: [{ projectID: '', taskID: 'g', task: script }] });
+    expect(result.incomplete).toBe(false);
+    expect(result.tasks.map(entry => [entry.projectId, record(entry.task).id])).toEqual([['', 'g']]);
+    const contact = { messages: [{ id: 'm', type: 'assistant', content: [{ type: 'card', cardType: 'schedule', projectID: '', taskID: 'g' }] }] };
+    const fallback = assistantScheduledFallback(contact, { tasks: [{ projectId: '', task: script }, { projectId: 'p', task: script }], failedProjectIds: [] });
+    expect(fallback.tasks.map(entry => entry.projectId)).toEqual(['']);
+  });
   it('keeps previous linked tasks during unresolved partial results, but successful empty clears them', () => {
     const previous = [{ projectId: 'p', task: { id: 'old', name: 'Old', enabled: true } }];
     expect(assistantScheduledTasks({ tasks: [{ projectID: 'p', taskID: 'old', task: null }] }, previous)).toEqual({ tasks: previous, incomplete: true });

@@ -48,9 +48,8 @@ try {
   assert.equal(login.status, 200);
   const { clientToken } = await login.json();
   assert.ok(clientToken, 'Authentication did not issue a client token');
-  const page = await fetch('http://127.0.0.1:39107/');
-  assert.equal(page.status, 200);
-  assert.match(await page.text(), /<html/i);
+  // The portable bundle is API-only after the native UI migration; no SPA is shipped.
+  assert.equal((await fetch('http://127.0.0.1:39107/')).status, 404);
   JSON.parse(await command(['status', '--json']));
   // Give initialization a bounded window; a healthy Yuri listener alone is not OpenCode readiness.
   let ready = false;

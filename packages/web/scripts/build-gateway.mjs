@@ -63,13 +63,16 @@ const bridgeBuild = Bun.spawnSync(
 );
 if (!bridgeBuild.success) process.exit(1);
 
-// Copy built-in yuri-customization skill assets so packaged dist-gateway/ resolves SKILL.md cleanly.
-const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization/skill');
-if (fs.existsSync(skillSrcDir)) {
-  fs.cpSync(skillSrcDir, path.join(outDir, 'skill'), { recursive: true });
+// Copy built-in Yuri skill assets (`yuri` + `change-yuri`) into dist-gateway/.
+for (const subdir of ['skill', 'gui-skill']) {
+  const skillSrcDir = path.join(gatewayDir, 'src/domains/gui-customization', subdir);
+  if (!fs.existsSync(skillSrcDir)) {
+    throw new Error(`[build-gateway] missing required built-in skill directory: ${skillSrcDir}`);
+  }
+  fs.cpSync(skillSrcDir, path.join(outDir, subdir), { recursive: true });
 }
 
-// Copy session-skill helper scripts and scheduled-task skill docs into dist-gateway/session-skills/.
+// Copy session-skill helper scripts into dist-gateway/session-skills/.
 const sessionSkillsOutDir = path.join(outDir, 'session-skills');
 fs.mkdirSync(sessionSkillsOutDir, { recursive: true });
 const sessionSkillAssets = [
@@ -77,7 +80,6 @@ const sessionSkillAssets = [
   path.join(gatewayDir, 'src/domains/gui-customization/projects-client.mjs'),
   path.join(gatewayDir, 'src/domains/gui-customization/remote-connections-client.mjs'),
   path.join(gatewayDir, 'src/domains/automation/scheduled-task-client.mjs'),
-  path.join(gatewayDir, 'src/domains/automation/SESSION_SKILL.md'),
 ];
 for (const assetPath of sessionSkillAssets) {
   if (!fs.existsSync(assetPath)) {

@@ -3,6 +3,7 @@
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { isPiCodingToolName } from './coding-tools.ts';
 import { parseExecutionTarget } from './execution-target.ts';
+import { TOOL_DOMAINS } from './progressive-tools.ts';
 
 type Loose = any;
 
@@ -95,7 +96,7 @@ export const MISSED_FENCE_RETRY_USER_TEXT = 'Call the requested tool now; do not
 const CREATE_ASSISTANT_INTENT = /建助理|新建[^。\n!]{0,24}助理|创建[^。\n!]{0,24}助理|加一个助理|create (?:an |a new )?assistant|new assistant/giu;
 const DELETE_ASSISTANT_INTENT = /(?:删除|删掉|移除)[^。\n]{0,24}(?:助理|助手|联系人)|(?:助理|助手|联系人)[^。\n]{0,24}(?:删除|删掉|移除)|(?:delete|remove) (?:the |this |that )?(?:an )?(?:assistant|bot|contact)|delete_assistant/iu;
 // Changing or reviewing existing tasks starts with list_scheduled_tasks, not schedule_task.
-const UPDATE_SCHEDULED_TASK_INTENT = /(?:改|修改|更新|换|切换|暂停|停用|启用|查看|看一下|看看|查询|搜索|查找|列出)[^。\n]{0,24}定时任务|定时任务[^。\n]{0,40}(?:改|换成|换为|切换|暂停|停用|启用|有哪些|列表|列出)|(?:update|change|edit|pause|disable|enable|list|search|find|show)[^.\n]{0,24}scheduled tasks?/iu;
+const UPDATE_SCHEDULED_TASK_INTENT = /(?:改|修改|更新|换|切换|暂停|停用|启用|查看|看一下|看看|查询|搜索|查找|列出|关联|订阅)[^。\n]{0,24}定时任务|定时任务[^。\n]{0,40}(?:改|换成|换为|切换|暂停|停用|启用|有哪些|列表|列出|关联|订阅)|(?:update|change|edit|pause|disable|enable|list|search|find|show|subscribe to|unsubscribe from)[^.\n]{0,24}scheduled tasks?/iu;
 const SCHEDULE_TASK_INTENT = /(?:新建|创建|新增|添加|安排|设置|排)[^。\n]{0,24}定时任务|schedule (?:a )?(?:daily )?(?:task|ping)|排个?(?:每日)?(?:任务|ping)/giu;
 const ASSIGN_SESSION_INTENT = /(?:建|开)(?:一个|个)?(?:新)?(?:编码\s*)?(?:session|会话)|继续(?:这个|该|那个)?(?:编码\s*)?(?:session|会话)|open (?:a )?(?:coding )?session|continue (?:the |this |that )?(?:coding )?session|assign_session/giu;
 const WATCH_SESSION_INTENT = /监听(?:这个|该|那个)?(?:编码\s*)?(?:session|会话)|关注(?:这个|该|那个)?(?:编码\s*)?(?:session|会话)|watch (?:the |this |that )?(?:coding )?session|monitor (?:the |this |that )?(?:coding )?session|watch_session/giu;
@@ -329,7 +330,7 @@ export function formatContactToolsPrompt(tools: ReadonlyArray<{ readonly name: s
     names.has('message_assistant') ? 'When they want to tell another assistant (给 PeerQA 说一声 / message PeerQA), call message_assistant.' : '',
     'Call exactly one Yuri operation tool per response; coding tools may be batched.',
     'For multiple operations, resolve prerequisites first and execute one business operation per response; resets come first and assignment comes last.',
-    'Prerequisite lookups (list_projects / list_sessions) may run before assign_session / watch_session / stop_session in the same turn. After successful assign_session or watch_session, only reference_resource and a final reply remain available — never assign/watch again in that turn.',
+    'Prerequisite lookups (list_projects / list_sessions) may run before assign_session / watch_session / stop_session in the same turn. Successful assignment or watch ends mutations. Follow the reporting preference, using stay_silent when available and no update is needed.',
     'new_conversation advances this contact\'s LLM context boundary only. Stored messages and watches remain. It never calls session/new or createNew.',
     'clear_chat_history deletes this contact\'s stored messages, parts, and watches. Use only for explicit wipe intent.',
     'You already receive the registered project catalog each turn. Prefer matching label/path yourself; list_projects refreshes or filters. Never claim you cannot see projects; never ask for a raw path when a name matches.',
@@ -341,11 +342,13 @@ export function formatContactToolsPrompt(tools: ReadonlyArray<{ readonly name: s
     'steer_session sends text into an existing session with delivery=steer, preserving its model. archive_session archives an existing session; delete_session permanently deletes it. Use exact sessionID from history, references or list_sessions; ask if the target is ambiguous. Only delete when the user requested deletion. These operations call real APIs; never claim success from a spoken promise. assign_session creates a new session when sessionID is omitted, or continues an existing session when supplied.',
     'stop_session calls real OpenCode session.abort for that sessionID and returns the true result. Directory comes from authoritative session metadata. A failure is not a silent success. Do not claim stopped unless the tool returned success.',
     names.has('create_assistant') ? 'create_assistant reuses already-connected OpenCode providers (providerID/modelID). Mode is continuous.' : '',
-    names.has('update_scheduled_task') ? 'To change existing scheduled tasks, call list_scheduled_tasks, then update_scheduled_task with the exact taskID and projectID. Update one task per call and pass only changed fields.' : '',
+    names.has('load_tools') && names.has('list_scheduled_tasks') ? 'For automation (盯一下、定时检查、满足条件再开会话), read the yuri skill references/automation.md first. Use session.settled for local session events. Choose by who should act at each scheduled time: prompt runs a coding session directly, script with yuri.assistants.send wakes you to decide next steps. Reporting preferences are independent of that choice.' : '',
+    names.has('list_scheduled_tasks') && (names.has('load_tools') || names.has('update_scheduled_task'))
+      ? 'Existing scheduled tasks (完成后汇报、汇总、有变化再通知): the Host delivers each success or failure directly for review with the previous result. Summarize meaningful changes and use stay_silent during quiet reviews. Use list_scheduled_tasks({reportsToMe:false}), load yuri.tasks, then update_scheduled_task({projectID, taskID:id, reportToMe:true}) for each requested task. Verify by listing again and give one confirmation. Keep the original schedules and scripts. Never invent a polling interval or create a collector for completion delivery. A timed digest requires an explicit cadence from the user. If subscriptions are unavailable, explain the gap.' : '',
     'A reply without the tool call does nothing — agreeing in Chinese (好的 / 我来创建 / 我去说一声) is not sending.',
     'Never say 已创建, 已发送, 已停止, created, scheduled, opened, watched, stopped, or sent unless the tool already returned success.',
     'With an empty registered catalog, first discover the user-requested workspace through list_sessions and directory lookups. Load project capabilities when available, register the directory, then assign work; use Settings only if registration support is unavailable.',
-    'After a tool that changes state succeeds, send a resource reference when useful and confirm in one short bubble; lookups need no separate confirmation. Tool traces are private. After successful assign_session or watch_session, reference the session and give that short final reply — stop.',
+    'When reporting a successful action, reference the resource when useful and confirm in one short bubble. Lookups need no separate confirmation. Tool traces are private.',
     'These are application-owned Yuri contact tools (not OpenCode native tools, not MCP, not skill directory entries). Use only the provided tool names and their schemas.',
   ].filter(Boolean).join('\n');
 }
@@ -392,7 +395,7 @@ export function createDefaultContactToolGroups(tools: ReadonlyArray<ContactToolD
   return [
     { id: 'yuri.projects', description: 'Register an existing local workspace or add a directory on an authorized saved Host to this Hub’s Remote Projects sidebar.', names: ['register_project', 'list_remote_hosts', 'register_remote_project'] },
     { id: 'yuri.assistants', description: 'Create or delete another Bot.', names: ['create_assistant', 'delete_assistant'] },
-    { id: 'yuri.tasks', description: 'Create scheduled tasks owned by this contact, or update/pause/resume existing tasks. Delegate another contact\'s new task with message_assistant.', names: ['schedule_task', 'update_scheduled_task'] },
+    { id: 'yuri.tasks', description: TOOL_DOMAINS['yuri.tasks'], names: ['schedule_task', 'update_scheduled_task', 'run_script', 'list_assistant_triggers', 'create_assistant_trigger', 'update_assistant_trigger', 'delete_assistant_trigger'] },
     { id: 'opencode.web', description: 'Search the live web and discover search providers.', names: ['websearch', 'list_websearch_providers'] },
     { id: 'opencode.activity', description: 'Check which OpenCode sessions are currently running.', names: ['list_active_sessions'] },
     { id: 'opencode.catalog', description: 'Discover connected skills, agents, commands, MCP servers and references; read a skill when its instructions are needed.', names: ['list_opencode_capabilities', 'read_opencode_skill'] },

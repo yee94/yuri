@@ -11,7 +11,7 @@ ARCH="${4:-arm64}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-ENTITLEMENTS="${YURI_MAC_ENTITLEMENTS:-$REPO_ROOT/packages/electron/resources/entitlements.mac.plist}"
+ENTITLEMENTS="${YURI_MAC_ENTITLEMENTS:-$SCRIPT_DIR/macos-entitlements.plist}"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
   echo "App bundle not found: $APP_BUNDLE" >&2
@@ -56,7 +56,7 @@ while IFS= read -r bin; do
   fi
   if file -b "$bin" | grep -q "Mach-O"; then
     echo "  codesign nested: ${bin#"$APP_BUNDLE/"}"
-    codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
+    codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
       --entitlements "$ENTITLEMENTS" \
       --sign "$SIGN_IDENTITY" \
       "$bin"
@@ -64,7 +64,7 @@ while IFS= read -r bin; do
 done < <(find "$APP_BUNDLE/Contents" -type f ! -type l | awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-)
 
 echo "Signing app bundle: $APP_BUNDLE"
-codesign --force --options runtime --timestamp "${KEYCHAIN_ARGS[@]}" \
+codesign --force --options runtime --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} \
   --entitlements "$ENTITLEMENTS" \
   --sign "$SIGN_IDENTITY" \
   "$APP_BUNDLE"
@@ -99,20 +99,26 @@ if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 fi
 
+COPYFILE_DISABLE=1 tar -czf "$OUT_DIR/Yuri-${VERSION}-mac-${ARCH}.tar.gz" \
+  -C "$(dirname "$APP_BUNDLE")" "$(basename "$APP_BUNDLE")"
+
 echo "Creating DMG installer: $DMG_PATH"
 DMG_STAGE="$(mktemp -d "${RUNNER_TEMP:-/tmp}/yuri-dmg-stage.XXXXXX")"
-trap 'rm -rf "$DMG_STAGE"' EXIT
+DMG_WORK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/yuri-dmg-work.XXXXXX")"
+trap 'rm -rf "$DMG_STAGE" "$DMG_WORK"' EXIT
 ditto "$APP_BUNDLE" "$DMG_STAGE/$(basename "$APP_BUNDLE")"
 ln -s /Applications "$DMG_STAGE/Applications"
 
+# Compressing directly from -srcfolder leaves unreferenced data in the image, so convert in a second pass.
 hdiutil create \
   -volname "Yuri" \
   -srcfolder "$DMG_STAGE" \
   -ov \
-  -format UDZO \
-  "$DMG_PATH"
+  -format UDRO \
+  "$DMG_WORK/raw.dmg"
+hdiutil convert "$DMG_WORK/raw.dmg" -format ULMO -o "$DMG_PATH"
 
-codesign --force --timestamp "${KEYCHAIN_ARGS[@]}" --sign "$SIGN_IDENTITY" "$DMG_PATH"
+codesign --force --timestamp ${KEYCHAIN_ARGS[@]+"${KEYCHAIN_ARGS[@]}"} --sign "$SIGN_IDENTITY" "$DMG_PATH"
 
 if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   echo "Notarizing DMG..."
@@ -125,6 +131,6 @@ if [[ "${YURI_SKIP_NOTARIZE:-0}" != "1" ]]; then
   xcrun stapler validate "$DMG_PATH"
 fi
 
-node "$REPO_ROOT/packages/electron/scripts/write-installer-feed.mjs" "$OUT_DIR" "$VERSION" darwin "$ARCH"
+node "$SCRIPT_DIR/write-installer-feed.mjs" "$OUT_DIR" "$VERSION" darwin "$ARCH"
 
 ls -lh "$ZIP_PATH" "$DMG_PATH" "$OUT_DIR/full-mac.yml"

@@ -62,7 +62,7 @@ export function notificationConfiguration(hostID: string, value: unknown, langua
   if (!notificationIdentifier(hostID) || !d || ['nativeNotificationsEnabled', ...Object.values(notificationEventMap)].some(k => k in d && typeof d[k] !== 'boolean')
     || ('notificationMode' in d && d.notificationMode !== 'always' && d.notificationMode !== 'hidden-only')) throw new Error('notification_invalid_configuration');
   return {
-    hostID, enabled: d.nativeNotificationsEnabled === true, mode: d.notificationMode === 'always' ? 'always' : 'hidden-only', language,
+    hostID, enabled: d.nativeNotificationsEnabled !== false, mode: d.notificationMode === 'always' ? 'always' : 'hidden-only', language,
     events: notificationKinds.filter(kind => typeof d[notificationEventMap[kind]] === 'boolean' ? d[notificationEventMap[kind]] === true : kind !== 'subtask'),
   };
 }
@@ -71,13 +71,14 @@ export async function requestNotificationEnable(call: NotificationCall): Promise
   const status = notificationStatus(await call('notification.status'));
   return status.authorization === 'notDetermined' ? notificationStatus(await call('notification.request', undefined, { timeout: 0 })) : status;
 }
-export const notificationOnboardingStorageKey = (os: 'ios' | 'android') => `yuri.${os}PushOnboardingAttempted`;
+type NotificationOnboardingOS = 'ios' | 'android' | 'macos' | 'windows';
+export const notificationOnboardingStorageKey = (os: NotificationOnboardingOS) => `yuri.${os}PushOnboardingAttempted`;
 
 /** Request system notification permission at most once per install after entering a connected instance. */
-export function createNotificationOnboarding(input: { os: string; call: NotificationCall; storage: NotificationOnboardingStorage; active: () => boolean; onAuthorized?: () => void }) {
+export function createNotificationOnboarding(input: { os: string; call: NotificationCall; storage: NotificationOnboardingStorage; active: () => boolean }) {
   let attempted = false, pending: Promise<boolean> | null = null;
   return () => {
-    if (attempted || (input.os !== 'ios' && input.os !== 'android') || !input.active()) return pending ?? Promise.resolve(false);
+    if (attempted || (input.os !== 'ios' && input.os !== 'android' && input.os !== 'macos' && input.os !== 'windows') || !input.active()) return pending ?? Promise.resolve(false);
     if (pending) return pending;
     const key = notificationOnboardingStorageKey(input.os), mark = () => { attempted = true; return input.storage.setItem(key, '1').catch(() => {}); };
     let work!: Promise<boolean>;
@@ -85,57 +86,18 @@ export function createNotificationOnboarding(input: { os: string; call: Notifica
       try {
         if (await input.storage.getItem(key) === '1') { attempted = true; return false; }
         if (!input.active()) return false;
-        if (notificationStatus(await input.call('notification.status')).authorization !== 'notDetermined') { await mark(); return false; }
+        const status = notificationStatus(await input.call('notification.status'));
+        if (status.authorization === 'unknown') return false;
+        if (status.authorization !== 'notDetermined') { await mark(); return false; }
         if (!input.active()) return false;
         const next = notificationStatus(await input.call('notification.request', undefined, { timeout: 0 }));
+        if (next.authorization === 'unknown' || next.authorization === 'notDetermined') return false;
         await mark();
-        if (notificationAuthorized(next)) input.onAuthorized?.();
         return true;
       } catch { return false; }
       finally { if (pending === work) pending = null; }
     })();
     return (pending = work);
-  };
-}
-
-const transientErrors = new Set(['notification_stale', 'settings_operation_stale', 'host_operation_stale', 'runtime_host_scope_stale', 'Connection changed']);
-/**
- * After onboarding permission is granted, enable `nativeNotificationsEnabled` on the
- * same connected Host if it is still off, then refresh native configuration so APNs
- * registers immediately. Survives the brief authority retirement while iOS dismisses
- * the system permission alert and returns to active.
- */
-export function createNotificationOnboardingEnable(input: {
-  read: () => Promise<Readonly<{ nativeNotificationsEnabled?: boolean }>>;
-  write: (changes: { nativeNotificationsEnabled: boolean }) => Promise<unknown>;
-  refresh: () => Promise<unknown>; scope: () => NotificationScope | null; active: () => boolean;
-}) {
-  let pendingHostID: string | null = null, flight: Promise<boolean> | null = null;
-  return {
-    arm(hostID: string) { if (notificationIdentifier(hostID)) pendingHostID = hostID; },
-    clear() { pendingHostID = null; },
-    pending: () => pendingHostID,
-    run(): Promise<boolean> {
-      const target = pendingHostID, scope = input.scope();
-      if (!target || !input.active() || !scope) return flight ?? Promise.resolve(false);
-      if (scope.hostID !== target) { pendingHostID = null; return Promise.resolve(false); }
-      if (flight) return flight;
-      let work!: Promise<boolean>;
-      work = (async () => {
-        try {
-          const snapshot = await input.read(); if (pendingHostID !== target) return false;
-          if (snapshot.nativeNotificationsEnabled !== true) await input.write({ nativeNotificationsEnabled: true });
-          if (pendingHostID !== target) return false;
-          await input.refresh();
-          if (pendingHostID === target) pendingHostID = null;
-          return true;
-        } catch (error) {
-          if (pendingHostID === target && input.active() && input.scope() && !(error instanceof Error && transientErrors.has(error.message))) pendingHostID = null;
-          return false;
-        } finally { if (flight === work) flight = null; }
-      })();
-      return (flight = work);
-    },
   };
 }
 

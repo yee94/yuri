@@ -112,7 +112,7 @@ import NativeShell
     private func chipMatches(_ chip: ComposerInlineChipPlan.Chip, in ns: NSString) -> Bool {
         guard chip.start >= 0, chip.end > chip.start, chip.end <= ns.length else { return false }
         let trigger = ns.character(at: chip.start)
-        return chip.kind == "attachment" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
+        return chip.kind == "attachment" || chip.kind == "paste" ? trigger == 91 && ns.character(at: chip.end - 1) == 93 : trigger == 64
     }
 
     private func reconcile() {
@@ -193,6 +193,16 @@ import NativeShell
         var next: [(start: Int, label: NSRange, plan: ComposerInlineChipPlan.Chip)] = []
         for icon in iconViews { icon.removeFromSuperview() }; iconViews = []
         for chip in chips {
+            if chip.kind == "paste", let color = UIColor(composerHex: chip.color) {
+                // Tint-only: brackets stay visible; a hidden placeholder keeps iconViews index-aligned.
+                let range = NSRange(location: chip.start, length: chip.end - chip.start)
+                storage.addAttributes([.foregroundColor: color, Self.marker: chip.kind], range: range)
+                let placeholder = UIImageView()
+                placeholder.isHidden = true; placeholder.isUserInteractionEnabled = false; placeholder.isAccessibilityElement = false
+                editor.addSubview(placeholder); iconViews.append(placeholder)
+                next.append((chip.start, range, chip))
+                continue
+            }
             guard let color = UIColor(composerHex: chip.color),
                   let icon = chip.avatarKey.flatMap({ avatarImage($0, em: em) }) ?? icon(chip.icon, color: color, em: em) else { continue }
             let citation = chip.kind == "attachment"
@@ -274,7 +284,7 @@ import NativeShell
         let em = (editor.font ?? UIFont.preferredFont(forTextStyle: .body)).pointSize
         let storageLength = editor.textStorage.length
         for (index, chip) in applied.enumerated() where index < iconViews.count {
-            guard chip.start < storageLength, chip.plan.end <= storageLength else { iconViews[index].isHidden = true; continue }
+            guard chip.plan.kind != "paste", chip.start < storageLength, chip.plan.end <= storageLength else { iconViews[index].isHidden = true; continue }
             let range = manager.glyphRange(forCharacterRange: NSRange(location: chip.start, length: 1), actualCharacterRange: nil)
             let rect = manager.boundingRect(forGlyphRange: range, in: container)
             iconViews[index].frame = CGRect(x: rect.minX + editor.textContainerInset.left,

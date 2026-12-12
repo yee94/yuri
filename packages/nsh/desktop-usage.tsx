@@ -1,7 +1,6 @@
 import {
   Canvas,
   cleanup,
-  colorScheme,
   computed,
   effect,
   Image,
@@ -41,7 +40,8 @@ import {
   DesktopSpinner,
   DesktopSpringRefreshIcon,
 } from './desktop-motion';
-import { desktopCurrentDirectory, desktopOpenSettings, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   desktopGlassCardStyle,
   desktopGlassHoverFill,
@@ -55,7 +55,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { createActive, createKeySet, createScopeLane, createStore, createTimeout } from './kit';
@@ -236,7 +236,7 @@ const USAGE_DARK: UsageTheme = {
   urgentWash: 'linear-gradient(195deg, rgba(255, 107, 122, 0.15) 0%, rgba(255, 199, 61, 0.08) 28%, rgba(28, 28, 30, 0) 56%)',
 };
 
-const isDark = () => colorScheme() === 'dark';
+const isDark = () => desktopPalette().dark;
 const u = (): UsageTheme => (isDark() ? USAGE_DARK : USAGE_LIGHT);
 
 const HEATMAP_LEGEND_LEVELS: readonly (0 | 1 | 2 | 3 | 4)[] = [0, 1, 2, 3, 4];
@@ -2071,6 +2071,7 @@ function AppleQuotaCard(props: {
  * combining NSH Mobile's luminous single-column hierarchy with macOS floating glass chrome.
  */
 export function DesktopUsageView() {
+  const { desktopCurrentDirectory, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const pageActive = createActive();
@@ -2182,20 +2183,18 @@ export function DesktopUsageView() {
     owner.setRange(r);
     triggerReveal();
   };
-  cleanup(
-    keymap.bind(
-      {
-        '1': () => setRangeAndReveal('24h'),
-        '2': () => setRangeAndReveal('7d'),
-        '3': () => setRangeAndReveal('30d'),
-        '4': () => setRangeAndReveal('90d'),
-        u: () => switchSegment('overview'),
-        l: () => switchSegment('limits'),
-        r: () => { void handleRefresh(); },
-      },
-      { when: 'notEditing' },
-    ),
-  );
+  effect(() => {
+    if (desktopState.activeMainTab() !== 'usage' || !desktopWindowAcceptsKeys()) return;
+    cleanup(keymap.bind({
+      '1': () => setRangeAndReveal('24h'),
+      '2': () => setRangeAndReveal('7d'),
+      '3': () => setRangeAndReveal('30d'),
+      '4': () => setRangeAndReveal('90d'),
+      u: () => switchSegment('overview'),
+      l: () => switchSegment('limits'),
+      r: () => { void handleRefresh(); },
+    }, { when: 'notEditing' }));
+  });
   cleanup(() => { unsubLane(); owner.dispose(); });
 
   const rankedCards = computed(() => rankDesktopQuotaProviders(s.usage().results));
@@ -2397,7 +2396,7 @@ export function DesktopUsageView() {
           paddingTop: 18,
           paddingBottom: 14,
           paddingLeft: desktopState.sidebarOpen() ? 26 : desktopLeftControlsClearance() + 14,
-          paddingRight: 26,
+          paddingRight: 26 + titleBarRightInset(),
           ...ROW_BETWEEN,
           flexWrap: 'wrap',
           gap: 16,
@@ -2458,7 +2457,6 @@ export function DesktopUsageView() {
             </Button>
           </View>
 
-          <DesktopWindowsWindowControls />
         </View>
       </View>
 

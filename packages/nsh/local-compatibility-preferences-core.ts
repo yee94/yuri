@@ -4,6 +4,7 @@ export type SidebarBrandPreference = Readonly<{ sidebarBrandName: string }>;
 export type IosNativeUiPreference = Readonly<{ iosNativeUiEnabled: boolean }>;
 export type LocalPreferenceOwner<T> = { snapshot(): Readonly<T> | null; load(): Promise<Readonly<T>>; save(value: T): Promise<Readonly<T>>; dispose(): void };
 export type SidebarBrandCapture = Readonly<{
+  windowId?: string;
   /** Stable, opaque identity of the exact transport, supplied by its owner.
    * Never a hostname, URL, credential, directory, authorization ID or lease. */
   transportID: string; expectedHost: RuntimeScope;
@@ -34,7 +35,7 @@ export function createLocalCompatibilityPreferences(storage: StoragePort) {
     void next.then(release, release);
     return next;
   };
-  function open<T>(key: string, input: { current(): boolean; changed(value: Readonly<T>): void }, decode: (raw: string | null) => Readonly<T>, normalize: (value: T) => Readonly<T>): LocalPreferenceOwner<T> {
+  function open<T>(key: string, input: { current(): boolean; changed(value: Readonly<T>): void }, decode: (raw: string | null) => Readonly<T>, normalize: (value: T) => Readonly<T>, legacyKey?: string): LocalPreferenceOwner<T> {
     const { current: admitted, changed } = input;
     if (!admitted()) throw new Error('local_preference_stale');
     const ticket = Symbol(); owners.set(key, ticket);
@@ -42,7 +43,10 @@ export function createLocalCompatibilityPreferences(storage: StoragePort) {
     const current = () => alive && owners.get(key) === ticket && admitted(), assertCurrent = () => { if (!current()) throw new Error('local_preference_stale'); };
     async function read() {
       let raw: string | null;
-      try { raw = await storage.get(key); } catch { assertCurrent(); throw new Error('local_preference_read_failed'); }
+      try {
+        raw = await storage.get(key);
+        if (raw === null && legacyKey) raw = await storage.get(legacyKey);
+      } catch { assertCurrent(); throw new Error('local_preference_read_failed'); }
       assertCurrent();
       try { return decode(raw); } catch { throw new Error('local_preference_invalid'); }
     }
@@ -73,7 +77,9 @@ export function createLocalCompatibilityPreferences(storage: StoragePort) {
       // same captured Host operation; never resolve a newer Host on a retry.
       const { current: admitted, currentHost, currentTransportID } = capture;
       const current = () => admitted() && sameRuntimeScope(expectedHost, currentHost()) && transportID === currentTransportID();
-      return open(brandPrefix + transportID, { current, changed }, raw => { const s = record(raw, 'sidebarBrandName'); return brand(s.sidebarBrandName === undefined ? 'Yuri' : s.sidebarBrandName); }, v => brand(v.sidebarBrandName));
+      const legacy = brandPrefix + transportID;
+      const key = capture.windowId ? `${legacy}.${capture.windowId}` : legacy;
+      return open(key, { current, changed }, raw => { const s = record(raw, 'sidebarBrandName'); return brand(s.sidebarBrandName === undefined ? 'Yuri' : s.sidebarBrandName); }, v => brand(v.sidebarBrandName), capture.windowId ? legacy : undefined);
     },
     openIosNativeUi(input: { current(): boolean; changed(value: IosNativeUiPreference): void }): LocalPreferenceOwner<IosNativeUiPreference> {
       return open(iosNativeUiPreferenceKey, input, raw => { const s = record(raw, 'iosNativeUiEnabled'); return ios(s.iosNativeUiEnabled === undefined ? false : s.iosNativeUiEnabled); }, v => ios(v.iosNativeUiEnabled));

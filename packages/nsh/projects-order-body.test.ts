@@ -31,6 +31,7 @@ function mount(scope: string) {
     If: (props: { when: unknown; children: unknown }) => props.when ? props.children : null,
     View: 'View', Text: 'Text', Button: 'Button', Input: 'Input', Sheet: 'Sheet', Overlay: 'Overlay', Icon: 'Icon', ProjectsSessionIndicator: 'Indicator', NativeShimmerText: 'NativeShimmerText',
     token: () => '#ffffff', createSessionTitleGeneratingSignal: () => () => false,
+    mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}), Haptics: { impact: vi.fn() },
     PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) },
     t: (key: string) => key, quiet: '', action: '', field: '', relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}),
     sessionWork: () => ({ running: new Set() }),
@@ -45,6 +46,7 @@ function mount(scope: string) {
     SessionListAnimatedRow: (props: { slotRef?: (node: unknown) => void; style?: () => Record<string, unknown>; children: unknown }) =>
       context.React.createElement('View', { ref: props.slotRef, style: props.style?.() }, props.children),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
+    showNativeActionSheet: vi.fn(async () => ({ action: null })),
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,
   });
@@ -71,7 +73,9 @@ describe('production group → SessionRow → touch owner → captured scope', (
     vi.useFakeTimers(); const f = mount(scope);
     invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(349);
     expect(invoke(f.body, 'onMoveShouldSetResponderCapture')).toBe(false); expect(f.reorder).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1); expect(invoke(f.body, 'onResponderGrant')).toBe(true); expect(f.scroll.dragging()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1); expect(f.scroll.dragging()).toBe(false);
+    invoke(f.body, 'onTouchMoveCapture', event(36)); await vi.advanceTimersByTimeAsync(0);
+    expect(invoke(f.body, 'onResponderGrant')).toBe(true); expect(f.scroll.dragging()).toBe(true);
     invoke(f.body, 'onResponderMove', event(96)); invoke(f.body, 'onResponderRelease', event(96, 0)); invoke(f.body, 'onTouchEndCapture', event(96, 0)); invoke(f.button, 'onPress');
     expect(f.reorder).toHaveBeenCalledExactlyOnceWith(scope, 'a', 'b', ['a', 'b', 'c']); expect(f.open).not.toHaveBeenCalled(); expect(f.viewed).not.toHaveBeenCalled(); expect(f.scroll.dragging()).toBe(false);
     invoke(f.button, 'onPress'); expect(f.open).toHaveBeenCalledOnce(); f.dispose();
@@ -83,7 +87,9 @@ describe('production group → SessionRow → touch owner → captured scope', (
   });
   it.each(['hide', 'retire', 'dispose', 'multitouch', 'layout', 'scrollstart', 'scope'])('cancels production %s without leaving root scrolling disabled', async reason => {
     vi.useFakeTimers(); const f = mount('/repo');
-    invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(350); invoke(f.body, 'onResponderMove', event(96));
+    invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(350);
+    invoke(f.body, 'onTouchMoveCapture', event(36)); await vi.advanceTimersByTimeAsync(0);
+    expect(f.scroll.dragging()).toBe(true); invoke(f.body, 'onResponderMove', event(96));
     if (reason === 'hide') f.hide(); if (reason === 'retire') f.retire(); if (reason === 'dispose') f.dispose();
     if (reason === 'multitouch') f.scroll.onTouchStartCapture(event(100, 2)); if (reason === 'layout') f.scroll.onContentLayout(); if (reason === 'scrollstart') f.scroll.onScrollDragStart();
     if (reason === 'scope') f.changeScope();
@@ -95,6 +101,8 @@ describe('production group → SessionRow → touch owner → captured scope', (
   it('keeps the menu button outside all drag touch handlers and cancels a held body when chosen', async () => {
     vi.useFakeTimers(); const f = mount('/repo');
     expect(f.menu.props.onTouchStartCapture).toBeUndefined(); invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(350);
+    invoke(f.body, 'onTouchMoveCapture', event(36)); await vi.advanceTimersByTimeAsync(0);
+    expect(f.scroll.dragging()).toBe(true);
     await invoke(f.menu, 'onPress'); expect(f.scroll.dragging()).toBe(false); expect(f.reorder).not.toHaveBeenCalled(); f.dispose();
   });
   it('closes a previously revealed swipe rail when body sorting activates and suppresses only one click', async () => {
@@ -103,7 +111,8 @@ describe('production group → SessionRow → touch owner → captured scope', (
     invoke(swipe, 'onPanResponderGrant');
     (swipe.props.onPanResponderMove as (event: null, g: { dx: number; dy: number }) => void)(null, { dx: -80, dy: 0 }); invoke(swipe, 'onPanResponderRelease');
     expect(f.leaves.some(leaf => leaf() === -112)).toBe(true);
-    invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(350); f.effects.forEach(work => work());
+    invoke(f.body, 'onTouchStartCapture', event(28)); await vi.advanceTimersByTimeAsync(350);
+    invoke(f.body, 'onTouchMoveCapture', event(36)); await vi.advanceTimersByTimeAsync(0); f.effects.forEach(work => work());
     expect(f.leaves.some(leaf => leaf() === -112)).toBe(false);
     invoke(f.body, 'onResponderMove', event(96)); invoke(f.body, 'onResponderRelease', event(96, 0)); invoke(f.button, 'onPress');
     expect(f.open).not.toHaveBeenCalled(); invoke(f.button, 'onPress'); expect(f.open).toHaveBeenCalledOnce(); f.dispose();

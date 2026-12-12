@@ -1,14 +1,15 @@
 /** About uses the serving Host's validated update plans; never commands or artifact URLs. */
+import { strictRecord } from './model';
 const aboutManagement = ['manual-global', 'manual-external', 'bundled', 'in-app', 'none'] as const;
 const aboutOperationStates = ['checking', 'downloading', 'installing', 'restarting', 'succeeded', 'failed'] as const;
 const resourceKeys = ['client', 'host', 'opencode', 'hostUpdate', 'diagnostics'] as const;
 type AboutManagement = typeof aboutManagement[number];
 type UpdateChannel = 'stable' | 'beta';
-export type AboutClient = { version: string | null; build: string | null; update: 'unsupported' };
+export type AboutClient = { version: string | null; build: string | null; update: 'supported' | 'unsupported' };
 export type AboutHost = { version: string | null };
 export type AboutOpenCode = { version: string | null; management: AboutManagement | null; canManage: boolean | null };
 type AboutUpdatePlan = { version: string; kind: 'ota' | 'installer' | 'cli-package'; planId: string; rollback: boolean; restartRequired: boolean; releaseNotes: string | null };
-type AboutUpdateOperation = { id: string; status: typeof aboutOperationStates[number]; version: string; channel: UpdateChannel; kind: AboutUpdatePlan['kind']; progress: number | null };
+type AboutUpdateOperation = { id: string; status: typeof aboutOperationStates[number]; version: string; channel: UpdateChannel; kind: AboutUpdatePlan['kind']; progress: number | null; releaseNotes?: string | null };
 export type AboutHostUpdate = { supported: boolean; currentVersion: string | null; available: boolean | null; availableVersion: string | null; operation: typeof aboutOperationStates[number] | null; checkFailed: boolean; serverId?: string; channel?: UpdateChannel; plan?: AboutUpdatePlan | null; task?: AboutUpdateOperation | null };
 type AboutDiagnostics = { enabled: boolean; mode: 'event-recorder' };
 export type AboutResource<T> = { value: T | null; status: 'unknown' | 'ready' | 'failed'; refreshing: boolean };
@@ -20,12 +21,12 @@ export type AboutState = {
   updateBusy: boolean; updateConfirm: AboutHostUpdate | null; updateFailed: boolean; updateUncertain: boolean;
 };
 
-const object = (value: unknown): Record<string, unknown> => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('about_invalid_snapshot'); return value as Record<string, unknown>; };
+const object = (value: unknown) => strictRecord(value, 'about_invalid_snapshot');
 /** Opaque strings (URLs, paths, exception messages) never become diagnostic versions. */
 export const aboutVersion = (v: unknown): string | null => typeof v === 'string' && v.trim().length <= 96 && /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v.trim()) ? v.trim() : null;
 export const aboutBuild = (v: unknown): string | null => typeof v === 'string' && v.trim() === v && /^\d{1,18}(?:\.\d{1,6}){0,2}$/.test(v) ? v : null;
 export const parseAboutHost = (value: unknown): AboutHost => ({ version: aboutVersion(object(value).yuriVersion) });
-export const parseAboutClient = (value: unknown): AboutClient => { const r = object(value); if (r.schemaVersion !== 1 || object(r.updates).status !== 'unsupported') throw new Error('about_invalid_metadata'); return { version: aboutVersion(r.version), build: aboutBuild(r.build), update: 'unsupported' }; };
+export const parseAboutClient = (value: unknown): AboutClient => { const r = object(value), update = object(r.updates).status; if (r.schemaVersion !== 1 || (update !== 'supported' && update !== 'unsupported')) throw new Error('about_invalid_metadata'); return { version: aboutVersion(r.version), build: aboutBuild(r.build), update }; };
 export const parseAboutOpenCode = (value: unknown): AboutOpenCode => { const r = object(value); return { version: aboutVersion(r.serveVersion) ?? aboutVersion(r.currentVersion), management: aboutManagement.find(e => e === r.management) ?? null, canManage: typeof r.canManage === 'boolean' ? r.canManage : null }; };
 const parseAboutUpdateOperation = (value: unknown): AboutUpdateOperation => {
   const r = object(value), status = aboutOperationStates.find(s => s === r.status), version = aboutVersion(r.version);
@@ -85,7 +86,20 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
     patch({ [key]: { ...state[key], refreshing: true } } as Partial<AboutState>, guard);
     try {
       let value = parse(await read(d));
-      if (key === 'hostUpdate') { const u = value as AboutHostUpdate, prev = state.hostUpdate.value; if (u.checkFailed && !u.task && aboutUpdateActive(prev)) value = { ...u, operation: prev?.operation ?? null, task: prev?.task } as typeof value; }
+      if (key === 'hostUpdate') {
+        const u = value as AboutHostUpdate, prev = state.hostUpdate.value;
+        if (prev?.serverId === u.serverId && prev?.task) {
+          const last = prev.task, task = u.task;
+          if (u.checkFailed && !task && aboutUpdateActive(prev)) {
+            value = { ...u, operation: prev.operation, task: last } as typeof value;
+          } else if (task && task.id === last.id && task.version === last.version && task.channel === last.channel && task.kind === last.kind) {
+            task.releaseNotes = last.releaseNotes;
+            if (task.status === 'downloading' && last.status === 'downloading' && last.progress != null) {
+              task.progress = Math.max(last.progress, task.progress ?? 0);
+            }
+          }
+        }
+      }
       patch({ [key]: { value, status: 'ready', refreshing: false } } as Partial<AboutState>, guard);
     } catch (failure) {
       const code = failure && typeof failure === 'object' && 'status' in failure ? failure.status : null;
@@ -102,7 +116,7 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
 
   return {
     state: () => state, client, host, opencode, hostUpdate, diagnostics,
-    refresh: () => Promise.all([client(), host(), opencode(), hostUpdate(), diagnostics()]),
+    refresh: (includeHostUpdate = true) => Promise.all([client(), host(), opencode(), diagnostics(), ...(includeHostUpdate ? [hostUpdate()] : [])]),
     dispose: () => { alive = false; },
     replaceLane(next: AboutDependencies) {
       laneGen++; deps = next;
@@ -144,6 +158,7 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
         if (!g()) return;
         const task = parseAboutUpdateOperation(result.operation);
         if (task.version !== captured.plan.version || task.channel !== captured.channel || task.kind !== captured.plan.kind) throw new Error('about_unexpected_task');
+        task.releaseNotes = captured.plan.releaseNotes;
         patch({ hostUpdate: { value: { ...captured, task, operation: task.status, plan: null }, status: 'ready', refreshing: false }, updateUncertain: false }, g);
       } catch {
         // Lost POST response may already have admitted work. Never auto-replay it.

@@ -1,5 +1,6 @@
-import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
-import { AlertDialog, Button, Input, type InputProps, type SelectItem } from 'nsh/base';
+import { cleanup, colorScheme, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, token, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
+import { AlertDialog, Button, Editor, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
 import { NativeSelect as Select, type NativeSelectProps } from './native-select';
@@ -256,13 +257,13 @@ export function resolveSettingsPalette(input: { dark: boolean; theme?: Theme | n
 }
 
 const readToken = (name: string): string | undefined => { try { const v = token(name as Parameters<typeof token>[0]); return typeof v === 'string' && v.trim() ? v : undefined; } catch { return undefined; } };
-const readDark = (): boolean => { try { return typeof colorScheme === 'function' ? colorScheme() === 'dark' : false; } catch { return false; } };
+const readDark = (): boolean => { try { return (nativeAppearance?.desktop?.()?.scheme() ?? colorScheme()) === 'dark'; } catch { return false; } };
 
 export function settingsPalette(dark = readDark()): SettingsPalette {
   const webTheme = nativeAppearance?.current?.()?.webTheme?.[dark ? 'dark' : 'light'];
   // Use live semantic tokens only when the requested scheme matches the active colorScheme;
   // otherwise resolve directly from the requested variant's theme or fallback defaults.
-  const tokens = dark === readDark() ? { background: readToken('background'), foreground: readToken('foreground'), card: readToken('card'), muted: readToken('muted'), mutedForeground: readToken('muted-foreground') } : undefined;
+  const tokens = dark === readDark() && !nativeAppearance?.desktop ? { background: readToken('background'), foreground: readToken('foreground'), card: readToken('card'), muted: readToken('muted'), mutedForeground: readToken('muted-foreground') } : undefined;
   return resolveSettingsPalette({ dark, theme: webTheme, tokens });
 }
 
@@ -299,7 +300,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
   return {
     height: 44, borderRadius: 22, paddingHorizontal: 14, gap: 8, borderWidth: 0.5,
     backgroundColor: platform.os === 'android' ? palette.androidSearchFill : palette.searchFill, borderColor: palette.searchBorder,
-    ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, backdropFilter: 'blur(20px) saturate(180%)',
+    ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, ...(platform.os === 'macos' && !hasMacGlass() ? {} : { backdropFilter: 'blur(20px) saturate(180%)' }),
       boxShadow: dark ? 'inset 0 1px 0 rgba(255, 255, 255, 0.14)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 14px -4px rgba(0, 0, 0, 0.06)' }),
     ...(focused ? { outlineColor: token('ring'), outlineWidth: 2 } : {}),
   };
@@ -307,6 +308,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
 
 /** iOS 26 gradient squircle tile palette for every Settings destination. */
 export const SETTINGS_ICON_TONES: Readonly<Record<string, readonly [string, string]>> = {
+  general: ['#6366F1', '#4F46E5'], opencode: ['#0EA5E9', '#0284C7'],
   instances: ['#3498FF', '#007AFF'], 'usage-insights': ['#34C759', '#1FA849'], appearance: ['#6366F1', '#4F46E5'], chat: ['#38BDF8', '#0284C7'],
   notifications: ['#FF5E57', '#FF3B30'], sessions: ['#2DD4BF', '#0D9488'], 'archived-sessions': ['#94A3B8', '#64748B'], 'summary-ai': ['#A855F7', '#7E22CE'],
   projects: ['#3B82F6', '#1D4ED8'], git: ['#FB923C', '#EA580C'], providers: ['#06B6D4', '#0284C7'], agents: ['#8B5CF6', '#6D28D9'],
@@ -427,13 +429,19 @@ export function settingsPageContent(bottomInset = 0) {
       paddingBottom: page.paddingBottom + bottomInset,
     };
   }
-  return { ...page, paddingTop: page.paddingTop + androidNavigationHeaderTopInset(), paddingBottom: page.paddingBottom + bottomInset };
+  const androidHeaderInset = androidNavigationHeaderTopInset();
+  const safeBottom = typeof safeArea === 'function' ? safeArea().bottom : 0;
+  return {
+    ...page,
+    paddingTop: androidHeaderInset > 0 ? androidHeaderInset + 4 : page.paddingTop,
+    paddingBottom: page.paddingBottom + Math.max(bottomInset, safeBottom),
+  };
 }
 
 // NSH's resolved color tokens are #rrggbbaa. CSS's sRGB mix premultiplies alpha;
 // the transparent case is also used by the Web card border and row dividers.
-const settingsBorder = (divider = false) => withAlpha(token('foreground'), colorScheme() === 'dark' ? (divider ? .02 : .03) : (divider ? .06 : .08));
-const settingsInteraction = () => nativeAppearance.current()?.webTheme?.[colorScheme()].colors.interactive.hover ?? token('accent');
+const settingsBorder = (divider = false) => withAlpha(isDesktop() ? desktopPalette().foreground : token('foreground'), readDark() ? (divider ? .02 : .03) : (divider ? .06 : .08));
+const settingsInteraction = () => nativeAppearance.current()?.webTheme?.[readDark() ? 'dark' : 'light'].colors.interactive.hover ?? token('accent');
 
 export function settingsType(role: 'section' | 'label' | 'helper', label?: string): TextStyle {
   const { fontFamily, fontSize } = nativeChatTextStyle('uiLabel');
@@ -444,7 +452,7 @@ export function settingsType(role: 'section' | 'label' | 'helper', label?: strin
 
 /** A non-sticky action header inside the owning editor's Scroll. */
 export function SettingsActionHeader(props: { children?: JSX.Element; actions: JSX.Element; section?: boolean; testID?: string }) {
-  return <View testID={props.testID} class="flex-row items-center justify-between" style={{ ...nativeDensity().settings.actionHeader, ...(props.section ? { paddingVertical: 0 } : {}) }}>
+  return <View testID={props.testID} class="flex-row items-center justify-between" style={{ ...nativeDensity().settings.actionHeader, ...(props.section ? { paddingVertical: 0, paddingBottom: isDesktop() ? 4 : 0 } : {}) }}>
     <View class="flex-1 min-w-0">{props.children}</View>
     <View class="flex-row flex-wrap items-center justify-end" style={nativeDensity().settings.actionCluster}>{props.actions}</View>
   </View>;
@@ -462,19 +470,20 @@ export function SettingsGroup(props: { children?: JSX.Element; testID?: string; 
 type SettingsRowProps = { label?: string; description?: string; children?: JSX.Element; footer?: JSX.Element; layout?: 'inline' | 'stacked' | 'flush'; separated?: boolean; dividerInset?: number; testID?: string };
 
 /** Padding, copy/value layout and the optional inter-row divider belong here. */
-export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => void; labelDisabled?: boolean; labelPressed?: boolean; accessibilityLabel?: string }) {
+export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => void; labelDisabled?: boolean; labelPressed?: boolean; rowHighlight?: boolean; accessibilityLabel?: string }) {
   const inline = () => !props.layout || props.layout === 'inline', hasCopy = () => !!props.label || !!props.description;
   const compactMasterRow = () => isDesktop() && settingsCompactPane?.() === true;
+  const highlightRow = () => isDesktop() && !!props.onLabelPress && props.rowHighlight !== false;
   const rowStyle = () => ({
     ...(props.layout === 'flush' ? {} : nativeDensity().settings.row),
-    ...(isDesktop() && props.onLabelPress && props.labelPressed ? { backgroundColor: settingsInteraction() } : {}),
+    ...(highlightRow() && props.labelPressed ? { backgroundColor: settingsInteraction() } : {}),
   });
   const copy = () => <View class="flex-col min-w-0" style={nativeDensity().settings.rowCopy}>
     <If when={!!props.label}><Text style={{ ...settingsType('label'), color: settingsPalette().label, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.label}</Text></If>
     <If when={!!props.description}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.description}</Text></If>
   </View>;
   return <View testID={props.testID} class="flex-col min-w-0 relative" style={rowStyle()}
-    hoverStyle={isDesktop() && props.onLabelPress && !props.labelDisabled ? { backgroundColor: settingsInteraction() } : undefined}>
+    hoverStyle={highlightRow() && !props.labelDisabled ? { backgroundColor: settingsInteraction() } : undefined}>
     <If when={!!props.separated}><View accessible={false} style={{ position: 'absolute', top: 0, left: props.dividerInset ?? (isDesktop() ? 0 : nativeDensity().settings.dividerInset), right: 0, height: nativeDensity().settings.dividerWidth, backgroundColor: settingsPalette().divider, pointerEvents: 'none' }} /></If>
     <View class={inline() ? 'flex-row items-center min-w-0' : 'flex-col min-w-0'} style={inline() ? nativeDensity().settings.rowColumns : nativeDensity().settings.rowValue}>
       <If when={hasCopy()}><View class={inline() ? 'flex-1 min-w-0' : 'min-w-0'}>
@@ -547,8 +556,9 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
           {...props}
           class="flex-1 min-w-0 bg-transparent text-foreground"
           style={{
-            ...settingsType('label'),
-            fontSize: 13,
+              ...settingsType('label'),
+              color: desktopPalette().foreground,
+              fontSize: 13,
             lineHeight: 18,
             height: 26,
             paddingHorizontal: 0,
@@ -571,6 +581,7 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
   }
   const appearance = () => ({
     ...settingsType('label'), ...(props.multiline ? nativeDensity().settings.multiline : nativeDensity().settings.control),
+    ...(isDesktop() ? { color: desktopPalette().foreground } : {}),
     width: props.multiline || props.fullWidth ? '100%' as const : nativeDensity().settings.inputWidth, maxWidth: '100%' as const,
     textAlign: props.multiline ? 'left' as const : 'right' as const, ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
     borderWidth: 1, borderColor: (props.bordered ?? (!props.multiline && !!props.placeholder && !props.value)) ? settingsBorder() : 'transparent', ...props.inputStyle,
@@ -590,6 +601,99 @@ export function SettingsInputRow(props: { label?: string; description?: string; 
     <SettingsTextInput testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityDescription={props.accessibilityDescription} value={props.value} placeholder={props.placeholder} disabled={props.disabled} multiline={props.multiline} masked={props.masked} fullWidth={props.fullWidth} bordered={props.bordered} keyboardType={props.keyboardType} inputStyle={props.inputStyle} suffix={props.suffix} autoCapitalize="none" autoCorrect={false} onChange={props.onChange} />
     {props.children}
   </SettingsRow>;
+}
+
+/** Share the syntax editor across platforms, falling back only on hosts without Editor. */
+export function SettingsCodeEditor(props: {
+  testID?: string;
+  accessibilityLabel?: string;
+  value: string;
+  placeholder?: string;
+  language?: string;
+  disabled?: boolean;
+  minRows?: number;
+  maxRows?: number;
+  maxHeight?: number;
+  lineNumbers?: boolean;
+  variant?: 'flush' | 'inset';
+  fontFamily?: string;
+  fontSize?: number;
+  lineHeight?: number;
+  onChange: (value: string) => void;
+}) {
+  const codeStyle = () => nativeChatTextStyle('code');
+  const fontFamily = () => props.fontFamily ?? codeStyle().fontFamily;
+  const fontSize = () => props.fontSize ?? codeStyle().fontSize ?? 13;
+  const lineHeight = () => props.lineHeight ?? codeStyle().lineHeight ?? Math.round(fontSize() * 1.5);
+  const dark = () => readDark();
+  const inset = () => (props.variant ?? 'inset') === 'inset';
+  const containerStyle = (): ViewStyle => ({
+    width: '100%',
+    overflow: 'hidden',
+    backgroundColor: inset()
+      ? (dark() ? 'rgba(0, 0, 0, 0.22)' : 'rgba(15, 23, 42, 0.028)')
+      : (dark() ? 'rgba(0, 0, 0, 0.14)' : 'rgba(15, 23, 42, 0.02)'),
+    paddingVertical: inset() ? 6 : 8,
+    paddingHorizontal: inset() ? 4 : 6,
+    ...(inset()
+      ? {
+          borderRadius: 10,
+          borderWidth: 0.5,
+          borderColor: dark() ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.09)',
+          ...(platform.os === 'macos' ? { borderCurve: 'continuous' as const } : {}),
+        }
+      : {}),
+    ...(props.disabled ? { opacity: 0.6 } : {}),
+  });
+  return (
+    <If
+      when={typeof Editor !== 'undefined'}
+      else={() => (
+        <SettingsTextInput
+          testID={props.testID}
+          accessibilityLabel={props.accessibilityLabel}
+          placeholder={props.placeholder}
+          value={props.value}
+          multiline
+          fullWidth
+          disabled={props.disabled}
+          inputStyle={{ fontFamily: fontFamily(), ...(props.fontSize !== undefined ? { fontSize: props.fontSize } : {}), ...(props.lineHeight !== undefined ? { lineHeight: props.lineHeight } : {}) }}
+          autoCapitalize="none"
+          autoCorrect={false}
+          onChange={props.onChange}
+        />
+      )}
+    >
+      <View style={containerStyle()}>
+        <Editor
+          testID={props.testID}
+          accessibilityLabel={props.accessibilityLabel}
+          value={props.value}
+          placeholder={props.placeholder}
+          language={props.language ?? 'markdown'}
+          readOnly={props.disabled}
+          softWrap
+          lineNumbers={props.lineNumbers ?? true}
+          folding={false}
+          completion={false}
+          indentGuides={false}
+          scrollBeyondLastLine={false}
+          scrollbarInset={{ top: 4, bottom: 4, right: 4 }}
+          minRows={props.minRows ?? 4}
+          maxRows={props.maxRows ?? 12}
+          fontFamily={fontFamily()}
+          fontSize={fontSize()}
+          lineHeight={lineHeight()}
+          style={{ width: '100%', backgroundColor: 'transparent', ...(props.maxHeight !== undefined ? { maxHeight: props.maxHeight } : {}) }}
+          styles={{
+            gutter: { backgroundColor: 'transparent' },
+            activeLine: { backgroundColor: dark() ? 'rgba(255, 255, 255, 0.035)' : 'rgba(15, 23, 42, 0.035)' },
+          }}
+          onChange={e => { if (!props.disabled) props.onChange(e.value); }}
+        />
+      </View>
+    </If>
+  );
 }
 
 export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
@@ -683,7 +787,7 @@ export function SettingsSwitch(props: SettingsSwitchProps) {
 
 export function SettingsToggleRow(props: Omit<SettingsSwitchProps, 'accessibilityLabel'> & { label: string; accessibilityLabel?: string; description?: string; separated?: boolean }) {
   return <SettingsRow label={props.label} description={props.description} separated={props.separated} accessibilityLabel={props.accessibilityLabel}
-    labelDisabled={props.disabled} labelPressed={props.checked} onLabelPress={() => { if (!props.disabled) props.onChange(!props.checked); }}>
+    labelDisabled={props.disabled} labelPressed={props.checked} rowHighlight={false} onLabelPress={() => { if (!props.disabled) props.onChange(!props.checked); }}>
     <SettingsSwitch checked={props.checked} onChange={props.onChange} disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? props.label} testID={props.testID} />
   </SettingsRow>;
 }

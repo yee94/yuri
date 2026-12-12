@@ -70,10 +70,32 @@ export function NativeSelect(props: NativeSelectProps) {
         itemClass={
           props.itemClass ??
           (desktop
-            ? 'min-h-8 px-2.5 py-1.5 rounded-lg text-sm text-foreground flex-row items-center hover:bg-accent selected:bg-accent disabled:opacity-40'
+            ? 'group min-h-8 px-2.5 py-1.5 rounded-lg text-sm text-foreground flex-row items-center hover:bg-foreground/8 focus:bg-foreground/8 selected:bg-foreground/15 selected:font-medium disabled:opacity-40'
             : undefined)
         }
-        itemStyle={[...nativeSheetSpacing(props.itemClass, nativeDensity()), props.itemStyle]}
+        itemStyle={[
+          desktop ? { marginBottom: 4 } : undefined,
+          ...nativeSheetSpacing(props.itemClass, nativeDensity()),
+          props.itemStyle,
+        ]}
+        renderItem={
+          props.renderItem ??
+          (desktop
+            ? entry => (
+                <View class="flex-row items-center gap-2 flex-1 min-w-0 pr-3">
+                  <Text
+                    class="text-sm text-foreground flex-1 group-selected:font-medium"
+                    style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}
+                  >
+                    {entry.title}
+                  </Text>
+                  <View class="opacity-0 group-selected:opacity-100 shrink-0">
+                    <Icon name="check" size={14} color={token('foreground')} />
+                  </View>
+                </View>
+              )
+            : undefined)
+        }
       />
     );
   }
@@ -248,7 +270,7 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
     <If when={!desktop && !!props.accessibilityLabel}><Text class="text-base font-semibold text-foreground">{props.accessibilityLabel}</Text></If>
     <If when={props.searchable}><NativeSheetSearch testID={props.searchTestID ?? undefined} value={search()} onChange={e => changeSearch(e.value)} onCompositionChange={e => composing.set(e.composing)} onClear={() => changeSearch('')} accessibilityLabel={props.searchAccessibilityLabel ?? props.accessibilityLabel ?? undefined} placeholder={props.searchPlaceholder ?? props.accessibilityLabel ?? undefined} class={props.searchClass ?? (desktop ? 'h-8 px-2.5 rounded-lg text-sm text-foreground' : undefined)} style={desktop ? [{ borderWidth: 0, borderRadius: 8, backgroundColor: desktopGlassInsetFill() }, props.searchStyle] : props.searchStyle} /></If>
     {props.listHeader}{results().notice}
-    <List role="listbox" ref={node => { list = node; }} estimatedItemSize={desktop ? 32 : nativeDensity().select.item.minHeight} viewabilityConfig={selectListViewabilityConfig} onViewableItemsChange={handleViewableItemsChange} class={`flex-1 ${desktop ? stripDesktopSurfaceClasses(props.listClass) ?? '' : props.listClass ?? ''}`} style={[android || desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
+    <List role="listbox" ref={node => { list = node; }} estimatedItemSize={desktop ? 36 : nativeDensity().select.item.minHeight} viewabilityConfig={selectListViewabilityConfig} onViewableItemsChange={handleViewableItemsChange} class={`flex-1 ${desktop ? stripDesktopSurfaceClasses(props.listClass) ?? '' : props.listClass ?? ''}`} style={[android || desktop ? { backgroundColor: 'transparent' } : undefined, props.listStyle, android && entries().length === 0 ? { display: 'none' } : undefined]} contentInset={{ bottom: bottomInset() }} each={entries()} keyExtractor={i => i.value} keyboardDismissMode="interactive">
       {entry => {
         const isSelected = computed(() => options.value() === entry().value);
         const isHighlighted = computed(() => highlighted() === entry().value);
@@ -261,6 +283,7 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
             desktop
               ? {
                   minHeight: 32,
+                  marginBottom: 4,
                   paddingHorizontal: 10,
                   backgroundColor: isSelected() ? desktopGlassActiveFill() : 'transparent',
                 }
@@ -270,7 +293,7 @@ function NativeSelectContent(options: { props: NativeSelectProps; value: () => s
             isHighlighted() ? { backgroundColor: desktop ? desktopGlassHoverFill() : token('accent') } : null,
           ]}
           accessibilityLabel={entry().title} onPress={() => { if (options.active()) options.select(entry().value); }}>
-          {props.renderItem ? props.renderItem(entry()) : <View class={desktop ? 'flex-row items-center gap-1.5 flex-1 min-w-0' : 'flex-row items-center gap-2'} style={nativeDensity().select.label}><Text class={desktop ? 'text-sm text-foreground flex-1' : 'text-foreground flex-1'} style={desktop ? { numberOfLines: 1, textOverflow: 'ellipsis' } : undefined}>{entry().title}</Text><If when={isSelected()}><Icon name="check" size={desktop ? 14 : 18} /></If></View>}
+          {props.renderItem ? props.renderItem(entry()) : <View class={desktop ? 'flex-row items-center gap-1.5 flex-1 min-w-0 pr-3' : 'flex-row items-center gap-2'} style={nativeDensity().select.label}><Text class={desktop ? 'text-sm text-foreground flex-1' : 'text-foreground flex-1'} style={desktop ? { numberOfLines: 1, textOverflow: 'ellipsis', fontWeight: isSelected() ? '500' : '400' } : undefined}>{entry().title}</Text><If when={isSelected()}><Icon name="check" size={desktop ? 14 : 18} /></If></View>}
         </Button>
       </View>;
       }}

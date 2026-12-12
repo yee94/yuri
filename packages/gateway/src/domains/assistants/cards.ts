@@ -49,9 +49,11 @@ const parseAssistantCard = (value: Loose) => {
 
 const parseScheduleCard = (value: Loose) => {
   const taskID = string(value.taskID);
-  const projectID = string(value.projectID);
+  // An empty projectID identifies a global (projectless) script task.
+  if (typeof value.projectID !== 'string') return null;
+  const projectID = value.projectID.trim();
   const name = string(value.name);
-  if (!taskID || !projectID || !name) return null;
+  if (!taskID || !name || (!projectID && value.projectID !== '')) return null;
   return {
     type: 'card',
     cardType: 'schedule',
@@ -165,8 +167,8 @@ export function createAssistantCardPart(input: Loose) {
 }
 
 export function createScheduleCardPart(input: Loose) {
-  if (!string(input?.taskID) || !string(input?.projectID)) {
-    const error: Loose = new Error('taskID and projectID are required');
+  if (!string(input?.taskID) || typeof input?.projectID !== 'string') {
+    const error: Loose = new Error('taskID and projectID (empty for a global task) are required');
     error.code = 'validation_error';
     throw error;
   }

@@ -1,10 +1,11 @@
+import { shake } from 'radashi';
 import { record, text } from './model';
 import { settingsObject, settingsRows } from './settings-protocol';
 
 export const DEFAULT_PAIRING_RELAY_URL = 'wss://relay.useyuri.top/ws';
 export const PAIRING_RELAY_URL_STORAGE_KEY = 'yuri.pairing.relayUrl.v1';
 export const RELEASES_URL = 'https://github.com/yee94/yuri/releases';
-export const SELF_HOSTED_RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-server';
+export const SELF_HOSTED_RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-native';
 
 export type PairingTransportMode = 'relay' | 'lan' | 'local';
 
@@ -138,14 +139,14 @@ export function buildCreatePairingRequest(input: {
 
   return {
     ok: true,
-    body: {
+    body: shake({
       ...(typedLabel ? { label: typedLabel } : {}),
       allowedClientKinds: ['mobile', 'desktop'],
-      ...(serverUrl ? { serverUrl } : {}),
+      serverUrl: serverUrl || undefined,
       includeRelay,
       includeDirect,
-      ...(relayUrl ? { relayUrl } : {}),
-    },
+      relayUrl: relayUrl || undefined,
+    }),
   };
 }
 

@@ -1,4 +1,4 @@
-export type UsageAnalyticsRange = '24h' | '7d' | '30d' | '90d' | 'all';
+export type UsageAnalyticsRange = 'today' | '24h' | '7d' | '30d' | '90d' | 'all';
 export type UsageAnalyticsGroupBy = 'total' | 'provider' | 'model' | 'project';
 export type UsageAnalyticsCurrency = 'USD' | 'CNY';
 

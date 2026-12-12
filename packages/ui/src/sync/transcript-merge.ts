@@ -38,6 +38,7 @@ import {
   type TranscriptCommandResult,
   type TranscriptTransportPage,
 } from "./transcript-repository"
+import { sum } from 'radashi'
 
 // ---------------------------------------------------------------------------
 // Canonical page model
@@ -223,7 +224,7 @@ export function boundaryFromTranscriptData(
 ): SessionHistoryBoundary {
   if (!data || data.pages.length === 0) return UNKNOWN_SESSION_HISTORY_BOUNDARY
   const first = data.pages[0]!
-  const loadedTurns = data.pages.reduce((sum, page) => sum + page.turnCount, 0)
+  const loadedTurns = sum(data.pages, (page) => page.turnCount)
   if (first.complete) {
     return { kind: "exhausted", loadedTurns }
   }
@@ -1667,7 +1668,7 @@ export function shareSessionTranscriptData(
         records: newData.pages.flatMap(page => transportFromTranscriptPage(page).records),
         cursor: newData.pages[0]?.cursor ?? undefined,
         complete: newData.pages[0]?.complete ?? false,
-        turnCount: newData.pages.reduce((count, page) => count + page.turnCount, 0),
+        turnCount: sum(newData.pages, (page) => page.turnCount),
       },
       liveRevision: Math.max(...newData.pages.map(page => page.sync.liveRevision)),
     }).data ?? shared

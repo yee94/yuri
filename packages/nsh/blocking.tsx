@@ -4,6 +4,7 @@ import type { ToastMessage } from './error-notice';
 import { t } from './i18n';
 import { createActive, createStore } from './kit';
 import { list, record, text, type FormAnswer, type Row } from './model';
+import { PermissionCard } from './permission-card';
 import { QuestionCard } from './question-card';
 import { observeQuestionAutoReplies } from './question-delegate';
 import { isQuestionForm } from './question-model';
@@ -167,43 +168,6 @@ function FormRequest(props: { item: RequestRow; scope: Scope }) {
   </RequestShell>;
 }
 
-// Show each metadata leaf by its path, rather than dumping a JSON envelope.
-function details(value: unknown, path = ''): { key: string; value: string }[] {
-  if (value === null || scalar(value)) return [{ key: path, value: String(value) }];
-  if (Array.isArray(value)) return value.flatMap((item, i) => details(item, `${path}[${i}]`));
-  return Object.entries(record(value)).flatMap(([k, item]) => details(item, path ? `${path}.${k}` : k));
-}
-
-function PermissionSection(props: { label: string; lines?: string[]; items?: { key: string; value: string }[]; compact?: boolean }) {
-  const desktop = isDesktop();
-  const valueClass = props.compact || desktop ? 'text-xs text-foreground' : 'text-sm text-foreground';
-  return <If when={(props.lines?.length ?? 0) > 0 || (props.items?.length ?? 0) > 0}>
-    <Text class="text-xs text-muted-foreground">{props.label}</Text>
-    <If when={!!props.lines}><Each of={props.lines!}>{line => <Text class={valueClass}>{line()}</Text>}</Each></If>
-    <If when={!!props.items}><Each of={props.items!} key={i => i.key}>{i => <View class="gap-1"><Text class="text-xs text-muted-foreground">{i().key}</Text><Text class={valueClass}>{i().value}</Text></View>}</Each></If>
-  </If>;
-}
-
-const permissionDecisions = [{ decision: 'once', label: 'chat.permissionRequest.actions.once' }, { decision: 'always', label: 'chat.permissionRequest.actions.always' }, { decision: 'reject', label: 'chat.permissionRequest.actions.reject' }] as const;
-
-function PermissionRequest(props: { item: RequestRow; scope: Scope }) {
-  const desktop = isDesktop();
-  const [state, setState] = createStore({ message: '', failure: '' });
-  const reply = (decision: 'once' | 'always' | 'reject') => {
-    const requestID = text(props.item().id), note = state.message();
-    setState('failure', '');
-    void props.scope.perform(() => props.scope.chat.replyPermission(requestID, decision, note || undefined), v => setState('failure', v));
-  };
-  return <RequestShell title={t('chat.permissionRequest.required')} failure={state.failure} actions={permissionDecisions.map(e => ({ label: t(e.label), disabled: props.scope.disabled, onPress: () => reply(e.decision) }))}>
-    <Text class={desktop ? 'text-xs text-foreground' : 'text-sm text-foreground'}>{t('chat.permissionCard.action')} {text(props.item().action) || text(props.item().permission) || t('chat.permissionToast.permissionFallback')}</Text>
-    <PermissionSection label={t('chat.permissionCard.patterns')} lines={strings(props.item().resources ?? props.item().patterns)} />
-    <PermissionSection label={t('chat.permissionCard.alwaysAgree')} lines={strings(props.item().save ?? props.item().always)} />
-    <PermissionSection label={t('chat.permissionCard.details')} items={details(props.item().metadata)} />
-    <PermissionSection label={t('chat.permissionCard.request')} items={details(props.item().source ?? props.item().tool)} compact />
-    <Input class={inputClass()} multiline value={state.message()} disabled={props.scope.disabled()} onChange={e => setState('message', e.value)} placeholder={t('chat.questionCard.yourAnswer')} accessibilityLabel={t('chat.questionCard.yourAnswer')} />
-  </RequestShell>;
-}
-
 export function BlockingRequests(props: {
   chat: ReturnType<typeof createChat>;
   /** Host automatic answering applies to local chats; remote chats keep manual answers only, as on Web. */
@@ -238,7 +202,7 @@ export function BlockingRequests(props: {
   return <If when={chat.permissions().length > 0 || questions().length > 0 || generic().length > 0}>
     <View testID="blocking-requests" class={isDesktop() ? 'pb-1 gap-2' : 'px-3 pb-1 gap-3'}>
       <Each of={questions()} key={itemKey}>{item => <QuestionCard item={item} scope={scope} />}</Each>
-      <Each of={chat.permissions()} key={itemKey}>{item => <PermissionRequest item={item} scope={scope} />}</Each>
+      <Each of={chat.permissions()} key={itemKey}>{item => <PermissionCard item={item} scope={scope} />}</Each>
       <Each of={generic()} key={itemKey}>{item => <FormRequest item={item} scope={scope} />}</Each>
     </View>
   </If>;

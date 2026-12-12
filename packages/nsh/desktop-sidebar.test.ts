@@ -5,10 +5,15 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
+import {
+  createDesktopDoubleClickDetector,
+  recordDesktopPressDoubleClick,
+} from './desktop-double-click-core';
 import { record, sessionActivityAt, text, type Session } from './model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const sidebarSource = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
+const rowsSource = readFileSync(path.join(root, 'desktop-sidebar-rows.tsx'), 'utf8');
 
 function extractPartitionHelpers(): {
   partitionDesktopTaskSessions: (input: {
@@ -244,6 +249,93 @@ describe('desktop sidebar brand parity with Electron SidebarBrandMark', () => {
   });
 });
 
+function extractDesktopTitleBarInsetHelpers(): {
+  resolveTitleBarLeftInset: (params: {
+    isMac: boolean;
+    isDesktopAvailable: boolean;
+    zoomFactor: number;
+    titleBarLeft: number;
+    windowMode?: string | null;
+  }) => number;
+  resolveSidebarTopBarPaddingLeft: (params: {
+    isMac: boolean;
+    leftInset: number;
+  }) => number;
+} {
+  const titlebarSource = readFileSync(path.join(root, 'desktop-titlebar.tsx'), 'utf8');
+  const start = titlebarSource.indexOf('const DESKTOP_DEFAULT_LEFT_INSET =');
+  const end = titlebarSource.indexOf('\nfunction titleBarLeftInset(): number {', start);
+  if (start < 0 || end < 0) throw new Error('Desktop titlebar inset helpers not found');
+  const snippet = `${titlebarSource.slice(start, end)}\nexports.resolveTitleBarLeftInset = resolveTitleBarLeftInset;\nexports.resolveSidebarTopBarPaddingLeft = resolveSidebarTopBarPaddingLeft;`;
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractDesktopTitleBarInsetHelpers>;
+}
+
+const { resolveTitleBarLeftInset, resolveSidebarTopBarPaddingLeft } = extractDesktopTitleBarInsetHelpers();
+
+describe('desktop sidebar topbar fullscreen left alignment', () => {
+  it('clears macOS traffic lights when windowed or when fullscreen temporarily reveals them, and aligns flush left in fullscreen', () => {
+    // Windowed macOS with native traffic lights reported
+    const windowedInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 76,
+      windowMode: 'normal',
+    });
+    expect(windowedInset).toBe(84);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: windowedInset })).toBe(68);
+
+    // Initial macOS windowed frame before AppKit reports titleBar/windowState
+    const initialInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: null,
+    });
+    expect(initialInset).toBe(78);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: initialInset })).toBe(62);
+
+    // macOS fullscreen without traffic lights: flush left aligned with sidebar nav icons (16 + 4 === 12 + 8 === 20)
+    const fullscreenInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: 'fullScreen',
+    });
+    expect(fullscreenInset).toBe(12);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: fullscreenInset })).toBe(16);
+
+    // macOS fullscreen when pointer reveals notch traffic lights in app title bar
+    const fullscreenRevealedInset = resolveTitleBarLeftInset({
+      isMac: true,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 76,
+      windowMode: 'fullScreen',
+    });
+    expect(fullscreenRevealedInset).toBe(84);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: true, leftInset: fullscreenRevealedInset })).toBe(68);
+
+    // Windows keeps compact left inset in both windowed and fullscreen modes
+    const winInset = resolveTitleBarLeftInset({
+      isMac: false,
+      isDesktopAvailable: true,
+      zoomFactor: 1,
+      titleBarLeft: 0,
+      windowMode: 'fullScreen',
+    });
+    expect(winInset).toBe(12);
+    expect(resolveSidebarTopBarPaddingLeft({ isMac: false, leftInset: winInset })).toBe(8);
+  });
+});
+
 function extractConnectedDeviceHelpers(): {
   parseDesktopConnectedDevices: (raw: unknown) => Array<{ id: string; label: string; devicePlatform?: string }>;
   desktopConnectedDeviceIcon: (devicePlatform?: string) => 'device-ios' | 'device-android' | 'device-desktop';
@@ -476,10 +568,11 @@ describe('desktop sidebar hover action alpha fade mask', () => {
 
   it('wires hoverActionMask and slot badge mask across all rows and avoids opaque sidebar paint overlays', () => {
     expect(sidebarSource).not.toContain('compositeOverSidebar');
-    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 6)');
+    expect(rowsSource).not.toContain('compositeOverSidebar');
+    expect(rowsSource).toContain('...props.env.sessionOverlayMask(showHoverActions(), slot() !== null, actionCount(), 8, 8)');
+    expect(rowsSource).toContain('...props.env.sessionOverlayMask(showHoverActions(), slot() !== null, actionCount(), 8, 6)');
+    expect(rowsSource).toContain('...props.env.hoverActionMask(showHoverActions(), actionCount(), 6)');
     expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 10, 6)');
-    expect(sidebarSource).toContain('...sessionOverlayMask(showHoverActions(), slot() !== null, 3, 8, 8)');
-    expect(sidebarSource).toContain('...hoverActionMask(showHoverActions(), 2, 6)');
   });
 });
 
@@ -487,128 +580,122 @@ describe('desktop sidebar session unread dot alignment with Electron', () => {
   it('uses Electron blue sessionUnread (8x8) for local and remote task/session rows instead of red assistant unreadBadge', () => {
     const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
 
-    // Local task card & project session rows use p().sessionUnread (8x8 blue dot)
-    const taskDotIdx = sidebarSource.indexOf('testID={`desktop-task-unread-dot-${sessionId()}`}');
-    expect(taskDotIdx).toBeGreaterThan(-1);
-    const taskDotBlock = sidebarSource.slice(taskDotIdx, taskDotIdx + 260);
-    expect(taskDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
-    expect(taskDotBlock).not.toContain('unreadBadge');
-
-    const sessionDotIdx = sidebarSource.indexOf('testID={`desktop-session-unread-dot-${sessionId()}`}');
-    expect(sessionDotIdx).toBeGreaterThan(-1);
-    const sessionDotBlock = sidebarSource.slice(sessionDotIdx, sessionDotIdx + 260);
-    expect(sessionDotBlock).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
-    expect(sessionDotBlock).not.toContain('unreadBadge');
+    // Unified rows (local + remote) live in desktop-sidebar-rows.tsx and use p().sessionUnread (8x8 blue dot)
+    for (const marker of [
+      'desktop-task-unread-dot-${sessionId()}',
+      'desktop-remote-task-unread-dot-${sessionId()}',
+      'desktop-session-unread-dot-${sessionId()}',
+      'desktop-remote-session-unread-dot-${sessionId()}',
+    ]) {
+      const idx = rowsSource.indexOf(marker);
+      expect(idx).toBeGreaterThan(-1);
+      const block = rowsSource.slice(idx, idx + 400);
+      expect(block).toContain('width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread');
+      expect(block).not.toContain('unreadBadge');
+    }
+    expect(rowsSource).not.toContain('unreadBadge');
+    expect(remoteSource).not.toContain('unreadBadge');
 
     // Only the assistant footer counter pill should still reference p().unreadBadge in desktop-sidebar.tsx
     expect(sidebarSource.match(/p\(\)\.unreadBadge/g)).toHaveLength(1);
 
-    // Remote project session row & remote task card use p().sessionUnread (8x8 blue dot) and never p().unreadBadge
-    expect(remoteSource).not.toContain('unreadBadge');
-    const remoteSessionDotIdx = remoteSource.indexOf('testID={`desktop-remote-session-unread-dot-${row().id}`}');
-    expect(remoteSessionDotIdx).toBeGreaterThan(-1);
-    const remoteSessionDotEnd = remoteSource.indexOf('/>', remoteSessionDotIdx);
-    const remoteSessionDotBlock = remoteSource.slice(remoteSessionDotIdx, remoteSessionDotEnd);
-    expect(remoteSessionDotBlock).toContain('width: 8');
-    expect(remoteSessionDotBlock).toContain('height: 8');
-    expect(remoteSessionDotBlock).toContain('borderRadius: 4');
-    expect(remoteSessionDotBlock).toContain('backgroundColor: p().sessionUnread');
-
-    const remoteTaskDotIdx = remoteSource.indexOf('testID={`desktop-remote-task-unread-dot-${task().session.id}`}');
-    expect(remoteTaskDotIdx).toBeGreaterThan(-1);
-    const remoteTaskDotEnd = remoteSource.indexOf('/>', remoteTaskDotIdx);
-    const remoteTaskDotBlock = remoteSource.slice(remoteTaskDotIdx, remoteTaskDotEnd);
-    expect(remoteTaskDotBlock).toContain('width: 8');
-    expect(remoteTaskDotBlock).toContain('height: 8');
-    expect(remoteTaskDotBlock).toContain('borderRadius: 4');
-    expect(remoteTaskDotBlock).toContain('backgroundColor: p().sessionUnread');
-    // Remote task unread dot sits before task().projectLabel in line 1, matching Electron RemoteProjectRows
-    const remoteProjectLabelIdx = remoteSource.indexOf('{task().projectLabel}', remoteTaskDotIdx);
-    expect(remoteProjectLabelIdx).toBeGreaterThan(remoteTaskDotIdx);
+    // Task unread dot sits before projectLabel in line 1, matching Electron RemoteProjectRows
+    const taskDotIdx = rowsSource.indexOf('desktop-remote-task-unread-dot-${sessionId()}');
+    const projectLabelIdx = rowsSource.indexOf('{projectLabel()}', taskDotIdx);
+    expect(projectLabelIdx).toBeGreaterThan(taskDotIdx);
   });
 });
 
-function extractSessionDoubleClickDetector(): () => {
-  record: (input: {
-    sessionId: string;
-    clickCount?: number;
-    x?: number;
-    y?: number;
-    hasModifiers?: boolean;
-    now?: number;
-  }) => boolean;
-  reset: () => void;
-} {
-  const start = sidebarSource.indexOf('export const DESKTOP_SESSION_DOUBLE_CLICK_MS =');
-  const end = sidebarSource.indexOf('\n/** Partitions sessions into pinned', start);
-  if (start < 0 || end < 0) throw new Error('Desktop session double-click detector not found');
-  const snippet = sidebarSource.slice(start, end);
-  const compiled = ts.transpileModule(snippet, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
-  }).outputText;
-  const mod = { exports: {} as Record<string, unknown> };
-  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
-  return mod.exports.createDesktopSessionDoubleClickDetector as ReturnType<
-    typeof extractSessionDoubleClickDetector
-  >;
-}
-
-const createDesktopSessionDoubleClickDetector = extractSessionDoubleClickDetector();
-
-describe('desktop sidebar double-click to open Mini Chat window', () => {
+describe('desktop double-click detector to open Mini Chat window', () => {
   it('triggers on native clickCount=2, ignores keyboard/modifier/triple clicks, and rejects shifted rows', () => {
-    const detector = createDesktopSessionDoubleClickDetector();
+    const detector = createDesktopDoubleClickDetector();
 
-    // Native single click followed by native double click on the same session
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 1000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 41, y: 121, now: 1180 })).toBe(true);
+    // Native single click followed by native double click on the same item
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 1000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 2, x: 41, y: 121, now: 1180 })).toBe(true);
     // Triple click does not immediately re-trigger
-    expect(detector.record({ sessionId: 's1', clickCount: 3, x: 41, y: 121, now: 1300 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 3, x: 41, y: 121, now: 1300 })).toBe(false);
     // Fourth click (second pair) triggers again
-    expect(detector.record({ sessionId: 's1', clickCount: 4, x: 41, y: 121, now: 1420 })).toBe(true);
+    expect(detector.record({ id: 's1', clickCount: 4, x: 41, y: 121, now: 1420 })).toBe(true);
 
     // Keyboard or assistive activation (clickCount=0) never triggers double-click
-    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 0, x: 0, y: 0, now: 2050 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 0, x: 0, y: 0, now: 2000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 0, x: 0, y: 0, now: 2050 })).toBe(false);
 
     // Modified clicks never trigger double-click and clear prior click
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 3000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 2, x: 40, y: 120, hasModifiers: true, now: 3100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 3000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 2, x: 40, y: 120, hasModifiers: true, now: 3100 })).toBe(false);
 
     // List shift between click 1 (s1) and click 2 (s2) must not open s2 in Mini Chat
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 40, y: 120, now: 4000 })).toBe(false);
-    expect(detector.record({ sessionId: 's2', clickCount: 2, x: 40, y: 120, now: 4120 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 40, y: 120, now: 4000 })).toBe(false);
+    expect(detector.record({ id: 's2', clickCount: 2, x: 40, y: 120, now: 4120 })).toBe(false);
   });
 
   it('supports bounded time and distance fallback when runtime reports clickCount=1', () => {
-    const detector = createDesktopSessionDoubleClickDetector();
+    const detector = createDesktopDoubleClickDetector();
 
-    // Two clicks on same session within 400ms and <= 8px
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 1000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1250 })).toBe(true);
+    // Two clicks on same item within 400ms and <= 8px
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 1000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 54, y: 83, now: 1250 })).toBe(true);
     // Immediate third click starts fresh
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 54, y: 83, now: 1320 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 54, y: 83, now: 1320 })).toBe(false);
 
     // Too far apart (> 8px)
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 2000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 70, y: 80, now: 2150 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 2000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 70, y: 80, now: 2150 })).toBe(false);
 
     // Too slow (> 400ms)
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3000 })).toBe(false);
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 3500 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 3000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 3500 })).toBe(false);
 
-    // Different session
+    // Different item
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 4000 })).toBe(false);
-    expect(detector.record({ sessionId: 's2', clickCount: 1, x: 50, y: 80, now: 4100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 4000 })).toBe(false);
+    expect(detector.record({ id: 's2', clickCount: 1, x: 50, y: 80, now: 4100 })).toBe(false);
 
     // Explicit reset cancels pending first click
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5000 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 5000 })).toBe(false);
     detector.reset();
-    expect(detector.record({ sessionId: 's1', clickCount: 1, x: 50, y: 80, now: 5100 })).toBe(false);
+    expect(detector.record({ id: 's1', clickCount: 1, x: 50, y: 80, now: 5100 })).toBe(false);
+  });
+
+  it('extracts press event coordinates, clickCount, and modifiers consistently via recordDesktopPressDoubleClick', () => {
+    const detector = createDesktopDoubleClickDetector();
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 1, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        1000,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 2, pagePosition: { x: 25, y: 49 }, modifiers: { platform: true } },
+        1100,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 1, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        2000,
+      ),
+    ).toBe(false);
+    expect(
+      recordDesktopPressDoubleClick(
+        detector,
+        'bot_1',
+        { clickCount: 2, pagePosition: { x: 24, y: 48 }, modifiers: {} },
+        2120,
+      ),
+    ).toBe(true);
   });
 });
 
@@ -634,10 +721,13 @@ describe('desktop sidebar project tree always-visible fold boundary', () => {
   });
 
   it('wires selectVisibleProjectSessions into sidebarItems with running, pending-request, and active session ids', () => {
+    const modelSource = readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8');
     expect(sidebarSource).toContain('alwaysVisibleProjectSessionIds');
     expect(sidebarSource).toContain('for (const id of runningSessionIds()) set.add(id);');
     expect(sidebarSource).toContain('for (const id of pendingRequestSessionIds()) set.add(id);');
-    expect(sidebarSource).toContain('selectVisibleProjectSessions(sessions, limits[project.id] ?? 5, alwaysVisible!)');
+    expect(sidebarSource).toContain('alwaysVisibleLocalIds: q ? null : alwaysVisibleProjectSessionIds()');
+    expect(modelSource).toContain('alwaysVisibleLocalIds');
+    expect(modelSource).toContain('input.alwaysVisibleLocalIds?.has(s.id)');
   });
 });
 
@@ -659,8 +749,9 @@ describe('smart-title generation shimmer parity across NSH desktop, mobile, and 
 
     // Desktop titlebar & remote sidebar reuse shared helper and NativeShimmerText.
     expect(titlebarSource).toContain("from './session-title-generation'");
-    expect(remoteSource).toContain("from './session-title-generation'");
-    expect(remoteSource).toContain('<NativeShimmerText');
+    expect(rowsSource).toContain("from './session-title-generation'");
+    expect(rowsSource).toContain('<NativeShimmerText');
+    expect(remoteSource).not.toContain('unreadBadge');
 
     // Mobile task card, local projects, and remote projects all wire title shimmer.
     expect(taskCardSource).toContain('titleGenerating?: boolean');
@@ -675,8 +766,9 @@ describe('smart-title generation shimmer parity across NSH desktop, mobile, and 
 
 describe('cross-device task session order persistence and desktop pool sync', () => {
   it('persists __tasks__ drag reorder via commitSessionOrder and keys reset on connectionIdentity', () => {
-    expect(sidebarSource).toContain('orderTaskSessions(taskBuckets().active, sidebar.sessionOrder())');
-    expect(sidebarSource).toContain('commitSessionOrder(\n              TASK_SESSION_ORDER_SCOPE,');
+    expect(readFileSync(path.join(root, 'desktop-sidebar-model.ts'), 'utf8')).toContain('orderTaskSessions(combined, input.sessionOrder');
+    expect(sidebarSource).toContain('sessionOrder: sidebar.sessionOrder()');
+    expect(sidebarSource).toMatch(/commitSessionOrder\(\s+TASK_SESSION_ORDER_SCOPE,/);
     expect(sidebarSource).not.toContain('taskTransientOrder');
     expect(sidebarSource).toContain('const connectionIdentity = computed(');
     expect(sidebarSource).toContain('connectionIdentity();');
@@ -700,8 +792,9 @@ describe('project context menu and Liquid Glass project settings parity', () => 
 
     const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');
     expect(remoteSource).toContain('function showRemoteProjectContextMenu(');
-    expect(remoteSource).toContain('showRemoteProjectContextMenu(entry(), e.pagePosition)');
-    expect(remoteSource).toContain('testID={`desktop-remote-project-menu-${projectId()}`}');
+    expect(remoteSource).toContain('showProjectContextMenu: showRemoteProjectContextMenu');
+    expect(sidebarSource).toContain('remoteSidebar.showProjectContextMenu(origin.entry, origin.status, at)');
+    expect(rowsSource).toContain('testID={isRemote() ? `desktop-remote-project-menu-${projectId()}` : undefined}');
     expect(remoteSource).toContain('closeRemoteProject(entry)');
 
     const settingsWindowSource = readFileSync(path.join(root, 'desktop-settings-window.tsx'), 'utf8');
@@ -715,5 +808,177 @@ describe('project context menu and Liquid Glass project settings parity', () => 
     expect(projectSettingsSource).toContain('testID="settings-project-remove-icon"');
     expect(projectSettingsSource).toContain('testID="settings-workspace-edit-btn"');
     expect(projectSettingsSource).toContain('testID="settings-workspace-cancel"');
+  });
+});
+
+function extractDirBranchProbeQueue(): {
+  DESKTOP_DIR_BRANCH_MAX_CONCURRENCY: number;
+  createDesktopDirBranchProbeQueue: (options: {
+    maxConcurrency?: number;
+    probe: (directory: string) => Promise<string | null>;
+    onResolved: (key: string, branch: string | null) => void;
+    normalizeKey?: (directory: string) => string;
+  }) => {
+    acquire: (directory: string) => () => void;
+    hasLoaded: (key: string) => boolean;
+    hasFailed: (key: string) => boolean;
+    inFlightCount: () => number;
+    queuedCount: () => number;
+    retryFailures: () => void;
+    reset: () => void;
+  };
+} {
+  const start = sidebarSource.indexOf('export const DESKTOP_DIR_BRANCH_MAX_CONCURRENCY =');
+  const end = sidebarSource.indexOf('\n/** Partitions sessions into pinned', start);
+  if (start < 0 || end < 0) throw new Error('createDesktopDirBranchProbeQueue not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractDirBranchProbeQueue>;
+}
+
+const { DESKTOP_DIR_BRANCH_MAX_CONCURRENCY, createDesktopDirBranchProbeQueue } = extractDirBranchProbeQueue();
+
+describe('desktop sidebar directory branch probe queue', () => {
+  it('bounds concurrent git status probes, drops unmounted queued dirs, caches failures until reconnect, and ignores stale completions after reset', async () => {
+    type Deferred = { resolve: (branch: string | null) => void; reject: (err: Error) => void };
+    const pending = new Map<string, Deferred>();
+    const started: string[] = [];
+    const resolved = new Map<string, string | null>();
+    let activeNow = 0;
+    let peakInFlight = 0;
+
+    const queue = createDesktopDirBranchProbeQueue({
+      maxConcurrency: DESKTOP_DIR_BRANCH_MAX_CONCURRENCY,
+      probe: directory => {
+        started.push(directory);
+        activeNow += 1;
+        peakInFlight = Math.max(peakInFlight, activeNow);
+        return new Promise<string | null>((resolve, reject) => {
+          pending.set(directory, {
+            resolve: value => {
+              activeNow -= 1;
+              resolve(value);
+            },
+            reject: err => {
+              activeNow -= 1;
+              reject(err);
+            },
+          });
+        });
+      },
+      onResolved: (key, branch) => {
+        resolved.set(key, branch);
+      },
+    });
+
+    // Simulate 20 visible/mounted rows requesting probes at once: concurrency stays bounded to 2.
+    const releases = Array.from({ length: 20 }, (_, i) => queue.acquire(`/wt/dir-${i}`));
+    expect(DESKTOP_DIR_BRANCH_MAX_CONCURRENCY).toBe(2);
+    expect(queue.inFlightCount()).toBe(2);
+    expect(queue.queuedCount()).toBe(18);
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1']);
+
+    // Simulate fast scrolling past rows 3..19 before they start: their queued work is cancelled.
+    for (let i = 3; i < 20; i += 1) releases[i]!();
+    expect(queue.queuedCount()).toBe(1);
+
+    // Duplicate demand on dir-2 keeps it alive when only one consumer releases.
+    const extraDir2 = queue.acquire('/wt/dir-2');
+    releases[2]!();
+    expect(queue.queuedCount()).toBe(1);
+
+    // dir-0 succeeds, dir-1 fails (e.g. deleted worktree 500 on legacy gateway).
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    pending.get('/wt/dir-0')!.resolve('feat/main');
+    pending.get('/wt/dir-1')!.reject(new Error('HTTP 500'));
+    await flush();
+
+    expect(resolved.get('/wt/dir-0')).toBe('feat/main');
+    expect(queue.hasLoaded('/wt/dir-0')).toBe(true);
+    expect(queue.hasFailed('/wt/dir-1')).toBe(true);
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2']);
+    expect(queue.inFlightCount()).toBe(1);
+
+    // Re-acquiring failed dir-1 (simulating SSE reactive updates) must NOT re-fire a probe storm.
+    const retryRelease = queue.acquire('/wt/dir-1');
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2']);
+
+    // Explicit reconnect retries demanded failures cleanly.
+    queue.retryFailures();
+    expect(started).toEqual(['/wt/dir-0', '/wt/dir-1', '/wt/dir-2', '/wt/dir-1']);
+
+    // Reset invalidates any in-flight probes from a previous host connection.
+    const staleDir2 = pending.get('/wt/dir-2')!;
+    queue.reset();
+    staleDir2.resolve('stale-branch');
+    await flush();
+    expect(resolved.has('/wt/dir-2')).toBe(false);
+
+    extraDir2();
+    retryRelease();
+    releases[0]!();
+    releases[1]!();
+    expect(peakInFlight).toBe(2);
+  });
+
+  it('probes branches on demand from mounted virtualized rows instead of fanning out across all sidebarItems()', () => {
+    expect(sidebarSource).toContain('const dirBranchProbes = createDesktopDirBranchProbeQueue(');
+    expect(sidebarSource).toContain('dirBranchProbes.acquire(rawDir)');
+    expect(sidebarSource).not.toContain('inFlightDirBranches');
+    expect(sidebarSource).not.toContain('loadedDirBranches');
+  });
+});
+
+function extractUpdateRingHelper(): {
+  desktopUpdateProgressRingSvgDataUri: (percent: number, trackColor: string, arcColor: string) => string;
+} {
+  const start = sidebarSource.indexOf('const UPDATE_RING_SIZE =');
+  const end = sidebarSource.indexOf('\nfunction DesktopSidebarUpdateButton(', start);
+  if (start < 0 || end < 0) throw new Error('desktopUpdateProgressRingSvgDataUri not found');
+  const snippet = sidebarSource.slice(start, end);
+  const compiled = ts.transpileModule(snippet, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText;
+  const mod = { exports: {} as Record<string, unknown> };
+  vm.runInNewContext(compiled, { exports: mod.exports, module: mod });
+  return mod.exports as ReturnType<typeof extractUpdateRingHelper>;
+}
+
+describe('desktop sidebar footer Liquid Glass update icon button', () => {
+  it('generates clamped SVG progress ring data URIs for downloading state', () => {
+    const { desktopUpdateProgressRingSvgDataUri } = extractUpdateRingHelper();
+    const zero = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(-10, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(zero).toMatch(/^data:image\/svg\+xml,<svg/);
+    expect(zero).not.toContain('stroke-dasharray');
+
+    const half = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(50, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(half).toContain('stroke-dasharray=');
+    expect(half).toContain('stroke="#fff"');
+
+    const full = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(140, 'rgba(255,255,255,0.2)', '#fff'));
+    const exact100 = decodeURIComponent(desktopUpdateProgressRingSvgDataUri(100, 'rgba(255,255,255,0.2)', '#fff'));
+    expect(full).toBe(exact100);
+  });
+
+  it('mounts a right-aligned Liquid Glass circular update icon button gated by hasClientUpdateOffer', () => {
+    const btnStart = sidebarSource.indexOf('function DesktopSidebarUpdateButton(');
+    const footerEnd = sidebarSource.indexOf('\nexport function DesktopSidebar(', btnStart);
+    expect(btnStart).toBeGreaterThan(-1);
+    expect(footerEnd).toBeGreaterThan(btnStart);
+    const block = sidebarSource.slice(btnStart, footerEnd);
+
+    expect(block).toContain('testID="desktop-footer-update"');
+    expect(block).toContain('...desktopGlassPillStyle(999)');
+    expect(block).toContain('hoverStyle={desktopFloatingPillHoverStyle()}');
+    expect(block).toContain('testID="desktop-footer-update-progress"');
+    expect(block).toContain('name="restart"');
+    expect(block).toContain('void client.restart();');
+    expect(block).toContain('<ClientDialog />');
+    expect(block).toContain('<If when={hasClientUpdateOffer()}>');
+    expect(block).toContain("marginLeft: 'auto'");
   });
 });

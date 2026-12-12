@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { readBytes, route } from '../assistants/support.ts';
 import {
@@ -49,14 +50,11 @@ function validInput(operation: string, input: unknown): boolean {
     return false;
   }
   if (typeof record.relayUrl === 'string' && record.relayUrl) {
-    try {
-      const url = new URL(record.relayUrl);
-      if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
+    const relayUrlOk = guard(() => {
+      const url = new URL(record.relayUrl as string);
+      return ['ws:', 'wss:'].includes(url.protocol) && !url.username && !url.password && !url.search && !url.hash;
+    });
+    if (relayUrlOk !== true) return false;
   }
   return true;
 }

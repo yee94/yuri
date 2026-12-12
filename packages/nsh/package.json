@@ -12,10 +12,13 @@
     "ios:build:dev": "node scripts/build-ios.mjs --dev",
     "ios:dev": "node scripts/dev-ios.mjs",
     "test:native": "bun scripts/check-native-bridge.mjs",
-    "test": "bunx --package vitest@4.1.11 vitest run --root ../.. --config packages/nsh/vitest.config.ts",
+    "test": "bunx --package vitest@4.1.11 vitest run --config vitest.config.ts",
     "android:build": "node scripts/build-android.mjs",
     "desktop:build": "node scripts/build-desktop.mjs --release",
     "desktop:build:dev": "node scripts/build-desktop.mjs --release --dev",
     "desktop:dev": "node scripts/dev-desktop.mjs"
+  },
+  "dependencies": {
+    "radashi": "^13.1.2"
   }
 }

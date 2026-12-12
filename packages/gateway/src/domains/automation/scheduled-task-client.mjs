@@ -53,9 +53,9 @@ async function main() {
   let taskID;
   let input;
   try {
-    const [encoded, operation] = process.argv.slice(2);
+    const [encoded, operation, ...extra] = process.argv.slice(2);
     const binding = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    const operations = ['list', 'get', 'create', 'update', 'pause', 'resume', 'delete', 'run-now', 'list-runs'];
+    const operations = ['list', 'get', 'create', 'update', 'pause', 'resume', 'delete', 'run-now', 'list-runs', 'run-script'];
     if (!['check', 'describe', ...operations].includes(operation)) throw new Error('Invalid operation');
     const origin = new URL(binding.hostOrigin);
     if (origin.protocol !== 'http:' || !['127.0.0.1', '[::1]'].includes(origin.hostname) || origin.username || origin.password) {
@@ -63,13 +63,40 @@ async function main() {
     }
     const authHeaders = await resolveAuthHeaders(binding, origin);
     const stdinOptional = ['list', 'list-runs'].includes(operation);
-    if (operations.includes(operation) && !(stdinOptional && process.stdin.isTTY)) {
+    const readStdin = async () => {
       let text = '';
       for await (const chunk of process.stdin) {
         text += chunk;
-        if (Buffer.byteLength(text) > 64 * 1024) throw new Error('Task input exceeds 64 KiB');
+        if (Buffer.byteLength(text) > 256 * 1024) throw new Error('Task input exceeds 256 KiB');
       }
+      return text;
+    };
+    const readScriptFile = async (file) => {
+      try { return await readFile(file, 'utf8'); } catch { throw new Error('Script file unreadable'); }
+    };
+    let waitForScript = true;
+    if (operation === 'run-script') {
+      // Source comes from the first non-flag argument (a file path) or from stdin as raw JS.
+      let file;
+      let name;
+      for (let i = 0; i < extra.length; i += 1) {
+        if (extra[i] === '--no-wait') waitForScript = false;
+        else if (extra[i] === '--wait') waitForScript = true;
+        else if (extra[i] === '--name') name = extra[++i];
+        else if (!file) file = extra[i];
+      }
+      if (!file && process.stdin.isTTY) throw new Error('Script source required');
+      const source = file ? await readScriptFile(file) : await readStdin();
+      if (!source.trim()) throw new Error('Script source required');
+      input = { source, wait: waitForScript, ...(name ? { name } : {}) };
+    } else if (operations.includes(operation) && !(stdinOptional && process.stdin.isTTY)) {
+      const text = await readStdin();
       input = text.trim() ? JSON.parse(text) : {};
+      if (['create', 'update'].includes(operation) && typeof input.scriptFile === 'string') {
+        // `scriptFile` is read locally and sent as `script`; the Host never sees the path.
+        input.script = await readScriptFile(input.scriptFile);
+        delete input.scriptFile;
+      }
       taskID = operation === 'create' ? randomUUID() : input.taskId;
     } else if (stdinOptional) {
       input = {};
@@ -80,7 +107,8 @@ async function main() {
     const response = await fetch(new URL(endpointPath, origin), {
       method: 'POST',
       redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
+      // A waited script run has no fixed deadline; the Host cancels the run if this request drops.
+      ...(operation === 'run-script' && waitForScript ? {} : { signal: AbortSignal.timeout(30_000) }),
       headers: {
         'content-type': 'application/json',
         ...authHeaders,
@@ -98,16 +126,16 @@ async function main() {
       throw new Error(`Scheduled task API HTTP ${response.status}`);
     }
     if (['create', 'update', 'pause', 'resume'].includes(operation)) {
-      if (result.task?.id !== taskID || (operation === 'create' && result.created !== true) || typeof result.schedulerSynced !== 'boolean') {
+      if (result.task?.id !== taskID || (input.projectId === '' && result.projectId !== '') || (operation === 'create' && result.created !== true) || typeof result.schedulerSynced !== 'boolean') {
         throw new Error('Incomplete mutation result');
       }
-      const { id, name, enabled, schedule, state } = result.task;
-      console.log(JSON.stringify({ projectId: result.projectId, task: { id, name, enabled, schedule, nextRunAt: state?.nextRunAt ?? null }, schedulerSynced: result.schedulerSynced }));
+      const { id, name, enabled, schedule, state, execution } = result.task;
+      console.log(JSON.stringify({ projectId: result.projectId, task: { id, name, enabled, schedule, ...(execution?.kind === 'script' ? { kind: 'script' } : {}), nextRunAt: state?.nextRunAt ?? null }, schedulerSynced: result.schedulerSynced }));
     } else if (operation === 'list') {
       if (!Array.isArray(result.tasks) || !Array.isArray(result.failedProjectIds)) throw new Error('Incomplete task list');
       console.log(JSON.stringify({
-        tasks: result.tasks.map(({ id, projectId, own, currentProject, name, enabled, schedule, state }) => ({
-          id, projectId, own, currentProject, name, enabled, schedule, nextRunAt: state?.nextRunAt ?? null,
+        tasks: result.tasks.map(({ id, projectId, own, currentProject, name, enabled, schedule, state, execution }) => ({
+          id, projectId, own, currentProject, name, enabled, schedule, ...(execution?.kind === 'script' ? { kind: 'script' } : {}), nextRunAt: state?.nextRunAt ?? null,
         })),
         failedProjectIds: result.failedProjectIds,
       }));
@@ -138,6 +166,9 @@ async function main() {
         nextCursor: result.nextCursor ?? null,
         complete: result.complete,
       }));
+    } else if (operation === 'run-script') {
+      if (typeof result.runId !== 'string' || typeof result.status !== 'string') throw new Error('Incomplete task result');
+      console.log(JSON.stringify(result));
     } else if (operation === 'describe') {
       console.log(JSON.stringify({
         ...result,
@@ -147,7 +178,7 @@ async function main() {
       console.log(JSON.stringify(result));
     }
   } catch (error) {
-    const message = typeof error?.message === 'string' && /^(Scheduled task API HTTP \d+|Incomplete (mutation result|task result|task list)|OpenCode service binding changed|Invalid (operation|Host binding)|Task input exceeds 64 KiB)$/.test(error.message)
+    const message = typeof error?.message === 'string' && /^(Scheduled task API HTTP \d+|Incomplete (mutation result|task result|task list)|OpenCode service binding changed|Invalid (operation|Host binding)|Task input exceeds 256 KiB|Script source required|Script file unreadable)$/.test(error.message)
       ? error.message : 'Built-in scheduled task connection failed';
     console.error(JSON.stringify({
       error: message,

@@ -1,15 +1,17 @@
 import type { ListRef, ScrollRef, ViewRef } from 'nsh';
 import {
-  FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
-  getFocusedSessionRowScrollTop,
-} from '../ui/src/components/session/sidebar/scrollFocusedSessionRow';
-import {
   PINNED_SESSION_ORDER_SCOPE,
   resolveAdjacentSessionReorder,
   TASK_SESSION_ORDER_SCOPE,
 } from './session-order';
 
-export { FOCUSED_SESSION_ROW_VIEWPORT_RATIO };
+/**
+ * Near-edge breathing room (px) for desktop sidebar focus scrolling.
+ * Rows comfortably inside `[viewportTop + margin, viewportBottom - margin]` keep the
+ * user's scroll position untouched; rows approaching or crossing an edge are nudged
+ * minimally just inside that nearer edge instead of jumping toward the viewport center.
+ */
+export const SIDEBAR_FOCUS_EDGE_MARGIN_PX = 24;
 
 export type DesktopSidebarFocusScope = 'pinned' | 'project';
 
@@ -28,6 +30,67 @@ export type DesktopSidebarFocusPlan =
   | Readonly<{ kind: 'expand-project'; projectId: string; requiredVisibleCount: number }>
   | Readonly<{ kind: 'scroll-main'; key: string; index: number }>
   | Readonly<{ kind: 'scroll-settled'; key: string; index: number }>;
+
+export type DesktopSidebarNavigableItem<T extends Readonly<{ id: string }>> = Readonly<{
+  kind: string;
+  session?: T;
+}>;
+
+/**
+ * Collects all logically visible sidebar sessions in visual top-to-bottom order
+ * (pinned, visible project/task rows, and open settled tasks), deduplicated by ID
+ * without the 9-slot Mod+1..9 cap.
+ */
+export function collectDesktopSidebarNavigableSessions<T extends Readonly<{ id: string }>>(input: {
+  items: readonly DesktopSidebarNavigableItem<T>[];
+  view: 'projects' | 'tasks';
+  settledShelfOpen: boolean;
+  settledSessions: readonly T[];
+  keyOf?: (session: T) => string;
+}): T[] {
+  const result: T[] = [];
+  const seen = new Set<string>();
+  const keyOf = input.keyOf ?? ((session: T) => session.id);
+  const push = (session: T | undefined) => {
+    if (!session) return;
+    const key = keyOf(session);
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(session);
+  };
+  for (const item of input.items) {
+    if (item.kind === 'project-session' || item.kind === 'task-card') {
+      push(item.session);
+    }
+  }
+  if (input.view === 'tasks' && input.settledShelfOpen) {
+    for (const session of input.settledSessions) {
+      push(session);
+    }
+  }
+  return result;
+}
+
+/**
+ * Steps to the adjacent session in the full ordered list, wrapping only at the true
+ * start/end of all logically visible sessions.
+ */
+export function resolveDesktopAdjacentSession<T extends Readonly<{ id: string }>>(
+  sessions: readonly T[],
+  activeSessionKey: string | null,
+  delta: -1 | 1,
+  keyOf: (session: T) => string = s => s.id,
+): T | null {
+  if (sessions.length === 0) return null;
+  const currentIdx = activeSessionKey ? sessions.findIndex(s => keyOf(s) === activeSessionKey) : -1;
+  const nextIdx =
+    currentIdx < 0
+      ? delta > 0
+        ? 0
+        : sessions.length - 1
+      : (currentIdx + delta + sessions.length) % sessions.length;
+  return sessions[nextIdx] ?? null;
+}
 
 export type DesktopSidebarReorderItem = Readonly<{
   kind: string;
@@ -166,19 +229,83 @@ function findActiveEntryIndex(entries: readonly DesktopSidebarFocusEntry[], key:
   return -1;
 }
 
+export type SidebarRowEdgeScroll = Readonly<{
+  edge: 'top' | 'bottom';
+  viewPosition: 0 | 1;
+  viewOffset: number;
+  delta: number;
+}>;
+
 /**
- * Matches `packages/ui/src/components/session/sidebar/scrollFocusedSessionRow.ts`:
- * preserve sidebar scroll position when the row is already fully inside the viewport.
+ * Clamp near-edge breathing margin so top and bottom thresholds never overlap,
+ * even in compact viewports such as a 1-2 row Settled shelf.
+ */
+export function resolveSidebarEdgeMargin(
+  viewportHeight: number,
+  rowHeight: number,
+  edgeMargin = SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+): number {
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return 0;
+  if (!Number.isFinite(edgeMargin) || edgeMargin <= 0) return 0;
+  const safeRowHeight = Number.isFinite(rowHeight) && rowHeight > 0 ? rowHeight : 0;
+  return Math.min(edgeMargin, Math.max(0, (viewportHeight - safeRowHeight) / 2));
+}
+
+/**
+ * Returns whether the row is fully inside the viewport bounds (optionally inset by `edgeMargin`).
  */
 export function isRowFullyVisibleInViewport(
   viewport: Readonly<{ top: number; height: number }>,
   row: Readonly<{ top: number; height: number }>,
+  edgeMargin = 0,
 ): boolean {
   if (!Number.isFinite(viewport.height) || viewport.height <= 0) return false;
   if (!Number.isFinite(row.height) || row.height <= 0) return false;
+  const margin = resolveSidebarEdgeMargin(viewport.height, row.height, edgeMargin);
   const viewportBottom = viewport.top + viewport.height;
   const rowBottom = row.top + row.height;
-  return row.top >= viewport.top && rowBottom <= viewportBottom;
+  return row.top >= viewport.top + margin && rowBottom <= viewportBottom - margin;
+}
+
+/**
+ * Compute minimal near-edge scroll adjustment for a sidebar row.
+ * Returns `null` when the row is already comfortably inside the viewport so the
+ * user's scroll position stays untouched; otherwise returns the minimal top- or
+ * bottom-edge alignment instead of jumping the row toward the viewport center.
+ */
+export function resolveSidebarRowEdgeScroll(
+  viewport: Readonly<{ top: number; height: number }>,
+  row: Readonly<{ top: number; height: number }>,
+  edgeMargin = SIDEBAR_FOCUS_EDGE_MARGIN_PX,
+): SidebarRowEdgeScroll | null {
+  if (!Number.isFinite(viewport.height) || viewport.height <= 0) return null;
+  if (!Number.isFinite(row.height) || row.height <= 0) return null;
+  const viewportBottom = viewport.top + viewport.height;
+  const rowBottom = row.top + row.height;
+
+  if (row.height >= viewport.height) {
+    if (row.top <= viewport.top && rowBottom >= viewportBottom) return null;
+    const delta = row.top - viewport.top;
+    if (Math.abs(delta) < MIN_SCROLL_DELTA_PX) return null;
+    return { edge: 'top', viewPosition: 0, viewOffset: 0, delta };
+  }
+
+  const margin = resolveSidebarEdgeMargin(viewport.height, row.height, edgeMargin);
+  const topThreshold = viewport.top + margin;
+  if (row.top < topThreshold) {
+    const delta = row.top - topThreshold;
+    if (Math.abs(delta) < MIN_SCROLL_DELTA_PX) return null;
+    return { edge: 'top', viewPosition: 0, viewOffset: margin, delta };
+  }
+
+  const bottomThreshold = viewportBottom - margin;
+  if (rowBottom > bottomThreshold) {
+    const delta = rowBottom - bottomThreshold;
+    if (Math.abs(delta) < MIN_SCROLL_DELTA_PX) return null;
+    return { edge: 'bottom', viewPosition: 1, viewOffset: -margin, delta };
+  }
+
+  return null;
 }
 
 /**
@@ -315,14 +442,19 @@ export function resolveRemoteSidebarFocusPlan(input: {
 }
 
 /**
- * Scroll a virtualized NSH `<List>` row to about one-third down the sidebar viewport
- * only when it is not already fully visible.
+ * Scroll a virtualized NSH `<List>` row minimally into view only when it is
+ * approaching/crossing the top or bottom edge (or mounted offscreen).
+ * Keeps the user's current scroll position untouched for interior rows and
+ * aligns to the nearer edge with breathing room instead of jumping to center.
  */
 export async function scrollDesktopSidebarListRowIntoView(options: {
-  list: Pick<ListRef, 'measure' | 'scrollToIndex'>;
+  list: Pick<ListRef, 'measure' | 'scrollToIndex'> & Partial<Pick<ListRef, 'measureScrollPosition'>>;
   key: string;
   getRowNode: (key: string) => Pick<ViewRef, 'measure'> | null;
   resolveIndex: (key: string) => number;
+  getScrollOffset?: () => number;
+  getScrollMax?: () => number | null;
+  edgeMargin?: number;
   animated: boolean;
   isCurrent: () => boolean;
 }): Promise<boolean> {
@@ -333,40 +465,87 @@ export async function scrollDesktopSidebarListRowIntoView(options: {
   let index = options.resolveIndex(options.key);
   if (index < 0) return false;
 
+  const viewportTop = listBox.pagePosition.y;
+  const viewportHeight = listBox.bounds.size.height;
+  const viewportBottom = viewportTop + viewportHeight;
+  const edgeMargin = options.edgeMargin ?? SIDEBAR_FOCUS_EDGE_MARGIN_PX;
+
   const rowNode = options.getRowNode(options.key);
   if (rowNode) {
     const rowBox = await rowNode.measure().catch(() => null);
     if (!options.isCurrent()) return false;
-    if (
-      rowBox &&
-      isRowFullyVisibleInViewport(
-        { top: listBox.pagePosition.y, height: listBox.bounds.size.height },
+    if (rowBox) {
+      const edgeScroll = resolveSidebarRowEdgeScroll(
+        { top: viewportTop, height: viewportHeight },
         { top: rowBox.pagePosition.y, height: rowBox.bounds.size.height },
-      )
-    ) {
-      return false;
+        edgeMargin,
+      );
+      if (!edgeScroll) return false;
+
+      const currentOffset = options.getScrollOffset?.();
+      if (
+        edgeScroll.edge === 'top' &&
+        rowBox.pagePosition.y >= viewportTop - 0.5 &&
+        typeof currentOffset === 'number' &&
+        currentOffset <= 0.5
+      ) {
+        return false;
+      }
+      const currentMax = options.getScrollMax?.();
+      if (
+        edgeScroll.edge === 'bottom' &&
+        rowBox.pagePosition.y + rowBox.bounds.size.height <= viewportBottom + 0.5 &&
+        typeof currentOffset === 'number' &&
+        typeof currentMax === 'number' &&
+        currentOffset >= currentMax - 0.5
+      ) {
+        return false;
+      }
+
+      index = options.resolveIndex(options.key);
+      if (index < 0) return false;
+
+      options.list.scrollToIndex({
+        index,
+        viewPosition: edgeScroll.viewPosition,
+        viewOffset: edgeScroll.viewOffset,
+        animated: options.animated,
+      });
+      return true;
     }
     index = options.resolveIndex(options.key);
     if (index < 0) return false;
   }
 
+  // Unmounted virtualized row (offscreen): determine nearer edge from current scroll anchor.
+  const scrollPos = options.list.measureScrollPosition
+    ? await options.list.measureScrollPosition().catch(() => null)
+    : null;
+  if (!options.isCurrent()) return false;
+  index = options.resolveIndex(options.key);
+  if (index < 0) return false;
+
+  const margin = Math.min(Math.max(0, edgeMargin), viewportHeight / 4);
+  const isBelowViewport = scrollPos !== null && index > scrollPos.index;
   options.list.scrollToIndex({
     index,
-    viewPosition: FOCUSED_SESSION_ROW_VIEWPORT_RATIO,
+    viewPosition: isBelowViewport ? 1 : 0,
+    viewOffset: isBelowViewport ? -margin : margin,
     animated: options.animated,
   });
   return true;
 }
 
 /**
- * Scroll a row inside a non-virtualized `<Scroll>` container (e.g. remote projects section)
- * to about one-third down the viewport only when it is clipped or out of view.
+ * Scroll a row inside a non-virtualized `<Scroll>` container minimally into view
+ * only when it approaches/crosses the top or bottom edge.
  */
 export async function scrollDesktopSidebarScrollRowIntoView(options: {
   scroll: Pick<ScrollRef, 'measure' | 'scrollTo'>;
   row: Pick<ViewRef, 'measure'>;
   getScrollOffset: () => number;
   getScrollMax: () => number;
+  edgeMargin?: number;
   animated: boolean;
   isCurrent: () => boolean;
 }): Promise<boolean> {
@@ -379,23 +558,16 @@ export async function scrollDesktopSidebarScrollRowIntoView(options: {
   const viewportHeight = scrollBox.bounds.size.height;
   if (viewportHeight <= 0 || rowBox.bounds.size.height <= 0) return false;
 
-  if (
-    isRowFullyVisibleInViewport(
-      { top: scrollBox.pagePosition.y, height: viewportHeight },
-      { top: rowBox.pagePosition.y, height: rowBox.bounds.size.height },
-    )
-  ) {
-    return false;
-  }
+  const edgeScroll = resolveSidebarRowEdgeScroll(
+    { top: scrollBox.pagePosition.y, height: viewportHeight },
+    { top: rowBox.pagePosition.y, height: rowBox.bounds.size.height },
+    options.edgeMargin,
+  );
+  if (!edgeScroll) return false;
 
   const containerScrollTop = Math.max(0, options.getScrollOffset());
-  const containerScrollHeight = viewportHeight + Math.max(0, options.getScrollMax());
-  const nextTop = getFocusedSessionRowScrollTop({
-    containerScrollTop,
-    containerClientHeight: viewportHeight,
-    containerScrollHeight,
-    rowOffsetFromViewportTop: rowBox.pagePosition.y - scrollBox.pagePosition.y,
-  });
+  const maxScroll = Math.max(0, options.getScrollMax());
+  const nextTop = Math.min(maxScroll, Math.max(0, containerScrollTop + edgeScroll.delta));
   if (Math.abs(nextTop - containerScrollTop) < MIN_SCROLL_DELTA_PX) return false;
 
   options.scroll.scrollTo({ y: nextTop, animated: options.animated });

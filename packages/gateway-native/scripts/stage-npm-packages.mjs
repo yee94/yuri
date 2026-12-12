@@ -91,7 +91,7 @@ for (const plat of PLATFORMS) {
     name: plat.pkgName,
     version,
     description: `Prebuilt Rust native engine (Relay E2EE, FS scanner, Git fast-path) for @yuriai/web (${plat.key})`,
-    license: webPkg.license || 'MIT',
+    license: webPkg.license || 'Elastic-2.0',
     author: webPkg.author || 'yee94',
     publishConfig: { access: 'public' },
     os: plat.os,

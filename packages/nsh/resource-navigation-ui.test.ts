@@ -52,19 +52,15 @@ for (const route of ['files', 'preview']) test(`real synthetic NSH ${route} Back
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
-test('real NSH HTML Dialog mounts navigation/source controls and returns inline through a synthetic native completion port', () => {
+test('real NSH HTML Dialog mounts edge-to-edge fullScreen and returns inline via gesture/system back through a synthetic native completion port', () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resource-html-dialog-test-app.tsx'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
     input: [
       'await app.waitFor("text:inline");',
       'await app.press("id:resource-html-fullscreen");',
-      'await app.waitFor("id:resource-html-back");',
+      'await app.waitFor("id:resource-html-fullscreen-surface");',
       'await app.waitFor("text:fullScreen");',
-      'await app.press("id:resource-html-mode");',
-      'await app.waitFor("id:html-dialog-source");',
-      'await app.press("id:resource-html-mode");',
-      'await app.waitFor("text:fullScreen");',
-      'await app.press("id:resource-html-back");',
+      'await app.back();',
       'await app.waitFor("text:inline");',
       'await app.waitFor("id:resource-html-fullscreen");',
     ].join('\n'),

@@ -1,3 +1,5 @@
+import { shake } from 'radashi';
+
 export interface DesktopCodePosition {
   readonly line: number;
   readonly column: number;
@@ -75,21 +77,21 @@ export function parseDefinitionResponse(raw: unknown): DesktopCodeDefinitionResp
       typeof item.relativePath === 'string' && item.relativePath.trim() ? item.relativePath : filePath;
     const preview = typeof item.preview === 'string' && item.preview.trim() ? item.preview.trim() : undefined;
     const kind = item.kind === 'import' || item.kind === 'definition' ? item.kind : undefined;
-    locations.push({
+    locations.push(shake({
       path: filePath,
       relativePath,
       range,
-      ...(preview ? { preview } : {}),
-      ...(kind ? { kind } : {}),
-    });
+      preview: preview || undefined,
+      kind: kind || undefined,
+    }));
   }
-  return {
+  return shake({
     source,
     symbol,
-    ...(originRange ? { originRange } : {}),
+    originRange: originRange || undefined,
     locations,
-    ...(lspWarming ? { lspWarming } : {}),
-  };
+    lspWarming: lspWarming || undefined,
+  });
 }
 
 /**

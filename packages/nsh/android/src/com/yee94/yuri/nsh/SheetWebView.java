@@ -21,6 +21,7 @@ import android.webkit.WebView;
  */
 final class SheetWebView extends WebView {
     private final float headerHeightPx;
+    private final float edgeBackPx;
     private final int touchSlop;
     private final float maxHandoffDistancePx;
 
@@ -36,6 +37,7 @@ final class SheetWebView extends WebView {
         super(context);
         float density = context.getResources().getDisplayMetrics().density;
         headerHeightPx = Math.max(0f, headerHeightDp * density);
+        edgeBackPx = 20f * density;
         touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         maxHandoffDistancePx = Math.max(touchSlop * 4f, 88f * density);
         setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -51,10 +53,11 @@ final class SheetWebView extends WebView {
             downRawY = event.getRawY();
             lastRawY = downRawY;
             startedInHeader = headerHeightPx > 0f && event.getY() <= headerHeightPx;
-            handOffEligible = !startedInHeader && getScrollY() <= 0;
+            boolean startedAtLeftEdge = downRawX <= edgeBackPx;
+            handOffEligible = !startedInHeader && !startedAtLeftEdge && getScrollY() <= 0;
             ViewParent parent = getParent();
             if (parent != null) {
-                parent.requestDisallowInterceptTouchEvent(!startedInHeader);
+                parent.requestDisallowInterceptTouchEvent(!startedInHeader && !startedAtLeftEdge);
             }
         } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
             handOffEligible = false;

@@ -4,7 +4,7 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web`�
 
 执行任何发布前先验证仓库、scope、应用身份、签名、更新源所有权及真实原生安装产物；验证完成后才可设置 `YURI_RELEASE_IDENTITIES_VERIFIED=true`。当前候选仓库、scope、应用签名和线上域名尚未验证，发布工作流以 `YURI_RELEASE_IDENTITIES_VERIFIED` 阻塞。首次 Yuri 发布必须使用完整原生安装器；配置 `YURI_OTA_BASE_URL`、`YURI_OTA_DETECTABILITY_BASES` 及部署侧 `YURI_OTA_UPSTREAM_ORIGIN` 后才可启用 OTA。下文示例域名不是现有线上服务。
 
-本手册覆盖 Yuri 的正式 GitHub Release。正式 Release 由 `.github/workflows/release.yml` 创建，Android APK/AAB 由它调用的 `.github/workflows/mobile-release.yml` 上传。iOS 外测打板（关联外测组 + Beta App Review）不是默认新版本的一部分。
+本手册覆盖 Yuri 的 GitHub Release。完整发布由 `.github/workflows/release.yml` 创建，包含 YuriAI 与 Yuri Native 的移动安装包。稳定版的 Yuri Native 通过独立流程送 TestFlight 外测审核。
 
 用户说「发 beta / 更新 beta / 推新版本」时，**默认打 `v*`**，保证 macOS / Windows / Linux / APK 等安装包都在。不要因为 `mobile-release-plan` 是 `ota` 就改打 `mobile-beta/v*`——那条流水线只有 web bundle，没有桌面和 APK。
 
@@ -17,23 +17,23 @@ npm scope 使用用户已申请的 `@yuriai`，公开发布包为 `@yuriai/web`�
    node scripts/mobile-release-plan.mjs --json
    ```
 
-   这份计划用来判断 iOS 要不要上 TestFlight，**不是**用来丢掉桌面或 APK。
+   这份计划决定共享 OTA 是否需要提高原生壳最低版本。
    新仓库没有历史 `v*` 版本（或只有指向当前提交的首版标签）时，计划返回 `mode: native`、`reason: first_release`、`baseTag: null`，执行完整原生发布；显式指定不存在的 `--base` 仍会报错。
    自动比较基准只从当前提交可达、且与根 `package.json` 同主版本的 `v*` 标签选择，排除指向当前提交的标签。旧品牌或其他主版本线的更高版本号不能抬高本版本线的原生壳下限。
 3. 按结果选 tag：
 
 | 情况 | 产物 | Tag | 触发 |
 |---|---|---|---|
-| 默认新版本，纯 web 变更（`mode: "ota"`） | 桌面 macOS/Win/Linux + Android APK/AAB + npm + 同版本 OTA。**不上 iOS / TestFlight**。 | `vX.Y.Z-beta.N` | `release.yml`（含 `mobile-native-targets`） |
-| 新版本含原生壳变更（`mode: "native"`，即 break change） | 上行全部 + iOS 内测 TestFlight；端内检测抬 `minShellReleaseVersion` 引导重装 | `vX.Y.Z-beta.N` | `release.yml`（`build_ios` 由 plan mode 决定） |
+| 默认新版本，纯 web 变更（`mode: "ota"`） | 桌面 macOS/Win/Linux + Android APK/AAB + npm + 同版本 OTA + 两个 App 的 TestFlight 内测 | `vX.Y.Z-beta.N` | `release.yml` |
+| 新版本含原生壳变更（`mode: "native"`） | 上行全部，且提高 `minShellReleaseVersion`，引导不兼容的旧壳重装 | `vX.Y.Z-beta.N` | `release.yml` |
 | 用户明确只要已装手机 App 的 web 热更、不要任何安装包 | 仅 web bundle OTA（无 iOS） | `mobile-beta/vX.Y.Z-beta.N` | `mobile-beta-ota.yml` |
 | 用户只更新已安装的 NSH（PC + 移动端）且双端壳指纹兼容 | 仅已签名的 NSH 移动/桌面 `.nshpkg` 与清单（跳过全部原生/Rust 编译） | `nsh-beta/vX.Y.Z-beta.N` / `nsh-stable/vX.Y.Z` | `release.yml` → `nsh-beta-ota-only` / `nsh-stable-ota-only` |
-| 稳定版 | 桌面 + Android APK/AAB + npm（`@yuriai/web` 与 `@yuriai/gateway-native-*`）+ 同版本 OTA + iOS TestFlight（关联外测组 + Beta App Review） | `vX.Y.Z` | `release.yml`（`build_ios: true`） |
+| 稳定版 | 桌面 + Android APK/AAB + npm（`@yuriai/web` 与 `@yuriai/gateway-native-*`）+ 同版本 OTA + 两个 App 的 TestFlight 内测，Yuri Native 另送外测审核 | `vX.Y.Z` | `release.yml` |
 | 仅 Rust 原生 Relay（独立发版，不随 `v*` 触发） | `@yuriai/relay-native`（5 端静态二进制 + 多架构 Distroless Docker + Workers WASM）。详情见 `packages/relay-native/DOCUMENTATION.md` § 4。 | `relay-native/vX.Y.Z` 或 `relay-native/vX.Y.Z-beta.N` | `relay-native-release.yml` + `relay-native-docker.yml` |
 | 仅旧版 Node.js Relay（独立发版，不随 `v*` 触发） | `@yuriai/relay-server` + 多架构 Relay Docker 镜像 | `relay/vX.Y.Z` 或 `relay/vX.Y.Z-beta.N` | `relay-release.yml` + `relay-docker.yml` |
 | 稳定通道同等判定 | 上表把 `beta` 换成 `stable`，默认新版本用无后缀 `vX.Y.Z`；仅热更用 `mobile-stable/vX.Y.Z` | 同上 | 同上 |
 
-**TestFlight 跟随「是否需要原生壳」，不跟随 tag**：`mode: native` 的 beta 与所有稳定版上传 iOS（beta 仅内测，稳定版关联外测组）；`mode: ota` 的 beta 不碰 iOS。**端内一键更新 vs 跳转重装由 `activeBundle.minShellReleaseVersion`（版本语义）决定，与 OTA 发布是两条独立链路**：只有 `mode: native` 把下限写成**本轮发布版本号**；`github.run_number` / `nativeBuild` 只用于 TestFlight/商店记账，**不再参与端内更新判定**。稳定版也不因发了安装包而抬门。
+完整 `v*` 发布默认上传两个 iOS App，`skip_ios=true` 可显式跳过。仅 `mode: native` 将 `activeBundle.minShellReleaseVersion` 提高到本轮发布版本号。客户端根据此字段区分一键 OTA 和重装，build number 用于 TestFlight 和产物识别。
 
 默认 `v*` 仍会产出桌面与 APK；同版本 web bundle 由 `mobile-native-targets` 写入 OTA 通道。`mobile-beta/v*` / `mobile-stable/v*` 才是「只有 OTA、没有安装包」。`relay/v*` 是独立命名空间，只发 Relay npm 与 Docker，不会走 `release.yml`。
 
@@ -111,11 +111,13 @@ VERSION=1.15.8
 
 使用 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版），先在 `main` 跑 `bun run version:bump -- "$VERSION"` 并补齐 `CHANGELOG.md`，再推送该标签。此入口完全跳过 Rust 宿主、macOS/Windows 安装包、iOS/Android 原生构建和 npm，只调用 `Yuri NSH OTA`（`.github/workflows/nsh-ota.yml`）同时产出并签发**移动端 + PC 桌面端** `.nshpkg` 及 EdgeOne 清单（手动 dispatch 可通过 `targets` 选 `both` / `mobile` / `desktop`）。
 
+纯 OTA 推进客户端版本。Host 检查更新时使用自身的发布渠道和安装产物，npm/Bun 版本随完整 `v*` 发布推进。修改桌面 Host 或 SSH 更新逻辑后，通过完整 `v*` 发布交付新版桌面壳。
+
 - **双端壳指纹门禁**：移动端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs`，桌面端校验 `node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop`（覆盖 `packages/nsh/desktop`、`packages/gateway/src`、`packages/gateway-native`）。
 - **原生壳/网关变更**：必须走完整 `v*` 发布，并在推送 `v*` 前升级对应 GitHub Actions 仓库变量：
   - 移动端：Beta 更新 `YURI_NSH_OTA_BETA_PREVIOUS_EPOCH`、`YURI_NSH_OTA_BETA_EPOCH`、`YURI_NSH_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新无 `BETA_` 前缀的同名变量。
   - 桌面端：Beta 更新 `YURI_NSH_DESKTOP_OTA_BETA_EPOCH`、`YURI_NSH_DESKTOP_OTA_BETA_SHELL_FINGERPRINT`；稳定版更新 `YURI_NSH_DESKTOP_OTA_EPOCH`、`YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT`。
-- 完整 `v*` 发布同步为当前代际签发 `.nshpkg`，并把同渠道旧代际清单切到最新原生安装页，引导旧壳升级。已有发布的重试沿用原标签及构建号。
+- 完整 `v*` 发布为当前代际签发 `.nshpkg`。桌面端同时发布 macOS 与 Windows 原生更新归档，签名清单记录各归档的地址、大小和 SHA-256。同渠道旧代际也可通过应用内下载和重启完成原生升级。后续桌面纯 OTA 沿用上一份清单中的原生归档。移动端旧代际继续使用平台安装入口。已有发布的重试沿用原标签及构建号。
 
 ### 明确不发布 OTA
 
@@ -152,15 +154,24 @@ git push origin main
 git push origin "v$VERSION"
 ```
 
-`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。**iOS/TestFlight 由 `mobile-release-plan` 的 mode 决定**：`mode: native` 的 beta 与所有稳定版构建并上传 iOS（beta 走内测；稳定版上传后留下异步外测请求）；`mode: ota` 的 beta 与 `mobile-beta/*` OTA-only tag 不构建 iOS。构建、签名和 IPA 上传仍是发布门禁；外测组关联、等待 Apple 处理及 Beta App Review 由独立 workflow 执行，不再阻塞 Release、Relay 或 OTA。若 IPA 已上传，不能直接重跑旧上传步骤，否则会重复上传相同 build number；外测失败按下文独立重试。
+`release.yml` 在 `v*` tag push 后创建 Draft Release、构建桌面端和 Android、上传产物，将 `@yuriai/web` 与 `@yuriai/relay-server` 发布到 npm，再将 Draft Release 发布为正式 Release。Android 流程会生成签名 APK/AAB 并上传到对应 GitHub Release。`build-shared-ota` 与安装包并行构建同版本的桌面及移动 OTA ZIP。Release 公开且 EdgeOne 探活通过后，`mobile-native-targets` 取回 ZIP，在生产发布锁内读取线上清单、上传 ZIP 并切换更新清单。两个 iOS App 的构建、签名和 IPA 上传仍是发布门禁，Yuri Native 的外测送审走独立 workflow。IPA 已上传时，可按下文独立重试分发。
 
 npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。完整 `v*` 只发布 `@yuriai/gateway-native-*` 与 `@yuriai/web`；**Relay 不再跟随 `v*` 发布**，由独立的 `relay-native-release.yml`（`relay-native/v*`）和 `relay-release.yml`（`relay/v*`）管理，版本号通过 `bun run version:bump:relay -- "$VERSION"` 独立维护。
 
 Linux 双架构 job 还通过 `packages/web/scripts/portable/Dockerfile` 在 Debian 12 上构建
-`yuri-<version>-linux-{x64,arm64}.tar.gz` 及对应 `.sha256`。包内含独立 Node 24、
+`yuri-<version>-linux-{x64,arm64}.tar.gz`、同架构的 `-slim.tar.gz` 及各自的 `.sha256`。精简包复用已有 OpenCode，缺失时由 CLI 按配置自动安装。完整包内含独立 Node 24、
 预编译模块、GCC 运行库、Web 资源和原生 OpenCode。导出前必须在没有系统
 Node/npm/Python/编译器的 slim 容器中通过原生模块、PTY、启动/停止和 HTTP 验收。
 要求 glibc 2.36+，暂不提供 musl 版；不能用 AppImage 替代无桌面 Linux CLI。
+
+### 跨标签构建复用
+
+`Warm native release builds` 在 `main` 和 `feat/nsh-desktop` 的桌面宿主、原生网关、锁文件或构建配方变化时预热，也可手动触发。已有且剩余有效期超过 5 天的记录只做来源检查。发布任务下载并验证 SHA-256，拒绝来自其他仓库、PR 或无关 workflow 的产物。新缓存保留 30 天，临期使用时重新上传。原有 NSH CLI 和移动 SDK 保持各自的版本键和 90 天保留策略。
+
+- `release-build/identity.mjs` 将目标平台、编译器、SDK、编译选项、Cargo 配置、锁文件和源码纳入缓存键。桌面宿主命中后跳过 Cargo，源码变化时先查依赖归档，再尝试旧版桌面缓存。缺失或校验失败则正常构建。每次发布仍从当前提交组装、签名和验证安装包。
+- Gateway Native 的五种 npm 目标分别复用原生二进制，每次重新生成当前版本的 npm 包。Windows 桌面与 npm 使用同一目标，由 npm 任务负责写入共享归档。Windows Bun 只复用隔离目录内的包下载缓存，始终执行依赖安装。
+- Linux 任务仅在容器内安装依赖和编译 Gateway。每次运行重新发现 OpenCode 版本，打包并验证完整包和 Slim 包。Docker 层只在有相应本地缓存的构建器中复用。
+- 变更编译或归档格式时同步检查 `.github/actions/release-build` 和 `.github/actions/nsh-release-toolchain/artifact.sh`。修改 `build-desktop.mjs` 后按上文检查桌面 OTA 壳指纹。
 
 ### Beta / prerelease
 
@@ -180,7 +191,7 @@ Node/npm/Python/编译器的 slim 容器中通过原生模块、PTY、启动/停
 3. 依赖 finalize-release **跳过** `deploy/update-service/release-manifest.json` 写入；`write-release-manifest.mjs` 对 prerelease 直接 exit 0。Agent 不得手工把该 manifest 改成 beta 版本并推送。
 4. 官网下载区只展示最新**正式版**：`site/assets/downloads.js` 的 `resolveRelease` 跳过 prerelease、draft 与 `mobile-*/v*` OTA tag，CI 的 `sync-downloads.mjs` 在没有正式版时失败而不回退到 beta，外部用户不会从官网下载到 beta。
 5. Electron 与移动端共用 OTA 的 beta/stable 频道；稳定壳默认 stable，用户显式打开 beta 开关才订阅 beta，关闭后可确认回退同主版本 stable。
-6. beta `v*` 是否上传 iOS 由 plan mode 决定：`mode: native`（需要原生壳）**必须**上传 iOS 到 TestFlight 内测；`mode: ota`（常规 web-only beta）**不构建、不上传 iOS**。**禁止**把 prerelease 构建关联到已有外测组或提交 Beta App Review（外测组仅稳定版）。iOS 上传失败只影响内测可见性，重跑 `--failed` 即可；桌面 / APK / npm 不受影响。
+6. beta `v*` 将两个 iOS App 分发到各自的内测组。外测组和 Beta App Review 只接收 Yuri Native 稳定版。显式 OTA-only 标签只发布热更。
 
 **发布时禁止**
 
@@ -253,22 +264,24 @@ gh run watch <run-id> --repo yee94/yuri
 
 仅镜像重发、不发 npm 时，直接运行 `Relay Native Docker` 或 `Relay Docker` workflow。
 
-### iOS 外测自动发布
+### iOS TestFlight 分发
 
 `mobile-release.yml` 的 iOS 发布任务使用 GitHub 托管的 `xcode-27` 镜像，在安装签名材料前检查实际选中的 iPhoneOS SDK 至少为 27。Apple 的 ITMS-90725 通知指出，2027 年 4 月起上传 iOS 和 iPadOS 构建须使用 Xcode 27 和 iOS 27 SDK 或更新版本。此处的 SDK 版本是编译要求，设备最低系统版本仍由 Xcode 工程的 Deployment Target 定义。
 
 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Variables** 设置：
 
-- `TESTFLIGHT_EXTERNAL_BETA_GROUP_ID`：App Store Connect 外测群组 UUID。
-- `TESTFLIGHT_PUBLIC_URL`：该 Yuri 外测群组已启用的公开邀请链接。未配置时不发布新的 iOS native target，不借用其他 App 的链接；不阻塞异步送审。
+- `TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 YuriAI 内测组。仅有一个内部组时可省略。
+- `NSH_TESTFLIGHT_INTERNAL_BETA_GROUP_ID` 指向 Yuri Native 内测组。
+- `NSH_TESTFLIGHT_EXTERNAL_BETA_GROUP_ID` 指向 Yuri Native 外测组。送审前验证群组属于 Yuri Native 且为外部组。
+- `YURI_NSH_IOS_INSTALL_URL` 为官网构建、发布流程和 Native OTA 提供 Yuri Native 的公开邀请链接。未配置时使用当前公开邀请地址。
 
-`mobile-release.yml` 每次 IPA 上传成功后保存 `testflight-review-request` artifact（版本、build number、源 run、commit 与 `publishExternal`）。独立的 `testflight-review.yml` 在 `Release` / `Mobile Release` 完成后通过 `workflow_run` 读取请求，等待 Apple 处理，先关联内测组并回读确认；稳定版启用外测时再关联外测组并提交 Beta App Review。内测默认选择 App 唯一的内部群组；有多个内部群组时必须设置仓库变量 `TESTFLIGHT_INTERNAL_BETA_GROUP_ID`。beta 使用去掉 prerelease 后缀的 marketing version 与精确 build number 匹配，绝不关联外测组。它只读取同仓库 push / 手动发布的请求，执行默认分支上的脚本；没有请求则跳过。主发布不等待 Apple 处理或审核，分发失败在 `TestFlight External Review` 中显示。可手动运行该 workflow，传原版本和 build number，关闭 `publish_external` 单独重试内测分发，无需重新上传 IPA；已有关联须回读确认才视为成功。群组的 TestFlight Public Link 保持不变；Apple 批准后才会提供最新获准外测构建。
+`mobile-release.yml` 在 YuriAI 上传 IPA 后写入内测请求。`nsh-native-beta.yml` 上传 Yuri Native 后验证内测关联，并为稳定版写入外测请求。`testflight-review.yml` 在源 workflow 完成后按 App 读取同仓库请求，校验 run 和 commit，匹配 Bundle ID、marketing version 与 build number。YuriAI 只关联内测组。Yuri Native 稳定版在外测组关联回读成功后提交 Beta App Review，Apple 批准后可供外测安装。
 
-补齐 Apple 元数据后，只重跑独立审核 workflow，或手动指定已经上传的稳定版本和 build number：
+分发或送审失败时重跑对应的 job。也可手动运行 `testflight-review.yml`，选择 App 并填写已上传的版本和 build number。默认仅重试内测。重试 Yuri Native 稳定版的外测时，传入 `publish_external=true`：
 
 ```bash
 gh workflow run testflight-review.yml --repo yee94/yuri --ref main \
-  -f version=0.1.0 -f build_number=5
+  -f app=native -f version=0.1.0 -f build_number=5 -f publish_external=true
 ```
 
 脚本同时匹配 marketing version 和 build number，已送审的构建不会重复送审，也不重新打包或上传 IPA。外测群组未开启公开链接时记录 `Public link: not enabled`；邮箱邀请群组不依赖公开链接，已成功送审不会因此报错。
@@ -284,7 +297,7 @@ gh workflow run release.yml --repo yee94/yuri --ref main \
   -f version=0.1.0 -f resume_run_id=40268802312
 ```
 
-恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的成功记录。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
+恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的构建与发布记录。草稿中 Linux 构建或上传未完成时，用恢复分支的 `packages/web/scripts/portable/Dockerfile` 和原 tag 源码重建双架构安装包，冒烟测试及上传成功后才能发布。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
 
 同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.3.14，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
 
@@ -334,7 +347,7 @@ gh release view "v$VERSION" --repo yee94/yuri --json isDraft,isPrerelease,assets
 
 Android 客户端通过 `https://api.github.com/repos/yee94/yuri/releases/latest` 获取最新稳定 Release，并使用第一个 `.apk` asset 的 `browser_download_url` 作为下载地址。
 
-iOS 客户端通过更新 API 或 GitHub 回退获取版本信息后，使用固定外测 Public Link 安装：`https://testflight.apple.com/join/pN5SSHeg`。CI 每次上传会把新构建关联到 App Store Connect 外测群组；Apple 批准 Beta App Review 后，该链接自动提供最新获准构建。
+公开下载和 iOS 安装入口统一使用 Yuri Native 外测链接 `https://testflight.apple.com/join/rT1dvHjm`。已有 YuriAI 用户通过此链接会安装独立的 Yuri Native App，原有 YuriAI 测试构建仍可通过其 TestFlight 群组访问。
 
 ## 常见恢复路径
 
@@ -370,7 +383,7 @@ tag push 会包含 mobile-release。手动触发时使用 `release_scope=all`。
 
 ### `finalize-release` / `Verify complete release asset inventory` 失败
 
-`finalize-release` 要求 Draft Release **恰好 17 个**资产（mac DMG/ZIP、Windows EXE、两种架构 Linux AppImage、自包含 Linux CLI 两份 tar.gz 及两份 SHA-256、四份 `full*.yml` 全量更新清单，加上 `app-release.aab` / `app-release.apk` 与当前 `run_number` 的版本化 Android 两个文件），且 Android 版本化文件名必须匹配**当前这次** workflow 的 `github.run_number`：
+`finalize-release` 按 `release.yml` 的 `expected` 清单逐项核对 Draft Release。Linux 要有两种架构的完整包、精简包和对应校验文件。构建 NSH Android 时需要三份独立的 `YuriNative-$VERSION-android-{arm64,arm32,x86_64}.apk`。以下旧版资产仅用于排查历史发布重试问题。
 
 - `Yuri-$VERSION-$RUN_NUMBER-android.aab`
 - `Yuri-$VERSION-$RUN_NUMBER-android.apk`
@@ -577,7 +590,7 @@ node scripts/mobile-ota/rollout.mjs --action rollback --channel beta --out /tmp/
 node scripts/mobile-ota/rollout.mjs --action promote-channel --from beta --to stable --percent 100 --out /tmp/ota-snap
 ```
 
-`release.yml` 在 `mobile-release` 成功后还会跑 `mobile-native-targets`：先把**本轮同版本 web bundle** 写成该通道的 `activeBundle`。壳门下限字段是 `activeBundle.minShellReleaseVersion`（版本语义，端内「一键 OTA」vs「跳转重装」的分界）**只由 `mode: native` 决定**，与是否发布 OTA / 安装包解耦：`mode: ota` 时不新写门（透传既有门），已装且满足门的壳继续走 `apply_ota`；`mode: native` 时写成**本轮发布版本号** `$VERSION`。`github.run_number` 仍用于 `nativeTargets.*.build` / 资产命名，但**不再参与端内更新判定**。`nativeTargets.ios` 仅在本轮实际上传了 iOS（native beta / 稳定版）时前移，`nativeTargets.android` 仅 `mode: native` 时前移。客户端是否打开外链只看检查协议的 `primaryAction` + `native.installUrl`，不要本地拼 GitHub。
+`release.yml` 在 `mobile-release` 成功后还会跑 `mobile-native-targets`：先把**本轮同版本 web bundle** 写成该通道的 `activeBundle`。壳门下限字段是 `activeBundle.minShellReleaseVersion`（版本语义，端内「一键 OTA」vs「跳转重装」的分界）**只由 `mode: native` 决定**，与是否发布 OTA / 安装包解耦：`mode: ota` 时不新写门（透传既有门），已装且满足门的壳继续走 `apply_ota`；`mode: native` 时写成**本轮发布版本号** `$VERSION`。`github.run_number` 仍用于 `nativeTargets.*.build` / 资产命名，但**不再参与端内更新判定**。共享清单沿用已有的 `nativeTargets.ios`，因为新 YuriAI 构建通过内测组分发。`nativeTargets.android` 仅 `mode: native` 时前移。客户端是否打开外链只看检查协议的 `primaryAction` + `native.installUrl`，不要本地拼 GitHub。
 
 稳定版与 beta `v*` 都会前移指针。后续纯 web 的 `mobile-beta/*` / `mobile-stable/*` 仍可单独发更高版本 OTA；assemble 会拒绝比当前 active 更旧的包。
 

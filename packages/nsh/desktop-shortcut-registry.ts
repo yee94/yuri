@@ -1,4 +1,5 @@
 import { keymap, platform, signal, Storage, untracked, type KeyBindingOptions, type KeyEvent } from 'nsh';
+import type { GuiPluginCommandShortcut } from './gui-plugin-preview';
 import { captureHostRequest } from './state';
 
 export type DesktopShortcutModifier = 'mod' | 'shift' | 'alt' | 'option' | 'ctrl';
@@ -14,8 +15,23 @@ export interface DesktopShortcutAction {
   defaultCombo: DesktopShortcutCombo;
   defaultAliases?: readonly DesktopShortcutCombo[];
   label: string;
+  description?: string;
+  pluginId?: string;
   customizable?: boolean;
   context?: 'terminal';
+}
+
+export function guiPluginShortcutToDesktopAction(
+  shortcut: GuiPluginCommandShortcut,
+): DesktopShortcutAction {
+  return {
+    id: shortcut.id,
+    defaultCombo: shortcut.defaultCombo,
+    label: shortcut.label,
+    ...(shortcut.description ? { description: shortcut.description } : {}),
+    pluginId: shortcut.pluginId,
+    customizable: true,
+  };
 }
 
 const MODIFIER_KEY_MAP: Readonly<Record<string, DesktopShortcutModifier>> = {
@@ -580,7 +596,7 @@ export function getDesktopShortcutOverride(
 }
 
 export function getDefaultDesktopShortcutCombos(action: DesktopShortcutAction): DesktopShortcutCombo[] {
-  return [action.defaultCombo, ...(action.defaultAliases ?? [])];
+  return [action.defaultCombo, ...(action.defaultAliases ?? [])].filter(Boolean);
 }
 
 export function getEffectiveDesktopShortcutCombos(
@@ -760,9 +776,13 @@ export function findDesktopShortcutConflicts(
   combo: DesktopShortcutCombo,
   overrides: Readonly<Record<string, DesktopShortcutCombo>> = desktopShortcutOverrides(),
   mac = isDesktopMac(),
+  extraActions: readonly DesktopShortcutAction[] = [],
 ): DesktopShortcutAction[] {
   if (!combo || isDesktopUnassignedShortcut(combo)) return [];
-  return DESKTOP_SHORTCUT_ACTIONS.filter(
+  const allActions = extraActions.length > 0
+    ? [...DESKTOP_SHORTCUT_ACTIONS, ...extraActions]
+    : DESKTOP_SHORTCUT_ACTIONS;
+  return allActions.filter(
     action =>
       action.id !== target.id &&
       action.context === target.context &&
@@ -869,11 +889,14 @@ export function applyDesktopShortcutBinding(
   action: DesktopShortcutAction,
   combo: DesktopShortcutCombo,
   index = 0,
+  extraActions: readonly DesktopShortcutAction[] = [],
 ): void {
   const prev = untracked(desktopShortcutOverrides);
   const normalized = normalizeDesktopCombo(combo);
   const remove = isDesktopUnassignedShortcut(normalized);
-  const conflicts = remove ? [] : findDesktopShortcutConflicts(action, normalized, prev);
+  const conflicts = remove
+    ? []
+    : findDesktopShortcutConflicts(action, normalized, prev, isDesktopMac(), extraActions);
   const nextOverrides: Record<string, DesktopShortcutCombo> = { ...prev };
 
   const current = [...getEffectiveDesktopShortcutCombos(action, prev)];

@@ -319,7 +319,7 @@ OPTIONS:
   --lan                   Bind to 0.0.0.0 for LAN access
   --server <url>          Public/server URL for connect-url links
   --relay                 connect-url: also include the end-to-end-encrypted relay transport
-  --relay-host [url]      serve: enable the private relay host (desktop/SSH-remote only).
+  --relay-host [url]      serve: enable the private relay host on startup.
                           Optional ws(s) URL pins the relay endpoint.
   --ui-password           Protect browser UI with single password
   --api-only              Start API routes only, without serving browser UI assets
@@ -344,7 +344,7 @@ EXAMPLES:
   yuri --port 8080        # Start on port 8080 (daemon)
   yuri --lan --port 3002  # Start on LAN at 0.0.0.0:3002
   yuri serve --foreground # Start in foreground (for systemd Type=simple)
-  yuri serve --relay-host # Enable private relay host (SSH-managed remote)
+  yuri serve --relay-host # Enable private relay host on startup
   yuri serve --relay-host wss://relay.example/ws
   yuri connect-url --port 3000 --qr
   yuri connect-url --server https://yuri.example.com

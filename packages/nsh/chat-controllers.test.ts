@@ -581,6 +581,76 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     expect(retire).toHaveBeenCalledTimes(1);
     expect(routes()).toHaveLength(1);
   });
+
+  it('activates BTW and pushes its route when Chat replaces a new-session draft route in place via pageRoute', () => {
+    const draftPageRoute: Route = { kind: 'new-session', directory: '/repo' };
+    const chatRoute: Extract<Route, { kind: 'chat' }> = { kind: 'chat', target: sessionTarget };
+    const routes = mockNsh.signal<readonly Route[]>([draftPageRoute]);
+    const op = makeOperation();
+    const scope = mockNsh.signal<RuntimeScope | null>(op.scope);
+    const btwOpen = mockNsh.signal(false);
+    const retire = vi.fn();
+    let ownerCurrent: (() => boolean) | undefined;
+    const fakeOwner = {
+      snapshot: () => ({ open: btwOpen(), draft: '', quotes: [], turns: [], revision: btwOpen() ? 1 : 0, presentationGeneration: 1 }),
+      capturePresentation: () => ({ owner: {}, generation: 1 }),
+      closePresentation: vi.fn(),
+      close: () => btwOpen.set(false),
+      retire,
+      isCurrent: () => ownerCurrent?.() === true,
+      addQuote: () => true,
+    };
+
+    const coordinator = createChatOverlayCoordinator({
+      target: sessionTarget,
+      mode: createChatModeAdapter(sessionTarget),
+      current: () => true,
+      active: () => true,
+      readOnlyPrompt: () => false,
+      goalEnabled: () => false,
+      editorFocused: () => false,
+      selectedQuote: () => null,
+      bodyRows: () => [],
+      btw: {
+        route: chatRoute,
+        pageRoute: draftPageRoute,
+        routes,
+        pushRoute: route => routes.set([...routes(), route]),
+        replaceRoute: (prev, next) => routes.set(routes().map(r => (r === prev ? next : r))),
+        removeRoute: route => routes.set(routes().filter(r => r !== route)),
+        runtimeScope: scope,
+        createPageOperations: active => ({
+          operation: mockNsh.computed<PageOperation | null>(() => (active() ? op : null)),
+          current: () => active(),
+        }),
+        changesGenerationContext: () => ({}),
+        turnModelName: () => '',
+        createOwner: (_scope, current) => {
+          ownerCurrent = current;
+          return {
+            owner: fakeOwner as unknown as never,
+            state: mockNsh.computed(() => fakeOwner.snapshot()),
+          };
+        },
+      },
+    });
+
+    expect(coordinator.btwRouteActive()).toBe(true);
+    expect(coordinator.btwOperation()).toBe(op);
+    expect(coordinator.btw()?.owner.isCurrent()).toBe(true);
+
+    // Opening BTW pushes `{ kind: 'btw', source: chatRoute }` so retainedChatRoute() keeps the chat mounted
+    btwOpen.set(true);
+    expect(routes()).toHaveLength(2);
+    expect(routes().at(-1)).toMatchObject({ kind: 'btw', source: chatRoute });
+    expect(coordinator.btwOnTop()).toBe(true);
+    expect(coordinator.btwRouteActive()).toBe(true);
+
+    // Navigating away to an unrelated route retires the BTW owner
+    routes.set([draftPageRoute, { kind: 'preview', title: 'Other', content: '' }]);
+    expect(coordinator.btwRouteActive()).toBe(false);
+    expect(retire).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('chat-selection-controller (createChatSelectionController)', () => {

@@ -22,7 +22,7 @@
 
 固定 seed：主目录 `/fixture/repo`、工作树 `/fixture/a`、`/fixture/b`、`/fixture/c`；前两者各 12 条会话。置顶 `s0-0/s1-0/s2-0`；运行中 `s0-11`。偶数行含 change summary，目录/置顶行自然高度不同。持久化 worktree rank 额外保留 `/fixture/retained-unloaded-tree`，它不出现在 catalog 中。
 
-1. 进入 Home。直接在正文 `project-session-touch-/fixture/repo-s0-0` 按住 **350ms** 后拖到第二行 `s0-1` 中心，松手。原行应变淡，浮层保留实测尺寸，邻行让位；不能打开会话或菜单。松手后 audit 的 `sessionOrderWrites` 只加 1，scope 为 `/fixture/repo`。
+1. 进入 Home。在正文 `project-session-touch-/fixture/repo-s0-0` 按住 **350ms**，静止时不显示浮层。随后纵向移动至少 4pt 才开始拖排，拖到第二行 `s0-1` 中心再松手。原行应变淡，浮层保留实测尺寸，邻行让位，不能打开会话或菜单。松手后 audit 的 `sessionOrderWrites` 只加 1，scope 为 `/fixture/repo`。
 2. 在正文 350ms 前移动超过 6pt：纵向应滚动，横向应露 Pin/Archive；零排序写。正文菜单只由 `project-session-menu-s0-0` 打开。项目/工作树头仍可长按菜单。
 3. 置顶正文 `project-session-touch-__pinned__-s0-0` 拖到 `s1-0`。只写 `__pinned__`，不写两个目录。拖出其它目录也不能把会话转移过去。
 4. 主目录初始可见前三条及运行中的 s0-11。拖 s0-0 到 s0-11 后，audit order 应先 `s0-1,s0-2,s0-11,s0-0`，再保持隐藏 `s0-3..s0-10`。不能按全目录把隐藏行插回预览中间。

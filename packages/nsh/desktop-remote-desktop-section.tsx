@@ -1,15 +1,21 @@
 import { effect, host, platform, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
+import { Icon } from './Icon';
 import { t } from './i18n';
 import { createStore } from './kit';
+import { DesktopSpinner } from './desktop-motion';
 import { SettingsSwitch } from './settings-controls';
-import { desktopShowToast } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
   desktopButtonStyle,
+  desktopColorWithAlpha,
+  desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassInsetFill,
+  desktopIconButtonHoverStyle,
+  desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
 
@@ -37,6 +43,7 @@ async function callRemoteDesktopRequestPermission(
 }
 
 export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
+  const { desktopShowToast } = useDesktopWindowActions();
   if (platform.os !== 'macos') return null;
 
   const p = desktopPalette;
@@ -102,39 +109,11 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
   const accessibilityGranted = () => current()?.accessibility === true;
   const toggleDisabled = () => st.busy() || (!enabled() && !ready());
 
+  const allPermissionsGranted = () => screenGranted() && accessibilityGranted();
+
   return (
     <If when={supported()}>
-      <View testID="desktop-remote-desktop-section" style={{ gap: 8 }}>
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
-            {t('remoteDesktop.title')}
-          </Text>
-          <Button
-            testID="desktop-remote-desktop-recheck"
-            disabled={st.loading() || st.busy()}
-            style={{
-              ...desktopButtonStyle('secondary', 'sm'),
-              opacity: st.loading() || st.busy() ? 0.5 : 1,
-            }}
-            hoverStyle={desktopButtonHoverStyle('secondary')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={() => {
-              void refreshStatus();
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteDesktop.recheck')}
-            </Text>
-          </Button>
-        </View>
-
+      <View testID="desktop-remote-desktop-section" style={{ gap: 6 }}>
         <View
           style={{
             borderRadius: 12,
@@ -144,145 +123,246 @@ export function DesktopRemoteDesktopSection(props: { active: () => boolean }) {
             overflow: 'hidden',
           }}
         >
-          {/* Enable remote desktop toggle */}
+          {/* Compact header row: icon + title + inline granted pills + refresh icon + toggle */}
           <View
             style={{
               paddingHorizontal: 14,
-              paddingVertical: 12,
+              paddingVertical: 11,
               flexDirection: 'row',
               alignItems: 'center',
               justifyContent: 'space-between',
               gap: 12,
             }}
           >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
-                {t('settings.remoteDesktop.enable')}
-              </Text>
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                {t('settings.remoteDesktop.description')}
-              </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
+              <View
+                style={{
+                  width: 30,
+                  height: 30,
+                  borderRadius: 8,
+                  backgroundColor: enabled() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <Icon
+                  name="device-desktop"
+                  size={15}
+                  color={enabled() ? p().foreground : p().mutedForeground}
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '500',
+                    color: p().foreground,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {t('remoteDesktop.title')}
+                </Text>
+                <If when={allPermissionsGranted()}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Icon name="check" size={11} color={p().success} />
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                        {t('settings.remoteDesktop.screen')}
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <Icon name="check" size={11} color={p().success} />
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                        {t('settings.remoteDesktop.accessibility')}
+                      </Text>
+                    </View>
+                  </View>
+                </If>
+              </View>
             </View>
-            <SettingsSwitch
-              testID="desktop-remote-desktop-enable-switch"
-              checked={enabled()}
-              disabled={toggleDisabled()}
-              accessibilityLabel={t('settings.remoteDesktop.enable')}
-              onChange={(checked) => {
-                void toggleEnabled(checked);
+
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <Button
+                testID="desktop-remote-desktop-recheck"
+                accessibilityLabel={t('settings.remoteDesktop.recheck')}
+                disabled={st.loading() || st.busy()}
+                style={{
+                  ...desktopIconButtonStyle('ghost', 'sm'),
+                  opacity: st.loading() || st.busy() ? 0.45 : 1,
+                }}
+                hoverStyle={st.loading() || st.busy() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                activeStyle={st.loading() || st.busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => {
+                  void refreshStatus();
+                }}
+              >
+                <If
+                  when={st.loading()}
+                  else={() => <Icon name="refresh" size={13} color={p().mutedForeground} />}
+                >
+                  <DesktopSpinner name="refresh" size={13} color={p().mutedForeground} spinning />
+                </If>
+              </Button>
+
+              <SettingsSwitch
+                testID="desktop-remote-desktop-enable-switch"
+                checked={enabled()}
+                disabled={toggleDisabled()}
+                accessibilityLabel={t('settings.remoteDesktop.enable')}
+                onChange={(checked) => {
+                  void toggleEnabled(checked);
+                }}
+              />
+            </View>
+          </View>
+
+          {/* Compact inline permission pills when any permission still needs authorization */}
+          <If when={!allPermissionsGranted()}>
+            <View
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 9,
+                borderTopWidth: 0.5,
+                borderTopColor: desktopGlassDividerColor(),
+                flexDirection: 'row',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
               }}
-            />
-          </View>
-
-          {/* Screen Recording permission */}
-          <View
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 12,
-              borderTopWidth: 0.5,
-              borderTopColor: desktopGlassDividerColor(),
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
-                {t('settings.remoteDesktop.screen')}
-              </Text>
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                {t('settings.remoteDesktop.screenHint')}
-              </Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <Text
+            >
+              {/* Screen Recording pill */}
+              <View
                 style={{
-                  fontSize: 12,
-                  fontWeight: '500',
-                  color: screenGranted() ? p().success : p().warning,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingLeft: 8,
+                  paddingRight: screenGranted() ? 8 : 4,
+                  paddingVertical: 3,
+                  borderRadius: 8,
+                  backgroundColor: screenGranted()
+                    ? desktopColorWithAlpha(p().success, p().dark ? 0.12 : 0.08)
+                    : desktopColorWithAlpha(p().warning, p().dark ? 0.12 : 0.08),
                 }}
               >
-                {screenGranted() ? t('settings.remoteDesktop.granted') : t('settings.remoteDesktop.required')}
-              </Text>
-              <If when={!screenGranted()}>
-                <Button
-                  testID="desktop-remote-desktop-authorize-screen"
-                  disabled={st.busy()}
-                  style={desktopButtonStyle('secondary', 'sm')}
-                  hoverStyle={desktopButtonHoverStyle('secondary')}
-                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                  onPress={() => {
-                    void authorize('screen');
+                <If
+                  when={screenGranted()}
+                  else={() => (
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: p().warning,
+                      }}
+                    />
+                  )}
+                >
+                  <Icon name="check" size={11} color={p().success} />
+                </If>
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: '500',
+                    color: screenGranted() ? p().success : p().foreground,
                   }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                    {t('settings.remoteDesktop.authorize')}
-                  </Text>
-                </Button>
-              </If>
-            </View>
-          </View>
+                  {t('settings.remoteDesktop.screen')}
+                </Text>
+                <If when={!screenGranted()}>
+                  <Button
+                    testID="desktop-remote-desktop-authorize-screen"
+                    disabled={st.busy()}
+                    style={{
+                      ...desktopButtonStyle('secondary', 'sm'),
+                      height: 22,
+                      paddingHorizontal: 8,
+                      borderRadius: 6,
+                      opacity: st.busy() ? 0.45 : 1,
+                    }}
+                    hoverStyle={st.busy() ? undefined : desktopButtonHoverStyle('secondary')}
+                    activeStyle={st.busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                    onPress={() => {
+                      void authorize('screen');
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                      {t('settings.remoteDesktop.authorize')}
+                    </Text>
+                  </Button>
+                </If>
+              </View>
 
-          {/* Accessibility permission */}
-          <View
-            style={{
-              paddingHorizontal: 14,
-              paddingVertical: 12,
-              borderTopWidth: 0.5,
-              borderTopColor: desktopGlassDividerColor(),
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-            }}
-          >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
-                {t('settings.remoteDesktop.accessibility')}
-              </Text>
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                {t('settings.remoteDesktop.accessibilityHint')}
-              </Text>
-            </View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <Text
+              {/* Accessibility pill */}
+              <View
                 style={{
-                  fontSize: 12,
-                  fontWeight: '500',
-                  color: accessibilityGranted() ? p().success : p().warning,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingLeft: 8,
+                  paddingRight: accessibilityGranted() ? 8 : 4,
+                  paddingVertical: 3,
+                  borderRadius: 8,
+                  backgroundColor: accessibilityGranted()
+                    ? desktopColorWithAlpha(p().success, p().dark ? 0.12 : 0.08)
+                    : desktopColorWithAlpha(p().warning, p().dark ? 0.12 : 0.08),
                 }}
               >
-                {accessibilityGranted()
-                  ? t('settings.remoteDesktop.granted')
-                  : t('settings.remoteDesktop.required')}
-              </Text>
-              <If when={!accessibilityGranted()}>
-                <Button
-                  testID="desktop-remote-desktop-authorize-accessibility"
-                  disabled={st.busy()}
-                  style={desktopButtonStyle('secondary', 'sm')}
-                  hoverStyle={desktopButtonHoverStyle('secondary')}
-                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                  onPress={() => {
-                    void authorize('accessibility');
+                <If
+                  when={accessibilityGranted()}
+                  else={() => (
+                    <View
+                      style={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: 3,
+                        backgroundColor: p().warning,
+                      }}
+                    />
+                  )}
+                >
+                  <Icon name="check" size={11} color={p().success} />
+                </If>
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: '500',
+                    color: accessibilityGranted() ? p().success : p().foreground,
                   }}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                    {t('settings.remoteDesktop.authorize')}
-                  </Text>
-                </Button>
-              </If>
+                  {t('settings.remoteDesktop.accessibility')}
+                </Text>
+                <If when={!accessibilityGranted()}>
+                  <Button
+                    testID="desktop-remote-desktop-authorize-accessibility"
+                    disabled={st.busy()}
+                    style={{
+                      ...desktopButtonStyle('secondary', 'sm'),
+                      height: 22,
+                      paddingHorizontal: 8,
+                      borderRadius: 6,
+                      opacity: st.busy() ? 0.45 : 1,
+                    }}
+                    hoverStyle={st.busy() ? undefined : desktopButtonHoverStyle('secondary')}
+                    activeStyle={st.busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                    onPress={() => {
+                      void authorize('accessibility');
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                      {t('settings.remoteDesktop.authorize')}
+                    </Text>
+                  </Button>
+                </If>
+              </View>
             </View>
-          </View>
+          </If>
         </View>
 
-        <Text style={{ fontSize: 11.5, color: p().mutedForeground, lineHeight: 16 }}>
-          {t('settings.remoteDesktop.devices')}
-        </Text>
-
         <If when={st.error()}>
-          <Text style={{ fontSize: 12, color: p().error }}>
+          <Text style={{ fontSize: 11.5, color: p().error }}>
             {t('settings.remoteDesktop.failed')}
           </Text>
         </If>

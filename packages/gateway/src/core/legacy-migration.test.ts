@@ -646,4 +646,225 @@ describe('seamless Electron legacy migration and local OpenCode state', () => {
       dictationEnabled: false,
     });
   });
+
+  it('migrates SSH/CLI legacy data in-place when dataDir equals yuriConfigDir without clobbering existing files', async () => {
+    const root = mkTmpDir('yuri-mig-ssh-inplace-');
+    const sources = await seedLegacySources(root);
+
+    // Move legacy SQLite DBs (including WAL/SHM sidecars) into yuriConfigDir (matching legacy Linux/macOS CLI & SSH-remote layout).
+    for (const dbName of ['session-index.sqlite', 'content-search.sqlite']) {
+      for (const suffix of ['', '-wal', '-shm']) {
+        const src = path.join(sources.electronAppDataDir, `${dbName}${suffix}`);
+        if (fs.existsSync(src)) {
+          fs.copyFileSync(src, path.join(sources.yuriConfigDir, `${dbName}${suffix}`));
+        }
+      }
+    }
+    fs.writeFileSync(
+      path.join(sources.yuriConfigDir, 'remote-clients.json'),
+      JSON.stringify({ clients: [{ id: 'cli-1', tokenHash: 'preserved-hash' }] }),
+    );
+
+    const config = buildGatewayConfig({
+      dataDir: sources.yuriConfigDir,
+      devMode: false,
+      runtime: 'ssh-remote',
+      opencodeMode: 'shared-service',
+    });
+
+    const summary = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: path.join(root, 'missing-electron-dir'),
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+
+    expect(summary.ran).toBe(true);
+    expect(summary.scheduledTasksMigrated).toBe(1);
+    expect(summary.sessionIndexMigrated).toBe(true);
+    expect(summary.contentSearchMigrated).toBe(true);
+    expect(summary.contentSearchSessionsMigrated).toBe(1);
+    expect(summary.contentSearchMessagesMigrated).toBe(1);
+
+    // Existing remote-clients.json & settings.json remain intact in place
+    expect(JSON.parse(fs.readFileSync(path.join(sources.yuriConfigDir, 'remote-clients.json'), 'utf8'))).toEqual({
+      clients: [{ id: 'cli-1', tokenHash: 'preserved-hash' }],
+    });
+
+    // Verify in-place migrated runtime_key rows in session-index.sqlite & content-search.sqlite
+    const gwKey = crypto.createHash('sha256').update('local-managed-opencode').digest('hex');
+    const idxDb = await openSqliteDb(config.sessionIndexDbPath, { readonly: true });
+    try {
+      const pins = idxDb.prepare('SELECT session_id FROM session_pin WHERE runtime_key = ?').all<{ session_id: string }>(gwKey);
+      expect(pins.map((p) => p.session_id)).toEqual(['ses_active_recent']);
+    } finally {
+      idxDb.close();
+    }
+
+    const csDb = await openSqliteDb(config.contentSearchDbPath, { readonly: true });
+    try {
+      const sessions = csDb.prepare('SELECT id FROM search_session WHERE runtime = ?').all<{ id: string }>(gwKey);
+      expect(sessions.map((s) => s.id)).toEqual(['ses_active_recent']);
+    } finally {
+      csDb.close();
+    }
+
+    // Re-running is idempotent and skipped cleanly
+    const second = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: path.join(root, 'missing-electron-dir'),
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+    expect(second.ran).toBe(false);
+    expect(second.skippedReason).toBe('already-migrated');
+  });
+
+  it('migrates from yuriConfigDir even when dataDir equals electronAppDataDir (Linux default layout)', async () => {
+    const root = mkTmpDir('yuri-mig-linux-xdg-');
+    const sources = await seedLegacySources(root);
+    fs.writeFileSync(
+      path.join(sources.yuriConfigDir, 'remote-clients.json'),
+      JSON.stringify({ clients: [{ id: 'ssh-client', tokenHash: 'hash-1' }] }),
+    );
+
+    const linuxDataDir = path.join(root, 'linux-xdg-data-yuri');
+    fs.mkdirSync(linuxDataDir, { recursive: true });
+    const config = buildGatewayConfig({
+      dataDir: linuxDataDir,
+      devMode: false,
+      runtime: 'ssh-remote',
+      opencodeMode: 'shared-service',
+    });
+
+    const summary = await runLegacyMigration(config, {
+      yuriConfigDir: sources.yuriConfigDir,
+      electronAppDataDir: linuxDataDir,
+      opencodeDataDir: sources.opencodeDataDir,
+    });
+
+    expect(summary.ran).toBe(true);
+    expect(summary.settingsMigrated).toBe(true);
+    expect(summary.projectsMigrated).toBe(1);
+    expect(summary.scheduledTasksMigrated).toBe(1);
+    expect(summary.auxFilesCopied).toContain('remote-clients.json');
+    expect(fs.existsSync(path.join(linuxDataDir, 'remote-clients.json'))).toBe(true);
+  });
+
+  it('migrates legacy remote-hosts.sqlite remote projects and backfills existing v4 markers without overwriting', async () => {
+    const tmp = mkTmpDir('yuri-mig-remote-hosts-');
+    const sources = await seedLegacySources(tmp);
+
+    // Seed an empty Electron remote-hosts.sqlite alongside populated ~/.config/yuri/remote-hosts.sqlite.
+    const emptyElectronDb = await openSqliteDb(path.join(sources.electronAppDataDir, 'remote-hosts.sqlite'));
+    emptyElectronDb.exec(`
+      CREATE TABLE remote_project (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, path TEXT NOT NULL,
+        remote_project_id TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL, added_at INTEGER NOT NULL, paths TEXT);
+    `);
+    emptyElectronDb.close();
+
+    const legacyRemoteDb = await openSqliteDb(path.join(sources.yuriConfigDir, 'remote-hosts.sqlite'));
+    legacyRemoteDb.exec(`
+      CREATE TABLE remote_project (id TEXT PRIMARY KEY, host_id TEXT NOT NULL, path TEXT NOT NULL,
+        remote_project_id TEXT NOT NULL, metadata TEXT NOT NULL, state TEXT NOT NULL, added_at INTEGER NOT NULL, paths TEXT);
+      CREATE TABLE remote_host_authority (host_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL);
+      CREATE TABLE remote_hub_identity (id TEXT PRIMARY KEY);
+      CREATE TABLE remote_host_display (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL);
+      CREATE TABLE remote_organization (host_id TEXT NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(host_id, kind));
+    `);
+    legacyRemoteDb.prepare('INSERT INTO remote_hub_identity (id) VALUES (?)').run('legacy-hub-1');
+    legacyRemoteDb.prepare('INSERT INTO remote_host_authority (host_id, instance_id) VALUES (?, ?)').run('ssh-box-1', 'inst-1');
+    legacyRemoteDb.prepare('INSERT INTO remote_host_display (id, name, source) VALUES (?, ?, ?)').run('ssh-box-1', 'Build Box', 'ssh');
+    legacyRemoteDb.prepare(
+      'INSERT INTO remote_project (id, host_id, path, remote_project_id, metadata, state, added_at, paths) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run('rp-1', 'ssh-box-1', '/data/workspace/mmbiz', 'proj-mmbiz', '{"label":"mmbiz"}', 'ok', 1000, null);
+    legacyRemoteDb.prepare(
+      'INSERT INTO remote_organization (host_id, kind, snapshot) VALUES (?, ?, ?)',
+    ).run('ssh-box-1', 'worktrees', '{"projectDirectories":{}}');
+    legacyRemoteDb.close();
+
+    const dataDir = path.join(tmp, 'gateway-data-v4-upgrade');
+    fs.mkdirSync(dataDir, { recursive: true });
+    // Simulate a pre-v5 marker that already completed v4 before remote-hosts migration existed.
+    fs.writeFileSync(
+      path.join(dataDir, '.yuri-legacy-migration-v1.json'),
+      JSON.stringify({
+        version: 4,
+        devMode: false,
+        summary: {
+          ran: true,
+          settingsMigrated: true,
+          projectsMigrated: 1,
+          assistantsMigrated: 0,
+          scheduledTasksMigrated: 0,
+          sessionIndexMigrated: true,
+          sessionsMigrated: 0,
+          contentSearchMigrated: false,
+          contentSearchSessionsMigrated: 0,
+          contentSearchMessagesMigrated: 0,
+          auxFilesCopied: [],
+          assistantDbMerged: true,
+          assistantAttachmentsCopied: true,
+        },
+      }),
+    );
+
+    const config = buildGatewayConfig({ dataDir, devMode: false });
+    const upgraded = await runLegacyMigration(config, sources);
+    expect(upgraded.ran).toBe(true);
+    expect(upgraded.remoteHostsMigrated).toBe(true);
+    expect(upgraded.remoteProjectsMigrated).toBe(1);
+    expect(upgraded.auxFilesCopied).toContain('remote-hosts.sqlite');
+
+    const dstDb = await openSqliteDb(config.remoteHostsDbPath, { readonly: true });
+    const projects = dstDb.prepare('SELECT id, host_id, path FROM remote_project').all<{ id: string; host_id: string; path: string }>();
+    const auth = dstDb.prepare('SELECT host_id, instance_id FROM remote_host_authority').all<{ host_id: string; instance_id: string }>();
+    const display = dstDb.prepare('SELECT id, name, source FROM remote_host_display').all<{ id: string; name: string; source: string }>();
+    const orgs = dstDb.prepare('SELECT host_id, kind FROM remote_organization').all<{ host_id: string; kind: string }>();
+    dstDb.close();
+
+    expect(projects).toEqual([{ id: 'rp-1', host_id: 'ssh-box-1', path: '/data/workspace/mmbiz' }]);
+    expect(auth).toEqual([{ host_id: 'ssh-box-1', instance_id: 'inst-1' }]);
+    expect(display).toEqual([{ id: 'ssh-box-1', name: 'Build Box', source: 'ssh' }]);
+    expect(orgs).toEqual([{ host_id: 'ssh-box-1', kind: 'worktrees' }]);
+
+    const second = await runLegacyMigration(config, sources);
+    expect(second.ran).toBe(false);
+    expect(second.skippedReason).toBe('already-migrated');
+  });
+
+  it('re-keys the migrated hubProjectLayout to the dev Hub identity while keeping order and collapsed', async () => {
+    const root = mkTmpDir('yuri-mig-hub-layout-');
+    const sources = await seedLegacySources(root);
+    const settingsPath = path.join(sources.yuriConfigDir, 'settings.json');
+    const legacy = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    legacy.hubProjectLayout = {
+      hubId: 'legacy-electron-hub',
+      order: ['remote-a', 'local-b', 'remote-c'],
+      collapsed: ['remote-c'],
+    };
+    fs.writeFileSync(settingsPath, JSON.stringify(legacy));
+
+    const legacyRemoteDb = await openSqliteDb(path.join(sources.yuriConfigDir, 'remote-hosts.sqlite'));
+    legacyRemoteDb.exec(`
+      CREATE TABLE remote_hub_identity (id TEXT PRIMARY KEY);
+      INSERT INTO remote_hub_identity (id) VALUES ('legacy-electron-hub');
+    `);
+    legacyRemoteDb.close();
+
+    const dataDir = path.join(root, 'target-dev-data');
+    const config = buildGatewayConfig({ dataDir, devMode: true, runtime: 'desktop', opencodeMode: 'builtin' });
+    await runLegacyMigration(config, sources);
+
+    const dstDb = await openSqliteDb(config.remoteHostsDbPath, { readonly: true });
+    const devHubId = dstDb.prepare('SELECT id FROM remote_hub_identity').get<{ id: string }>()?.id;
+    dstDb.close();
+    expect(devHubId).toBeTruthy();
+    expect(devHubId).not.toBe('legacy-electron-hub');
+
+    const migrated = JSON.parse(fs.readFileSync(config.settingsPath, 'utf8'));
+    expect(migrated.hubProjectLayout).toEqual({
+      hubId: devHubId,
+      order: ['remote-a', 'local-b', 'remote-c'],
+      collapsed: ['remote-c'],
+    });
+  });
 });

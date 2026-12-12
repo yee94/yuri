@@ -48,7 +48,7 @@ function fixture(instrument = false) {
   const settle = async () => { for (let i = 0; i < 30; i++) { await Promise.resolve(); tick(); } };
   const app = { bots: signal<model.Row[]>([]), tab: signal(1) }, generation = signal(1), active = signal(true);
   const opened = vi.fn(), edited = vi.fn(), requests: Array<{ path: string; method: string; body: unknown }> = [];
-  const dialogs: Array<{ title: string; actions: Array<{ id: string }> }> = [];
+  const dialogs: Array<{ title: string; actions?: Array<{ id: string }>; items?: Array<{ id: string }> }> = [];
   let answer = 'cancel', revision = 1, seed: model.Row[] = [];
   const wire = async (resource: string, method = 'GET', body?: unknown) => {
     requests.push({ path: resource, method, body });
@@ -78,11 +78,13 @@ function fixture(instrument = false) {
       PanResponder: { create: (handlers: Pan) => ({ panHandlers: handlers }) } },
     'nsh/base': { Button: 'Button', Input: 'Input', AlertDialog: { show: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } } },
     './confirm-dialog': { showNativeConfirm: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } },
+    './native-action-menu': { showNativeActionSheet: async (options: typeof dialogs[number]) => { dialogs.push(options); return { action: answer }; } },
     './appearance': { nativeDensity: () => ({ scale: 1, pages: { assistantCatalog: {} } }) },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './model': model,
     './state': { app, epoch: generation }, './assistants-core': core,
     './assistants-swipe-core': { createAssistantSwipe }, './assistants-avatar-live': { AssistantAvatar: 'Avatar' },
     './assistants-workspace': { AssistantWallpaper: 'Wallpaper', assistantPanelStyle: () => ({}), assistantPanelShadow: () => 'none' },
+    './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
     './outer-header': { OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', OuterHeaderAddMenu: 'OuterHeaderAddMenu', createOuterHeaderCollapse: () => ({ onScroll() {} }), outerHeaderOverlap: (height: number) => ({ marginTop: -height }) },
     './outer-header-core': { outerHeaderHeight: () => 62, outerHeaderContentTop: () => 86 },
     './tests/assistants-list-pointer/trace': { recordPage: (event: string) => trace.push('page/' + event), recordRow: (event: string, pinned: () => boolean) => trace.push((pinned() ? 'pinned/' : 'normal/') + event) },
@@ -419,7 +421,7 @@ describe('production AssistantHome recycled cell callbacks (Node/VM, no engine)'
     await f.load([first, second]); const cell = f.cell(index), displayed = index ? second : first;
     const trace = await cell.pointer('hold');
     expect(f.dialogs).toHaveLength(1); expect(f.dialogs[0].title).toBe(displayed.name);
-    expect(f.dialogs[0].actions.map(action => action.id)).toEqual(['pin', 'edit', 'delete', 'cancel']);
+    expect((f.dialogs[0].items ?? f.dialogs[0].actions ?? []).map(action => action.id)).toEqual(['pin', 'edit', 'delete']);
     expect(f.opened).not.toHaveBeenCalled(); expect(f.edited).not.toHaveBeenCalled();
     expect(f.requests.filter(call => call.method !== 'GET')).toEqual([]);
     expect(trace).toEqual({ target: 'View', events: ['touch-start', 'long-press', 'release'] });

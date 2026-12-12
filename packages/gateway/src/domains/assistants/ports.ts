@@ -1,6 +1,8 @@
 import { Context } from 'effect';
 import type { ExecutionTarget } from '../../core/types.ts';
-import type { CustomizationSkill } from './builtin-skills.ts';
+import type { CustomizationSkill } from '../gui-customization/session-skill.ts';
+import type { ScriptRunOutcome, ScriptRunner } from '../scripts/contract.ts';
+import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
 import type { CreateChatCompletionFn } from './harness-types.ts';
 import type { ContactTool } from './progressive-tools.ts';
 
@@ -53,6 +55,7 @@ export interface AssistantRemotePort {
 }
 
 export interface AssistantScheduledTasksPort {
+  readonly setResultSubscription?: (assistantID: string, projectID: string, taskID: string, enabled: boolean) => void;
   readonly create?: (
     projectId: string,
     task: Record<string, unknown>,
@@ -87,6 +90,12 @@ export interface RemoteProjectDiscoveryFailure {
 export interface RemoteProjectDiscoveryResult {
   readonly projects: ReadonlyArray<Record<string, unknown>>;
   readonly failed: ReadonlyArray<RemoteProjectDiscoveryFailure>;
+}
+
+/** `outcome` is present only when the run was started with `wait: true`. */
+export interface ScriptRunHandleResult {
+  readonly runId: string;
+  readonly outcome?: ScriptRunOutcome;
 }
 
 export interface AssistantsPortsData {
@@ -150,7 +159,39 @@ export interface AssistantsPortsData {
   /** Optional turn trace sink (also auto-enabled when `YURI_ASSISTANT_TRACE=1`). */
   readonly onContactTurnTrace?: (trace: Record<string, unknown>) => void;
   readonly scheduledTasks?: AssistantScheduledTasksPort;
+  /** Shared script runner used by assistant Code Mode triggers. */
+  readonly scriptRunner?: () => ScriptRunner | null;
+  /** Trigger run lookup & host-skip recording over the shared script run store. */
+  readonly triggerRuns?: {
+    readonly list: (query: {
+      readonly triggerId: string;
+      readonly assistantId?: string;
+      readonly limit?: number;
+      readonly before?: string | null;
+      readonly detail?: boolean;
+    }) => { readonly runs: ReadonlyArray<Record<string, unknown>>; readonly nextCursor: string | null; readonly complete: boolean };
+    readonly get: (runId: string) => Record<string, unknown> | null;
+    readonly recordSkip: (input: {
+      readonly runId: string;
+      readonly triggerId: string;
+      readonly assistantId: string;
+      readonly name: string;
+      readonly source: string;
+      readonly skipReason: string;
+      readonly event?: unknown;
+      readonly at: number;
+    }) => Promise<void>;
+  };
+  /** Starts an adhoc script run on behalf of an assistant (`run_script`). */
+  readonly runScript?: (input: {
+    readonly source: string;
+    readonly name?: string;
+    readonly assistantID: string;
+    readonly wait: boolean;
+    readonly signal?: AbortSignal;
+  }) => Promise<ScriptRunHandleResult>;
   readonly tools?: (assistantId: string) => ReadonlyArray<ContactTool>;
+  readonly pluginTools?: Pick<YuriPluginHostService, 'tools' | 'getTool'>;
   readonly allowedRoots?: () => ReadonlyArray<string>;
   readonly defaultModel?: () => Promise<{ providerID: string; modelID: string } | null>;
   readonly customizationSkill?: string | CustomizationSkill | null;

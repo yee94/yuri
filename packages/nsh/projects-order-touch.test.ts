@@ -27,6 +27,62 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe('homepage body hold-to-sort production owner', () => {
+  it('does not lock scrolling, measure rows or suppress a delayed tap until a post-hold vertical move', async () => {
+    const f = fixture(500);
+    const drag = createProjectsSessionDrag({ ...f.options, holdMovePx: 4 });
+    drag.start('s0', touch(24));
+    drag.move('s0', touch(28));
+    await vi.advanceTimersByTimeAsync(600);
+    drag.move('s0', touch(30));
+    drag.finish('s0', touch(30, 20, 0));
+    expect(drag.consumeClick('s0')).toBe(false);
+    expect(f.claim).not.toHaveBeenCalled();
+    expect(f.viewport).not.toHaveBeenCalled();
+    expect(f.changed).not.toHaveBeenCalled();
+    expect(f.measures.every(measure => measure.mock.calls.length === 0)).toBe(true);
+  });
+  it('lets native press handling decide small pre-hold drift after sorting is disarmed', async () => {
+    const f = fixture();
+    const drag = createProjectsSessionDrag({ ...f.options, holdMovePx: 4 });
+    drag.start('s0', touch(24));
+    drag.move('s0', touch(31));
+    await vi.advanceTimersByTimeAsync(500);
+    drag.finish('s0', touch(31, 20, 0));
+    expect(drag.consumeClick('s0')).toBe(false);
+    expect(f.claim).not.toHaveBeenCalled();
+  });
+
+  it('signals a lift only once per visible drag and never for a stationary hold', async () => {
+    const f = fixture(), onLift = vi.fn();
+    const drag = createProjectsSessionDrag({ ...f.options, holdMovePx: 4, onLift });
+    drag.start('s0', touch(24));
+    await vi.advanceTimersByTimeAsync(500);
+    drag.finish('s0', touch(24, 20, 0));
+    expect(onLift).not.toHaveBeenCalled();
+    for (const count of [1, 2]) {
+      drag.start('s0', touch(24));
+      await vi.advanceTimersByTimeAsync(350);
+      drag.move('s0', touch(30));
+      await settle();
+      for (let y = 31; y <= 120; y++) drag.move('s0', touch(y));
+      drag.cancel();
+      expect(onLift).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it('commits a deliberate post-hold drag even when release precedes measurement', async () => {
+    const f = fixture();
+    const drag = createProjectsSessionDrag({ ...f.options, holdMovePx: 4 });
+    drag.start('s0', touch(24));
+    await vi.advanceTimersByTimeAsync(350);
+    drag.move('s0', touch(28));
+    expect(drag.claimed('s0')).toBe(true);
+    drag.finish('s0', touch(100, 20, 0));
+    await settle();
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s0', 's1', f.members);
+    expect(drag.consumeClick('s0')).toBe(true);
+    expect(f.locked()).toBe(false);
+  });
   it('arms at 350ms, measures natural rectangles once and takes native scrolling only after hold', async () => {
     const f = fixture(); f.drag.start('s0', touch(24));
     await vi.advanceTimersByTimeAsync(349); expect(f.claim).not.toHaveBeenCalled(); expect(f.measures[0]).not.toHaveBeenCalled();

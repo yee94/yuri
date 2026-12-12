@@ -7,10 +7,23 @@ use std::process::{Command, Stdio};
 
 use serde::Serialize;
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
-        // Snapshots must not take index.lock away from the user's own git commands.
-        .arg("--no-optional-locks")
+#[cfg(windows)]
+const NULL_CONFIG_PATH: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_CONFIG_PATH: &str = "/dev/null";
+
+fn is_unreadable_global_config_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("unable to access")
+        && (lower.contains("operation not permitted") || lower.contains("permission denied"))
+        && (lower.contains("unknown error occurred while reading the configuration files")
+            || lower.contains("unable to read config file"))
+}
+
+fn exec_git(dir: &Path, args: &[&str], ignore_global_config: bool) -> Result<std::process::Output, String> {
+    let mut cmd = Command::new("git");
+    // Snapshots must not take index.lock away from the user's own git commands.
+    cmd.arg("--no-optional-locks")
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -19,9 +32,23 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .env_remove("GIT_INDEX_FILE")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
+        .stdin(Stdio::null());
+    if ignore_global_config {
+        cmd.env("GIT_CONFIG_GLOBAL", NULL_CONFIG_PATH);
+    }
+    cmd.output().map_err(|e| format!("cannot run git: {e}"))
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut output = exec_git(dir, args, false)?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let already_null = std::env::var_os("GIT_CONFIG_GLOBAL")
+            .is_some_and(|v| v == NULL_CONFIG_PATH);
+        if !already_null && is_unreadable_global_config_error(&stderr) {
+            output = exec_git(dir, args, true)?;
+        }
+    }
     if !output.status.success() {
         return Err(format!(
             "git {} failed: {}",
@@ -547,5 +574,18 @@ mod tests {
         assert!(parse_status(b"1 M. short\0").is_err());
         assert!(parse_status(b"bogus\0").is_err());
         assert!(parse_diff(b"1\t2\0").is_err());
+    }
+
+    #[test]
+    fn detects_unreadable_global_config_errors() {
+        assert!(is_unreadable_global_config_error(
+            "warning: unable to access '/Users/example/.gitconfig': Operation not permitted\nfatal: unknown error occurred while reading the configuration files\n"
+        ));
+        assert!(is_unreadable_global_config_error(
+            "warning: unable to access '/home/example/.gitconfig': Permission denied\nfatal: unable to read config file '/home/example/.gitconfig': Permission denied\n"
+        ));
+        assert!(!is_unreadable_global_config_error(
+            "fatal: not a git repository (or any of the parent directories): .git\n"
+        ));
     }
 }

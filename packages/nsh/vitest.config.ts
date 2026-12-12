@@ -14,7 +14,7 @@ if (!process.env.NSH_BIN) {
 
 // Standalone: no workspace aliases, React transforms, SQLite, or native runtime.
 export default {
-  root: fileURLToPath(new URL("../../", import.meta.url)),
+  root: fileURLToPath(new URL("./", import.meta.url)),
   plugins: [
     {
       name: "nsh-test-boundary",
@@ -28,7 +28,8 @@ export default {
   ],
   test: {
     name: "@yuriai/nsh",
-    include: ["packages/nsh/*.test.{ts,mjs}", "packages/nsh/kit/*.test.ts", "packages/nsh/tests/gui-network/gateway.test.ts"],
+    include: ["*.test.{ts,mjs}", "kit/*.test.ts", "tests/gui-network/gateway.test.ts"],
+    setupFiles: [fileURLToPath(new URL("./vitest.radashi-setup.ts", import.meta.url))],
     environment: "node",
     // NSH writes generated steps by entrypoint under .nsh/test. App-based
     // integration files must not overwrite each other's in-flight runner.

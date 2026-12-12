@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import { openUrl, Text } from 'nsh';
 import { t } from './i18n';
 import { text, type Row } from './model';
@@ -24,7 +25,7 @@ export function SettingsIntegrationFields(props: { fields: Row[]; draft: Integra
           <Each of={Array.isArray(field().options) ? field().options as Row[] : []} key={o => text(o.value)}>{o => <SettingsToggleRow
             label={text(o().label)} description={text(o().description)} checked={selections().includes(text(o().value))}
             disabled={props.disabled} separated onChange={next => change(next ? [...selections(), text(o().value)] : selections().filter(item => item !== o().value))} />}</Each>
-          <If when={field().custom === true}><SettingsInputRow testID={`integration-field-${text(field().key)}`} accessibilityLabel={label()} value={selections().join('\n')} multiline separated layout="stacked" disabled={props.disabled} onChange={next => change([...new Set(next.split('\n').filter(Boolean))])} /></If>
+          <If when={field().custom === true}><SettingsInputRow testID={`integration-field-${text(field().key)}`} accessibilityLabel={label()} value={selections().join('\n')} multiline separated layout="stacked" disabled={props.disabled} onChange={next => change(unique(next.split('\n').filter(Boolean)))} /></If>
         </If>
         <If when={field().type === 'string' && hasOptions()}>
           <SettingsSelectRow label={label()} description={desc()} separated searchable value={typeof current() === 'string' ? current() as string : ''}

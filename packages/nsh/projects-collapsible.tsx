@@ -1,8 +1,10 @@
-import { batch, cleanup, effect, reduceMotion, signal, untracked, View, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, effect, reduceMotion, signal, untracked, View, type JSX, type LayoutAnimationAnimation, type ViewRef, type ViewStyle } from 'nsh';
 import { createTimeout } from './kit';
 
 export const PROJECTS_COLLAPSE_SPRING = { type: 'spring' as const, stiffness: 420, damping: 36, mass: 1 };
 export const PROJECTS_COLLAPSE_SETTLE_MS = 320;
+const CLOSE_MS = 160;
+const CLOSE_TRANSITION: LayoutAnimationAnimation = { type: 'bezier', duration: CLOSE_MS, bezier: [0.22, 1, 0.36, 1] };
 
 export function projectChevronStyle(expanded: boolean, animate = true): ViewStyle {
   return {
@@ -16,7 +18,7 @@ export function projectChevronStyle(expanded: boolean, animate = true): ViewStyl
 
 /**
  * Native accordion body for project/pinned cards.
- * Only user-initiated toggles (`animateToken` increments) play the native layout spring;
+ * Only user-initiated toggles (`animateToken` increments) animate the body layout;
  * async persistence restores, host switches, and reduced motion commit immediately.
  */
 export function ProjectsCollapsible(props: {
@@ -53,7 +55,8 @@ export function ProjectsCollapsible(props: {
         return;
       }
 
-      slot?.animateLayout(PROJECTS_COLLAPSE_SPRING);
+      // Close independently of the header press and chevron springs.
+      slot?.animateLayout(next ? PROJECTS_COLLAPSE_SPRING : CLOSE_TRANSITION);
       if (next) {
         batch(() => {
           mounted.set(true);
@@ -71,7 +74,7 @@ export function ProjectsCollapsible(props: {
             animating.set(false);
             if (!untracked(open)) mounted.set(false);
           });
-        }, PROJECTS_COLLAPSE_SETTLE_MS);
+        }, CLOSE_MS);
       }
     });
   });
@@ -98,7 +101,7 @@ export function ProjectsCollapsible(props: {
           opacity: open() ? 1 : 0,
           ...(reduceMotion() ? {} : {
             transitionProperty: 'opacity',
-            transitionDuration: open() ? 160 : 140,
+            transitionDuration: open() ? 160 : 90,
             transitionTimingFunction: 'ease-out',
           }),
           ...props.style?.(),

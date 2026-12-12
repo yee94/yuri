@@ -11,7 +11,7 @@ import { nativeBodyRows } from './transcript-body-model';
 // CLI-only fixture entrypoint; never imported by App.tsx or the iOS Host.
 void loadConnections().catch(error => { console.error('Appearance fixture admission failed', error); });
 language.set('en');
-const [turn] = nativeBodyRows([messageFrom({ id: 'reply', type: 'assistant', finish: 'stop', text: 'Native assistant body' })!]);
+const [turn] = nativeBodyRows([messageFrom({ id: 'reply', type: 'assistant', finish: 'stop', text: 'Native assistant body `inline-para`\n\n- bullet `inline-ul`\n\n1. item `inline-ol`\n\n```ts\nfenced-code\n```' })!]);
 const [reasoningTurn] = nativeBodyRows([messageFrom({ id: 'thinking', type: 'assistant', content: [{ id: 'trace', type: 'reasoning', text: 'Synthetic reasoning trace' }] })!]);
 function AppearanceFixture() {
   return <View>

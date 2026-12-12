@@ -1,4 +1,8 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { Effect, Layer, ManagedRuntime } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayConfigLive } from '../../core/config.ts';
@@ -9,11 +13,42 @@ import {
   normalizeServiceEndpoint,
   normalizeUpstreamOpenCodeEvent,
   OpenCodeSharedServiceDriver,
+  resolveOpenCodeCommand,
   SHARED_SERVICE_INSTANCE_ID,
   sharedServiceRequestHeaders,
 } from './opencode-shared-service.ts';
 
 describe('OpenCodeSharedServiceDriver helpers', () => {
+  it('lets a fresh desktop service bind an ephemeral port when another profile owns the default', async () => {
+    const server = net.createServer();
+    const create = vi.spyOn(net, 'createServer').mockReturnValue(server);
+    const listen = vi.spyOn(server, 'listen').mockImplementation(() => {
+      queueMicrotask(() => server.emit('error', Object.assign(new Error('busy'), { code: 'EADDRINUSE' })));
+      return server;
+    });
+    const configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-service-'));
+    vi.stubEnv('XDG_CONFIG_HOME', configHome);
+    vi.stubEnv('YURI_RUNTIME', 'desktop');
+    try {
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service', '--port', '0']);
+      expect(listen).toHaveBeenCalledWith(28894, '127.0.0.1', expect.any(Function));
+      fs.mkdirSync(path.join(configHome, 'opencode'));
+      const config = path.join(configHome, 'opencode', 'service.json');
+      fs.writeFileSync(config, '{}');
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service', '--port', '0']);
+      fs.writeFileSync(config, JSON.stringify({ port: 40123 }));
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service']);
+      vi.stubEnv('YURI_RUNTIME', 'web');
+      expect(await resolveOpenCodeCommand('cli')).toEqual(['cli', 'serve', '--service']);
+      expect(create).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(configHome, { recursive: true, force: true });
+      create.mockRestore();
+      listen.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('normalizes 0.0.0.0 and rejects non-loopback or credentialed registration URLs', () => {
     const local = normalizeServiceEndpoint({
       url: 'http://0.0.0.0:4096',
@@ -80,6 +115,7 @@ describe('OpenCodeSharedServiceDriver helpers', () => {
     expect(normalizeUpstreamOpenCodeEvent({ type: 'server.connected', data: {} })).toBeNull();
 
     const cache = new Map<string, string>();
+    expect(normalizeUpstreamOpenCodeEvent({ id: 'evt_checkpoint', type: 'session.compaction.started.1', data: { sessionID: 's', reason: 'auto' } })?.id).toBe('evt_checkpoint');
     const started = normalizeUpstreamOpenCodeEvent({
       id: 'evt_1',
       type: 'session.execution.started.1',
@@ -190,6 +226,55 @@ describe('OpenCodeSharedServiceDriver lifecycle', () => {
       },
     };
   }
+
+  it.each([
+    ['ENOENT', 'SHARED_SERVICE_BINARY_NOT_FOUND'],
+    ['EACCES', 'SHARED_SERVICE_BINARY_DENIED'],
+    ['EPERM', 'SHARED_SERVICE_BINARY_DENIED'],
+    ['EINVAL', 'SHARED_SERVICE_UNAVAILABLE'],
+  ])('reports startup failure %s without exposing the executable path', async (code, expected) => {
+    const runtime = ManagedRuntime.make(CanonicalEventBusLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(GatewayConfigLive({ runtime: 'test', eventLogDbPath: ':memory:' }), SqliteManagerLive)),
+    ));
+    runtimes.push(runtime);
+    const error = await runtime.runPromise(Effect.scoped(Effect.gen(function* () {
+      const driver = yield* OpenCodeSharedServiceDriver.make({
+        bus: yield* Effect.service(CanonicalEventBus), command: ['example'], bridgeEvents: false,
+        ensureService: async () => {
+          const cause = Object.assign(new Error('private-path'), { code, syscall: 'spawn example' });
+          throw new Error('Failed to start server', { cause });
+        },
+      });
+      return yield* Effect.flip(driver.handleRequest({
+        id: SHARED_SERVICE_INSTANCE_ID, label: 'OpenCode', driverKind: 'opencode-shared-service',
+        scope: { kind: 'local' }, capabilities: driver.capabilities(), idleTtlMs: 0, createdAt: Date.now(),
+      }, new Request('http://localhost/api/integration/deepseek'), '/api/integration/deepseek'));
+    })));
+    expect(error).toMatchObject({ code: expected });
+    expect(error.message).not.toContain('private-path');
+  });
+
+  it('retries a local managed service bind conflict once and uses the registered port', async () => {
+    const runtime = ManagedRuntime.make(CanonicalEventBusLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(GatewayConfigLive({ runtime: 'test', eventLogDbPath: ':memory:' }), SqliteManagerLive)),
+    ));
+    runtimes.push(runtime);
+    const commands: (readonly string[] | undefined)[] = [];
+    const endpoint = await runtime.runPromise(Effect.scoped(Effect.gen(function* () {
+      const driver = yield* OpenCodeSharedServiceDriver.make({
+        bus: yield* Effect.service(CanonicalEventBus), bridgeEvents: false,
+        resolveBinary: () => 'opencode',
+        ensureService: async options => {
+          commands.push(options?.command);
+          if (commands.length === 1) throw new Error('Server process exited with code 1\nError: Managed service port 49374 on 127.0.0.1 is already in use by another process.');
+          return { url: 'http://127.0.0.1:52001' };
+        },
+      });
+      return driver.currentEndpoint();
+    })));
+    expect(commands).toEqual([['opencode', 'serve', '--service'], ['opencode', 'serve', '--service', '--port', '0']]);
+    expect(endpoint?.port).toBe(52001);
+  });
 
   it('bridges upstream SSE events, re-attaches when credentials rotate, and never stops the daemon on dispose', async () => {
     const first = await startMockOpenCode('pw-1');

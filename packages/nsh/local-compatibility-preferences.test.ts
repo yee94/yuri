@@ -22,6 +22,20 @@ function fixture() {
   };
 }
 
+it('seeds separate windows from the existing transport brand without mutating it', async () => {
+  const f = fixture();
+  await f.brand().save({ sidebarBrandName: 'Existing' });
+  const open = (windowId: string) => f.preferences.openSidebarBrand({ ...f.capture(), windowId }, f.changes);
+  const a = open('main'), b = open('main-2');
+  expect(await a.load()).toEqual({ sidebarBrandName: 'Existing' });
+  await a.save({ sidebarBrandName: 'Window A' });
+  expect(await b.load()).toEqual({ sidebarBrandName: 'Existing' });
+  await b.save({ sidebarBrandName: '' });
+  expect(await open('main').load()).toEqual({ sidebarBrandName: 'Window A' });
+  expect(await open('main-2').load()).toEqual({ sidebarBrandName: '' });
+  expect(await f.brand().load()).toEqual({ sidebarBrandName: 'Existing' });
+});
+
 it('successful missing/legacy reads default without writing; whitespace and 64 UTF-16 units match the Web store', async () => {
   const f = fixture(), owner = f.brand();
   expect(owner.snapshot()).toBeNull();

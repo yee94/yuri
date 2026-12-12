@@ -1,3 +1,4 @@
+import { sleep } from 'radashi';
 import { Effect } from 'effect';
 import { GatewayRuntimeError } from '../../core/errors.ts';
 import type { ChannelAdapter, YuriChannelInboundMessage } from '../../core/types.ts';
@@ -433,7 +434,7 @@ export function createDingtalkAdapter(
           const deadline = Date.now() + CONNECT_TIMEOUT_MS;
           while (client.connected === false) {
             if (Date.now() > deadline) throw channelError('dingtalk', 'network_error');
-            await new Promise((resolve) => setTimeout(resolve, 100));
+            await sleep(100);
           }
         } catch (error) {
           disconnect();

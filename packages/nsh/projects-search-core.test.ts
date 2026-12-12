@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
-import { mergeSearchConversations, previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsFrom, type ProjectSearchCommand, type SearchMessage } from './projects-search-core';
+import { mergeSearchConversations, mergeUniqueSearchMessages, mergeUniqueSearchSessions, previewSearchGroup, projectSearchGroups, searchFilesFrom, searchMessagesFrom, searchSessionsFrom, searchSessionsPageFrom, type ProjectSearchCommand, type SearchMessage } from './projects-search-core';
 
 const session = (id: string) => ({ id, title: `needle ${id}`, directory: '/remote', updated: 1 });
 const hit = (sessionID: string, messageID: string, createdAt: number): SearchMessage => ({ sessionID, messageID, createdAt, title: `needle ${sessionID}`, directory: '/remote', snippet: `body ${messageID}`, role: 'assistant' });
@@ -102,5 +102,33 @@ describe('strict search authorities', () => {
   it('deduplicates file identities inside one Focus without widening their scope', () => {
     expect(searchFilesFrom({ data: ['src/a.ts', { path: 'src/a.ts' }, { path: 'b.ts' }] }, '/focus')).toEqual([{ path: 'src/a.ts', directory: '/focus' }, { path: 'b.ts', directory: '/focus' }]);
     expect(searchFilesFrom({ files: [{ path: '/focus/src/c.ts', relativePath: 'src/c.ts' }, { path: '/focus/src/c.ts', relativePath: 'src/c.ts' }] }, '/focus')).toEqual([{ path: 'src/c.ts', directory: '/focus' }]);
+  });
+  it('retains archived sessions in global search and only reports hasMore when raw page hits limit', () => {
+    const archivedRow = {
+      id: 'ses_archived',
+      title: 'Archived conversation',
+      location: { directory: '/worktree' },
+      time: { created: 10, updated: 20, archived: 30 },
+    };
+    const partial = searchSessionsPageFrom({ data: [archivedRow], cursor: { next: 'anchor_cursor' } }, 30);
+    expect(partial.sessions.map(s => s.id)).toEqual(['ses_archived']);
+    expect(partial.hasMore).toBe(false);
+    expect(partial.nextCursor).toBeNull();
+
+    const fullData = Array.from({ length: 30 }, (_, i) => ({
+      id: `s${i}`,
+      title: i === 29 ? '[Scheduled] bg' : `Chat ${i}`,
+      location: { directory: '/worktree' },
+      time: { updated: 100 - i, ...(i === 0 ? { archived: 99 } : {}) },
+    }));
+    const full = searchSessionsPageFrom({ data: fullData, cursor: { next: 'cur_page_2' } }, 30);
+    expect(full.rawCount).toBe(30);
+    expect(full.sessions).toHaveLength(29);
+    expect(full.sessions[0]?.id).toBe('s0');
+    expect(full.hasMore).toBe(true);
+    expect(full.nextCursor).toBe('cur_page_2');
+
+    expect(mergeUniqueSearchSessions([session('a'), session('b')], [session('b'), session('c')]).map(s => s.id)).toEqual(['a', 'b', 'c']);
+    expect(mergeUniqueSearchMessages([hit('a', 'm1', 1)], [hit('a', 'm1', 1), hit('a', 'm2', 2)]).map(m => m.messageID)).toEqual(['m1', 'm2']);
   });
 });

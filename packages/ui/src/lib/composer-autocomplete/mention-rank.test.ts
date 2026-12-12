@@ -8,14 +8,14 @@ const build = (options: Partial<Parameters<typeof buildMentionRows>[0]> = {}) =>
 });
 
 describe('mixed session mention relevance and recall', () => {
-  test('interleaves chat titles with skills and agents instead of appending chats', () => {
+  test('interleaves chat titles with weighted agent and skill matches', () => {
     const rows = build({
       agents: [{ name: 'login-helper' }],
       skills: [{ name: 'review', scope: 'user', description: 'login' }],
       sessions: [{ id: 'ses_exact', title: 'login' }, { id: 'ses_contains', title: 'Fix login' }],
     });
     expect(rows.map(({ id }) => id)).toEqual([
-      'session:ses_exact', 'agent:login-helper', 'session:ses_contains', 'skill:review-user',
+      'agent:login-helper', 'session:ses_exact', 'session:ses_contains', 'skill:review-user',
     ]);
   });
 

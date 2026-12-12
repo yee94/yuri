@@ -225,6 +225,47 @@ test('search, glob, and list tools open NativeSheet preview directly with spaced
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
 
+test('execute code tool opens NativeSheet inspector directly without inline expansion and supports code/output copy and view switching (headless)', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tools-detail-fixture.tsx'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.waitFor("id:tool-expand-code-execute");',
+      'expect(app.shows("id:tool-duration-code-execute")).toBe(true);',
+      'expect(app.texts()).toContain("3.2s");',
+      'expect(app.shows("id:tool-code-inspector-sheet")).toBe(false);',
+      'const execRow = app.layout("id:tool-expand-code-execute"), skillRow = app.layout("id:tool-expand-loaded-skill");',
+      'await app.press("id:tool-expand-code-execute");',
+      'await app.waitFor("id:tool-code-inspector-sheet");',
+      'await app.waitFor("id:tool-code-inspector-view-tree");',
+      'expect(app.layout("id:tool-expand-code-execute")).toEqual(execRow);',
+      'expect(app.layout("id:tool-expand-loaded-skill")).toEqual(skillRow);',
+      'expect(app.shows("id:tool-code-inspector-code")).toBe(true);',
+      'expect(app.shows("id:tool-shell-inspector-exit-badge")).toBe(false);',
+      'expect(app.texts()).toContain("items:");',
+      'expect(app.texts()).toContain("[ 1 item ]");',
+      'await app.press("text:[ 1 item ]");',
+      'await app.waitFor("text:[0]:");',
+      'await app.press("text:[0]:");',
+      'await app.waitFor("text:\\"tools.wecom.wecom_send\\"");',
+      'await app.press("id:tool-code-inspector-copy-code-inline");',
+      'await app.waitFor("label:Copied");',
+      `expect(app.clipboard()).toBe(${JSON.stringify("return search({ namespace: 'wecom', limit: 20 });")});`,
+      'await app.press("id:tool-code-inspector-options");',
+      'await app.press("id:tool-code-inspector-options-raw");',
+      'await app.waitFor("id:tool-code-inspector-view-raw");',
+      'await app.press("id:tool-code-inspector-copy-output");',
+      'await app.waitFor("label:Copied output");',
+      'expect(app.clipboard()).toBe(\'{"items":[{"path":"tools.wecom.wecom_send","description":"Send message"}]}\');',
+      'await app.press("id:tool-code-inspector-close");',
+      'await app.waitFor("id:tool-code-inspector-sheet", { state: "gone" });',
+      'await app.press("id:tool-expand-code-execute");',
+      'await app.waitFor("id:tool-code-inspector-view-tree");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('subagent opens directly without inline unavailable text and todo rows match WebView layout (headless)', () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'tools-detail-fixture.tsx'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,

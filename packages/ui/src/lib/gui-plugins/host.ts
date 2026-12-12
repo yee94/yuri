@@ -9,6 +9,7 @@ import { evaluateGuiBundle } from './bundle';
 import { GuiPluginFiles, normalizeGuiPath } from './files';
 import { GuiPluginStorage } from './storage';
 import { GUI_FILE_ICON_REGISTRY, GuiPluginFileIcons } from './file-icons';
+import { GUI_PROVIDER_ICON_REGISTRY, providerIcon, rasterProviderIcons } from './provider-icons';
 import { normalizeGuiTitlebarIcon } from './titlebar-icon';
 import { isLikelyFileReferencePath, parseFileReference } from '@/components/chat/fileReferenceParser';
 import { toAbsoluteFilePath } from '@/lib/path-utils';
@@ -22,14 +23,15 @@ import { createPreviewActions, PREVIEW_ACTIONS_CONTRACT, PreviewActionsContext }
 import type { toast } from 'sonner';
 import { GUI_PAGE_REGISTRY, GUI_PAGES_CONTRACT, guiPageKey, validateGuiPage, type GuiPage, type GuiPagesAPI } from './pages';
 import { GuiPluginAppearance, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY } from './appearance';
-import { guiCommandShortcutId, type GuiCommandShortcut, type YuriGuiCommand } from './command-shortcuts';
+import { guiCommandShortcutId, guiPageShortcutId, type GuiCommandShortcut, type YuriGuiCommand } from './command-shortcuts';
 import { GUI_WORK_STATUS_REGISTRY, GuiWorkStatusCatalog, createWorkStatusState, type GuiWorkStatusEntry, type GuiWorkStatusInput, type GuiWorkStatusMount } from './work-status';
 
 export type PluginGuiBundle = PluginGuiOutput['data'];
 type Appearance = { locale: string; mode: 'light' | 'dark'; narrow: boolean };
 type Options = Appearance & { client: OpenCodeClient; files: FilesAPI; queryClient: QueryClient; transport: string; storage: globalThis.Storage; mobileNetworkRequired?: boolean; viewExport?: ViewExportAPI; toast?: typeof toast; focusFile?: (path: string, directory: string) => Promise<void>; openPage?: (key: string) => boolean;
+    nativeProviderIcons?: boolean;
     system?: Gui.SetupContext<Gui.Plugin.Definition>['system']; toasts?: (signal: AbortSignal) => ReturnType<typeof createGuiToasts> };
-type CommandView = { key: string; pluginId?: string; commandId?: string; title: string; description?: string; bind?: string; hidden?: boolean; priority?: number; scope?: string; editable?: true; run: () => void | false | Promise<void> };
+type CommandView = { key: string; pluginId?: string; commandId?: string; title: string; description?: string; bind?: string; hidden?: boolean; priority?: number; scope?: string; editable?: true; page?: string; run: () => void | false | Promise<void> };
 type PanelView = { key: string; pluginId: string; title: string; active: boolean; file?: string; inline?: boolean };
 type TitlebarView = Omit<Gui.TitlebarItem, 'id' | 'run' | 'icon'> & { key: string; pluginId: string; actionable: boolean; icon?: string };
 export type GuiPluginSnapshot = Readonly<{
@@ -388,7 +390,7 @@ export class GuiPluginHost {
                     contributionOwner = getOwner()!;
                     const evaluate = () => typeof item === 'function' ? (item as () => T | undefined)() : item;
                     let read: Accessor<unknown>;
-                    if (registry.id === GUI_FILE_ICON_REGISTRY) {
+                    if (registry.id === GUI_FILE_ICON_REGISTRY || registry.id === GUI_PROVIDER_ICON_REGISTRY) {
                         const result = createMemo(() => {
                             try { return { ok: true as const, value: evaluate() }; }
                             catch (error) { return { ok: false as const, error }; }
@@ -399,6 +401,19 @@ export class GuiPluginHost {
                             return current.value;
                         };
                     } else read = createMemo(evaluate);
+                    if (registry.id === GUI_PROVIDER_ICON_REGISTRY && !this.options.nativeProviderIcons) {
+                        createRenderEffect(() => {
+                            let icon;
+                            try { icon = providerIcon(read()); } catch { return; }
+                            if (!icon) return;
+                            const style = document.createElement('style');
+                            const selector = `span[role="img"][aria-label="${CSS.escape(icon.providerID)} logo"]`;
+                            const uri = icon[this.appearance[0]().mode];
+                            style.textContent = `${selector}{mask-image:none!important;background:transparent url("${uri}") center/contain no-repeat!important}`;
+                            document.head.append(style);
+                            onCleanup(() => style.remove());
+                        });
+                    }
                     if (registry.id === 'style') {
                         const style = document.createElement('style');
                         style.dataset.yuriPluginStyle = instance.id;
@@ -476,7 +491,7 @@ export class GuiPluginHost {
         const pages: GuiPage[] = [];
         const session = this.session[0]();
         for (const contribution of instance.contributions) {
-            if ([GUI_FILE_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
+            if ([GUI_FILE_ICON_REGISTRY, GUI_PROVIDER_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
             const value = contribution.read(); if (value === undefined) continue;
             if (contribution.registry === GUI_PAGE_REGISTRY) {
                 const page = validateGuiPage(value);
@@ -484,14 +499,15 @@ export class GuiPluginHost {
                 pages.push(page);
             } else if (contribution.registry === Gui.Command.id) {
                 const command = value as YuriGuiCommand;
-                const { priority = 0, bind, scope } = command;
+                const { priority = 0, bind, scope, page } = command;
                 if (typeof priority !== 'number' || !Number.isFinite(priority)) throw new Error('Invalid GUI command priority');
                 if (bind !== undefined && typeof bind !== 'string') throw new Error('Invalid GUI command binding');
+                if (page !== undefined && (typeof page !== 'string' || !page.trim() || page.length > 128)) throw new Error('Invalid GUI command page target');
                 if (scope !== undefined) {
                     if (typeof scope !== 'string') throw new Error('Invalid GUI command scope');
                     document.documentElement.matches(scope);
                 }
-                if (command.enabled !== false) commands.push({ key: `${instance.id}.${command.id}`, pluginId: instance.id, commandId: command.id, title: command.title, description: command.description, bind, hidden: command.hidden, priority, scope, editable: command.editable, run: () => this.invoke(instance, () => command.run()) });
+                if (command.enabled !== false) commands.push({ key: `${instance.id}.${command.id}`, pluginId: instance.id, commandId: command.id, title: command.title, description: command.description, bind, hidden: command.hidden, priority, scope, editable: command.editable, page, run: () => this.invoke(instance, () => command.run()) });
             } else if (contribution.registry === Gui.TitlebarItem.id) {
                 const item = value as Gui.TitlebarItem;
                 titlebarItems.push({ key: JSON.stringify([instance.id, item.id]), pluginId: instance.id, label: item.label, title: item.title, icon: normalizeGuiTitlebarIcon(item.icon), busy: item.busy, pressed: item.pressed, actionable: Boolean(item.run), run: item.run });
@@ -521,17 +537,45 @@ export class GuiPluginHost {
         const layout = session ? this.layouts.get(session.key) : undefined;
         const instances = [...this.instances.values()];
         const active = instances.filter((instance) => instance.status === 'active');
-        const shortcuts = active.flatMap((instance) => instance.commands.map((command): GuiCommandShortcut => ({
-            id: guiCommandShortcutId(instance.id, command.commandId!), pluginId: instance.id, commandId: command.commandId!,
-            label: command.title, description: command.description, defaultCombo: command.bind ?? '',
-            priority: command.priority ?? 0, customizable: true,
-            scope: command.scope, editable: command.editable,
-        })));
+        const shortcuts = active.flatMap((instance): GuiCommandShortcut[] => {
+            const commandEntries = instance.commands.map((command): GuiCommandShortcut => {
+                let pageKey: string | undefined;
+                let declarative: boolean | undefined;
+                if (command.page !== undefined) {
+                    if (instance.pages.some((page) => page.id === command.page)) {
+                        pageKey = guiPageKey(instance.id, command.page);
+                        declarative = true;
+                    }
+                } else if (command.scope === undefined && instance.pages.length > 0) {
+                    const matched = instance.pages.find((page) => page.id === command.commandId)
+                        ?? (instance.pages.length === 1 ? instance.pages[0] : undefined);
+                    if (matched) pageKey = guiPageKey(instance.id, matched.id);
+                }
+                return {
+                    id: guiCommandShortcutId(instance.id, command.commandId!), pluginId: instance.id, commandId: command.commandId!,
+                    label: command.title, description: command.description, defaultCombo: command.bind ?? '',
+                    priority: command.priority ?? 0, customizable: true,
+                    scope: command.scope, editable: command.editable,
+                    ...(pageKey ? { pageKey } : {}),
+                    ...(declarative ? { declarative: true } : {}),
+                };
+            });
+            const pageEntries = instance.pages
+                .filter((page) => typeof page.bind === 'string' && page.bind.trim().length > 0)
+                .map((page): GuiCommandShortcut => ({
+                    id: guiPageShortcutId(instance.id, page.id), pluginId: instance.id, commandId: page.id,
+                    label: page.title, defaultCombo: page.bind!.trim(),
+                    priority: 0, customizable: true,
+                    pageKey: guiPageKey(instance.id, page.id), declarative: true,
+                }));
+            return [...commandEntries, ...pageEntries];
+        });
         if (shortcuts.length !== this.commandShortcuts.length || shortcuts.some((entry, index) => {
             const previous = this.commandShortcuts[index];
             return !previous || entry.id !== previous.id || entry.label !== previous.label || entry.description !== previous.description
                 || entry.defaultCombo !== previous.defaultCombo || entry.priority !== previous.priority
-                || entry.scope !== previous.scope || entry.editable !== previous.editable;
+                || entry.scope !== previous.scope || entry.editable !== previous.editable
+                || entry.pageKey !== previous.pageKey || entry.declarative !== previous.declarative;
         })) this.commandShortcuts = freezeRows(shortcuts);
         const panels = active.flatMap((instance) => instance.panels.map(({ tab }) => {
             const file = tab.file ? this.filePath(tab.file) : undefined;
@@ -609,6 +653,22 @@ export class GuiPluginHost {
         const handler = this.linkHandler(input);
         if (!handler) return false;
         void this.invoke(handler.instance, () => handler.value.open(input)); return true;
+    }
+
+    async providerIcons() {
+        const icons = new Map<string, NonNullable<ReturnType<typeof providerIcon>>>();
+        for (const instance of [...this.instances.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+            if (instance.status !== 'active') continue;
+            for (const entry of instance.contributions) {
+                if (entry.registry !== GUI_PROVIDER_ICON_REGISTRY) continue;
+                try {
+                    const icon = providerIcon(entry.read());
+                    if (icon && !icons.has(icon.providerID)) icons.set(icon.providerID, icon);
+                    if (icons.size >= 64) return rasterProviderIcons([...icons.values()]);
+                } catch { /* Invalid contributions fall back independently. */ }
+            }
+        }
+        return rasterProviderIcons([...icons.values()]);
     }
 
     fileExtensions(): readonly string[] {

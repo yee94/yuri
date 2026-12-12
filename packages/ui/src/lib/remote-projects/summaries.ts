@@ -78,6 +78,7 @@ export const parseRemoteHostSummaries = (input: unknown, hubId: string, hostId: 
             ...(typeof session.version === 'string' ? { version: session.version } : {}),
             hasChildren: session.hasChildren === true,
             time: { created: number(time.created), updated: number(time.updated),
+              ...(number(time.settled) > 0 ? { settled: number(time.settled) } : {}),
               ...(typeof time.archived === 'number' ? { archived: time.archived } : {}),
               ...(typeof time.pinned === 'string' || typeof time.pinned === 'number' ? { pinned: time.pinned } : {}),
             },

@@ -69,7 +69,7 @@ export function captureGuiPluginFactory(input: {
   if (preferenceKey !== input.preferenceKey) throw new Error('GUI_INVALID_PREFERENCE_SCOPE');
   let disabled = readDisabledPlugins(input.storage, preferenceKey), disposed = false;
   const desktopWide = typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768;
-  const host = new GuiPluginHost({ client, files, queryClient, storage: input.storage, transport: input.runtimeKey, ...input.appearance, narrow: !desktopWide, viewExport: input.viewExport, system: input.system, toasts: input.toasts, openPage: input.openPage, focusFile: input.focusFile });
+  const host = new GuiPluginHost({ client, files, queryClient, storage: input.storage, transport: input.runtimeKey, ...input.appearance, narrow: !desktopWide, nativeProviderIcons: true, viewExport: input.viewExport, system: input.system, toasts: input.toasts, openPage: input.openPage, focusFile: input.focusFile });
   host.setMobilePageNetworkReady(input.networkReady === true);
   const root = document.documentElement, owner = Symbol('gui-appearance'), owners = appearanceOwners.get(root) ?? { base: documentAppearance(root), layers: [] };
   const value: DocumentAppearance = { dark: input.appearance.mode === 'dark', light: input.appearance.mode === 'light', theme: input.appearance.mode, lang: input.appearance.locale, scheme: input.appearance.mode };

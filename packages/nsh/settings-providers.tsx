@@ -1,15 +1,15 @@
-import { cleanup, effect, platform, Scroll, Text, token, untracked, View } from 'nsh';
+import { cleanup, colorScheme, effect, platform, Scroll, Text, token, untracked, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
+import { nativeDensity } from './appearance';
 import { NativeModelLogo } from './chat-identity';
 import { NativeProviderLogo } from './provider-logo';
-import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet as Sheet } from './native-sheet';
 import { effectiveLocale, t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, settingsAction, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
-import { readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
+import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPalette, settingsSearchSurfaceStyle, settingsType, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
+import { providerStartupErrorKey, readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
 import { customProviderProtocols, resolveCustomProviderURL } from '../web/shared/custom-provider-protocol';
 import { isBlockedProviderId } from '../ui/src/lib/opencode/blockedProviders';
 import { SettingsIntegration } from './settings-integration';
@@ -154,11 +154,11 @@ function integrationMethodsSummary(methods: readonly Row[]): string {
   return [...labels].join(' / ') || t('settings.providers.auth.managed');
 }
 
-export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string }) {
+export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string; onSetupConnected?: () => void; onSetupOpenCode?: () => void }) {
   const isDesktop = () => { try { return platform?.desktop === true; } catch { return false; } };
-  const isAddMode = () => props.entity === ADD_PROVIDER_ENTITY;
+  const isAddMode = () => props.entity === ADD_PROVIDER_ENTITY || (!!props.onSetupConnected && !props.create);
   const isDetailMode = () => !!props.entity && props.entity !== ADD_PROVIDER_ENTITY;
-  const isListMode = () => !props.entity && !props.create;
+  const isListMode = () => !props.entity && !props.create && !isAddMode();
   const state = settingsPageLifetime();
   const [s, setS] = createStore({
     providers: [] as Row[], providerName: '', baseURL: '', apiKey: '', protocol: customProviderProtocols[0].package,
@@ -169,6 +169,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     sources: {} as Record<string, ProviderSourceEntry>, sourcesLoaded: false, sourcesFailed: false,
     integrations: [] as IntegrationEntry[], integrationsLoaded: false, integrationsFailed: false,
     showAuth: false, connectSearch: '', candidateId: '' as string,
+    searchFocused: false, connectSearchFocused: false,
   });
   const creationID = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let creationAttempted = false;
@@ -198,6 +199,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       const canSwitch = !scopeSwitchLocked();
       untracked(() => props.onCollectionNavigation?.({ blocked: !canSwitch, back: props.onBack, changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined }));
     });
+  } else if (!isDesktop() && isAddMode() && props.onCollectionNavigation) {
+    effect(() => {
+      const hasCandidate = !!s.candidateId();
+      untracked(() => props.onCollectionNavigation?.({ blocked: hasCandidate, back: () => { if (s.candidateId()) setS('candidateId', ''); } }));
+    });
   }
 
   const locationQuery = () => props.directory ? `?location%5Bdirectory%5D=${encodeURIComponent(props.directory)}` : '';
@@ -216,9 +222,16 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     try {
       const raw = await op.request(`/api/integration${locationQuery()}`);
       if (!op.current()) return;
-      setS({ integrations: parseIntegrations(raw), integrationsLoaded: true, integrationsFailed: false });
-    } catch {
-      if (op.current()) setS({ integrationsLoaded: true, integrationsFailed: true });
+      const integrations = parseIntegrations(raw);
+      if (props.onSetupConnected) {
+        for (const entry of integrations) entry.methods = entry.methods.filter(method => method.type !== 'env');
+      }
+      setS({ integrations, integrationsLoaded: true, integrationsFailed: false });
+    } catch (error) {
+      if (!op.current()) return;
+      setS({ integrationsLoaded: true, integrationsFailed: true });
+      const startupError = providerStartupErrorKey(error);
+      if (props.onSetupConnected && startupError) state.error.set(t(startupError));
     }
   }
 
@@ -252,6 +265,10 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   }
   const load = (operation: SettingsOperation | null = state.operation()) => isDetailMode() && removal.started() ? run(loadRemoval, operation) : run(async op => {
     if (isAddMode()) {
+      if (props.onSetupConnected) {
+        await loadIntegrationsQuiet(op);
+        return;
+      }
       const [rows] = await Promise.all([
         readSettingsCollection(op.request, 'providers', props.directory).catch(() => [] as Row[]),
         loadIntegrationsQuiet(op),
@@ -261,7 +278,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       state.ready.set(true);
       return;
     }
-    const rows = await readSettingsCollection(op.request, 'providers', props.directory);
+    const rows = await readSettingsCollection(op.request, 'providers', props.directory).catch(error => {
+      const startupError = providerStartupErrorKey(error);
+      if (isDesktop() && startupError) throw new Error(t(startupError));
+      throw error;
+    });
     const prefs = isDetailMode() ? settingsObject(await op.request('/api/config/settings')) : {};
     if (!op.current()) return;
     adoptVisibility(prefs); setS('hiddenModels', prefs.hiddenModels === undefined ? [] : settingsRows(prefs.hiddenModels));
@@ -269,7 +290,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     if (isDetailMode() && !rows.some(i => i.id === props.entity)) throw new Error(t('common.unavailable'));
     if (isDetailMode()) {
       await loadRemoval(op);
-    } else if (isListMode() && isDesktop() && op.current()) {
+    } else if (isListMode() && op.current()) {
       void loadSourcesQuiet(op);
     }
   }, operation);
@@ -307,12 +328,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   const visibleModels = () => {
     const q = s.filter().trim().toLocaleLowerCase();
     const list = providerModels().filter(([id, v]) => !q || `${id} ${text(record(v).name)}`.toLocaleLowerCase().includes(q));
-    if (!isDesktop()) return list;
     return list.sort((a, b) => Number(!isAdded(a[0])) - Number(!isAdded(b[0])));
   };
   const visibleProviders = () => {
     const q = s.providerSearch().trim().toLowerCase();
-    return s.providers().filter(p => !q || `${text(p.name)} ${text(p.id)}`.toLowerCase().includes(q));
+    return s.providers().filter(p => !isBlockedProviderId(text(p.id)) && (!q || `${text(p.name)} ${text(p.id)}`.toLowerCase().includes(q)));
   };
   const userProviders = () => visibleProviders().filter(p => !s.sources()[text(p.id)]?.project?.exists);
   const projectProviders = () => visibleProviders().filter(p => s.sources()[text(p.id)]?.project?.exists === true);
@@ -345,15 +365,6 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     return [
       ctx && `${ctx} ${t('settings.providers.page.models.tokenBadge.context')}`,
       out && `${out} ${t('settings.providers.page.models.tokenBadge.output')}`,
-    ].filter(Boolean).join(' · ');
-  };
-  const modelDetails = (val: unknown) => {
-    const caps = modelCaps(val);
-    return [
-      modelTools(val) && t('settings.providers.page.models.capability.toolCalling'),
-      caps.reasoning === true && t('settings.providers.page.models.capability.reasoning'),
-      modelInput(val).includes('image') && t('settings.providers.page.models.capability.imageInput'),
-      modelLimitsText(val, false),
     ].filter(Boolean).join(' · ');
   };
 
@@ -429,6 +440,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     if (!op.current()) return;
     if (result.providerId !== creationID) throw new Error(t('settings.providers.custom.refreshFailed'));
     setS({ savedProvider: creationID, apiKey: '' }); publishCatalog();
+    if (props.onSetupConnected) { props.onSetupConnected(); return; }
     if (!s.savedProvider()) throw new Error(t('settings.providers.custom.refreshFailed'));
     state.notice.set(t('settings.agents.page.toast.savedNextRequest'));
   }, operation);
@@ -449,6 +461,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
 
   const handleConnectedCandidate = async (candidateID: string) => {
     publishCatalog();
+    if (props.onSetupConnected) { props.onSetupConnected(); return; }
     const op = state.operation();
     if (!op?.current()) return;
     try {
@@ -468,6 +481,142 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   };
 
   const p = () => desktopPalette();
+  const mp = () => settingsPalette();
+  const isDark = () => { try { return typeof colorScheme === 'function' ? colorScheme() === 'dark' : false; } catch { return false; } };
+
+  const renderMobileProviderRow = (prov: () => Row, index: () => number) => {
+    const id = () => text(prov().id);
+    const name = () => text(prov().name) || id();
+    const count = () => Object.keys(record(prov().models)).length;
+    const subtitle = () => t(authSummary(s.sources()[id()], undefined).label);
+    return (
+      <SettingsRow layout="flush" separated={index() > 0} dividerInset={nativeDensity().settings.navigationDividerInset}>
+        <Button
+          testID={`settings-provider-item-${id()}`}
+          class="w-full active:bg-accent"
+          accessibilityLabel={name()}
+          onPress={() => props.onOpen({ page: 'providers', entity: id(), directory: props.directory })}
+        >
+          <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+            <NativeProviderLogo providerID={id()} size={28} />
+            <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
+              <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {name()}
+              </Text>
+              <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {subtitle()}
+              </Text>
+            </View>
+            <Text class="shrink-0" style={{ ...settingsType('helper'), color: mp().value, fontVariant: ['tabular-nums'] }}>
+              {String(count())}
+            </Text>
+            <Icon name="arrow-right-s" size={16} color={mp().chevron} />
+          </View>
+        </Button>
+      </SettingsRow>
+    );
+  };
+
+  const renderMobileModelRow = (pair: () => [string, unknown], index: () => number) => {
+    const id = () => pair()[0];
+    const value = () => pair()[1];
+    const added = () => isAdded(id());
+    const displayName = () => text(record(value()).name) || id();
+    const limits = () => modelLimitsText(value(), false);
+    const caps = () => modelCaps(value());
+    const hasTools = () => modelTools(value());
+    const hasReasoning = () => caps().reasoning === true;
+    const hasImage = () => modelInput(value()).includes('image');
+    const hasAnyCap = () => hasTools() || hasReasoning() || hasImage();
+    return (
+      <SettingsRow separated={index() >= 0} layout="flush" dividerInset={nativeDensity().settings.navigationDividerInset}>
+        <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+          <NativeModelLogo modelID={id()} providerID={props.entity} size={24} />
+          <Button
+            testID={`settings-provider-edit-${id()}`}
+            class="flex-1 min-w-0 items-start"
+            style={{ gap: 3, opacity: added() ? 1 : 0.65 }}
+            disabled={modelLocked() || s.removalStarted()}
+            onPress={() => openModel(pair())}
+          >
+            <Text style={{ ...settingsType('label'), fontWeight: '500', color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              {displayName()}
+            </Text>
+            <If when={displayName() !== id()}>
+              <Text style={{ fontSize: 11.5, lineHeight: 15, fontFamily: 'monospace', color: mp().secondaryLabel, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {id()}
+              </Text>
+            </If>
+            <If when={!!limits() || hasAnyCap()}>
+              <View class="flex-row flex-wrap items-center" style={{ gap: 6 }}>
+                <If when={!!limits()}>
+                  <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 1 }}>
+                    {limits()}
+                  </Text>
+                </If>
+                <If when={hasAnyCap()}>
+                  <View class="flex-row items-center shrink-0" style={{ gap: 4 }}>
+                    <If when={hasTools()}>
+                      <View
+                        accessible
+                        accessibilityLabel={t('settings.providers.page.models.capability.toolCalling')}
+                        style={{ paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, backgroundColor: mp().inset, alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Icon name="tools" size={12} color={mp().secondaryLabel} />
+                      </View>
+                    </If>
+                    <If when={hasReasoning()}>
+                      <View
+                        accessible
+                        accessibilityLabel={t('settings.providers.page.models.capability.reasoning')}
+                        style={{ paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, backgroundColor: mp().inset, alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Icon name="brain-ai-3" size={12} color={mp().secondaryLabel} />
+                      </View>
+                    </If>
+                    <If when={hasImage()}>
+                      <View
+                        accessible
+                        accessibilityLabel={t('settings.providers.page.models.capability.imageInput')}
+                        style={{ paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, backgroundColor: mp().inset, alignItems: 'center', justifyContent: 'center' }}
+                      >
+                        <Icon name="file-image" size={12} color={mp().secondaryLabel} />
+                      </View>
+                    </If>
+                  </View>
+                </If>
+              </View>
+            </If>
+          </Button>
+          <If when={added()}>
+            <Button
+              class="shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40"
+              style={{ width: 32, height: 32 }}
+              hitSlop={4}
+              accessibilityLabel={t('settings.providers.custom.editModel')}
+              disabled={modelLocked() || s.removalStarted()}
+              onPress={() => openModel(pair())}
+            >
+              <Icon name="settings-3" size={16} color={mp().secondaryLabel} />
+            </Button>
+          </If>
+          <Button
+            testID={`settings-provider-toggle-${id()}`}
+            class="shrink-0 items-center justify-center rounded-full active:opacity-70 disabled:opacity-40"
+            style={{ width: 32, height: 32, backgroundColor: mp().inset }}
+            hitSlop={6}
+            disabled={detailLocked()}
+            accessibilityLabel={t(added() ? 'settings.providers.custom.removeModel' : 'settings.providers.custom.addModel')}
+            onPress={() => { void setAdded([id()], !added()); }}
+          >
+            <Text style={{ fontSize: 16, lineHeight: 18, fontWeight: '600', color: added() ? mp().label : mp().accent }}>
+              {added() ? '−' : '+'}
+            </Text>
+          </Button>
+        </View>
+      </SettingsRow>
+    );
+  };
 
   const renderDesktopSidebarRow = (prov: () => Row) => {
     const id = () => text(prov().id);
@@ -600,36 +749,112 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   };
 
   return <Scroll class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="always">
-    <If when={isListMode() && isDesktop()}>
+    <If when={isListMode()}>
       <SettingsPageActions register={props.registerHeader}>
-        <Button
+        <SettingsHeaderIconButton
           testID="settings-provider-add"
+          placement={props.registerHeader ? 'navigation' : 'sheet'}
           accessibilityLabel={t('settings.providers.sidebar.actions.connectProviderAria')}
           onPress={() => props.onOpen({ page: 'providers', entity: ADD_PROVIDER_ENTITY, directory: props.directory })}
-          style={desktopIconButtonStyle('glass', 'md')}
-          hoverStyle={desktopIconButtonHoverStyle('glass')}
-          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
         >
-          <Icon name="add" size={15} color={p().foreground} />
-        </Button>
+          <Icon name="add" size={isDesktop() ? 15 : 20} color={isDesktop() ? p().foreground : undefined} />
+        </SettingsHeaderIconButton>
       </SettingsPageActions>
     </If>
     <If when={!!props.create && !s.edit()}>
       <SettingsPageActions register={props.registerHeader}><SettingsConfirmButton inNavigationBar={!!props.registerHeader} testID="settings-provider-save" label={t(s.savedProvider() ? 'gitView.common.done' : 'settings.plugins.page.action.save')} disabled={state.busy()} onPress={() => { void saveProvider(); }} /></SettingsPageActions>
     </If>
     <If when={isDetailMode() && !!currentProvider() && !s.edit() && !isDesktop()}>
-      <SettingsPageActions register={props.registerHeader}><Button testID="settings-provider-delete" class={navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet')} accessibilityLabel={t(s.removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')} disabled={state.busy() || !s.removalSnapshot() || !!removalHint()} onPress={() => { void deleteProvider(); }}><Icon name={s.removalStarted() ? 'refresh' : 'delete-bin'} size={20} color={s.removalStarted() ? undefined : token('destructive')} /></Button></SettingsPageActions>
+      <SettingsPageActions register={props.registerHeader}>
+        <SettingsHeaderIconButton
+          testID="settings-provider-delete"
+          placement={props.registerHeader ? 'navigation' : 'sheet'}
+          accessibilityLabel={t(s.removalStarted() ? 'settings.voice.volcengine.retry' : 'mobile.instances.delete')}
+          disabled={state.busy() || !s.removalSnapshot() || !!removalHint()}
+          onPress={() => { void deleteProvider(); }}
+        >
+          <Icon name={s.removalStarted() ? 'refresh' : 'delete-bin'} size={20} color={s.removalStarted() ? undefined : token('destructive')} />
+        </SettingsHeaderIconButton>
+      </SettingsPageActions>
     </If>
-    <SettingsFeedback state={state} />
+    <If when={!(isAddMode() && !!props.onSetupConnected)}>
+      <If when={isDesktop() && !!state.error() && (!state.ready() || !!props.onSetupConnected)} else={<SettingsFeedback state={state} />}>
+        <View role="alert" style={{ gap: 6, alignItems: 'flex-start' }}>
+          <Text style={{ fontSize: 12, color: p().error }}>{state.error()}</Text>
+          <If when={!state.ready()}><SettingsActionButton compact label={t('settings.providers.quota.retry')} disabled={state.busy()} onPress={() => { void load(); }} /></If>
+        </View>
+      </If>
+    </If>
 
     {/* List view (left master column on desktop, main list on mobile) */}
     <If when={isListMode() && !isDesktop()}>
-      <SettingsField layout="flush"><SettingsTextInput fullWidth accessibilityLabel={t('settings.providers.page.connect.searchProvidersPlaceholder')} placeholder={t('settings.providers.page.connect.searchProvidersPlaceholder')} inputStyle={{ textAlign: 'left' }} bordered value={s.providerSearch()} onChange={next => setS('providerSearch', next)} /></SettingsField>
-      <SettingsGroup><SettingsRow label={t('settings.providers.custom.title')} onLabelPress={() => props.onOpen({ page: 'providers', create: true })} /></SettingsGroup>
-      <If when={state.ready()}><SettingsGroup label={t('settings.page.providers.title')}>
-        <Each of={visibleProviders()} key={p => text(p.id)}>{(p, i) => <SettingsRow separated={i() > 0} label={text(p().name) || text(p().id)} description={text(p().id)} onLabelPress={() => props.onOpen({ page: 'providers', entity: text(p().id) })} />}</Each>
-        <If when={!visibleProviders().length}><SettingsRow description={t(s.providers().length ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.sidebar.empty.description')} /></If>
-      </SettingsGroup></If>
+      <View class="flex-row items-center" style={settingsSearchSurfaceStyle(s.searchFocused())}>
+        <Icon name="search" size={16} color={mp().value} />
+        <Input
+          testID="settings-provider-search"
+          class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
+          style={{ ...settingsType('label'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, color: mp().label, placeholderColor: platform.os === 'android' ? undefined : mp().value }}
+          value={s.providerSearch()}
+          placeholder={t('settings.providers.page.connect.searchProvidersPlaceholder')}
+          accessibilityLabel={t('settings.providers.page.connect.searchProvidersPlaceholder')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          onFocus={() => setS('searchFocused', true)}
+          onBlur={() => setS('searchFocused', false)}
+          onChange={e => setS('providerSearch', e.value)}
+        />
+        <If when={s.providerSearch().length > 0}>
+          <Button
+            testID="settings-provider-search-clear"
+            class="items-center justify-center rounded-full"
+            style={{ width: 22, height: 22, backgroundColor: isDark() ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)' }}
+            hitSlop={8}
+            accessibilityLabel={t('settings.view.search.clear')}
+            onPress={() => setS('providerSearch', '')}
+          >
+            <Icon name="close" size={12} color={mp().secondaryLabel} />
+          </Button>
+        </If>
+      </View>
+      <SettingsGroup>
+        <SettingsRow layout="flush">
+          <Button
+            testID="settings-provider-custom-entry"
+            class="w-full active:bg-accent"
+            accessibilityLabel={t('settings.providers.custom.title')}
+            onPress={() => props.onOpen({ page: 'providers', create: true, directory: props.directory })}
+          >
+            <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+              <View accessible={false} class="shrink-0 items-center justify-center" style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: mp().inset }}>
+                <Icon name="add" size={16} color={mp().label} />
+              </View>
+              <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
+                <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1 }}>{t('settings.providers.custom.title')}</Text>
+                <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 1 }}>{t('settings.providers.custom.description')}</Text>
+              </View>
+              <Icon name="arrow-right-s" size={16} color={mp().chevron} />
+            </View>
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+      <If when={state.ready()}>
+        <If when={userProviders().length > 0}>
+          <SettingsGroup label={t(projectProviders().length > 0 ? 'settings.providers.sidebar.section.userProviders' : 'settings.page.providers.title')}>
+            <Each of={userProviders()} key={item => text(item.id)}>{(item, i) => renderMobileProviderRow(item, i)}</Each>
+          </SettingsGroup>
+        </If>
+        <If when={projectProviders().length > 0}>
+          <SettingsGroup label={t('settings.providers.sidebar.section.projectProviders')}>
+            <Each of={projectProviders()} key={item => text(item.id)}>{(item, i) => renderMobileProviderRow(item, i)}</Each>
+          </SettingsGroup>
+        </If>
+        <If when={!visibleProviders().length}>
+          <SettingsGroup label={t('settings.page.providers.title')}>
+            <SettingsRow description={t(s.providers().length ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.sidebar.empty.description')} />
+          </SettingsGroup>
+        </If>
+      </If>
     </If>
     <If when={isListMode() && isDesktop()}>
       <View style={{ gap: 10 }}>
@@ -714,7 +939,115 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     </If>
 
     {/* Connect provider choices screen (__add__) */}
-    <If when={isAddMode() && !!s.candidateId()}>
+    <If when={isAddMode() && !!s.candidateId() && !isDesktop()}>
+      <View style={{ gap: 16 }}>
+        <Button
+          testID="settings-provider-connect-back"
+          class="self-start flex-row items-center rounded-full active:bg-accent"
+          style={{ gap: 4, paddingHorizontal: 10, paddingVertical: 6 }}
+          onPress={() => setS('candidateId', '')}
+        >
+          <Icon name="arrow-left-s" size={16} color={mp().label} />
+          <Text style={{ ...settingsType('label'), fontWeight: '500', color: mp().label }}>{t('settings.providers.page.connect.selectProviderTitle')}</Text>
+        </Button>
+        <View class="flex-row items-center min-w-0" style={{ gap: 12, paddingHorizontal: 4 }}>
+          <NativeProviderLogo providerID={s.candidateId()} size={36} />
+          <View class="flex-1 min-w-0" style={{ gap: 2 }}>
+            <Text style={{ fontSize: 17, fontWeight: '600', color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              {s.integrations().find(entry => entry.id === s.candidateId())?.name || s.candidateId()}
+            </Text>
+            <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel }}>{t('settings.providers.page.auth.title')}</Text>
+          </View>
+        </View>
+        <SettingsIntegration integrationID={s.candidateId()} directory={props.directory} onSaved={() => { void handleConnectedCandidate(s.candidateId()); }} />
+      </View>
+    </If>
+    <If when={isAddMode() && !s.candidateId() && !isDesktop()}>
+      <View class="flex-row items-center" style={settingsSearchSurfaceStyle(s.connectSearchFocused())}>
+        <Icon name="search" size={16} color={mp().value} />
+        <Input
+          testID="settings-provider-connect-search"
+          class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
+          style={{ ...settingsType('label'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, color: mp().label, placeholderColor: platform.os === 'android' ? undefined : mp().value }}
+          value={s.connectSearch()}
+          placeholder={t('settings.providers.page.connect.searchProvidersPlaceholder')}
+          accessibilityLabel={t('settings.providers.page.connect.searchProvidersPlaceholder')}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          onFocus={() => setS('connectSearchFocused', true)}
+          onBlur={() => setS('connectSearchFocused', false)}
+          onChange={e => setS('connectSearch', e.value)}
+        />
+        <If when={s.connectSearch().length > 0}>
+          <Button
+            class="items-center justify-center rounded-full"
+            style={{ width: 22, height: 22, backgroundColor: isDark() ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)' }}
+            hitSlop={8}
+            accessibilityLabel={t('settings.view.search.clear')}
+            onPress={() => setS('connectSearch', '')}
+          >
+            <Icon name="close" size={12} color={mp().secondaryLabel} />
+          </Button>
+        </If>
+      </View>
+      <SettingsGroup>
+        <SettingsRow layout="flush">
+          <Button
+            testID="settings-provider-choice-custom"
+            class="w-full active:bg-accent"
+            accessibilityLabel={t('settings.providers.custom.title')}
+            onPress={() => props.onOpen({ page: 'providers', create: true, directory: props.directory })}
+          >
+            <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+              <View accessible={false} class="shrink-0 items-center justify-center" style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: mp().inset }}>
+                <Icon name="settings-3" size={16} color={mp().label} />
+              </View>
+              <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
+                <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1 }}>{t('settings.providers.custom.title')}</Text>
+                <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 2 }}>{t('settings.providers.custom.description')}</Text>
+              </View>
+              <Icon name="arrow-right-s" size={16} color={mp().chevron} />
+            </View>
+          </Button>
+        </SettingsRow>
+      </SettingsGroup>
+      <SettingsGroup label={t('settings.providers.page.connect.providerField')}>
+        <If when={!s.integrationsLoaded()}>
+          <SettingsRow description={t('settings.providers.page.state.loading')} />
+        </If>
+        <If when={s.integrationsLoaded() && !unconnectedIntegrations().length}>
+          <SettingsRow description={t(s.connectSearch().trim() ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.page.connect.allProvidersConnected')} />
+        </If>
+        <Each of={unconnectedIntegrations()} key={entry => entry.id}>{(entry, index) => (
+          <SettingsRow layout="flush" separated={index() > 0} dividerInset={nativeDensity().settings.navigationDividerInset}>
+            <Button
+              testID={`settings-provider-choice-${entry().id}`}
+              class="w-full active:bg-accent"
+              accessibilityLabel={entry().name || entry().id}
+              onPress={() => setS('candidateId', entry().id)}
+            >
+              <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+                <NativeProviderLogo providerID={entry().id} size={28} />
+                <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
+                  <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                    {entry().name || entry().id}
+                  </Text>
+                  <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                    {integrationMethodsSummary(entry().methods)}
+                  </Text>
+                </View>
+                <Icon name="arrow-right-s" size={16} color={mp().chevron} />
+              </View>
+            </Button>
+          </SettingsRow>
+        )}</Each>
+      </SettingsGroup>
+      <If when={s.integrationsFailed()}>
+        <Text style={{ ...settingsType('helper'), color: mp().badgeDot, paddingHorizontal: 16 }}>{t('settings.providers.page.state.unableToLoadProviderList')}</Text>
+      </If>
+    </If>
+    <If when={isAddMode() && !!s.candidateId() && isDesktop()}>
       <View style={{ gap: 16 }}>
         <Button
           onPress={() => setS('candidateId', '')}
@@ -734,10 +1067,16 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('settings.providers.page.auth.title')}</Text>
           </View>
         </View>
-        <SettingsIntegration integrationID={s.candidateId()} directory={props.directory} onSaved={() => { void handleConnectedCandidate(s.candidateId()); }} />
+        <SettingsIntegration
+          integrationID={s.candidateId()}
+          directory={props.directory}
+          setupMode={props.onSetupConnected ? (s.integrations().find(entry => entry.id === s.candidateId())?.methods.some(m => m.type === 'key' || m.type === 'api') ? 'key' : 'oauth') : undefined}
+          onSetupOpenCode={props.onSetupOpenCode}
+          onSaved={() => { void handleConnectedCandidate(s.candidateId()); }}
+        />
       </View>
     </If>
-    <If when={isAddMode() && !s.candidateId()}>
+    <If when={isAddMode() && !s.candidateId() && isDesktop()}>
       <View style={{ gap: 16 }}>
           <Text style={{ fontSize: 17, fontWeight: '600', color: p().foreground }}>{t('settings.providers.page.connect.title')}</Text>
           <SettingsGroup>
@@ -779,7 +1118,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             <If when={!s.integrationsLoaded()}>
               <SettingsRow description={t('settings.providers.page.state.loading')} />
             </If>
-            <If when={s.integrationsLoaded() && !unconnectedIntegrations().length}>
+            <If when={s.integrationsLoaded() && !s.integrationsFailed() && !unconnectedIntegrations().length}>
               <SettingsRow description={t(s.connectSearch().trim() ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.page.connect.allProvidersConnected')} />
             </If>
             <Each of={unconnectedPairs()} key={pair => pair[0].id}>{(pair, rowIndex) => (
@@ -831,7 +1170,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             )}</Each>
           </SettingsGroup>
           <If when={s.integrationsFailed()}>
-            <Text style={{ fontSize: 12, color: p().error }}>{t('settings.providers.page.state.unableToLoadProviderList')}</Text>
+            <Text style={{ fontSize: 12, color: p().error }}>{state.error() || t('settings.providers.page.state.unableToLoadProviderList')}</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <SettingsActionButton compact testID="settings-provider-list-retry" label={t('settings.providers.quota.retry')} disabled={state.busy()} onPress={() => { void load(); }} />
+              <If when={!!props.onSetupOpenCode}><SettingsActionButton compact label={t('onboarding.localSetup.title')} onPress={() => props.onSetupOpenCode?.()} /></If>
+            </View>
           </If>
       </View>
     </If>
@@ -855,48 +1198,109 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       >
         <If when={!isDesktop()}>
           <SettingsRow layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
-            <SettingsActionButton label={t('settings.providers.custom.fetchModels')} disabled={creationLocked()} onPress={() => { void fetchModels(); }} />
-            <SettingsActionButton testID="settings-provider-add-model" label={t('settings.providers.custom.addModel')} disabled={createLocked()} onPress={() => { if (state.current() && !createLocked()) setS({ editingID: null, edit: newModel() }); }} />
+            <SettingsActionButton compact label={t('settings.providers.custom.fetchModels')} disabled={creationLocked()} onPress={() => { void fetchModels(); }} />
+            <SettingsActionButton compact testID="settings-provider-add-model" label={t('settings.providers.custom.addModel')} disabled={createLocked()} onPress={() => { if (state.current() && !createLocked()) setS({ editingID: null, edit: newModel() }); }} />
           </View></SettingsRow>
         </If>
-        <Each of={s.models()} key={m => m.id}>{(m, i) => <SettingsRow separated={isDesktop() ? i() > 0 : true} label={m().name || m().id} description={m().name ? m().id : undefined} labelDisabled={createLocked()} onLabelPress={() => { if (state.current() && !createLocked()) setS({ editingID: m().id, edit: { ...m() } }); }}>
-          <SettingsActionButton compact={isDesktop()} label="−" accessibilityLabel={t('settings.providers.custom.removeModel')} disabled={createLocked()} onPress={() => { if (state.current() && !createLocked()) setS('models', s.models().filter(i => i.id !== m().id)); }} />
+        <Each of={s.models()} key={m => m.id}>{(m, i) => <SettingsRow separated={isDesktop() ? i() > 0 : true} layout="flush" dividerInset={isDesktop() ? 0 : nativeDensity().settings.navigationDividerInset}>
+          <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
+            <NativeModelLogo modelID={m().id} size={22} />
+            <Button class="flex-1 min-w-0 items-start" style={{ gap: nativeDensity().settings.rowCopy.gap }} disabled={createLocked()} onPress={() => { if (state.current() && !createLocked()) setS({ editingID: m().id, edit: { ...m() } }); }}>
+              <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>{m().name || m().id}</Text>
+              <If when={!!m().name}><Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, fontFamily: 'monospace', numberOfLines: 1, textOverflow: 'ellipsis' }}>{m().id}</Text></If>
+            </Button>
+            <SettingsActionButton compact label="−" accessibilityLabel={t('settings.providers.custom.removeModel')} disabled={createLocked()} onPress={() => { if (state.current() && !createLocked()) setS('models', s.models().filter(item => item.id !== m().id)); }} />
+          </View>
         </SettingsRow>}</Each>
-        <If when={isDesktop() && !s.models().length}>
-          <SettingsRow description={t('settings.providers.custom.modelsEmpty')} />
+        <If when={!s.models().length}>
+          <SettingsRow separated={!isDesktop()} description={t('settings.providers.custom.modelsEmpty')} />
         </If>
       </SettingsGroup>
     </If>
 
     {/* Provider detail view */}
     <If when={isDetailMode() && !!currentProvider() && !s.edit() && !isDesktop()}>
-      <SettingsIntegration integrationID={text(currentProvider()?.integrationID) || props.entity || ''} directory={props.directory} disabled={detailLocked()} onSaved={() => { void load(); }} />
-      <If when={!!quotaProvider() && !!props.onManageQuotaCredentials && !s.removalStarted()}>
-        <SettingsQuotaCredentials providerId={quotaProvider()!} providerName={quotaProviderName()} active={props.active === true} directory={props.directory} target={props.target}
-          onManage={() => { const p = quotaProvider(); if (p && state.current() && props.active === true && !detailLocked()) props.onManageQuotaCredentials?.(p, quotaProviderName(), props.directory); }} />
-      </If>
-      <SettingsGroup label={t('settings.providers.custom.modelsCount', { count: addedCount() })}>
-        <SettingsRow layout="flush"><SettingsTextInput fullWidth testID="settings-provider-filter" accessibilityLabel={t('settings.providers.page.models.filterPlaceholder')} placeholder={t('settings.providers.page.models.filterPlaceholder')} bordered inputStyle={{ textAlign: 'left' }} value={s.filter()} onChange={next => setS('filter', next)} /></SettingsRow>
-        <SettingsRow separated layout="stacked"><View class="flex-row flex-wrap justify-end gap-2">
-          <SettingsActionButton testID="settings-provider-add-all" label={t('settings.providers.custom.addAllModels')} disabled={detailLocked() || providerModels().every(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), true); }} />
-          <SettingsActionButton label={t('settings.providers.models.removeAll')} disabled={detailLocked() || !providerModels().some(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), false); }} />
-        </View></SettingsRow>
-        <Each of={visibleModels()} key={pair => pair[0]}>{pair => <SettingsRow separated layout="stacked">
-          <View class="flex-row items-center gap-2">
-            <Button testID={`settings-provider-edit-${pair()[0]}`} class="flex-1 min-w-0 gap-1" disabled={modelLocked() || s.removalStarted()} onPress={() => openModel(pair())}>
-              <Text class="text-foreground">{text(record(pair()[1]).name) || pair()[0]}</Text>
-              <Text class="text-xs text-muted-foreground">{pair()[0]}</Text>
-              <Text class="text-xs text-muted-foreground">{modelDetails(pair()[1])}</Text>
-            </Button>
-            <Button testID={`settings-provider-toggle-${pair()[0]}`} class={settingsAction} disabled={detailLocked()} accessibilityLabel={t(isAdded(pair()[0]) ? 'settings.providers.custom.removeModel' : 'settings.providers.custom.addModel')} onPress={() => { void setAdded([pair()[0]], !isAdded(pair()[0])); }}><Text class="text-sm font-medium text-foreground">{isAdded(pair()[0]) ? '−' : '+'}</Text></Button>
+      {/* Provider Identity Header */}
+      <View testID="settings-provider-identity" class="flex-row items-center min-w-0" style={{ gap: 12, paddingHorizontal: 4 }}>
+        <NativeProviderLogo providerID={props.entity!} size={38} />
+        <View class="flex-1 min-w-0" style={{ gap: 2 }}>
+          <Text style={{ fontSize: 18, fontWeight: '600', lineHeight: 24, color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+            {text(currentProvider()?.name) || props.entity}
+          </Text>
+          <Text style={{ fontSize: 12, lineHeight: 16, color: mp().secondaryLabel, fontFamily: 'monospace', numberOfLines: 1, textOverflow: 'ellipsis' }}>
+            {props.entity}
+          </Text>
+        </View>
+      </View>
+
+      {/* Connection Details Card */}
+      <SettingsGroup label={t('settings.providers.page.connectionDetails.title')}>
+        <SettingsRow label={t('settings.providers.page.auth.title')}>
+          <View class="flex-row items-center justify-end" style={{ gap: 6 }}>
+            <Icon name={currentAuth().account ? 'global' : 'key'} size={14} color={mp().value} />
+            <SettingsValue>{!s.integrationsLoaded() && !s.sourcesLoaded() ? t('settings.providers.page.state.loading') : t(currentAuth().label)}</SettingsValue>
           </View>
-        </SettingsRow>}</Each>
-        <If when={!visibleModels().length}><SettingsRow separated description={t('settings.providers.page.models.noModelsMatchFilter')} /></If>
-        <If when={!!s.removedModel() && !isAdded(s.removedModel())}><SettingsRow separated description={t('settings.providers.models.removed', { name: s.removedModel() })}><SettingsActionButton label={t('settings.providers.models.undo')} disabled={detailLocked()} onPress={() => { void setAdded([s.removedModel()], true); }} /></SettingsRow></If>
+        </SettingsRow>
+        <SettingsRow separated label={t('settings.providers.page.connectionDetails.configuredIn')}>
+          <SettingsValue>{formatConfiguredSource(currentSource(), !s.sourcesLoaded(), s.sourcesFailed())}</SettingsValue>
+        </SettingsRow>
+        <If when={!!quotaProvider() && !!props.onManageQuotaCredentials && !s.removalStarted()}>
+          <SettingsQuotaCredentials
+            embedded
+            providerId={quotaProvider()!}
+            providerName={quotaProviderName()}
+            active={props.active === true}
+            directory={props.directory}
+            target={props.target}
+            onManage={() => { const qp = quotaProvider(); if (qp && state.current() && props.active === true && !detailLocked()) props.onManageQuotaCredentials?.(qp, quotaProviderName(), props.directory); }}
+          />
+        </If>
       </SettingsGroup>
-      <If when={s.modelSaved()}><SettingsActionButton label={t('settings.voice.volcengine.retry')} onPress={() => { void load(); }} /></If>
-      <If when={!!removalHint()}><Text testID="settings-provider-delete-hint" class="text-sm text-muted-foreground">{removalHint()}</Text></If>
-      <If when={s.removalMetadataFailed() || s.removalSnapshot()?.environment === true}><SettingsActionButton testID="settings-provider-delete-metadata-retry" label={t('settings.voice.volcengine.retry')} disabled={state.busy()} onPress={() => { void state.perform(loadRemoval); }} /></If>
+
+      {/* Interactive Authentication */}
+      <SettingsIntegration integrationID={text(currentProvider()?.integrationID) || props.entity || ''} directory={props.directory} disabled={detailLocked()} hideEmptyAuthNotice onSaved={() => { void load(); }} />
+
+      {/* Models Section */}
+      <SettingsGroup
+        label={t('settings.providers.custom.modelsCount', { count: addedCount() })}
+        actions={
+          <View class="flex-row items-center justify-end" style={{ gap: 6 }}>
+            <SettingsActionButton compact testID="settings-provider-add-all" label={t('settings.providers.custom.addAllModels')} disabled={detailLocked() || providerModels().every(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), true); }} />
+            <SettingsActionButton compact testID="settings-provider-remove-all" label={t('settings.providers.models.removeAll')} disabled={detailLocked() || !providerModels().some(([id]) => isAdded(id))} onPress={() => { void setAdded(providerModels().map(([id]) => id), false); }} />
+          </View>
+        }
+      >
+        <SettingsRow layout="flush">
+          <View class="flex-row items-center min-w-0" style={{ paddingHorizontal: 14, paddingVertical: 6, gap: 8 }}>
+            <Icon name="search" size={15} color={mp().value} />
+            <View class="flex-1 min-w-0">
+              <SettingsTextInput fullWidth testID="settings-provider-filter" accessibilityLabel={t('settings.providers.page.models.filterPlaceholder')} placeholder={t('settings.providers.page.models.filterPlaceholder')} bordered={false} inputStyle={{ textAlign: 'left', paddingHorizontal: 0 }} value={s.filter()} onChange={next => setS('filter', next)} />
+            </View>
+            <If when={s.filter().length > 0}>
+              <Button
+                class="items-center justify-center rounded-full"
+                style={{ width: 22, height: 22, backgroundColor: isDark() ? 'rgba(118, 118, 128, 0.28)' : 'rgba(120, 120, 128, 0.14)' }}
+                hitSlop={8}
+                accessibilityLabel={t('settings.view.search.clear')}
+                onPress={() => setS('filter', '')}
+              >
+                <Icon name="close" size={12} color={mp().secondaryLabel} />
+              </Button>
+            </If>
+          </View>
+        </SettingsRow>
+        <Each of={visibleModels().slice(0, MAX_VISIBLE_MODELS)} key={pair => pair[0]}>{(pair, index) => renderMobileModelRow(pair, index)}</Each>
+        <If when={!visibleModels().length}><SettingsRow separated description={t('settings.providers.page.models.noModelsMatchFilter')} /></If>
+        <If when={!!s.removedModel() && !isAdded(s.removedModel())}><SettingsRow separated description={t('settings.providers.models.removed', { name: s.removedModel() })}><SettingsActionButton compact label={t('settings.providers.models.undo')} disabled={detailLocked()} onPress={() => { void setAdded([s.removedModel()], true); }} /></SettingsRow></If>
+      </SettingsGroup>
+      <If when={visibleModels().length > MAX_VISIBLE_MODELS}>
+        <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, paddingHorizontal: 16 }}>
+          {t('settings.providers.models.limit', { count: visibleModels().length })}
+        </Text>
+      </If>
+      <If when={s.modelSaved()}><SettingsActionButton compact label={t('settings.voice.volcengine.retry')} onPress={() => { void load(); }} /></If>
+      <If when={!!removalHint()}><Text testID="settings-provider-delete-hint" style={{ ...settingsType('helper'), color: mp().secondaryLabel, paddingHorizontal: 16 }}>{removalHint()}</Text></If>
+      <If when={s.removalMetadataFailed() || s.removalSnapshot()?.environment === true}><SettingsActionButton compact testID="settings-provider-delete-metadata-retry" label={t('settings.voice.volcengine.retry')} disabled={state.busy()} onPress={() => { void state.perform(loadRemoval); }} /></If>
     </If>
     <If when={isDetailMode() && !!currentProvider() && !s.edit() && isDesktop()}>
       <View style={{ gap: 20 }}>

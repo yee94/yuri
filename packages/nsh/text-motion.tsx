@@ -5,10 +5,11 @@ import { CHARACTER_FADE_DURATION, SHIMMER_DURATION, SHIMMER_SOURCE, characterFad
 /** Motions only while the app is visible on screen and the user allows motion.
  * On desktop (macOS/Windows), an unfocused but visible window (`inactive`) still animates
  * like Electron; only `background` pauses motion. */
-const active = () =>
-  (platform.os === 'macos' || platform.os === 'windows'
+const isVisible = () =>
+  platform.os === 'macos' || platform.os === 'windows'
     ? lifecycle() !== 'background'
-    : lifecycle() === 'active') && !reduceMotion();
+    : lifecycle() === 'active';
+const active = () => isVisible() && !reduceMotion();
 const isLive = (current?: () => boolean) => active() && (current?.() ?? true);
 const fadeInKeyframes = [{ offset: 0, opacity: 0 }, { offset: 1, opacity: 1 }];
 /** Web's mobile flip viewport is exactly one `leading-5`/`h-5` line (20px). */
@@ -22,7 +23,7 @@ const lineHeight = (style: TextStyle | undefined) => Math.max(FLIP_VIEWPORT_HEIG
  * the gradient position moves on the native animation graph; text updates do
  * not restart the sweep. Settled labels do not mount a shader source.
  */
-export function NativeShimmerText(props: {
+type NativeShimmerTextProps = {
   text: string;
   active: boolean;
   class?: string;
@@ -35,158 +36,249 @@ export function NativeShimmerText(props: {
   testID?: string;
   /** Host generation / chat fence, so a retired row never animates. */
   current?: () => boolean;
-}) {
-  const on = () => props.active && isLive(props.current) && !androidMotionInFlight();
-  if (platform.os === 'macos') {
-    // True left-to-right sweeping highlight band matching Electron `.animate-text-shimmer` (1.7s linear)
-    // using a GPU-composited CAGradientLayer `maskImage` + counter-translated highlight copy.
-    // Layer 1 stays in normal flow so glyphs are never hidden by AppKit ShaderEffect readback.
-    const measuredWidth = signal(0);
-    const sweepX = createAnimatedValue(0);
-    const counterX = createAnimatedValue(0);
-    const bandWidth = () => Math.max(44, Math.round(measuredWidth() * 0.56));
-    effect(() => {
-      const running = on();
-      const width = measuredWidth();
-      if (!running || width <= 0) {
-        sweepX.set(0);
-        counterX.set(0);
-        return;
-      }
-      const band = Math.max(44, Math.round(width * 0.56));
-      sweepX.set(-band);
-      counterX.set(band);
-      void sweepX.keyframes([-band, width], {
-        duration: SHIMMER_DURATION,
-        easing: 'linear',
-        iterations: 'infinite',
-      });
-      void counterX.keyframes([band, -width], {
-        duration: SHIMMER_DURATION,
-        easing: 'linear',
-        iterations: 'infinite',
-      });
-      return () => {
-        void sweepX.stop();
-        void counterX.stop();
-      };
+};
+
+const FLEX_ITEM_CLASS_RE = /^(?:flex-(?:1|auto|initial|none)|grow(?:-0)?|shrink(?:-0)?|min-w-0)$/;
+const SHIMMER_BAND_MIN = 44;
+const SHIMMER_BAND_MAX = 220;
+const shimmerBandWidth = (width: number) =>
+  Math.min(SHIMMER_BAND_MAX, Math.max(SHIMMER_BAND_MIN, Math.round(width * 0.56)));
+
+type SplitShimmerClass = {
+  innerClass: string | undefined;
+  flex1: boolean;
+  shrink0: boolean;
+  minW0: boolean;
+};
+
+const EMPTY_SPLIT_CLASS: SplitShimmerClass = {
+  innerClass: undefined,
+  flex1: false,
+  shrink0: false,
+  minW0: false,
+};
+
+const splitShimmerClassCache = new Map<string, SplitShimmerClass>();
+
+function splitShimmerClass(className: string | undefined): SplitShimmerClass {
+  if (!className) return EMPTY_SPLIT_CLASS;
+  const cached = splitShimmerClassCache.get(className);
+  if (cached) return cached;
+  const tokens = className.trim().split(/\s+/);
+  let flex1 = false;
+  let shrink0 = false;
+  let minW0 = false;
+  const kept: string[] = [];
+  for (const item of tokens) {
+    if (!item) continue;
+    if (item === 'flex-1') flex1 = true;
+    else if (item === 'shrink-0') shrink0 = true;
+    else if (item === 'min-w-0') minW0 = true;
+    if (!FLEX_ITEM_CLASS_RE.test(item)) kept.push(item);
+  }
+  const result: SplitShimmerClass = {
+    innerClass: kept.length > 0 ? kept.join(' ') : undefined,
+    flex1,
+    shrink0,
+    minW0,
+  };
+  if (splitShimmerClassCache.size >= 64) splitShimmerClassCache.clear();
+  splitShimmerClassCache.set(className, result);
+  return result;
+}
+
+function shimmerContainerStyle(s: TextStyle | undefined, cls: SplitShimmerClass, sweep: boolean) {
+  return {
+    ...(sweep ? { position: 'relative' as const, overflow: 'hidden' as const } : {}),
+    ...(s?.flex !== undefined ? { flex: s.flex } : cls.flex1 ? { flex: 1 } : {}),
+    ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
+    ...(s?.width !== undefined ? { width: s.width } : {}),
+    ...(s?.height !== undefined ? { height: s.height, justifyContent: 'center' as const } : {}),
+    ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : cls.minW0 ? { minWidth: 0 } : {}),
+    ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
+    flexShrink: s?.flexShrink ?? (cls.shrink0 ? 0 : 1),
+  };
+}
+
+function SweepShimmerTextActive(p: { source: NativeShimmerTextProps; running: () => boolean }) {
+  // True left-to-right sweeping highlight band matching Electron `.animate-text-shimmer` (1.7s linear)
+  // using a GPU-composited `maskImage` + counter-translated highlight copy on macOS and Android.
+  // Layer 1 stays in normal flow so glyphs are never hidden by ShaderEffect frame readback.
+  const props = p.source;
+  const measuredWidth = signal(0);
+  const sweepWidth = signal(0);
+  const sweepX = createAnimatedValue(0);
+  const counterX = createAnimatedValue(0);
+  effect(() => {
+    const running = p.running();
+    const width = sweepWidth();
+    if (!running || width <= 0) {
+      sweepX.set(0);
+      counterX.set(0);
+      return;
+    }
+    const band = shimmerBandWidth(width);
+    sweepX.set(-band);
+    counterX.set(band);
+    void sweepX.keyframes([-band, width], {
+      duration: SHIMMER_DURATION,
+      easing: 'linear',
+      iterations: 'infinite',
     });
-    cleanup(() => {
+    void counterX.keyframes([band, -width], {
+      duration: SHIMMER_DURATION,
+      easing: 'linear',
+      iterations: 'infinite',
+    });
+    return () => {
       void sweepX.stop();
       void counterX.stop();
-    });
-
-    const outerStyle = () => {
-      const s = props.style;
-      const hasMinW0 = typeof props.class === 'string' && props.class.includes('min-w-0');
-      return {
-        position: 'relative' as const,
-        overflow: 'hidden' as const,
-        ...(s?.flex !== undefined ? { flex: s.flex } : {}),
-        ...(s?.flexGrow !== undefined ? { flexGrow: s.flexGrow } : {}),
-        ...(s?.width !== undefined ? { width: s.width } : {}),
-        ...(s?.height !== undefined ? { height: s.height, justifyContent: 'center' as const } : {}),
-        ...(s?.minWidth !== undefined ? { minWidth: s.minWidth } : hasMinW0 ? { minWidth: 0 } : {}),
-        ...(s?.maxWidth !== undefined ? { maxWidth: s.maxWidth } : {}),
-        flexShrink: s?.flexShrink ?? 1,
-      };
     };
+  });
 
-    const innerTextStyle = (overrideColor?: TextStyle['color']): TextStyle => {
-      const s = props.style;
-      const fillsWidth = s?.flex !== undefined || s?.width !== undefined;
-      const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s ?? {};
-      return {
-        ...rest,
-        ...(fillsWidth ? { width: '100%' } : {}),
-        ...(overrideColor ? { color: overrideColor } : {}),
-      };
+  const innerTextStyle = (overrideColor?: TextStyle['color']): TextStyle => {
+    const s = props.style;
+    const cls = splitShimmerClass(props.class);
+    const fillsWidth = s?.flex !== undefined || s?.width !== undefined || cls.flex1;
+    const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s ?? {};
+    return {
+      ...rest,
+      ...(fillsWidth ? { width: '100%' } : {}),
+      ...(overrideColor ? { color: overrideColor } : {}),
     };
+  };
 
-    return (
-      <View
-        style={outerStyle()}
-        onLayout={event => {
-          const w = Math.ceil(event.bounds.size.width);
-          if (w > 0 && Math.abs(w - untracked(measuredWidth)) >= 1) {
-            measuredWidth.set(w);
-          }
-        }}
+  return (
+    <View
+      style={shimmerContainerStyle(props.style, splitShimmerClass(props.class), true)}
+      onLayout={event => {
+        const w = Math.ceil(event.bounds.size.width);
+        if (w <= 0) return;
+        if (Math.abs(w - untracked(measuredWidth)) >= 1) {
+          measuredWidth.set(w);
+        }
+        const prevSweep = untracked(sweepWidth);
+        if (prevSweep <= 0 || (w > prevSweep ? w - prevSweep >= 8 : prevSweep - w >= 16)) {
+          sweepWidth.set(w);
+        }
+      }}
+    >
+      <Text
+        testID={props.testID}
+        class={splitShimmerClass(props.class).innerClass}
+        style={innerTextStyle(p.running() ? props.shimmerBaseColor : undefined)}
       >
-        <Text
-          testID={props.testID}
-          class={props.class}
-          style={innerTextStyle(on() ? props.shimmerBaseColor : undefined)}
+        {props.text}
+      </Text>
+      <If when={p.running() && sweepWidth() > 0}>
+        <View
+          accessible={false}
+          accessibilityElementsHidden
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            bottom: 0,
+            width: shimmerBandWidth(sweepWidth()),
+            overflow: 'hidden',
+            pointerEvents: 'none',
+            ...(props.style?.height !== undefined ? { justifyContent: 'center' as const } : {}),
+            maskImage: 'linear-gradient(to right, #00000000 0%, #000000ff 50%, #00000000 100%)',
+            transform: [{ translateX: sweepX }],
+          }}
         >
-          {props.text}
-        </Text>
-        <If when={on() && measuredWidth() > 0}>
           <View
-            accessible={false}
-            accessibilityElementsHidden
             style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              bottom: 0,
-              width: bandWidth(),
-              overflow: 'hidden',
-              pointerEvents: 'none',
-              maskImage: 'linear-gradient(to right, #00000000 0%, #000000ff 50%, #00000000 100%)',
-              transform: [{ translateX: sweepX }],
+              width: measuredWidth(),
+              transform: [{ translateX: counterX }],
             }}
           >
-            <View
-              style={{
-                width: measuredWidth(),
-                transform: [{ translateX: counterX }],
-              }}
+            <Text
+              class={splitShimmerClass(props.class).innerClass}
+              style={innerTextStyle(props.highlightColor ?? token('foreground'))}
             >
-              <Text
-                class={props.class}
-                style={innerTextStyle(props.highlightColor ?? token('foreground'))}
-              >
-                {props.text}
-              </Text>
-            </View>
+              {props.text}
+            </Text>
           </View>
-        </If>
-      </View>
-    );
-  }
-  const renderPulseFallback = () => {
-    // A native opacity pulse keeps live labels crisp and legible without per-frame shader readback.
-    const opacity = createAnimatedValue(1);
-    effect(() => {
-      if (!on()) { opacity.set(1); return; }
-      const base = typeof props.style?.opacity === 'number' ? props.style.opacity : 1;
-      void opacity.keyframes([base, base * .54, base], { duration: SHIMMER_DURATION, easing: 'easeInOut', iterations: 'infinite' });
-      return () => { void opacity.stop(); };
-    });
-    cleanup(() => { void opacity.stop(); });
-    return <Text testID={props.testID} class={props.class} style={{ flexShrink: 1, ...props.style, ...(on() && props.shimmerBaseColor ? { color: props.shimmerBaseColor } : {}), ...(on() ? { opacity } : {}) }}>{props.text}</Text>;
-  };
-  if (platform.os === 'android') {
-    return renderPulseFallback();
-  }
-  if (platform.os === 'windows') {
-    return renderPulseFallback();
-  }
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function ShaderShimmerTextActive(p: { source: NativeShimmerTextProps; running: () => boolean }) {
+  const props = p.source;
   const progress = createAnimatedValue(0);
   effect(() => {
-    if (!on()) { progress.set(0); return; }
+    if (!p.running()) { progress.set(0); return; }
     void progress.keyframes([0, 1], { duration: SHIMMER_DURATION, easing: 'linear', iterations: 'infinite' });
     return () => { void progress.stop(); };
   });
-  cleanup(() => { void progress.stop(); });
   const glyphStyle = () => {
-    if (!on() || typeof props.style?.color !== 'string') return props.style;
-    const opaque = opaqueGlyphColor(props.style.color);
-    return opaque === props.style.color ? props.style : { ...props.style, color: opaque };
+    const s = props.style;
+    if (!s) return s;
+    const cls = splitShimmerClass(props.class);
+    const { flex: _f, flexGrow: _fg, flexShrink: _fs, minWidth: _mw, maxWidth: _mxw, width: _w, height: _h, ...rest } = s;
+    const fillsWidth = s.flex !== undefined || s.width !== undefined || cls.flex1;
+    const base: TextStyle = {
+      ...rest,
+      ...(fillsWidth ? { width: '100%' } : {}),
+    };
+    if (!p.running() || typeof base.color !== 'string') return base;
+    const opaque = opaqueGlyphColor(base.color);
+    return opaque === base.color ? base : { ...base, color: opaque };
   };
-  return <ShaderEffect source={on() ? SHIMMER_SOURCE : undefined} progress={progress} uniforms={{ base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'), highlight: props.highlightColor ?? token('foreground') }} style={{ minWidth: props.style?.minWidth, maxWidth: props.style?.maxWidth, ...(props.style?.height !== undefined ? { height: props.style.height } : {}), flexShrink: props.style?.flexShrink ?? 1 }}>
-    <Text testID={props.testID} class={props.class} style={glyphStyle()}>{props.text}</Text>
-  </ShaderEffect>;
+  return (
+    <ShaderEffect
+      source={p.running() ? SHIMMER_SOURCE : undefined}
+      progress={progress}
+      uniforms={{
+        base: props.shimmerBaseColor ?? props.style?.color ?? token('muted-foreground'),
+        highlight: props.highlightColor ?? token('foreground'),
+      }}
+      style={shimmerContainerStyle(props.style, splitShimmerClass(props.class), false)}
+    >
+      <Text testID={props.testID} class={splitShimmerClass(props.class).innerClass} style={glyphStyle()}>
+        {props.text}
+      </Text>
+    </ShaderEffect>
+  );
+}
+
+export function NativeShimmerText(props: NativeShimmerTextProps) {
+  // Structural mount gate: settled rows (`active === false`), retired rows, and reduced-motion
+  // render a single bare Text with zero AnimatedValues, wrappers, onLayout listeners, or
+  // lifecycle/scroll subscriptions — including rows that mounted active and later settled.
+  const mounted = () => props.active && (props.current?.() ?? true) && !reduceMotion();
+  // Runtime playback gate: pauses animation on background or Android scroll/navigation without
+  // tearing down and remounting the native view subtree.
+  const running = () => mounted() && isVisible() && !androidMotionInFlight();
+  const settled = () => (
+    <Text testID={props.testID} class={props.class} style={props.style}>
+      {props.text}
+    </Text>
+  );
+  if (platform.os === 'android') {
+    return (
+      <If when={mounted()} else={settled()}>
+        <SweepShimmerTextActive source={props} running={running} />
+      </If>
+    );
+  }
+  if (platform.os === 'macos') {
+    return (
+      <If when={mounted()} else={settled()}>
+        <SweepShimmerTextActive source={props} running={running} />
+      </If>
+    );
+  }
+  // iOS (Metal) and Windows (Direct3D 12/11 shared texture) render the sweeping highlight via ShaderEffect;
+  // settled labels skip creating AnimatedValues and ShaderEffect wrappers until active.
+  return (
+    <If when={mounted()} else={settled()}>
+      <ShaderShimmerTextActive source={props} running={running} />
+    </If>
+  );
 }
 
 /**
@@ -198,37 +290,48 @@ export function NativeShimmerText(props: {
  */
 export function NativeFlipUpText(props: { text: string; active: boolean; /** Layout classes of the viewport (Web: flex-1 min-w-0 for a summary cell). */ class?: string; /** Typography of both layers (fontSize/lineHeight decide the viewport height). */ style?: TextStyle; current?: () => boolean }) {
   const state = signal<{ shown: string; outgoing: string | null }>({ shown: props.text, outgoing: null });
-  const out = createMotion({ initial: { opacity: 1 } }), incoming = createMotion({ initial: { opacity: 0 } }), enabled = () => props.active && isLive(props.current);
+  let out: ReturnType<typeof createMotion> | null = null;
+  let incoming: ReturnType<typeof createMotion> | null = null;
+  const ensureMotions = () => {
+    if (!out) out = createMotion({ initial: { opacity: 1 } });
+    if (!incoming) incoming = createMotion({ initial: { opacity: 0 } });
+    return { out, incoming };
+  };
+  const enabled = () => props.active && isLive(props.current);
   let generation = 0, latest = props.text;
   function update(next: string, animate: boolean) {
     latest = next;
     const value = state(), plan = flipPlan(value.shown, next, animate, value.outgoing !== null);
     if (plan === 'hold' || plan === 'defer') return;
-    if (plan === 'replace') { generation++; out.stop(); incoming.stop(); state.set({ shown: next, outgoing: null }); return; }
+    if (plan === 'replace') { generation++; out?.stop(); incoming?.stop(); state.set({ shown: next, outgoing: null }); return; }
     const h = lineHeight(props.style);
+    const motions = ensureMotions();
     // Backwards-fill values are committed with the layers, avoiding a stale
     // end frame from the preceding flip when the same cells are reused.
-    out.opacity.set(1); out.translateY.set(0); incoming.opacity.set(0); incoming.translateY.set(h);
+    motions.out.opacity.set(1); motions.out.translateY.set(0); motions.incoming.opacity.set(0); motions.incoming.translateY.set(h);
     state.set({ shown: next, outgoing: value.shown });
     const id = ++generation;
     void Promise.all([
-      out.play({ keyframes: [{ offset: 0, translateY: 0, opacity: 1 }, { offset: 1, translateY: -h, opacity: 0 }], duration: FLIP_DURATION, easing: 'easeOut' }),
-      incoming.play({ keyframes: [{ offset: 0, translateY: h, opacity: 0 }, { offset: 1, translateY: 0, opacity: 1 }], duration: FLIP_DURATION, easing: 'easeOut' }),
+      motions.out.play({ keyframes: [{ offset: 0, translateY: 0, opacity: 1 }, { offset: 1, translateY: -h, opacity: 0 }], duration: FLIP_DURATION, easing: 'easeOut' }),
+      motions.incoming.play({ keyframes: [{ offset: 0, translateY: h, opacity: 0 }, { offset: 1, translateY: 0, opacity: 1 }], duration: FLIP_DURATION, easing: 'easeOut' }),
     ]).then(results => {
       if (id !== generation || results.some(r => !r.finished)) return;
       untracked(() => { state.set({ shown: state().shown, outgoing: null }); update(latest, enabled()); });
     });
   }
   effect(() => { const next = props.text, animate = enabled(); untracked(() => update(next, animate)); });
-  cleanup(() => { generation++; out.stop(); incoming.stop(); });
+  cleanup(() => { generation++; out?.stop(); incoming?.stop(); });
   const layer = () => ({ position: 'absolute' as const, top: 0, left: 0, right: 0, pointerEvents: 'none' as const, overflow: 'hidden' as const, height: lineHeight(props.style) });
   const text = () => ({ ...props.style, lineHeight: lineHeight(props.style) });
   return <View class={props.class} style={{ position: 'relative', height: lineHeight(props.style), overflow: 'hidden' }}>
     <Text style={{ ...text(), opacity: state().outgoing === null ? 1 : 0 }}>{state().shown}</Text>
-    <If when={state().outgoing !== null}>
-      <View style={{ ...layer(), opacity: out.opacity, transform: [{ translateY: out.translateY }] }} accessibilityElementsHidden><Text style={text()}>{state().outgoing}</Text></View>
-      <View style={{ ...layer(), opacity: incoming.opacity, transform: [{ translateY: incoming.translateY }] }} accessibilityElementsHidden><Text style={text()}>{state().shown}</Text></View>
-    </If>
+    <If when={state().outgoing !== null}>{() => {
+      const motions = ensureMotions();
+      return <>
+        <View style={{ ...layer(), opacity: motions.out.opacity, transform: [{ translateY: motions.out.translateY }] }} accessibilityElementsHidden><Text style={text()}>{state().outgoing}</Text></View>
+        <View style={{ ...layer(), opacity: motions.incoming.opacity, transform: [{ translateY: motions.incoming.translateY }] }} accessibilityElementsHidden><Text style={text()}>{state().shown}</Text></View>
+      </>;
+    }}</If>
   </View>;
 }
 
@@ -239,7 +342,12 @@ export function NativeFlipUpText(props: { text: string; active: boolean; /** Lay
  * shown before, so a recycled row never replays it.
  */
 export function NativeFadeInText(props: { text: string; class?: string; style?: TextStyle; current?: () => boolean }) {
-  const motion = createMotion({ initial: { opacity: 1 } });
+  let motion: ReturnType<typeof createMotion> | null = null;
+  const fading = signal(false);
+  const ensureMotion = () => {
+    if (!motion) motion = createMotion({ initial: { opacity: 1 } });
+    return motion;
+  };
   let previous = '';
   effect(() => {
     const next = props.text;
@@ -247,12 +355,20 @@ export function NativeFadeInText(props: { text: string; class?: string; style?: 
       if (next === previous) return;
       const entered = previous.length === 0 && next.length > 0 && isLive(props.current);
       previous = next;
-      if (!entered) { motion.stop(); motion.opacity.set(1); return; }
-      void motion.play({ keyframes: fadeInKeyframes, duration: CHARACTER_FADE_DURATION, easing: 'easeOut' });
+      if (!entered) {
+        if (motion) { motion.stop(); motion.opacity.set(1); }
+        fading.set(false);
+        return;
+      }
+      const m = ensureMotion();
+      fading.set(true);
+      void m.play({ keyframes: fadeInKeyframes, duration: CHARACTER_FADE_DURATION, easing: 'easeOut' }).then(() => {
+        fading.set(false);
+      });
     });
   });
-  cleanup(motion.stop);
-  return <Text class={props.class} style={{ ...props.style, opacity: motion.opacity }}>{props.text}</Text>;
+  cleanup(() => { motion?.stop(); });
+  return <Text class={props.class} style={{ ...props.style, ...(fading() ? { opacity: ensureMotion().opacity } : undefined) }}>{props.text}</Text>;
 }
 
 /**

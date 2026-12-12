@@ -44,6 +44,40 @@ it('native Markdown lays out both table styles at the message width and clips wi
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 65_000);
 
+it('native Markdown prose and inline code follow light/dark switches across subsequent Host appearance snapshots', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'message-text-fixture.tsx'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: [
+      'await app.press("id:theme-snapshot-light");',
+      'await app.waitFor("text:snap:light");',
+      'await app.press("id:theme-sample-mount");',
+      'await app.waitFor("text:ThemeSwitchProse");',
+      'expect(app.spanStyle("text:ThemeSwitchProse")?.color).toBe("#4f5964ff");',
+      'expect(app.spanStyle("text:ThemeSwitchCode")?.color).toBe("#4f5964ff");',
+      'expect(app.spanStyle("text:ThemeSwitchLink")?.color).toBe("#2f9bceff");',
+      'await app.press("id:table-theme");',
+      'await app.waitFor("text:dark");',
+      'expect(app.spanStyle("text:ThemeSwitchProse")?.color).toBe("#ffffffff");',
+      'expect(app.spanStyle("text:ThemeSwitchCode")?.color).toBe("#ffffffff");',
+      'expect(app.spanStyle("text:ThemeSwitchLink")?.color).toBe("#a0a0a0ff");',
+      'await app.press("id:theme-snapshot-dark");',
+      'await app.waitFor("text:snap:dark");',
+      'expect(app.spanStyle("text:ThemeSwitchProse")?.color).toBe("#ffffffff");',
+      'expect(app.spanStyle("text:ThemeSwitchCode")?.color).toBe("#ffffffff");',
+      'expect(app.spanStyle("text:ThemeSwitchLink")?.color).toBe("#a0a0a0ff");',
+      'await app.press("id:table-theme");',
+      'await app.waitFor("text:light");',
+      'await app.press("id:theme-snapshot-light");',
+      'await app.waitFor("text:snap:light");',
+      'expect(app.spanStyle("text:ThemeSwitchProse")?.color).toBe("#4f5964ff");',
+      'expect(app.spanStyle("text:ThemeSwitchCode")?.color).toBe("#4f5964ff");',
+      'expect(app.spanStyle("text:ThemeSwitchLink")?.color).toBe("#2f9bceff");',
+    ].join('\n'),
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 65_000);
+
 it.skipIf(!process.env.NSH_MESSAGE_SELECTION_IOS_DEVICE)('UIKit selects message text and exports its Markdown before clearing the selection', () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', '--target', 'ios', '--device', process.env.NSH_MESSAGE_SELECTION_IOS_DEVICE!, 'message-text-fixture.tsx'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 240_000,

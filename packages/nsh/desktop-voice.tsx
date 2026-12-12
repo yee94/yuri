@@ -1,3 +1,5 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { shake } from 'radashi';
 import {
   cleanup,
   computed,
@@ -577,13 +579,13 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
       const supported = untracked(asrProvidersSignal);
       const provider: AsrProvider | undefined =
         configured ?? (supported.length > 0 ? supported[0] : undefined);
-      const res = await native('voiceRecognition.start', {
+      const res = await native('voiceRecognition.start', shake({
         owner: cap.owner,
         revision: cap.revision,
-        ...(provider ? { provider } : {}),
+        provider: provider || undefined,
         ...(untracked(asrStreamingSignal) ? { streaming: true } : {}),
         ...(scope ? { expectedHost: scope } : {}),
-      });
+      }));
       if (!alive() || activeCapture !== cap) {
         cancelNativeCapture(cap);
         return;
@@ -794,6 +796,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   // Bind Escape to cancel and unmodified Enter to confirm while recording.
   effect(() => {
     if (!recording()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbindEscape = keymap.bind('escape', () => cancel(), { when: 'always', overFocused: true });
     const unbindEnter = keymap.bind('enter', () => { void finish({ restoreFocus: true }); }, { when: 'always', overFocused: true });
     cleanup(() => {

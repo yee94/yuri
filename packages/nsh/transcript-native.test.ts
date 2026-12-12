@@ -169,14 +169,14 @@ test('production transcript uses forward reading order with initialScrollAtEnd a
   expect(page).toContain('projectHistoryRows(dispatch.displayedMessages()');
   expect(page).not.toContain('previousBodyRows.slice().reverse()');
   for (const event of ['onScrollDragStart', 'onScroll', 'onScrollEnd', 'onLoadMore', 'onLoadMoreAtStart']) expect(list).toContain(`${event}={scroll.listHistoryEvents().${event}}`);
-  expect(scrollSource).toContain('historyScroll.onScrollDragStart(event);');
+  expect(scrollSource).toMatch(/historyScroll\.onScrollDragStart\(\w+\);/);
   expect(page).toContain("loadLatestMessages: () => chat.load(false, ['messages']),");
-  expect(scrollSource).toContain('return deps.loadLatestMessages();');
-  expect(scrollSource).toContain('generation === footerState().eventGeneration');
-  expect(header).toContain('scroll.bindHistoryOlderEdge(value)');
+  expect(scrollSource).toContain("!deps.hasGap() && deps.streamState() === 'live' ? Promise.resolve() : deps.loadLatestMessages()");
+  expect(scrollSource).toContain('gen === footerState().eventGeneration');
+  expect(header).toMatch(/scroll\.bindHistoryOlderEdge\(\w+\)/);
   expect(scrollSource).toContain('historyOlderEdge = node ?? undefined');
   expect(footer).toContain('testID="transcript-composer-inset"');
-  expect(page).toContain('loadOlder: automatic => chat.loadOlder(automatic),');
+  expect(page).toMatch(/loadOlder: (\w+) => chat\.loadOlder\(\1\),/);
   expect(scrollSource).toContain('await deps.loadOlder(automatic);');
   const send = dispatchSource.slice(dispatchSource.indexOf('function sendDraft()'), dispatchSource.indexOf('\n  }\n', dispatchSource.indexOf('function sendDraft()')));
   expect(send).toContain('if (!isAssistant && (!deps.atLatest() || !deps.following())) deps.resumeLatest();');
@@ -184,7 +184,7 @@ test('production transcript uses forward reading order with initialScrollAtEnd a
   expect(list).not.toContain('NativeHistoryLoading');
   // Only an admitted edge request paints the fixed indicator.
   expect(page).toMatch(/<If when=\{!openingHistory\(\) && scroll\.historyLoadingVisible\(\) && chat\.olderLoading\(\)[^\n]*\}>\s*<NativeHistoryLoading topInset=\{mode\.headerBottom\(\)\}/);
-  expect(scrollSource).toContain('onLoadingVisible: visible => historyLoadingVisible.set(visible)');
+  expect(scrollSource).toMatch(/onLoadingVisible: (\w+) => historyLoadingVisible\.set\(\1\)/);
   expect(page).toContain('beforeOlderHistoryCommit: () => scroll.holdReadingPosition()');
   expect(scrollSource).toMatch(/const rest = historyScroll\.waitForRest\(\);\s*if \(rest\) await rest;\s*const afterCommit = await readingHold\.prepare\(\);\s*if \(historyScroll\.idle\(\)\) return afterCommit;/);
   // Load more is silent to the touch.
@@ -425,7 +425,7 @@ test('transcript stays anchored above growing composer/keyboard and SDK patches 
   const followBlock = scrollSource.slice(scrollSource.indexOf('const followBottom = computed('), scrollSource.indexOf('const followBottomConfig ='));
   expect(followBlock).toContain('deps.editorFocused()');
   expect(followBlock).toContain('keyboardFrame().height > 0');
-  const growthEffect = scrollSource.slice(scrollSource.indexOf('let previousComposerHeight ='), scrollSource.indexOf('function resumeLatest()'));
+  const growthEffect = scrollSource.slice(scrollSource.indexOf('const followBottomConfig ='), scrollSource.indexOf('function resumeLatest()'));
   expect(growthEffect).toContain('composerHeight()');
   expect(growthEffect).toContain('keyboardFrame().height');
   expect(growthEffect).toContain('transcriptRef()?.scrollToEnd({ animated: false })');

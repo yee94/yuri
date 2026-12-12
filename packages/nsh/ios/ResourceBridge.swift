@@ -108,6 +108,10 @@ struct ProjectIconResource {
 /// The same strict parser/admission is used by UIKit startRead and Foundation-only
 /// tests. A queued old page cannot ask native to capture the latest Host implicitly.
 struct ResourceReadRequest {
+    static func isAbsolute(_ path: String) -> Bool {
+        path.hasPrefix("/") || path.range(of: #"\A[A-Za-z]:/"#, options: .regularExpression) != nil
+    }
+
     let path: String?
     let requestID: String?
     let expectedHost: RuntimeHostScope
@@ -122,7 +126,7 @@ struct ResourceReadRequest {
         linkedMedia = try source.flatMap { try LinkedMedia($0) }
         contact = projectIcon == nil && linkedMedia == nil ? try value["source"].map { try ContactAttachmentResource($0) } : nil
         if projectIcon == nil {
-            guard let filePath = linkedMedia?.path ?? contact.map({ "/" + $0.name }) ?? value["path"] as? String, filePath.hasPrefix("/"), !filePath.contains("\\"),
+            guard let filePath = linkedMedia?.path ?? contact.map({ "/" + $0.name }) ?? value["path"] as? String, Self.isAbsolute(filePath), !filePath.contains("\\"),
                   !filePath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
                   !filePath.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }) else { throw RuntimeHostScopeFailure.invalid }
             path = filePath
@@ -153,19 +157,19 @@ struct LinkedMedia {
         if kind == "remoteMedia" || kind == "remoteFile" {
             guard Set(source.keys) == ["kind", "name", "path", "directory", "target"],
                   let path = source["path"] as? String, let directory = source["directory"] as? String,
-                  directory.hasPrefix("/"), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+                  ResourceReadRequest.isAbsolute(directory), !directory.contains("\\"), !directory.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
                   !directory.split(separator: "/").contains(where: { $0 == "." || $0 == ".." }),
-                  path.hasPrefix(directory == "/" ? "/" : directory + "/"), let target = source["target"] as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
+                  path.hasPrefix(directory.hasSuffix("/") ? directory : directory + "/"), let target = source["target"] as? [String: Any] else { throw RuntimeHostScopeFailure.invalid }
             self.path = path; remote = (directory, target); mime = ""; data = nil; url = nil
             return
         }
         guard let mime = source["mime"] as? String, mime.utf8.count <= 128,
-              mime.isEmpty || mime.range(of: #"\A(?:audio|video)/[a-z0-9][a-z0-9.+-]*\z"#, options: .regularExpression) != nil else { throw RuntimeHostScopeFailure.invalid }
+              mime.isEmpty || mime.range(of: #"\A(?:audio|video|image)/[a-z0-9][a-z0-9.+-]*\z"#, options: .regularExpression) != nil else { throw RuntimeHostScopeFailure.invalid }
         self.mime = mime; remote = nil
         if kind == "inlineMedia" {
             guard Set(source.keys) == ["kind", "name", "mime", "data"], !mime.isEmpty,
                   let encoded = source["data"] as? String, !encoded.isEmpty, encoded.utf8.count <= 5_592_408,
-                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: name, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+                  ["audio", "video", "image", "svg"].contains(ResourceMediaPolicy.kind(path: name, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
             data = encoded; url = nil; path = "/" + name
         } else {
             guard Set(source.keys) == ["kind", "name", "mime", "url"], let value = source["url"] as? String, value.utf8.count <= 8192,
@@ -173,7 +177,7 @@ struct LinkedMedia {
                   parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
                   !(parts.queryItems ?? []).contains(where: { ["token", "oc_client_token", "yuri_url_token"].contains($0.name.lowercased()) }),
                   let url = parts.url,
-                  ["audio", "video"].contains(ResourceMediaPolicy.kind(path: url.path, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
+                  ["audio", "video", "image", "svg"].contains(ResourceMediaPolicy.kind(path: url.path, mime: mime)) else { throw RuntimeHostScopeFailure.invalid }
             self.url = url; data = nil; path = "/" + name
         }
     }
@@ -183,18 +187,55 @@ struct LinkedMedia {
 enum ResourceMediaPolicy {
     static let binaryLimit = ResourceTransport.binaryLimit
     static let textLimit = 1_000_000
+    static let htmlLimit = 8 * 1024 * 1024
+    private static let imageTypes: Set<String> = [
+        "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
+        "image/heic", "image/heif", "image/bmp", "image/tiff",
+    ]
     static func kind(path: String, mime: String = "", binary: Bool = false, containsNull: Bool = false) -> String {
         let ext = (path as NSString).pathExtension.lowercased()
         let type = mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if ["m3u", "m3u8", "pls", "mpd"].contains(ext) || ["application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl", "application/dash+xml"].contains(type) { return "binary" }
-        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(ext) { return "image" }
         if ext == "svg" || type == "image/svg+xml" { return "svg" }
+        if ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "tiff"].contains(ext) || imageTypes.contains(type) { return "image" }
         if ext == "pdf" { return "pdf" }
         if type.hasPrefix("video/") { return "video" }
         if type.hasPrefix("audio/") { return "audio" }
         if ["mp4", "m4v", "webm", "mov", "ogv", "ogg"].contains(ext) { return "video" }
         if ["mp3", "m4a", "aac", "wav", "wave", "aif", "aiff", "caf", "flac", "oga", "opus"].contains(ext) { return "audio" }
         return binary || containsNull ? "binary" : "text"
+    }
+    static func prefersPhotoLibrarySave(kind: String) -> Bool {
+        kind == "image" || kind == "video"
+    }
+    static func readLimit(filePath: String?, kind: String) -> Int {
+        if kind == "text", let filePath, ["html", "htm"].contains((filePath as NSString).pathExtension.lowercased()) { return htmlLimit }
+        return kind == "text" || kind == "svg" ? textLimit : binaryLimit
+    }
+    static func preferredPhotoFilename(name: String, mime: String, isVideo: Bool) -> String {
+        let cleaned = name.isEmpty ? (isVideo ? "video" : "image") : name
+        if !(cleaned as NSString).pathExtension.isEmpty { return cleaned }
+        let type = mime.components(separatedBy: ";")[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ext: String
+        if isVideo {
+            switch type {
+            case "video/quicktime": ext = "mov"
+            case "video/x-m4v": ext = "m4v"
+            default: ext = "mp4"
+            }
+        } else {
+            switch type {
+            case "image/jpeg", "image/jpg": ext = "jpg"
+            case "image/gif": ext = "gif"
+            case "image/webp": ext = "webp"
+            case "image/heic": ext = "heic"
+            case "image/heif": ext = "heif"
+            case "image/bmp": ext = "bmp"
+            case "image/tiff": ext = "tiff"
+            default: ext = "png"
+            }
+        }
+        return "\(cleaned).\(ext)"
     }
 }
 
@@ -246,6 +287,7 @@ import QuickLook
 import ImageIO
 import AVKit
 import AVFoundation
+import Photos
 import UniformTypeIdentifiers
 import NativeShell
 
@@ -277,6 +319,7 @@ import NativeShell
     private var requests: [String: UUID] = [:]
     private var generation = 0
     private var presentationID: UUID?
+    private weak var app: NshAppView?
     private weak var sheet: UIViewController?
     private weak var embeddedSheet: UIViewController?
     private weak var mediaViewController: ResourceMediaViewController?
@@ -284,6 +327,8 @@ import NativeShell
     private var mediaShareButton: UIBarButtonItem?
     private var mediaActionTask: Task<Void, Never>?
     private var mediaFeedbackTask: Task<Void, Never>?
+    private var photoLibrarySaveTask: Task<Void, Never>?
+    private var photoLibrarySaveActive = false
     private var player: AVPlayer?
     private var mediaLoader: ResourceMediaLoader?
     private var exports: [String: Task<Void, Error>] = [:]
@@ -292,6 +337,7 @@ import NativeShell
     private var pendingRelease = Set<String>()
     private var leaseObservers: [String: [UUID: () -> Void]] = [:]
     var makeSVGPreview: ((String, RuntimeHostScope) throws -> UIViewController)?
+    var onClearCache: (() async -> Void)?
     private let folder: URL
     private let imageCache: ResourceImageCache
     init(controller: UIViewController, capture: @escaping (RuntimeHostScope) throws -> ResourceTransport,
@@ -303,7 +349,8 @@ import NativeShell
         self.imageCache = imageCache
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("resources-" + UUID().uuidString, isDirectory: true)
         super.init()
-        NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(willResignActive), name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(suspend), name: UIApplication.didEnterBackgroundNotification, object: nil)
     }
     deinit {
         NotificationCenter.default.removeObserver(self)
@@ -311,6 +358,7 @@ import NativeShell
         try? FileManager.default.removeItem(at: folder)
     }
     func install(on app: NshAppView) {
+        self.app = app
         app.handle("resources.read") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }; return try await self.startRead(input)
         }
@@ -332,6 +380,7 @@ import NativeShell
         app.handle("resources.clearCache") { [weak self] _ async throws -> Any? in
             guard let self else { throw CancellationError() }
             try await self.clearImageCache()
+            await self.onClearCache?()
             return true
         }
     }
@@ -352,6 +401,11 @@ import NativeShell
         suspend()
         presenters.removeAll()
         for key in Array(leases.keys) { release(key) }
+    }
+    /// System photo-library permission prompts briefly resign active without entering background.
+    @objc private func willResignActive() {
+        if photoLibrarySaveActive { return }
+        suspend()
     }
     /// Background stops playback and pending reads, but a valid foreground lease can reopen.
     @objc private func suspend() {
@@ -391,8 +445,8 @@ import NativeShell
         guard let lease = leases[key], lease.kind == "text", lease.sourcePath == path,
               lease.expectedHost == expectedHost, lease.current(), ["html", "htm"].contains(lease.url.pathExtension.lowercased()) else { throw RuntimeHostScopeFailure.invalid }
         let file = try FileHandle(forReadingFrom: lease.url); defer { try? file.close() }
-        let data = try file.read(upToCount: ResourceMediaPolicy.textLimit + 1) ?? Data()
-        guard data.count <= ResourceMediaPolicy.textLimit else { throw RuntimeHostScopeFailure.invalid }
+        let data = try file.read(upToCount: ResourceMediaPolicy.htmlLimit + 1) ?? Data()
+        guard data.count <= ResourceMediaPolicy.htmlLimit else { throw RuntimeHostScopeFailure.invalid }
         return (lease.mime, data)
     }
     func registerPresenter(_ owner: String, registration: UUID, expectedHost: RuntimeHostScope, controller: UIViewController) throws {
@@ -504,9 +558,10 @@ import NativeShell
         if let media = request.linkedMedia, let publicURL = media.url {
             let key = UUID().uuidString, kind = ResourceMediaPolicy.kind(path: publicURL.path, mime: media.mime)
             let url = folder.appendingPathComponent(key, isDirectory: true).appendingPathComponent((path as NSString).lastPathComponent)
-            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: "avkit",
+            let preview = (kind == "audio" || kind == "video") ? "avkit" : "quicklook"
+            leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview,
                 asset: nil, sourcePath: nil, mime: media.mime, contact: nil, transport: nil, publicURL: publicURL)
-            return ["kind": kind, "lease": key, "preview": "avkit", "size": 0]
+            return ["kind": kind, "lease": key, "preview": preview, "size": 0]
         }
         let cachePartition: (String, String)? = {
             guard let cid = transport.connectionID, let aid = transport.authorizationID else { return nil }
@@ -631,8 +686,8 @@ import NativeShell
             }
             return result
         }
-        let limit = ["text", "svg"].contains(initialKind) ? ResourceMediaPolicy.textLimit : ResourceMediaPolicy.binaryLimit
-        if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件") }
+        let limit = ResourceMediaPolicy.readLimit(filePath: request.path, kind: initialKind)
+        if let size = metadata["size"] as? Int, size > limit { throw failure("文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未下载文件") }
         let route = request.contact?.route ?? ("/api/fs/raw?path=" + path.addingPercentEncoding(withAllowedCharacters: allowed)!)
         let response: (status: Int, mime: String, data: Data)
         if let contact = request.contact { response = try await contact.readVerified(limit: limit, current: transport.isCurrent, read: transport.read) }
@@ -644,7 +699,7 @@ import NativeShell
         try Task.checkCancellation()
         guard scope == generation, transport.isCurrent() else { throw CancellationError() }
         guard response.status == 200 else { throw failure("文件读取失败 (HTTP \(response.status))；原有预览保留，可重试") }
-        guard response.data.count <= limit else { throw failure("文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未保存不完整文件") }
+        guard response.data.count <= limit else { throw failure("文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未保存不完整文件") }
         guard !response.mime.lowercased().hasPrefix("text/html") || ["html", "htm"].contains(ext) else { throw failure("Host 返回了 HTML 而非所需文件") }
         let kind = ResourceMediaPolicy.kind(path: path, mime: response.mime, binary: metadata["isBinary"] as? Bool == true, containsNull: response.data.contains(0))
         let key = UUID().uuidString
@@ -673,7 +728,7 @@ import NativeShell
                 if preview == "unsupported" { result["previewError"] = "此媒体编码或容器无法由系统原生播放；可保存或分享原文件" }
             }
             result["preview"] = preview
-            if kind == "text" {
+            if kind == "text", response.data.count <= ResourceMediaPolicy.textLimit {
                 guard let text = String(data: response.data, encoding: .utf8) else { throw failure("文件不是有效的 UTF-8 文本，可按二进制文件导出") }
                 result["text"] = text
             }
@@ -757,7 +812,8 @@ import NativeShell
                   let exact = registration.controller, !exact.isBeingDismissed, exact.viewIfLoaded?.window != nil else { throw failure("请先关闭当前系统窗口") }
             owner = requested; presenter = exact
         } else { owner = nil; presenter = controller }
-        guard let controller = presenter, controller.presentedViewController == nil, completion == nil else { throw failure("请先关闭当前系统窗口") }
+        let directPhotoSave = action == "save" && ResourceMediaPolicy.prefersPhotoLibrarySave(kind: lease.kind)
+        guard let controller = presenter, (directPhotoSave || controller.presentedViewController == nil), completion == nil else { throw failure("请先关闭当前系统窗口") }
         guard action != "preview" || lease.preview != "unsupported" else { throw failure("此格式或编码没有可用的原生预览；可保存或分享原文件") }
         try Task.checkCancellation()
         let id = UUID()
@@ -775,6 +831,10 @@ import NativeShell
             self.completion = continuation; self.presented = key; self.presentationID = id
             let sheet: UIViewController
             if action == "save" {
+                if ResourceMediaPolicy.prefersPhotoLibrarySave(kind: lease.kind) {
+                    self.saveMediaToPhotoLibraryOrPicker(key: key, lease: lease, controller: controller, id: id)
+                    return
+                }
                 let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
                 picker.shouldShowFileExtensions = true
                 picker.delegate = self; sheet = picker
@@ -842,6 +902,121 @@ import NativeShell
     private static var isChineseLocale: Bool {
         Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") == true
     }
+    private func topmostPresenter(from root: UIViewController) -> UIViewController {
+        var current = root
+        while let next = current.presentedViewController, !next.isBeingDismissed {
+            current = next
+        }
+        return current
+    }
+    private func presentDocumentPickerForSave(url: URL, controller: UIViewController, id: UUID) {
+        let target = topmostPresenter(from: controller)
+        guard target.presentedViewController == nil, !target.isBeingDismissed else {
+            finish(.failure(failure("请先关闭当前系统窗口")), id: id)
+            return
+        }
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.shouldShowFileExtensions = true
+        picker.delegate = self
+        self.sheet = picker
+        picker.presentationController?.delegate = self
+        target.present(picker, animated: true)
+        picker.presentationController?.delegate = self
+    }
+    private func saveMediaToPhotoLibraryOrPicker(key: String, lease: Lease, controller: UIViewController, id: UUID) {
+        let url = lease.url
+        let kind = lease.kind
+        let mime = lease.mime
+        let revision = lease.presentationRevision
+        photoLibrarySaveTask?.cancel()
+        photoLibrarySaveTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.presentationID == id {
+                    self.photoLibrarySaveTask = nil
+                }
+            }
+            guard let self, self.presentationID == id, !self.presentationClosing else { return }
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                self.finish(.failure(self.failure(Self.isChineseLocale ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.")), id: id)
+                return
+            }
+            let isVideo = kind == "video"
+            if isVideo {
+                let compatible = await Task.detached(priority: .userInitiated) {
+                    UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(url.path)
+                }.value
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                if !compatible {
+                    // Unsupported video container (e.g. WebM/OGV): fall back to Files document picker.
+                    self.presentDocumentPickerForSave(url: url, controller: controller, id: id)
+                    return
+                }
+            }
+            do {
+                try await self.performPhotoLibrarySave(url: url, isVideo: isVideo, mime: mime, checkStillActive: { [weak self] in
+                    guard let self else { return false }
+                    return self.presentationID == id && !self.presentationClosing && self.leases[key]?.presentationRevision == revision && lease.current()
+                })
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                self.finish(.success(["completed": true]), id: id)
+            } catch {
+                guard self.presentationID == id, !self.presentationClosing else { return }
+                self.finish(.failure(error), id: id)
+            }
+        }
+    }
+    private func performPhotoLibrarySave(url: URL, isVideo: Bool, mime: String, checkStillActive: @escaping @MainActor () -> Bool) async throws {
+        guard Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") is String else {
+            throw failure(Self.isChineseLocale ? "缺少相册写入权限配置" : "Photo library permission description is missing.")
+        }
+        let isChinese = Self.isChineseLocale
+        photoLibrarySaveActive = true
+        defer { photoLibrarySaveActive = false }
+        let status = await withCheckedContinuation { (continuation: CheckedContinuation<PHAuthorizationStatus, Never>) in
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                continuation.resume(returning: status)
+            }
+        }
+        try Task.checkCancellation()
+        guard checkStillActive() else { throw CancellationError() }
+        guard status == .authorized || status == .limited else {
+            throw failure(isChinese ? "没有相册写入权限，请在系统设置中允许 Yuri 添加照片" : "Photo library access denied. Allow Yuri to add photos in Settings.")
+        }
+        // Stage a hard link (copy fallback) with a canonical extension so Photos keeps reading the inode
+        // safely even if the caller releases the lease while performChanges is finishing.
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("photos-save-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        let stagedName = ResourceMediaPolicy.preferredPhotoFilename(name: url.lastPathComponent, mime: mime, isVideo: isVideo)
+        let stagedURL = stagingDir.appendingPathComponent(stagedName)
+        do {
+            try FileManager.default.linkItem(at: url, to: stagedURL)
+        } catch {
+            try FileManager.default.copyItem(at: url, to: stagedURL)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            PHPhotoLibrary.shared().performChanges({
+                if isVideo {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: stagedURL)
+                } else {
+                    PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: stagedURL)
+                }
+            }) { saved, error in
+                if saved {
+                    continuation.resume(returning: ())
+                } else {
+                    let detail = error?.localizedDescription
+                    let message: String
+                    if let detail, !detail.isEmpty {
+                        message = isChinese ? "保存到相册失败：\(detail)" : "Failed to save to Photos: \(detail)"
+                    } else {
+                        message = isChinese ? "保存到相册失败" : "Failed to save to Photos"
+                    }
+                    continuation.resume(throwing: NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
+                }
+            }
+        }
+    }
     @objc private func savePresentedMedia() { performMediaAction("save") }
     @objc private func sharePresentedMedia() { performMediaAction("share") }
     private func performMediaAction(_ action: String) {
@@ -877,16 +1052,42 @@ import NativeShell
                 guard FileManager.default.fileExists(atPath: lease.url.path) else {
                     throw self.failure(Self.isChineseLocale ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.")
                 }
-                self.player?.pause()
                 if action == "save" {
-                    let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
-                    picker.shouldShowFileExtensions = true
-                    picker.delegate = self
-                    picker.presentationController?.delegate = self
-                    self.embeddedSheet = picker
-                    navigation.present(picker, animated: true)
-                    picker.presentationController?.delegate = self
+                    let isVideo = lease.kind == "video"
+                    let saveToPhotos: Bool
+                    if isVideo {
+                        let path = lease.url.path
+                        saveToPhotos = await Task.detached(priority: .userInitiated) {
+                            UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(path)
+                        }.value
+                    } else {
+                        saveToPhotos = false
+                    }
+                    try Task.checkCancellation()
+                    guard self.presentationID == id, !self.presentationClosing, self.generation == scope,
+                          self.leases[key]?.presentationRevision == revision, lease.current(),
+                          let navigation = self.sheet as? UINavigationController,
+                          navigation.presentedViewController == nil else { return }
+                    if saveToPhotos {
+                        try await self.performPhotoLibrarySave(url: lease.url, isVideo: true, mime: lease.mime, checkStillActive: { [weak self] in
+                            guard let self else { return false }
+                            return self.presentationID == id && !self.presentationClosing && self.generation == scope &&
+                                self.leases[key]?.presentationRevision == revision && lease.current()
+                        })
+                        guard self.presentationID == id, !self.presentationClosing else { return }
+                        self.showMediaSaveFeedback()
+                    } else {
+                        self.player?.pause()
+                        let picker = UIDocumentPickerViewController(forExporting: [lease.url], asCopy: true)
+                        picker.shouldShowFileExtensions = true
+                        picker.delegate = self
+                        picker.presentationController?.delegate = self
+                        self.embeddedSheet = picker
+                        navigation.present(picker, animated: true)
+                        picker.presentationController?.delegate = self
+                    }
                 } else {
+                    self.player?.pause()
                     let share = UIActivityViewController(activityItems: [lease.url], applicationActivities: nil)
                     share.completionWithItemsHandler = { [weak self, weak share] _, _, _, _ in
                         Task { @MainActor [weak self] in
@@ -950,6 +1151,7 @@ import NativeShell
         presentationClosing = true
         mediaActionTask?.cancel(); mediaActionTask = nil
         mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        photoLibrarySaveTask?.cancel(); photoLibrarySaveTask = nil
         if let key = presented { exports[key]?.cancel() }
         embeddedSheet = nil
         let currentSheet = sheet
@@ -963,6 +1165,7 @@ import NativeShell
         if let id, presentationID != id { return }
         mediaActionTask?.cancel(); mediaActionTask = nil
         mediaFeedbackTask?.cancel(); mediaFeedbackTask = nil
+        photoLibrarySaveTask?.cancel(); photoLibrarySaveTask = nil
         embeddedSheet = nil; mediaViewController = nil; mediaSaveButton = nil; mediaShareButton = nil
         playerStatus?.invalidate(); playerStatus = nil
         if let playbackFailureObserver { NotificationCenter.default.removeObserver(playbackFailureObserver) }
@@ -998,33 +1201,75 @@ import NativeShell
     }
     private func failure(_ message: String) -> NSError { NSError(domain: "Yuri.Resources", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
 
+    private func emitProgress(lease: String, phase: String, received: Int64, total: Int64?, percent: Int?) {
+        var payload: [String: Any] = ["lease": lease, "phase": phase, "received": received]
+        if let total, total > 0 { payload["total"] = total }
+        if let percent { payload["percent"] = max(0, min(100, percent)) } else { payload["percent"] = NSNull() }
+        app?.send("resources.progress", payload)
+    }
+
     private func materialize(key: String, lease: Lease) async throws {
         guard exports[key] == nil else { throw RuntimeHostScopeFailure.invalid }
         let task = Task {
             if FileManager.default.fileExists(atPath: lease.url.path) {
                 if lease.remoteMedia { try await lease.media?.revalidate() }
+                self.emitProgress(lease: key, phase: "download", received: 1, total: 1, percent: 100)
                 return
             }
             let directory = lease.url.deletingLastPathComponent()
             let partial = directory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: partial) }
+            var lastPercent: Int? = -1
+            let report: @MainActor (Int64, Int64?) -> Void = { [weak self] received, total in
+                let pct: Int? = (total != nil && total! > 0) ? Int(min(100, (received * 100) / total!)) : nil
+                if pct == lastPercent { return }
+                lastPercent = pct
+                self?.emitProgress(lease: key, phase: "download", received: received, total: total, percent: pct)
+            }
             if let url = lease.publicURL {
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.httpCookieStorage = nil
                 configuration.urlCredentialStorage = nil
                 let session = URLSession(configuration: configuration)
                 defer { session.invalidateAndCancel() }
-                let (download, response) = try await session.download(for: URLRequest(url: url))
-                defer { try? FileManager.default.removeItem(at: download) }
+                let (bytes, response) = try await session.bytes(for: URLRequest(url: url))
                 try Task.checkCancellation()
                 guard lease.current(), let response = response as? HTTPURLResponse, response.statusCode == 200,
                       !(response.mimeType ?? "").hasPrefix("text/html") else { throw RuntimeHostScopeFailure.invalid }
-                try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: download.path)
-                try FileManager.default.moveItem(at: download, to: lease.url)
+                let total: Int64? = response.expectedContentLength > 0 ? response.expectedContentLength : nil
+                report(0, total)
+                try Data().write(to: partial, options: .completeFileProtection)
+                let file = try FileHandle(forWritingTo: partial)
+                defer { try? file.close() }
+                var received: Int64 = 0
+                var chunk = Data()
+                chunk.reserveCapacity(64 * 1024)
+                for try await byte in bytes {
+                    chunk.append(byte)
+                    if chunk.count >= 64 * 1024 {
+                        try Task.checkCancellation()
+                        guard lease.current() else { throw CancellationError() }
+                        try file.write(contentsOf: chunk)
+                        received += Int64(chunk.count)
+                        chunk.removeAll(keepingCapacity: true)
+                        report(received, total)
+                    }
+                }
+                if !chunk.isEmpty {
+                    try Task.checkCancellation()
+                    guard lease.current() else { throw CancellationError() }
+                    try file.write(contentsOf: chunk)
+                    received += Int64(chunk.count)
+                    report(received, total)
+                }
+                try file.close()
+                try FileManager.default.moveItem(at: partial, to: lease.url)
+                self.emitProgress(lease: key, phase: "download", received: received, total: total ?? received, percent: 100)
                 return
             }
             guard let source = lease.media else { throw RuntimeHostScopeFailure.invalid }
+            report(0, source.size)
             try Data().write(to: partial, options: .completeFileProtection)
             let file = try FileHandle(forWritingTo: partial)
             defer { try? file.close() }
@@ -1035,9 +1280,11 @@ import NativeShell
                 guard lease.current() else { throw CancellationError() }
                 try file.write(contentsOf: data)
                 offset += Int64(data.count)
+                report(offset, source.size)
             }
             try file.close()
             try FileManager.default.moveItem(at: partial, to: lease.url)
+            self.emitProgress(lease: key, phase: "download", received: source.size, total: source.size, percent: 100)
         }
         exports[key] = task
         defer { exports.removeValue(forKey: key) }

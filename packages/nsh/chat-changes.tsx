@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
@@ -82,7 +83,7 @@ function NativeComposerChangesScope(context: { options: ComposerChangesProps; sc
           }}</Each>
           <List testID="composer-changes-list" class="flex-1 px-2" contentInset={{ bottom: safeArea().bottom }} each={fileKeys()} keyExtractor={k => k}>{k => {
             const file = () => filesByKey().get(k());
-            return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class="min-h-11 px-2 flex-row items-center gap-2 active:bg-accent rounded-xl" onPress={() => { const i = file(); if (i) openFile(i.directory, i.relativePath, i.hasStagedChanges && !i.hasWorkingChanges); }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><ComposerChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} /></Button></If>;
+            return <If when={!!file()}><Button testID={`composer-change-${file()?.displayPath}`} class={`min-h-11 px-2 flex-row items-center gap-2 ${mobilePressClass('row')} rounded-xl`} onPress={() => { const i = file(); if (i) openFile(i.directory, i.relativePath, i.hasStagedChanges && !i.hasWorkingChanges); }}><NativeFileTypeIcon path={file()?.relativePath ?? ''} size={14} /><Text class="min-w-0 flex-1 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{file()?.displayPath}</Text><ComposerChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} /></Button></If>;
           }}</List>
         </View>
       </Sheet>
@@ -130,7 +131,7 @@ function NativeChangesSheetPage(props: ChangesSheetProps) {
       <If when={multi && !owner().state().path}>
         <View style={{ height: 52 }}><Scroll horizontal contentClass="px-3 py-1 flex-row gap-2 items-center"><Each of={directories}>{dir => {
           const bound = owners.get(dir())!, isSelected = () => sheet.selected() === dir(), count = () => bound.snapshot()?.isClean === false ? bound.snapshot()?.files.length ?? 0 : 0;
-          return <Button testID={`changes-repo-${dir()}`} accessibilityLabel={dir()} class={`min-h-11 rounded-lg px-3 flex-row items-center gap-2 ${isSelected() ? 'bg-secondary' : 'active:bg-accent'}`} onPress={() => selectDirectory(dir())}><Text class={isSelected() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{labels?.get(dir()) ?? dir()}</Text><If when={count() > 0}><Text class="text-xs text-muted-foreground">{count()}</Text></If><If when={!!bound.state().error}><Icon name="error-warning" size={14} /></If></Button>;
+          return <Button testID={`changes-repo-${dir()}`} accessibilityLabel={dir()} class={`min-h-11 rounded-lg px-3 flex-row items-center gap-2 ${isSelected() ? 'bg-secondary' : ''} ${mobilePressClass('row')}`} onPress={() => selectDirectory(dir())}><Text class={isSelected() ? 'text-sm font-semibold text-foreground' : 'text-sm text-muted-foreground'} style={{ numberOfLines: 1 }}>{labels?.get(dir()) ?? dir()}</Text><If when={count() > 0}><Text class="text-xs text-muted-foreground">{count()}</Text></If><If when={!!bound.state().error}><Icon name="error-warning" size={14} /></If></Button>;
         }}</Each></Scroll></View>
       </If>
       <Each of={[owner().reader]} key={r => r}>{() => {
@@ -166,7 +167,7 @@ function NativeChangesContent(props: { owner: Owner; active: boolean; bottomInse
     <If when={!state().path && reader.source.kind === 'turn'}>
       <List class="flex-1 px-2" contentInset={{ bottom: props.bottomInset }} each={history()} keyExtractor={f => f.path}>{file => {
         const p = () => file().path, dir = () => p().slice(0, Math.max(0, p().lastIndexOf('/')));
-        return <Button testID={`changes-history-file-${p()}`} class="min-h-11 px-2.5 flex-row items-center gap-2 rounded-xl active:bg-accent" onPress={() => { void reader.select(p()); }}><NativeFileTypeIcon path={p()} /><View class="flex-1 min-w-0"><Text class="text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{p().split('/').pop()}</Text><If when={!!dir()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{dir()}</Text></If></View><ComposerChangeStats insertions={file().additions ?? 0} deletions={file().deletions ?? 0} /></Button>;
+        return <Button testID={`changes-history-file-${p()}`} class={`min-h-11 px-2.5 flex-row items-center gap-2 rounded-xl ${mobilePressClass('row')}`} onPress={() => { void reader.select(p()); }}><NativeFileTypeIcon path={p()} /><View class="flex-1 min-w-0"><Text class="text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{p().split('/').pop()}</Text><If when={!!dir()}><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{dir()}</Text></If></View><ComposerChangeStats insertions={file().additions ?? 0} deletions={file().deletions ?? 0} /></Button>;
       }}</List>
       <If when={history().length === 0}><Text class="p-4 text-muted-foreground">{t('diffView.state.noLastTurnChanges')}</Text></If>
     </If>

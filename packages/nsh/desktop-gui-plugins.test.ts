@@ -107,8 +107,9 @@ vi.mock('./desktop-motion', () => ({
 }));
 vi.mock('./desktop-titlebar', () => ({
   desktopLeftControlsClearance: () => 78,
-  DesktopWindowsWindowControls: () => null,
+  titleBarRightInset: () => 0,
 }));
+vi.mock('./confirm-dialog', () => ({}));
 
 import { nativeGuiPluginPort, nshWebViewStoragePrompt } from './gui-plugin-entry';
 import {
@@ -120,6 +121,8 @@ import {
 } from './desktop-gui-cache';
 import {
   createDesktopGuiPluginBridgeHandler,
+  desktopOpenContextTab,
+  desktopState,
   resolveDesktopPluginIcon,
 } from './desktop-state';
 
@@ -749,5 +752,314 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(source).toContain("host.on('desktop.viewExport.progress'");
     expect(source).toContain('desktopGlassToolbarCapsuleStyle(999)');
     expect(source).toContain('desktopGlassPopoverStyle(14)');
+  });
+
+  it('preserves fileExtensions in catalog bridge responses and unifies Desktop GUI file whitelist & live refresh', async () => {
+    const scope = { hostID: 'host-catalog-ext', lease: 'lease-ext-1' };
+    const catalogs: Array<{ apps: readonly unknown[]; enabledPluginCount: number; fileExtensions?: readonly string[]; hasWorkStatus: boolean; workStatusPluginIds: readonly string[] }> = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: 'catalog_ext',
+      intent: { kind: 'catalog', directory: '/workspace' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onCatalog: catalog => catalogs.push(catalog),
+    });
+
+    const reply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: '["eficy","home"]', pluginId: 'eficy', title: 'Eficy' }],
+        enabledPluginCount: 1,
+        fileExtensions: ['eficy', 'report.json'],
+        hasWorkStatus: false,
+      },
+    })))!);
+    expect(reply).toEqual({ __yuriGuiPort: 1, callId: 1, ok: true, value: true });
+    expect(catalogs).toEqual([{
+      apps: [{ key: '["eficy","home"]', pluginId: 'eficy', title: 'Eficy' }],
+      enabledPluginCount: 1,
+      fileExtensions: ['eficy', 'report.json'],
+      hasWorkStatus: false,
+      workStatusPluginIds: [],
+    }]);
+
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const guiPluginsSource = readFileSync(path.join(dir, 'desktop-gui-plugins.tsx'), 'utf8');
+    const workbenchSource = readFileSync(path.join(dir, 'desktop-workbench.tsx'), 'utf8');
+    const settingsRuntimeSource = readFileSync(path.join(dir, 'settings-plugin-runtime.tsx'), 'utf8');
+    const settingsCollectionsSource = readFileSync(path.join(dir, 'settings-collections.tsx'), 'utf8');
+
+    // Live refresh wires SSE + local settings changes into wire cache invalidation, catalog re-probe, and WebView reapply.
+    expect(guiPluginsSource).toContain('observeGuiPluginLiveRefresh');
+    expect(guiPluginsSource).toContain('{"__yuriGuiRefresh":1}');
+    expect(guiPluginsSource).toContain('primeGuiFileWhitelist(scope.hostID)');
+    expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? [])');
+    expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, [])');
+
+    // Desktop workbench mirrors mobile whitelist-only gating and enters GUI preview directly without code-flash fallback.
+    expect(workbenchSource).toContain('guiFileWhitelisted(hid, props.tab.path)');
+    expect(workbenchSource).toContain('removeGuiFileFromWhitelist(hid, props.tab.path)');
+    expect(workbenchSource).toContain("props.tab.path && previewKind() === 'inspect' && !showingGuiPreview()");
+    expect(workbenchSource).not.toContain('desktopGuiPluginsAvailable');
+
+    // Local settings mutations notify mounted GUI plugin hosts immediately.
+    expect(settingsRuntimeSource).toContain('notifyGuiPluginsChanged(op.scope)');
+    expect(settingsCollectionsSource).toContain("if (domain === 'plugins') notifyGuiPluginsChanged(op.scope)");
+  });
+
+  it('gui-live-refresh coalesces burst events and enforces exact Host lease boundaries', async () => {
+    vi.useFakeTimers();
+    const { notifyGuiPluginsChanged, observeGuiPluginLiveRefresh, subscribeGuiPluginsChanged } = await import('./gui-live-refresh');
+    const received: Array<{ hostID: string; lease: string }> = [];
+    const offA = subscribeGuiPluginsChanged(scope => received.push(scope));
+    const offThrowing = subscribeGuiPluginsChanged(() => { throw new Error('isolated listener failure'); });
+    const receivedAfterThrow: Array<{ hostID: string; lease: string }> = [];
+    const offB = subscribeGuiPluginsChanged(scope => receivedAfterThrow.push(scope));
+    const refreshed: Array<{ hostID: string; lease: string }> = [];
+    let currentScope: { hostID: string; lease: string } | null = { hostID: 'host-a', lease: 'lease-1' };
+    try {
+      observeGuiPluginLiveRefresh({
+        scope: () => currentScope,
+        debounceMs: 120,
+        onRefresh: scope => refreshed.push(scope),
+      });
+
+      notifyGuiPluginsChanged(null);
+      notifyGuiPluginsChanged(undefined);
+      // Multiple rapid updates for the same lease coalesce into one refresh.
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      // Foreign lease notification is ignored.
+      notifyGuiPluginsChanged({ hostID: 'host-b', lease: 'lease-9' });
+      expect(received).toEqual([
+        { hostID: 'host-a', lease: 'lease-1' },
+        { hostID: 'host-a', lease: 'lease-1' },
+        { hostID: 'host-b', lease: 'lease-9' },
+      ]);
+      expect(receivedAfterThrow).toHaveLength(3);
+
+      vi.advanceTimersByTime(120);
+      expect(refreshed).toEqual([{ hostID: 'host-a', lease: 'lease-1' }]);
+
+      // If lease switches before the debounce timer fires, the stale refresh is dropped.
+      notifyGuiPluginsChanged({ hostID: 'host-a', lease: 'lease-1' });
+      currentScope = { hostID: 'host-a', lease: 'lease-2' };
+      vi.advanceTimersByTime(120);
+      expect(refreshed).toEqual([{ hostID: 'host-a', lease: 'lease-1' }]);
+    } finally {
+      offA();
+      offThrowing();
+      offB();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps DesktopGuiPluginSurface bridge rebuilds locked with WebView src reload and avoids spurious resets on repeated switches', async () => {
+    const scopeA1 = { hostID: 'host-a', lease: 'lease-1' };
+    const scopeA2 = { hostID: 'host-a', lease: 'lease-2' };
+
+    // 1. onBootstrap fires on bootstrap so DesktopGuiPluginSurface can gate pre-bootstrap stale state messages.
+    let bootstrapped = false;
+    const observedPhases: string[] = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope: scopeA1,
+      owner: 'desktop_gui_1',
+      intent: { kind: 'page', pageKey: 'demo:home', directory: '/repo' },
+      onBootstrap: () => {
+        bootstrapped = true;
+      },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onState: next => {
+        if (bootstrapped) observedPhases.push(next);
+      },
+    });
+    // Stale state arriving before bootstrap from an unloading document is ignored by the surface gate.
+    await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: { name: 'state', expectedHost: scopeA1, phase: 'mounted' },
+    }));
+    expect(bootstrapped).toBe(false);
+    expect(observedPhases).toEqual([]);
+
+    await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 2,
+      payload: { name: 'bootstrap' },
+    }));
+    expect(bootstrapped).toBe(true);
+
+    await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 3,
+      payload: { name: 'state', expectedHost: scopeA1, phase: 'mounted' },
+    }));
+    expect(observedPhases).toEqual(['mounted']);
+    handler.dispose();
+
+    // 2. Re-opening an already-open identical file tab preserves the exact tab reference so retained WebViews do not churn.
+    desktopOpenContextTab({
+      id: 'file:/repo/report.eficy',
+      kind: 'file',
+      title: 'report.eficy',
+      directory: '/repo',
+      path: '/repo/report.eficy',
+    });
+    const tabsFirst = desktopState.contextTabs();
+    const tabFirst = tabsFirst.find(t => t.id === 'file:/repo/report.eficy');
+    expect(tabFirst).toBeDefined();
+
+    desktopOpenContextTab({
+      id: 'file:/repo/report.eficy',
+      kind: 'file',
+      title: 'report.eficy',
+      directory: '/repo',
+      path: '/repo/report.eficy',
+    });
+    expect(desktopState.contextTabs()).toBe(tabsFirst);
+    expect(desktopState.contextTabs().find(t => t.id === 'file:/repo/report.eficy')).toBe(tabFirst);
+
+    // Distinct navigationKey still updates the tab entry in place.
+    desktopOpenContextTab({
+      id: 'file:/repo/report.eficy',
+      kind: 'file',
+      title: 'report.eficy',
+      directory: '/repo',
+      path: '/repo/report.eficy',
+      targetLine: 12,
+      navigationKey: 1,
+    });
+    expect(desktopState.contextTabs().find(t => t.id === 'file:/repo/report.eficy')).not.toBe(tabFirst);
+
+    // 3. Evaluate serializeDesktopGuiSurfaceBridgeKey and verify structural invariants in source.
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const guiPluginsSource = readFileSync(path.join(dir, 'desktop-gui-plugins.tsx'), 'utf8');
+    const workbenchSource = readFileSync(path.join(dir, 'desktop-workbench.tsx'), 'utf8');
+
+    const start = guiPluginsSource.indexOf('export function serializeDesktopGuiSurfaceBridgeKey');
+    const end = guiPluginsSource.indexOf('function normalizeSurfaceIntent');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const transpiled = ts.transpileModule(guiPluginsSource.slice(start, end).replace('export ', ''), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const serializeKey = new Function(`${transpiled}\nreturn serializeDesktopGuiSurfaceBridgeKey;`)() as (
+      scope: { hostID: string; lease: string },
+      intent: Record<string, unknown>,
+      reloadRev: number,
+      entryUrl: string,
+    ) => string;
+
+    const k1 = serializeKey(scopeA1, { kind: 'page', pageKey: 'demo:home', directory: '/repo' }, 0, 'http://127.0.0.1:9999/index.html');
+    const k1Same = serializeKey({ hostID: 'host-a', lease: 'lease-1' }, { kind: 'page', pageKey: 'demo:home', directory: '/repo' }, 0, 'http://127.0.0.1:9999/index.html');
+    const k2Lease = serializeKey(scopeA2, { kind: 'page', pageKey: 'demo:home', directory: '/repo' }, 0, 'http://127.0.0.1:9999/index.html');
+    const k2Reload = serializeKey(scopeA1, { kind: 'page', pageKey: 'demo:home', directory: '/repo' }, 1, 'http://127.0.0.1:9999/index.html');
+    const k2File = serializeKey(scopeA1, { kind: 'file', directory: '/repo', path: '/repo/a.eficy', sessionId: 's1' }, 0, 'http://127.0.0.1:9999/index.html');
+    expect(k1).toBe(k1Same);
+    expect(k2Lease).not.toBe(k1);
+    expect(k2Reload).not.toBe(k1);
+    expect(k2File).not.toBe(k1);
+
+    // Bridge rebuild must dedupe by canonical key, advance loadGeneration -> activeUrl in lockstep,
+    // and keep background plugin pages / retained workbench file tabs isolated from activeChat switches.
+    expect(guiPluginsSource).toContain('if (nextKey === activeBridgeKey) return;');
+    expect(guiPluginsSource).toContain('const nextGen = ++loadGeneration;');
+    expect(guiPluginsSource).toContain("setSt('activeUrl', nextUrl);");
+    expect(guiPluginsSource).toContain('src={st.activeUrl()}');
+    expect(guiPluginsSource).toContain('const initialDirectory = untracked(() => desktopCurrentDirectory(app.projects()) || undefined);');
+    expect(workbenchSource).toContain('const initialSessionId = untracked(() => desktopState.activeChat()?.id);');
+    expect(workbenchSource).toContain('if (resetKey === lastFileResetKey) return;');
+  });
+
+  it('validates catalog commandShortcuts in bridge handler and wires native keymap, settings, and command palette', async () => {
+    const scope = { hostID: 'host-shortcuts', lease: 'lease-shortcuts-1' };
+    const pageKey = JSON.stringify(['zmultica', 'board']);
+    const received: Array<Record<string, unknown>> = [];
+    const handler = createDesktopGuiPluginBridgeHandler({
+      scope,
+      owner: 'catalog_shortcuts',
+      intent: { kind: 'catalog', directory: '/workspace' },
+      getThemeContext: () => ({ locale: 'zh-CN', mode: 'dark', themeCSS: ':root{}' }),
+      getLabels: () => ({ loading: 'l', failed: 'f', retry: 'r', source: 's', preview: 'p' }),
+      sendRequest: async () => ({ status: 200, mime: 'application/json', base64: '' }),
+      onCatalog: catalog => received.push(catalog as unknown as Record<string, unknown>),
+    });
+
+    const okReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 1,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: pageKey, pluginId: 'zmultica', title: 'Multica' }],
+        enabledPluginCount: 1,
+        hasWorkStatus: false,
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["zmultica","board"]',
+            pluginId: 'zmultica',
+            commandId: 'board',
+            label: 'Multica',
+            defaultCombo: 'mod+m',
+            pageKey,
+          },
+        ],
+      },
+    })))!);
+    expect(okReply).toEqual({ __yuriGuiPort: 1, callId: 1, ok: true, value: true });
+    expect(received[0]?.commandShortcuts).toEqual([
+      {
+        id: 'gui-plugin:["zmultica","board"]',
+        pluginId: 'zmultica',
+        commandId: 'board',
+        label: 'Multica',
+        defaultCombo: 'mod+m',
+        pageKey,
+      },
+    ]);
+
+    // Rejects shortcuts referencing an unknown pageKey.
+    const badPageReply = JSON.parse((await handler.handleEnvelope(JSON.stringify({
+      __yuriGuiPort: 1,
+      callId: 2,
+      payload: {
+        name: 'catalog',
+        expectedHost: scope,
+        apps: [{ key: pageKey, pluginId: 'zmultica', title: 'Multica' }],
+        enabledPluginCount: 1,
+        hasWorkStatus: false,
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["zmultica","ghost"]',
+            pluginId: 'zmultica',
+            commandId: 'ghost',
+            label: 'Ghost',
+            defaultCombo: 'mod+g',
+            pageKey: JSON.stringify(['zmultica', 'missing']),
+          },
+        ],
+      },
+    })))!);
+    expect(badPageReply.ok).toBe(false);
+    expect(badPageReply.error).toBe('GUI_PLUGIN_INVALID_INPUT');
+    handler.dispose();
+
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const appSource = readFileSync(path.join(dir, 'desktop-application.tsx'), 'utf8');
+    const settingsSource = readFileSync(path.join(dir, 'desktop-settings-window.tsx'), 'utf8');
+    const paletteSource = readFileSync(path.join(dir, 'desktop-command-palette.tsx'), 'utf8');
+
+    expect(appSource).toContain('desktopState.guiPluginShortcuts()');
+    expect(appSource).toContain('executeDesktopGuiPluginShortcut(shortcut, props.windowId)');
+    expect(settingsSource).toContain('desktopState.guiPluginShortcuts().map(guiPluginShortcutToDesktopAction)');
+    expect(paletteSource).toContain('desktopState.guiPluginPages()');
+    expect(paletteSource).toContain('desktopState.guiPluginShortcuts()');
   });
 });

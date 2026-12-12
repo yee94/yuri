@@ -16,12 +16,12 @@ Accept an optional semantic version in `X.Y.Z` or `X.Y.Z-prerelease.N` form, fol
 Workflow:
 
 1. Inspect the worktree and recent release/tag state. Run `node scripts/mobile-release-plan.mjs --json`. Choose the artifact:
-   - **Default new version** → **native**: tag `v$VERSION`. This builds desktop + APK + npm and publishes the same-version OTA via `mobile-native-targets`, so first-time downloaders still get installers. TestFlight follows the plan mode: `mode: native` betas upload iOS to internal TestFlight (the shell changed, testers need it); `mode: ota` betas skip iOS. Stable always uploads iOS and publishes the external TestFlight group.
+   - **Default new version** → **full release**: tag `v$VERSION` for desktop, APK, npm, same-version OTA, and both iOS apps. Follow the TestFlight matrix in `docs/RELEASING.md#先选产物`.
    - **NSH native shell fingerprint gate (mandatory before pushing a `v*` tag)**: Run `node packages/nsh/scripts/ota-shell-fingerprint.mjs` (mobile) and `node packages/nsh/scripts/ota-shell-fingerprint.mjs desktop` (desktop, when desktop OTA epoch is configured) and compare with the GitHub Actions repository variables (`YURI_NSH_OTA_*` / `YURI_NSH_DESKTOP_OTA_*`). If a shell fingerprint changed, **update the repository variables BEFORE pushing `v$VERSION`** so `create-release` passes and installers bake the new epoch.
    - **OTA-only** `mobile-beta/v$VERSION` (or `mobile-stable/v$VERSION`) only when the user explicitly wants an installed-app Capacitor/Electron web update and no installers. No iOS / TestFlight.
    - **NSH OTA-only (PC + Mobile)** `nsh-beta/v$VERSION` (beta) or `nsh-stable/v$VERSION` (stable) when the user targets only installed NSH PC + Mobile clients and both shell fingerprints match (skips all Rust/Xcode/Windows/APK/npm builds). Use `docs/RELEASING.md` § 仅 NSH OTA.
    - **Relay releases are independent** (`relay-native/v*` / `relay/v*`, bumped via `bun run version:bump:relay -- "$VERSION"`). `v*` no longer builds or publishes Relay packages/images.
-   - To retro-upload iOS for a beta that shipped without it but turns out to need the native shell, dispatch `mobile-release.yml` with `build_ios=true`, `publish_external_testflight=false`, `build_android=false`, and the original `version_name` / `build_number`.
+   - To backfill a missing YuriAI IPA, dispatch `mobile-release.yml` with `build_ios=true`, `build_android=false`, the original `version_name`, and an unused `build_number` from that app's version train. For an uploaded build, retry distribution via `testflight-review.yml`.
 2. Set `VERSION` from the argument or the rule above. Include all current worktree changes in the release commit.
 3. Classify the channel:
    - **Stable:** `X.Y.Z` with no `-` suffix.
@@ -52,7 +52,7 @@ Stable packaged clients must never be offered a beta through auto-update. When r
 - Stable OTA, Discord “latest”, and Android “latest APK” contain stable releases only. Desktop uses the shared OTA channel manifest; beta selection and beta→stable rollback follow the user's About switch. Release CI no longer publishes Electron `latest*.yml`.
 - Shared desktop/mobile OTA must pass mobile eligibility and the desktop shell/backend fingerprint gate. NSH-only OTA uses the NSH beta shell fingerprint gate. Shell changes require a `v*` installer release. Shared OTA for a full release is published after the native release is public.
 - After pushing a beta tag, if a previous beta was accidentally published as Latest, restore the newest stable release as Latest (`gh release edit vX.Y.Z --latest`) and confirm `release-manifest.json` and the stable OTA channel still contain stable releases.
-- TestFlight tracks the native-shell requirement, not the tag: `mode: native` betas and all stable releases upload iOS (betas internal-only; external group and Beta App Review stay stable-only); `mode: ota` betas and `mobile-beta/*` tags skip iOS. The minNativeBuild floor (one-tap OTA vs reinstall prompt) rises only on `mode: native`, independent of OTA publishing.
+- Full prereleases distribute both iOS apps internally. Only Yuri Native stable builds enter the external group and Beta App Review. `mode: native` controls the shared OTA shell floor independently of TestFlight.
 - OTA detectability is a release gate, not a manual afterthought: `release.yml` / `mobile-beta-ota.yml` run `scripts/mobile-ota/verify-detectability.mjs` against Vercel and EdgeOne. Do not drop the iOS marketing-version profile (`currentBundleId` = stripped `CFBundleShortVersionString`). Beta-channel checks must use the running web bundle version, never the official marketing version.
 
 Constraints:

@@ -6,7 +6,7 @@ export function createHost() {
   const project = { id: 'project', path: '/first-project', name: 'Fixture project' };
   let settings = { projects: [project], defaultModel: 'fixture/model', defaultVariant: '', favoriteModels: [], recentModels: [], hiddenModels: [], providerOrder: [], timeFormatPreference: '12h', weekStartPreference: 'monday', useSystemTheme: true, lightThemeId: 'jetbrains-light', darkThemeId: 'jetbrains-dark', uiFont: 'system', monoFont: 'system-mono', fontSize: 100 };
   let bots = [{ id: 'bot', revision: 1, name: 'Memory Bot', defaultPrompt: 'Saved prompt', workspacePath: null, managedWorkspacePath: '/managed', providerID: 'fixture', modelID: 'model', variant: null, agent: 'preserve', mode: 'continuous' }];
-  let tasks = [{ id: 'task', name: 'Memory task', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { providerID: 'fixture', modelID: 'model', prompt: 'Saved prompt', agent: 'build', goalEnabled: false }, state: { createdAt: 1, updatedAt: 1, lastStatus: 'idle' } }];
+  let tasks = [{ id: 'task', name: 'Memory task', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { kind: 'script', source: 'return 1;' }, state: { createdAt: 1, updatedAt: 1, lastStatus: 'idle' } }];
   const requests = [], runs = [1, 2, 3].map(index => ({ id: `memory-history-${index}`, projectId: 'project', taskId: 'task', taskName: 'Memory task', trigger: 'manual', status: 'success', sessionId: `memory-history-session-${index}`, directory: project.path, error: null, startedAt: 1700000000000 - index * 1000, finishedAt: 1700000000100 - index * 1000, durationMs: 100 }));
   let auditSequence = 0;
   let appearanceRevision = 0;

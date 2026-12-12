@@ -1,3 +1,4 @@
+import { sift, unique } from 'radashi';
 import type { TurnActivityRecord } from '../../lib/turns/types';
 import { isTaskToolName, readTaskToolSessionId } from './taskToolModel';
 import { isSlimActivityPart } from '../../../../lib/slimActivityPart';
@@ -17,5 +18,5 @@ export function activityTaskAvatarSeeds(parts: readonly TurnActivityRecord[]): {
 }
 
 export function slimActivityMessageIds(parts: readonly TurnActivityRecord[]): string[] {
-    return [...new Set(parts.filter(activity => isSlimActivityPart(activity.part)).map(activity => activity.messageId).filter(Boolean))];
+    return unique(sift(parts.filter(activity => isSlimActivityPart(activity.part)).map(activity => activity.messageId)));
 }

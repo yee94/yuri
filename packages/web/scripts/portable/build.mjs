@@ -28,10 +28,14 @@ async function installedDependency(name, from) {
   }
 }
 
+const runtimeFile = file => !/\.(?:[cm]?js\.map|d\.[cm]?ts(?:\.map)?)$/.test(file);
+
 // Preserve the installed, lockfile-resolved dependency graph, including duplicate
 // versions, optional native packages, runtime assets and worker entrypoints.
 export async function copyProductionDependencies(source, destination, options = {}) {
   const flat = options.flat ?? process.platform === 'win32';
+  const include = (root, file) => file === root || ((!options.runtimeOnly || runtimeFile(file))
+    && !path.relative(root, file).split(path.sep).includes('node_modules'));
   if (flat) {
     const hoisted = new Map();
     async function copyFlat(name, from, into, optional, ancestors) {
@@ -55,7 +59,7 @@ export async function copyProductionDependencies(source, destination, options = 
       await fs.cp(resolved, target, {
         recursive: true,
         verbatimSymlinks: true,
-        filter: (file) => file === resolved || !path.relative(resolved, file).split(path.sep).includes('node_modules'),
+        filter: file => include(resolved, file),
       });
       const nextAncestors = new Set(ancestors);
       nextAncestors.add(resolved);
@@ -88,7 +92,7 @@ export async function copyProductionDependencies(source, destination, options = 
       copies.set(resolved, target);
       await fs.cp(resolved, target, {
         recursive: true, verbatimSymlinks: true,
-        filter: (file) => file === resolved || !path.relative(resolved, file).split(path.sep).includes('node_modules'),
+        filter: file => include(resolved, file),
       });
       await dependencies(pkg, resolved, target);
     }
@@ -158,10 +162,10 @@ async function main() {
     for (const file of pkg.files) {
       await fs.cp(path.join(webRoot, file), path.join(lib, file), {
         recursive: true,
-        filter: (source) => !/\.(?:test|spec)\./.test(source),
+        filter: (source) => runtimeFile(source) && !/\.(?:test|spec)\./.test(source),
       });
     }
-    await copyProductionDependencies(webRoot, lib);
+    await copyProductionDependencies(webRoot, lib, { runtimeOnly: true });
     const version = process.env.YURI_OPENCODE2_VERSION || await createOpenCodeUpdateDiscovery()();
     if (!isOpenCode2VersionAtLeast(version)) throw new Error('Bundled OpenCode is below the supported version floor');
     const binary = await installPinnedOpenCode2Cli({ version, dataDir: path.join(temporary, 'opencode') });
@@ -173,19 +177,23 @@ async function main() {
     await fs.copyFile(path.join(here, 'verify.mjs'), path.join(root, 'verify.mjs'));
     await fs.copyFile(path.join(webRoot, 'bin/install-portable.sh'), path.join(root, 'install.sh'));
     await fs.copyFile(path.resolve(webRoot, '../../LICENSE'), path.join(root, 'LICENSE'));
-    await fs.writeFile(path.join(root, 'portable.json'), JSON.stringify({
-      format: 1, version: pkg.version, platform: process.platform, arch: process.arch,
-      nodeVersion: process.versions.node, nodeAbi: process.versions.modules, opencodeVersion: version,
-    }, null, 2));
+    await fs.copyFile(path.resolve(webRoot, '../../NOTICE'), path.join(root, 'NOTICE'));
     await assertContainedSymlinks(root);
-    run(path.join(root, 'runtime/node'), [path.join(root, 'verify.mjs'), pkg.version], {
-      env: { ...process.env, LD_LIBRARY_PATH: path.join(root, 'runtime/lib') },
-    });
-    const name = `yuri-${pkg.version}-linux-${process.arch}.tar.gz`;
-    run('tar', ['-czf', path.join(output, name), '-C', temporary, 'yuri']);
-    const digest = createHash('sha256').update(await fs.readFile(path.join(output, name))).digest('hex');
-    await fs.writeFile(path.join(output, `${name}.sha256`), `${digest}  ${name}\n`);
-    console.log(path.join(output, name));
+    for (const slim of [false, true]) {
+      if (slim) await fs.unlink(path.join(root, 'bin/opencode'));
+      await fs.writeFile(path.join(root, 'portable.json'), JSON.stringify({
+        format: 1, version: pkg.version, platform: process.platform, arch: process.arch,
+        nodeVersion: process.versions.node, nodeAbi: process.versions.modules, opencodeVersion: slim ? null : version,
+      }, null, 2));
+      run(path.join(root, 'runtime/node'), [path.join(root, 'verify.mjs'), pkg.version], {
+        env: { ...process.env, LD_LIBRARY_PATH: path.join(root, 'runtime/lib') },
+      });
+      const name = `yuri-${pkg.version}-linux-${process.arch}${slim ? '-slim' : ''}.tar.gz`;
+      run('tar', ['-czf', path.join(output, name), '-C', temporary, 'yuri']);
+      const digest = createHash('sha256').update(await fs.readFile(path.join(output, name))).digest('hex');
+      await fs.writeFile(path.join(output, `${name}.sha256`), `${digest}  ${name}\n`);
+      console.log(path.join(output, name));
+    }
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }

@@ -1,4 +1,5 @@
-import { batch, cleanup, computed, effect, Image, keymap, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, token, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import {
   Button,
   DiffView,
@@ -21,6 +22,7 @@ import {
   findMatchingDiffFile,
   hasUsableDiffBody,
   isCompleteTurnSource,
+  isEmptyDiffContent,
   matchesDiffFilePath,
   relativeDiffPath,
 } from './desktop-diff-core';
@@ -33,6 +35,7 @@ import {
   HistoricalDiffUnavailable,
   nativeChangeLocation,
   nativeSourceHunks,
+  sameChangesSnapshot,
   type ChangesSnapshot,
   type HistoricalChange,
 } from './chat-changes-model';
@@ -43,8 +46,10 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import {
   createActive,
+  createInterval,
   createMutation,
   createQuery,
+  createRuntimeEvent,
   createScopeLane,
   createStore,
   queryClient,
@@ -53,44 +58,45 @@ import {
 import { NativeMessageText } from './message-text';
 import { id as generateId, list, nameOf, record, text, unwrap } from './model';
 import { NativeContentImage } from './native-image-preview';
-import { createChangesOwner } from './chat-changes-owner';
+import { createChangesOwner, matchGitRelevantRuntimeEvent } from './chat-changes-owner';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
+import { resolveResourceLink } from './resources';
 import { type ResourceContent } from './resources-model';
 import {
   classifyDesktopFilePreviewKind,
   isDesktopLocalMachineConnection,
   loadDesktopFileContent,
+  saveDesktopFileDownload,
   type DesktopLoadedFile,
 } from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
 import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
-import { native, query, sessionPath } from './runtime';
+import { native, query, sessionPath, type RemoteRuntimeTarget } from './runtime';
 import { app, run } from './state';
 import { createLazyComponent } from './lazy-component';
 import type { DesktopChatProps } from './desktop-chat';
 import {
-  desktopBumpGitStatus,
-  desktopCanNavigateCodeBack,
-  desktopCanNavigateCodeForward,
-  desktopCloseContextTab,
-  desktopCurrentDirectory,
-  desktopNavigateCodeBack,
-  desktopNavigateCodeForward,
-  desktopOpenContextTab,
-  desktopOpenFileAtLocation,
-  desktopOpenFileDiff,
-  desktopOpenRightSidebar,
-  desktopOpenSettings,
-  desktopShowToast,
-  desktopState,
-  desktopUpdateContextTabTitle,
-  desktopUpdateDiffTabScope,
-  schedulePersistDesktopLayout,
+  mapBrowserProxyUrlToDisplay,
+  mapDisplayUrlToProxyUrl,
+  normalizeDesktopBrowserUrl,
+  parseLoopbackHttpUrl,
+} from './desktop-browser-url';
+import {
+  registerDesktopLifecycleHooks,
   useDesktopWindowState,
+  type DesktopBrowserContextTab,
   type DesktopContextTab,
   type DesktopDiffContextTab,
   type DesktopDiffScope,
+  useDesktopWindowActions,
 } from './desktop-state';
+import {
+  DESKTOP_RETAINED_WORKBENCH_INACTIVE_MAX,
+  EMPTY_DESKTOP_RETAINED_WORKBENCH_TAB_POOL,
+  evictDesktopRetainedWorkbenchTab,
+  reconcileDesktopRetainedWorkbenchTabs,
+  type DesktopRetainedWorkbenchTabPoolState,
+} from './desktop-workbench-pool';
 import {
   buildDefinitionRequestPayload,
   createCodeDefinitionCache,
@@ -124,15 +130,20 @@ import {
   desktopGlassHoverFill,
   desktopGlassInsetFill,
   desktopGlassPopoverStyle,
+  desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { DesktopFilePreviewError } from './desktop-illustrations';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { DesktopFilePreviewError, DesktopGitCleanEmpty } from './desktop-illustrations';
+import { desktopLeftControlsClearance } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
-  desktopGuiPluginsAvailable,
   type DesktopGuiPluginPhase,
 } from './desktop-gui-plugins';
+import {
+  guiFileWhitelisted,
+  primeGuiFileWhitelist,
+  removeGuiFileFromWhitelist,
+} from './gui-file-hints';
 import {
   DesktopBtwTabContent,
   desktopCanOpenBtw,
@@ -155,6 +166,8 @@ import {
 } from './desktop-selection';
 
 function desktopEditorFontSize(): number {
+  const local = nativeAppearance.desktop?.()?.preferences().editorFontSize;
+  if (typeof local === 'number') return local;
   const dev = deviceAppearance();
   if (dev && typeof dev.editorFontSize === 'number' && Number.isFinite(dev.editorFontSize) && dev.editorFontSize > 0) {
     return dev.editorFontSize;
@@ -205,6 +218,7 @@ function WorkbenchIconButton(props: {
   size?: number;
   radius?: number;
   selected?: boolean;
+  glass?: boolean;
   disabled?: boolean;
   opacity?: number;
   backgroundColor?: string;
@@ -229,7 +243,7 @@ function WorkbenchIconButton(props: {
         ...(props.opacity !== undefined ? { opacity: props.opacity } : {}),
         ...desktopSpringTransition(),
       }}
-      hoverStyle={desktopIconSpringHoverStyle(props.selected ? p().selection : p().hover)}
+      hoverStyle={desktopIconSpringHoverStyle(props.selected ? p().selection : props.glass ? desktopGlassHoverFill() : p().hover)}
       activeStyle={props.activeBackground ? { backgroundColor: props.activeBackground, ...DESKTOP_ICON_SPRING_ACTIVE_STYLE } : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
       onPress={props.onPress}
     >
@@ -274,9 +288,120 @@ function DiffStatBadges(props: { insertions: number; deletions: number }) {
   );
 }
 
-export function DesktopGitDirectoryChanges(props: { directory: string }) {
+function desktopRemoteTargetKey(remote?: RemoteRuntimeTarget): string {
+  return remote
+    ? `${remote.hubId}:${remote.hostId}:${remote.instanceId}:${remote.scopeGeneration ?? ''}`
+    : '';
+}
+
+const DESKTOP_GIT_LOCAL_POLL_MS = 5_000;
+const DESKTOP_GIT_REMOTE_POLL_MS = 10_000;
+
+function desktopGitPollIntervalMs(remote?: RemoteRuntimeTarget): number {
+  if (remote) return DESKTOP_GIT_REMOTE_POLL_MS;
+  return isDesktopLocalMachineConnection(app.connection(), remote)
+    ? DESKTOP_GIT_LOCAL_POLL_MS
+    : DESKTOP_GIT_REMOTE_POLL_MS;
+}
+
+export function DesktopGitDirectoryChanges(props: {
+  directory: string;
+  remote?: RemoteRuntimeTarget;
+  visible?: () => boolean;
+}) {
+  const { desktopBumpGitStatus, desktopOpenFileDiff, desktopState } = useDesktopWindowActions();
   const alive = createActive(undefined, false);
-  const owner = createChangesOwner({ kind: 'workspace', directory: props.directory }, alive);
+  const isVisible = () => (props.visible ? props.visible() : true);
+  const desktopWindow = useDesktopWindowState();
+  const isForegroundFocused = () =>
+    alive() && isVisible() && desktopWindow.windowFocused() && lifecycle() === 'active';
+  const owner = createChangesOwner(
+    { kind: 'workspace', directory: props.directory, ...(props.remote ? { remote: props.remote } : {}) },
+    alive,
+  );
+
+  // Track external gitStatusRevision bumps vs. self-initiated bumps so we never
+  // double-refetch our own reader, and defer hidden refreshes until visible again.
+  let lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  let lastSeenRevalidateRev = untracked(desktopState.gitRevalidateRevision);
+  let wasVisible = untracked(isVisible);
+  let pendingExternalRefresh = false;
+  let pendingSilentRevalidate = false;
+  const externalRefreshRev = signal(0);
+
+  const bumpSiblingGitStatus = () => {
+    desktopBumpGitStatus();
+    lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  };
+
+  const revalidateSilently = () => {
+    const reader = owner.reader;
+    if (!reader.current() || reader.state().loading) return;
+    void reader.refresh({ silent: true }).then(changed => {
+      if (changed && untracked(alive)) {
+        bumpSiblingGitStatus();
+      }
+    });
+  };
+
+  effect(() => {
+    const rev = desktopState.gitStatusRevision();
+    const visibleNow = isVisible();
+    const revealed = !wasVisible && visibleNow;
+    wasVisible = visibleNow;
+    if (rev !== lastSeenGitRev) {
+      lastSeenGitRev = rev;
+      pendingExternalRefresh = true;
+    }
+    if (!visibleNow) return;
+    if (pendingExternalRefresh) {
+      pendingExternalRefresh = false;
+      pendingSilentRevalidate = false;
+      untracked(() => externalRefreshRev.set(externalRefreshRev() + 1));
+      return;
+    }
+    if (revealed || pendingSilentRevalidate) {
+      pendingSilentRevalidate = false;
+      untracked(revalidateSilently);
+    }
+  });
+
+  effect(() => {
+    const rev = desktopState.gitRevalidateRevision();
+    if (rev === lastSeenRevalidateRev) return;
+    lastSeenRevalidateRev = rev;
+    if (untracked(isVisible)) {
+      untracked(revalidateSilently);
+    } else {
+      pendingSilentRevalidate = true;
+    }
+  });
+
+  createRuntimeEvent(
+    {
+      key: 'global',
+      remote: props.remote,
+      debounceMs: 200,
+      active: alive,
+      match: event => matchGitRelevantRuntimeEvent(event, [props.directory], props.directory).matched,
+      onConnected: () => {
+        if (untracked(isVisible)) revalidateSilently();
+        else pendingSilentRevalidate = true;
+      },
+    },
+    () => {
+      if (untracked(isVisible)) revalidateSilently();
+      else pendingSilentRevalidate = true;
+    },
+  );
+
+  // Lightweight conditional (?since=<rev>) background check while visibly focused
+  // so external commits (e.g. side-by-side or integrated terminal) refresh reliably.
+  createInterval(
+    revalidateSilently,
+    () => (isForegroundFocused() ? desktopGitPollIntervalMs(props.remote) : false),
+    { active: isForegroundFocused },
+  );
 
   return (
     <View style={{ flex: 1 }}>
@@ -291,12 +416,13 @@ export function DesktopGitDirectoryChanges(props: { directory: string }) {
           return (
             <NativeWorkspaceChanges
               owner={owner}
-              active
+              active={isVisible()}
               compact
               bottomInset={12}
-              refreshRevision={() => desktopState.gitStatusRevision()}
+              refreshRevision={externalRefreshRev}
+              onMutationComplete={bumpSiblingGitStatus}
               onSelectFile={(filePath, staged) => {
-                desktopOpenFileDiff(props.directory, filePath, staged);
+                desktopOpenFileDiff(props.directory, filePath, staged, props.remote);
               }}
             />
           );
@@ -306,15 +432,26 @@ export function DesktopGitDirectoryChanges(props: { directory: string }) {
   );
 }
 
-function DesktopGitSidebarPane(props: { directory: string }) {
+function DesktopGitSidebarPane(props: {
+  directory: string;
+  remote?: RemoteRuntimeTarget;
+  visible: () => boolean;
+}) {
+  const scopeKey = () => `${desktopConnKey()}:${desktopRemoteTargetKey(props.remote)}:${props.directory}`;
   return (
     <View testID="desktop-git-sidebar" style={{ flex: 1, flexDirection: 'column' }}>
       <If
         when={!!props.directory}
         else={() => <WorkbenchCenterState text={t('diffView.state.selectSessionDirectory')} padding={16} fontSize={12} />}
       >
-        <Each of={props.directory ? [props.directory] : []} key={d => `${desktopConnKey()}:${d}`}>
-          {dir => <DesktopGitDirectoryChanges directory={dir()} />}
+        <Each of={props.directory ? [scopeKey()] : []} key={k => k}>
+          {() => (
+            <DesktopGitDirectoryChanges
+              directory={props.directory}
+              remote={props.remote}
+              visible={props.visible}
+            />
+          )}
         </Each>
       </If>
     </View>
@@ -324,8 +461,22 @@ function DesktopGitSidebarPane(props: { directory: string }) {
 const codeDefinitionCache = createCodeDefinitionCache();
 
 function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 'file' }>; active: () => boolean }) {
+  const {
+    owner,
+    runInWindow,
+    desktopBumpGitStatus,
+    desktopCanNavigateCodeBack,
+    desktopCanNavigateCodeForward,
+    desktopNavigateCodeBack,
+    desktopNavigateCodeForward,
+    desktopOpenBrowserTab,
+    desktopOpenFileAtLocation,
+    desktopOpenSettings,
+    desktopShowToast,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
-  const lane = createScopeLane({ requireLifecycleActive: false });
+  const lane = createScopeLane({ requireLifecycleActive: false, remote: props.tab.remote });
   const previewKind = computed(() => classifyDesktopFilePreviewKind(props.tab.path));
   const isMediaImage = computed(() => previewKind() === 'image');
   const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
@@ -336,6 +487,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     content: string;
     original: string;
     previewMarkdown: boolean;
+    downloading: boolean;
     pluginPhase: DesktopGuiPluginPhase | 'idle';
     pluginViewMode: 'preview' | 'source';
     imageLoading: boolean;
@@ -345,12 +497,14 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     content: '',
     original: '',
     previewMarkdown: false,
+    downloading: false,
     pluginPhase: 'idle',
     pluginViewMode: 'preview',
     imageLoading: false,
     imageError: false,
     imageContent: null,
   });
+  const alive = createActive(undefined, false);
 
   let heldImageLease: string | undefined;
   let imageLoadRevision = 0;
@@ -379,7 +533,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     const rev = ++imageLoadRevision;
     setSt({ imageLoading: true, imageError: false });
     try {
-      const content = (await bindResourceRead(activeLane.scope, native)(filePath, generateId())) as ResourceContent;
+      const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
+      const content = (await bindResourceRead(activeLane.scope, native, remote)(filePath, generateId())) as ResourceContent;
       if (rev !== imageLoadRevision || !activeLane.current()) {
         releaseImageLease(content?.lease);
         return;
@@ -401,10 +556,50 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   }
   cleanup(clearImagePreview);
 
+  const whitelistHost = computed(() => lane.lane()?.scope?.hostID ?? null);
+  effect(() => {
+    const hid = whitelistHost();
+    if (hid) void primeGuiFileWhitelist(hid);
+  });
+  const isWhitelistedGuiFile = computed(() => {
+    const hid = whitelistHost();
+    return !!hid && !!props.tab.path && guiFileWhitelisted(hid, props.tab.path);
+  });
+  const isMarkdownPath = () => previewKind() === 'inspect' && /\.(md|markdown)$/i.test(props.tab.path);
+  // Whitelist-only (aligned with mobile resources.tsx): only files explicitly claimed by
+  // preloaded GUI plugins enter the GUI preview lane; unclaimed files go straight to native rendering.
+  const canTryGuiPlugin = computed(
+    () =>
+      previewKind() === 'inspect' &&
+      !isMarkdownPath() &&
+      isWhitelistedGuiFile() &&
+      !!props.tab.directory &&
+      !!props.tab.path,
+  );
+  const showGuiPluginPreview = computed(
+    () =>
+      canTryGuiPlugin() &&
+      st.pluginPhase() !== 'unmatched' &&
+      st.pluginPhase() !== 'closed',
+  );
+  const showingGuiPreview = computed(
+    () => showGuiPluginPreview() && st.pluginViewMode() === 'preview' && st.content() === st.original(),
+  );
+
+  effect(() => {
+    if (!isWhitelistedGuiFile()) return;
+    untracked(() => {
+      const phase = st.pluginPhase();
+      if (phase === 'unmatched' || phase === 'closed') {
+        setSt('pluginPhase', 'idle');
+      }
+    });
+  });
+
   const fileQuery = createQuery<DesktopLoadedFile>({
     lane,
     key: () =>
-      props.tab.path && previewKind() === 'inspect'
+      props.tab.path && previewKind() === 'inspect' && !showingGuiPreview()
         ? ['desktop-fs-read', props.tab.directory ?? '', props.tab.path]
         : null,
     keepPreviousData: false,
@@ -420,11 +615,23 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   let lastSyncedBaseline: string | undefined;
   let contentRevision = 0;
+  let lastFileResetKey = '';
+  const initialSessionId = untracked(() => desktopState.activeChat()?.id);
   effect(() => {
     const path = props.tab.path;
-    props.tab.directory;
+    const directory = props.tab.directory ?? '';
     const imageMode = isMediaImage();
-    lane.lane();
+    const activeLane = lane.lane();
+    const resetKey = JSON.stringify([
+      path,
+      directory,
+      imageMode,
+      activeLane?.generation ?? 0,
+      activeLane?.scope?.hostID ?? '',
+      activeLane?.scope?.lease ?? '',
+    ]);
+    if (resetKey === lastFileResetKey) return;
+    lastFileResetKey = resetKey;
     lastSyncedBaseline = undefined;
     contentRevision += 1;
     untracked(() => {
@@ -465,6 +672,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       lastSyncedBaseline = saved;
       fileQuery.setData({ kind: 'text', content: saved });
       setSt('original', saved);
+      desktopBumpGitStatus();
     },
   });
 
@@ -477,22 +685,6 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         : fileQuery.isLoading() || (!fileQuery.isReady() && !fileQuery.error());
   const saving = () => saveMutation.isPending();
   const isMarkdown = () => !isMediaImage() && !isSystemOpen() && /\.(md|markdown)$/i.test(props.tab.path);
-  const canTryGuiPlugin = computed(
-    () => previewKind() === 'inspect' && desktopGuiPluginsAvailable() && !!props.tab.directory && !!props.tab.path,
-  );
-  const pluginMatched = computed(
-    () => st.pluginPhase() === 'mounted' || st.pluginPhase() === 'source',
-  );
-  const showingGuiPreview = computed(
-    () => pluginMatched() && st.pluginViewMode() === 'preview',
-  );
-  const showGuiPluginPreview = computed(
-    () =>
-      canTryGuiPlugin() &&
-      st.pluginPhase() !== 'unmatched' &&
-      st.pluginPhase() !== 'error' &&
-      st.pluginPhase() !== 'closed',
-  );
   const revealLabel = () => t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder');
   const revealFile = () => {
     if (!props.tab.path || !untracked(canOpenLocally)) return;
@@ -510,6 +702,34 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   const saveFile = () => {
     if (!dirty() || saving()) return;
     saveMutation.mutate(untracked(st.content));
+  };
+  const canDownloadText = () =>
+    !loading() &&
+    !isMediaImage() &&
+    !isSystemOpen() &&
+    !fileQuery.error() &&
+    fileQuery.isReady() &&
+    fileQuery.data()?.kind === 'text';
+  const canDownloadImage = () =>
+    isMediaImage() && !loading() && !st.imageError() && !!st.imageContent()?.lease;
+  const canDownloadFile = () => canDownloadText() || canDownloadImage();
+  const downloadFile = async () => {
+    if (untracked(st.downloading) || !untracked(canDownloadFile)) return;
+    const lease = untracked(canDownloadImage) ? untracked(st.imageContent)?.lease : undefined;
+    const target = lease
+      ? ({ kind: 'lease', lease } as const)
+      : ({ kind: 'text', filePath: props.tab.path, content: untracked(st.content) } as const);
+    setSt('downloading', true);
+    try {
+      const result = await saveDesktopFileDownload(native, target);
+      if (result === 'saved') {
+        desktopShowToast(t('filesView.editor.saved'), 'success');
+      }
+    } catch {
+      desktopShowToast(t('filesView.toast.saveFailed'), 'error');
+    } finally {
+      if (alive()) setSt('downloading', false);
+    }
   };
 
   const isVisibleActive = () =>
@@ -549,6 +769,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   effect(() => {
     if (!isVisibleActive()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbind = keymap.bind(
       'mod+s',
       () => {
@@ -617,7 +838,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       if (editorClearedWhilePressed) {
         editorClearedWhilePressed = false;
         editorSelection.set(null);
-        unregisterDesktopSelection(editorSelectionOwner);
+        unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
       }
     }, DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS);
   };
@@ -629,7 +850,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     cancelEditorSelectionTimers();
     const prev = untracked(editorSelection);
     editorSelection.set(null);
-    unregisterDesktopSelection(editorSelectionOwner);
+    unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
     if (collapseNative && prev && editorRef) {
       try {
         editorRef.setSelections([{ anchor: prev.end, head: prev.end }]);
@@ -655,10 +876,10 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     if (toBtw) {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
       }
     } else {
-      desktopAddConversationQuote(quote);
+      desktopAddConversationQuote(quote, undefined, { windowId: owner.windowId });
     }
   };
 
@@ -680,7 +901,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         editorSelectionClearTimer = undefined;
         if (!editorMenuPressed) {
           editorSelection.set(null);
-          unregisterDesktopSelection(editorSelectionOwner);
+          unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
         }
       }, DESKTOP_SELECTION_CLEAR_DELAY_MS);
       return;
@@ -700,7 +921,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       if (seq !== editorSelectionSeq || editorRef !== currentRef || !untracked(isVisibleActive)) return;
       if (!selectedText.trim()) {
         editorSelection.set(null);
-        unregisterDesktopSelection(editorSelectionOwner);
+        unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
         return;
       }
       const anchor = anchorBoundsFromEditorRange(bounds) ?? currentRef.node;
@@ -717,7 +938,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         addToChat: () => dispatchEditorSelection(false),
         addToSideChat: () => dispatchEditorSelection(true),
         dismiss: () => dismissEditorSelection(true),
-      });
+      }, owner.windowId);
     });
   };
 
@@ -762,12 +983,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     canAddToChat: canSendCodeToChat,
     canAddToSideChat: canSendCodeToBtw,
     onAddToChat: markdown => {
-      desktopAddConversationQuote(markdown);
+      desktopAddConversationQuote(markdown, undefined, { windowId: owner.windowId });
     },
     onAddToSideChat: markdown => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote: markdown }));
       }
     },
   });
@@ -990,6 +1211,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   // Keyboard navigation while multi-definition Overlay is open.
   effect(() => {
     if (!isVisibleActive() || !definitionPicker()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         'up',
@@ -1036,6 +1258,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   // Back / Forward code navigation shortcuts (Ctrl+- / Ctrl+Shift+-) while file editor is active.
   effect(() => {
     if (!isVisibleActive() || (st.previewMarkdown() && isMarkdown())) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         'ctrl+minus',
@@ -1077,7 +1300,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   cleanup(() => {
     cancelEditorSelectionTimers();
     clearCodeNavigationTimers();
-    unregisterDesktopSelection(editorSelectionOwner);
+    unregisterDesktopSelection(editorSelectionOwner, owner.windowId);
   });
 
   return (
@@ -1128,7 +1351,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
             </Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            <If when={pluginMatched() && !showingGuiPreview()}>
+            <If when={showGuiPluginPreview() && !showingGuiPreview()}>
               <WorkbenchIconButton
                 testID="desktop-file-plugin-mode-toggle"
                 selected={false}
@@ -1152,6 +1375,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                 current={() => isVisibleActive() && isMarkdown()}
               />
               <WorkbenchIconButton
+                testID="desktop-file-markdown-preview-toggle"
                 selected={st.previewMarkdown()}
                 accessibilityLabel={
                   st.previewMarkdown()
@@ -1164,6 +1388,24 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                   name={st.previewMarkdown() ? 'eye' : 'eye-off'}
                   size={14}
                   color={st.previewMarkdown() ? p().foreground : p().mutedForeground}
+                />
+              </WorkbenchIconButton>
+            </If>
+            <If when={canDownloadFile() && !showingGuiPreview()}>
+              <WorkbenchIconButton
+                testID="desktop-file-download-button"
+                disabled={st.downloading()}
+                opacity={st.downloading() ? 0.65 : 1}
+                accessibilityLabel={t('filesView.editor.saveFile')}
+                onPress={() => {
+                  void downloadFile();
+                }}
+              >
+                <DesktopSpinner
+                  name={st.downloading() ? 'loader-4' : 'download'}
+                  size={14}
+                  color={p().mutedForeground}
+                  spinning={st.downloading()}
                 />
               </WorkbenchIconButton>
             </If>
@@ -1202,10 +1444,14 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               kind: 'file',
               path: props.tab.path,
               directory: props.tab.directory,
-              sessionId: desktopState.activeChat()?.id,
+              sessionId: initialSessionId,
             }}
             onPhaseChange={next => {
               setSt('pluginPhase', next);
+              if (next === 'unmatched') {
+                const hid = untracked(whitelistHost);
+                if (hid && props.tab.path) removeGuiFileFromWhitelist(hid, props.tab.path);
+              }
             }}
             onViewSource={() => {
               setSt('pluginViewMode', 'source');
@@ -1396,6 +1642,32 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
               <NativeMessageText
                 markdown={st.content()}
                 selectable
+                links="report"
+                onLinkPress={e => {
+                  const href = e.url.trim();
+                  if (!href) return;
+                  const loopback = parseLoopbackHttpUrl(href);
+                  if (loopback) {
+                    desktopOpenBrowserTab(
+                      props.tab.directory,
+                      t('contextPanel.mode.browser'),
+                      loopback.href,
+                      props.tab.remote,
+                    );
+                    return;
+                  }
+                  const linkedFile = resolveResourceLink(props.tab.path, href, props.tab.directory);
+                  if (linkedFile) {
+                    desktopOpenFileAtLocation({
+                      directory: props.tab.directory,
+                      path: linkedFile,
+                    });
+                    return;
+                  }
+                  if (/^(?:https?:|mailto:)/i.test(href)) {
+                    void openUrl(href).catch(() => {});
+                  }
+                }}
                 current={() => isVisibleActive() && st.previewMarkdown() && isMarkdown()}
                 speech={fileSpeech}
                 speechMessageID={fileSpeechID()}
@@ -1813,7 +2085,9 @@ function DesktopNativeDiffCanvas(props: {
   expandAll: boolean;
   targetLine?: number;
   isTurn: boolean;
+  active?: () => boolean;
 }) {
+  const { desktopState, owner, runInWindow } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   let ref: DiffViewRef | undefined;
@@ -1861,6 +2135,7 @@ function DesktopNativeDiffCanvas(props: {
   const canSendDiffToBtw = () => desktopCanOpenBtw();
   const diffSelectionAllowed = () =>
     alive() &&
+    (props.active?.() ?? true) &&
     desktopState.contextPanelOpen() &&
     desktopState.activeMainTab() === 'chat' &&
     !desktopState.settingsOpen() &&
@@ -1883,12 +2158,12 @@ function DesktopNativeDiffCanvas(props: {
         code: sel.text,
       }),
     onAddToChat: quote => {
-      desktopAddConversationQuote(quote);
+      desktopAddConversationQuote(quote, undefined, { windowId: owner.windowId });
     },
     onAddToSideChat: quote => {
       const active = untracked(desktopState.activeChat);
       if (active?.kind === 'session') {
-        desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote });
+        runInWindow(() => desktopOpenBtw({ sessionId: active.id, directory: active.directory, quote }));
       }
     },
   });
@@ -2060,20 +2335,16 @@ function DesktopFileDiffActionsPill(props: {
         gap: 2,
         paddingHorizontal: 4,
         paddingVertical: 3,
-        borderRadius: 999,
-        borderWidth: 1,
-        borderColor: p().border,
-        backgroundColor: p().elevated,
-        ...(platform.os === 'android'
-          ? {}
-          : { boxShadow: p().dark ? '0 4px 12px rgba(0, 0, 0, 0.35)' : '0 2px 8px rgba(0, 0, 0, 0.1)' }),
+        ...desktopGlassToolbarCapsuleStyle(999),
       }}
     >
       <If when={props.staged}>
         <WorkbenchIconButton
           testID="desktop-diff-action-unstage"
           disabled={disabled()}
+          size={26}
           radius={999}
+          glass
           accessibilityLabel={t('gitView.changes.unstageFileAria', { path: props.filePath })}
           onPress={() => props.onAction('unstage')}
         >
@@ -2089,7 +2360,9 @@ function DesktopFileDiffActionsPill(props: {
         <WorkbenchIconButton
           testID="desktop-diff-action-discard"
           disabled={disabled()}
+          size={26}
           radius={999}
+          glass
           accessibilityLabel={t('gitView.changes.revertFileAria', { path: props.filePath })}
           onPress={() => props.onAction('discard')}
         >
@@ -2103,7 +2376,9 @@ function DesktopFileDiffActionsPill(props: {
         <WorkbenchIconButton
           testID="desktop-diff-action-stage"
           disabled={disabled()}
+          size={26}
           radius={999}
+          glass
           accessibilityLabel={t('gitView.changes.stageFileAria', { path: props.filePath })}
           onPress={() => props.onAction('stage')}
         >
@@ -2119,13 +2394,44 @@ function DesktopFileDiffActionsPill(props: {
   );
 }
 
-function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
+function sameHistoricalDiff(a: HistoricalChange | undefined, b: HistoricalChange | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.path === b.path &&
+    a.patch === b.patch &&
+    a.before === b.before &&
+    a.after === b.after &&
+    a.isBinary === b.isBinary &&
+    a.status === b.status
+  );
+}
+
+function sameDiffBodyResult(
+  prev: DesktopDiffBodyResult | undefined,
+  next: DesktopDiffBodyResult,
+): boolean {
+  if (!prev || prev.kind !== next.kind) return false;
+  if (prev.kind === 'unavailable') return true;
+  return next.kind === 'ok' && sameHistoricalDiff(prev.data, next.data);
+}
+
+function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () => boolean }) {
+  const {
+    desktopBumpGitStatus,
+    desktopCurrentDirectory,
+    desktopOpenContextTab,
+    desktopState,
+    desktopUpdateDiffTabScope,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
+  const desktopWindow = useDesktopWindowState();
   const isSingleFileView = () => props.tab.mode === 'file-diff';
   const activeScope = (): DesktopDiffScope =>
     props.tab.scope ?? (props.tab.staged ? 'staged' : 'working');
 
   const lane = createScopeLane({
+    active: props.active,
     remote: props.tab.remote ?? props.tab.turnSource?.remote,
     requireLifecycleActive: false,
   });
@@ -2173,9 +2479,11 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     lane,
     key: () => (props.tab.directory ? ['desktop-git-status', props.tab.directory] : null),
     keepPreviousData: true,
-    staleTime: 0,
-    queryFn: async ({ request }) =>
-      changesSnapshot(await request(`/api/git/status?${query(props.tab.directory)}`)),
+    staleTime: 10_000,
+    queryFn: async ({ request, previous }) => {
+      const next = changesSnapshot(await request(`/api/git/status?${query(props.tab.directory)}`));
+      return sameChangesSnapshot(previous, next) ? (previous ?? next) : next;
+    },
   });
 
   // Resolved turn snapshot list (hydrated from OpenCode V2 session/diff or V1 session/changes when needed).
@@ -2298,12 +2606,12 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
       return ['desktop-diff-body', 'git', props.tab.directory, scope, item.path];
     },
     keepPreviousData: false,
-    staleTime: 10_000,
-    queryFn: async ({ request }) => {
+    staleTime: 60_000,
+    queryFn: async ({ request, previous }) => {
       const item = untracked(activeFileItem);
       if (!item) throw new Error('diff_item_missing');
       // Same-key refetches share this read, so only a retired lane makes it stale.
-      return fetchDiffBody(
+      const next = await fetchDiffBody(
         item,
         untracked(activeScope),
         props.tab.directory,
@@ -2311,22 +2619,123 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
         request,
         () => lane.current(),
       );
+      return sameDiffBodyResult(previous, next) ? previous! : next;
     },
   });
 
   // Refresh Git status and invalidate cached Git diffs whenever gitStatusRevision bumps.
+  // Retained background diff tabs defer the refetch until they become visible again.
   let lastGitRev = untracked(desktopState.gitStatusRevision);
+  let lastRevalidateRev = untracked(desktopState.gitRevalidateRevision);
+  let pendingGitRefresh = false;
+  let pendingGitRevalidate = false;
+  let silentChecking = false;
+
+  const silentRevalidateDiff = async () => {
+    if (silentChecking || !props.tab.directory || untracked(activeScope) === 'turn') return;
+    const curLane = untracked(lane.lane);
+    if (!curLane?.current()) return;
+    silentChecking = true;
+    try {
+      const prev = untracked(statusQuery.data);
+      const since = prev?.revision ? `&since=${encodeURIComponent(prev.revision)}` : '';
+      const raw = await curLane.request(`/api/git/status?${query(props.tab.directory)}${since}`);
+      if (!curLane.current()) return;
+      if (since && record(raw).unchanged === true) return;
+      const next = changesSnapshot(raw);
+      if (sameChangesSnapshot(prev, next)) {
+        if (prev && next.revision && next.revision !== prev.revision) {
+          statusQuery.setData({ ...prev, revision: next.revision });
+        }
+        return;
+      }
+      statusQuery.setData(next);
+      queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
+      if (untracked(activeFileItem) && !untracked(inlineTurnDiff)) {
+        void bodyQuery.refetch(true);
+      }
+      desktopBumpGitStatus();
+      lastGitRev = untracked(desktopState.gitStatusRevision);
+    } catch {
+      // Preserve prior diff & status on transient background check errors.
+    } finally {
+      silentChecking = false;
+    }
+  };
+
   effect(() => {
     const rev = desktopState.gitStatusRevision();
-    if (rev === lastGitRev) return;
-    lastGitRev = rev;
-    untracked(() => {
-      void statusQuery.refetch(true);
-      if (props.tab.directory) {
-        queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
-      }
-    });
+    const visible = props.active();
+    if (rev !== lastGitRev) {
+      lastGitRev = rev;
+      pendingGitRefresh = true;
+    }
+    if (!visible) return;
+    if (pendingGitRefresh) {
+      pendingGitRefresh = false;
+      pendingGitRevalidate = false;
+      untracked(() => {
+        void statusQuery.refetch(true);
+        if (props.tab.directory) {
+          queryClient.invalidateQueries([lane.identityKey, 'desktop-diff-body', 'git', props.tab.directory]);
+        }
+      });
+      return;
+    }
+    if (pendingGitRevalidate) {
+      pendingGitRevalidate = false;
+      untracked(() => { void silentRevalidateDiff(); });
+    }
   });
+
+  effect(() => {
+    const rev = desktopState.gitRevalidateRevision();
+    if (rev === lastRevalidateRev) return;
+    lastRevalidateRev = rev;
+    if (untracked(activeScope) === 'turn') return;
+    if (untracked(props.active)) {
+      untracked(() => { void silentRevalidateDiff(); });
+    } else {
+      pendingGitRevalidate = true;
+    }
+  });
+
+  createRuntimeEvent(
+    {
+      key: 'global',
+      remote: props.tab.remote ?? props.tab.turnSource?.remote,
+      debounceMs: 200,
+      active: () => Boolean(props.tab.directory) && activeScope() !== 'turn',
+      match: event =>
+        Boolean(props.tab.directory) &&
+        matchGitRelevantRuntimeEvent(event, [props.tab.directory], props.tab.directory).matched,
+      onConnected: () => {
+        if (untracked(props.active)) void silentRevalidateDiff();
+        else pendingGitRevalidate = true;
+      },
+    },
+    () => {
+      if (untracked(props.active)) void silentRevalidateDiff();
+      else pendingGitRevalidate = true;
+    },
+  );
+
+  // Only poll from the Diff tab when the Git sidebar isn't already polling this directory.
+  const shouldDiffPoll = () => {
+    if (!props.active() || activeScope() === 'turn' || !props.tab.directory) return false;
+    if (!desktopWindow.windowFocused() || lifecycle() !== 'active') return false;
+    const sidebarPollingSameDir =
+      desktopState.contextPanelOpen() &&
+      desktopState.rightSidebarOpen() &&
+      desktopState.rightSidebarTab() === 'git' &&
+      desktopCurrentDirectory(app.projects()) === props.tab.directory;
+    return !sidebarPollingSameDir;
+  };
+  createInterval(
+    () => { void silentRevalidateDiff(); },
+    () => (shouldDiffPoll() ? desktopGitPollIntervalMs(props.tab.remote) : false),
+    { active: shouldDiffPoll },
+  );
 
   const fileActionMutation = createMutation<
     { item: DesktopDiffFileItem; action: 'stage' | 'unstage' | 'discard' },
@@ -2430,7 +2839,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
     const isUnavailable = () => !inlineTurnDiff() && bodyQuery.data()?.kind === 'unavailable';
     const isBodyLoading = () => !diff() && !isUnavailable() && bodyQuery.isFetching();
     const isBodyError = () => !diff() && !bodyQuery.isFetching() && (isUnavailable() || !!bodyQuery.error());
-    const showActions = () => scope() !== 'turn' && !isBodyLoading() && !!diff();
+    const showActions = () => scope() !== 'turn' && !isBodyLoading() && !!diff() && !isEmptyDiffContent(diff());
 
     return (
       <View style={{ flex: 1, position: 'relative', flexDirection: 'column' }}>
@@ -2455,24 +2864,17 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
           <Each of={diff() ? [diff()!] : []} key={d => d}>
             {diffAccessor => {
               const diffData = () => diffAccessor();
-              const isEmptyPatch = () =>
-                diffData().isBinary !== true &&
-                typeof diffData().patch === 'string' &&
-                !diffData().patch!.trim() &&
-                diffData().before === undefined &&
-                diffData().after === undefined;
+              const isEmptyPatch = () => isEmptyDiffContent(diffData());
               return (
                 <If
                   when={!isEmptyPatch()}
                   else={() => (
-                    <WorkbenchCenterState
-                      padding={20}
-                      text={t(
-                        scope() === 'turn'
-                          ? 'diffView.state.noLastTurnChanges'
-                          : 'diffView.state.cleanWorkingTree',
-                      )}
-                    />
+                    <If
+                      when={scope() === 'turn'}
+                      else={() => <DesktopGitCleanEmpty testID="desktop-diff-clean-empty" />}
+                    >
+                      <WorkbenchCenterState padding={20} text={t('diffView.state.noLastTurnChanges')} />
+                    </If>
                   )}
                 >
                   <DesktopNativeDiffCanvas
@@ -2486,6 +2888,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
                         : undefined
                     }
                     isTurn={scope() === 'turn'}
+                    active={props.active}
                   />
                 </If>
               );
@@ -2593,6 +2996,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
 
   effect(() => {
     if (!ui.scopePopoverOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -2869,14 +3273,12 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab }) {
         <If
           when={statusQuery.isFetching() || turnQuery.isFetching()}
           else={() => (
-            <WorkbenchCenterState
-              padding={20}
-              text={t(
-                activeScope() === 'turn'
-                  ? 'diffView.state.noLastTurnChanges'
-                  : 'diffView.state.cleanWorkingTree',
-              )}
-            />
+            <If
+              when={activeScope() === 'turn'}
+              else={() => <DesktopGitCleanEmpty testID="desktop-diff-clean-empty" />}
+            >
+              <WorkbenchCenterState padding={20} text={t('diffView.state.noLastTurnChanges')} />
+            </If>
           )}
         >
           <WorkbenchCenterState spinner />
@@ -2942,6 +3344,7 @@ function DesktopChatTabContent(props: {
   tab: Extract<DesktopContextTab, { kind: 'chat' }>;
   active: () => boolean;
 }) {
+  const { desktopState, desktopUpdateContextTabTitle } = useDesktopWindowActions();
   return (
     <View testID={`desktop-context-chat-${props.tab.target.id}`} style={{ flex: 1, minWidth: 0 }}>
       <LazyDesktopChat
@@ -2954,35 +3357,224 @@ function DesktopChatTabContent(props: {
   );
 }
 
-function normalizeBrowserUrl(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(trimmed)) {
-    return `http://${trimmed}`;
-  }
-  return `https://${trimmed}`;
+function extractHttpOrigin(raw: string): string | undefined {
+  const m = /^(https?:\/\/(?:\[[a-fA-F0-9:]+\]|[^/?#:\s]+)(?::[0-9]{1,5})?)(?:[/?#]|$)/i.exec(raw.trim());
+  return m?.[1];
 }
 
 function DesktopBrowserTabContent(props: {
-  tab: Extract<DesktopContextTab, { kind: 'browser' }>;
+  tab: DesktopBrowserContextTab;
 }) {
+  const { desktopState, desktopUpdateBrowserTabUrl } = useDesktopWindowActions();
   const p = () => desktopPalette();
-  const initialUrl = props.tab.url ? normalizeBrowserUrl(props.tab.url) : '';
+  const tabId = props.tab.id;
+  const proxyOwner = `desktop-browser-${generateId()}`;
+  const liveTab = computed(
+    () =>
+      (desktopState.contextTabs().find(
+        item => item.id === tabId && item.kind === 'browser',
+      ) as DesktopBrowserContextTab | undefined) ?? props.tab,
+  );
+  const effectiveRemote = computed(
+    () => liveTab().remote ?? desktopState.activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
+  );
+  const connKey = computed(desktopConnKey);
+  const remoteScopeKey = computed(() => desktopRemoteTargetKey(effectiveRemote()));
+
+  const initialUrl = props.tab.url ? normalizeDesktopBrowserUrl(props.tab.url) : '';
   const [browser, setBrowser] = createStore({
     addressInput: initialUrl,
     currentUrl: initialUrl,
+    resolvedSrc: '',
+    allowOrigin: undefined as string | undefined,
+    resolving: false,
     reloadNonce: 0,
+    rebindNonce: 0,
     loadError: '',
   });
 
+  let activeProxy: {
+    scopeKey: string;
+    proxyOrigin: string;
+    targetOrigin: string;
+  } | null = null;
+  let resolveSeq = 0;
+  let lastRebindNonce = 0;
+  let lastHandledTabUrl = initialUrl;
+  let lastHandledNavNonce = props.tab.navigationNonce ?? 0;
+  let navSyncedUrl = '';
+
+  const releaseProxy = () => {
+    if (!activeProxy) return;
+    activeProxy = null;
+    void native('desktop.browserProxy.release', { owner: proxyOwner }).catch(() => {});
+  };
+
+  cleanup(() => {
+    resolveSeq += 1;
+    releaseProxy();
+  });
+
+  // React to external tab navigation updates (e.g. clicking another local-service link in chat).
+  effect(() => {
+    const tab = liveTab();
+    const nextUrl = tab.url ? normalizeDesktopBrowserUrl(tab.url) : '';
+    const nextNonce = tab.navigationNonce ?? 0;
+    if (nextUrl === navSyncedUrl && nextNonce === lastHandledNavNonce) {
+      navSyncedUrl = '';
+      lastHandledTabUrl = nextUrl;
+      return;
+    }
+    if (nextUrl === lastHandledTabUrl && nextNonce === lastHandledNavNonce) return;
+    lastHandledTabUrl = nextUrl;
+    lastHandledNavNonce = nextNonce;
+    setBrowser(prev => ({
+      loadError: '',
+      addressInput: nextUrl,
+      currentUrl: nextUrl,
+      reloadNonce: prev.reloadNonce + 1,
+    }));
+  });
+
+  // Resolve target URL: local machine loopback loads directly; Relay / SSH / LAN / Remote Host
+  // loopback URLs are proxied over Host `/api/gui-network/ws` onto a local ephemeral loopback port.
+  effect(() => {
+    const displayUrl = browser.currentUrl();
+    const scope = app.runtimeScope();
+    const conn = app.connection();
+    const remote = effectiveRemote();
+    const currentScopeKey = `${connKey()}|${remoteScopeKey()}|${scope?.hostID ?? ''}|${scope?.lease ?? ''}`;
+    const rebindToken = browser.rebindNonce();
+    void browser.reloadNonce();
+
+    const seq = ++resolveSeq;
+    if (!displayUrl) {
+      releaseProxy();
+      setBrowser({ resolvedSrc: '', allowOrigin: undefined, resolving: false, loadError: '' });
+      return;
+    }
+
+    const loopback = parseLoopbackHttpUrl(displayUrl);
+    if (!loopback) {
+      releaseProxy();
+      setBrowser({
+        resolvedSrc: displayUrl,
+        allowOrigin: extractHttpOrigin(displayUrl),
+        resolving: false,
+        loadError: '',
+      });
+      return;
+    }
+
+    if (isDesktopLocalMachineConnection(conn, remote)) {
+      releaseProxy();
+      setBrowser({
+        resolvedSrc: loopback.href,
+        allowOrigin: undefined,
+        resolving: false,
+        loadError: '',
+      });
+      return;
+    }
+
+    // Fast path: reuse existing loopback proxy listener when navigating within the same origin.
+    if (
+      activeProxy &&
+      activeProxy.scopeKey === currentScopeKey &&
+      rebindToken === lastRebindNonce
+    ) {
+      const reused = mapDisplayUrlToProxyUrl(
+        loopback.href,
+        activeProxy.proxyOrigin,
+        activeProxy.targetOrigin,
+      );
+      if (reused) {
+        setBrowser({
+          resolvedSrc: reused,
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: '',
+        });
+        return;
+      }
+    }
+    lastRebindNonce = rebindToken;
+
+    if (!scope) {
+      setBrowser({
+        resolvedSrc: '',
+        allowOrigin: undefined,
+        resolving: false,
+        loadError: t('contextPanel.preview.proxyError'),
+      });
+      return;
+    }
+
+    setBrowser({ resolving: true, loadError: '' });
+    void native('desktop.browserProxy.resolve', {
+      url: loopback.href,
+      expectedHost: scope,
+      owner: proxyOwner,
+      ...(remote ? { remote } : {}),
+    })
+      .then(raw => {
+        if (seq !== resolveSeq) return;
+        const res = record(raw);
+        const mode = text(res.mode);
+        const proxyUrl = text(res.proxyUrl);
+        const proxyOrigin = text(res.proxyOrigin);
+        const targetOrigin = text(res.targetOrigin);
+        if (!proxyUrl) {
+          setBrowser({
+            resolvedSrc: '',
+            allowOrigin: undefined,
+            resolving: false,
+            loadError: t('contextPanel.preview.proxyError'),
+          });
+          return;
+        }
+        if (mode === 'proxy' && proxyOrigin && targetOrigin) {
+          activeProxy = { scopeKey: currentScopeKey, proxyOrigin, targetOrigin };
+        } else {
+          activeProxy = null;
+        }
+        setBrowser({
+          resolvedSrc: proxyUrl,
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: '',
+        });
+      })
+      .catch(() => {
+        if (seq !== resolveSeq) return;
+        activeProxy = null;
+        setBrowser({
+          resolvedSrc: '',
+          allowOrigin: undefined,
+          resolving: false,
+          loadError: t('contextPanel.preview.proxyError'),
+        });
+      });
+  });
+
   const navigate = (raw?: string) => {
-    const target = normalizeBrowserUrl(raw ?? browser.addressInput());
+    const target = normalizeDesktopBrowserUrl(raw ?? browser.addressInput());
+    lastHandledTabUrl = target;
     setBrowser(prev => ({
       loadError: '',
       addressInput: target,
       currentUrl: target,
       reloadNonce: prev.reloadNonce + 1,
+    }));
+    desktopUpdateBrowserTabUrl(tabId, target);
+  };
+
+  const reload = () => {
+    if (!browser.currentUrl()) return;
+    setBrowser(prev => ({
+      loadError: '',
+      reloadNonce: prev.reloadNonce + 1,
+      rebindNonce: prev.rebindNonce + 1,
     }));
   };
 
@@ -3001,11 +3593,7 @@ function DesktopBrowserTabContent(props: {
       >
         <WorkbenchIconButton
           accessibilityLabel={t('contextPanel.preview.actions.reload')}
-          onPress={() => {
-            if (browser.currentUrl()) {
-              setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }));
-            }
-          }}
+          onPress={reload}
         >
           <Icon name="refresh" size={13} color={p().mutedForeground} />
         </WorkbenchIconButton>
@@ -3032,8 +3620,9 @@ function DesktopBrowserTabContent(props: {
           <WorkbenchIconButton
             accessibilityLabel={t('contextPanel.preview.actions.openExternal')}
             onPress={() => {
-              const url = browser.currentUrl();
-              if (url) void openUrl(url).catch(() => {});
+              const externalUrl =
+                (activeProxy && browser.resolvedSrc()) || browser.currentUrl();
+              if (externalUrl) void openUrl(externalUrl).catch(() => {});
             }}
           >
             <Icon name="external-link" size={13} color={p().mutedForeground} />
@@ -3071,16 +3660,38 @@ function DesktopBrowserTabContent(props: {
         )}
       >
         <View style={{ flex: 1, position: 'relative' }}>
-          <Each of={[`${browser.currentUrl()}#${browser.reloadNonce()}`]} key={item => item}>
-            {() => (
-              <WebView
-                src={browser.currentUrl()}
-                style={{ flex: 1, width: '100%', height: '100%' }}
-                onError={() => setBrowser('loadError', t('common.unavailable'))}
-              />
-            )}
-          </Each>
-          <If when={!!browser.loadError()}>
+          <If when={browser.resolving()}>
+            <WorkbenchCenterState spinner text={t('contextPanel.preview.loading')} />
+          </If>
+          <If when={!browser.resolving() && !!browser.resolvedSrc()}>
+            <Each of={[`${browser.resolvedSrc()}#${browser.reloadNonce()}`]} key={item => item}>
+              {() => (
+                <WebView
+                  src={browser.resolvedSrc()}
+                  allowOrigin={browser.allowOrigin()}
+                  style={{ flex: 1, width: '100%', height: '100%' }}
+                  onNavigationStateChange={e => {
+                    if (!e.url) return;
+                    const mapped = activeProxy
+                      ? mapBrowserProxyUrlToDisplay(
+                          e.url,
+                          activeProxy.proxyOrigin,
+                          activeProxy.targetOrigin,
+                        )
+                      : null;
+                    const display = mapped ?? (activeProxy ? null : e.url);
+                    if (display && display !== untracked(browser.addressInput)) {
+                      navSyncedUrl = display;
+                      setBrowser('addressInput', display);
+                      desktopUpdateBrowserTabUrl(tabId, display);
+                    }
+                  }}
+                  onError={() => setBrowser('loadError', t('common.unavailable'))}
+                />
+              )}
+            </Each>
+          </If>
+          <If when={!browser.resolving() && !!browser.loadError()}>
             <View
               style={{
                 position: 'absolute',
@@ -3095,7 +3706,7 @@ function DesktopBrowserTabContent(props: {
                 testID="desktop-browser-preview-error"
                 message={browser.loadError()}
                 retryLabel={t('contextPanel.preview.actions.retry')}
-                onRetry={() => setBrowser(prev => ({ loadError: '', reloadNonce: prev.reloadNonce + 1 }))}
+                onRetry={reload}
               />
             </View>
           </If>
@@ -3114,17 +3725,44 @@ const TAB_KIND_ICON = {
 } as const;
 
 export function DesktopWorkbench() {
+  const {
+    desktopCloseContextTab,
+    desktopCurrentDirectory,
+    desktopOpenContextTab,
+    desktopOpenRightSidebar,
+    desktopSelectContextTab,
+    desktopState,
+    schedulePersistDesktopLayout,
+  } = useDesktopWindowActions();
+  const windows = platform.os === 'windows';
   const p = () => desktopPalette();
   const ownerWindowId = useDesktopWindowState().windowId;
   const connKey = computed(desktopConnKey);
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
+  const activeRemote = computed(() => desktopState.activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote);
+  const remoteScopeKey = computed(() => desktopRemoteTargetKey(activeRemote()));
   const tabs = () => desktopState.contextTabs();
   const activeTab = computed(() => {
     const id = desktopState.activeContextTabId();
     return tabs().find(item => item.id === id) ?? tabs().at(-1) ?? null;
   });
-  const showDocPane = () => activeTab() !== null;
-  const showRightRail = () => desktopState.rightSidebarOpen();
+  // When the outer workbench panel is closed (`!contextPanelOpen`), keep the last inner
+  // split visibility frozen so closing/reopening the panel across session switches does not
+  // toggle inner `ResizablePanel`s to `display: none` and trigger full DiffView re-layouts.
+  const lastOpenShowDocPane = signal(untracked(() => activeTab() !== null));
+  const lastOpenShowRightRail = signal(untracked(() => desktopState.rightSidebarOpen()));
+  effect(() => {
+    if (!desktopState.contextPanelOpen()) return;
+    const nextDoc = activeTab() !== null;
+    const nextRail = desktopState.rightSidebarOpen();
+    untracked(() => {
+      if (lastOpenShowDocPane() !== nextDoc) lastOpenShowDocPane.set(nextDoc);
+      if (lastOpenShowRightRail() !== nextRail) lastOpenShowRightRail.set(nextRail);
+    });
+  });
+  const showDocPane = () => (desktopState.contextPanelOpen() ? activeTab() !== null : lastOpenShowDocPane());
+  const showRightRail = () =>
+    desktopState.contextPanelOpen() ? desktopState.rightSidebarOpen() : lastOpenShowRightRail();
   const filesMounted = signal(untracked(desktopState.rightSidebarTab) === 'files');
   const gitMounted = signal(untracked(desktopState.rightSidebarTab) === 'git');
   effect(() => {
@@ -3132,6 +3770,56 @@ export function DesktopWorkbench() {
     if (tab === 'files' && !untracked(filesMounted)) filesMounted.set(true);
     else if (tab === 'git' && !untracked(gitMounted)) gitMounted.set(true);
   });
+
+  // Bounded LRU warm pool for diff/file workbench tabs across session switches so
+  // switching sessions does not tear down and re-parse native DiffView/Editor subtrees.
+  const retainedTabsPool = signal<DesktopRetainedWorkbenchTabPoolState>(
+    untracked(() =>
+      reconcileDesktopRetainedWorkbenchTabs(
+        EMPTY_DESKTOP_RETAINED_WORKBENCH_TAB_POOL,
+        desktopState.contextTabs(),
+        activeTab()?.id ?? null,
+        DESKTOP_RETAINED_WORKBENCH_INACTIVE_MAX,
+      ),
+    ),
+  );
+  const retainedTabEntries = computed(() => retainedTabsPool().rendered);
+  let lastPoolConnKey = untracked(connKey);
+  let lastPoolActiveId: string | null = untracked(() => activeTab()?.id ?? null);
+  effect(() => {
+    const nextConn = connKey();
+    const currentTabs = tabs();
+    const nextActiveId = activeTab()?.id ?? null;
+    untracked(() => {
+      const base =
+        nextConn !== lastPoolConnKey
+          ? EMPTY_DESKTOP_RETAINED_WORKBENCH_TAB_POOL
+          : retainedTabsPool();
+      lastPoolConnKey = nextConn;
+      const nextPool = reconcileDesktopRetainedWorkbenchTabs(
+        base,
+        currentTabs,
+        lastPoolActiveId,
+        DESKTOP_RETAINED_WORKBENCH_INACTIVE_MAX,
+      );
+      lastPoolActiveId = nextActiveId;
+      if (nextPool !== retainedTabsPool()) retainedTabsPool.set(nextPool);
+    });
+  });
+  cleanup(
+    registerDesktopLifecycleHooks({
+      onContextTabClose: (windowId, tabId) => {
+        if (windowId !== ownerWindowId) return;
+        const prev = untracked(retainedTabsPool);
+        const next = evictDesktopRetainedWorkbenchTab(prev, tabId);
+        if (next !== prev) retainedTabsPool.set(next);
+      },
+      onHostReset: windowId => {
+        if (windowId !== ownerWindowId) return;
+        retainedTabsPool.set(EMPTY_DESKTOP_RETAINED_WORKBENCH_TAB_POOL);
+      },
+    }),
+  );
 
   return (
     <View
@@ -3141,7 +3829,7 @@ export function DesktopWorkbench() {
       style={{
         flex: 1,
         height: '100%',
-        paddingTop: 6,
+        paddingTop: windows ? DESKTOP_GEOMETRY.headerHeight + 6 : 6,
         paddingBottom: 8,
         paddingLeft: 4,
         paddingRight: 8,
@@ -3157,12 +3845,12 @@ export function DesktopWorkbench() {
         }}
       >
         <View
-          desktop={{ windowDrag: true }}
+          desktop={{ windowDrag: !windows }}
           style={{
             height: 36,
             flexShrink: 0,
             paddingLeft:
-              desktopState.contextPanelExpanded() && !desktopState.sidebarOpen()
+              !windows && desktopState.contextPanelExpanded() && !desktopState.sidebarOpen()
                 ? desktopLeftControlsClearance()
                 : 8,
             paddingRight: 8,
@@ -3195,7 +3883,7 @@ export function DesktopWorkbench() {
                     >
                       <Button
                         style={{ flexDirection: 'row', alignItems: 'center', gap: 5, ...DESKTOP_BTN_TRANSITION }}
-                        onPress={() => desktopState.activeContextTabId.set(tab().id)}
+                        onPress={() => desktopSelectContextTab(tab().id)}
                       >
                         <If
                           when={tab().kind === 'file'}
@@ -3315,8 +4003,8 @@ export function DesktopWorkbench() {
                 justifyContent: 'center',
                 ...desktopSpringTransition(),
               }}
-              hoverStyle={desktopCloseButtonHoverStyle(false)}
-              activeStyle={DESKTOP_CLOSE_ACTIVE_STYLE}
+              hoverStyle={windows ? { backgroundColor: p().hover } : desktopCloseButtonHoverStyle(false)}
+              activeStyle={windows ? DESKTOP_SOLID_ACTIVE_STYLE : DESKTOP_CLOSE_ACTIVE_STYLE}
               onPress={() => {
                 dismissDesktopSelection();
                 batch(() => {
@@ -3326,10 +4014,8 @@ export function DesktopWorkbench() {
                 schedulePersistDesktopLayout();
               }}
             >
-              <Icon name="close" size={14} color={p().mutedForeground} />
+              <Icon name={windows ? 'layout-right' : 'close'} size={14} color={p().mutedForeground} />
             </Button>
-
-            <DesktopWindowsWindowControls visible />
           </View>
         </View>
 
@@ -3341,13 +4027,47 @@ export function DesktopWorkbench() {
             handleThumbClass={DESKTOP_SPLIT_THUMB_CLASS}
           >
             <ResizablePanel visible={showDocPane()} minSize={240}>
-              <View style={{ flex: 1 }}>
-                <Each of={tabs()} key={tab => `${connKey()}:${tab.id}`}>
+              <View style={{ flex: 1, position: 'relative' }}>
+                <Each of={retainedTabEntries()} key={tab => `${connKey()}:${tab.id}`}>
                   {tabAccessor => {
                     const tab = () => tabAccessor();
-                    const selected = () => activeTab()?.id === tab().id;
+                    const selected = () => desktopState.contextPanelOpen() && activeTab()?.id === tab().id;
+                    let lastW = 0;
+                    let lastH = 0;
                     return (
-                      <View style={{ flex: 1, display: selected() ? 'flex' : 'none' }}>
+                      <View
+                        accessibilityElementsHidden={!selected()}
+                        onLayout={e => {
+                          if (untracked(selected) && e.bounds.size.width > 0 && e.bounds.size.height > 0) {
+                            lastW = e.bounds.size.width;
+                            lastH = e.bounds.size.height;
+                          }
+                        }}
+                        style={
+                          selected()
+                            ? {
+                                position: 'absolute',
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                bottom: 0,
+                                visibility: 'visible',
+                                zIndex: 1,
+                                pointerEvents: 'auto',
+                              }
+                            : {
+                                position: 'absolute',
+                                top: 0,
+                                left: 0,
+                                ...(lastW > 0 && lastH > 0
+                                  ? { width: lastW, height: lastH }
+                                  : { right: 0, bottom: 0 }),
+                                visibility: 'hidden',
+                                zIndex: 0,
+                                pointerEvents: 'none',
+                              }
+                        }
+                      >
                         <If when={tab().kind === 'file'}>
                           <DesktopFileTabContent
                             tab={tab() as Extract<DesktopContextTab, { kind: 'file' }>}
@@ -3355,7 +4075,10 @@ export function DesktopWorkbench() {
                           />
                         </If>
                         <If when={tab().kind === 'diff'}>
-                          <DesktopDiffTabContent tab={tab() as Extract<DesktopContextTab, { kind: 'diff' }>} />
+                          <DesktopDiffTabContent
+                            tab={tab() as Extract<DesktopContextTab, { kind: 'diff' }>}
+                            active={selected}
+                          />
                         </If>
                         <If when={tab().kind === 'context'}>
                           <DesktopContextUsagePane
@@ -3418,14 +4141,22 @@ export function DesktopWorkbench() {
               >
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'files' ? 'flex' : 'none' }}>
                   <If when={filesMounted()}>
-                    <Each of={[connKey()]} key={k => k}>
-                      {() => <DesktopFilesTreePane directory={directory()} />}
+                    <Each of={[`${connKey()}:${remoteScopeKey()}`]} key={k => k}>
+                      {() => <DesktopFilesTreePane directory={directory()} remote={activeRemote()} />}
                     </Each>
                   </If>
                 </View>
                 <View style={{ flex: 1, display: desktopState.rightSidebarTab() === 'git' ? 'flex' : 'none' }}>
                   <If when={gitMounted()}>
-                    <DesktopGitSidebarPane directory={directory()} />
+                    <DesktopGitSidebarPane
+                      directory={directory()}
+                      remote={activeRemote()}
+                      visible={() =>
+                        desktopState.contextPanelOpen() &&
+                        desktopState.rightSidebarOpen() &&
+                        desktopState.rightSidebarTab() === 'git'
+                      }
+                    />
                   </If>
                 </View>
               </View>

@@ -33,6 +33,55 @@ vi.mock('./confirm-dialog', () => ({ showNativeConfirm: vi.fn() }));
 const deferred = () => { let resolve!: (value: unknown) => void; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const task = (id = 't /', projectId = 'p /', enabled = true) => ({ projectId, task: { id, name: id, enabled, schedule: { kind: 'daily', time: '09:00' }, execution: { prompt: 'Review', providerID: 'test', modelID: 'test' }, state: {} } });
 const run = (id = 'newest') => ({ id, projectId: 'p /', taskId: 't /', taskName: 'Daily', trigger: 'manual', status: 'success', sessionId: 'session', directory: '/old-worktree', error: null, startedAt: 1000, finishedAt: 2000, durationMs: 1000 });
+it('describes assistant, session, plugin, model, github and truncated trace entries for at-a-glance cards', async () => {
+  const { describeRunTrace } = await import('./schedules-script');
+  const data = {
+    ...run(),
+    trigger: 'manual' as const,
+    status: 'success' as const,
+    trace: [
+      { seq: 1, line: 1, name: 'models.match', ok: true, args: '["auto deepseek flash"]', result: '{"providerID":"magpie","modelID":"auto-deepseek-flash"}', startedAt: 1000, durationMs: 12 },
+      { seq: 2, line: 2, name: 'sessions.create', ok: true, args: '[{"project":"p /","prompt":"Check CI logs","model":{"providerID":"magpie","modelID":"auto-deepseek-flash"}}]', result: '{"sessionID":"ses_1","directory":"/workspace/project","reused":false,"status":"idle","outputSummary":"All tests green"}', startedAt: 1012, durationMs: 420 },
+      { seq: 3, line: 3, name: 'sessions.prompt', ok: true, args: '["ses_1","Follow up very long prompt without closing quote', result: '{"status":"idle"}', startedAt: 1432, durationMs: 120 },
+      { seq: 4, line: 4, name: 'assistants.send', ok: true, args: '["ast_1","Say hi every morning"]', result: '{"replied":true,"text":"Hi there!"}', startedAt: 1552, durationMs: 80 },
+      { seq: 5, line: 5, name: 'assistants.send', ok: true, args: '["ast_1","Background check"]', result: '{"replied":false}', startedAt: 1632, durationMs: 60 },
+      { seq: 6, line: 6, name: 'plugins.wecom.send', ok: true, args: '[{"chatId":"ops","text":"CI fixed"}]', result: '[redacted]', startedAt: 1692, durationMs: 45 },
+      { seq: 7, line: 7, name: 'github.issues.list', ok: true, args: '[{"project":"p /"}]', result: '{"items":[{"title":"Fix startup crash"},{"title":"Add docs"}]}', startedAt: 1737, durationMs: 90 },
+    ],
+  };
+  const steps = describeRunTrace(data, {
+    projects: [{ id: 'p /', name: 'Yuri Repo', path: '/workspace/project' }],
+    assistants: [{ id: 'ast_1', name: 'Morning Bot', effectiveWorkspacePath: '/bot' }],
+  });
+  expect(steps[0]?.summary).toMatchObject({ kind: 'model', icon: 'sparkling', target: 'auto-deepseek-flash' });
+  expect(steps[0]?.summary.details[0]?.value).toBe('auto deepseek flash → magpie/auto-deepseek-flash');
+  expect(steps[1]?.summary).toMatchObject({ kind: 'session', icon: 'chat-new', target: 'Yuri Repo', meta: 'magpie/auto-deepseek-flash' });
+  expect(steps[1]?.summary.details.map(d => d.value)).toEqual(['Check CI logs', 'All tests green']);
+  expect(steps[1]?.summary.action?.target).toMatchObject({ kind: 'session', id: 'ses_1', directory: '/workspace/project' });
+  expect(steps[2]?.summary).toMatchObject({ kind: 'session', target: 'Yuri Repo' });
+  expect(steps[2]?.summary.details[0]?.value).toBe('Follow up very long prompt without closing quote…');
+  expect(steps[2]?.summary.action).toBeUndefined();
+  expect(steps[3]?.summary).toMatchObject({ kind: 'assistant', icon: 'ai-agent', target: 'Morning Bot' });
+  expect(steps[3]?.summary.details.map(d => d.value)).toEqual(['Say hi every morning', 'Hi there!']);
+  expect(steps[3]?.summary.action?.target).toEqual({ kind: 'assistant', id: 'ast_1', title: 'Morning Bot', directory: '/bot' });
+  expect(steps[4]?.summary.details[1]?.value).toBe('sessions.scheduledTasks.script.run.outcome.silent');
+  expect(steps[5]?.summary).toMatchObject({ kind: 'plugin', icon: 'plug', target: 'wecom · send' });
+  expect(steps[5]?.summary.details.map(d => d.value)).toEqual(['text: CI fixed · chatId: ops', 'sessions.scheduledTasks.script.run.outcome.redacted']);
+  expect(steps[6]?.summary).toMatchObject({ kind: 'github', icon: 'github', target: 'Yuri Repo' });
+  expect(steps[6]?.summary.details[0]?.value).toContain('Fix startup crash');
+});
+
+it('plots concurrent calls on the same clock and omits bars when legacy timestamps are missing', async () => {
+  const { runTimeline } = await import('./schedules-script');
+  const first = { seq: 1, line: 1, name: 'sessions.create', ok: true, args: '[]', startedAt: 1100, durationMs: 500 };
+  const second = { ...first, seq: 2, startedAt: 1200, durationMs: 300 };
+  const data = { ...run(), trigger: 'manual' as const, status: 'success' as const };
+  expect(runTimeline({ ...data, trace: [first, second] }).map(step => step.bar)).toEqual([
+    { left: '10%', width: '50%' }, { left: '20%', width: '30%' },
+  ]);
+  expect(runTimeline({ ...data, trace: [{ ...first, startedAt: NaN }] })[0]?.bar).toBeNull();
+});
+
 beforeEach(async () => {
   vi.resetModules(); harness.request.mockReset(); harness.cleanups = [];
   const state = await import('./state');
@@ -44,6 +93,29 @@ beforeEach(async () => {
 afterEach(() => { harness.cleanups.forEach(stop => stop()); });
 
 describe('scheduled task catalog native authority', () => {
+  it('opens a global task by the full identity and scopes its mutation to the empty project', async () => {
+    const { createScheduledCatalog, findScheduledTask } = await import('./schedules-state');
+    const global = { projectId: '', task: { ...task().task, execution: { kind: 'script', source: 'return 1' } } };
+    const catalog = createScheduledCatalog();
+    harness.request.mockResolvedValueOnce({ tasks: [task(), global], failedProjectIds: [] });
+    await catalog.load();
+    expect(findScheduledTask({ projectId: '', taskId: 't /' })).toEqual(global);
+    harness.request.mockResolvedValueOnce({ tasks: [{ ...global.task, enabled: false }] });
+    await catalog.mutate(global, 'toggle');
+    expect(harness.request).toHaveBeenLastCalledWith('/api/yuri/scheduled-tasks/t%20%2F?projectId=', 'PATCH', { task: { id: 't /', enabled: false } });
+    expect(harness.app.tasks().find(row => row.projectId === 'p /')).toEqual(task());
+  });
+
+  it('shares an in-flight catalog read between list and detail', async () => {
+    const { createScheduledCatalog } = await import('./schedules-state');
+    const pending = deferred();
+    harness.request.mockReturnValueOnce(pending.promise);
+    const reads = [createScheduledCatalog().revalidate(), createScheduledCatalog().revalidate()];
+    pending.resolve({ tasks: [task('live')], failedProjectIds: [] });
+    await Promise.all(reads);
+    expect(harness.request).toHaveBeenCalledTimes(1);
+    expect(harness.app.tasks()).toEqual([task('live')]);
+  });
   it('uses the Web enabled-first/name order without mutating authority or ordering by task id', async () => {
     const { sortScheduledTasks } = await import('./schedules-state');
     const source = [task('z', 'p /', false), task('later-id'), task('earlier-id')];
@@ -182,6 +254,76 @@ describe('scheduled task catalog native authority', () => {
 });
 
 describe('scheduled run history native paging', () => {
+  it('accepts global script runs and folds only adjacent skips of the same task and reason', async () => {
+    const { createScheduledHistory } = await import('./schedules-state');
+    const { foldRuns } = await import('./schedules-script');
+    const history = createScheduledHistory({ projectId: '', taskId: 't /' });
+    const script = (id: string, status: string, skipReason: string | null) => ({ ...run(id), projectId: '', status, skipReason });
+    harness.request.mockResolvedValueOnce({ runs: [script('one', 'skipped', 'quiet'), script('two', 'skipped', 'quiet'), script('three', 'cancelled', null), script('four', 'skipped', 'quiet')], nextCursor: null, complete: true });
+    await history.load();
+    expect(harness.request).toHaveBeenCalledWith('/api/yuri/scheduled-task-runs?limit=20&projectId=&taskId=t%20%2F');
+    expect(foldRuns(history.runs()).map(g => g.runs.map(r => r.id))).toEqual([['one', 'two'], ['three'], ['four']]);
+  });
+
+  it('maps structured run errors to designed copy and keeps the useful message', async () => {
+    const { scriptErrorInfo } = await import('./schedules-script');
+    const failed = (errorCode: string, error: string, errorLine: number | null = null) =>
+      ({ ...run(), projectId: '', status: 'error', caller: { kind: 'user' }, errorCode, errorLine, error }) as never;
+    expect(scriptErrorInfo(failed('session_failed', 'tool crashed'))).toMatchObject({ code: 'session_failed', detail: 'tool crashed' });
+    expect(scriptErrorInfo(failed('script_error', 'boom (line 7)', 7))).toMatchObject({ code: 'script_error', line: 7, detail: 'boom' });
+    const start = scriptErrorInfo(failed('start_failed', 'raw upstream text'));
+    expect(start).toMatchObject({ code: 'upstream_error' });
+    expect(start).not.toHaveProperty('detail');
+    expect(scriptErrorInfo(failed('timeout', 'schedule run timed out'))).toMatchObject({ code: 'timeout' });
+  });
+
+  it('runs unsaved source once, cancels by id, and reads the final outcome', async () => {
+    const { createScriptDryRun } = await import('./schedules-script');
+    const live = { ...run(), projectId: '', taskId: '', status: 'running', trigger: 'adhoc', finishedAt: null, durationMs: null };
+    const done = { ...live, status: 'cancelled', finishedAt: 2000, durationMs: 1000, logs: 'done', sourceSnapshot: 'return 1' };
+    const pending = deferred();
+    harness.request.mockResolvedValueOnce({ run: live }).mockResolvedValueOnce({ cancelled: true }).mockReturnValueOnce(pending.promise);
+    let visible = true;
+    const test = createScriptDryRun({ request: harness.request, current: () => true, active: () => visible });
+    await test.start('return 1', 'Test');
+    await test.start('do not submit twice');
+    visible = false;
+    await test.refresh();
+    expect(harness.request).toHaveBeenCalledExactlyOnceWith('/api/yuri/scripts/run', 'POST', { source: 'return 1', name: 'Test' });
+    visible = true;
+    await test.cancel();
+    expect(harness.request).toHaveBeenLastCalledWith('/api/yuri/scripts/runs/newest/cancel', 'POST');
+    const reads = [test.refresh(), test.refresh()];
+    pending.resolve({ run: done });
+    await Promise.all(reads);
+    await test.refresh();
+    expect(harness.request).toHaveBeenCalledTimes(3);
+    expect(test.run()).toEqual(done);
+    expect(test.phase()).toBe('done');
+  });
+
+  it('generates readable templates using models.match, avoiding @default/PROJECT_ID and status===failed boilerplate', async () => {
+    const { newScriptTemplate } = await import('./schedules-script');
+    const projectTpl = newScriptTemplate('prj_1', '', '', 'Yuri Repo');
+    expect(projectTpl).toContain('modelMatchComment');
+    expect(projectTpl).toContain('"prj_1", // Yuri Repo');
+    expect(projectTpl).not.toContain('models.pick');
+    expect(projectTpl).not.toContain('@default');
+    expect(projectTpl).not.toContain("status === 'failed'");
+
+    const withModel = newScriptTemplate('prj_1', '', 'auto deepseek flash', 'Yuri Repo');
+    expect(withModel).toContain('yuri.models.match("auto deepseek flash")');
+    expect(withModel).toContain('  model,');
+
+    const globalTpl = newScriptTemplate('');
+    expect(globalTpl).toContain('globalHint');
+    expect(globalTpl).toContain('modelMatchComment');
+    expect(globalTpl).toContain('yuri.projects.list()');
+    expect(globalTpl).not.toContain('PROJECT_ID');
+    expect(globalTpl).not.toContain('models.pick');
+    expect(globalTpl).not.toContain("status === 'failed'");
+  });
+
   it('paginates global history with opaque encoded cursor, stable order and deduplication', async () => {
     const { createScheduledHistory } = await import('./schedules-state'); const history = createScheduledHistory();
     harness.request.mockResolvedValueOnce({ runs: [run()], nextCursor: 'opaque+/=', complete: false }); await history.load();

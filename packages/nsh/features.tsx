@@ -1,6 +1,9 @@
+import { unique } from 'radashi';
+import { errMsg } from './model';
 import { cleanup, computed, effect, lifecycle, locale, platform, Scroll, signal, Text, View, type JSX } from "nsh";
-import { AlertDialog, Button, TimeField } from "nsh/base";
+import { Button, TimeField } from "nsh/base";
 import { showNativeConfirm } from './confirm-dialog';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { NavPage } from './navigation-page';
 import { NativeDatePicker as DatePicker } from './native-date-picker';
 import { language, t } from "./i18n";
@@ -10,12 +13,13 @@ import { app, captureHostRequest, epoch, refresh } from "./state";
 import { createActive, createConfirmAction, createForm, createStore } from './kit';
 import { admitAssistantMutation } from "./assistants-core";
 import { AssistantAvatarPicker } from "./assistants-avatar";
-import { noteScheduledCatalogWrite } from "./schedules-state";
+import { isScriptTask, noteScheduledCatalogWrite, taskPaths } from "./schedules-state";
+import { newScriptTemplate } from './schedules-script';
+import { ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning, ScheduleDryRun } from './schedules-script-ui';
 import { CRON_EXAMPLES, cronPreview, isValidCronExpression, type CronPreview } from "./features-cron";
 import { foundationCronPreview } from "./features-schedule-date";
 import { readBotCreationDefaults, type BotDefaultSelection } from './features-bot-defaults';
-import { taskEditorDirectory, taskEditorProject, taskEditorSelection, type TaskEditorCreationContext } from './task-editor-defaults';
-import { TaskEditorPrompt } from './task-editor-prompt';
+import { taskEditorProject, type TaskEditorCreationContext } from './task-editor-defaults';
 import { FeaturesModelPicker } from './features-model-picker';
 import { rawModelVariants } from './chat-models-helpers';
 import { openFeatureReceipt, type FeatureOperation } from './features-receipt';
@@ -33,7 +37,6 @@ const isDesktop = () => platform?.desktop === true;
 const scheduleKinds = ['daily', 'weekly', 'once', 'cron'] as const;
 const weekdayShortKeys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
-const errMsg = (e: unknown) => e instanceof Error ? e.message : String(e);
 const badEnvelope = (v: Row) => v.ok === false || v.failed === true || v.partial === true;
 const activeLocale = () => language() === 'system' ? locale() : language();
 const requireTrue = (cond: unknown, key: Key) => { if (!cond) throw new Error(t(key)); };
@@ -126,6 +129,13 @@ function editorState(onDone: () => void, identity: string, active: () => boolean
       setSt('notice', label); await finish();
     },
     recover: async () => { assertCurrent(); if (st.uncertain() && reconcile) await reconcile(); },
+    discardUncertain: async () => {
+      if (st.busy() || !st.uncertain() || st.committed()) return;
+      await perform(async () => {
+        if (!(await confirmChoice(t('filesView.unsaved.title'), t('sessions.scheduledTasks.workspace.confirm.discardChanges'), t('filesView.unsaved.discard'), 'discard', true))) return;
+        assertCurrent(); await journal.clear(); assertCurrent(); reconcile = undefined; setSt({ uncertain: false, error: '' });
+      });
+    },
   };
 }
 
@@ -157,9 +167,10 @@ function editorSaveButton(state: EditorState, opts: { testID: string; saveLabel:
 
 function Feedback(props: { state: EditorState }) {
   const uncertain = () => props.state.uncertain() && !props.state.busy();
+  const uncertainTitle = () => t('chat.questionDelegate.uncertain');
   return <>
     <SettingsFeedback state={{ error: () => uncertain() ? '' : props.state.error(), notice: () => uncertain() ? '' : props.state.notice() }} />
-    <SettingsErrorToast testID="features-write-uncertain" title={uncertain() && t('chat.questionDelegate.uncertain')} description={props.state.error()} />
+    <SettingsErrorToast testID="features-write-uncertain" title={uncertain() && uncertainTitle()} description={props.state.error() === uncertainTitle() ? '' : props.state.error()} />
   </>;
 }
 
@@ -322,11 +333,12 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
       </SettingsGroup>
       <SettingsField label={t("assistants.settings.workspace")} description={t("assistants.settings.workspaceChangeHint")} descriptionPlacement="outside"><SettingsSelect label={t("assistants.settings.workspace")} value={f.workspace()} items={projectItems()} searchable disabled={disabled()} onChange={v => { form.setField('workspace', v); void c.load(directory()); }} /></SettingsField>
       {props.children}
-      <If when={(props.footerActions?.length ?? 0) > 0 || (!!meta.botID() && !state.committed())}>
+      <If when={(props.footerActions?.length ?? 0) > 0 || (!!meta.botID() && !state.committed()) || (state.uncertain() && !state.committed())}>
         <SettingsGroup testID="features-bot-actions">
           <Each of={props.footerActions ?? []} key={i => i.id}>{(i, idx) => <SettingsActionRow testID={i().testID} label={i().label} tone={i().tone} separated={idx() > 0} disabled={i().disabled} onPress={i().onPress} />}</Each>
+          <If when={state.uncertain() && !state.committed()}><SettingsActionRow testID="features-uncertain-discard" label={t("filesView.unsaved.discard")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0} disabled={state.busy()} onPress={() => { void state.discardUncertain(); }} /></If>
           <If when={!!meta.botID() && !state.committed() && !!state.error() && !state.uncertain()}><SettingsActionRow label={t("chat.questionDelegate.refreshStatus")} tone="accent" separated={(props.footerActions?.length ?? 0) > 0} disabled={state.busy()} onPress={() => { void reloadRevision(); }} /></If>
-          <If when={!!meta.botID() && !state.committed()}><SettingsActionRow testID="features-bot-delete" label={t("assistants.settings.delete")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0 || (!!state.error() && !state.uncertain())} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
+          <If when={!!meta.botID() && !state.committed()}><SettingsActionRow testID="features-bot-delete" label={t("assistants.settings.delete")} tone="destructive" separated={(props.footerActions?.length ?? 0) > 0 || state.uncertain() || (!!state.error() && !state.uncertain())} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
         </SettingsGroup>
       </If>
     </Scroll>
@@ -335,12 +347,21 @@ export function BotEditor(props: { bot?: Row; onDone: () => void; children?: JSX
   </NavPage>;
 }
 
-export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingDescription?: string; creationContext?: TaskEditorCreationContext; active?: boolean; onOpenSession?: (target: ChatTarget) => void; onOpenHistory?: (identity: { projectId: string; taskId: string }) => void }) {
+type TaskEditorProps = { item?: Row; onDone: () => void; syncPendingDescription?: string; creationContext?: TaskEditorCreationContext; active?: boolean; onOpenSession?: (target: ChatTarget) => void; onOpenHistory?: (identity: { projectId: string; taskId: string }) => void };
+
+export function TaskEditor(props: TaskEditorProps) {
+  if (props.item && !isScriptTask(props.item)) return <NavPage title={text(record(props.item.task).name)} onBackPress={props.onDone}>
+    <Text class="p-4 text-sm text-muted-foreground">{t('sessions.scheduledTasks.script.legacy.readOnly')}</Text>
+  </NavPage>;
   const state = editorState(props.onDone, `task:${text(props.item?.projectId)}:${text(record(props.item?.task).id) || 'new'}`, () => props.active !== false);
   const task = record(props.item?.task), schedule = record(task.schedule), execution = record(task.execution);
   const taskID = signal(text(task.id)), taskAuthority = signal(task), historyOpen = signal(false), historyMounted = signal(false);
   const creationID = `task_${id()}`, capturedHost = app.connection()?.id || '';
-  const creationContext = props.creationContext && { ...props.creationContext, selection: { ...props.creationContext.selection }, ...(props.creationContext.commandContext ? { commandContext: { ...props.creationContext.commandContext } } : {}) };
+  const projectId = taskEditorProject(props.item, props.creationContext, app.projects());
+  const projectNameFor = (pid: string) => app.projects().find(p => p.id === pid)?.name ?? '';
+  const selected = props.creationContext?.selection;
+  const preferredModel = selected?.modelID ? selected.modelID.replace(/[-_]+/g, ' ') : '';
+  let starter = props.item ? '' : newScriptTemplate(projectId, '', preferredModel, projectNameFor(projectId));
   const [cal, setCal] = createStore({ weekPreference: null as EditorWeekPreference | null, error: '', nextPreview: null as CronPreview | null, previewLoading: false });
   const appearance = () => { const v = nativeAppearance.current(); return v?.sourceHost && v.sourceHost.hostID !== capturedHost ? null : v; };
   const calendarPreferences = computed(() => editorCalendarPreferences(appearance(), activeLocale(), cal.weekPreference()));
@@ -352,16 +373,15 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   };
 
   const today = new Date(), rawTimes = Array.isArray(schedule.times) ? schedule.times : [schedule.time];
-  const validTimes = [...new Set(rawTimes.filter((v): v is string => typeof v === 'string' && timePattern.test(v)))].sort(), initialTimes = validTimes.length ? validTimes : ['09:00'];
+  const validTimes = unique(rawTimes.filter((v): v is string => typeof v === 'string' && timePattern.test(v))).sort(), initialTimes = validTimes.length ? validTimes : ['09:00'];
   const form = createForm({
-    projectID: taskEditorProject(props.item, creationContext, app.projects()), name: text(task.name), prompt: text(execution.prompt), enabled: task.enabled !== false, goalEnabled: execution.goalEnabled === true,
+    projectID: projectId, name: text(task.name), source: props.item ? text(execution.source) : starter, enabled: task.enabled !== false,
     kind: text(schedule.kind) || "daily", timezone: text(schedule.timezone) || new Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     times: initialTimes, time: text(schedule.time) || initialTimes[0] || "09:00", date: text(schedule.date) || localEditorDate(today), cron: text(schedule.cron),
     weekdays: Array.isArray(schedule.weekdays) ? schedule.weekdays.filter((v): v is number => typeof v === "number") : [1],
   });
-  const f = form.values, c = modelCatalog(state, { ...execution, ...taskEditorSelection(props.item, creationContext) });
-  const draft = () => ({ ...form.peek(), providerID: c.providerID(), modelID: c.modelID(), agent: c.agent(), variant: c.variant() });
-  const navigation = editorNavigation(state, props.onDone, () => ({ projectID: f.projectID(), name: f.name(), prompt: f.prompt(), enabled: f.enabled(), goalEnabled: f.goalEnabled(), kind: f.kind(), timezone: f.timezone(), times: f.times(), time: f.time(), date: f.date(), cron: f.cron(), weekdays: f.weekdays(), providerID: c.providerID(), modelID: c.modelID(), agent: c.agent(), variant: c.variant() }));
+  const f = form.values, draft = form.peek;
+  const navigation = editorNavigation(state, props.onDone, () => ({ projectID: f.projectID(), name: f.name(), source: f.source(), enabled: f.enabled(), kind: f.kind(), timezone: f.timezone(), times: f.times(), time: f.time(), date: f.date(), cron: f.cron(), weekdays: f.weekdays() }));
   const cronValidation = computed(() => f.cron().trim() ? isValidCronExpression(f.cron()) : null);
   let previewSeq = 0;
   effect(() => {
@@ -378,25 +398,25 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   });
 
   const formattedRuns = computed(() => { const r = cal.nextPreview(); return r?.ok ? r.formatted : []; });
-  const directory = () => taskEditorDirectory(f.projectID(), creationContext, app.projects()), base = () => `/api/projects/${encodeURIComponent(f.projectID())}/scheduled-tasks`;
+  const paths = () => taskPaths({ projectId: f.projectID(), taskId: taskID() });
+  const patchPath = () => f.projectID() ? paths().collection : paths().one;
   const disabled = () => !state.interactive() || state.restoring() || state.busy() || state.committed() || state.uncertain();
   const weekdayItems = () => { const days = weekdayShortKeys.map((k, day) => ({ title: t(`sessions.scheduledTasks.dialog.schedule.weekdayShort.${k}`), day })), first = calendarPreferences().weekStartsOn; return [...days.slice(first), ...days.slice(0, first)]; };
 
   void state.initialize((value, op, ack) => {
-    const s = assertStrings(value, ['projectID', 'name', 'prompt', 'kind', 'timezone', 'time', 'date', 'cron', 'providerID', 'modelID', 'agent', 'variant'] as const);
-    if (typeof value.enabled !== 'boolean' || typeof value.goalEnabled !== 'boolean' || !Array.isArray(value.times) || value.times.some(v => typeof v !== 'string') || !Array.isArray(value.weekdays) || value.weekdays.some(v => typeof v !== 'number')) throw new Error('invalid-feature-draft');
-    form.patch({ projectID: s.projectID, name: s.name, prompt: s.prompt, kind: s.kind, timezone: s.timezone, time: s.time, date: s.date, cron: s.cron, enabled: value.enabled, goalEnabled: value.goalEnabled, times: value.times as string[], weekdays: value.weekdays as number[] });
-    c.set({ providerID: s.providerID, modelID: s.modelID, agent: s.agent, variant: s.variant });
+    const s = assertStrings(value, ['projectID', 'name', 'kind', 'timezone', 'time', 'date', 'cron'] as const);
+    if (typeof value.enabled !== 'boolean' || !Array.isArray(value.times) || value.times.some(v => typeof v !== 'string') || !Array.isArray(value.weekdays) || value.weekdays.some(v => typeof v !== 'number')) throw new Error('invalid-feature-draft');
+    form.patch({ ...s, source: typeof value.source === 'string' ? value.source : text(execution.source) || newScriptTemplate(s.projectID, text(value.prompt)), enabled: value.enabled, times: value.times as string[], weekdays: value.weekdays as number[] });
     if (op.resourceID) taskID.set(op.resourceID);
     if (op.action === 'run' || op.action === 'toggle') {
       state.setCompletion(finishAction);
       if (record(ack?.task).id === op.resourceID) { taskAuthority.set(record(ack?.task)); if (op.action === 'toggle') { form.setField('enabled', record(ack?.task).enabled === true); navigation.accept({ enabled: f.enabled() }); } }
     }
-  }, recoverOperation, () => { if (directory()) void c.load(directory()); void loadCalendarPreferences(); }, props.syncPendingDescription).catch(() => {});
+  }, recoverOperation, () => { void loadCalendarPreferences(); }, props.syncPendingDescription).catch(() => {});
 
   const finishAction = () => state.set('committed', false);
   async function saved(response: Row, deleted = false) {
-    if (badEnvelope(response) || (!deleted && (!text(record(response.task).id) || record(response.task).id !== (taskID() || creationID))) || (deleted && (!Array.isArray(response.tasks) || list(response.tasks).some(i => i.id === taskID())))) throw new Error(text(response.error) || t("sessions.scheduledTasks.editor.toast.saveFailed"));
+    if (badEnvelope(response) || (!deleted && (!text(record(response.task).id) || record(response.task).id !== (taskID() || creationID))) || (deleted && (!Array.isArray(response.tasks) || list(response.tasks).some(i => i.id === taskID())))) throw new Error(t("sessions.scheduledTasks.editor.toast.saveFailed"));
     state.assertCurrent(); noteScheduledCatalogWrite(); if (!deleted) taskID.set(text(record(response.task).id));
     await state.acknowledge(response, deleted ? "sessions.scheduledTasks.dialog.toast.deleted" : "sessions.scheduledTasks.dialog.toast.saved", props.syncPendingDescription || `${t("mobile.tabs.scheduled")} · ${t("sessions.scheduledTasks.dialog.status.error")}`);
   }
@@ -407,22 +427,28 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   }
 
   async function recoverOperation(op: FeatureOperation) {
-    const collection = /^(\/api\/projects\/[^/]+\/scheduled-tasks)(?:\/[^/]+(?:\/run)?)?$/.exec(op.path)?.[1];
-    if (!collection) throw new Error('invalid-feature-operation');
-    const tasks = completeEditorRows(await state.request(collection), 'tasks'); state.assertCurrent();
+    const tasks = await readProjectTasks(); state.assertCurrent();
     if (op.action === 'delete') { requireTrue(!tasks.some(i => i.id === op.resourceID), 'chat.questionDelegate.uncertain'); await saved({ tasks }, true); return; }
-    const live = tasks.find(i => i.id === op.resourceID), expected = record(op.body?.task), expExec = record(expected.execution);
+    const live = tasks.find(i => i.id === op.resourceID), expected = record(op.body?.task);
     if (op.action === 'toggle') { requireTrue(live && live.enabled === expected.enabled, 'chat.questionDelegate.uncertain'); await acceptAction(live!, 'toggle'); return; }
     if (op.action === 'run') {
       const after = record(live?.state), before = record(op.body);
-      requireTrue(live && typeof after.lastRunAt === 'number' && after.lastRunAt > Number(before.lastRunAt ?? 0) && text(after.lastSessionId), 'chat.questionDelegate.uncertain');
-      const ok = await confirmChoice(t('chat.questionDelegate.refreshStatus'), `${t('chat.questionDelegate.uncertain')}\n${text(after.lastSessionId)}\n${new Date(after.lastRunAt as number).toLocaleString()}`, t('gitView.common.done'));
+      requireTrue(live && typeof after.lastRunAt === 'number' && after.lastRunAt > Number(before.lastRunAt ?? 0), 'chat.questionDelegate.uncertain');
+      const ok = await confirmChoice(t('chat.questionDelegate.refreshStatus'), `${t('chat.questionDelegate.uncertain')}\n${new Date(after.lastRunAt as number).toLocaleString()}`, t('gitView.common.done'));
       state.assertCurrent(); if (ok) await acceptAction(live!, 'run'); return;
     }
-    const liveVal = live && { ...live, execution: { ...record(live.execution), goalEnabled: record(live.execution).goalEnabled === true } };
-    const expVal = { ...expected, execution: { prompt: text(expExec.prompt).trim(), providerID: text(expExec.providerID).trim(), modelID: text(expExec.modelID).trim(), agent: text(expExec.agent).trim(), variant: text(expExec.variant).trim(), goalEnabled: expExec.goalEnabled === true } };
-    requireTrue(liveVal && matchesSubmitted(liveVal, expVal), 'chat.questionDelegate.uncertain');
+    requireTrue(live && matchesSubmitted(live, expected), 'chat.questionDelegate.uncertain');
+    taskID.set(text(live?.id));
     await saved({ task: live });
+  }
+
+  async function readProjectTasks() {
+    const body = await state.request(paths().collection);
+    if (f.projectID()) return completeEditorRows(body, 'tasks');
+    const root = record(body);
+    const rows = root.tasks;
+    requireTrue(!badEnvelope(root) && root.complete !== false && Array.isArray(rows) && rows.every(row => typeof record(row).projectId === 'string') && !(Array.isArray(root.failedProjectIds) && root.failedProjectIds.includes('')), 'chat.questionDelegate.uncertain');
+    return completeEditorRows({ tasks: list(rows).filter(i => i.projectId === '').map(i => record(i.task)) }, 'tasks');
   }
 
   function buildSchedule() {
@@ -441,7 +467,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     }
     requireTrue(f.times().length && !f.times().some(v => !timePattern.test(v)), "sessions.scheduledTasks.editor.validation.atLeastOneTime");
     requireTrue(f.kind() !== "weekly" || f.weekdays().length, "sessions.scheduledTasks.editor.validation.atLeastOneWeekday");
-    return { ...common, times: [...new Set(f.times())].sort(), ...(f.kind() === "weekly" ? { weekdays: [...new Set(f.weekdays())].sort((a, b) => a - b) } : {}) };
+    return { ...common, times: unique(f.times()).sort(), ...(f.kind() === "weekly" ? { weekdays: unique(f.weekdays()).sort((a, b) => a - b) } : {}) };
   }
 
   async function save() {
@@ -449,12 +475,10 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     if (state.uncertain()) { await state.perform(state.recover); return; }
     await state.perform(async () => {
       state.setCompletion(props.onDone);
-      requireTrue(f.projectID(), "sessions.scheduledTasks.dialog.error.chooseProjectFirst");
       requireTrue(f.name().trim(), "sessions.scheduledTasks.editor.validation.taskNameRequired");
-      requireTrue(f.prompt().trim(), "sessions.scheduledTasks.editor.validation.promptRequired");
-      requireTrue(c.providerID() && c.modelID(), "sessions.scheduledTasks.editor.validation.modelRequired");
-      const value = { id: taskID() || creationID, name: f.name().trim(), enabled: f.enabled(), schedule: buildSchedule(), execution: { ...execution, prompt: f.prompt(), providerID: c.providerID(), modelID: c.modelID(), agent: c.agent(), variant: c.variant(), goalEnabled: f.goalEnabled() } };
-      const op: FeatureOperation = { action: 'save', method: taskID() ? 'PATCH' : 'PUT', path: base(), resourceID: value.id, body: { task: value } };
+      requireTrue(f.source().trim(), 'sessions.scheduledTasks.script.editor.validation.sourceRequired');
+      const value = { id: taskID() || creationID, name: f.name().trim(), enabled: f.enabled(), schedule: buildSchedule(), execution: { kind: 'script', source: f.source() } };
+      const op: FeatureOperation = { action: 'save', method: taskID() ? 'PATCH' : f.projectID() ? 'PUT' : 'POST', path: taskID() ? patchPath() : paths().collection, resourceID: value.id, body: { ...(f.projectID() ? {} : { projectId: '' }), task: value } };
       await saved(await state.commitWrite(op, draft(), recoverOperation, op.body));
     });
   }
@@ -465,7 +489,7 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
       state.setCompletion(props.onDone);
       if (!(await confirmChoice(t("settings.common.actions.delete"), t("sessions.scheduledTasks.dialog.confirm.deleteTask", { taskName: f.name() }), t("settings.common.actions.delete"), 'delete', true))) return;
       state.assertCurrent();
-      const expectedID = taskID(), path = `${base()}/${encodeURIComponent(expectedID)}`;
+      const expectedID = taskID(), path = paths().one;
       await saved(await state.commitWrite({ action: 'delete', method: 'DELETE', path, resourceID: expectedID }, draft(), recoverOperation), true);
     });
   }
@@ -474,25 +498,25 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
     if (disabled() || props.active === false || !taskID()) return;
     await state.perform(async () => {
       state.setCompletion(finishAction);
-      const capturedBase = base(), live = completeEditorRows(await state.request(capturedBase), 'tasks').find(i => i.id === taskID()); state.assertCurrent();
+      const live = (await readProjectTasks()).find(i => i.id === taskID()); state.assertCurrent();
       requireTrue(live, 'sessions.scheduledTasks.dialog.empty.noTasks');
       requireTrue(action !== 'run' || (live!.enabled === true && record(live!.state).lastStatus !== 'running'), 'sessions.scheduledTasks.dialog.toast.runFailed');
-      const op: FeatureOperation = { action, method: action === 'run' ? 'POST' : 'PATCH', path: action === 'run' ? `${capturedBase}/${encodeURIComponent(taskID())}/run` : capturedBase, resourceID: taskID(), body: action === 'toggle' ? { task: { id: taskID(), enabled: !live!.enabled } } : { lastRunAt: record(live!.state).lastRunAt ?? 0 } };
+      const op: FeatureOperation = { action, method: action === 'run' ? 'POST' : 'PATCH', path: action === 'run' ? paths().run : patchPath(), resourceID: taskID(), body: action === 'toggle' ? { task: { id: taskID(), enabled: !live!.enabled } } : { lastRunAt: record(live!.state).lastRunAt ?? 0 } };
       const res = await state.commitWrite(op, draft(), recoverOperation, action === 'toggle' ? op.body : undefined), updated = record(res.task);
       requireTrue(!badEnvelope(res) && updated.id === taskID() && (action !== 'run' || res.ok === true) && (action !== 'toggle' || updated.enabled === record(op.body?.task).enabled), 'sessions.scheduledTasks.dialog.toast.updateFailed');
       await acceptAction(updated, action, res);
     });
   }
 
-  async function menu() {
-    if (disabled() || props.active === false || !taskID()) return;
-    let choice = '';
-    await state.perform(async () => { const answer = await AlertDialog.show({ title: text(taskAuthority().name), presentation: platform.desktop ? 'alert' : 'actionSheet', actions: [
-      { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow') }, { id: 'history', label: t('sessions.scheduledTasks.workspace.views.history') },
-      { id: 'toggle', label: t(taskAuthority().enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume') },
-      { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), role: 'destructive' }, { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
-    ] }); state.assertCurrent(); choice = text(answer.action); });
-    if (!state.current()) return;
+  const taskMenuItems = (): NativeActionMenuItem[] => [
+    { id: 'run', label: t('sessions.scheduledTasks.dialog.actions.runNow'), icon: 'play' },
+    { id: 'history', label: t('sessions.scheduledTasks.workspace.views.history'), icon: 'history' },
+    { id: 'toggle', label: t(taskAuthority().enabled ? 'sessions.scheduledTasks.dialog.actions.pause' : 'sessions.scheduledTasks.dialog.actions.resume'), icon: taskAuthority().enabled ? 'pause' : 'play' },
+    { id: 'delete', label: t('sessions.scheduledTasks.dialog.actions.delete'), icon: 'delete-bin', role: 'destructive' },
+  ];
+
+  async function handleMenuAction(choice: string) {
+    if (disabled() || props.active === false || !taskID() || !state.current()) return;
     if (choice === 'delete') await remove();
     if (choice === 'run' || choice === 'toggle') await taskAction(choice);
     if (choice === 'history') {
@@ -503,16 +527,27 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
   }
 
   const timeField = (testID: string, value: () => string, onChange: (v: string) => void) =>
-    <TimeField testID={testID} class="shrink min-w-0" style={{ ...nativeDensity().settings.control, paddingHorizontal: 0, gap: 0 }} disabled={disabled()} precision="minute" hourCycle={calendarPreferences().hourCycle} value={value()} onChange={e => onChange(e.value)} segmentClass={isDesktop() ? 'h-7 min-w-7 text-xs text-foreground focus:bg-accent rounded-md' : 'min-h-9 min-w-9 text-sm text-foreground focus:bg-accent rounded-lg'} separatorClass="text-sm text-foreground" accessibilityLabel={t('sessions.scheduledTasks.editor.time.label')} />;
+    <TimeField testID={testID} class="flex-row items-center shrink min-w-0" style={{ ...nativeDensity().settings.control, paddingHorizontal: 0, gap: 0 }}
+      disabled={disabled()} precision="minute" hourCycle={calendarPreferences().hourCycle} value={value()} onChange={e => onChange(e.value)}
+      segmentClass={`items-center justify-center tabular-nums text-foreground focus:bg-accent focus:text-accent-foreground ${isDesktop() ? 'min-h-6 min-w-6 px-1 text-sm rounded-md' : 'min-h-9 min-w-9 text-sm rounded-lg'}`}
+      separatorClass="text-sm text-foreground" accessibilityLabel={t('sessions.scheduledTasks.editor.time.label')} />;
   return <NavPage headerBackTitle="" overlayContent popOnBack={!navigation.blocked()} popOnSwipe={!navigation.blocked()} onBackPress={() => { if (isDesktop()) { void navigation.cancel(); } else { navigation.back(); } }}
     headerRight={<View class="flex-row items-center gap-1.5">
-      <If when={!!taskID()}><Button testID="features-task-more" class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} onPress={() => { void menu(); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></Button></If>
+      <If when={!!taskID()}><NativeActionMenuButton testID="features-task-more" title={text(taskAuthority().name)} class={isDesktop() ? 'disabled:opacity-40' : navigationIconActionClass('group')} style={isDesktop() ? desktopIconButtonStyle('ghost', 'md') : undefined} hoverStyle={isDesktop() ? desktopIconButtonHoverStyle('ghost') : undefined} activeStyle={isDesktop() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined} disabled={disabled() || props.active === false} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: f.name() })} items={taskMenuItems()} onSelect={choice => { void handleMenuAction(choice); }}><Icon name="more" size={isDesktop() ? 16 : 20} /></NativeActionMenuButton></If>
       {editorSaveButton(state, { testID: 'features-task-save', saveLabel: 'sessions.scheduledTasks.editor.actions.save', onSave: () => { void save(); } })}
     </View>}
     title={t(props.item ? "sessions.scheduledTasks.editor.title.edit" : "sessions.scheduledTasks.editor.title.new")} class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
-    <Scroll testID="task-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled" onScrollDragEnd={settingsPullToRefresh(() => { if (disabled()) return; if (cal.error()) void loadCalendarPreferences(); if (directory()) void c.load(directory()); })}>
+    <Scroll testID="task-editor-scroll" class="flex-1" contentStyle={settingsPageContent()} keyboardShouldPersistTaps="handled" onScrollDragEnd={settingsPullToRefresh(() => { if (!disabled() && cal.error()) void loadCalendarPreferences(); })}>
+      <If when={!!props.onOpenSession}>
+        <ScheduleAssistantRequest item={props.item} disabled={disabled()} active={state.interactive() && !historyOpen()}
+          submit={work => { void navigation.cancel(() => { void state.perform(work); }); }}
+          onOpen={target => props.onOpenSession?.(target)} />
+      </If>
       <SettingsGroup>
-        <SettingsRow label={t('mobile.tabs.projects')}><SettingsSelect label={t('mobile.tabs.projects')} value={f.projectID()} searchable items={app.projects().map(p => ({ value: p.id, title: p.name }))} disabled={disabled() || !!taskID()} onChange={v => { form.setField('projectID', v); if (directory()) void c.load(directory()); }} /></SettingsRow>
+        <SettingsRow label={t('sessions.scheduledTasks.dialog.project.label')}><SettingsSelect label={t('sessions.scheduledTasks.dialog.project.label')} value={f.projectID()} searchable items={[{ value: '', title: t('sessions.scheduledTasks.script.scope.global') }, ...app.projects().map(p => ({ value: p.id, title: p.name }))]} disabled={disabled() || !!taskID()} onChange={v => {
+          form.setField('projectID', v);
+          if (f.source() === starter) { starter = newScriptTemplate(v, '', preferredModel, projectNameFor(v)); form.setField('source', starter); }
+        }} /></SettingsRow>
         {textRow(t('sessions.scheduledTasks.editor.taskName.label'), f.name, disabled, v => form.setField('name', v), { testID: 'features-task-name', separated: true, placeholder: t('sessions.scheduledTasks.editor.taskName.placeholder') })}
       </SettingsGroup>
       <SettingsGroup>
@@ -527,21 +562,35 @@ export function TaskEditor(props: { item?: Row; onDone: () => void; syncPendingD
           <SettingsRow label={t('sessions.scheduledTasks.editor.time.label')} separated>{timeField('features-once-time', f.time, v => form.setField('time', v))}</SettingsRow>
         </If>
         <If when={f.kind() === "daily" || f.kind() === "weekly"}>
-          <Each of={f.times().map((_, i) => i)}>{index => <SettingsRow separated label={index() === 0 ? t('sessions.scheduledTasks.editor.times.label') : undefined}><View class="flex-row items-center justify-end min-w-0">{timeField('features-daily-time', () => f.times()[index()] || '', v => form.setField('times', f.times().map((cur, i) => i === index() ? v : cur)))}<Button testID="features-time-remove" class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : navigationIconActionClass('group')} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.editor.times.removeAria')} onPress={() => form.setField('times', f.times().length === 1 ? ['09:00'] : f.times().filter((_, i) => i !== index()))}><Icon name="subtract" size={isDesktop() ? 14 : 16} /></Button></View></SettingsRow>}</Each>
+          <Each of={f.times().map((_, i) => i)}>{index => <SettingsRow separated label={index() === 0 ? t('sessions.scheduledTasks.editor.times.label') : undefined}>
+            <View class="flex-row items-center justify-end min-w-0" style={nativeDensity().settings.rowValue}>
+              {timeField('features-daily-time', () => f.times()[index()] || '', v => form.setField('times', f.times().map((cur, i) => i === index() ? v : cur)))}
+              <Button testID="features-time-remove" class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : navigationIconActionClass('group')} disabled={disabled()} accessibilityLabel={t('sessions.scheduledTasks.editor.times.removeAria')} onPress={() => form.setField('times', f.times().length === 1 ? ['09:00'] : f.times().filter((_, i) => i !== index()))}><Icon name="subtract" size={isDesktop() ? 14 : 16} /></Button>
+            </View>
+          </SettingsRow>}</Each>
           <SettingsRow separated><Button testID="features-time-add" class={settingsActionCompact} disabled={disabled()} onPress={() => form.setField('times', [...f.times(), '12:00'])}><Text class="text-sm font-medium text-foreground">{t('sessions.scheduledTasks.editor.times.add')}</Text></Button></SettingsRow>
         </If>
         <If when={f.kind() === "weekly"}><SettingsRow label={t('sessions.scheduledTasks.editor.weekdays.label')} layout="stacked" separated><View class="flex-row flex-wrap" style={nativeDensity().settings.rowValue}><Each of={weekdayItems()}>{item => { const sel = () => f.weekdays().includes(item().day); return <Button class={`${settingsActionCompact} flex-row gap-1`} selected={sel()} disabled={disabled()} onPress={() => form.setField('weekdays', sel() ? f.weekdays().filter(d => d !== item().day) : [...f.weekdays(), item().day])}><SettingsCheckMark selected={sel()} /><Text class="text-sm font-medium text-foreground">{item().title}</Text></Button>; }}</Each></View></SettingsRow></If>
       </SettingsGroup>
       <If when={f.kind() === 'cron'}><SettingsGroup label={t('sessions.scheduledTasks.editor.cronExpression.examples')}><Each of={CRON_EXAMPLES}>{(ex, i) => { const sel = () => f.cron().trim() === ex().expression; return <SettingsRow layout="flush" separated={i() > 0}><Button class={isDesktop() ? 'flex-row items-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'flex-row items-center active:bg-accent disabled:opacity-40'} style={nativeDensity().settings.row} selected={sel()} disabled={disabled()} onPress={() => form.setField('cron', ex().expression)}><Text class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label }}>{t(ex().labelKey as Key)}</Text><SettingsValue numeric>{ex().expression}</SettingsValue><SettingsCheckMark selected={sel()} /></Button></SettingsRow>; }}</Each></SettingsGroup></If>
-      <CatalogFields catalog={c} directory={directory() || undefined} disabled={disabled()} reload={() => { if (directory()) void c.load(directory()); else c.set('error', t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')); }} />
-      <SettingsField label={t('sessions.scheduledTasks.editor.prompt.label')} layout="stacked"><TaskEditorPrompt value={f.prompt()} disabled={disabled()} onChange={v => form.setField('prompt', v)} scope={{ host: capturedHost, draft: `task-editor:${f.projectID()}:${taskID() || creationID}`, directory: directory() }} active={props.active} current={state.current} commandContext={creationContext?.commandContext} /></SettingsField>
+      <View class="gap-3">
+        <SettingsGroup label={t('sessions.scheduledTasks.script.editor.code.label')}>
+          <ScheduleDependencyWarning dependencies={f.source() === record(taskAuthority().execution).source ? taskAuthority().missingDependencies : undefined} />
+          <ScheduleCode source={f.source()} label={t('sessions.scheduledTasks.script.editor.code.label')} onChange={v => form.setField('source', v)} active={props.active !== false && !historyOpen()} disabled={disabled()} />
+        </SettingsGroup>
+        <ScheduleDryRun source={f.source()} name={f.name()} disabled={disabled()} request={state.request} current={state.current} active={props.active !== false && !historyOpen()} />
+      </View>
       <SettingsGroup>
-        <SettingsToggleRow testID="features-goal" label={t('sessions.scheduledTasks.editor.goal.label')} accessibilityLabel={t('sessions.scheduledTasks.editor.goal.aria')} checked={f.goalEnabled()} disabled={disabled()} onChange={v => form.setField('goalEnabled', v)} />
-        <SettingsToggleRow label={t('sessions.scheduledTasks.editor.enabled.label')} checked={f.enabled()} disabled={disabled()} onChange={v => form.setField('enabled', v)} separated />
+        <SettingsToggleRow label={t('sessions.scheduledTasks.editor.enabled.label')} checked={f.enabled()} disabled={disabled()} onChange={v => form.setField('enabled', v)} />
       </SettingsGroup>
-      <If when={!!taskID() && !state.committed()}><SettingsGroup testID="features-task-actions"><SettingsActionRow testID="features-task-delete" label={t("settings.common.actions.delete")} tone="destructive" disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></SettingsGroup></If>
+      <If when={(!!taskID() || state.uncertain()) && !state.committed()}>
+        <SettingsGroup testID="features-task-actions">
+          <If when={state.uncertain()}><SettingsActionRow testID="features-uncertain-discard" label={t("filesView.unsaved.discard")} tone="destructive" disabled={state.busy()} onPress={() => { void state.discardUncertain(); }} /></If>
+          <If when={!!taskID()}><SettingsActionRow testID="features-task-delete" label={t("settings.common.actions.delete")} tone="destructive" separated={state.uncertain()} disabled={state.busy() || state.uncertain()} onPress={() => { void remove(); }} /></If>
+        </SettingsGroup>
+      </If>
     </Scroll>
-    <Feedback state={state} />
+    <Feedback state={{ ...state, error: () => state.error() && (state.error().startsWith('HTTP ') ? t('sessions.scheduledTasks.editor.toast.saveFailed') : state.error()) }} />
     <SettingsErrorToast testID="features-calendar-error" title={cal.error()} />
     <SettingsErrorToast testID="features-cron-preview-error" title={cal.nextPreview()?.ok === false && t('native.feedback.operation')} description={t('sessions.scheduledTasks.editor.cronExpression.nextRuns')} />
     <NativeSheet open={historyOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} popupStyle={settingsCanvasStyle()} onOpenChange={event => historyOpen.set(event.open)} onClose={() => historyMounted.set(false)}><If when={historyMounted()}><FeaturesTaskHistory identity={{ projectId: f.projectID(), taskId: taskID() }} active={historyOpen() && props.active !== false} close={() => historyOpen.set(false)} onOpenSession={props.onOpenSession ? target => { historyOpen.set(false); void navigation.cancel(() => props.onOpenSession?.(target)); } : undefined} /></If></NativeSheet>

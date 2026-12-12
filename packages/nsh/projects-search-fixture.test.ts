@@ -38,10 +38,11 @@ function controllerFor(host: Host, focus: () => string | undefined) {
   const source = ts.transpileModule(readFileSync(path.join(root, 'projects-search.tsx'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React } }).outputText;
   const scope = createProjectsScopeVM((name, input) => host.call(name, input), 'search-fixture', host.call('connection.list', {}));
   const imports: Record<string, unknown> = {
+    './mobile-press-motion': { mobilePressClass: () => '' },
     nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
-    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
-    './navigation-page': {}, './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {},
+    '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata: () => null }, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
+    './navigation-page': {}, './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Unexpected controller dependency: ' + id); return imports[id]; } });
@@ -105,13 +106,16 @@ describe('search fixture standalone bundle (no engine, real Host, or browser URL
   ])('rejects unknown, malformed, duplicate and scope-widened requests: %s', resource => {
     const host = isolatedHost(); expect(() => request(host, resource)).toThrow(); expect(audit(host)).toEqual({ calls: [], rejected: 1 });
   });
-  it('is read-only and rejects unknown native calls/audit controls instead of falling back to success', () => {
+  it('only writes recent searches and rejects unknown native calls/audit controls instead of falling back to success', () => {
     const host = isolatedHost();
     expect(() => request(host, '/api/session?parentID=null&limit=30&order=desc', 'POST')).toThrow();
     expect(() => host.call('runtime.request', { path: '/api/session?parentID=null&limit=30&order=desc', body: {} })).toThrow();
+    expect(() => host.call('runtime.request', { path: '/api/config/settings', method: 'PUT', body: { themeId: 'dark' }, expectedHost })).toThrow();
     expect(() => host.call('not-allowed', {})).toThrow();
     for (const input of [undefined, null, [], { reset: true }]) expect(() => host.call('projectsSearch.fixture.audit', input)).toThrow();
-    expect(audit(host)).toEqual({ calls: [], rejected: 3 });
+    expect(audit(host)).toEqual({ calls: [], rejected: 4 });
+    expect(host.call('runtime.request', { path: '/api/config/settings', method: 'PUT', body: { recentSearches: ['needle'] }, expectedHost }).body).toEqual({ recentSearches: ['needle'] });
+    expect(request(host, '/api/config/settings').body).toEqual({ recentSearches: ['needle'] });
   });
   it('isolates and cleans each config/bundle/Storage directory without changing production capabilities', () => {
     const production = readFileSync(path.join(root, 'nsh.json'), 'utf8'), paths = new Set<string>();

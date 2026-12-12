@@ -16,6 +16,8 @@ type Options = {
   busy: () => boolean;
   /** Bumped by desktop write actions that bypass the Changes write journal. */
   writeRevision: () => number;
+  /** Bumped on window refocus / app resume / terminal blur for silent revalidation. */
+  revalidateRevision?: () => number;
 };
 
 /** Pending workspace changes above the desktop composer. Git status stays owned by the Changes owners. */
@@ -23,13 +25,16 @@ export function createDesktopComposerChanges(options: Options) {
   const workspace = createWorkspaceChangesOwners(
     { kind: 'workspace', directory: options.directory, workspaceDirectories: options.workspaceDirectories, ...(options.remote ? { remote: options.remote } : {}) },
     options.current,
+    { reuseFreshOnResume: true },
   );
   const { directories, owners } = workspace;
   const labels = directories.length > 1 ? buildWorkspaceRepoLabels(directories) : null;
   const refresh = () => { for (const owner of owners.values()) void owner.reader.refresh(); };
+  const refreshSilently = () => { for (const owner of owners.values()) void owner.reader.refresh({ silent: true }); };
 
   // A settled turn or a desktop write may change the tree without any runtime Git event.
   let busy = untracked(options.busy), revision = untracked(options.writeRevision);
+  let revalidateRev = options.revalidateRevision ? untracked(options.revalidateRevision) : 0;
   effect(() => {
     const next = options.busy(), settled = busy && !next;
     busy = next;
@@ -41,6 +46,14 @@ export function createDesktopComposerChanges(options: Options) {
     revision = next;
     untracked(refresh);
   });
+  if (options.revalidateRevision) {
+    effect(() => {
+      const next = options.revalidateRevision!();
+      if (next === revalidateRev) return;
+      revalidateRev = next;
+      if (untracked(options.current)) untracked(refreshSilently);
+    });
+  }
 
   const hostID = untracked(() => app.runtimeScope()?.hostID ?? ''), remote = options.remote;
   const journalHost = remote ? JSON.stringify([hostID, remote.hubId, remote.hostId, remote.instanceId]) : hostID;

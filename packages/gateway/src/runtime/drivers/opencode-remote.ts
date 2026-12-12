@@ -1,6 +1,8 @@
+import { guard, shake } from 'radashi';
 import { Effect, Stream } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
+import { isSessionGenerateRequest } from '../../core/router.ts';
 import type {
   AgentRuntimeDriver,
   CanonicalEvent,
@@ -48,13 +50,11 @@ export function remoteRequestHeaders(input: Headers, instance: RuntimeInstance):
 }
 
 export function remoteEndpoint(instance: RuntimeInstance): URL | null {
-  try {
+  return guard(() => {
     const url = new URL(instance.scope.endpointUrl ?? '');
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
     return url;
-  } catch {
-    return null;
-  }
+  }) ?? null;
 }
 
 export class OpenCodeRemoteDriver implements AgentRuntimeDriver {
@@ -94,6 +94,7 @@ export class OpenCodeRemoteDriver implements AgentRuntimeDriver {
             method: request.method,
             headers: remoteRequestHeaders(request.headers, instance),
             ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+            ...(isSessionGenerateRequest(request.method, strippedPath.split('?')[0] ?? '') ? { timeout: false } : {}),
             redirect: 'manual',
             signal: AbortSignal.any([signal, request.signal]),
           } as RequestInit),
@@ -168,9 +169,7 @@ export class OpenCodeRemoteDriver implements AgentRuntimeDriver {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             location: { directory: spec.directory },
-            ...(spec.title ? { title: spec.title } : {}),
-            ...(spec.agent ? { agent: spec.agent } : {}),
-            ...(spec.metadata ? { metadata: spec.metadata } : {}),
+            ...shake({ title: spec.title, agent: spec.agent, metadata: spec.metadata }, (value) => !value),
           }),
         });
         const response = yield* this.handleRequest(instance, request, '/api/session');

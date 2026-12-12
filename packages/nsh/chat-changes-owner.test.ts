@@ -59,7 +59,7 @@ vi.mock('nsh', () => ({ ...reactive, cleanup: (work: () => void) => reactive.cle
 vi.mock('./state', () => ({ app: { connection: root.connection, runtimeScope: root.scope }, epoch: root.epoch,
   captureHostOperation: root.captureHostOperation, captureHostRequest: () => root.captureHostOperation().request }));
 
-import { clearWorkspaceStatusCache, createChangesOwner, createWorkspaceChangesOwners } from './chat-changes-owner';
+import { clearWorkspaceStatusCache, createChangesOwner, createWorkspaceChangesOwners, matchGitRelevantRuntimeEvent } from './chat-changes-owner';
 const flush = async () => { for (let index = 0; index < 30; index++) await Promise.resolve(); };
 afterEach(() => { reactive.dispose(); clearWorkspaceStatusCache(); root.read.mockReset(); root.ready.set(true); root.connection.set({ id: 'fixture', url: 'https://fixture.example', authorizationID: 'fixture' }); root.scope.set({ hostID: 'fixture', lease: 'fixture-lease' }); });
 
@@ -291,4 +291,57 @@ test('production draft scopes are isolated across directory and Host changes', a
   const otherHost = createChangesOwner({ kind: 'workspace', directory: '/fixture' }, () => true);
   await flush(); const third = mountWorkspace(otherHost);
   expect(third.generation.state()).toMatchObject({ message: '', highlights: [] }); third.unmount();
+});
+
+test('reuseFreshOnResume reuses fresh workspace status under the same Host lease and refreshes on lease change', async () => {
+  root.read.mockResolvedValue({ isClean: false, current: 'branch-1', files: [{ path: 'a.ts', index: 'M', working_dir: ' ' }] });
+  const active = reactive.signal(true);
+  const owner = createChangesOwner({ kind: 'workspace', directory: '/fixture' }, active, { reuseFreshOnResume: true });
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(1);
+  expect(owner.state().snapshot?.current).toBe('branch-1');
+
+  // Warm background -> foreground under the exact same Host lease reuses the fresh (<10s) snapshot.
+  active.set(false);
+  active.set(true);
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(1);
+
+  // Lease replacement always forces a fresh read.
+  root.read.mockResolvedValue({ isClean: true, current: 'branch-2', files: [] });
+  root.scope.set({ hostID: 'fixture', lease: 'lease-2' });
+  await flush();
+  expect(root.read).toHaveBeenCalledTimes(2);
+  expect(owner.state().snapshot?.current).toBe('branch-2');
+});
+
+test('matchGitRelevantRuntimeEvent matches single-repo file watcher, vcs, session diff, and terminal events scoped by directory', () => {
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'file.watcher.updated', directory: '/repo', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: true, targetDirectories: ['/repo'] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.execution.succeeded', directory: '/repo/', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: true, targetDirectories: ['/repo'] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.diff', directory: '/other', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: false, targetDirectories: [] });
+  expect(
+    matchGitRelevantRuntimeEvent(
+      { key: 'global', type: 'session.text.delta', directory: '/repo', body: {} },
+      ['/repo'],
+      '/repo',
+    ),
+  ).toEqual({ matched: false, targetDirectories: [] });
 });

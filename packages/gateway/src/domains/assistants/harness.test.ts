@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { validateToolArguments } from './agent-loop.ts';
 import { splitContactBubbles } from './bubbles.ts';
-import { formatAssistantBuiltinSkillsPrompt } from './builtin-skills.ts';
+import { createAssistantYuriSkillTool, formatAssistantBuiltinSkillsPrompt } from './builtin-skills.ts';
 import {
   collectAssistantSkillDirectories,
   createPiCodingRuntime,
@@ -202,13 +202,23 @@ describe('contact protocol', () => {
     expect(formatRegisteredProjectsPrompt([])).toContain('Registered projects: none.');
   });
 
-  it('advertises built-in skills only to contacts that can read them', () => {
+  it('advertises Yuri through the skill tool and returns only the current caller’s bindings', async () => {
     expect(formatAssistantBuiltinSkillsPrompt([])).toBe('');
-    const bound = formatAssistantBuiltinSkillsPrompt([{ name: 'read' }, { name: 'bash' }], { customizationSkill: { file: '/s/SKILL.md', projectsCommand: 'run projects' } });
-    expect(bound).toContain('read({"path":"/s/SKILL.md"})');
-    expect(bound).toContain('run projects');
-    expect(bound).toContain('no bound local desktop helper');
-    expect(formatAssistantBuiltinSkillsPrompt([{ name: 'read' }], { customizationSkill: '/s/SKILL.md' })).toContain('no bound project helper');
+    const binding = { file: '/s/SKILL.md', projectsCommand: 'run projects' };
+    const skill = await createAssistantYuriSkillTool(binding, true);
+    expect(formatAssistantBuiltinSkillsPrompt([skill])).toContain('load it by ID');
+    expect(skill.description).toContain('yuri');
+    expect(skill.description).toContain('change-yuri');
+    expect(skill.description).not.toContain('run projects');
+    const result = await skill.execute('call_skill', { id: 'yuri' });
+    expect(result.content.map(({ text }) => text).join('\n')).toContain('run projects');
+    expect(result.content[0]?.text).toContain('Base directory: "/s"');
+    const guiResult = await skill.execute('call_skill', { id: 'change-yuri' });
+    expect(guiResult.content[0]?.text).toContain('<skill_content name="change-yuri">');
+    expect(guiResult.content[0]?.text).not.toContain('run projects');
+    const unbound = await createAssistantYuriSkillTool(binding, false);
+    expect((await unbound.execute('call_skill', { id: 'yuri' })).content[0]?.text).not.toContain('run projects');
+    expect((await skill.execute('call_skill', { id: '/s/SKILL.md' })).isError).toBe(true);
   });
 
   it('whitelists the interface language', () => {
@@ -277,14 +287,16 @@ describe('runContactTurn', () => {
       tools: [tool('probe')], onBubbleDelta, onTurnTrace: (trace) => traces.push(trace),
       createChatCompletion: async (input) => {
         keys.push(input.cacheKey);
-        return ++round === 1 ? batch([['notify_user', { text: '先查一下。' }], ['probe']]) : reply('One.\n\nTwo.');
+        return ++round === 1 ? batch([['notify_user', { text: '先查一下。' }], ['probe']]) : {
+          ...reply('One.\n\nTwo.'), firstTextMs: 42, usage: { prompt_tokens: 150, cache_read_tokens: 120 },
+        };
       },
     });
     expect(result.bubbles).toEqual(['先查一下。', 'One.', 'Two.']);
     expect(onBubbleDelta.mock.calls.map(([index, text]) => [index, text])).toEqual([[0, '先查一下。'], [1, 'One.'], [2, 'Two.']]);
     expect(result).toMatchObject({ text: '先查一下。\n\nOne.\n\nTwo.', hasTool: true, cards: [], thinkingLevel: 'off' });
     expect(keys).toEqual(['yuri-contact-a1', 'yuri-contact-a1']);
-    expect(traces).toMatchObject([{ completions: [{ toolCallNames: ['notify_user', 'probe'] }, { hasText: true }], tools: [{ name: 'probe', isError: false }] }]);
+    expect(traces).toMatchObject([{ completions: [{ toolCallNames: ['notify_user', 'probe'] }, { hasText: true, firstTextMs: 42, promptTokens: 150, cachedTokens: 120 }], tools: [{ name: 'probe', isError: false }] }]);
   });
 
   it.each(['explicit toolGroups', 'default grouping'])('mounts deferred tools after load_tools with %s', async (mode) => {
@@ -446,6 +458,19 @@ describe('runContactTurn', () => {
     expect(toolNames(requests[1]!)).toEqual(['reference_resource']);
     expect(assign.execute).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ bubbles: ['已安排。'], cards: [card] });
+  });
+
+  it('can assign work from an automation without publishing a card or confirmation', async () => {
+    const assign = tool('assign_session', async () => ({ content: [{ type: 'text', text: 'Opened.' }], terminate: true }));
+    const reference = tool('reference_resource');
+    const replies = [call('assign_session'), call('stay_silent')];
+    const result = await turn({
+      userText: '新问题交给会话，只在遇到阻塞时告诉我', allowSilent: true, tools: [assign, reference],
+      createChatCompletion: async () => replies.shift()!,
+    });
+    expect(assign.execute).toHaveBeenCalledTimes(1);
+    expect(reference.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ silent: true, bubbles: [], cards: [] });
   });
 
   it('summarizes a terminal failure as quoted evidence without tools', async () => {

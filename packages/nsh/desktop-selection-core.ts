@@ -25,7 +25,8 @@ import type { ChatTarget } from './model';
 import { emitDesktopShortcutCommand } from './desktop-shortcuts';
 import {
   desktopOpenMainTab,
-  desktopState,
+  getDesktopWindowState,
+  runWithDesktopWindowState,
   registerDesktopLifecycleHooks,
   useDesktopWindowState,
 } from './desktop-state';
@@ -329,10 +330,11 @@ export function desktopAddConversationQuote(
 ): boolean {
   const trimmed = quote.trim();
   if (!trimmed) return false;
-  const resolvedTarget = target !== undefined ? target : untracked(desktopState.activeChat);
+  const id = resolveWindowId(options?.windowId);
+  const win = getDesktopWindowState(id);
+  const resolvedTarget = target !== undefined ? target : win ? untracked(win.state.activeChat) : null;
   if (resolvedTarget && resolvedTarget.kind !== 'session') return false;
   const key = desktopConversationQuoteKey(resolvedTarget);
-  const id = resolveWindowId(options?.windowId);
   const store = getWindowQuotesSignal(id);
   const prevMap = untracked(store);
   const prev = prevMap[key] ?? EMPTY_COMPOSER_QUOTES;
@@ -340,11 +342,11 @@ export function desktopAddConversationQuote(
   if (next !== prev) {
     store.set({ ...prevMap, [key]: next });
   }
-  if (untracked(desktopState.activeMainTab) !== 'chat') {
-    desktopOpenMainTab('chat');
+  if (win && untracked(win.state.activeMainTab) !== 'chat') {
+    runWithDesktopWindowState(win, () => desktopOpenMainTab('chat'));
   }
   if (options?.focusComposer !== false) {
-    emitDesktopShortcutCommand('focus-input');
+    emitDesktopShortcutCommand('focus-input', id);
   }
   return true;
 }
@@ -427,6 +429,7 @@ export type DesktopTextSelectionEntry = {
  * single-active-selection coordination.
  */
 export function createDesktopTextSelectionController(deps: {
+  windowId?: string;
   allowed: () => boolean;
   canAddToChat?: () => boolean;
   canAddToSideChat: () => boolean;
@@ -435,6 +438,7 @@ export function createDesktopTextSelectionController(deps: {
   fallbackAnchor?: () => Bounds | ViewRef | null;
 }) {
   const owner = {};
+  const windowId = resolveWindowId(deps.windowId);
   const entry = signal<DesktopTextSelectionEntry | null>(null);
   let clearTimer: ReturnType<typeof setTimeout> | undefined;
   let releaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -462,7 +466,7 @@ export function createDesktopTextSelectionController(deps: {
       if (clearedWhilePressed) {
         clearedWhilePressed = false;
         entry.set(null);
-        unregisterDesktopSelection(owner);
+        unregisterDesktopSelection(owner, windowId);
       }
     }, DESKTOP_SELECTION_MENU_RELEASE_DELAY_MS);
   };
@@ -473,7 +477,7 @@ export function createDesktopTextSelectionController(deps: {
     cancelTimers();
     const prev = untracked(entry);
     entry.set(null);
-    unregisterDesktopSelection(owner);
+    unregisterDesktopSelection(owner, windowId);
     if (clearNative && prev) {
       try {
         prev.source.node.clearSelection();
@@ -518,7 +522,7 @@ export function createDesktopTextSelectionController(deps: {
         clearTimer = undefined;
         if (!menuPressed && untracked(entry) === previous) {
           entry.set(null);
-          unregisterDesktopSelection(owner);
+          unregisterDesktopSelection(owner, windowId);
         }
       }, DESKTOP_SELECTION_CLEAR_DELAY_MS);
       return;
@@ -562,7 +566,7 @@ export function createDesktopTextSelectionController(deps: {
       addToChat: () => runAction(false),
       addToSideChat: () => runAction(true),
       dismiss: () => dismiss(true),
-    });
+    }, windowId);
   }
 
   function handlePressOutside(event?: { pagePosition?: Point }) {
@@ -592,7 +596,7 @@ export function createDesktopTextSelectionController(deps: {
 
   cleanup(() => {
     cancelTimers();
-    unregisterDesktopSelection(owner);
+    unregisterDesktopSelection(owner, windowId);
   });
 
   const open = computed(() => deps.allowed() && entry() !== null);
@@ -639,6 +643,7 @@ export function createDesktopDiffSelectionController(deps: {
   onAddToSideChat: (quote: string) => void | Promise<void>;
 }) {
   const owner = {};
+  const windowId = useDesktopWindowState().windowId;
   const entry = signal<DesktopDiffSelectionEntry | null>(null);
   const anchorNode = signal<ViewRef | null>(null);
   const anchorInView = signal(true);
@@ -659,7 +664,7 @@ export function createDesktopDiffSelectionController(deps: {
     entry.set(null);
     anchorNode.set(null);
     anchorInView.set(true);
-    unregisterDesktopSelection(owner);
+    unregisterDesktopSelection(owner, windowId);
     const view = deps.getRef();
     if (clearNative && view) {
       try {
@@ -714,7 +719,7 @@ export function createDesktopDiffSelectionController(deps: {
           addToChat: () => runAction(false),
           addToSideChat: () => runAction(true),
           dismiss: () => dismiss(true),
-        });
+        }, windowId);
       })
       .catch(() => {
         if (seq === selectionSeq) dismiss(false);
@@ -771,7 +776,7 @@ export function createDesktopDiffSelectionController(deps: {
 
   cleanup(() => {
     cancelOutsideDismiss();
-    unregisterDesktopSelection(owner);
+    unregisterDesktopSelection(owner, windowId);
   });
 
   const annotations = computed<DiffAnnotation[]>(() => {

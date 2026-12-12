@@ -1,5 +1,6 @@
 // Port of the legacy `opencode/plugin-gui-response.js`; the wire contract must stay identical.
 import { createHash } from 'node:crypto';
+import { isRecord } from '../core/values.ts';
 
 export const REVISION_HEADER = 'x-yuri-gui-revision';
 export const CODE_HEADER = 'x-yuri-gui-code';
@@ -20,9 +21,6 @@ export function preparePluginGuiRequest(headers: Headers): { headers: Headers; r
   forwarded.set('accept-encoding', 'identity');
   return { headers: forwarded, revision: requested && /^[a-f0-9]{64}$/.test(requested) ? requested : null };
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** No history/cache: only this request's complete, validated upstream 200 can omit code. */
 export async function projectPluginGuiResponse(response: Response, requestedRevision: string | null): Promise<Response> {

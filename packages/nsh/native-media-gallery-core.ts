@@ -1,4 +1,5 @@
 import {
+  nativeAttachmentAudio,
   nativeAttachmentImage,
   nativeAttachmentName,
   nativeAttachmentSource,
@@ -17,7 +18,7 @@ import {
   nativeToolDetails,
 } from './transcript-tools-model';
 
-export type SessionMediaKind = 'image' | 'video';
+export type SessionMediaKind = 'image' | 'video' | 'audio';
 
 export type SessionMediaEntry = {
   /** Stable media identity within a session, matching mounted card `galleryKey`. */
@@ -106,6 +107,8 @@ export function extractMarkdownMediaFromText(markdown: string): ExtractedMarkdow
     const kind = resourceKind(cleanPath, '');
     if (kind === 'video') {
       results.push({ kind: 'video', url, alt: alt || cleanPath.split('/').pop() || 'video' });
+    } else if (kind === 'audio') {
+      results.push({ kind: 'audio', url, alt: alt || cleanPath.split('/').pop() || 'audio' });
     }
   }
   return results;
@@ -113,8 +116,8 @@ export function extractMarkdownMediaFromText(markdown: string): ExtractedMarkdow
 
 function directUrlForSource(source: NativeAttachmentSource, kind: SessionMediaKind): string | undefined {
   if (source.kind === 'direct') return source.src;
-  if (kind === 'video' && source.kind === 'publicMedia') return source.url;
-  if (kind === 'video' && source.kind === 'inlineMedia') return `data:${source.mime};base64,${source.data}`;
+  if ((kind === 'video' || kind === 'audio') && source.kind === 'publicMedia') return source.url;
+  if ((kind === 'video' || kind === 'audio') && source.kind === 'inlineMedia') return `data:${source.mime};base64,${source.data}`;
   return undefined;
 }
 
@@ -151,8 +154,9 @@ export function collectSessionMediaEntries(
         if (type === 'file') {
           const isImg = nativeAttachmentImage(raw);
           const isVid = !isImg && nativeAttachmentVideo(raw);
-          if (!isImg && !isVid) continue;
-          const kind: SessionMediaKind = isImg ? 'image' : 'video';
+          const isAud = !isImg && !isVid && nativeAttachmentAudio(raw);
+          if (!isImg && !isVid && !isAud) continue;
+          const kind: SessionMediaKind = isImg ? 'image' : isVid ? 'video' : 'audio';
           const source = nativeAttachmentSource(raw, target, hostID, origin, false);
           if (source.kind === 'unavailable' || source.kind === 'local') continue;
           const key = sessionAttachmentMediaKey(part.key);

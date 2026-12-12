@@ -1,7 +1,7 @@
+import { record as object } from './model';
 import type { TerminalTab } from './terminal-core';
 
 export type TerminalCatalog = { schema: 1; hostID: string; directories: { directory: string; activeId: string; tabs: { id: string; sessionId?: string; label?: string; iconKey?: string; lifecycle: 'idle' | 'running' | 'exited'; createUnknown?: boolean }[] }[] };
-const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 /** Retains Web's metadata-only persistence contract, adds Host partition; leases/output/commands are never durable. */
 export const terminalCatalogValue = (hostID: string, directories: ReadonlyMap<string, { activeId: string; tabs: readonly TerminalTab[] }>): TerminalCatalog => ({
   schema: 1, hostID,

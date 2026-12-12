@@ -5,6 +5,7 @@ import { directFileResource, readRuntimeFile, readRuntimeFileBlob } from '@/lib/
 import { toAbsoluteFilePath } from '@/lib/path-utils';
 import { isRelayModeActive } from '@/lib/relay/runtime-tunnel';
 import { refreshRuntimeUrlAuthToken } from '@/lib/runtime-auth';
+import { shake } from 'radashi';
 
 type FileReadOptions = NonNullable<Parameters<NonNullable<FilesAPI['readFile']>>[1]>;
 
@@ -13,9 +14,12 @@ export const createProjectFilesAPI = (entry: HostRuntimeEntry): FilesAPI => {
   const scope = captureProjectScope(entry);
   const headers = { 'x-opencode-directory': entry.location.directory };
   const readOptions = (path: string, options?: FileReadOptions) => ({
-    query: { path, ...(options?.fingerprint ? { fingerprint: 'true' } : {}),
-      ...(options?.allowOutsideWorkspace ? { allowOutsideWorkspace: 'true' } : {}),
-      ...(options?.outsideFileGrant ? { outsideFileGrant: options.outsideFileGrant } : {}) },
+    query: shake({
+      path,
+      fingerprint: options?.fingerprint ? 'true' : undefined,
+      allowOutsideWorkspace: options?.allowOutsideWorkspace ? 'true' : undefined,
+      outsideFileGrant: options?.outsideFileGrant || undefined,
+    }),
     headers: { 'x-opencode-directory': options?.directory ?? entry.location.directory },
   });
   const write = <T>(route: string, body: unknown) => scope.json<T>(`/api/fs/${route}`, {

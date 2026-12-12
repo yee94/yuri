@@ -24,11 +24,7 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
   const requiredJobs = [
     ['create-release', 1],
     ['build-desktop-native-macos (', 1],
-    ['build-desktop-native-windows (', 1],
-    ['build-portable-linux (', 2],
-    ['publish-portable-linux', 1],
     ['Publish npm packages', 1],
-    ['mobile-release / Android signed release', 1],
   ];
   for (const [prefix, count] of requiredJobs) {
     const matches = jobs.filter(job => job.name.startsWith(prefix));
@@ -36,19 +32,18 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
       throw new Error(`Cannot reuse incomplete build or publication: ${prefix}`);
     }
   }
-  const ios = jobs.filter(job => job.name === 'mobile-release / iOS TestFlight upload');
-  if (ios.length > 1 || (!version.includes('-') && ios.length !== 1)) {
-    throw new Error('Missing or ambiguous iOS upload evidence.');
+  const linuxBuilds = jobs.filter(job => job.name.startsWith('build-portable-linux ('));
+  const linuxPublish = jobs.filter(job => job.name === 'publish-portable-linux');
+  if (linuxBuilds.length !== 2 || linuxPublish.length !== 1) {
+    throw new Error('Ambiguous or missing Linux release evidence.');
   }
-  for (const job of ios) {
-    if (job.conclusion === 'skipped' && version.includes('-')) continue;
-    const upload = job.steps?.find(step => step.name === 'Upload to TestFlight');
-    if (upload?.conclusion !== 'success') throw new Error('iOS upload did not succeed.');
-    if (job.conclusion === 'success') continue;
-    const failed = job.steps.filter(step => step.conclusion === 'failure');
-    if (job.conclusion !== 'failure' || failed.length !== 1 || failed[0].name !== 'Publish build to external TestFlight group') {
-      throw new Error('Only the legacy external-review failure can be recovered without rebuilding iOS.');
-    }
+  const linuxPending = [...linuxBuilds, ...linuxPublish].some(job => job.conclusion !== 'success');
+  if (linuxPending && !release.draft) throw new Error('Cannot rebuild Linux for an already-published release.');
+  const windowsDesktop = jobs.filter(job => job.name.startsWith('build-desktop-native-windows ('));
+  if (windowsDesktop.length !== 1) throw new Error('Ambiguous or missing Windows desktop build evidence.');
+  const windowsDesktopPending = windowsDesktop[0].conclusion !== 'success';
+  if (windowsDesktopPending && release.draft !== true) {
+    throw new Error('Cannot rebuild Windows desktop for an already-published release.');
   }
   const nshAndroid = jobs.filter(job => job.name === 'nsh-native-beta / android');
   if (nshAndroid.length > 1) throw new Error('Ambiguous NSH Android build evidence.');
@@ -66,6 +61,8 @@ export function validateRecovery({ run, jobs, release, tagSha, repository, versi
     source_sha: run.head_sha, build_number: String(run.run_number), release_id: String(release.id),
     nsh_android_required: String(nshAndroid.length === 1),
     nsh_android_pending: String(nshAndroid.length === 1 && nshAndroid[0].conclusion !== 'success'),
+    windows_desktop_pending: String(windowsDesktopPending),
+    linux_pending: String(linuxPending),
   };
 }
 

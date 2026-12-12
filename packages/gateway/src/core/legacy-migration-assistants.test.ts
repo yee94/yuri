@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureAssistantSchema } from '../domains/assistants/schema.ts';
 import { buildGatewayConfig, type GatewayConfigData } from './config.ts';
@@ -324,6 +326,138 @@ describe('legacy assistant migration v4', () => {
     expect((await runLegacyMigration(config, sources)).assistantsMigrated).toBe(1);
     expect(await counts(config)).toEqual(expectedCounts());
     expect(readMarker(config)).toMatchObject({ version: LEGACY_MIGRATION_VERSION, devMode: false });
+  });
+
+  it('migrates WAL-mode assistants.sqlite without -wal/-shm sidecars under bun:sqlite', async () => {
+    const bunCheck = spawnSync('bun', ['--version'], { encoding: 'utf8' });
+    if (bunCheck.status !== 0) return;
+
+    const { config, sources } = await setup();
+    const legacyDbPath = path.join(sources.yuriConfigDir, 'assistants.sqlite');
+    // Force WAL mode, checkpoint, and remove -wal/-shm sidecars just like cleanly-exited legacy Electron SQLite.
+    await withDb(legacyDbPath, (db) => {
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA wal_checkpoint(TRUNCATE);');
+    });
+    fs.rmSync(`${legacyDbPath}-wal`, { force: true });
+    fs.rmSync(`${legacyDbPath}-shm`, { force: true });
+    const header = Buffer.alloc(32);
+    const fd = fs.openSync(legacyDbPath, 'r');
+    fs.readSync(fd, header, 0, 32, 0);
+    fs.closeSync(fd);
+    expect([header[18], header[19]]).toEqual([2, 2]);
+
+    const coreDir = path.dirname(fileURLToPath(import.meta.url));
+    const script = `
+      import { buildGatewayConfig } from ${JSON.stringify(path.join(coreDir, 'config.ts'))};
+      import { runLegacyMigration } from ${JSON.stringify(path.join(coreDir, 'legacy-migration.ts'))};
+      const config = buildGatewayConfig({
+        dataDir: ${JSON.stringify(config.dataDir)},
+        devMode: false,
+        runtime: 'desktop',
+        opencodeMode: 'builtin',
+      });
+      const result = await runLegacyMigration(config, ${JSON.stringify(sources)});
+      console.log(JSON.stringify(result));
+    `;
+    const proc = spawnSync('bun', ['-e', script], { encoding: 'utf8', env: { ...process.env, VITEST: '' } });
+    expect(proc.status, proc.stderr).toBe(0);
+    const parsed = JSON.parse(proc.stdout.trim()) as {
+      ran: boolean;
+      assistantsMigrated: number;
+      assistantDbMerged: boolean;
+    };
+    expect(parsed).toMatchObject({ ran: true, assistantsMigrated: 1, assistantDbMerged: true });
+    expect(await counts(config)).toEqual(expectedCounts());
+    expect(readMarker(config)).toMatchObject({ version: LEGACY_MIGRATION_VERSION, devMode: false });
+  });
+
+  it('backfills electronAppDataDir assistants on v5 upgrade without resurrecting already-merged yuriConfigDir rows', async () => {
+    const { config, sources } = await setup();
+    // Simulate a v5 install that already merged yuriConfigDir and later deleted assistant_memory.
+    await runLegacyMigration(config, sources);
+    await withDb(config.assistantsDbPath, (db) => db.exec('DELETE FROM assistant_memory'));
+    fs.writeFileSync(
+      markerPath(config),
+      JSON.stringify({
+        version: 5,
+        devMode: false,
+        summary: {
+          ran: true,
+          assistantsMigrated: 1,
+          auxFilesCopied: [],
+          assistantDbMerged: true,
+          assistantAttachmentsCopied: true,
+          remoteHostsMigrated: true,
+        },
+      }),
+    );
+
+    // Populate a distinct assistant only present in electronAppDataDir.
+    fs.mkdirSync(sources.electronAppDataDir, { recursive: true });
+    await withDb(path.join(sources.electronAppDataDir, 'assistants.sqlite'), (db) => {
+      ensureAssistantSchema(db, 1);
+      insertAssistant(db, 'asst_electron', 'Electron Only');
+    });
+
+    const upgraded = await runLegacyMigration(config, sources);
+    expect(upgraded.ran).toBe(true);
+    expect(upgraded.assistantsMigrated).toBe(2);
+    expect(await counts(config)).toEqual(expectedCounts({ assistant_v2: 2, assistant_memory: 0 }));
+    expect(readMarker(config)).toMatchObject({ version: LEGACY_MIGRATION_VERSION });
+    expect((await runLegacyMigration(config, sources)).skippedReason).toBe('already-migrated');
+  });
+
+  it('prefers the fresher legacy source when both yuriConfigDir and electronAppDataDir have assistants', async () => {
+    const { config, sources } = await setup();
+    fs.mkdirSync(sources.electronAppDataDir, { recursive: true });
+    await withDb(path.join(sources.electronAppDataDir, 'assistants.sqlite'), (db) => {
+      ensureAssistantSchema(db, 1);
+      db.prepare(
+        `INSERT INTO assistant_v2(assistant_id,revision,enabled,name,default_prompt,provider_id,model_id,created_at,updated_at)
+         VALUES ('asst_old',2,1,'Newer Electron Name','','openai','model',1,5000)`,
+      ).run();
+      insertAssistant(db, 'asst_only_electron', 'Electron Extra');
+    });
+
+    const result = await runLegacyMigration(config, sources);
+    expect(result.assistantsMigrated).toBe(2);
+    await withDb(config.assistantsDbPath, (db) => {
+      expect(db.prepare("SELECT name FROM assistant_v2 WHERE assistant_id='asst_old'").get()).toEqual({
+        name: 'Newer Electron Name',
+      });
+      expect(db.prepare("SELECT name FROM assistant_v2 WHERE assistant_id='asst_only_electron'").get()).toEqual({
+        name: 'Electron Extra',
+      });
+    });
+  });
+
+  it('backfills missing assistant-workspaces, channels, and weixin on marker upgrade without overwriting existing files', async () => {
+    const { config, sources } = await setup();
+    writeMarker(config, 3);
+    fs.mkdirSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_old'), { recursive: true });
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_old', 'notes.txt'), 'legacy-note');
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'assistant-workspaces', 'asst_old', 'keep.txt'), 'legacy-keep');
+    fs.mkdirSync(path.join(sources.yuriConfigDir, 'channels'), { recursive: true });
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'channels', 'channel.sqlite'), 'legacy-channel');
+    fs.mkdirSync(path.join(sources.yuriConfigDir, 'weixin'), { recursive: true });
+    fs.writeFileSync(path.join(sources.yuriConfigDir, 'weixin', 'channel.sqlite'), 'legacy-weixin');
+
+    // Pre-seed one workspace file in destination to verify additive-only copy.
+    fs.mkdirSync(path.join(config.dataDir, 'assistant-workspaces', 'asst_old'), { recursive: true });
+    fs.writeFileSync(path.join(config.dataDir, 'assistant-workspaces', 'asst_old', 'keep.txt'), 'gateway-keep');
+
+    const result = await runLegacyMigration(config, sources);
+    expect(result.auxFilesCopied).toEqual(
+      expect.arrayContaining(['assistant-workspaces/', 'channels/', 'weixin/']),
+    );
+    expect(fs.readFileSync(path.join(config.dataDir, 'assistant-workspaces', 'asst_old', 'notes.txt'), 'utf8')).toBe(
+      'legacy-note',
+    );
+    expect(fs.readFileSync(path.join(config.dataDir, 'assistant-workspaces', 'asst_old', 'keep.txt'), 'utf8')).toBe(
+      'gateway-keep',
+    );
+    expect(fs.readFileSync(path.join(config.dataDir, 'channels', 'channel.sqlite'), 'utf8')).toBe('legacy-channel');
+    expect(fs.readFileSync(path.join(config.dataDir, 'weixin', 'channel.sqlite'), 'utf8')).toBe('legacy-weixin');
   });
 });
 

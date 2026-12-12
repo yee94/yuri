@@ -1,3 +1,4 @@
+import { errMsg } from './model';
 import { cleanup, computed, effect, lifecycle, openUrl, Scroll, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { VOLCENGINE_TTS_RESOURCES, VOLCENGINE_TTS_VOICES } from '../ui/src/lib/voice/volcengine-catalog';
@@ -45,7 +46,7 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
   async function perform(work: () => Promise<void>) {
     if (!scope.current() || ui.busy()) return;
     const captured = scope.lane(); setUi({ busy: true, error: '', notice: '' });
-    try { await work(); } catch (cause) { if (captured?.current()) setUi('error', cause instanceof Error ? cause.message : String(cause)); }
+    try { await work(); } catch (cause) { if (captured?.current()) setUi('error', errMsg(cause)); }
     finally { if (scope.displayCurrent()) setUi('busy', false); }
   }
   let previous: ReturnType<typeof scope.lane> | undefined;

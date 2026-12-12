@@ -48,7 +48,7 @@ compilerHost.readFile = file => inputs.get(file) ?? originalRead(file);
 const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram(roots, options, compilerHost));
 if (diagnostics.length) throw Error(ts.formatDiagnostics(diagnostics, { getCanonicalFileName: file => file, getCurrentDirectory: () => repository, getNewLine: () => '\n' }));
 const swiftSources = (await readdir(path.join(root, 'ios'))).filter(file => file.endsWith('.swift') && file !== 'main.swift').sort().map(file => 'packages/nsh/ios/' + file);
-swiftSources.push('packages/mobile/ios/App/App/YuriViewExportRenderer.swift', fixture + '/uikit-main.swift');
+swiftSources.push('packages/nsh/ios/YuriViewExportRenderer.swift', fixture + '/uikit-main.swift');
 for (const file of [...swiftSources, fixture + '/README.md', 'packages/nsh/scripts/build-contact-resource-uikit.mjs', 'packages/nsh/scripts/stage-native-application.mjs', 'packages/nsh/resource-contact-generation.test.ts', 'packages/nsh/tests/resource-contact-generation-contract.swift', 'packages/nsh/tests/resource-contact-permission-boundary.swift']) await freeze(file);
 const name = 'ContactResourceUIKitFixture', bundleID = 'example.nsh.contact-resource.run-' + buildID.slice(-8);
 const methods = ['resources.read', 'resources.present', 'resources.release', 'resources.cancel', 'resources.close', 'fixture.contactResource.select', 'fixture.contactResource.reset', 'fixture.contactResource.audit'];

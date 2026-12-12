@@ -3,7 +3,7 @@ import { normalizeBranchName, slugifyWorktreeName } from '../ui/src/lib/worktree
 import { resolveWorktreeSourceBranchPreference, resolveWorktreeSourceBranchToPersist } from '../ui/src/lib/worktrees/worktreeSourceBranchPreference';
 import { generateBranchSlug } from '../ui/src/lib/git/branchNameGenerator';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
-import { record, text } from './model';
+import { errMsg, record, text } from './model';
 import { query } from './runtime';
 import { t } from './i18n';
 import type { PageOperation } from './page-operations';
@@ -59,7 +59,7 @@ export function createWorktreeForm(options: { directory: string; hostKey: string
   const errors = signal(emptyErrors()), touched = signal(false), validating = signal(false), submitting = signal(false), confirmedPath = signal(''), retry = signal(0);
   let alive = true, rev = 0, ctxRev = 0, srcRev = 0, namesEdited = false, live = false, valFlight = false, queued: (() => void) | undefined;
   const memoryKey = `worktree-source-v1:${options.hostKey}`, selectedBranch = () => mode() === 'new' ? branch() : existingBranch(), selectedFolder = () => mode() === 'new' ? folder() : existingFolder();
-  const active = () => alive && options.active() && options.current(), msg = (f: unknown) => f instanceof Error ? f.message : String(f);
+  const active = () => alive && options.active() && options.current(), msg = errMsg;
 
   const reset = () => { rev++; srcRev++; namesEdited = false; const next = generateBranchSlug(); ready.set(false); contextError.set(''); branch.set(next); folder.set(next); source.set(''); existingBranch.set(''); existingFolder.set(''); mode.set('new'); touched.set(false); errors.set(emptyErrors()); confirmedPath.set(''); };
   async function prepare() {

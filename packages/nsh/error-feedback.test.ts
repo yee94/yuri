@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createErrorFeedback, feedbackErrorKey, feedbackGeometry, type ErrorFeedback } from './error-feedback';
+import { createErrorFeedback, feedbackDetails, feedbackErrorKey, feedbackGeometry, type ErrorFeedback } from './error-feedback';
 
 const deferred = () => { let resolve!: () => void, reject!: (error: unknown) => void; const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function fixture() {
@@ -69,6 +69,19 @@ describe('error feedback recovery contract', () => {
     expect(landscape).toEqual({ top: 16, left: 146, right: 146, maxHeight: 204 });
     expect(feedbackGeometry({ height: 100, width: 393 }, { top: 90, bottom: 20, left: 0, right: 0 }).maxHeight).toBe(0);
   });
+  it('shows only known explanations and valid HTTP statuses, never arbitrary error content', () => {
+    const t = (key: string) => key;
+    expect(feedbackDetails({ status: 403, message: 'private' }, t)).toEqual({
+      title: 'native.feedback.failed · HTTP 403', description: 'native.feedback.authorization',
+    });
+    expect(feedbackDetails({ status: '500 private', message: 'Invalid projects catalog /private' }, t)).toEqual({
+      title: 'native.feedback.failed', description: 'native.feedback.retry',
+    });
+    expect(feedbackDetails(new Error('Invalid assistants snapshot'), t)).toEqual({
+      title: 'native.feedback.assistants', description: 'native.feedback.invalidList',
+    });
+  });
+
   it('classifies native denial, authorization and connection without exposing any raw text', () => {
     expect(feedbackErrorKey(Object.assign(new Error("nsh/host: 'connection.list' not granted: add it to capabilities.host /host/private bearer=secret"), { code: 'ERR_ACCESS_DENIED' }))).toBe('native.feedback.permission');
     expect(feedbackErrorKey({ status: 403, message: 'private' })).toBe('native.feedback.authorization');

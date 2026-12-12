@@ -63,19 +63,61 @@ export function rankedPickerGroups(entries: readonly PickerModel[], query: strin
   return trimmed ? [...grouped.values()] : liftSelectedProvider([...grouped.values()], selectedModel?.providerID);
 }
 
-export function pickerModels(providers: Row[], preferences: Row): PickerModel[] {
+export function modelReleased(model: Row): number | undefined {
+  const value = (model.time as Row | undefined)?.released;
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+// Native JSON bridges may reorder dictionary keys. Keep unranked entries in source order.
+function orderedModels(models: Row) {
+  const rows = Object.values(models).map(record);
+  if (rows.length < 2) return rows;
+  let previous = Infinity, unsorted = false, hasFast = false;
+  const fastSuffix = /[-_:./ ]fast$/i;
+  for (const row of rows) {
+    const weight = modelReleased(row) ?? -Infinity;
+    if (weight > previous) unsorted = true;
+    if (weight !== -Infinity && fastSuffix.test(text(row.id))) hasFast = true;
+    previous = weight;
+  }
+  if (unsorted) rows.sort((a, b) => (modelReleased(b) ?? -Infinity) - (modelReleased(a) ?? -Infinity));
+  if (!hasFast) return rows;
+  const index = new Map(rows.map(row => [text(row.id), row]));
+  const paired = new Map<Row, Row[]>(), moved = new Set<Row>();
+  for (const row of rows) {
+    const id = text(row.id);
+    if (!fastSuffix.test(id) || modelReleased(row) === undefined) continue;
+    const baseID = id.slice(0, -5), parent = index.get(baseID);
+    if (!parent || fastSuffix.test(baseID) || modelReleased(parent) !== modelReleased(row)) continue;
+    const group = paired.get(parent) ?? [];
+    group.push(row); paired.set(parent, group); moved.add(row);
+  }
+  if (!moved.size) return rows;
+  const result: Row[] = [];
+  for (const row of rows) {
+    if (moved.has(row)) continue;
+    result.push(row);
+    const group = paired.get(row);
+    if (group) result.push(...group);
+  }
+  return result;
+}
+
+export function pickerModels(providers: Row[], preferences: Row, desktop = false): PickerModel[] {
   const hidden = modelRefs(preferences.hiddenModels), order = Array.isArray(preferences.providerOrder) ? preferences.providerOrder : [];
   const hiddenKeys = hidden.length ? new Set(hidden.map(r => fastModelKey(r.providerID, r.modelID))) : null;
   const orderMap = order.length ? new Map<unknown, number>(order.map((id, i) => [id, i])) : null;
   const fallbackRank = order.length;
   const rank = (p: Row) => orderMap?.get(p.id) ?? fallbackRank;
-  const sortedProviders = providers.filter(p => text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b));
+  // A fresh desktop service can expose only the built-in OpenCode models.
+  const onlyDefault = desktop && providers.length === 1;
+  const sortedProviders = providers.filter(p => onlyDefault || text(p.id).trim() !== 'opencode').sort((a, b) => rank(a) - rank(b));
   const out: PickerModel[] = [];
   for (let i = 0; i < sortedProviders.length; i++) {
     const provider = sortedProviders[i]!, providerID = text(provider.id);
     const models = record(provider.models);
-    for (const raw of Object.values(models)) {
-      const model = record(raw), modelID = text(model.id);
+    for (const model of orderedModels(models)) {
+      const modelID = text(model.id);
       if (!modelID || model.hidden === true) continue;
       if (hiddenKeys?.has(fastModelKey(providerID, modelID))) continue;
       out.push({ provider, model, providerID, modelID });

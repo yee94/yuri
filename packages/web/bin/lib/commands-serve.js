@@ -30,20 +30,24 @@ import {
 const DAEMON_READY_TIMEOUT_MS = 30000;
 const SETTINGS_FILE_NAME = 'settings.json';
 
-// Ordinary CLI serve must not inherit a leftover desktop env and become a
-// relay host. SSH-manager remotes set YURI_RUNTIME=ssh-remote and may
-// pass --relay-host — preserve that so the remote can host a private relay.
+// Ordinary CLI serve must not inherit a leftover desktop env.
+// SSH-manager remotes set YURI_RUNTIME=ssh-remote; ordinary CLI runs as `web`.
 function resolveServeRuntime(env = process.env) {
   return env?.YURI_RUNTIME === 'ssh-remote' ? 'ssh-remote' : 'web';
 }
 
-function assertServeRelayHostAllowed(serveRuntime, options) {
-  if (options?.relayHost && serveRuntime !== 'ssh-remote') {
-    throw new TunnelCliError(
-      '--relay-host is only valid for an SSH-managed remote (YURI_RUNTIME=ssh-remote). Ordinary `yuri serve` cannot host the private relay.',
-      EXIT_CODE.USAGE_ERROR,
-    );
-  }
+function isDevModeEnv(env = process.env) {
+  return env?.NODE_ENV === 'development' || env?.YURI_DEV === '1' || env?.YURI_DEV === 'true';
+}
+
+function assertServeRelayHostAllowed(serveRuntime, options, env = process.env) {
+  if (!options?.relayHost) return;
+  if (serveRuntime === 'ssh-remote') return;
+  if (serveRuntime === 'web' && !isDevModeEnv(env)) return;
+  throw new TunnelCliError(
+    '--relay-host is unavailable in development or unsupported runtimes.',
+    EXIT_CODE.USAGE_ERROR,
+  );
 }
 
 // Persist privateRelay.enabled before the server starts so reconcile /
@@ -223,6 +227,8 @@ async function serveCommand(options) {
       }
 
       // Propagate resolved values into env before importing the server module.
+      const resolvedDataDir = getDataDir();
+      process.env.YURI_DATA_DIR = resolvedDataDir;
       if (opencodeBinary) {
         process.env.OPENCODE_BINARY = opencodeBinary;
       }
@@ -265,6 +271,7 @@ async function serveCommand(options) {
       const controller = await startWebUiServer({
         port: targetPort,
         host: effectiveHost,
+        dataDir: resolvedDataDir,
         uiPassword: effectiveUiPassword,
         apiOnly: options.apiOnly === true,
         attachSignals: false,
@@ -346,6 +353,7 @@ async function serveCommand(options) {
       stdio: ['ignore', logFd, logFd, 'ipc'],
       env: {
         ...process.env,
+        YURI_DATA_DIR: getDataDir(),
         YURI_PORT: String(targetPort),
         YURI_RUNTIME: serveRuntime,
         OPENCODE_BINARY: opencodeBinary,

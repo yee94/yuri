@@ -152,6 +152,7 @@ export interface GenerateCleanCompletionInput {
 }
 
 export interface CleanBridgeResult {
+  readonly firstTextMs?: number;
   readonly text?: string;
   readonly toolCalls?: ReadonlyArray<{ readonly id: string; readonly name: string; readonly arguments: unknown }>;
   readonly finishReason?: string;

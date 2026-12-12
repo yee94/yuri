@@ -2,6 +2,9 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -278,6 +281,11 @@ public final class ResourceWebPreviewBridge {
         executor.shutdownNow();
     }
 
+    /** Clears Chromium's HTTP disk cache on the main thread (wired to Settings Clear Cache). */
+    public void clearCache() {
+        main.post(() -> ResourceWebPreviewView.clearDiskCache(activity));
+    }
+
     boolean ownsPresentation(String owner) {
         return completion != null && owner != null && owner.equals(presentingOwner);
     }
@@ -387,6 +395,19 @@ public final class ResourceWebPreviewBridge {
         title.setTextColor(0xffffffff);
         title.setSingleLine(true);
         bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (ticket.request.url != null) {
+            final String urlToCopy = ticket.request.url;
+            Button copy = button("⧉");
+            copy.setOnClickListener(ignored -> {
+                ClipboardManager clipboard = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    clipboard.setPrimaryClip(ClipData.newPlainText("url", urlToCopy));
+                    copy.setText("✓");
+                    main.postDelayed(() -> copy.setText("⧉"), 1500);
+                }
+            });
+            bar.addView(copy);
+        }
         bar.addView(retry);
         bar.addView(close);
         content.onLoaded = () -> { };
@@ -445,21 +466,28 @@ public final class ResourceWebPreviewBridge {
 
     void mount(Object input, ResourceWebPreviewView.Mount host) throws Exception {
         Map<String, Object> args = ResourceJson.object(input);
-        if (args == null || !args.keySet().equals(new HashSet<>(
-                java.util.Arrays.asList("owner", "expectedHost", "directory", "path", "lease")))) throw ResourceFailure.invalid();
-        String lease = ResourceJson.text(args.get("lease"));
-        String path = ResourceJson.text(args.get("path"));
-        if (lease == null || path == null || initialFile == null || activity.isFinishing()) throw ResourceFailure.invalid();
-        Map<String, Object> intent = new LinkedHashMap<>(args);
-        intent.remove("lease");
-        intent.put("kind", "html");
-        Ownership.Ticket ticket = ownership.begin(intent, capture);
-        ResourceWebPreviewScope.ResourceWebPreviewResponse initial;
-        try {
-            initial = initialFile.read(lease, path, ticket.request.expectedHost);
-        } catch (Exception failure) {
-            terminate(ticket, failure);
-            throw failure;
+        if (args == null || activity.isFinishing()) throw ResourceFailure.invalid();
+        final Ownership.Ticket ticket;
+        final ResourceWebPreviewScope.ResourceWebPreviewResponse initial;
+        if ("loopback".equals(ResourceJson.text(args.get("kind")))) {
+            ticket = ownership.begin(args, capture);
+            initial = null;
+        } else {
+            if (!args.keySet().equals(new HashSet<>(
+                    java.util.Arrays.asList("owner", "expectedHost", "directory", "path", "lease")))) throw ResourceFailure.invalid();
+            String lease = ResourceJson.text(args.get("lease"));
+            String path = ResourceJson.text(args.get("path"));
+            if (lease == null || path == null || initialFile == null) throw ResourceFailure.invalid();
+            Map<String, Object> intent = new LinkedHashMap<>(args);
+            intent.remove("lease");
+            intent.put("kind", "html");
+            ticket = ownership.begin(intent, capture);
+            try {
+                initial = initialFile.read(lease, path, ticket.request.expectedHost);
+            } catch (Exception failure) {
+                terminate(ticket, failure);
+                throw failure;
+            }
         }
         embedded = host;
         CompletableFuture.runAsync(() -> {

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { readDesktopOtaConfig, writeDesktopOtaConfig } from './desktop-ota-config.mjs';
-import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
+import { stageWindowsTerminal, verifyWindowsTerminal } from './windows-terminal.mjs';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const desktopDir = path.join(packageRoot, 'desktop');
@@ -30,6 +30,7 @@ const cargoArgs = ['build', '--manifest-path', path.join(desktopDir, 'Cargo.toml
 if (release) cargoArgs.push('--release');
 if (withDev) cargoArgs.push('--features', 'dev');
 
+const sdkArgs = [];
 const nshSourceDir = process.env.NSH_SOURCE_DIR;
 if (nshSourceDir) {
   const resolved = path.resolve(nshSourceDir);
@@ -52,7 +53,7 @@ if (nshSourceDir) {
   for (const name of crates) {
     const cratePath = path.join(resolved, 'crates', name);
     if (existsSync(cratePath)) {
-      cargoArgs.push(
+      sdkArgs.push(
         '--config',
         `patch."https://github.com/longbridge/nsh".${name}.path="${cratePath.replace(/\\/g, '/')}"`,
       );
@@ -84,11 +85,24 @@ async function resolveDesktopNshBin() {
   throw new Error('Cannot find nsh.exe on PATH; set NSH_BIN');
 }
 
-execFileSync('cargo', cargoArgs, { cwd: desktopDir, env, stdio: 'inherit' });
+const prebuilt = process.env.YURI_DESKTOP_PREBUILT_HOST;
+if (prebuilt && (withDev || hostOnly || !release || args.has('--test-input') || args.has('--test-popover'))) {
+  throw new Error('Only release packaging accepts a prebuilt desktop host');
+}
+if (!prebuilt && process.platform === 'win32') {
+  const { stageWindowsInput } = await import('../desktop/windows-input/stage.mjs');
+  sdkArgs.push(...stageWindowsInput(env, sdkArgs));
+  if (args.has('--test-input') || args.has('--test-popover')) {
+    const filter = args.has('--test-popover') ? 'yuri_popover_' : 'yuri_inline_';
+    execFileSync('cargo', ['test', ...sdkArgs, '-p', 'nsh-platform-windows', '--lib', filter], { cwd: desktopDir, env, stdio: 'inherit' });
+    process.exit(0);
+  }
+}
+if (!prebuilt) execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
 
 const profile = release ? 'release' : 'debug';
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
-const builtBin = path.join(desktopDir, 'target', profile, exeName);
+const builtBin = prebuilt ? path.resolve(repoRoot, prebuilt) : path.join(desktopDir, 'target', profile, exeName);
 if (!existsSync(builtBin)) {
   throw new Error(`Expected built desktop host binary at ${builtBin}`);
 }
@@ -104,6 +118,7 @@ if (hostOnly) {
 const bundleDir = path.join(outRoot, 'bundle');
 const guiPreviewDir = path.join(outRoot, 'gui-plugin-preview');
 if (!skipBundle) {
+  const { stageNativeApplication, validateNativeApplicationBundle } = await import('./stage-native-application.mjs');
   const nshBin = await resolveDesktopNshBin();
   const stageParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-stage-'));
   const stageRoot = path.join(stageParent, 'stage');
@@ -182,8 +197,10 @@ const stageGatewayServer = async dst => {
   }
   const portableBuildUrl = pathToFileURL(path.join(webDir, 'scripts', 'portable', 'build.mjs')).href;
   const { copyProductionDependencies, assertContainedSymlinks } = await import(portableBuildUrl);
-  await copyProductionDependencies(webDir, dst);
-  if (process.platform !== 'win32') {
+  await copyProductionDependencies(webDir, dst, { runtimeOnly: !withDev });
+  if (process.platform === 'win32') {
+    stageWindowsTerminal(dst);
+  } else {
     await assertContainedSymlinks(dst);
   }
 };
@@ -243,11 +260,7 @@ if (process.platform === 'darwin') {
   mkdirSync(resourcesNsh, { recursive: true });
 
   cpSync(builtBin, path.join(macosDir, bundleName));
-  const appIconSrc = path.join(repoRoot, 'packages', 'electron', 'resources', 'icons', 'icon.icns');
-  const hasAppIcon = existsSync(appIconSrc);
-  if (hasAppIcon) {
-    cpSync(appIconSrc, path.join(contents, 'Resources', 'icon.icns'));
-  }
+  cpSync(fileURLToPath(new URL('./macos-app.icns', import.meta.url)), path.join(contents, 'Resources', 'icon.icns'));
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, resourcesNsh);
   }
@@ -293,7 +306,9 @@ if (process.platform === 'darwin') {
   </array>
   <key>CFBundleExecutable</key>
   <string>${bundleName}</string>
-${hasAppIcon ? '  <key>CFBundleIconFile</key>\n  <string>icon.icns</string>\n' : ''}  <key>CFBundleIdentifier</key>
+  <key>CFBundleIconFile</key>
+  <string>icon.icns</string>
+  <key>CFBundleIdentifier</key>
   <string>com.yee94.yuri.nsh</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
@@ -341,6 +356,7 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
   if (existsSync(bundleDir)) {
     copyDesktopBundle(bundleDir, path.join(winOut, 'nsh'));
   }
+  cpSync(fileURLToPath(new URL('./windows-installer.ico', import.meta.url)), path.join(winOut, 'nsh', 'icon.ico'));
   if (!withDev) {
     const otaConfig = await readDesktopOtaConfig(process.env);
     await writeDesktopOtaConfig(otaConfig, path.join(winOut, 'nsh'), { displayName });
@@ -354,6 +370,7 @@ ${withDev ? '' : `  <key>CFBundleURLTypes</key>
     const bunDstDir = path.join(winOut, 'bun');
     mkdirSync(bunDstDir, { recursive: true });
     cpSync(bunSrc, path.join(bunDstDir, 'bun.exe'));
+    if (!skipGateway) verifyWindowsTerminal(path.join(bunDstDir, 'bun.exe'), path.join(winOut, 'server'));
   }
   console.log(winOut);
 } else {

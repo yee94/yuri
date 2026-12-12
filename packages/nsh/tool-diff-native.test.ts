@@ -19,6 +19,16 @@ function run(steps: string[], ios = false) {
   } finally { driver.dispose(); }
 }
 
+test('slim tool diff renders the exact patch and reuses it on a second press', () => run([
+  'await app.waitFor("text:reads:0 previews:0");',
+  'await app.press("id:tool-expand-slim-patch");',
+  'await app.waitFor("text:EXACT_HISTORY");',
+  'await app.press("id:changes-close");',
+  'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
+  'await app.press("id:tool-expand-slim-patch");',
+  'await app.waitFor("text:reads:1 previews:2");',
+]), 105_000);
+
 const steps = [
   'expect(app.shows("text:example.ts")).toBe(true);',
   'expect(app.shows("id:tool-duration-edit")).toBe(false);',

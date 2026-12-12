@@ -1,7 +1,8 @@
+import { unique } from 'radashi';
 import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createNativeCatalogCache, nativeCatalogCache } from './catalog-cache';
 import { persistCatalogAgents, persistCatalogOpencode, persistCatalogPreferences, persistCatalogProviders } from './catalog-persistence';
-import { modelCost, modelHasReasoning, modelHasToolCall, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
+import { modelCost, modelHasReasoning, modelHasToolCall, modelReleased, normalizeModelModalities, pickerPreferences, preferenceUpdate, rawModelVariants, type ModelRef } from './chat-models-helpers';
 import { t } from './i18n';
 import { createStore } from './kit/store';
 import { list, record, text, unwrap, type Row } from './model';
@@ -51,7 +52,7 @@ function sameProviderModel(a: Row, b: Row): boolean {
   if (a === b) return true;
   if (
     a.id !== b.id || a.name !== b.name || a.displayName !== b.displayName || a.label !== b.label ||
-    a.status !== b.status || a.release_date !== b.release_date || a.hidden !== b.hidden
+    a.status !== b.status || a.release_date !== b.release_date || a.hidden !== b.hidden || modelReleased(a) !== modelReleased(b)
   ) return false;
   const limA = a.limit as Row | undefined, limB = b.limit as Row | undefined;
   if (limA !== limB && (limA?.context !== limB?.context || limA?.output !== limB?.output)) return false;
@@ -157,7 +158,7 @@ export function createNewSessionCatalog(directory: string, current: () => boolea
     setState({ resolved: isReady, busy: !isReady, refreshing: true, error: '' });
     const apply = async <T>(domain: string, read: (previous: T | undefined) => Promise<T>, publish: (value: T) => void) => {
       try { const value = await cache.refresh(key(domain), read); if (valid()) { publish(value); const done = ready(mode); setState({ resolved: done, busy: !done }); } }
-      catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', [...new Set(failures)].join('\n')); } }
+      catch (failure) { if (valid()) { failures.push(failure instanceof Error ? failure.message : 'new-session-catalog-failed'); setState('error', unique(failures).join('\n')); } }
     };
     const loadPreferences = () => apply<Row>('preferences', async previous => {
       const value = pickerPreferences(await send(remote ? '/model-favorites' : '/api/config/settings'));

@@ -33,6 +33,18 @@ it('keeps the confirmed snapshot and unsaved draft when refresh fails; it never 
   expect(s.controller.state().error).toBe('readFailed'); expect(s.calls.filter(name => name === 'notification.configure')).toHaveLength(1);
   for (const value of [null, [], { success: false }, { notifyOnError: 'false' }]) expect(() => notificationPreferences(value)).toThrow();
 });
+it('enables an unset switch with the existing event defaults and persists an explicit opt-out', async () => {
+  const s = setup({});
+  await s.controller.refresh();
+  expect(s.controller.value('nativeNotificationsEnabled')).toBe(true);
+  expect(s.configured.at(-1)).toMatchObject({ enabled: true, events: ['completion', 'error', 'question', 'permission', 'schedule', 'assistant', 'goal'] });
+  expect(s.writes).toEqual([]);
+  s.controller.edit('nativeNotificationsEnabled', false);
+  await s.controller.save();
+  expect(s.writes).toEqual([{ nativeNotificationsEnabled: false }]);
+  expect(s.controller.value('nativeNotificationsEnabled')).toBe(false);
+  expect(s.configured.at(-1)).toMatchObject({ enabled: false });
+});
 it('does not repeat an acknowledged PUT after failed read-back or native configuration', async () => {
   const s = setup(); await s.controller.refresh(); s.controller.edit('notifyOnError', true); s.setReadFailure(true);
   await s.controller.save(); expect(s.controller.state().pending).toBe('acknowledged'); expect(s.controller.state().error).toBe('syncPending');

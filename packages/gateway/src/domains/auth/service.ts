@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -195,12 +196,10 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
 
   const isSessionValid = async (token: string | null): Promise<boolean> => {
     if (!enabled || !token) return false;
-    try {
+    return (await guard(async () => {
       await jwtVerify(token, jwtSecret);
       return true;
-    } catch {
-      return false;
-    }
+    })) ?? false;
   };
 
   const issueSession = async (request: Request, trustDevice: boolean) => {
@@ -242,11 +241,7 @@ export function createAuthSecurity(config: GatewayConfigData, options: AuthSecur
   const authenticateBearer = async (request: Request): Promise<PublicClient | null> => {
     const token = bearerToken(request);
     if (!token) return null;
-    try {
-      return await clients.authenticateBearerToken(token, request.headers.has(RELAY_HEADER) ? 'relay' : 'direct');
-    } catch {
-      return null;
-    }
+    return (await guard(() => clients.authenticateBearerToken(token, request.headers.has(RELAY_HEADER) ? 'relay' : 'direct'))) ?? null;
   };
 
   const clientInfo = (client: PublicClient, method: AuthInfo['method']): AuthInfo => ({
@@ -544,7 +539,10 @@ export function registerAuthRoutes(
   router.post('/auth/url-token', route(async ({ request }) => {
     const auth = await service.authenticate(request, { allowUrlToken: false });
     if (!auth) return Response.json({ error: 'UI authentication required', locked: true }, { status: 401 });
-    return Response.json(service.issueUrlToken(auth.sessionToken ?? 'local', auth.clientId), { headers: NO_STORE });
+    const receipt = service.issueUrlToken(auth.sessionToken ?? 'local', auth.clientId);
+    // Relay invokes the router in-process, where the HTTP listener cannot supply Date.
+    const date = new Date(receipt.expiresAt - URL_TOKEN_TTL_MS).toUTCString();
+    return Response.json(receipt, { headers: { ...NO_STORE, Date: date } });
   }), tier);
 
   const passkeys = () => {

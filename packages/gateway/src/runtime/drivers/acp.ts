@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { Effect } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
+import { isRecord } from '../../core/values.ts';
 import type {
   AgentRuntimeDriver,
   OpenSessionSpec,
@@ -100,9 +101,6 @@ interface AcpConnection {
   readonly send: (message: Record<string, unknown>) => void;
   initialized: Promise<unknown>;
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export class AcpRuntimeDriver implements AgentRuntimeDriver {
   readonly kind = 'acp' as const;

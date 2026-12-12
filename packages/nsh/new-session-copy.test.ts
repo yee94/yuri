@@ -23,11 +23,7 @@ import { language, preloadAllLocales, t } from './i18n';
 import { newSessionText, type NewSessionMessage } from './new-session-copy';
 
 const dictionaries = { en, 'zh-CN': zhCN, 'zh-TW': zhTW, ja, ko, fr, es, pl, 'pt-BR': ptBR, uk };
-const messages = [
-  'unknownTitle', 'unknownBody', 'recoveryID', 'recoveryChoose',
-  'recoveryNotEmpty', 'recoveryMismatch', 'storageFailed', 'operationFailed',
-  'handedOff', 'reviewSessions', 'selectedSession', 'capturedInput',
-] as const satisfies readonly NewSessionMessage[];
+const messages = ['operationFailed', 'handedOff'] as const satisfies readonly NewSessionMessage[];
 
 describe('new-session copy from the shared ten-language dictionaries', () => {
   beforeAll(async () => {
@@ -38,7 +34,7 @@ describe('new-session copy from the shared ten-language dictionaries', () => {
     system.locale = 'en';
   });
 
-  it.each(Object.entries(dictionaries))('%s contains all 12 translated messages with consistent parameters', (locale, dictionary) => {
+  it.each(Object.entries(dictionaries))('%s contains the translated messages', (locale, dictionary) => {
     const keys = Object.keys(dictionary).filter(key => key.startsWith('chat.newSessionDraft.')).sort();
     expect(keys).toEqual(messages.map(key => `chat.newSessionDraft.${key}`).sort());
 
@@ -46,21 +42,17 @@ describe('new-session copy from the shared ten-language dictionaries', () => {
       const key = `chat.newSessionDraft.${message}` as const;
       const value = dictionary[key];
       expect(value.trim(), key).not.toBe('');
-      expect(value.match(/\{\w+\}/g) ?? [], key).toEqual(message === 'selectedSession' ? ['{id}'] : []);
       if (locale !== 'en') expect(value, key).not.toBe(en[key]);
     }
   });
 
-  it.each(Object.entries(dictionaries))('%s resolves every message through NSH i18n and interpolates the session ID', (locale, dictionary) => {
+  it.each(Object.entries(dictionaries))('%s resolves every message through NSH i18n', (locale, dictionary) => {
     language.set(locale);
-    const id = 'ses_$&_{id}';
     for (const message of messages) {
       const key = `chat.newSessionDraft.${message}` as const;
-      const expected = dictionary[key].replace('{id}', () => id);
-      expect(newSessionText(message, { id })).toBe(expected);
-      expect(newSessionText(message, { id })).toBe(t(key, { id }));
+      expect(newSessionText(message)).toBe(dictionary[key]);
+      expect(newSessionText(message)).toBe(t(key));
     }
-    expect(newSessionText('selectedSession')).toBe(dictionary['chat.newSessionDraft.selectedSession']);
     expect(language()).toBe(locale);
   });
 
@@ -71,21 +63,21 @@ describe('new-session copy from the shared ten-language dictionaries', () => {
     ['pt-PT', 'pt-BR'], ['PT_br', 'pt-BR'], ['uk-UA', 'uk'], ['ua-UA', 'uk'], ['de-DE', 'en'],
   ] as const)('uses NSH system-locale normalization and fallback for %s', (locale, expected) => {
     system.locale = locale;
-    expect(newSessionText('unknownTitle')).toBe(dictionaries[expected]['chat.newSessionDraft.unknownTitle']);
+    expect(newSessionText('operationFailed')).toBe(dictionaries[expected]['chat.newSessionDraft.operationFailed']);
     expect(language()).toBe('system');
     expect(system.locale).toBe(locale);
   });
 
   it('follows locale changes without changing the selected language or system locale', () => {
     system.locale = 'zh-Hant-TW';
-    expect(newSessionText('unknownTitle')).toBe(zhTW['chat.newSessionDraft.unknownTitle']);
+    expect(newSessionText('operationFailed')).toBe(zhTW['chat.newSessionDraft.operationFailed']);
     language.set('pt-BR');
-    expect(newSessionText('unknownTitle')).toBe(ptBR['chat.newSessionDraft.unknownTitle']);
+    expect(newSessionText('operationFailed')).toBe(ptBR['chat.newSessionDraft.operationFailed']);
     system.locale = 'ja-JP';
-    expect(newSessionText('unknownTitle')).toBe(ptBR['chat.newSessionDraft.unknownTitle']);
+    expect(newSessionText('operationFailed')).toBe(ptBR['chat.newSessionDraft.operationFailed']);
     expect(language()).toBe('pt-BR');
     language.set('system');
-    expect(newSessionText('unknownTitle')).toBe(ja['chat.newSessionDraft.unknownTitle']);
+    expect(newSessionText('operationFailed')).toBe(ja['chat.newSessionDraft.operationFailed']);
     expect(system.locale).toBe('ja-JP');
   });
 });

@@ -3,6 +3,11 @@ import type { TextViewStyles } from 'nsh/base';
 import { nativeChatTextStyle, nativeCodeTextViewStyles } from './appearance';
 
 export const nativeRemoteTranscriptMarkdownOptions = { links: false, html: false };
+
+/** Host `style` for assistant Markdown TextViews: keeps live text color so NSH host `SetStyle` never reverts `styles.root.color` to the mount-time theme. */
+export function nativeAssistantMarkdownTextStyle(base = nativeChatTextStyle('markdown')): ReturnType<typeof nativeChatTextStyle> {
+  return { ...base, color: nativeChatTextStyle('assistant').color ?? token('foreground') };
+}
 type TableVariant = 'reply' | 'framed';
 const scaled = (size: number | undefined, factor: number) => size === undefined ? undefined : size * factor;
 

@@ -5,10 +5,28 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import * as transcriptToolsModel from './transcript-tools-model';
+import { resolveResourcePath, resourceParent, resourceWithin } from './resources-model';
 import { isFileSearchToolName, isPathToolName, nativeMultiFileEntries, nativeSearchFileMatches, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
+
+it('resolves read previews and desktop tabs against the host drive', () => {
+  const project = 'D:\\project';
+  for (const path of ['C:/Temp/图 1.png', 'C:\\Temp\\图 1.png']) {
+    expect(resolveResourcePath(path, project)).toBe('C:/Temp/图 1.png');
+    expect(transcriptToolsModel.nativeReadImagePath(path, project)).toBe('C:/Temp/图 1.png');
+    expect(resourceParent(path)).toBe('C:/Temp');
+  }
+  expect(transcriptToolsModel.nativeReadImagePath('img\\a.png', project)).toBe('D:/project/img/a.png');
+  expect(resourceParent('C:/a.png')).toBe('C:/');
+  expect(resourceParent('C:/')).toBeNull();
+  expect(resourceWithin('C:/a.png', 'D:/')).toBe(false);
+  expect(resourceWithin('C:/a.png', '/')).toBe(false);
+  for (const path of ['C:a.png', 'https://example.invalid/a.png', '//server/a.png']) {
+    expect(transcriptToolsModel.nativeReadImagePath(path, project)).toBeUndefined();
+  }
+});
 
 describe('production native tool projection', () => {
   it('formats authoritative F16 timing without inventing completed elapsed time', () => {
@@ -350,11 +368,13 @@ describe('production native tool projection', () => {
       const tree = exports.NativeToolRow({ tool, target: { kind: 'session', id: 's1', title: 's1', directory: '/fixture' }, current: () => true, disclosure });
       const fadeTexts: VNode[] = [];
       const texts: VNode[] = [];
+      const all: VNode[] = [];
       walk(tree, v => {
+        all.push(v);
         if (v.type === 'NativeFadeInText') fadeTexts.push(v);
         if (v.type === 'Text') texts.push(v);
       });
-      return { fadeTexts, texts };
+      return { fadeTexts, texts, all };
     };
 
     const readRow = renderRow({ id: 't1', name: 'read', state: { status: 'completed', input: { filePath: '/fixture/packages/gateway/src/domains/relay/session.ts' } } });
@@ -379,5 +399,107 @@ describe('production native tool projection', () => {
     const summaryBashText = taskRow.texts.find(t => t.children.includes('bun run test'));
     expect((summaryReadText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis-middle');
     expect((summaryBashText?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+
+    const todoRow = renderRow({
+      id: 't7',
+      name: 'todowrite',
+      state: {
+        status: 'completed',
+        input: {
+          todos: [
+            { content: 'Done item', status: 'completed' },
+            { content: 'Active item', status: 'in_progress' },
+            { content: 'Pending item', status: 'pending' },
+          ],
+        },
+      },
+    }, true);
+    expect(todoRow.fadeTexts).toHaveLength(0);
+    const todoCount = todoRow.texts.find(t => t.props.testID === 'tool-todo-count-t7');
+    expect(todoCount?.children.join('')).toBe('1/3');
+    const todoScroll = todoRow.all.find(n => n.props.testID === 'tool-todo-scroll-t7');
+    expect(todoScroll?.props.contentClass).toContain('ml-2 pl-3 border-l');
+    const todoItem0 = todoRow.all.find(n => n.props.testID === 'tool-todo-t7-0');
+    expect(typeof todoItem0?.props.current).toBe('function');
+
+    const execTool = {
+      id: 't8',
+      name: 'execute',
+      time: { ran: 1000, completed: 4200 },
+      state: {
+        status: 'completed',
+        title: 'Execute',
+        input: { code: "return search({ namespace: 'wecom', limit: 20 });" },
+        output: '{"items":[{"path":"tools.wecom.send"}]}',
+      },
+    };
+    const execDetails = nativeToolDetails(execTool);
+    expect(execDetails).toMatchObject({
+      name: 'execute',
+      code: "return search({ namespace: 'wecom', limit: 20 });",
+      codeLanguage: 'javascript',
+      exitCode: null,
+    });
+    expect(nativeToolDescription(execDetails, '/fixture')).toBe("return search({ namespace: 'wecom', limit: 20 });");
+    expect(nativeToolDescriptionIsPath(execDetails)).toBe(false);
+    expect(nativeToolDescription(nativeToolDetails({
+      id: 't8-desc',
+      name: 'execute',
+      state: { status: 'completed', input: { description: 'Search WeCom tools', code: 'return 1;' } },
+    }), '/fixture')).toBe('Search WeCom tools');
+
+    const execRow = renderRow(execTool, true);
+    expect((execRow.fadeTexts[0]?.props.style as Record<string, unknown>)?.textOverflow).toBe('ellipsis');
+    expect(execRow.texts.find(t => t.props.testID === 'tool-duration-t8')?.children.join('')).toBe('3.2s');
+    // Execute tool must open the NativeSheet inspector instead of expanding inline.
+    expect(execRow.all.some(n => n.type === 'Scroll')).toBe(false);
+    const execChevron = execRow.all.find(n => n.type === exports.NativeToolChevron);
+    expect(execChevron?.props.expanded).toBe(false);
+
+    // Completed write rows show +N (without /-0) matching the parent process group header.
+    const renderDiffTexts = (row: ReturnType<typeof renderRow>) => {
+      const diffNodes = row.all.filter(n => n.type === exports.NativeDiffCounts);
+      const rendered: string[] = [];
+      for (const node of diffNodes) {
+        const sub = exports.NativeDiffCounts(node.props);
+        walk(sub, v => {
+          if (v.type === 'Text') rendered.push(v.children.join(''));
+        });
+      }
+      return rendered;
+    };
+
+    const writeRow = renderRow({
+      id: 't9-write',
+      name: 'write',
+      state: {
+        status: 'completed',
+        input: { filePath: 'packages/nsh/desktop-sidebar-mixing.ts', content: 'line\n'.repeat(302) },
+      },
+    });
+    expect(renderDiffTexts(writeRow)).toEqual(['+302']);
+
+    // Failed or active writes and non-edit tools with input.content must not display diff counts.
+    const failedWriteRow = renderRow({
+      id: 't10-write-err',
+      name: 'write',
+      state: { status: 'error', input: { filePath: 'packages/nsh/a.ts', content: 'line\n'.repeat(50) } },
+    });
+    expect(renderDiffTexts(failedWriteRow)).toEqual([]);
+
+    const mcpRow = renderRow({
+      id: 't11-mcp',
+      name: 'mcp_iwiki_create',
+      state: { status: 'completed', input: { content: 'doc\n'.repeat(40) } },
+    });
+    expect(renderDiffTexts(mcpRow)).toEqual([]);
+
+    // Completed edit rows with metadata.diff or metadata.additions show +added/-removed.
+    const slimEditRow = renderRow({
+      id: 't12-edit-slim',
+      name: 'edit',
+      state: { status: 'completed', input: { filePath: 'a.ts' }, metadata: { additions: 5, deletions: 0 } },
+    });
+    expect(renderDiffTexts(slimEditRow)).toEqual(['+5', '/', '-0']);
   });
 });

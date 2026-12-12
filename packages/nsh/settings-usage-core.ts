@@ -1,16 +1,18 @@
+import { isEmpty, shake, unique } from 'radashi';
+import { strictRecord } from './model';
 import type { ProviderResult, QuotaProviderId, UsageWindow } from '../ui/src/types/quota';
 import { QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import { getAllModelFamilies, getDisplayModelName, getDefaultModels, groupModelsByFamilyWithGetter, sortModelFamilies } from '../ui/src/lib/quota/model-families';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { createSettingsLaneOwner, scopedSettingsPath, settingsObject, type SettingsRequest, type SettingsRequestLane } from './settings-protocol';
 import { defaultUsageSelectedModels, toggleUsageSelectedModel } from '../ui/src/lib/quota/model-selection-core.js';
-import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
+import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, preserveMagpieManualRefresh, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
 import type { HostUsageQuotaCache } from './usage-insights-cache';
 import type { UsageQuotaPreferences } from './usage-insights-core';
 
 const valueHelpers = createUsageQuotaHelpers({ t: key => key, formatTimeForPreference: () => '', formatDateTimeForPreference: () => '' });
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-const object = (v: unknown): Record<string, unknown> => { if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid usage response'); return v as Record<string, unknown>; };
+const object = (v: unknown) => strictRecord(v, 'Invalid usage response');
 
 export function usageAccountRows(result: ProviderResult) {
   const usage = result.usage;
@@ -28,11 +30,11 @@ export const usageModelPatch = (settings: UsageSettings, provider: string, model
 export function usageHeaderProviders(settings: UsageSettings, results: ProviderResult[]): string[] {
   const hidden = Array.isArray(settings.magpieHiddenProviders) ? settings.magpieHiddenProviders : [];
   const saved = Array.isArray(settings.usageDropdownProviders) ? settings.usageDropdownProviders.filter((id): id is string => typeof id === 'string') : QUOTA_PROVIDERS.map(p => p.id);
-  return [...new Set([...saved.filter(id => !id.startsWith('magpie:')), ...results.filter(r => r.source === 'magpie' && !hidden.includes(r.providerId)).map(r => r.providerId)])];
+  return unique([...saved.filter(id => !id.startsWith('magpie:')), ...results.filter(r => r.source === 'magpie' && !hidden.includes(r.providerId)).map(r => r.providerId)]);
 }
 function usageHeaderPatch(settings: UsageSettings, results: ProviderResult[], provider: string, enabled: boolean) {
   const prior = usageHeaderProviders(settings, results), hidden = Array.isArray(settings.magpieHiddenProviders) ? settings.magpieHiddenProviders.filter((id): id is string => typeof id === 'string') : [];
-  return { usageDropdownProviders: enabled ? [...new Set([...prior, provider])] : prior.filter(id => id !== provider), ...(provider.startsWith('magpie:') ? { magpieHiddenProviders: enabled ? hidden.filter(id => id !== provider) : [...new Set([...hidden, provider])] } : {}) };
+  return { usageDropdownProviders: enabled ? unique([...prior, provider]) : prior.filter(id => id !== provider), ...(provider.startsWith('magpie:') ? { magpieHiddenProviders: enabled ? hidden.filter(id => id !== provider) : unique([...hidden, provider]) } : {}) };
 }
 export function usageModelGroups(result: ProviderResult) {
   const models = Object.entries(result.usage?.models ?? {}).filter(([, m]) => Object.keys(m.windows).length).map(([id, m]) => ({ id, name: getDisplayModelName(id), windows: Object.entries(m.windows) }));
@@ -94,22 +96,22 @@ type UsageDependencies = { send: SettingsRequest; current: () => boolean; change
 const stringList = (v: unknown): string[] | undefined => Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined;
 function extractQuotaPreferences(settings: UsageSettings | null): UsageQuotaPreferences | null {
   if (!settings) return null;
-  const prefs: UsageQuotaPreferences = {
-    ...(stringList(settings.usageProviderOrder) ? { usageProviderOrder: stringList(settings.usageProviderOrder) } : {}),
-    ...(stringList(settings.usageDropdownProviders) ? { usageDropdownProviders: stringList(settings.usageDropdownProviders) } : {}),
-    ...(stringList(settings.magpieHiddenProviders) ? { magpieHiddenProviders: stringList(settings.magpieHiddenProviders) } : {}),
-    ...(settings.usageSelectedModels ? { usageSelectedModels: settings.usageSelectedModels } : {}),
-    ...(settings.usageDisplayMode === 'usage' || settings.usageDisplayMode === 'remaining' ? { usageDisplayMode: settings.usageDisplayMode } : {}),
-    ...(settings.timeFormatPreference === 'auto' || settings.timeFormatPreference === '12h' || settings.timeFormatPreference === '24h' ? { timeFormatPreference: settings.timeFormatPreference } : {}),
-    ...(typeof settings.usageAutoRefresh === 'boolean' ? { usageAutoRefresh: settings.usageAutoRefresh } : {}),
-    ...(isNum(settings.usageRefreshIntervalMs) ? { usageRefreshIntervalMs: settings.usageRefreshIntervalMs } : {}),
-    ...(typeof settings.usageShowPredValues === 'boolean' ? { usageShowPredValues: settings.usageShowPredValues } : {}),
-    ...(typeof settings.magpieUsageUrl === 'string' ? { magpieUsageUrl: settings.magpieUsageUrl } : {}),
-  };
-  return Object.keys(prefs).length ? prefs : null;
+  const prefs: UsageQuotaPreferences = shake({
+    usageProviderOrder: stringList(settings.usageProviderOrder),
+    usageDropdownProviders: stringList(settings.usageDropdownProviders),
+    magpieHiddenProviders: stringList(settings.magpieHiddenProviders),
+    usageSelectedModels: settings.usageSelectedModels || undefined,
+    usageDisplayMode: settings.usageDisplayMode === 'usage' || settings.usageDisplayMode === 'remaining' ? settings.usageDisplayMode : undefined,
+    timeFormatPreference: settings.timeFormatPreference === 'auto' || settings.timeFormatPreference === '12h' || settings.timeFormatPreference === '24h' ? settings.timeFormatPreference : undefined,
+    usageAutoRefresh: typeof settings.usageAutoRefresh === 'boolean' ? settings.usageAutoRefresh : undefined,
+    usageRefreshIntervalMs: isNum(settings.usageRefreshIntervalMs) ? settings.usageRefreshIntervalMs : undefined,
+    usageShowPredValues: typeof settings.usageShowPredValues === 'boolean' ? settings.usageShowPredValues : undefined,
+    magpieUsageUrl: typeof settings.magpieUsageUrl === 'string' ? settings.magpieUsageUrl : undefined,
+  });
+  return isEmpty(prefs) ? null : prefs;
 }
 const settingsFromQuotaPreferences = (prefs: UsageQuotaPreferences | null | undefined): UsageSettings | null =>
-  prefs && Object.keys(prefs).length ? ({ ...prefs } as UsageSettings) : null;
+  prefs && !isEmpty(prefs) ? ({ ...prefs } as UsageSettings) : null;
 
 export const usageRefreshInterval = (settings: UsageSettings | null): number => isNum(settings?.usageRefreshIntervalMs) ? Math.max(30000, Math.min(300000, Math.round(settings.usageRefreshIntervalMs))) : 60000;
 export const usageProviderChoice = (prior: string | null, results: ProviderResult[]): QuotaProviderId | null => prior && (QUOTA_PROVIDERS.some(p => p.id === prior) || results.some(r => r.providerId === prior)) ? prior as QuotaProviderId : results.length ? results.find(r => r.configured)?.providerId ?? QUOTA_PROVIDERS[0]?.id ?? null : null;
@@ -185,7 +187,6 @@ export function createSettingsUsage(deps: UsageDependencies) {
   };
 
   async function readMagpie(token: number) {
-    const prior = state.results, builtins = prior.filter(r => r.source !== 'magpie');
     try {
       const aggregate = object(await request(token, scopedSettingsPath('/api/quota/magpie?refresh=1', deps.directory)));
       if (!Array.isArray(aggregate.sources)) throw new Error('Invalid Magpie sources');
@@ -199,14 +200,22 @@ export function createSettingsUsage(deps: UsageDependencies) {
         p.error ||= p.malformed; sources.push(p);
       }
       if (!current(token)) return;
+      const prior = state.results, builtins = prior.filter(r => r.source !== 'magpie');
+      const priorMagpie = new Map(prior.filter(r => r.source === 'magpie').map(r => [r.providerId, r]));
       const incoming: ProviderResult[] = [], nextErrors = Object.fromEntries(Object.entries(state.errors).filter(([id]) => QUOTA_PROVIDERS.some(p => p.id === id)));
       for (const s of sources) {
-        if (s.error && !s.clearPrevious && (!s.results.length || s.malformed)) {
+        // Fresh Magpie readings can omit the manual-refresh hint. Preserve it for the same account.
+        const results = s.results.map(result => {
+          const previous = priorMagpie.get(result.providerId);
+          if (!previous || previous.sourceId !== s.id) return result;
+          return preserveMagpieManualRefresh(previous, result);
+        });
+        if (s.error && !s.clearPrevious && (!results.length || s.malformed)) {
           nextErrors[s.id] = true;
           const retained = prior.filter(r => r.sourceId === s.id);
-          for (const r of s.results) { const i = retained.findIndex(pr => pr.providerId === r.providerId); if (i < 0) retained.push(r); else retained[i] = r; }
+          for (const r of results) { const i = retained.findIndex(pr => pr.providerId === r.providerId); if (i < 0) retained.push(r); else retained[i] = r; }
           incoming.push(...retained);
-        } else { if (s.error) nextErrors[s.id] = true; incoming.push(...s.results); }
+        } else { if (s.error) nextErrors[s.id] = true; incoming.push(...results); }
       }
       if (incomplete) for (const r of prior.filter(r => r.source === 'magpie' && !sources.some(s => s.id === r.sourceId))) { incoming.push(r); nextErrors[r.sourceId ?? 'magpie'] = true; }
       if (incomplete && aggregate.incomplete !== true) nextErrors.magpie = true;

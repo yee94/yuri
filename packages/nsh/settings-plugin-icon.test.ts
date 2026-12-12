@@ -53,7 +53,7 @@ function collectNodes(node: unknown, out: Node[] = []): Node[] {
   return out;
 }
 
-function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'windows'; desktop: boolean; dark?: boolean; version?: string }) {
+function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows'; desktop: boolean; dark?: boolean; version?: string; androidHeaderInset?: number; safeBottom?: number }) {
   const dark = opts.dark ?? true;
   const platformObj = { os: opts.os, desktop: opts.desktop, version: opts.version ?? '26' };
   const signal = <T,>(initial: T) => {
@@ -91,6 +91,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'windows'; desktop: 
     lifecycle: () => 'active',
     platform: platformObj,
     reduceMotion: () => false,
+    safeArea: () => ({ top: 0, right: 0, bottom: opts.safeBottom ?? 0, left: 0 }),
     Scroll: 'Scroll',
     setColorScheme: () => {},
     signal,
@@ -102,6 +103,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'windows'; desktop: 
 
   const baseModules: Record<string, unknown> = {
     nsh: nshMock,
+    './glass-surface': { hasMacGlass: () => opts.os === 'macos' && Number.parseInt(platformObj.version, 10) >= 26 },
     'nsh/base': { AlertDialog: 'AlertDialog', Button: 'Button', Input: 'Input' },
     '../ui/src/lib/theme/baseTextColors': { withBaseTextFloor: (c: string) => c },
     './appearance': {
@@ -117,7 +119,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'windows'; desktop: 
     './settings-protocol': { createSettingsTransaction: () => {} },
     './Icon': { Icon: 'Icon' },
     './error-notice': { NativeToast: 'NativeToast' },
-    './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
+    './navigation-inset': { androidNavigationHeaderTopInset: () => opts.androidHeaderInset ?? 0 },
   };
 
   const evalModule = (code: string, mods: Record<string, unknown>) => {
@@ -137,6 +139,9 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'windows'; desktop: 
   };
 
   baseModules['./desktop-theme'] = evalModule(themeSource, baseModules);
+  baseModules['./mobile-press-motion'] = evalModule(ts.transpileModule(readFileSync(path.join(root, 'mobile-press-motion.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+  }).outputText, baseModules);
   baseModules['./navigation-actions'] = evalModule(navSource, baseModules);
   return evalModule(controlsSource, baseModules) as typeof import('./settings-controls');
 }
@@ -227,5 +232,23 @@ describe('SettingsPluginIcon and SettingsHeaderIconButton', () => {
     expect(iosBtn.type).toBe('Button');
     expect(iosBtn.props.class).toContain('size-9');
     expect(iosBtn.props.class).toContain('rounded-full');
+  });
+
+  test('settingsPageContent tightens Android overlay header bottom gap and respects bottom safe area', () => {
+    const android = loadSettingsControls({ os: 'android', desktop: false, androidHeaderInset: 92, safeBottom: 24 });
+    expect(android.settingsPageContent()).toMatchObject({
+      paddingTop: 96,
+      paddingBottom: 48,
+    });
+    expect(android.settingsPageContent(60)).toMatchObject({
+      paddingTop: 96,
+      paddingBottom: 84,
+    });
+
+    const ios = loadSettingsControls({ os: 'ios', desktop: false, androidHeaderInset: 0, safeBottom: 34 });
+    expect(ios.settingsPageContent()).toMatchObject({
+      paddingTop: 12,
+      paddingBottom: 58,
+    });
   });
 });

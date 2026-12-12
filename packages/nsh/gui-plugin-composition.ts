@@ -40,6 +40,7 @@ export function createGuiPluginComposition(input: {
   return {
     refresh: browser.refresh, selectPage: browser.selectPage, source: browser.source,
     setWorkStatusInput: browser.setWorkStatusInput, hasWorkStatus: browser.hasWorkStatus, workStatusPluginIds: browser.workStatusPluginIds,
+    commandShortcuts: browser.commandShortcuts, runShortcutCommand: browser.runShortcutCommand,
     setAppearance(appearance: CapturedBrowser['appearance'], themeCSS: string) {
       if (closed || !input.sender.isCurrent(expectedHost)) throw new Error('runtime_host_scope_stale');
       const desktopWide = input.intent.kind === 'work-status' || (typeof window !== 'undefined' && typeof Reflect.get(window, 'nsh') === 'object' && Reflect.get(window, 'nsh') !== null && window.innerWidth >= 768);

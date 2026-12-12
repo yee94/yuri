@@ -15,6 +15,7 @@ export interface BridgeResolveRetry {
 }
 
 export interface BridgeResponse {
+  readonly firstTextMs?: number;
   readonly text: string;
   readonly toolCalls: ReadonlyArray<{ readonly id: string; readonly name: string; readonly arguments: unknown }>;
   readonly finishReason: string;
@@ -50,9 +51,29 @@ const bundledEvent = (event: any) => {
 
 const modelValue = (value: any, model: any): any => typeof value === 'function' ? value(model.id) : value;
 
+// OpenCode 2.5 shows models a read-only API view and keeps the record and the
+// custom auth handler behind package-private symbols.
+const hidden = (value: any, description: string): any => {
+  if (!value) return undefined;
+  const key = Object.getOwnPropertySymbols(value).find(symbol => symbol.description === description);
+  return key ? value[key] : undefined;
+};
+
+// OpenCode 2.5 moved the credential source from the API onto the model.
+const sourceAuth = (apiAuth: any, source: any): any => {
+  if (source.type === 'custom') return hidden(source, 'opencode.ai.auth');
+  if (source.type === 'none') return Auth.none;
+  const format = apiAuth?.type === 'api-key' ? apiAuth : { type: 'api-key', env: [], header: 'authorization', prefix: 'Bearer ' };
+  if (source.type === 'env') return { ...format, env: source.vars };
+  if (source.type !== 'key') return undefined;
+  // The host's Secret class is the only reader of its private value.
+  const secret = source.key.constructor.value(source.key);
+  return Auth.custom(({ headers }: any) => Effect.succeed(Headers.set(headers, format.header, `${format.prefix}${secret}`)));
+};
+
 // OpenCode 2.4.5 hosts expose the protocol and transport on model.api. Reuse them
 // through the bundled driver's route constructor and keep its stream validation.
-const routeFromHostApi = (model: any, baseURL: any, decodeUnknownEffect: any): any => {
+const routeFromHostApi = (model: any, baseURL: any, decodeUnknownEffect: any, mapEvent: typeof bundledEvent): any => {
   const { api } = model;
   const { protocol, transport } = api;
   const decodeFrame = decodeUnknownEffect(protocol.stream.event);
@@ -90,9 +111,9 @@ const routeFromHostApi = (model: any, baseURL: any, decodeUnknownEffect: any): a
         event,
         initial: (request: any) => protocol.stream.initial(toHostRequest(request)),
         step: (state: any, frame: any) => protocol.stream.step(state, frame).pipe(
-          Effect.map(([next, events]: any) => [next, events.map(bundledEvent)]),
+          Effect.map(([next, events]: any) => [next, events.map(mapEvent)]),
         ),
-        onHalt: protocol.stream.onHalt && ((state: any) => protocol.stream.onHalt(state).pipe(Effect.map((events: any) => events.map(bundledEvent)))),
+        onHalt: protocol.stream.onHalt && ((state: any) => protocol.stream.onHalt(state).pipe(Effect.map((events: any) => events.map(mapEvent)))),
       },
     },
     transport: {
@@ -168,6 +189,14 @@ const resolveHostModel = (resolver: any, ref: any, retryOptions: BridgeResolveRe
 
 // No Session creation, context builder, instruction hooks or tool executors belong here.
 export const generateBridgeResponse = (input: any, options: { resolveRetry?: BridgeResolveRetry } = {}): Effect.Effect<BridgeResponse, any, any> => Effect.gen(function* () {
+  const started = performance.now();
+  let firstTextMs: number | undefined;
+  const mapEvent = (event: Parameters<typeof bundledEvent>[0]) => {
+    if (firstTextMs === undefined && event.type === 'text-delta' && event.text) {
+      firstTextMs = Math.round(performance.now() - started);
+    }
+    return bundledEvent(event);
+  };
   const { resolver, hooks } = yield* hostRuntime;
   const model = yield* resolveHostModel(
     resolver,
@@ -175,7 +204,11 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
     options.resolveRetry,
   );
   if (!model) return yield* Effect.fail(modelNotFound(input.providerID, input.modelID));
-  const selected = model.model;
+  const resolvedModel = model.model;
+  const record = hidden(resolvedModel.api, 'opencode.ai.api');
+  const auth = record && resolvedModel.auth ? sourceAuth(record.auth, resolvedModel.auth) : undefined;
+  if (record && resolvedModel.auth && !auth) return yield* Effect.fail(runtimeIncompatible());
+  const selected = record ? { ...resolvedModel, api: auth ? { ...record, auth } : record } : resolvedModel;
   const hostRoute = selected.route;
   const api = hostRoute ? undefined : selected.api;
   if ([selected.defaults?.http?.body, hostRoute?.defaults?.http?.body, selected.options?.http?.body,
@@ -214,10 +247,11 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
   let bridgedRoute: any;
   if (api) {
     const hostModel = effectiveBaseURL === api.baseURL ? selected
+      : record ? { ...selected, api: { ...api, baseURL: effectiveBaseURL } }
       : selected.constructor.update(selected, { api: api.with({ baseURL: effectiveBaseURL }) });
     // The host's schema AST must be decoded by the same Effect runtime that built it.
     const { decodeUnknownEffect }: any = yield* Effect.tryPromise({ try: () => import('effect/Schema'), catch: runtimeIncompatible });
-    bridgedRoute = routeFromHostApi(hostModel, effectiveBaseURL, decodeUnknownEffect);
+    bridgedRoute = routeFromHostApi(hostModel, effectiveBaseURL, decodeUnknownEffect, mapEvent);
   } else {
     const route = effectiveBaseURL !== baseURL ? hostRoute.with({ endpoint: { baseURL: effectiveBaseURL } }) : hostRoute;
     // Provider transports may construct requests with their own SDK's nominal model schema.
@@ -230,7 +264,7 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
       body: { ...route.body, from: (request: any) => route.body.from(hostRequest(request)) },
       prepareTransport: (body: any, request: any, options: any) => route.prepareTransport(body, hostRequest(request), options),
       streamPrepared: (prepared: any, request: any, runtime: any, options: any) => route.streamPrepared(prepared, hostRequest(request), runtime, options)
-        .pipe(Stream.map(bundledEvent)),
+        .pipe(Stream.map(mapEvent)),
     };
   }
   const request: any = (LLMRequest.update as any)(base, {
@@ -257,6 +291,7 @@ export const generateBridgeResponse = (input: any, options: { resolveRetry?: Bri
   }).pipe(Effect.provide(AIClient.layer));
   return {
     text: result.text,
+    ...(firstTextMs === undefined ? {} : { firstTextMs }),
     toolCalls: result.toolCalls.map((call: any) => ({ id: call.id, name: call.name, arguments: call.input })),
     finishReason: result.finishReason.normalized,
     usage: { inputTokens: result.usage?.inputTokens ?? 0, outputTokens: result.usage?.outputTokens ?? 0, cacheReadInputTokens: result.usage?.cacheReadInputTokens ?? 0 },

@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import * as nshModule from 'nsh';
 import { batch, host, signal, untracked, type Accessor, type Context, type JSX, type Signal } from 'nsh';
 import { buildSessionWorkspaceMetadataPatch } from '../ui/src/lib/workspacePaths';
@@ -9,6 +10,7 @@ import {
   projectsFrom,
   record,
   runtimeEventDataFrom,
+  sessionsFrom,
   sessionWorkLifecycleEvent,
   text,
   unwrap,
@@ -21,9 +23,11 @@ import {
   type Session,
 } from './model';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, mergeDirectoryPagedSessions, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
+import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -153,7 +157,7 @@ function readSessionMovePayload(event: RuntimeEvent): { sessionID: string; direc
   const directory = text(record(event.body.location).directory) || text(event.body.directory) || text(info.directory) || event.directory;
   if (!sessionID || !directory) return null;
   const projectID = text(event.body.projectID) || text(info.projectID) || undefined;
-  return { sessionID, directory, ...(projectID ? { projectID } : {}) };
+  return shake({ sessionID, directory, projectID: projectID || undefined });
 }
 
 function parseSnapshot(value: unknown): {
@@ -287,6 +291,7 @@ type InternalHostEntry = {
   readonly streamKey: string;
   isActive: () => boolean;
   syncFromPool: (connection: Connection | null, lease: RuntimeScope | null) => void;
+  recoverTransport: () => void;
   handleEvent: (event: RuntimeEvent, envelope: Row) => void;
   handleDisconnected: (envelope: Row) => void;
   dispose: () => void;
@@ -321,6 +326,7 @@ function createDesktopHostPool() {
   let stopEventsListener: (() => void) | undefined;
   let stopDisconnectedListener: (() => void) | undefined;
   let stopVoiceSettingsListener: (() => void) | undefined;
+  let stopSshStatusListener: (() => void) | undefined;
 
   function resolveTargetEntry(envelope: Row): InternalHostEntry | undefined {
     const expected = runtimeScopeFrom(envelope.expectedHost);
@@ -389,6 +395,32 @@ function createDesktopHostPool() {
     stopVoiceSettingsListener = host.on('voiceSettings.changed', () => {
       invalidateNativeVoiceSettings();
     });
+
+    stopSshStatusListener = host.on('desktop.ssh.status', payload => {
+      const outer = record(payload);
+      const data = outer.status && typeof outer.status === 'object' ? record(outer.status) : outer;
+      const hostId = typeof data.id === 'string' ? data.id.trim() : '';
+      if (!hostId) return;
+      const connId =
+        typeof data.connectionId === 'string' && data.connectionId.trim()
+          ? data.connectionId.trim()
+          : `ssh:${hostId}`;
+      const entry = entries.get(connId);
+      if (!entry || !entry.isActive()) return;
+      const bg = record(data.backgroundUpdate);
+      const upgraded = bg.state === 'succeeded';
+      const reconnectedWhileOffline =
+        data.phase === 'connected' && (!untracked(entry.instance.online) || untracked(entry.instance.authExpired));
+      if (!upgraded && !reconnectedWhileOffline) return;
+      void native<unknown>('connection.list')
+        .then(snap => {
+          applyPoolSnapshot(snap);
+          entries.get(connId)?.recoverTransport();
+        })
+        .catch(() => {
+          entries.get(connId)?.recoverTransport();
+        });
+    });
   }
 
   function maybeTeardownHostListeners() {
@@ -399,10 +431,12 @@ function createDesktopHostPool() {
     stopEventsListener?.();
     stopDisconnectedListener?.();
     stopVoiceSettingsListener?.();
+    stopSshStatusListener?.();
     stopEventListener = undefined;
     stopEventsListener = undefined;
     stopDisconnectedListener = undefined;
     stopVoiceSettingsListener = undefined;
+    stopSshStatusListener = undefined;
   }
 
   function applyPoolSnapshot(raw: unknown) {
@@ -475,6 +509,7 @@ function createDesktopHostPool() {
     const tasksSig = signal<Row[]>([]);
     const sessionWorkSig = signal<SessionWorkSnapshot>(emptySessionWork);
     const sessionIndexCheckoutsSig = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+    const sessionIndexDirectoriesSig = signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>(new Map());
     const sessionIndexPinsSig = signal<readonly string[]>([]);
     const sessionIndexSupportsTaskSettleSig = signal(false);
     const notificationCatalogAuthority = signal<NotificationCatalogState>({
@@ -634,14 +669,14 @@ function createDesktopHostPool() {
       selected.forEach(d => {
         status[d] = 'pending';
       });
-      notificationCatalogAuthority.set({
+      notificationCatalogAuthority.set(shake({
         scope,
         refreshGeneration: turn,
         complete: false,
         domains: { ...status },
         error: null,
-        ...(sessionIssues ? { sessionIssues } : {}),
-      });
+        sessionIssues: sessionIssues || undefined,
+      }));
 
       const aliveScope = () =>
         !disposed &&
@@ -686,7 +721,7 @@ function createDesktopHostPool() {
           liveEventsDuringSessionsFetch = pendingLiveEvents;
           let raw: unknown;
           try {
-            raw = await request('/api/yuri/session-index');
+            raw = await sessionIndexReader.read(request, sessionIndexOwner(scope?.hostID, scope?.authorizationID));
           } finally {
             if (liveEventsDuringSessionsFetch === pendingLiveEvents) {
               liveEventsDuringSessionsFetch = null;
@@ -702,17 +737,28 @@ function createDesktopHostPool() {
           const stabilized = stabilizeSessions(prevSessions, mergedSessions);
           const finalSessions = stabilized === prevSessions ? prevSessions : [...stabilized];
           const indexRecord = record(raw);
+          const nextPins = Array.isArray(indexRecord.pinnedSessionIds)
+            ? indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+            : null;
           batch(() => {
             const prevCheckouts = untracked(sessionIndexCheckoutsSig);
+            const dirEntries = list(indexRecord.directories);
             const nextCheckouts = indexSessionCheckouts(
-              list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+              dirEntries.map(e => ({ directory: text(e.directory), checkout: e.checkout })),
               prevCheckouts,
             );
             if (nextCheckouts !== prevCheckouts) {
               sessionIndexCheckoutsSig.set(nextCheckouts);
             }
-            if (Array.isArray(indexRecord.pinnedSessionIds)) {
-              const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
+            const prevDirectories = untracked(sessionIndexDirectoriesSig);
+            const nextDirectories = indexSessionDirectoryPagination(
+              dirEntries.map(e => ({ directory: text(e.directory), hasMore: e.hasMore, nextCursor: e.nextCursor })),
+              prevDirectories,
+            );
+            if (nextDirectories !== prevDirectories) {
+              sessionIndexDirectoriesSig.set(nextDirectories);
+            }
+            if (nextPins) {
               const prevPins = untracked(sessionIndexPinsSig);
               if (nextPins.length !== prevPins.length || nextPins.some((v, idx) => prevPins[idx] !== v)) {
                 sessionIndexPinsSig.set(nextPins);
@@ -730,6 +776,34 @@ function createDesktopHostPool() {
           }
           catalogSources.sessions = finalSessions;
           sessionIssues = value.issues;
+          if (nextPins && nextPins.length > 0) {
+            const knownIds = new Set(finalSessions.map(s => s.id));
+            const missingPins = nextPins.filter(id => !knownIds.has(id));
+            if (missingPins.length > 0) {
+              const fetchedResults = await Promise.allSettled(
+                missingPins.map(async id => {
+                  const res = record(await request(`/api/yuri/session-index/session/${encodeURIComponent(id)}`));
+                  const rawSession = record(res.session);
+                  const dir = text(record(rawSession.location).directory) || text(rawSession.directory);
+                  if (!text(rawSession.id) || !dir) return null;
+                  return sessionsFrom({ available: true, directories: [{ directory: dir, sessions: [rawSession] }] })[0] ?? null;
+                }),
+              );
+              if (catalogCurrent()) {
+                const fetched = fetchedResults.flatMap(r => (r.status === 'fulfilled' && r.value ? [r.value] : []));
+                if (fetched.length > 0) {
+                  const currentSessions = untracked(sessionsSig);
+                  const merged = mergeDirectoryPagedSessions(currentSessions, fetched);
+                  if (merged !== currentSessions) {
+                    const nextSessions = [...merged];
+                    sessionsSig.set(nextSessions);
+                    activeWork?.setCatalog(nextSessions);
+                    catalogSources.sessions = nextSessions;
+                  }
+                }
+              }
+            }
+          }
           return value.complete;
         },
         bots: async () => {
@@ -752,7 +826,7 @@ function createDesktopHostPool() {
           assertCompleteList(
             value,
             'tasks',
-            i => !!text(i.projectId) && !!text(record(i.task).id),
+            i => typeof i.projectId === 'string' && !!text(record(i.task).id),
             'Invalid scheduled tasks snapshot',
           );
           if (!aliveScope()) return;
@@ -787,14 +861,14 @@ function createDesktopHostPool() {
         }
         const failed = results.find(r => r.status === 'rejected');
         if (catalogCurrent()) {
-          notificationCatalogAuthority.set({
+          notificationCatalogAuthority.set(shake({
             scope,
             refreshGeneration: turn,
             complete: !dirtyDomains.size && DOMAINS.every(d => status[d] === 'complete'),
             domains: { ...status },
             error: failed?.status === 'rejected' ? errText(failed.reason) : null,
-            ...(sessionIssues ? { sessionIssues } : {}),
-          });
+            sessionIssues: sessionIssues || undefined,
+          }));
         }
         if (connectivityCurrent()) {
           const settings = results[selected.indexOf('projects')];
@@ -838,7 +912,7 @@ function createDesktopHostPool() {
     async function createSession(project: Project): Promise<ChatTarget> {
       const started = untracked(epochSig);
       const metadata = buildSessionWorkspaceMetadataPatch(project.id);
-      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', { location: { directory: project.path }, ...(metadata ? { metadata } : {}) })));
+      const value = record(unwrap(await captureHostRequest()('/api/session', 'POST', shake({ location: { directory: project.path }, metadata: metadata || undefined }))));
       if (disposed || started !== untracked(epochSig)) throw new Error('Connection changed');
       if (!text(value.id)) throw new Error('Server returned no session ID');
       return { kind: 'session', id: text(value.id), title: text(value.title) || project.name, directory: project.path };
@@ -1005,6 +1079,7 @@ function createDesktopHostPool() {
           tasksSig.set([]);
           sessionWorkSig.set(emptySessionWork);
           sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexDirectoriesSig.set(new Map());
           sessionIndexPinsSig.set([]);
           sessionIndexSupportsTaskSettleSig.set(false);
           authExpiredSig.set(false);
@@ -1060,6 +1135,7 @@ function createDesktopHostPool() {
           tasksSig.set([]);
           sessionWorkSig.set(emptySessionWork);
           sessionIndexCheckoutsSig.set(new Map());
+          sessionIndexDirectoriesSig.set(new Map());
           sessionIndexPinsSig.set([]);
           sessionIndexSupportsTaskSettleSig.set(false);
           authExpiredSig.set(false);
@@ -1174,6 +1250,10 @@ function createDesktopHostPool() {
         }
       }
 
+      if (event.key === 'global') {
+        runWithHostRuntime(instance, () => onQuestionDelegateEvent(event));
+      }
+
       if (eventSubscribers.size > 0) {
         const snapshot = [...eventSubscribers];
         for (const subscriber of snapshot) {
@@ -1269,6 +1349,7 @@ function createDesktopHostPool() {
       tasks: tasksSig as Signal<Row[]>,
       sessionWork: sessionWorkSig as Signal<SessionWorkSnapshot>,
       sessionIndexCheckouts: sessionIndexCheckoutsSig as Signal<ReadonlyMap<string, SessionCheckout>>,
+      sessionIndexDirectories: sessionIndexDirectoriesSig as Signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>,
       sessionIndexPins: sessionIndexPinsSig as Signal<readonly string[]>,
       sessionIndexSupportsTaskSettle: sessionIndexSupportsTaskSettleSig as Signal<boolean>,
       notificationCatalog,
@@ -1285,12 +1366,29 @@ function createDesktopHostPool() {
       disposed: () => disposed,
     };
 
+    function recoverTransport() {
+      if (disposed || refCount <= 0) return;
+      const scope = untracked(runtimeScopeSig);
+      if (!scope) {
+        void activateAndStart();
+        return;
+      }
+      if (globalDisconnected || !untracked(onlineSig) || untracked(authExpiredSig)) {
+        authExpiredSig.set(false);
+        const token = ++activationSeq;
+        startTransportForScope(scope, token);
+      } else {
+        void refresh().catch(() => {});
+      }
+    }
+
     return {
       connectionId,
       instance,
       streamKey,
       isActive: () => !disposed && refCount > 0,
       syncFromPool,
+      recoverTransport,
       handleEvent,
       handleDisconnected,
       dispose,

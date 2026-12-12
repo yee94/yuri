@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from 'nsh';
+import { mount, platform, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { NativeContentImage, NativeImagePreview, type NativeImagePreviewItem } from './native-image-preview';
 
@@ -11,6 +11,14 @@ const gallery: NativeImagePreviewItem[] = [
   { src: 'resource:fixture-lease-first', label: 'First image', intrinsicSize: { width: 400, height: 300 }, renderImage: fullscreen => draw('first', '#335577', fullscreen) },
   { src: 'resource:fixture-lease-second', label: 'Second image', intrinsicSize: { width: 300, height: 400 }, renderImage: fullscreen => draw('second', '#775533', fullscreen) },
 ];
+
+const lazyPortrait: NativeImagePreviewItem = {
+  src: '', label: 'Portrait', saveKey: 'portrait',
+  renderImage: (_, reportSize) => <View style={{ width: '100%', height: '100%', alignItems: 'center' }}>
+    <View style={{ width: 200, height: '100%', backgroundColor: '#335577' }}
+      onLayout={() => reportSize({ width: 200, height: 584 })} />
+  </View>,
+};
 
 function App() {
   const active = signal(true);
@@ -108,7 +116,7 @@ function App() {
     <Button testID="fixture-open-sheet" onPress={openStandalone}><Text>Open standalone viewer</Text></Button>
     <Button testID="fixture-open-fenced" onPress={openAndLoseFocus}><Text>Open then lose focus</Text></Button>
     <Button testID="fixture-open-empty" onPress={() => emptyOpen.set(true)}><Text>Open empty viewer</Text></Button>
-    <NativeImagePreview open={sheetOpen()} items={gallery} index={0}
+    <NativeImagePreview open={sheetOpen()} items={platform.desktop ? [lazyPortrait, gallery[1]!] : gallery} index={0}
       sourceFrame={{ x: 20, y: 120, width: 200, height: 150 }}
       measureSource={() => Promise.resolve(null)}
       active={active()} current={() => true}

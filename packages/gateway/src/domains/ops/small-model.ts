@@ -3,6 +3,7 @@
  * summaries, PR text). OpenCode-backed calls go through the clean LLM gateway;
  * custom mode calls the user's own OpenAI-compatible endpoint.
  */
+import { guard } from 'radashi';
 import { Effect } from 'effect';
 import type { SettingsStore } from '../config/settings-store.ts';
 import { isBlockedProviderId, parseModelRef, type LlmDelegate, type LlmModelRef } from '../llm/index.ts';
@@ -177,21 +178,15 @@ export function clampPromptToModelLimit(prompt: string, contextTokens?: number) 
 }
 
 const parseBaseURL = (value: string): string | null => {
-  try {
+  return guard(() => {
     const url = new URL(value);
     if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.username || url.password) return null;
     return url.toString().replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
-  } catch {
-    return null;
-  }
+  }) ?? null;
 };
 
 const parseJson = (value: string): any => {
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
+  return guard(() => JSON.parse(value)) ?? null;
 };
 
 const responseDetail = (bodyText: string, fallback: string): string => {

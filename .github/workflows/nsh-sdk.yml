@@ -42,6 +42,6 @@ jobs:
         run: |
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source ios
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source android
-      - run: bun install --frozen-lockfile
+      - run: node scripts/install-release-dependencies.mjs
       - name: Shell builds require the current patched SDK
         run: bunx vitest run --config packages/nsh/vitest.config.ts packages/nsh/ota-config.test.mjs

@@ -31,7 +31,7 @@ mount(() => {
       const delta = afterImmediate.pagePosition.y - baseline;
       if (Math.abs(delta) > 0.25) {
         // Measure the exact current position after commit so viewOffset accounts for exact layout.
-        const nowPos = await list.measureScrollPosition().catch(() => beforePos);
+        const nowPos = (await list.measureScrollPosition().catch(() => beforePos)) ?? beforePos;
         list.scrollToIndex({ index: nowPos.index, viewOffset: -(nowPos.offset + delta), animated: false });
       }
     }

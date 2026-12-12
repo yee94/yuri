@@ -12,6 +12,7 @@ import { t } from './i18n';
 import { createActive, createStore } from './kit';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { text, type Row } from './model';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { DesktopNavPageProvider } from './navigation-page';
 import { native } from './runtime';
 import { SETTINGS_ENTRIES, SettingsPage, type SettingsPageID, type SettingsRoute } from './settings';
@@ -22,6 +23,8 @@ import type { QuotaCredentialProvider } from './settings-quota-credentials-core'
 import { prepareCollectionSearchTarget, searchSettingsFields, type SettingsSearchItem } from './settings-search-core';
 import { app, loadConnections, refresh, run } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
+import { DesktopConfigSyncDialog } from './desktop-config-sync';
+import type { ConfigSyncTarget } from './desktop-config-sync-core';
 import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
 import {
   DesktopAddDeviceDialog,
@@ -29,7 +32,8 @@ import {
   DesktopRenameDeviceDialog,
   type DesktopRenameDeviceTarget,
 } from './desktop-device-pairing';
-import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -39,7 +43,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopOpenMainTab, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -56,7 +60,7 @@ import {
 } from './desktop-theme';
 import {
   DesktopShortcutKbd,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
 } from './desktop-shortcuts';
 import {
   DESKTOP_UNASSIGNED_SHORTCUT,
@@ -67,6 +71,7 @@ import {
   formatDesktopShortcutDisplay,
   getCustomizableDesktopShortcutActions,
   getEffectiveDesktopShortcutCombos,
+  guiPluginShortcutToDesktopAction,
   isDesktopShortcutCustomized,
   normalizeDesktopCombo,
   nshKeyEventToShortcutCombo,
@@ -76,7 +81,7 @@ import {
   type DesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 
-type DesktopSettingsGroupID = 'personalization' | 'workspace' | 'opencode' | 'content' | 'system';
+type DesktopSettingsGroupID = 'general' | 'ai' | 'engine';
 type DesktopSettingsNavID = SettingsPageID | 'shortcuts';
 type DesktopSettingsNavEntry = {
   page: DesktopSettingsNavID;
@@ -86,39 +91,26 @@ type DesktopSettingsNavEntry = {
 };
 
 const GROUP_ORDER: ReadonlyArray<readonly [DesktopSettingsGroupID, I18nKey]> = [
-  ['personalization', 'settings.view.navigation.groups.personalization'],
-  ['workspace', 'settings.view.navigation.groups.workspace'],
-  ['opencode', 'settings.view.navigation.groups.opencode'],
-  ['content', 'settings.view.navigation.groups.content'],
-  ['system', 'settings.view.navigation.groups.system'],
+  ['general', 'settings.nsh.group.general'],
+  ['ai', 'settings.nsh.group.ai'],
+  ['engine', 'settings.nsh.group.engine'],
 ];
 
 const DESKTOP_SETTINGS_ENTRIES: readonly DesktopSettingsNavEntry[] = (() => {
   const result: DesktopSettingsNavEntry[] = [];
   for (const entry of SETTINGS_ENTRIES) {
-    if (entry.page === 'usage-insights' || entry.page === 'instances' || entry.group === 'connection') {
-      continue;
-    }
     result.push({
       page: entry.page,
-      title: entry.title,
+      title: entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title,
       group: entry.group,
       icon: entry.icon,
     });
-    if (entry.page === 'summary-ai') {
+    if (entry.page === 'general') {
       result.push({
         page: 'shortcuts',
         title: 'settings.page.shortcuts.title',
-        group: 'personalization',
+        group: 'general',
         icon: 'command',
-      });
-    }
-    if (entry.page === 'git') {
-      result.push({
-        page: 'instances',
-        title: 'settings.page.remoteInstances.title',
-        group: 'workspace',
-        icon: 'server',
       });
     }
   }
@@ -131,18 +123,16 @@ const DESKTOP_PAGE_TITLE = (page: SettingsSearchItem['page'] | DesktopSettingsNa
 };
 
 const MASTER_DETAIL_PAGES = new Set<SettingsPageID>([
-  'mcp',
-  'agents',
-  'commands',
-  'skills.installed',
   'plugins',
-  'providers',
-  'projects',
   'usage',
+  'providers',
+  'agents',
+  // Retained for secondary triggers / MCP entity editing:
+  'mcp',
   'magic-prompts',
 ]);
 
-const PROJECT_SCOPE_PAGES = new Set<SettingsPageID>(['mcp', 'agents', 'commands', 'skills.installed', 'providers']);
+const PROJECT_SCOPE_PAGES = new Set<SettingsPageID>(['agents', 'providers', 'mcp']);
 
 const MASTER_DETAIL_EMPTY_HINTS: Partial<Record<SettingsPageID, { title: I18nKey; description?: I18nKey }>> = {
   mcp: { title: 'settings.mcp.page.empty.selectServer', description: 'settings.mcp.page.empty.addNewOne' },
@@ -168,9 +158,11 @@ const desktopSettingsConnectionKey = () => {
 };
 
 export function DesktopSettingsWindow() {
+  const { desktopState } = useDesktopWindowActions();
   const [shell, setShell] = createStore({
     navWidth: 216,
     renamingDevice: null as DesktopRenameDeviceTarget | null,
+    syncTarget: null as ConfigSyncTarget | null,
     devicesRefreshNonce: 0,
   });
 
@@ -187,6 +179,7 @@ export function DesktopSettingsWindow() {
     if (!desktopState.settingsOpen()) {
       untracked(() => {
         if (shell.renamingDevice() !== null) setShell('renamingDevice', null);
+        if (shell.syncTarget() !== null) setShell('syncTarget', null);
         if (desktopState.addDeviceDialogOpen()) desktopState.addDeviceDialogOpen.set(false);
       });
     }
@@ -200,7 +193,12 @@ export function DesktopSettingsWindow() {
         testID="desktop-settings-window"
         open={() => desktopState.settingsOpen()}
         onClose={() => {
-          if (suppressSettingsClose || desktopState.addDeviceDialogOpen() || shell.renamingDevice() !== null) {
+          if (
+            suppressSettingsClose ||
+            desktopState.addDeviceDialogOpen() ||
+            shell.renamingDevice() !== null ||
+            shell.syncTarget() !== null
+          ) {
             return;
           }
           desktopState.settingsOpen.set(false);
@@ -217,6 +215,7 @@ export function DesktopSettingsWindow() {
                 devicesRefreshNonce={shell.devicesRefreshNonce}
                 onAddDevice={() => desktopState.addDeviceDialogOpen.set(true)}
                 onRenameDevice={target => setShell('renamingDevice', target)}
+                onSyncConfig={target => setShell('syncTarget', target)}
               />
             )}
           </Each>
@@ -237,6 +236,11 @@ export function DesktopSettingsWindow() {
               onClose={() => dismissSubModal(() => setShell('renamingDevice', null))}
               onSaved={bumpDevicesRefresh}
             />
+
+            <DesktopConfigSyncDialog
+              target={() => (desktopState.settingsOpen() ? shell.syncTarget() : null)}
+              onClose={() => dismissSubModal(() => setShell('syncTarget', null))}
+            />
           </>
         )}
       </Each>
@@ -250,7 +254,9 @@ function DesktopSettingsWindowBody(props: {
   devicesRefreshNonce: () => number;
   onAddDevice: () => void;
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
+  onSyncConfig: (target: ConfigSyncTarget) => void;
 }) {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [ui, setUi] = createStore({
     search: '',
@@ -287,7 +293,10 @@ function DesktopSettingsWindowBody(props: {
   const fieldMatches = computed(() => {
     const q = ui.search().trim();
     if (!q) return [];
-    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE).slice(0, 16);
+    const local = app.connection()?.id === 'local';
+    return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE, { desktop: true })
+      .filter(item => !local || item.id !== 'about.host-update')
+      .slice(0, 16);
   });
 
   const filteredGroups = computed(() => {
@@ -310,6 +319,7 @@ function DesktopSettingsWindowBody(props: {
   });
 
   const isSubEntity = () => Boolean(activeRoute().entity || activeRoute().create);
+  const isFocusedProjectModal = () => activeRoute().page === 'projects' && Boolean(activeRoute().entity);
   const isCustomDesktopPane = () =>
     ui.shortcutsActive() || activeRoute().page === 'instances' || activeRoute().page === 'assistants';
   const isMasterDetailPage = () => !isCustomDesktopPane() && MASTER_DETAIL_PAGES.has(activeRoute().page);
@@ -345,6 +355,57 @@ function DesktopSettingsWindowBody(props: {
   const renderSettingsClose = () => <DesktopSettingsCloseButton />;
 
   return (
+    <If
+      when={!isFocusedProjectModal()}
+      else={() => (
+        <View
+          testID="desktop-project-settings-modal"
+          style={{
+            ...desktopGlassModalStyle(20),
+            width: '86%',
+            maxWidth: 740,
+            height: '82%',
+            maxHeight: 840,
+            overflow: 'hidden',
+            flexDirection: 'column',
+          }}
+        >
+          <DesktopNavPageProvider
+            suppressBack
+            showTitle
+            headerHeight={44}
+            trailingAction={renderSettingsClose}
+            onPop={() => desktopState.settingsOpen.set(false)}
+            backTestID="desktop-project-settings-back"
+          >
+            <Each
+              of={[activeRoute()]}
+              key={r => `${r.page}:${r.entity ?? ''}:${r.directory ?? ''}`}
+            >
+              {route => (
+                <SettingsPage
+                  page="projects"
+                  entity={route().entity}
+                  target={route().target}
+                  directory={undefined}
+                  retention={retentionController()}
+                  active
+                  onOpen={next => desktopState.settingsRoute.set(next)}
+                  onBack={() => desktopState.settingsOpen.set(false)}
+                  onCollectionNavigation={next => setUi('collectionNav', next)}
+                  onConnect={() => {
+                    desktopState.settingsOpen.set(false);
+                    desktopState.addConnectionDialogOpen.set(true);
+                  }}
+                  onEditConnection={id => setUi('editingConnectionId', id)}
+                  onManageQuotaCredentials={handleManageQuotaCredentials}
+                />
+              )}
+            </Each>
+          </DesktopNavPageProvider>
+        </View>
+      )}
+    >
       <View
         style={{
           ...desktopGlassModalStyle(20),
@@ -611,6 +672,7 @@ function DesktopSettingsWindowBody(props: {
                     devicesRefreshNonce={props.devicesRefreshNonce}
                     onAddDevice={props.onAddDevice}
                     onRenameDevice={props.onRenameDevice}
+                    onSyncConfig={props.onSyncConfig}
                     onEdit={id => setUi('editingConnectionId', id)}
                     onAddHost={() => {
                       desktopState.settingsOpen.set(false);
@@ -680,10 +742,12 @@ function DesktopSettingsWindowBody(props: {
           </ResizablePanel>
         </ResizablePanelGroup>
       </View>
+    </If>
   );
 }
 
 function DesktopSettingsCloseButton() {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   return (
     <Button
@@ -920,6 +984,8 @@ function parseQueryAsCombo(query: string): DesktopShortcutCombo | null {
 }
 
 function DesktopShortcutsSettingsPane() {
+  const { desktopState, owner } = useDesktopWindowActions();
+  const { desktopShortcutCaptureActive } = desktopShortcutsForWindow(owner);
   const p = () => desktopPalette();
   const [state, setState] = createStore({
     query: '',
@@ -935,9 +1001,17 @@ function DesktopShortcutsSettingsPane() {
     desktopShortcutCaptureActive.set(false);
   });
 
-  const actions = getCustomizableDesktopShortcutActions();
+  const builtinActions = getCustomizableDesktopShortcutActions();
+  const pluginActions = computed<readonly DesktopShortcutAction[]>(() =>
+    desktopState.guiPluginShortcuts().map(guiPluginShortcutToDesktopAction),
+  );
+  const actions = computed<readonly DesktopShortcutAction[]>(() => [
+    ...builtinActions,
+    ...pluginActions(),
+  ]);
 
   const labelOf = (action: DesktopShortcutAction): string => {
+    if (action.pluginId) return action.label;
     const fallback = SHORTCUT_ACTION_FALLBACK_I18N[action.id];
     if (fallback) return t(fallback);
     const key = `settings.yuri.keyboardShortcuts.action.${action.id}.label` as I18nKey;
@@ -956,11 +1030,12 @@ function DesktopShortcutsSettingsPane() {
 
   const rows = computed<ShortcutRowModel[]>(() => {
     const overrides = desktopShortcutOverrides();
-    return actions.map(action => {
+    const extraActions = pluginActions();
+    return actions().map(action => {
       const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
       const conflicts = new Map<string, DesktopShortcutAction>();
       for (const combo of combos) {
-        for (const other of findDesktopShortcutConflicts(action, combo, overrides)) {
+        for (const other of findDesktopShortcutConflicts(action, combo, overrides, undefined, extraActions)) {
           conflicts.set(other.id, other);
         }
       }
@@ -971,7 +1046,7 @@ function DesktopShortcutsSettingsPane() {
         combos,
         customized: isDesktopShortcutCustomized(action, overrides),
         conflictLabels: [...conflicts.values()].map(labelOf),
-        searchText: [label, action.label, action.id, ...combos.map(shortcutComboSearchText)]
+        searchText: [label, action.label, action.id, action.pluginId ?? '', ...combos.map(shortcutComboSearchText)]
           .join(' ')
           .toLowerCase(),
       };
@@ -1006,9 +1081,9 @@ function DesktopShortcutsSettingsPane() {
   function saveEditing() {
     const cur = state.editing();
     if (!cur?.draft) return;
-    const target = actions.find(a => a.id === cur.id);
+    const target = actions().find(a => a.id === cur.id);
     if (!target) return;
-    applyDesktopShortcutBinding(target, cur.draft, cur.index);
+    applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions());
     setState('editing', null);
   }
 
@@ -1189,7 +1264,13 @@ function DesktopShortcutsSettingsPane() {
               const draftConflicts = () => {
                 const d = draft();
                 if (!d) return [];
-                return findDesktopShortcutConflicts(row().action, d, desktopShortcutOverrides()).map(labelOf);
+                return findDesktopShortcutConflicts(
+                  row().action,
+                  d,
+                  desktopShortcutOverrides(),
+                  undefined,
+                  pluginActions(),
+                ).map(labelOf);
               };
               const canSave = () => {
                 const cur = state.editing();
@@ -1416,7 +1497,12 @@ function DesktopShortcutsSettingsPane() {
                           activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => {
                             const idxNow = state.editing()?.index ?? 0;
-                            applyDesktopShortcutBinding(row().action, DESKTOP_UNASSIGNED_SHORTCUT, idxNow);
+                            applyDesktopShortcutBinding(
+                              row().action,
+                              DESKTOP_UNASSIGNED_SHORTCUT,
+                              idxNow,
+                              pluginActions(),
+                            );
                             setState('editing', null);
                           }}
                         >
@@ -1465,6 +1551,7 @@ function DesktopAssistantsSettingsPane(props: {
   directory?: string;
   route: () => SettingsRoute;
 }) {
+  const { desktopOpenMainTab, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
   const alive = createActive(undefined, false);
@@ -1776,12 +1863,21 @@ function DesktopHostsSettingsPane(props: {
   devicesRefreshNonce: () => number;
   onAddDevice: () => void;
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
+  onSyncConfig: (target: ConfigSyncTarget) => void;
   onEdit: (id: string) => void;
   onAddHost: () => void;
 }) {
+  const { desktopShowToast, desktopState, owner } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [state, setState] = createStore({ busyId: null as string | null });
+
+  // SSH hosts are managed exclusively in DesktopSshPanel below so each SSH server appears once.
+  const nonSshInstances = computed(() =>
+    desktopInstanceChoices().filter(
+      conn => conn.id === 'local' || (conn.transport !== 'ssh' && !resolveSshHostId(conn)),
+    ),
+  );
 
   return (
     <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
@@ -1830,29 +1926,16 @@ function DesktopHostsSettingsPane(props: {
 
       <Scroll
         style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 20, width: '100%' }}
+        contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 18, width: '100%' }}
       >
-        <DesktopConnectedDevicesSection
-          active={props.active}
-          refreshNonce={props.devicesRefreshNonce}
-          onAddDevice={props.onAddDevice}
-          onImportLink={props.onAddHost}
-          onRenameDevice={props.onRenameDevice}
-        />
-
-        <DesktopRemoteDesktopSection active={props.active} />
-
+        {/* Domain 1: Servers this computer connects to (Local + Direct/Relay + Remote SSH) */}
         <View style={{ gap: 8 }}>
-          <View style={{ gap: 2 }}>
-            <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
-              {t('desktopHostSwitcher.title')}
-            </Text>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {t('desktopHostSwitcher.description')}
-            </Text>
-          </View>
+          <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
+            {t('desktopHostSwitcher.title')}
+          </Text>
 
           <View
+            testID="desktop-settings-instances-list"
             style={{
               borderRadius: 12,
               borderWidth: 0.5,
@@ -1861,142 +1944,220 @@ function DesktopHostsSettingsPane(props: {
               overflow: 'hidden',
             }}
           >
-          <Each of={app.connections()} key={c => c.id}>
-            {(conn, idx) => {
-              const isSelected = () => app.connection()?.id === conn().id;
-              const isLocal = () => conn().id === 'local';
-              const isBusy = () => state.busyId() === conn().id;
-              return (
-                <View
-                  style={{
-                    paddingHorizontal: 14,
-                    paddingVertical: 12,
-                    borderTopWidth: idx() > 0 ? 0.5 : 0,
-                    borderTopColor: desktopGlassDividerColor(),
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 12,
-                  }}
-                >
+            <Each of={nonSshInstances()} key={c => c.id}>
+              {(conn, idx) => {
+                const isSelected = () => app.connection()?.id === conn().id;
+                const isLocal = () => conn().id === 'local';
+                const label = () => (isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label);
+                const isBusy = () => state.busyId() === conn().id;
+                const remoteOverflowItems = (): NativeActionMenuItem[] => [
+                  {
+                    id: 'open-window',
+                    label: t('desktopHostSwitcher.actions.openInNewWindow'),
+                    icon: 'window',
+                  },
+                  {
+                    id: 'edit',
+                    label: t('desktopHostSwitcher.actions.edit'),
+                    icon: 'pencil',
+                  },
+                  {
+                    id: 'delete',
+                    label: t('desktopHostSwitcher.actions.delete'),
+                    icon: 'delete-bin',
+                    role: 'destructive',
+                    separated: true,
+                    disabled: isBusy(),
+                  },
+                ];
+
+                return (
                   <View
+                    testID={`desktop-settings-instance-${conn().id}`}
                     style={{
-                      width: 32,
-                      height: 32,
-                      borderRadius: 8,
-                      backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
+                      paddingHorizontal: 14,
+                      paddingVertical: 11,
+                      borderTopWidth: idx() > 0 ? 0.5 : 0,
+                      borderTopColor: desktopGlassDividerColor(),
+                      flexDirection: 'row',
                       alignItems: 'center',
-                      justifyContent: 'center',
+                      gap: 11,
                     }}
                   >
-                    <Icon
-                      name={
-                        isLocal()
-                          ? 'computer'
-                          : conn().transport === 'ssh'
-                            ? 'terminal-box'
+                    <View
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: 8,
+                        backgroundColor: isSelected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Icon
+                        name={
+                          isLocal()
+                            ? 'computer'
                             : conn().transport === 'relay'
                               ? 'cloud'
                               : 'server'
-                      }
-                      size={16}
-                      color={isSelected() ? p().foreground : p().mutedForeground}
-                    />
-                  </View>
+                        }
+                        size={15}
+                        color={isSelected() ? p().foreground : p().mutedForeground}
+                      />
+                    </View>
 
-                  <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                        {isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label}
-                      </Text>
-                      <If when={isSelected()}>
-                        <View
+                    <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text
                           style={{
-                            paddingHorizontal: 6,
-                            paddingVertical: 1,
-                            borderRadius: 5,
-                            backgroundColor: desktopGlassActiveFill(),
+                            fontSize: 13,
+                            fontWeight: '500',
+                            color: p().foreground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
                           }}
                         >
-                          <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
-                            {t('desktopHostSwitcher.header.current')}
-                          </Text>
-                        </View>
+                          {label()}
+                        </Text>
+                        <If when={isSelected()}>
+                          <View
+                            style={{
+                              paddingHorizontal: 6,
+                              paddingVertical: 1,
+                              borderRadius: 5,
+                              backgroundColor: desktopGlassActiveFill(),
+                            }}
+                          >
+                            <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
+                              {t('desktopHostSwitcher.header.current')}
+                            </Text>
+                          </View>
+                        </If>
+                      </View>
+                      <If when={!isLocal() && Boolean(conn().url)}>
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            fontFamily: 'monospace',
+                            color: p().mutedForeground,
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {conn().url}
+                        </Text>
                       </If>
                     </View>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                      {conn().url}
-                    </Text>
-                  </View>
 
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <If when={!isSelected()}>
-                      <Button
-                        disabled={isBusy()}
-                        style={{
-                          ...desktopButtonStyle('solid', 'sm'),
-                          opacity: isBusy() ? 0.45 : 1,
-                        }}
-                        hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('solid')}
-                        activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => {
-                          setState('busyId', conn().id);
-                          void switchDesktopWindowConnection(conn().id)
-                            .finally(() => { if (alive()) setState('busyId', null); });
-                        }}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      <If when={!isSelected()}>
+                        <Button
+                          disabled={isBusy()}
+                          style={{
+                            ...desktopButtonStyle('solid', 'sm'),
+                            opacity: isBusy() ? 0.45 : 1,
+                          }}
+                          hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                          activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                          onPress={() => {
+                            const target = conn();
+                            const targetLabel = label();
+                            const sid = resolveSshHostId(target);
+                            setState('busyId', target.id);
+                            void switchDesktopWindowConnection(target.id, owner)
+                              .catch(err => {
+                                desktopShowToast(
+                                  sid
+                                    ? formatSshErrorMessage(extractSshErrorCode(err))
+                                    : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
+                                  'error',
+                                );
+                              })
+                              .finally(() => { if (alive()) setState('busyId', null); });
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                            {t('mobile.connect.connectButton')}
+                          </Text>
+                        </Button>
+                      </If>
+
+                      <If
+                        when={isLocal()}
+                        else={() => (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            <Button
+                              testID={`desktop-settings-sync-config-${conn().id}`}
+                              accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
+                              style={desktopButtonStyle('secondary', 'sm')}
+                              hoverStyle={desktopButtonHoverStyle('secondary')}
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                              onPress={() => {
+                                const target = conn();
+                                props.onSyncConfig({
+                                  connectionId: target.id,
+                                  label: label(),
+                                  transport: target.transport,
+                                  sshHostId: resolveSshHostId(target) ?? undefined,
+                                });
+                              }}
+                            >
+                              <Icon name="arrow-left-right" size={12} color={p().mutedForeground} />
+                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                                {t('settings.remoteInstances.sidebar.actions.syncConfig')}
+                              </Text>
+                            </Button>
+
+                            <NativeActionMenuButton
+                              testID={`desktop-settings-host-more-${conn().id}`}
+                              title={label()}
+                              accessibilityLabel={t('desktopHostSwitcher.actions.instanceActionsAria')}
+                              style={desktopIconButtonStyle('ghost', 'sm')}
+                              hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                              items={remoteOverflowItems()}
+                              onSelect={action => {
+                                const target = conn();
+                                if (action === 'open-window') {
+                                  desktopState.settingsOpen.set(false);
+                                  openNewDesktopWindow({ connectionId: target.id });
+                                } else if (action === 'edit') {
+                                  props.onEdit(target.id);
+                                } else if (action === 'delete') {
+                                  setState('busyId', target.id);
+                                  void native('connection.remove', { id: target.id })
+                                    .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
+                                    .catch(() => {})
+                                    .finally(() => { if (alive()) setState('busyId', null); });
+                                }
+                              }}
+                            >
+                              <Icon name="more" size={14} color={p().mutedForeground} />
+                            </NativeActionMenuButton>
+                          </View>
+                        )}
                       >
-                        <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                          {t('mobile.connect.connectButton')}
-                        </Text>
-                      </Button>
-                    </If>
-                    <Button
-                      testID={`desktop-settings-open-window-${conn().id}`}
-                      accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
-                      style={desktopIconButtonStyle('ghost', 'md')}
-                      hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                      activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                      onPress={() => {
-                        desktopState.settingsOpen.set(false);
-                        openNewDesktopWindow({ connectionId: conn().id });
-                      }}
-                    >
-                      <Icon name="external-link" size={14} color={p().mutedForeground} />
-                    </Button>
-                    <If when={!isLocal() && conn().transport !== 'ssh'}>
-                      <Button
-                        accessibilityLabel={t('desktopHostSwitcher.actions.edit')}
-                        style={desktopIconButtonStyle('ghost', 'md')}
-                        hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                        activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => props.onEdit(conn().id)}
-                      >
-                        <Icon name="pencil" size={14} color={p().mutedForeground} />
-                      </Button>
-                      <Button
-                        accessibilityLabel={t('desktopHostSwitcher.actions.delete')}
-                        disabled={isBusy()}
-                        style={{
-                          ...desktopIconButtonStyle('ghost', 'md'),
-                          opacity: isBusy() ? 0.45 : 1,
-                        }}
-                        hoverStyle={isBusy() ? undefined : desktopButtonHoverStyle('destructive')}
-                        activeStyle={isBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => {
-                          setState('busyId', conn().id);
-                          void native('connection.remove', { id: conn().id })
-                            .then(() => Promise.all([loadConnections(), syncHostPoolFromNative()]))
-                            .catch(() => {})
-                            .finally(() => { if (alive()) setState('busyId', null); });
-                        }}
-                      >
-                        <Icon name="delete-bin" size={14} color={p().error} />
-                      </Button>
-                    </If>
+                        <Button
+                          testID={`desktop-settings-open-window-${conn().id}`}
+                          accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
+                          style={desktopIconButtonStyle('ghost', 'sm')}
+                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                          onPress={() => {
+                            desktopState.settingsOpen.set(false);
+                            openNewDesktopWindow({ connectionId: conn().id });
+                          }}
+                        >
+                          <Icon name="window" size={14} color={p().mutedForeground} />
+                        </Button>
+                      </If>
+                    </View>
                   </View>
-                </View>
-              );
-            }}
-          </Each>
+                );
+              }}
+            </Each>
           </View>
         </View>
 
@@ -2007,11 +2168,42 @@ function DesktopHostsSettingsPane(props: {
                 desktopState.settingsOpen.set(false);
                 openNewDesktopWindow({ connectionId });
               } else {
-                void switchDesktopWindowConnection(connectionId);
+                void switchDesktopWindowConnection(connectionId, owner);
               }
             });
           }}
+          onSyncConfig={({ connectionId, label, sshHostId }) => {
+            props.onSyncConfig({
+              connectionId,
+              label,
+              transport: 'ssh',
+              sshHostId,
+            });
+          }}
         />
+
+        {/* Structural separation between Remote Servers and This Computer Sharing */}
+        <View
+          accessible={false}
+          style={{
+            height: 0.5,
+            backgroundColor: desktopGlassDividerColor(),
+            marginVertical: 2,
+          }}
+        />
+
+        {/* Domain 2: Share this computer with other devices */}
+        <View style={{ gap: 14 }}>
+          <DesktopConnectedDevicesSection
+            active={props.active}
+            refreshNonce={props.devicesRefreshNonce}
+            onAddDevice={props.onAddDevice}
+            onImportLink={props.onAddHost}
+            onRenameDevice={props.onRenameDevice}
+          />
+
+          <DesktopRemoteDesktopSection active={props.active} />
+        </View>
       </Scroll>
     </View>
   );

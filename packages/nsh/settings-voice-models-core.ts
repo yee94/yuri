@@ -1,4 +1,4 @@
-import { record, text } from './model';
+import { errMsg, record, text } from './model';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { createSettingsLaneOwner, type SettingsRequestLane } from './settings-protocol';
 
@@ -62,7 +62,7 @@ export function createVoiceModelManager(options: {
             if (st && (r.method === 'POST' ? st.installed || st.downloading || !!st.downloadError : !st.installed && !st.downloading)) receipts.delete(id);
           }
         }
-      } catch (cause) { if (valid(ticket, lane)) error = cause instanceof Error ? cause.message : String(cause); }
+      } catch (cause) { if (valid(ticket, lane)) error = errMsg(cause); }
       finally { if (valid(ticket, lane)) { loading = false; notify(); poll(); } }
     })();
     reading = flight;
@@ -81,7 +81,7 @@ export function createVoiceModelManager(options: {
       if (!valid(ticket, lane)) return;
       if (result.ok !== true) { if (result.ok === false) receipts.delete(id); throw new Error(text(result.error) || 'voice-model-request-failed'); }
       receipt.acknowledged = true;
-    } catch (cause) { if (valid(ticket, lane)) operationError = { id, message: cause instanceof Error ? cause.message : String(cause) }; }
+    } catch (cause) { if (valid(ticket, lane)) operationError = { id, message: errMsg(cause) }; }
     finally { if (valid(ticket, lane)) { pending = null; notify(); await refresh(); } }
   }
   return {

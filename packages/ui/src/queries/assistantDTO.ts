@@ -124,6 +124,7 @@ export type AssistantContactScheduleCardPart = {
   type: 'card';
   cardType: 'schedule';
   taskID: string;
+  /** Global schedules carry an explicit empty project ID. */
   projectID: string;
   name: string;
   kind: string | null;

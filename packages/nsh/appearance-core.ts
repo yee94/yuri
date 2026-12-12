@@ -13,6 +13,7 @@ import { editorWeekPreference, type EditorWeekPreference } from './features-cale
 import { nativePadding } from './native-density';
 import type { NativeFontState } from './native-font-projection';
 import { settingsObject } from './settings-protocol';
+import { record as object } from './model';
 import baseTheme from './theme.json';
 
 // Structurally matches Web TimeFormatPreference without pulling its React/store type-check graph into NSH.
@@ -31,6 +32,7 @@ export type NativeAppearance = {
   collapsibleUserMessages: boolean | null; chatRenderMode: 'sorted' | 'live'; activityRenderMode: 'collapsed' | 'summary';
   sessionGoalEnabled: boolean | null; showAssistantTps: boolean | null; showTurnChangedFiles: boolean | null;
   collapsibleThinkingBlocks: boolean | null; followUpBehavior: FollowUpBehavior | null;
+  wideChatLayoutEnabled?: boolean;
   diffLayoutPreference: NativeDiffLayoutPreference | null; messageStreamTransport: NativeMessageStreamTransport | null; weekStartPreference: EditorWeekPreference;
   /** Read-only Web projection from this same canonical snapshot. Never sent in
    * appearance.apply; UIKit's semantic palette is not a complete Web theme. */
@@ -39,7 +41,6 @@ export type NativeAppearance = {
 export type AppliedNativeAppearance = NativeAppearance & NativeFontState & { uiFontFamily: string; monoFontFamily: string; assistantFontFamilies: { light: string; dark: string }; unsupportedFonts: string[]; systemColorScheme?: 'light' | 'dark'; sourceHost?: Readonly<AppearanceScope> };
 export type AppearanceScope = { hostID: string; generation: number; url: string };
 
-const object = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const nonempty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : undefined;
 const enabledPreference = (v: unknown): boolean | null => v === undefined ? true : typeof v === 'boolean' ? v : null;
 const isHex = (c: string) => c.trim() === c && /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c);
@@ -121,13 +122,25 @@ export function nativeAppearanceModePatch(appearance: NativeAppearance, mode: Na
   return { useSystemTheme: mode === 'system', themeVariant: variant, themeId: appearance.themeIDs[variant], lightThemeId: appearance.themeIDs.light, darkThemeId: appearance.themeIDs.dark };
 }
 
+const hexWithAlpha = (c: string, alpha: number): string => {
+  if (!isHex(c)) return c;
+  const v = c.slice(1), h = v.length <= 4 ? [...v].map(x => x + x).join('') : v;
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, '0');
+  return `#${h.slice(0, 6)}${a}`;
+};
+
 /** Same semantic sources as CSSVariableGenerator, with NSH's existing neutral-action tokens. */
 export function nativeThemeTokens(theme: Theme): Record<string, string> {
   const { surface: s, interactive: i, status: st, chat: c } = theme.colors;
+  const isLight = theme.metadata.variant === 'light';
+  // Mirror CSSVariableGenerator light-mode neutral selection (7% foreground tint, ordinary foreground ink)
+  // so editor selection colors (e.g. Ayu blue-gray, Cursor #E1E1E1) never leak into light UI hover/selection fills.
+  const accent = isLight ? hexWithAlpha(s.foreground, 0.07) : i.selection;
+  const accentForeground = isLight ? s.foreground : i.selectionForeground;
   const tokens = {
     background: s.background, foreground: s.foreground, card: s.elevated, 'card-foreground': s.elevatedForeground,
     primary: s.foreground, 'primary-foreground': s.background, secondary: s.muted, 'secondary-foreground': s.foreground,
-    muted: s.muted, 'muted-foreground': s.mutedForeground, accent: i.selection, 'accent-foreground': i.selectionForeground,
+    muted: s.muted, 'muted-foreground': s.mutedForeground, accent, 'accent-foreground': accentForeground,
     border: i.border, input: i.border, ring: i.focusRing, destructive: st.error, success: st.success,
     'chat-user': c?.userMessageBackground || s.elevated, 'chat-user-foreground': c?.userMessage || s.foreground,
     'chat-assistant': c?.assistantMessageBackground || s.background, 'chat-assistant-foreground': c?.assistantMessage || s.foreground,
@@ -224,6 +237,7 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     activityRenderMode: s.activityRenderMode === 'summary' ? 'summary' : 'collapsed',
     sessionGoalEnabled: enabledPreference(s.sessionGoalEnabled), showAssistantTps: enabledPreference(s.showAssistantTps),
     showTurnChangedFiles: enabledPreference(s.showTurnChangedFiles), collapsibleThinkingBlocks: enabledPreference(s.collapsibleThinkingBlocks), followUpBehavior,
+    ...(typeof s.wideChatLayoutEnabled === 'boolean' ? { wideChatLayoutEnabled: s.wideChatLayoutEnabled } : {}),
     diffLayoutPreference: s.diffLayoutPreference === undefined ? 'inline' : nativeDiffLayoutPreference(s.diffLayoutPreference),
     messageStreamTransport: s.messageStreamTransport === undefined ? 'auto' : s.messageStreamTransport === 'auto' || s.messageStreamTransport === 'ws' || s.messageStreamTransport === 'sse' ? s.messageStreamTransport : null,
     weekStartPreference: editorWeekPreference(s),
@@ -299,7 +313,7 @@ export function createNativeAppearanceSync(deps: {
         if (!current()) return;
         const settings = settingsObject(await selectedReaders.readSettings());
         if (!current()) return;
-        deps.reasoningChanged?.(settings.showReasoningTraces === undefined || settings.showReasoningTraces === true);
+        deps.reasoningChanged?.(settings.showReasoningTraces === true);
         const nativeRev = await reset; if (!current()) return;
         const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes); if (!current()) return;
         const next = JSON.stringify(appearance);

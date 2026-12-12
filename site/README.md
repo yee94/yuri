@@ -105,8 +105,8 @@ manifest or OTA web bundles. Only the newest published **stable** release is
 offered: prereleases, drafts and `mobile-*/v*` OTA tags are skipped, so visitors
 never download a beta. A stable publication replaces its predecessor immediately.
 HTTP failures preserve the snapshot.
-No missing installer URL is synthesized. iOS uses the configured public TestFlight
-link from the update service; availability is controlled by App Store Connect.
+No missing installer URL is synthesized. iOS uses the Yuri Native public TestFlight
+link; availability is controlled by App Store Connect.
 
 Browser modules use `.js` because the EdgeOne static host serves `.mjs` as
 `application/octet-stream`, which browsers reject for module scripts. Live
@@ -120,7 +120,8 @@ for intentional compositions on a controlled background.
 
 Production CI runs `sync-downloads.mjs` with its GitHub token before building. It
 replaces the marked snapshot in `assets/downloads.js` from published `v*` installer
-assets and `TESTFLIGHT_PUBLIC_URL`; OTA archive releases are excluded. Missing
+assets and `TESTFLIGHT_PUBLIC_URL`, which the workflow supplies from `YURI_NSH_IOS_INSTALL_URL`
+or the current Yuri Native invitation. OTA archive releases are excluded. Missing
 installers or failed catalog requests abort deployment and retain the existing
 website. The generated snapshot is shared by static HTML and browser fallback,
 so visitors do not need a working anonymous GitHub API request for current links.

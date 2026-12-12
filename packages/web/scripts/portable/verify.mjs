@@ -26,12 +26,17 @@ try {
   const env = { ...process.env, HOME: isolated, YURI_DATA_DIR: path.join(isolated, 'yuri') };
   const cli = spawnSync(path.join(root, 'yuri'), ['--version'], { env, encoding: 'utf8', timeout: 15000 });
   if (cli.status !== 0 || !cli.stdout.includes(manifest.version)) throw new Error(`CLI probe failed: ${cli.stderr}`);
-  const opencode = spawnSync(path.join(root, 'bin/opencode'), ['--version'], { env, encoding: 'utf8', timeout: 15000 });
-  if (opencode.status !== 0 || !opencode.stdout.includes(manifest.opencodeVersion)) throw new Error('OpenCode probe failed');
+  const binary = path.join(root, 'bin/opencode');
+  if (manifest.opencodeVersion === null) {
+    if (fs.existsSync(binary)) throw new Error('Unexpected bundled OpenCode in slim archive');
+  } else {
+    const opencode = spawnSync(binary, ['--version'], { env, encoding: 'utf8', timeout: 15000 });
+    if (opencode.status !== 0 || !opencode.stdout.includes(manifest.opencodeVersion)) throw new Error('OpenCode probe failed');
+  }
 } finally {
   fs.rmSync(isolated, { recursive: true, force: true });
 }
-for (const file of ['lib/dist/index.html', 'lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
+for (const file of ['lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Missing portable asset: ${file}`);
 }
 console.log(`Verified Yuri ${manifest.version}, Node ${manifest.nodeVersion}, ${manifest.platform}-${manifest.arch}`);

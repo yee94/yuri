@@ -1,6 +1,7 @@
 import { formatMessage, useI18nStore } from '@/lib/i18n/store';
 import { formatDateTimeForPreference, formatTimeForPreference } from '@/lib/timeFormat';
 import type { TimeFormatPreference } from '@/stores/useUIStore';
+import { clamp } from 'radashi';
 
 const t = (key: Parameters<typeof formatMessage>[1]) => formatMessage(useI18nStore.getState().dictionary, key);
 
@@ -8,7 +9,7 @@ export const clampPercent = (value: number | null): number | null => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     return null;
   }
-  return Math.max(0, Math.min(100, Math.round(value)));
+  return clamp(Math.round(value), 0, 100);
 };
 
 export const formatPercent = (value: number | null): string => {
@@ -205,7 +206,7 @@ export const calculatePace = (
   const now = Date.now();
   const remainingSeconds = Math.max(0, (resetAt - now) / 1000);
   const elapsedSeconds = Math.max(0, Math.min(effectiveWindowSeconds, effectiveWindowSeconds - remainingSeconds));
-  const elapsedRatio = Math.max(0, Math.min(1, elapsedSeconds / effectiveWindowSeconds));
+  const elapsedRatio = clamp(elapsedSeconds / effectiveWindowSeconds, 0, 1);
   const usageRatio = usedPercent / 100;
   const isExhausted = usedPercent >= 100 && remainingSeconds > 0;
 
@@ -237,7 +238,7 @@ export const calculatePace = (
   const elapsedUnits = Math.max(elapsedSeconds / unitSeconds, totalUnits * 0.01);
   const pacePercentPerUnit = (usedPercent / elapsedUnits);
   const paceRateText = Number.isFinite(pacePercentPerUnit)
-    ? `${Math.min(999.9, Math.max(0, pacePercentPerUnit)).toFixed(1)}%/${unitSuffix}`
+    ? `${clamp(pacePercentPerUnit, 0, 999.9).toFixed(1)}%/${unitSuffix}`
     : '-';
 
   // Calculate predict text
@@ -317,5 +318,5 @@ export const formatRemainingTime = (seconds: number): string => {
  * @returns Expected usage percentage based on time elapsed
  */
 export const calculateExpectedUsagePercent = (elapsedRatio: number): number => {
-  return Math.min(100, Math.max(0, elapsedRatio * 100));
+  return clamp(elapsedRatio * 100, 0, 100);
 };

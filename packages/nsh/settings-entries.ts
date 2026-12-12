@@ -2,36 +2,33 @@ import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { Icon } from './Icon';
 
 export type SettingsPageID =
+  | 'general'
+  | 'usage'
+  | 'projects'
+  | 'plugins'
   | 'instances'
-  | 'usage-insights'
+  | 'providers'
+  | 'summary-ai'
+  | 'behavior'
+  | 'agents'
+  | 'opencode'
+  | 'about'
+  // Retained route IDs for deep links, secondary triggers, and MCP item editing:
   | 'appearance'
   | 'chat'
   | 'notifications'
-  | 'sessions'
-  | 'archived-sessions'
-  | 'summary-ai'
-  | 'projects'
-  | 'git'
-  | 'providers'
-  | 'agents'
-  | 'assistants'
-  | 'behavior'
-  | 'commands'
-  | 'mcp'
-  | 'plugins'
-  | 'magic-prompts'
-  | 'skills.installed'
-  | 'usage'
   | 'voice'
-  | 'about';
+  | 'sessions'
+  | 'mcp'
+  | 'archived-sessions'
+  | 'assistants'
+  | 'usage-insights'
+  | 'magic-prompts'
+  | 'git'
+  | 'commands'
+  | 'skills.installed';
 
-export type SettingsGroupID =
-  | 'connection'
-  | 'personalization'
-  | 'workspace'
-  | 'opencode'
-  | 'content'
-  | 'system';
+export type SettingsGroupID = 'general' | 'ai' | 'engine';
 
 type IconName = Parameters<typeof Icon>[0]['name'];
 export type SettingsEntry = {
@@ -42,30 +39,28 @@ export type SettingsEntry = {
 };
 
 const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID, IconName])[] = [
-  ['instances', 'mobile.connect.saved.title', 'connection', 'server'],
-  ['usage-insights', 'usageInsights.title', 'connection', 'bar-chart-2'],
-  ['appearance', 'settings.page.appearance.title', 'personalization', 'palette'],
-  ['chat', 'settings.page.chat.title', 'personalization', 'chat-ai-3'],
-  ['notifications', 'settings.page.notifications.title', 'personalization', 'notification-3'],
-  ['sessions', 'settings.page.sessions.title', 'personalization', 'chat-history'],
-  ['archived-sessions', 'settings.page.archivedSessions.title', 'personalization', 'archive'],
-  ['summary-ai', 'settings.page.summaryAI.title', 'personalization', 'ai-generate-2'],
-  ['projects', 'settings.page.projects.title', 'workspace', 'folders'],
-  ['git', 'settings.page.git.title', 'workspace', 'git-branch'],
-  ['providers', 'settings.page.providers.title', 'opencode', 'cloud'],
-  ['agents', 'settings.page.agents.title', 'opencode', 'node-tree'],
-  ['assistants', 'mobile.tabs.assistant', 'opencode', 'robot-2'],
-  ['behavior', 'settings.behavior.page.title', 'opencode', 'brain'],
-  ['commands', 'settings.page.commands.title', 'opencode', 'slash-commands-2'],
-  ['mcp', 'settings.page.mcp.title', 'opencode', 'mcp'],
-  ['plugins', 'settings.page.plugins.title', 'opencode', 'code-box'],
-  ['magic-prompts', 'settings.page.magicPrompts.title', 'content', 'ai-generate-2'],
-  ['skills.installed', 'settings.page.skills.title', 'content', 'book-open'],
-  ['usage', 'settings.page.usage.title', 'system', 'bar-chart-2'],
-  ['voice', 'settings.page.voice.title', 'system', 'mic'],
-  ['about', 'settings.page.about.title', 'system', 'information'],
+  ['general', 'settings.nsh.page.general.title', 'general', 'settings-2'],
+  ['notifications', 'settings.page.notifications.title', 'general', 'notification-3'],
+  ['voice', 'settings.page.voice.title', 'general', 'mic'],
+  ['usage', 'settings.page.usage.title', 'general', 'bar-chart-2'],
+  ['plugins', 'settings.page.plugins.title', 'general', 'code-box'],
+  ['instances', 'mobile.connect.saved.title', 'general', 'server'],
+  ['providers', 'settings.page.providers.title', 'ai', 'cloud'],
+  ['summary-ai', 'settings.nsh.page.defaultsSummary.title', 'ai', 'ai-generate-2'],
+  ['behavior', 'settings.behavior.page.title', 'ai', 'brain'],
+  ['agents', 'settings.page.agents.title', 'ai', 'node-tree'],
+  ['opencode', 'settings.view.navigation.groups.opencode', 'engine', 'file-code'],
+  ['about', 'settings.page.about.title', 'engine', 'information'],
 ];
 
 export const SETTINGS_ENTRIES: readonly SettingsEntry[] = ENTRY_SPECS.map(
   ([page, title, group, icon]) => ({ page, title, group, icon }),
 );
+
+/** Normalize legacy settings page IDs onto the streamlined 3-group navigation targets. */
+export function normalizeSettingsPage(page: SettingsPageID, options?: { hasEntity?: boolean; create?: boolean }): SettingsPageID {
+  if (page === 'appearance' || page === 'chat') return 'general';
+  if (page === 'sessions') return 'summary-ai';
+  if (page === 'mcp' && !options?.hasEntity && !options?.create) return 'opencode';
+  return page;
+}

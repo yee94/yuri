@@ -26,6 +26,26 @@ describe('Yuri Gateway full-stack composition integration', () => {
     }
   });
 
+  it('recovers a desktop bind collision without disturbing the existing listener', async () => {
+    const occupied = net.createServer(socket => socket.end());
+    await new Promise<void>(resolve => occupied.listen(0, '127.0.0.1', resolve));
+    const port = (occupied.address() as net.AddressInfo).port;
+    const dataDir = makeTempDir('yuri-gw-bind-');
+    tempDirs.push(dataDir);
+    try {
+      const gw = await startGatewayServer({
+        host: '127.0.0.1', port, fallbackPorts: [0], dataDir, runtime: 'desktop',
+        opencodeMode: 'shared-service', opencodeUrl: 'http://127.0.0.1:1', attachSignals: false,
+      });
+      controllers.push(gw);
+      expect(gw.getPort()).not.toBe(port);
+      expect((await fetch(`http://127.0.0.1:${gw.getPort()}/health`)).status).toBe(200);
+      expect(occupied.listening).toBe(true);
+    } finally {
+      occupied.close();
+    }
+  });
+
   it('starts full Effect v4 gateway with Built-in OpenCode (zero external port) and exercises all 8 domains over real HTTP', async () => {
     const dataDir = makeTempDir('yuri-gw-data-');
     const repoDir = makeTempDir('yuri-gw-repo-');
@@ -1325,6 +1345,9 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
 
     const sessions: Array<Record<string, unknown>> = [];
+    const commands: Array<{ path: string; directory: unknown; body: Record<string, unknown> }> = [];
+    const replies = new Map<string, unknown[]>();
+    const scheduledRequests: string[] = [];
     const sseClients = new Set<http.ServerResponse>();
 
     const opencodeServer = http.createServer((req, res) => {
@@ -1334,6 +1357,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
         return;
       }
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      scheduledRequests.push(`${req.method} ${reqUrl.pathname}`);
       if (reqUrl.pathname === '/api/info') {
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ version: '2.4.5', pid: process.pid }));
@@ -1369,9 +1393,41 @@ describe('Yuri Gateway full-stack composition integration', () => {
         });
         return;
       }
+      if (reqUrl.pathname.endsWith('/command') && req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => { body += c.toString(); });
+        req.on('end', () => {
+          const sessionID = reqUrl.pathname.split('/')[3]!;
+          commands.push({
+            path: reqUrl.pathname,
+            directory: sessions.find((entry) => entry.id === sessionID)?.directory,
+            body: JSON.parse(body || '{}') as Record<string, unknown>,
+          });
+          replies.set(sessionID, [{ id: 'assistant_command', type: 'assistant', time: { completed: 1 }, finish: 'stop' }]);
+          res.statusCode = 204;
+          res.end();
+        });
+        return;
+      }
       if (reqUrl.pathname.endsWith('/prompt') && req.method === 'POST') {
+        let body = '';
+        req.on('data', (part) => { body += part.toString(); });
+        req.on('end', () => {
+          const prompt = JSON.parse(body || '{}');
+          replies.set(reqUrl.pathname.split('/')[3]!, [
+            { id: 'assistant_prompt', type: 'assistant', time: { created: 2, completed: 3 }, finish: 'stop' },
+            { id: prompt.id, type: 'user', time: { created: 1 } },
+          ]);
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify({ data: null }));
+        });
+        return;
+      }
+      const sessionRoute = /^\/api\/session\/([^/]+)(\/message)?$/.exec(reqUrl.pathname);
+      if (sessionRoute && req.method === 'GET') {
+        const session = sessions.find((entry) => entry.id === sessionRoute[1]);
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ ok: true }));
+        res.end(JSON.stringify({ data: sessionRoute[2] ? replies.get(sessionRoute[1]!) ?? [] : session }));
         return;
       }
       res.setHeader('content-type', 'application/json');
@@ -1484,11 +1540,77 @@ describe('Yuri Gateway full-stack composition integration', () => {
         headers: devHeaders,
       });
       expect(runRes.status).toBe(200);
+      const waitForScheduledResult = async (response: Response) => {
+        const { run } = await response.json() as { run: { id: string } };
+        await vi.waitFor(async () => {
+          const { run: recorded } = await (await fetch(`${devBase}/api/yuri/scripts/runs/${run.id}`, { headers: devHeaders })).json() as { run: { error?: string; status: string } };
+          expect(recorded.error, scheduledRequests.join(', ')).toBeNull();
+          expect(recorded, scheduledRequests.join(', ')).toMatchObject({ status: 'success', sessionId: expect.any(String) });
+        }, { timeout: 4500 });
+      };
+      await waitForScheduledResult(runRes);
       const scheduledSession = sessions.find((s) => typeof s.title === 'string' && s.title.startsWith('[Scheduled] Dev Only Cron ')) as
         | { title?: string; metadata?: { yuri?: { scheduledTask?: { taskID?: string } } } }
         | undefined;
       expect(scheduledSession?.title).toMatch(/^\[Scheduled\] Dev Only Cron \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
       expect(scheduledSession?.metadata?.yuri?.scheduledTask?.taskID).toBe(devTaskId);
+
+      // 5. Project-scoped PUT/PATCH/run/DELETE routes used by NSH work end-to-end without falling through to OpenCode
+      const nshPutRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks`, {
+        method: 'PUT',
+        headers: devHeaders,
+        body: JSON.stringify({
+          task: {
+            id: 'task_nsh_e2e',
+            name: 'NSH E2E Goal Task',
+            enabled: true,
+            schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+            execution: { prompt: 'Ship goal check', providerID: 'openai', modelID: 'gpt-5', goalEnabled: true },
+          },
+        }),
+      });
+      expect(nshPutRes.status).toBe(201);
+      const nshPutBody = (await nshPutRes.json()) as { task: { id: string; execution: { goalEnabled?: boolean } }; schedulerSynced: boolean };
+      expect(nshPutBody.task.id).toBe('task_nsh_e2e');
+      expect(nshPutBody.task.execution.goalEnabled).toBe(true);
+      expect(nshPutBody.schedulerSynced).toBe(true);
+
+      const nshPatchRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks`, {
+        method: 'PATCH',
+        headers: devHeaders,
+        body: JSON.stringify({
+          task: {
+            id: 'task_nsh_e2e',
+            name: 'NSH E2E Goal Task Updated',
+            enabled: true,
+            schedule: { kind: 'daily', times: ['10:30'], timezone: 'UTC' },
+            execution: { prompt: 'Ship updated goal check', providerID: 'openai', modelID: 'gpt-5', goalEnabled: true },
+          },
+        }),
+      });
+      expect(nshPatchRes.status).toBe(200);
+      expect(((await nshPatchRes.json()) as { task: { name: string } }).task.name).toBe('NSH E2E Goal Task Updated');
+
+      const nshRunRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks/task_nsh_e2e/run`, {
+        method: 'POST',
+        headers: devHeaders,
+      });
+      expect(nshRunRes.status).toBe(200);
+      await waitForScheduledResult(nshRunRes);
+      expect(commands.at(-1)).toMatchObject({
+        directory: fs.realpathSync(workspaceDir),
+        body: { name: 'goal', text: 'Ship updated goal check' },
+      });
+
+      const nshDeleteRes = await fetch(`${devBase}/api/projects/${projectId}/scheduled-tasks/task_nsh_e2e`, {
+        method: 'DELETE',
+        headers: devHeaders,
+      });
+      expect(nshDeleteRes.status).toBe(200);
+      expect(((await nshDeleteRes.json()) as { deleted: boolean; schedulerSynced: boolean })).toMatchObject({
+        deleted: true,
+        schedulerSynced: true,
+      });
     } finally {
       while (controllers.length > 0) {
         await controllers.pop()!.stop();
@@ -1497,6 +1619,78 @@ describe('Yuri Gateway full-stack composition integration', () => {
       sseClients.clear();
       opencodeServer.closeAllConnections();
       await new Promise<void>((resolve) => opencodeServer.close(() => resolve()));
+    }
+  });
+
+  it('gzips direct JSON responses >1KB when Accept-Encoding includes gzip, without compressing Relay loopback or SSE', async () => {
+    const http = await import('node:http');
+    const zlib = await import('node:zlib');
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-gw-gzip-'));
+    tempDirs.push(dataDir);
+
+    const gw = await startGatewayServer({
+      port: 0,
+      host: '127.0.0.1',
+      dataDir,
+      runtime: 'desktop',
+      opencodeMode: 'builtin',
+      messageQueueDispatchIntervalMs: 0,
+      listen: true,
+    });
+    try {
+      const token = await gw.ensureDesktopLocalClientToken();
+      const port = gw.getPort();
+
+      // Seed >1KB settings JSON payload so /api/config/settings exceeds the 1024B gzip threshold.
+      const largeProjects = Array.from({ length: 40 }, (_, i) => ({
+        id: `proj_${i}`,
+        path: `/tmp/workspace-gzip-project-entry-${i}-long-segment`,
+        label: `Project ${i}`,
+      }));
+      const putRes = await fetch(`http://127.0.0.1:${port}/api/config/settings`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ projects: largeProjects }),
+      });
+      expect(putRes.status).toBe(200);
+
+      const rawHttpGet = (reqPath: string, headers: Record<string, string>) =>
+        new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+          const req = http.request({ host: '127.0.0.1', port, path: reqPath, method: 'GET', headers }, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
+          });
+          req.on('error', reject);
+          req.end();
+        });
+
+      const plain = await rawHttpGet('/api/config/settings', { Authorization: `Bearer ${token}` });
+      expect(plain.status).toBe(200);
+      expect(plain.headers['content-encoding']).toBeUndefined();
+      expect(plain.body.byteLength).toBeGreaterThan(1024);
+
+      const gzipped = await rawHttpGet('/api/config/settings', {
+        Authorization: `Bearer ${token}`,
+        'Accept-Encoding': 'gzip, deflate',
+      });
+      expect(gzipped.status).toBe(200);
+      expect(gzipped.headers['content-encoding']).toBe('gzip');
+      expect(String(gzipped.headers.vary || '')).toContain('Accept-Encoding');
+      expect(gzipped.body.byteLength).toBeLessThan(plain.body.byteLength);
+      expect(zlib.gunzipSync(gzipped.body).toString('utf8')).toBe(plain.body.toString('utf8'));
+
+      // Relay loopback requests carry x-yuri-relay-connection and rely on tunnel-host gzip instead.
+      const relayLoopback = await rawHttpGet('/api/config/settings', {
+        Authorization: `Bearer ${token}`,
+        'Accept-Encoding': 'gzip',
+        'x-yuri-relay-connection': 'conn_test',
+      });
+      expect(relayLoopback.status).toBe(200);
+      expect(relayLoopback.headers['content-encoding']).toBeUndefined();
+      expect(relayLoopback.body.toString('utf8')).toBe(plain.body.toString('utf8'));
+    } finally {
+      await gw.stop();
     }
   });
 });

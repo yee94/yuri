@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import {
   Canvas,
   cleanup,
@@ -17,6 +18,7 @@ import {
   untracked,
   View,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Switch, Tab, Tabs } from 'nsh/base';
 import {
   buildPairingConnectionPayload,
@@ -58,16 +60,14 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
-  desktopCurrentDirectory,
-  desktopOpenNewSession,
-  desktopState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassInsetFill,
 } from './desktop-theme';
-import { DesktopWindowsWindowControls } from './desktop-titlebar';
+import { titleBarRightInset } from './desktop-titlebar';
 import {
   createDesktopTourStageFx,
   DesktopTourCapabilitiesTheater,
@@ -87,7 +87,6 @@ import {
 
 export type DesktopSetupTourStep = 0 | 1 | 2 | 3 | 4;
 type TourSubPage = 'tour' | 'providers' | 'voice' | 'asr' | 'tts' | 'pair';
-type FeaturedProvider = 'openai' | 'deepseek';
 type DesktopToolId = 'ego-lite' | 'cue';
 type DesktopToolStatus = 'installed' | 'missing' | 'unknown';
 type TourIconName = Parameters<typeof Icon>[0]['name'];
@@ -140,6 +139,9 @@ const MORE_PROVIDERS = [
   { id: 'ollama-cloud', name: 'Ollama' },
 ] as const;
 
+const TOUR_PROVIDERS = [...FEATURED_PROVIDERS, ...MORE_PROVIDERS];
+type TourProviderID = (typeof TOUR_PROVIDERS)[number]['id'];
+
 const READY_SUGGESTIONS = [
   {
     id: 'project',
@@ -182,7 +184,7 @@ const EGO_LITE_URL = 'https://lite.ego.app/';
 const CUE_URL = 'https://usecue.dev/';
 const VOLCENGINE_SPEECH_CONSOLE_URL = 'https://console.volcengine.com/speech/new';
 const OPENAI_API_KEYS_URL = 'https://platform.openai.com/api-keys';
-const RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-server';
+const RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/main/packages/relay-native';
 const RELEASES_URL = 'https://github.com/yee94/yuri/releases';
 
 const PROVIDER_CONSOLE_URLS: Readonly<Record<string, string>> = {
@@ -274,8 +276,8 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
     if (!reduceMotion()) {
       void barMotion
         .play(
-          [{ scaleX: 0 }, { scaleX: 1 }],
-          { duration: 960, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+          { keyframes: [{ offset: 0, scaleX: 0 }, { offset: 1, scaleX: 1 }] },
+          { duration: 960, easing: [0.22, 1, 0.36, 1] },
         )
         .catch(() => {});
     } else {
@@ -287,10 +289,13 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
     <View
       testID="desktop-tour-opencode-ready"
       style={{
-        flex: 1,
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        bottom: 0,
+        left: 0,
         alignItems: 'center',
         justifyContent: 'center',
-        position: 'relative',
         gap: 18,
         paddingHorizontal: 28,
       }}
@@ -334,6 +339,7 @@ export function DesktopOpenCodeReadyCelebration(props: { active?: () => boolean 
 // ============================================================================
 
 function DesktopTourStageHeader(props: {
+  firstRun?: boolean;
   activeStep: () => DesktopSetupTourStep;
   disabled: () => boolean;
   onSelectStep: (step: DesktopSetupTourStep) => void;
@@ -360,7 +366,7 @@ function DesktopTourStageHeader(props: {
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingLeft: mac ? 78 : 16,
-        paddingRight: mac ? 78 : 12,
+        paddingRight: mac ? 78 : 16,
         gap: 10,
       }}
     >
@@ -426,9 +432,7 @@ function DesktopTourStageHeader(props: {
           })}
         </Tabs>
       </View>
-      <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'flex-end' }} desktop={{ windowDrag: false }}>
-        <DesktopWindowsWindowControls visible={!mac} height={34} testID="desktop-tour-window-controls" />
-      </View>
+      <View style={{ flex: 1, minWidth: titleBarRightInset(props.firstRun ? undefined : 1) }} />
     </View>
   );
 }
@@ -542,14 +546,14 @@ function DesktopTourPairingPanel(props: {
         const includeDirect = effectiveRelay ? Boolean(lan) : true;
 
         const created = settingsObject(
-          await lane.request('/api/client-auth/pairing/sessions', 'POST', {
+          await lane.request('/api/client-auth/pairing/sessions', 'POST', shake({
             label,
             allowedClientKinds: ['mobile', 'desktop'],
-            ...(serverUrl ? { serverUrl } : {}),
+            serverUrl: serverUrl || undefined,
             includeRelay: effectiveRelay,
             includeDirect,
             ...(effectiveRelay && relayUrl ? { relayUrl } : {}),
-          }),
+          })),
         );
         if (flightId !== myFlight || !lane.current()) return;
 
@@ -716,8 +720,8 @@ function DesktopTourPairingPanel(props: {
                 {t('tour.pairRelayToggle')}
               </Text>
               <Switch
-                value={st.includeRelay()}
-                onChange={next => setSt('includeRelay', next)}
+                checked={st.includeRelay()}
+                onChange={e => setSt('includeRelay', e.checked)}
               />
             </View>
           </If>
@@ -751,7 +755,7 @@ function DesktopTourPairingPanel(props: {
                   ...desktopSpringTransition(),
                 }}
                 hoverStyle={
-                  platform.os === 'macos'
+                  hasMacGlass()
                     ? { glassTintColor: tp().glassTintHover }
                     : desktopGlassPillHoverStyle({ prominent: true })
                 }
@@ -760,7 +764,7 @@ function DesktopTourPairingPanel(props: {
               >
                 <DesktopConfirmPop active={() => st.copied()}>
                   <Icon
-                    name={st.copied() ? 'check' : 'copy'}
+                    name={st.copied() ? 'check' : 'file-copy'}
                     size={13}
                     color={st.copied() ? tp().emerald : tp().fgMuted}
                   />
@@ -924,11 +928,13 @@ function DesktopTourDoubaoForm(props: {
 
 export function DesktopSetupTour(props?: {
   open?: () => boolean;
+  onSetupOpenCode?: () => void;
   firstRun?: boolean;
   initialStep?: DesktopSetupTourStep;
   onClose?: () => void;
   onStartChat?: (initialPrompt?: string) => void;
 }) {
+  const { desktopCurrentDirectory, desktopOpenNewSession, desktopState } = useDesktopWindowActions();
   const isOpen = () => props?.open?.() ?? true;
   const tp = () => desktopTourPalette();
   const stage = createDesktopTourStageFx();
@@ -938,8 +944,7 @@ export function DesktopSetupTour(props?: {
     step: (props?.initialStep ?? 0) as DesktopSetupTourStep,
     page: 'tour' as TourSubPage,
     providerMode: 'magpie' as 'magpie' | 'other',
-    inlineProvider: null as FeaturedProvider | null,
-    activeProviderId: null as string | null,
+    inlineProvider: null as TourProviderID | null,
     selectedPlugins: TOOL_PLUGINS.map(p => p.spec) as string[],
     magpieApplied: false,
     directConnected: false,
@@ -952,7 +957,7 @@ export function DesktopSetupTour(props?: {
     pairedDevice: null as string | null,
     busy: false,
     error: '',
-    providerDetailEntity: undefined as string | undefined,
+    createProvider: false,
   });
 
   const hostKey = computed(() => {
@@ -1159,8 +1164,14 @@ export function DesktopSetupTour(props?: {
     return items;
   });
 
-  const providerConsoleUrl = () =>
-    (tour.activeProviderId() && PROVIDER_CONSOLE_URLS[tour.activeProviderId()!]) || OPENCODE_PROVIDERS_DOCS_URL;
+  const selectProvider = (id: TourProviderID) => {
+    setTour({ providerMode: 'other', inlineProvider: tour.inlineProvider() === id ? null : id, error: '' });
+  };
+  const openProviderCatalog = () => setTour({ awake: false, providerMode: 'other', inlineProvider: null, page: 'providers', createProvider: false, error: '' });
+  const providerConnected = () => {
+    setTour({ directConnected: true, awake: true, inlineProvider: null, page: 'tour', createProvider: false });
+    stage.fx.burst(0.5, 0.36, 56);
+  };
 
   const welcomeTitleParts = () => t('tour.welcomeTitle').split('Yuri');
 
@@ -1175,6 +1186,7 @@ export function DesktopSetupTour(props?: {
 
         {/* Floating Liquid Glass Stage Pill in Native Hidden Titlebar */}
         <DesktopTourStageHeader
+          firstRun={props?.firstRun}
           activeStep={() => tour.step()}
           disabled={() => tour.busy()}
           onSelectStep={moveStep}
@@ -1199,7 +1211,7 @@ export function DesktopSetupTour(props?: {
                 </Text>
                 <Button
                   style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 4 }}
-                  onPress={() => { void openUrl(providerConsoleUrl()).catch(() => {}); }}
+                  onPress={() => { void openUrl(OPENCODE_PROVIDERS_DOCS_URL).catch(() => {}); }}
                 >
                   <Text style={{ fontSize: 12, color: tp().cyan }}>{t('tour.providerDocs')} ↗</Text>
                 </Button>
@@ -1207,14 +1219,19 @@ export function DesktopSetupTour(props?: {
               <View style={{ ...desktopTourGlassCardStyle({ radius: 16 }), padding: 12, flex: 1 }}>
                 <DesktopNavPageProvider suppressBack>
                   <SettingsCompactPaneProvider value={true}>
-                    <SettingsProviders
-                      page="providers"
-                      entity={tour.providerDetailEntity()}
-                      directory={directory()}
-                      active={isOpen() && tour.page() === 'providers'}
-                      onBack={() => setTour({ providerDetailEntity: undefined })}
-                      onOpen={route => setTour('providerDetailEntity', route.entity)}
-                    />
+                    <Each of={[tour.createProvider()]} key={create => String(create)}>{create =>
+                      <SettingsProviders
+                        page="providers"
+                        create={create()}
+                        directory={directory()}
+                        active={isOpen() && tour.page() === 'providers'}
+                        onBack={() => setTour('createProvider', false)}
+                        onOpen={route => setTour('createProvider', !!route.create)}
+                        onSetupConnected={providerConnected}
+                        onSetupOpenCode={app.connection()?.id === 'local' ? props?.onSetupOpenCode : undefined}
+                        onConnect={() => {}}
+                      />
+                    }</Each>
                   </SettingsCompactPaneProvider>
                 </DesktopNavPageProvider>
               </View>
@@ -1304,6 +1321,7 @@ export function DesktopSetupTour(props?: {
                         active={isOpen() && (tour.page() === 'asr' || tour.page() === 'tts')}
                         onBack={() => setTour('page', 'tour')}
                         onOpen={() => {}}
+                        onConnect={() => {}}
                       />
                     </SettingsCompactPaneProvider>
                   </DesktopNavPageProvider>
@@ -1549,18 +1567,7 @@ export function DesktopSetupTour(props?: {
                             }}
                             hoverStyle={desktopTourGlassCardHoverStyle(expanded())}
                             activeStyle={{ transform: [{ scale: 0.985 }] }}
-                            onPress={() => {
-                              if (expanded()) {
-                                setTour('inlineProvider', null);
-                              } else {
-                                setTour({
-                                  providerMode: 'other',
-                                  inlineProvider: prov.id,
-                                  activeProviderId: prov.id,
-                                  error: '',
-                                });
-                              }
-                            }}
+                            onPress={() => selectProvider(prov.id)}
                           >
                             <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', gap: 8 }}>
                               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
@@ -1605,16 +1612,16 @@ export function DesktopSetupTour(props?: {
                       })}
                     </DesktopTourRise>
 
-                    {/* Inline Integration Form when OpenAI or DeepSeek is selected */}
-                    <If when={Boolean(tour.inlineProvider())}>
+                    {/* Keep each provider's credentials and authorization attempts in its own form. */}
+                    <Each of={TOUR_PROVIDERS.filter(prov => prov.id === tour.inlineProvider())} key={prov => prov.id}>{prov =>
                       <View style={{ ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16, accent: 'indigo' }), padding: 14, gap: 10 }}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
                           <Text style={{ fontSize: 13, fontWeight: '600', color: tp().fg }}>
-                            {tour.inlineProvider() === 'openai' ? 'OpenAI Codex' : 'DeepSeek'}
+                            {prov().name}
                           </Text>
                           <Button
                             onPress={() => {
-                              const url = PROVIDER_CONSOLE_URLS[tour.inlineProvider()!] ?? OPENCODE_PROVIDERS_DOCS_URL;
+                              const url = PROVIDER_CONSOLE_URLS[prov().id] ?? OPENCODE_PROVIDERS_DOCS_URL;
                               void openUrl(url).catch(() => {});
                             }}
                           >
@@ -1622,15 +1629,14 @@ export function DesktopSetupTour(props?: {
                           </Button>
                         </View>
                         <SettingsIntegration
-                          integrationID={tour.inlineProvider()!}
+                          integrationID={prov().id}
+                          setupMode={prov().id === 'github-copilot' ? 'oauth' : 'key'}
+                          onSetupOpenCode={app.connection()?.id === 'local' ? props?.onSetupOpenCode : undefined}
                           directory={directory()}
-                          onSaved={() => {
-                            setTour({ directConnected: true, awake: true, inlineProvider: null });
-                            stage.fx.burst(0.5, 0.36, 56);
-                          }}
+                          onSaved={providerConnected}
                         />
                       </View>
-                    </If>
+                    }</Each>
 
                     {/* More Providers Liquid Glass Pill Strip */}
                     <DesktopTourRise delay={150} style={{ gap: 7, marginTop: 2 }}>
@@ -1639,9 +1645,8 @@ export function DesktopSetupTour(props?: {
                           {t('tour.moreProviders')}
                         </Text>
                         <Button
-                          onPress={() => {
-                            setTour({ providerMode: 'other', page: 'providers', providerDetailEntity: undefined });
-                          }}
+                          testID="desktop-tour-provider-catalog"
+                          onPress={openProviderCatalog}
                         >
                           <Text style={{ fontSize: 11.5, color: tp().cyan }}>
                             {t('settings.page.providers.title')} →
@@ -1651,8 +1656,9 @@ export function DesktopSetupTour(props?: {
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         {MORE_PROVIDERS.map(item => (
                           <Button
+                            testID={`desktop-tour-provider-${item.id}`}
                             style={{
-                              ...desktopTourGlassCapsuleStyle({ variant: 'clear' }),
+                              ...desktopTourGlassCapsuleStyle({ variant: 'clear', tint: tour.inlineProvider() === item.id ? tp().glassTintSelected : undefined }),
                               height: 28,
                               paddingHorizontal: 10,
                               flexDirection: 'row',
@@ -1661,19 +1667,12 @@ export function DesktopSetupTour(props?: {
                               ...desktopSpringTransition(),
                             }}
                             hoverStyle={
-                              platform.os === 'macos'
+                              hasMacGlass()
                                 ? { glassTintColor: tp().glassTintHover }
                                 : desktopGlassPillHoverStyle({ prominent: true })
                             }
                             activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-                            onPress={() => {
-                              setTour({
-                                providerMode: 'other',
-                                activeProviderId: item.id,
-                                providerDetailEntity: item.id,
-                                page: 'providers',
-                              });
-                            }}
+                            onPress={() => selectProvider(item.id)}
                           >
                             <NativeProviderLogo providerID={item.id} size={12} />
                             <Text style={{ fontSize: 11.5, fontWeight: '500', color: tp().fg }}>
@@ -1704,7 +1703,7 @@ export function DesktopSetupTour(props?: {
                     <DesktopTourGhostCta
                       label={t('tour.addAnotherProvider')}
                       bordered
-                      onPress={() => setTour({ awake: false, providerMode: 'other', page: 'providers' })}
+                      onPress={openProviderCatalog}
                     />
                     <DesktopTourPrimaryCta
                       testID="desktop-tour-awake-next"
@@ -1948,7 +1947,7 @@ export function DesktopSetupTour(props?: {
                             ...desktopSpringTransition(),
                           }}
                           hoverStyle={
-                            platform.os === 'macos'
+                            hasMacGlass()
                               ? { glassTintColor: tp().glassTintHover }
                               : desktopGlassPillHoverStyle({ prominent: true })
                           }
@@ -2000,7 +1999,9 @@ export function DesktopSetupTour(props?: {
                       <DesktopTourRise
                         delay={110}
                         style={{
-                          ...desktopTourGlassCardStyle({ variant: 'clear', radius: 16 }),
+                          ...desktopTourGlassCardStyle({ variant: 'regular', radius: 16 }),
+                          backgroundColor: tp().connectPanel,
+                          backgroundImage: tp().cardSheen,
                           flexDirection: 'row',
                           alignItems: 'stretch',
                           paddingVertical: 11,
@@ -2214,7 +2215,9 @@ export function DesktopSetupTour(props?: {
                 bordered
                 disabled={tour.busy()}
                 onPress={() => {
-                  if (tour.page() !== 'tour') {
+                  if (tour.page() === 'providers' && tour.createProvider()) {
+                    setTour('createProvider', false);
+                  } else if (tour.page() !== 'tour') {
                     setTour({ page: 'tour', error: '' });
                   } else if (tour.inlineProvider()) {
                     setTour('inlineProvider', null);

@@ -1,4 +1,6 @@
+import { guard, shake } from 'radashi';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import {
@@ -10,7 +12,9 @@ import {
 import { Effect, Exit, Scope, Semaphore } from 'effect';
 import type { CanonicalEventBusService, PublishEventInput } from '../../core/event-bus.ts';
 import type { GatewayError } from '../../core/errors.ts';
+import { isSessionGenerateRequest } from '../../core/router.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
+import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import { openCodeSessionHandle, runtimeError, stripHopByHopHeaders } from './shared.ts';
 import { discoverOpenCodeBinary } from './opencode-managed.ts';
 
@@ -84,9 +88,6 @@ export interface OpenCodeSharedServiceDriverOptions {
   readonly reconnectBackoffMs?: ReadonlyArray<number>;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const nonEmpty = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
@@ -111,12 +112,8 @@ export function normalizeServiceEndpoint(
   endpoint: Endpoint,
   options: { readonly allowNonLoopback?: boolean } = {},
 ): { readonly origin: string; readonly port: number | null; readonly endpoint: Endpoint; readonly loopback: boolean } | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(endpoint.url);
-  } catch {
-    return null;
-  }
+  const parsed: URL | undefined = guard((): URL => new URL(endpoint.url));
+  if (parsed === undefined) return null;
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
   if (parsed.username || parsed.password) return null;
   const loopback = isLoopbackHostname(parsed.hostname);
@@ -162,19 +159,40 @@ export function buildSharedServiceEnv(baseEnv: NodeJS.ProcessEnv = process.env):
   return overrides;
 }
 
-export function resolveOpenCodeCommand(configuredBinary?: string): ReadonlyArray<string> {
+async function desktopServiceArgs(): Promise<string[]> {
+  const args = ['serve', '--service'];
+  if (process.env.YURI_RUNTIME !== 'desktop') return args;
+  const config = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode', 'service.json');
+  // OpenCode creates this file on first start even when no port was set.
+  // Leave explicit listeners and unreadable config to the service itself.
+  try {
+    const settings: unknown = JSON.parse(await fs.promises.readFile(config, 'utf8'));
+    if (!isRecord(settings) || settings.port != null || settings.hostname != null) return args;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return args;
+  }
+  const occupied = await new Promise<boolean>(resolve => {
+    const server = net.createServer();
+    server.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'EADDRINUSE' || error.code === 'EACCES'));
+    server.listen(28894, '127.0.0.1', () => server.close(() => resolve(false)));
+  });
+  return occupied ? [...args, '--port', '0'] : args;
+}
+
+export async function resolveOpenCodeCommand(configuredBinary?: string): Promise<ReadonlyArray<string>> {
   const trimmed = configuredBinary?.trim();
-  if (trimmed) return [trimmed, 'serve', '--service'];
-  const discovered = discoverOpenCodeBinary();
+  const args = await desktopServiceArgs();
+  if (trimmed) return [trimmed, ...args];
+  const discovered = await discoverOpenCodeBinary();
   if (discovered?.path) {
-    return [discovered.path, 'serve', '--service'];
+    return [discovered.path, ...args];
   }
   const exe = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
   const defaultBin = path.join(os.homedir(), '.opencode', 'bin', exe);
   if (fs.existsSync(defaultBin)) {
-    return [defaultBin, 'serve', '--service'];
+    return [defaultBin, ...args];
   }
-  return ['opencode', 'serve', '--service'];
+  return ['opencode', ...args];
 }
 
 /** Strips Yuri-scoped headers & browser Fetch Metadata, then attaches OpenCode Basic auth. */
@@ -203,7 +221,7 @@ export function sharedServiceRequestHeaders(input: Headers, endpoint: Endpoint):
 const normalizeDir = (value: unknown): string | undefined => {
   const raw = nonEmpty(value);
   if (!raw || raw === 'global') return undefined;
-  return raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return trimTrailingSlashes(raw);
 };
 
 /**
@@ -272,6 +290,7 @@ export function normalizeUpstreamOpenCodeEvent(
   return {
     type,
     instanceId: SHARED_SERVICE_INSTANCE_ID,
+    ...(type === 'session.compaction.started' && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
     ...(directory ? { directory } : {}),
     ...(sessionId ? { sessionId } : {}),
     properties,
@@ -373,13 +392,21 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
         return explicit;
       }
 
-      const command = this.options.command ?? resolveOpenCodeCommand(this.options.resolveBinary?.());
+      const command = this.options.command ?? await resolveOpenCodeCommand(this.options.resolveBinary?.());
       const env = buildSharedServiceEnv();
-      const endpoint = await this.ensureImpl({
+      const options: EnsureOptions = {
         ...(this.options.serviceFile ? { file: this.options.serviceFile } : {}),
         ...(this.options.version ? { version: this.options.version } : {}),
         command,
         env: env as Readonly<Record<string, string>>,
+      };
+      const endpoint = await this.ensureImpl(options).catch(error => {
+        // OpenCode reports bind failures through child stderr. Keep custom commands and non-local listeners strict.
+        if (this.options.command || command.includes('--port') || !(error instanceof Error) ||
+          !/Managed service port \d+ on (?:127\.0\.0\.1|localhost|::1) is already in use\b/.test(error.message)) {
+          throw error;
+        }
+        return this.ensureImpl({ ...options, command: [...command, '--port', '0'] });
       });
       const normalized = normalizeServiceEndpoint(endpoint, { allowNonLoopback: false });
       if (!normalized) {
@@ -706,6 +733,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
       method: request.method,
       headers: sharedServiceRequestHeaders(request.headers, conn.endpoint),
       ...(hasBody ? { body: request.body, duplex: 'half' } : {}),
+      ...(isSessionGenerateRequest(request.method, target.pathname) ? { timeout: false } : {}),
       redirect: 'manual',
       signal: AbortSignal.any([signal, request.signal]),
     } as RequestInit);
@@ -728,12 +756,18 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
     Effect.gen({ self: this }, function* () {
       const conn = yield* Effect.tryPromise({
         try: () => this.ensureConnection(),
-        catch: () =>
-          runtimeError(
-            instance.id,
-            'SHARED_SERVICE_UNAVAILABLE',
-            this.lastError ?? 'OpenCode background service is unavailable',
-          ),
+        catch: error => {
+          const cause = error instanceof Error ? error.cause : undefined;
+          if (isRecord(cause) && typeof cause.syscall === 'string' && /^spawn(?: |$)/.test(cause.syscall)) {
+            if (cause.code === 'ENOENT') {
+              return runtimeError(instance.id, 'SHARED_SERVICE_BINARY_NOT_FOUND', 'OpenCode executable not found');
+            }
+            if (cause.code === 'EACCES' || cause.code === 'EPERM') {
+              return runtimeError(instance.id, 'SHARED_SERVICE_BINARY_DENIED', 'Permission to run OpenCode denied');
+            }
+          }
+          return runtimeError(instance.id, 'SHARED_SERVICE_UNAVAILABLE', this.lastError ?? 'OpenCode background service is unavailable');
+        },
       });
 
       const execute = (active: ResolvedConnection) =>
@@ -816,9 +850,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
                 headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({
                   location: { directory: spec.directory },
-                  ...(spec.title ? { title: spec.title } : {}),
-                  ...(spec.agent ? { agent: spec.agent } : {}),
-                  ...(spec.metadata ? { metadata: spec.metadata } : {}),
+                  ...shake({ title: spec.title, agent: spec.agent, metadata: spec.metadata }, (value) => !value),
                   ...(spec.model ? { model: { providerID, id: model.join('/') } } : {}),
                 }),
               },

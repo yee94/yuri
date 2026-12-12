@@ -92,7 +92,7 @@ export async function deliverDetachedNewSession(handoff: NativeNewSessionPageHan
   try {
     if (!operation.current() || !handoff.owner.replaceOperation(operation)) return;
     const preferences = deviceChatPreferences?.() ?? null;
-    chat = createChat(handoff.receipt.target, { detachedFirstSend: true, deviceChatPreferences: deviceChatPreferences ? () => preferences && { persistChatDraft: preferences.persistChatDraft, allowPromptingSubagentSessions: preferences.allowPromptingSubagentSessions === true } : undefined });
+    chat = createChat(handoff.receipt.target, { detachedFirstSend: true, createdRootSession: true, deviceChatPreferences: deviceChatPreferences ? () => preferences && { persistChatDraft: preferences.persistChatDraft, allowPromptingSubagentSessions: preferences.allowPromptingSubagentSessions === true } : undefined });
     const admission = createNewSessionAdmission({ chat, handoff, current: operation.current, changed: () => {}, continueAfterNavigation: true });
     await admission.run(); await admission.close();
   } finally { chat?.dispose(); await handoff.release(); }

@@ -3,7 +3,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
-import { PROJECT_ACTION_ICONS } from '../ui/src/lib/projectActions';
 import { createProjectSettingsEditor, parseProjectSettingsFile, projectSettingsActionIcons, projectSettingsActionsValid, projectSettingsFile, projectSettingsIdentityMatches, projectSettingsUpdates, type ProjectSettingsDraft } from './project-settings';
 import { createHost } from './tests/project-settings-host.js';
 import type { SettingsRequest } from './settings-protocol';
@@ -26,8 +25,11 @@ describe('project settings path and payload parity', () => {
     expect(projectSettingsIdentityMatches({ label: 'Old' }, { label: 'Saved' }, ['label'])).toBe(false);
     expect(projectSettingsIdentityMatches({ color: 'primary' }, { color: null }, ['color'])).toBe(false);
   });
-  it('keeps every action icon key and artwork identical to the Web catalog without importing its desktop type graph in Native', () => {
-    expect(projectSettingsActionIcons).toEqual(PROJECT_ACTION_ICONS.map(({ key, Icon }) => ({ key, Icon })));
+  it('keeps the persisted action icon keys available in the native picker', () => {
+    expect(projectSettingsActionIcons.map(({ key }) => key)).toEqual([
+      'play', 'build', 'lint', 'terminal', 'tools', 'bug', 'flask', 'rocket', 'code',
+      'server', 'branch', 'search', 'settings', 'brain', 'stack', 'robot', 'command', 'file',
+    ]);
   });
   it.each(['/fixture/root', '/fixture/中文', 'C:\\workspace\\root'])('uses the Web path-derived ID, not a catalog/worktree ID: %s', root => {
     const normalized = root.replace(/\\/g, '/');

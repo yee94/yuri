@@ -6,6 +6,7 @@ import { androidFloatingSurface } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
+import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 
 export interface NativeTabItem { title: string; icon: string; glyph: Parameters<typeof Icon>[0]['name'] }
 const avatarSize = 23, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
@@ -61,7 +62,8 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
         const selected = () => index === props.selectedIndex;
         const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
         return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent' }}
+          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
+          activeStyle={mobilePressActiveStyle('control')}
           onPress={() => props.onChange(index)}>
           <If when={!!avatar()} else={<Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} opacity={selected() ? undefined : 0.55} />}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />

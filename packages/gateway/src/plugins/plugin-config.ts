@@ -1,4 +1,5 @@
 // Port of the legacy `opencode/plugins.js`, `plugin-spec.js`, `plugin-icon.js` and `npm-registry.js`.
+import { errorMessage } from '../core/values.ts';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -409,7 +410,7 @@ async function lookupOverHttp(name: string): Promise<NpmLookupResult> {
       ...describePackage({ description: release.description, readme: data.readme }, release.icon),
     };
   } catch (error) {
-    return { ok: false, status: 'network', error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, status: 'network', error: errorMessage(error) };
   }
 }
 

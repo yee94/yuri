@@ -850,3 +850,38 @@ it('re-entering a running tool-heavy session keeps the older turns loaded before
   expect(reopened.messages().at(-1)?.id).toBe('z11');
   expect(requests().slice(before).map(url => url.searchParams.get('cursor'))).toEqual([null]);
 });
+
+it.each(['relay', 'ssh'] as const)('caps %s initial context fill to one extra page once an authored user turn is present', async transport => {
+  // 1 user + 2 short replies on page 1, followed by many tool steps so the screen height budget is not yet filled.
+  const seq = [
+    ['U0'],
+    Array.from({ length: 100 }, (_, i) => `x${i}`),
+    ['U1'],
+    Array.from({ length: 6 }, (_, i) => `y${i}`),
+  ].flat();
+  const row = (id: string) => id.startsWith('U') ? { id, type: 'user', text: id } : toolStep(id);
+  read = url => {
+    const cursor = url.searchParams.get('cursor');
+    const end = cursor ? Number(cursor) : seq.length;
+    const begin = Math.max(0, end - Number(url.searchParams.get('limit')));
+    return window(seq.slice(begin, end).map(row), begin > 0 ? String(begin) : null);
+  };
+  const baseCall = h.call.getMockImplementation()!;
+  h.call.mockImplementation(async (name, input) => {
+    if (name === 'connection.list') {
+      return {
+        selected: 'fixture',
+        runtimeScope: { hostID: 'fixture', lease: 'fixture-lease' },
+        connections: [{ id: 'fixture', label: 'Remote PC', url: 'https://remote.example', transport }],
+      };
+    }
+    return baseCall(name, input);
+  });
+
+  const { chat } = await open(true);
+  await vi.advanceTimersByTimeAsync(120);
+  await flush();
+  // Page 1 (limit=20) already includes authored U1; on Relay/SSH, background fill stops after at most 1 extra page (limit=40).
+  expect(requests().map(url => url.searchParams.get('limit'))).toEqual(['20', '40']);
+  expect(chat.presentedMessages().some(m => m.id === 'U1')).toBe(true);
+});

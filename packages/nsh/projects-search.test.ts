@@ -23,7 +23,7 @@ beforeEach(() => {
   const exports = {}, imports: Record<string, unknown> = { nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model, './state': scope.state, './page-operations': scope.operations, './projects-search-core': core,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
     './navigation-page': {},
-    './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {},
+    './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console }); module = exports as typeof module;
 });
@@ -104,5 +104,76 @@ describe('native global project search (no NSH engine)', () => {
     let focus = '/repo'; const scoped = module.createProjectsSearchController(() => focus), file = deferred();
     handle = path => path.includes('/fs/find') ? file.promise : path.includes('content-search') ? { hits: [] } : { data: [] };
     const search = scoped.search('file'); focus = '/new'; file.resolve({ data: [{ path: 'old.ts' }] }); await search; expect(scoped.files()).toEqual([]);
+  });
+  it('supplements truncated global searches with Focus directory recall (including archived) and supports cursor pagination', async () => {
+    const global30 = Array.from({ length: 30 }, (_, i) => ({
+      id: `g${i}`,
+      title: `nsh global ${i}`,
+      location: { directory: '/other' },
+      time: { updated: 1000 - i },
+    }));
+    const focusArchived = {
+      id: 'wt-archived',
+      title: 'nsh worktree early archived',
+      location: { directory: '/wt' },
+      time: { updated: 50, archived: 60 },
+    };
+    const focusPage2 = {
+      id: 'wt-older',
+      title: 'nsh worktree older',
+      location: { directory: '/wt' },
+      time: { updated: 10 },
+    };
+    const globalHits30 = Array.from({ length: 30 }, (_, i) => ({
+      sessionID: `g${i}`,
+      messageID: `gm${i}`,
+      title: `nsh global ${i}`,
+      directory: '/other',
+      role: 'user',
+      snippet: 'nsh snippet',
+      createdAt: 1000 - i,
+    }));
+    handle = path => {
+      if (path.startsWith('/api/session?')) {
+        if (path.includes('directory=%2Fwt') && path.includes('cursor=wt_p2')) {
+          return { data: [focusPage2], cursor: { next: 'wt_end' } };
+        }
+        if (path.includes('directory=%2Fwt')) {
+          return {
+            data: [
+              focusArchived,
+              ...Array.from({ length: 29 }, (_, i) => ({ id: `wt-${i}`, title: `nsh wt ${i}`, location: { directory: '/wt' }, time: { updated: 400 - i } })),
+            ],
+            cursor: { next: 'wt_p2' },
+          };
+        }
+        if (path.includes('cursor=g_p2')) {
+          return { data: [{ id: 'g-page2', title: 'nsh global page 2', location: { directory: '/other' }, time: { updated: 5 } }], cursor: {} };
+        }
+        return { data: global30, cursor: { next: 'g_p2' } };
+      }
+      if (path.startsWith('/api/yuri/content-search?')) {
+        if (path.includes('directory=%2Fwt')) {
+          return { hits: [{ sessionID: 'wt-archived', messageID: 'wt-m1', title: 'nsh worktree early archived', directory: '/wt', role: 'assistant', snippet: 'nsh archived body', createdAt: 45 }] };
+        }
+        return { hits: globalHits30 };
+      }
+      return { data: [] };
+    };
+
+    const controller = module.createProjectsSearchController(() => '/wt');
+    await controller.search('nsh');
+    expect(controller.sessions().some(s => s.id === 'wt-archived')).toBe(true);
+    expect(controller.messages().some(m => m.sessionID === 'wt-archived')).toBe(true);
+    expect(controller.hasMoreSessions()).toBe(true);
+
+    // First loadMore advances the focused worktree cursor; second advances global cursor.
+    await controller.loadMoreSessions();
+    expect(controller.sessions().some(s => s.id === 'wt-older')).toBe(true);
+    expect(controller.hasMoreSessions()).toBe(true);
+
+    await controller.loadMoreSessions();
+    expect(controller.sessions().some(s => s.id === 'g-page2')).toBe(true);
+    expect(controller.hasMoreSessions()).toBe(false);
   });
 });

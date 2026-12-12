@@ -24,16 +24,15 @@ const compiledSource = ts.transpileModule(
 ).outputText;
 
 function loadDesktopTheme(options: {
+  inWindowOverlays?: boolean;
   scheme?: 'light' | 'dark';
   os?: 'macos' | 'windows';
+  version?: string;
   systemScheme?: 'light' | 'dark';
   mode?: 'light' | 'dark' | 'system';
   themeIDs?: { light: string; dark: string };
   webTheme?: { light?: Theme; dark?: Theme } | null;
-  persistMode?: (
-    mode: 'light' | 'dark' | 'system',
-    onSettled?: (committed: boolean) => void,
-  ) => boolean;
+  desktop?: { mode(): string; scheme(): string; saveMode(next: string): Promise<void> };
 }) {
   let currentScheme: 'light' | 'dark' = options.scheme ?? 'dark';
   const systemScheme: 'light' | 'dark' = options.systemScheme ?? currentScheme;
@@ -54,24 +53,29 @@ function loadDesktopTheme(options: {
   const mod = { exports: {} as Record<string, any> };
   const stubs: Record<string, unknown> = {
     nsh: {
+      host: { params: { inWindowOverlays: options.inWindowOverlays } },
       colorScheme: () => currentScheme,
       computed: <T,>(fn: () => T) => fn,
-      platform: { os: options.os ?? 'macos', desktop: true },
+      platform: { os: options.os ?? 'macos', version: options.version ?? '26.5', desktop: true },
       setColorScheme: (next: 'light' | 'dark' | 'system') => {
         appliedSchemes.push(next);
         currentScheme = next === 'system' ? systemScheme : next;
       },
       token: () => '',
     },
+    './glass-surface': {
+      hasMacGlass: () =>
+        (options.os ?? 'macos') === 'macos' &&
+        !(Number.parseInt(options.version ?? '26.5', 10) < 26),
+    },
     '../ui/src/lib/theme/baseTextColors': { withBaseTextFloor },
     './appearance': {
       nativeAgentPaletteTokens: () => ({}),
-      nativeAppearance: { current: () => currentAppearance },
+      nativeAppearance: { current: () => currentAppearance, desktop: () => options.desktop },
       resolveBuiltInNativeTheme: (id: string | undefined, variant: 'light' | 'dark') => {
         const theme = id ? getThemeById(id) : undefined;
         return theme && theme.metadata.variant === variant ? theme : undefined;
       },
-      ...(options.persistMode ? { persistDesktopAppearanceMode: options.persistMode } : {}),
     },
   };
 
@@ -107,6 +111,53 @@ function loadDesktopTheme(options: {
 }
 
 describe('desktop-theme Electron theme projection', () => {
+  test.each(['light', 'dark'] as const)('Windows %s in-window surfaces keep blur and stable toolbar opacity', scheme => {
+    const { api } = loadDesktopTheme({ os: 'windows', scheme, inWindowOverlays: true });
+    for (const [surface, alpha] of [
+      [api.desktopGlassPopoverStyle(), 0.74], [api.desktopGlassToolbarCapsuleStyle(), 0.8],
+      [api.desktopIconButtonStyle('glass'), 0.8], [api.desktopGlassPillStyle(), 0.82],
+      [api.desktopInspectorPanelStyle(), 0.88],
+    ] as const) {
+      expect(surface.backdropFilter).toMatch(/blur\((24|28|32)px\)/);
+      expect(surface.backgroundColor).toContain(`, ${alpha})`);
+    }
+    expect(api.desktopModalBackdropStyle(scheme === 'dark').backdropFilter).toBe('blur(12px)');
+    expect(api.desktopGlassModalStyle()).toMatchObject({ backdropFilter: 'none', backgroundColor: expect.stringContaining(', 0.88)') });
+    for (const state of [api.desktopGlassToolbarCapsuleHoverStyle(), api.desktopGlassToolbarCapsuleActiveStyle(),
+      api.desktopGlassToolbarCapsuleStyle(14, { active: true }), api.desktopIconButtonHoverStyle('glass')]) {
+      expect(state.backgroundColor).toMatch(/, 0\.8\)$/);
+    }
+  });
+
+  test.each(['light', 'dark'] as const)('Windows %s floating surfaces stay readable without native blur', scheme => {
+    const { api } = loadDesktopTheme({ os: 'windows', scheme });
+    const popup = api.desktopGlassPopoverStyle();
+    expect(popup.backdropFilter).toContain('blur(');
+    const toolbar = api.desktopGlassToolbarCapsuleStyle();
+    const hover = api.desktopGlassToolbarCapsuleHoverStyle();
+    const pressed = api.desktopGlassToolbarCapsuleActiveStyle();
+    expect(new Set([toolbar, hover, pressed].map(style => style.backgroundColor)).size).toBe(3);
+    for (const surface of [
+      popup, api.desktopGlassModalStyle(), api.desktopGlassPillStyle(), api.desktopInspectorPanelStyle(),
+      toolbar, hover, pressed, api.desktopGlassToolbarCapsuleStyle(14, { active: true }),
+      api.desktopIconButtonStyle('glass'), api.desktopIconButtonHoverStyle('glass'),
+    ]) {
+      const alpha = Number(/, ([\d.]+)\)$/.exec(surface.backgroundColor)?.[1]);
+      expect(alpha).toBeGreaterThanOrEqual(0.98);
+    }
+  });
+
+  test('composites a translucent Host background into an opaque workspace canvas', () => {
+    const theme = cursorDarkRaw as unknown as Theme;
+    const dark: Theme = {
+      ...theme,
+      colors: { ...theme.colors, surface: { ...theme.colors.surface, background: '#3A3A3A80' } },
+    };
+    const { api } = loadDesktopTheme({ webTheme: { dark } });
+
+    expect(api.desktopStageOpaqueColor()).toBe('#2A2A2A');
+  });
+
   test('uses Electron blue sessionUnread distinct from red assistant unreadBadge and lifts dark sidebar ink', () => {
     const { api } = loadDesktopTheme({
       scheme: 'dark',
@@ -322,59 +373,18 @@ describe('desktop-theme Electron theme projection', () => {
     expect(lightFixed.api.desktopPalette().background).toBe('#1a1a1a');
   });
 
-  test('cycles light → dark → system from authoritative Host mode like Electron and persists cleanly', () => {
-    const persisted: Array<{ mode: 'light' | 'dark' | 'system'; settle: (ok: boolean) => void }> = [];
-    const { api, appliedSchemes, setAppearance } = loadDesktopTheme({
-      scheme: 'dark',
-      systemScheme: 'dark',
-      mode: 'system',
-      themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' },
-      webTheme: {
-        light: carbonfoxLightRaw as unknown as Theme,
-        dark: cursorDarkRaw as unknown as Theme,
-      },
-      persistMode: (mode, onSettled) => {
-        persisted.push({ mode, settle: ok => onSettled?.(ok) });
-        return true;
-      },
-    });
-
-    // When Host mode is 'system' on a dark OS, first Cmd+/ must cycle to 'light' (not a no-op 'system').
+  test('cycles the owning window without changing the application scheme', () => {
+    let mode = 'system';
+    const { api, appliedSchemes } = loadDesktopTheme({ scheme: 'dark', desktop: {
+      mode: () => mode, scheme: () => mode === 'system' ? 'dark' : mode,
+      saveMode: async next => { mode = next; },
+    } });
     expect(api.cycleDesktopTheme()).toBe('light');
-    expect(appliedSchemes).toEqual(['light']);
     expect(api.desktopPalette().dark).toBe(false);
-
-    // Rapid second Cmd+/ before first persistence settles advances from pending 'light' to 'dark'.
     expect(api.cycleDesktopTheme()).toBe('dark');
-    expect(appliedSchemes).toEqual(['light', 'dark']);
     expect(api.desktopPalette().dark).toBe(true);
-
-    // Superseded callback must not clobber the newer pending mode ('dark' → 'system' if cycled now).
-    persisted[0]!.settle(false);
-
-    // Confirm latest Host write and simulate external Settings update to 'light'.
-    setAppearance({ mode: 'dark', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
-    persisted[1]!.settle(true);
-    setAppearance({ mode: 'light', themeIDs: { light: 'carbonfox-light', dark: 'cursor-dark' } });
-
-    // Next Cmd+/ follows updated authoritative Settings mode ('light' → 'dark').
-    expect(api.cycleDesktopTheme()).toBe('dark');
     expect(api.cycleDesktopTheme()).toBe('system');
-    expect(api.cycleDesktopTheme()).toBe('light');
-  });
-
-  test('cycles locally light → dark → system when disconnected from a Host', () => {
-    const { api, appliedSchemes } = loadDesktopTheme({
-      scheme: 'dark',
-      systemScheme: 'dark',
-      persistMode: () => false,
-    });
-
-    expect(api.cycleDesktopTheme()).toBe('light');
-    expect(api.cycleDesktopTheme()).toBe('dark');
-    expect(api.cycleDesktopTheme()).toBe('system');
-    expect(api.cycleDesktopTheme()).toBe('light');
-    expect(appliedSchemes).toEqual(['light', 'dark', 'system', 'light']);
+    expect(appliedSchemes).toEqual([]);
   });
 
   test('floors dark selectionForeground and composites translucent sidebarMutedForeground (e.g. Vitesse Dark)', () => {
@@ -416,6 +426,8 @@ describe('desktop-theme Electron theme projection', () => {
       const pal = themeApi.desktopPalette();
       if (variant === 'light') {
         expect(pal.selectionForeground, theme.metadata.id).toBe(pal.foreground);
+        expect(pal.hover, theme.metadata.id).toBe(themeApi.desktopColorWithAlpha(pal.foreground, 0.045));
+        expect(pal.selection, theme.metadata.id).toBe(themeApi.desktopColorWithAlpha(pal.foreground, 0.075));
       } else {
         expect(toLum(pal.selectionForeground), theme.metadata.id).toBeGreaterThanOrEqual(
           toLum(pal.foreground) - 1e-6,

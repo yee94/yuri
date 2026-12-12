@@ -21,6 +21,7 @@ type Mutations = {
   deleteDesktopSessionsWithUndo(lane: Lane, sessions: Session[]): void;
   provideDesktopSidebarSessionOrder(read: () => Session[]): void;
   desktopPendingDeletedSessionIds(): ReadonlySet<string>;
+  toggleDesktopSessionPinned(lane: Lane, sessionId: string, currentlyPinned?: boolean): Promise<void>;
 };
 
 const session = (id: string): Session => ({ id, directory: '/repo' });
@@ -28,12 +29,17 @@ const session = (id: string): Session => ({ id, directory: '/repo' });
 function fixture() {
   const rt = createTestNshRuntime();
   const sessions = rt.signal<Session[]>([session('a'), session('b'), session('c')]);
+  const pins = rt.signal<readonly string[]>([]);
   const toasts: Toast[] = [];
   const settings: unknown[] = [];
   const requests: string[] = [];
+  const refreshes = { count: 0 };
   const window = {};
+  const runtime = { current: {} };
   const lease = { current: true };
   const failing = new Set<string>();
+  const failureStatus = new Map<string, number>();
+  const deferred = new Map<string, () => void>();
   const chat: { id: string | null } = { id: null };
   const lane: Lane = {
     current: () => lease.current,
@@ -41,13 +47,30 @@ function fixture() {
       const archivedAt = (body as { archivedAt?: number } | undefined)?.archivedAt;
       const label = `${method} ${url.split('?')[0]}${archivedAt === 0 ? ' unarchive' : ''}`;
       requests.push(label);
-      if (failing.has(label)) throw new Error('failed');
+      if (deferred.has(label)) {
+        await new Promise<void>(resolve => {
+          deferred.set(label, resolve);
+        });
+      }
+      if (failing.has(label)) {
+        const err = Object.assign(new Error('failed'), {
+          ...(failureStatus.has(label) ? { status: failureStatus.get(label) } : {}),
+        });
+        throw err;
+      }
       return {};
     },
   };
   const imports: Record<string, unknown> = {
     nsh: rt,
-    './desktop-host-pool': { useHostRuntime: () => null, runWithHostRuntime: (_: unknown, work: () => void) => work() },
+    './desktop-host-pool': {
+      useHostRuntime: () => runtime.current,
+      runWithHostRuntime: (host: object, work: () => void) => {
+        const previous = runtime.current;
+        runtime.current = host;
+        try { work(); } finally { runtime.current = previous; }
+      },
+    },
     './desktop-state': {
       desktopOpenNewSession: () => { chat.id = null; },
       desktopOpenSession: (row: Session) => { chat.id = row.id; },
@@ -61,7 +84,8 @@ function fixture() {
     './runtime': { query: () => 'directory=%2Frepo' },
     './state': {
       app: { sessions },
-      refresh: async () => {},
+      refresh: async () => { refreshes.count += 1; },
+      sessionIndexPins: pins,
       sessionIndexSupportsTaskSettle: () => true,
     },
   };
@@ -72,7 +96,7 @@ function fixture() {
     { exports, require: (id: string) => imports[id], setTimeout, clearTimeout, Date },
   );
   const visible = () => sessions().filter(row => !row.archivedAt).map(row => row.id).sort();
-  return { ...exports, chat, sessions, toasts, settings, requests, lane, lease, failing, visible };
+  return { ...exports, runtime, chat, sessions, pins, toasts, settings, requests, refreshes, lane, lease, failing, failureStatus, deferred, visible };
 }
 
 describe('desktop session archive and delete undo', () => {
@@ -132,6 +156,18 @@ describe('desktop session archive and delete undo', () => {
     expect(f.requests).toHaveLength(before);
   });
 
+  it('does not hide a matching session id on another Host', () => {
+    const f = fixture();
+    const first = f.runtime.current;
+    f.deleteDesktopSessionsWithUndo(f.lane, [session('a')]);
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(true);
+    f.runtime.current = {};
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(false);
+    f.toasts[0].options?.action?.onPress();
+    f.runtime.current = first;
+    expect(f.desktopPendingDeletedSessionIds().has('a')).toBe(false);
+  });
+
   it('delays deletion and sends nothing when undone inside the window', async () => {
     const f = fixture();
     f.deleteDesktopSessionsWithUndo(f.lane, [f.sessions()[0]]);
@@ -169,5 +205,75 @@ describe('desktop session archive and delete undo', () => {
     await vi.advanceTimersByTimeAsync(f.DESKTOP_SESSION_UNDO_MS);
     expect(f.requests).toEqual([]);
     expect(f.desktopPendingDeletedSessionIds().size).toBe(0);
+  });
+
+  it('pins and unpins sessions against the Host session-index with optimistic updates and refresh', async () => {
+    const f = fixture();
+    f.pins.set(['b']);
+
+    const pinPromise = f.toggleDesktopSessionPinned(f.lane, 'a');
+    expect(f.pins()).toEqual(['a', 'b']);
+    await pinPromise;
+    expect(f.requests).toEqual(['POST /api/yuri/session-index/session/a/pin']);
+    expect(f.refreshes.count).toBe(1);
+
+    const unpinPromise = f.toggleDesktopSessionPinned(f.lane, 'a');
+    expect(f.pins()).toEqual(['b']);
+    await unpinPromise;
+    expect(f.requests).toEqual([
+      'POST /api/yuri/session-index/session/a/pin',
+      'DELETE /api/yuri/session-index/session/a/pin',
+    ]);
+    expect(f.refreshes.count).toBe(2);
+    expect(f.toasts).toEqual([]);
+  });
+
+  it('rolls back only the failed session pin and shows an error toast without clobbering concurrent pins', async () => {
+    const f = fixture();
+    f.pins.set(['c']);
+    f.failing.add('POST /api/yuri/session-index/session/a/pin');
+    f.deferred.set('POST /api/yuri/session-index/session/a/pin', () => {});
+
+    const failedPin = f.toggleDesktopSessionPinned(f.lane, 'a');
+    const okPin = f.toggleDesktopSessionPinned(f.lane, 'b');
+    await okPin;
+    expect(f.pins()).toEqual(['b', 'a', 'c']);
+
+    f.deferred.get('POST /api/yuri/session-index/session/a/pin')?.();
+    await failedPin;
+    expect(f.pins()).toEqual(['b', 'c']);
+    expect(f.toasts.at(-1)).toMatchObject({
+      title: 'sessions.sidebar.session.pin.error',
+      kind: 'error',
+    });
+  });
+
+  it('treats 404 on unpin as already unpinned on another device and reconciles quietly', async () => {
+    const f = fixture();
+    f.pins.set(['a', 'b']);
+    f.failing.add('DELETE /api/yuri/session-index/session/a/pin');
+    f.failureStatus.set('DELETE /api/yuri/session-index/session/a/pin', 404);
+
+    await f.toggleDesktopSessionPinned(f.lane, 'a');
+    expect(f.pins()).toEqual(['b']);
+    expect(f.toasts).toEqual([]);
+    expect(f.refreshes.count).toBe(1);
+  });
+
+  it('guards against duplicate in-flight pin writes and skips rollback when Host lease retires', async () => {
+    const f = fixture();
+    f.deferred.set('POST /api/yuri/session-index/session/a/pin', () => {});
+    f.failing.add('POST /api/yuri/session-index/session/a/pin');
+
+    const first = f.toggleDesktopSessionPinned(f.lane, 'a');
+    const second = f.toggleDesktopSessionPinned(f.lane, 'a');
+    await second;
+    expect(f.requests).toEqual(['POST /api/yuri/session-index/session/a/pin']);
+
+    f.lease.current = false;
+    f.deferred.get('POST /api/yuri/session-index/session/a/pin')?.();
+    await first;
+    expect(f.toasts).toEqual([]);
+    expect(f.refreshes.count).toBe(0);
   });
 });

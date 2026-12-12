@@ -207,8 +207,7 @@ describe('error-notice Liquid Glass redesign', () => {
     const gestureView = tree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
     const pan = gestureView.props as unknown as Pan;
 
-    // Horizontal or downward drags do not claim; upward vertical drag does.
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: -4, numberActiveTouches: 1 })).toBe(false);
+    // Downward drags do not claim; upward vertical drag does.
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 16, numberActiveTouches: 1 })).toBe(false);
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 2, dy: -12, numberActiveTouches: 1 })).toBe(true);
 
@@ -238,10 +237,10 @@ describe('error-notice Liquid Glass redesign', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('supports swipe-left and trackpad left-scroll to dismiss NativeToast, persistent notices, and NativeErrorNotice', async () => {
+  it('supports swipe-left, swipe-right, grant-reset flicks, and trackpad horizontal scroll to dismiss notices', async () => {
     type Pan = {
-      onMoveShouldSetPanResponderCapture: (e: null, g: { dx: number; dy: number; numberActiveTouches: number }) => boolean;
-      onPanResponderGrant: () => void;
+      onMoveShouldSetPanResponderCapture: (e: null, g: { dx: number; dy: number; x0?: number; y0?: number; vx?: number; vy?: number; numberActiveTouches: number }) => boolean;
+      onPanResponderGrant: (e?: null, g?: { dx: number; dy: number; x0?: number; y0?: number }) => void;
       onPanResponderMove: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
       onPanResponderRelease: (e: null, g: { dx: number; dy: number; vx: number; vy: number }) => void;
       onWheel?: (e: { delta: { x: number; y: number }; deltaMode: 'points' | 'lines' }) => void;
@@ -260,8 +259,9 @@ describe('error-notice Liquid Glass redesign', () => {
     const gestureView = toastTree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
     const pan = gestureView.props as unknown as Pan;
 
-    // Rightward drag does not claim; leftward horizontal drag does.
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(false);
+    // Both rightward and leftward horizontal drags claim; downward does not.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: 20, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(true);
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -14, dy: 2, numberActiveTouches: 1 })).toBe(true);
 
     // Below threshold snaps translateX back to 0 without calling dismiss.
@@ -283,7 +283,22 @@ describe('error-notice Liquid Glass redesign', () => {
     expect(mod.animatedValues[2].current()).toBeLessThanOrEqual(-184);
     expect(onDismiss).toHaveBeenCalledTimes(1);
 
-    // NativeErrorNotice dismisses on fast left flick and on precise trackpad horizontal swipe.
+    // Rightward drag past threshold animates out to the right and dismisses, including when NSH resets x0/dx at grant.
+    const rightMod = loadNotice({ os: 'macos', version: '15.0', scheme: 'dark' });
+    const onRightDismiss = vi.fn();
+    const rightTree = nodes(rightMod.NativeErrorNotice({ testID: 'error-right-swipe', message: 'Failed', onClose: onRightDismiss }));
+    const rightPan = rightTree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!.props as unknown as Pan;
+    expect(rightPan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, x0: 100, y0: 40, vx: 600, vy: 0, numberActiveTouches: 1 })).toBe(true);
+    // Simulate NSH PanResponder resetting x0 to grant point (120) and dx/vx to 0.
+    rightPan.onPanResponderGrant(null, { dx: 0, dy: 0, x0: 120, y0: 40 });
+    expect(rightMod.animatedValues[2].current()).toBe(20);
+    rightPan.onPanResponderRelease(null, { dx: 0, dy: 0, vx: 0, vy: 0 });
+    await Promise.resolve();
+    expect(rightMod.animatedValues[0].current()).toBe(0);
+    expect(rightMod.animatedValues[2].current()).toBeGreaterThanOrEqual(220);
+    expect(onRightDismiss).toHaveBeenCalledTimes(1);
+
+    // NativeErrorNotice dismisses on fast left flick and on precise trackpad horizontal swipe (both left and right).
     const reduced = loadNotice({ os: 'macos', version: '15.0', reduced: true });
     const onClose = vi.fn();
     const errorTree = nodes(reduced.NativeErrorNotice({ testID: 'error-left-swipe', message: 'Failed', onClose }));
@@ -293,7 +308,7 @@ describe('error-notice Liquid Glass redesign', () => {
     errorPan.onPanResponderRelease(null, { dx: -12, dy: 0, vx: -600, vy: 0 });
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Trackpad wheel swipe left (positive delta.x in points) also dismisses; mouse lines are ignored.
+    // Trackpad wheel swipe left (positive delta.x) and right (negative delta.x) in points both dismiss; mouse lines are ignored.
     const onWheelClose = vi.fn();
     const wheelTree = nodes(reduced.NativeErrorNotice({ testID: 'error-wheel-swipe', message: 'Failed', onClose: onWheelClose }));
     const wheelPan = wheelTree.find(n => typeof n.props.onWheel === 'function')!.props as unknown as Pan;
@@ -303,5 +318,13 @@ describe('error-notice Liquid Glass redesign', () => {
     expect(onWheelClose).not.toHaveBeenCalled();
     wheelPan.onWheel?.({ delta: { x: 30, y: 0 }, deltaMode: 'points' });
     expect(onWheelClose).toHaveBeenCalledTimes(1);
+
+    const onWheelRightClose = vi.fn();
+    const wheelRightTree = nodes(reduced.NativeErrorNotice({ testID: 'error-wheel-right-swipe', message: 'Failed', onClose: onWheelRightClose }));
+    const wheelRightPan = wheelRightTree.find(n => typeof n.props.onWheel === 'function')!.props as unknown as Pan;
+    wheelRightPan.onWheel?.({ delta: { x: -24, y: 0 }, deltaMode: 'points' });
+    expect(onWheelRightClose).not.toHaveBeenCalled();
+    wheelRightPan.onWheel?.({ delta: { x: -30, y: 0 }, deltaMode: 'points' });
+    expect(onWheelRightClose).toHaveBeenCalledTimes(1);
   });
 });

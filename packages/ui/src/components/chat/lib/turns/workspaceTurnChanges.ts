@@ -1,3 +1,4 @@
+import { isPlainObject, shake } from 'radashi';
 import {
     getRelativeFilePath,
     isFilePathWithinDirectory,
@@ -40,9 +41,7 @@ const EDIT_TOOL_NAMES = new Set([
 
 const WRITE_TOOL_NAMES = new Set(['write', 'create', 'file_write']);
 
-const isRecord = (value: unknown): value is Record<string, unknown> => (
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-);
+const isRecord = (value: unknown): value is Record<string, unknown> => isPlainObject(value);
 
 const normalizeEditToolName = (toolName: unknown): string => {
     if (typeof toolName !== 'string') return '';
@@ -550,9 +549,7 @@ export const collectTurnWorkspaceToolChanges = (
                     additions: edit.additions ?? 0,
                     deletions: edit.deletions ?? 0,
                     status: edit.status,
-                    ...(normalizedPatch ? { patch: normalizedPatch } : {}),
-                    ...(edit.before !== undefined ? { before: edit.before } : {}),
-                    ...(edit.after !== undefined ? { after: edit.after } : {}),
+                    ...shake({ patch: normalizedPatch || undefined, before: edit.before, after: edit.after }),
                     sourceMessageIds: typeof messageId === 'string' && messageId ? [messageId] : [],
                     hasSlimParts: edit.isSlim,
                 };

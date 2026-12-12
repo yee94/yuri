@@ -2,10 +2,77 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { describe, expect, test, vi } from 'vitest';
+import { runSettingsEngineFixture } from './tests/settings-engine-fixture-runner.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
+
+function runProviderTour(steps: string[]) {
+  const result = runSettingsEngineFixture(root, 'desktop-tour-provider-fixture.tsx', 'tests/desktop-tour-provider-host.js', [
+    'await app.waitFor("id:desktop-tour-provider-deepseek");',
+    ...steps,
+  ], 40000, [], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}
+
+const engineTest = test.skipIf(!process.env.NSH_BIN);
+engineTest('Windows OpenCode celebration fills the original chooser window', () => {
+  const result = runSettingsEngineFixture(root, 'desktop-onboarding-fixture.tsx', 'tests/desktop-tour-provider-host.js', [
+    'await app.waitFor("id:desktop-onboarding-chooser");',
+    'const before = app.layout("id:desktop-onboarding-chooser");',
+    'await app.waitFor("id:desktop-tour-opencode-ready");',
+    'const ready = app.layout("id:desktop-tour-opencode-ready");',
+    'expect([ready.x, ready.y, ready.width, ready.height]).toEqual([before.x, before.y, before.width, before.height]);',
+  ], 40000, ['desktop.localServer.checkOpenCode'], 'windows');
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 45000);
+
+engineTest('desktop tour retries a failed provider catalog and opens a new provider', () => {
+  runProviderTour([
+    'await app.press("id:desktop-tour-provider-catalog");',
+    'await app.waitFor("id:settings-provider-list-retry");',
+    'expect(app.texts()).toContain("OpenCode was not found. Check the installation path.");',
+    'await app.press("id:settings-provider-list-retry");',
+    'await app.waitFor("id:settings-provider-choice-example");',
+    'await app.press("id:settings-provider-choice-example");',
+    'await app.waitFor("id:integration-api-key");',
+  ]);
+}, 45000);
+
+engineTest('desktop tour retains drafts on retry and clears them on provider switch', () => {
+  runProviderTour([
+    'await app.press("id:desktop-tour-provider-deepseek");',
+    'await app.waitFor("id:integration-api-key");',
+    'await app.waitFor("id:integration-retry");',
+    'expect(app.texts()).toContain("OpenCode is not reachable");',
+    'await app.type("id:integration-api-key", "discard");',
+    'expect(app.shows("id:settings-feedback")).toBe(false);',
+    'await app.press("id:integration-retry");',
+    'await app.waitFor("id:integration-retry", {state:"gone"});',
+    'expect(app.value("id:integration-api-key")).toBe("discard");',
+    'await app.press("id:desktop-tour-provider-openai");',
+    'await app.waitFor("id:integration-start-openai");',
+    'expect(app.value("id:integration-api-key")).toBe("");',
+    'await app.press("id:desktop-tour-provider-github-copilot");',
+    'await app.waitFor("id:integration-start-github-copilot");',
+    'expect(app.shows("id:integration-api-key")).toBe(false);',
+  ]);
+}, 45000);
+
+engineTest('desktop tour key providers hide environment variables and save to the selected provider', () => {
+  runProviderTour([
+    ...['google', 'openrouter', 'ollama-cloud', 'anthropic'].flatMap(id => [
+      `await app.press("id:desktop-tour-provider-${id}");`,
+      'await app.waitFor("id:integration-api-key");',
+      'expect(app.texts().join(" ")).not.toContain("FIXTURE_KEY");',
+    ]),
+    'await app.type("id:integration-api-key", "fixture");',
+    'await app.press("id:integration-save-key");',
+    'await app.waitFor("id:desktop-tour-awake");',
+  ]);
+}, 45000);
 
 function loadPureSetupTourHelpers() {
   const exports: Record<string, unknown> = {};
@@ -77,10 +144,12 @@ function loadPureSetupTourHelpers() {
       desktopSpringTransition: () => ({}),
     },
     './desktop-state': {
+      useDesktopWindowActions: () => mocks['./desktop-state'],
       desktopCurrentDirectory: () => '',
       desktopOpenNewSession: () => {},
       desktopState: { setupTourOpen: Object.assign(() => false, { set: () => {} }) },
     },
+    './glass-surface': { hasMacGlass: () => true },
     './desktop-theme': {
       desktopGlassActiveFill: () => '',
       desktopGlassDividerColor: () => '',
@@ -88,7 +157,7 @@ function loadPureSetupTourHelpers() {
       desktopPalette: () => ({ dark: true, foreground: '#fff', mutedForeground: '#aaa' }),
     },
     './desktop-titlebar': {
-      DesktopWindowsWindowControls: noop,
+      titleBarRightInset: () => 0,
     },
     './desktop-tour-stage': {
       createDesktopTourStageFx: () => ({ fx: { gather: () => {}, burst: () => {}, confetti: () => {}, stepPulse: () => {} }, bind: () => {} }),
@@ -111,6 +180,7 @@ function loadPureSetupTourHelpers() {
   vm.runInNewContext(transpiled, {
     exports,
     require(name: string) {
+      if (name === 'radashi') return radashi;
       if (!(name in mocks)) throw new Error(`Unmocked dep: ${name}`);
       return mocks[name];
     },
@@ -173,6 +243,7 @@ function loadTourStageFx() {
       desktopIconSpringHoverStyle: () => ({}),
       desktopSpringTransition: () => ({}),
     },
+    './glass-surface': { hasMacGlass: () => true },
     './desktop-theme': {
       desktopGlassActiveFill: () => '',
       desktopGlassDividerColor: () => '',
@@ -188,6 +259,7 @@ function loadTourStageFx() {
   vm.runInNewContext(transpiled, {
     exports,
     require(name: string) {
+      if (name === 'radashi') return radashi;
       if (!(name in mocks)) throw new Error(`Unmocked dep: ${name}`);
       return mocks[name];
     },

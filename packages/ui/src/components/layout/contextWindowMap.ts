@@ -1,3 +1,4 @@
+import { sum } from 'radashi';
 import type { Message, Part } from '../../lib/opencode/v2-types';
 import { deriveMessageRole } from '../chat/message/messageRole';
 
@@ -239,7 +240,7 @@ export const formatCompactTokens = (value: number): string => {
 const squarify = <T>(input: Array<Weighted<T>>, bounds: Rect): Array<Placed<T>> => {
   const out: Array<Placed<T>> = [];
   const vals = input.filter((a) => a.v > 0);
-  const total = vals.reduce((sum, a) => sum + a.v, 0);
+  const total = sum(vals, (a) => a.v);
   let { x, y, w, h } = bounds;
   if (!total || w <= 0 || h <= 0) return out;
   const k = (w * h) / total;
@@ -258,9 +259,9 @@ const squarify = <T>(input: Array<Weighted<T>>, bounds: Rect): Array<Placed<T>> 
   };
 
   const lay = (row: Array<Weighted<T>>) => {
-    const sum = row.reduce((s, a) => s + a.v * k, 0);
+    const rowSum = sum(row, (a) => a.v * k);
     if (w >= h) {
-      const columnWidth = sum / h;
+      const columnWidth = rowSum / h;
       let cursor = y;
       for (const a of row) {
         const cellHeight = (a.v * k) / columnWidth;
@@ -270,7 +271,7 @@ const squarify = <T>(input: Array<Weighted<T>>, bounds: Rect): Array<Placed<T>> 
       x += columnWidth;
       w -= columnWidth;
     } else {
-      const rowHeight = sum / w;
+      const rowHeight = rowSum / w;
       let cursor = x;
       for (const a of row) {
         const cellWidth = (a.v * k) / rowHeight;
@@ -305,8 +306,8 @@ const TILE_SIDE = 16;
 const TILE_STRIP = 14;
 
 const floored = <T>(vals: Array<Weighted<T>>, area: number): Array<Weighted<T>> => {
-  const sum = vals.reduce((s, a) => s + a.v, 0);
-  const lo = (sum * TILE_FLOOR) / Math.max(1, area);
+  const total = sum(vals, (a) => a.v);
+  const lo = (total * TILE_FLOOR) / Math.max(1, area);
   return vals.map((a) => ({ ...a, v: Math.max(a.v, lo) }));
 };
 
@@ -317,12 +318,12 @@ const floored = <T>(vals: Array<Weighted<T>>, area: number): Array<Weighted<T>> 
 export const layoutContextCells = (parts: ContextPart[], used: number, limit: number | null): ContextCell[] => {
   const scale = Math.max(limit ?? 0, used, 1);
   const filled = Math.min(CONTEXT_CELLS, Math.round((used / scale) * CONTEXT_CELLS));
-  const sum = parts.reduce((s, part) => s + part.tokens, 0) || 1;
+  const total = sum(parts, (part) => part.tokens) || 1;
 
   // Largest remainder, so the cells add up to `filled`.
-  const want = parts.map((part) => (part.tokens / sum) * filled);
+  const want = parts.map((part) => (part.tokens / total) * filled);
   const got = want.map((w) => Math.max(1, Math.floor(w)));
-  let left = filled - got.reduce((s, n) => s + n, 0);
+  let left = filled - sum(got);
   const order = want.map((w, index) => [w - Math.floor(w), index] as const).sort((a, b) => b[0] - a[0]);
   for (let j = 0; left > 0 && order.length; j = (j + 1) % order.length, left -= 1) got[order[j][1]] += 1;
   for (let j = got.length - 1; left < 0 && j >= 0; j -= 1) {
@@ -334,7 +335,7 @@ export const layoutContextCells = (parts: ContextPart[], used: number, limit: nu
 
   const cells: ContextCell[] = [];
   parts.forEach((part, partIndex) => {
-    const itemsSum = part.items.reduce((s, item) => s + item.tokens, 0) || 1;
+    const itemsSum = sum(part.items, (item) => item.tokens) || 1;
     let at = 0;
     let acc = 0;
     for (let c = 0; c < got[partIndex]; c += 1) {
@@ -403,7 +404,7 @@ export const layoutContextMap = (
     }
     const vals: Array<Weighted<ItemRef>> = kept.map((item) => ({ v: item.tokens, ref: { item } }));
     if (rest.length === 1 && !kept.length) vals.push({ v: rest[0].tokens, ref: { item: rest[0] } });
-    else if (rest.length) vals.push({ v: rest.reduce((s, item) => s + item.tokens, 0), ref: { rest } });
+    else if (rest.length) vals.push({ v: sum(rest, (item) => item.tokens), ref: { rest } });
 
     const laid = squarify(floored(vals, area), r);
     // A part whose items would leave one a strip too thin to read is one tile.
@@ -419,7 +420,7 @@ export const layoutContextMap = (
         kind: part.kind,
         item: item ?? null,
         items,
-        tokens: items.reduce((s, it) => s + it.tokens, 0),
+        tokens: sum(items, (it) => it.tokens),
         x: q.x, y: q.y, w: q.w, h: q.h,
       });
     }

@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -317,8 +318,7 @@ function hasBunNativeTerminal(): boolean {
     | { spawn?: unknown; Terminal?: unknown }
     | undefined;
   return Boolean(
-    process.platform !== 'win32' &&
-      bunGlobal &&
+    bunGlobal &&
       typeof bunGlobal.spawn === 'function' &&
       typeof bunGlobal.Terminal === 'function',
   );
@@ -538,23 +538,19 @@ export function createTerminalService(deps: TerminalServiceDeps) {
 
   const sendControl = (conn: WsConnectionState, payload: Record<string, unknown>): boolean => {
     if (conn.closed) return false;
-    try {
+    return guard(() => {
       conn.ws.send(encodeTerminalControlFrame(payload));
       return true;
-    } catch {
-      return false;
-    }
+    }) ?? false;
   };
 
   const sendDataChunk = (conn: WsConnectionState, sessionId: string, chunk: ReplayChunk): boolean => {
     if (conn.closed) return false;
-    try {
+    return guard(() => {
       conn.ws.send(encodeTerminalControlFrame({ t: 'd', s: sessionId, i: chunk.id, d: chunk.data }));
       conn.replayCursorBySession.set(sessionId, chunk.id);
       return true;
-    } catch {
-      return false;
-    }
+    }) ?? false;
   };
 
   const unbindConnection = (conn: WsConnectionState) => {

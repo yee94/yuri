@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 
-import { aggregateToolPartLineDiffTotals, findMetadataPatchFile, getDiffPatchEntries, getRenderablePatchInfo, getToolNavigationDiffEntries, getToolPartLineDiffTotals, toolFilePathsMatch } from './toolDiffUtils';
+import { aggregateToolPartLineDiffTotals, countWriteContentLines, findMetadataPatchFile, getDiffPatchEntries, getRenderablePatchInfo, getToolNavigationDiffEntries, getToolPartLineDiffTotals, toolFilePathsMatch } from './toolDiffUtils';
 
 const identity = (path: string) => path;
 
@@ -297,5 +297,138 @@ describe('toolDiffUtils', () => {
             { state: { metadata: { additions: 1, deletions: 1 } } },
             { state: { input: { content: 'only' } } },
         ])).toEqual({ added: 2, removed: 1 });
+    });
+
+    test('excludes non-edit tools, active/failed calls, and no-op overwrites while supporting filediff and trailing newlines', () => {
+        // Non-edit tools must never contribute diff counts even with content or diff-like metadata.
+        for (const nonDiffTool of ['read', 'grep', 'glob', 'bash', 'shell', 'mcp_iwiki_create', 'runmark_memory', 'functions.read:2', 'default_api.webfetch']) {
+            expect(getToolPartLineDiffTotals({
+                tool: nonDiffTool,
+                state: {
+                    status: 'completed',
+                    input: { content: 'line1\nline2\nline3\n' },
+                    metadata: { additions: 9, deletions: 4, diff: '--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new\n' },
+                },
+            })).toEqual({ added: 0, removed: 0 });
+        }
+
+        // Active and failed file-edit / write calls must not report speculative or failed line counts.
+        for (const status of ['pending', 'running', 'started', 'streaming', 'error', 'failed', 'aborted', 'cancelled', 'timeout']) {
+            expect(getToolPartLineDiffTotals({
+                tool: 'write',
+                state: { status, input: { filePath: 'a.ts', content: 'one\ntwo\nthree\n' } },
+            })).toEqual({ added: 0, removed: 0 });
+            expect(getToolPartLineDiffTotals({
+                tool: 'edit',
+                state: { status, metadata: { additions: 5, deletions: 2 } },
+            })).toEqual({ added: 0, removed: 0 });
+        }
+
+        // Authoritative metadata.filediff counts take precedence (including explicit 0/0 or before === after no-ops).
+        expect(getToolPartLineDiffTotals({
+            tool: 'edit',
+            state: {
+                status: 'completed',
+                metadata: { filediff: { file: 'a.ts', additions: 7, deletions: 3 } },
+            },
+        })).toEqual({ added: 7, removed: 3 });
+
+        expect(getToolPartLineDiffTotals({
+            tool: 'write',
+            state: {
+                status: 'completed',
+                input: { filePath: 'a.ts', content: 'one\ntwo\nthree\n' },
+                metadata: { filediff: { file: 'a.ts', additions: 0, deletions: 0 } },
+            },
+        })).toEqual({ added: 0, removed: 0 });
+
+        expect(getToolPartLineDiffTotals({
+            tool: 'write',
+            state: {
+                status: 'completed',
+                input: { filePath: 'a.ts', content: 'same\ncontent\n' },
+                metadata: { filediff: { file: 'a.ts', before: 'same\ncontent\n', after: 'same\ncontent\n' } },
+            },
+        })).toEqual({ added: 0, removed: 0 });
+
+        // Edit tools never fall back to input.content.
+        expect(getToolPartLineDiffTotals({
+            tool: 'edit',
+            state: { status: 'completed', input: { content: 'not a write\nsecond line' } },
+        })).toEqual({ added: 0, removed: 0 });
+
+        // Prefixed/suffixed tool names still normalize cleanly.
+        expect(getToolPartLineDiffTotals({
+            tool: 'functions.write:1',
+            state: { status: 'completed', input: { content: 'a\nb\n' } },
+        })).toEqual({ added: 2, removed: 0 });
+        expect(getToolPartLineDiffTotals({
+            name: 'write',
+            state: { status: 'completed', input: { content: 'a\nb\nc\n' } },
+        })).toEqual({ added: 3, removed: 0 });
+
+        // Trailing newline does not inflate write line count by 1.
+        expect(countWriteContentLines({ content: '' })).toBe(0);
+        expect(countWriteContentLines({ content: '\n' })).toBe(1);
+        expect(countWriteContentLines({ content: 'one\n' })).toBe(1);
+        expect(countWriteContentLines({ content: 'one\ntwo\n' })).toBe(2);
+        expect(countWriteContentLines({ content: 'one\ntwo' })).toBe(2);
+    });
+
+    test('reuses cached totals for unchanged parts and invalidates if state mutates', () => {
+        const part: {
+            tool: string;
+            state: { status: string; input?: { content: string }; metadata?: { diff?: string } };
+        } = {
+            tool: 'write',
+            state: {
+                status: 'completed',
+                input: { content: `${'line\n'.repeat(302)}` },
+            },
+        };
+        const first = getToolPartLineDiffTotals(part);
+        const second = getToolPartLineDiffTotals(part);
+        expect(first).toEqual({ added: 302, removed: 0 });
+        expect(second).toBe(first);
+
+        // In-place state mutation invalidates cache cleanly.
+        part.state.status = 'error';
+        expect(getToolPartLineDiffTotals(part)).toEqual({ added: 0, removed: 0 });
+
+        part.state.status = 'completed';
+        part.state.input = { content: 'only\n' };
+        expect(getToolPartLineDiffTotals(part)).toEqual({ added: 1, removed: 0 });
+    });
+
+    test('scales across repeated streaming aggregations over large mixed turns', () => {
+        const bigPatch = `--- a/big.ts\n+++ b/big.ts\n@@ -1,500 +1,500 @@\n${'+added\n-removed\n'.repeat(500)}`;
+        const bigWrite = `${'export const x = 1;\n'.repeat(1000)}`;
+        const parts: unknown[] = [];
+        for (let index = 0; index < 180; index += 1) {
+            parts.push({
+                tool: index % 2 === 0 ? 'read' : 'grep',
+                state: { status: 'completed', input: { filePath: `src/f${index}.ts` } },
+            });
+        }
+        for (let index = 0; index < 10; index += 1) {
+            parts.push({
+                tool: 'edit',
+                state: { status: 'completed', metadata: { diff: bigPatch } },
+            });
+            parts.push({
+                tool: 'write',
+                state: { status: 'completed', input: { content: bigWrite } },
+            });
+        }
+
+        const expected = { added: 10 * 500 + 10 * 1000, removed: 10 * 500 };
+        expect(aggregateToolPartLineDiffTotals(parts)).toEqual(expected);
+        // 200 streaming ticks over 200 parts should stay tiny via WeakMap + O(1) non-diff skip.
+        const start = performance.now();
+        for (let tick = 0; tick < 200; tick += 1) {
+            const totals = aggregateToolPartLineDiffTotals(parts);
+            expect(totals).toEqual(expected);
+        }
+        expect(performance.now() - start).toBeLessThan(100);
     });
 });

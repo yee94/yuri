@@ -15,7 +15,7 @@ NativeContentImage({
   fullSrc?,            // authorized full-resolution URL, when the caller already has one
   label?, active?, current?,
   width?, height?,     // metadata pixels (resources.read); intrinsic aspect, not the card frame
-  frameWidth?, frameHeight?, compact?, thumbnailPosition?, frameClass?,
+  frameWidth?, maxFrameWidth?, frameHeight?, compact?, thumbnailPosition?, frameClass?,
   renderImage?,        // fullscreen => JSX.Element; draws the bitmap itself
   intrinsicSize?,      // { width, height } when not passed as width/height
   identity?,            // caller source identity (lease generation, attachment id)
@@ -24,7 +24,9 @@ NativeContentImage({
 ```
 
 - **Fixed frame.** The card measures `frameWidth`/`frameHeight` (compact: 64×64; otherwise
-  240×160pt) once. `width`/`height` are the metadata pixels used for the intrinsic aspect and
+  240×160pt) once. When `thumbnailPosition: 'left'` fits a known aspect ratio, `maxFrameWidth`
+  (defaulting to `frameWidth`) bounds wide fitted images while keeping unfitted/loading/failed
+  cards at `min(frameWidth, maxFrameWidth)` instead of stretching to the full window width. `width`/`height` are the metadata pixels used for the intrinsic aspect and
   the fullscreen fit — metadata arriving late never changes the card frame. The root also sets
   `maxWidth: '100%'` so a narrow message/composer column clips instead of overflowing. A message
   thumbnail draws `contain` inside the 160pt frame; only the compact square crops with `cover`.
@@ -78,6 +80,9 @@ NativeImagePreview({
 
 ## Gestures and animation
 
+- **Desktop backdrop.** On macOS and Windows, clicks outside the fitted, zoomed and panned
+  image dismiss the viewer. Lazy gallery slides report their resource or decoded dimensions
+  to the viewer, keyed by `saveKey` when `src` is empty, so letterboxing stays clickable.
 - **Opening.** The fitted image frame is interpolated from the measured thumbnail rect (cover
   scale + center delta) to the fit, with the backdrop fading in (`260ms`, cubic-out). The current
   page is its own clip: a per-axis clip scale (`cropX` / `cropY`) and the inverse picture scale

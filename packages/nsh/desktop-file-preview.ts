@@ -8,6 +8,48 @@ export type DesktopLoadedFile =
   | { kind: 'text'; content: string }
   | { kind: 'binary' };
 
+export type DesktopDownloadResult = 'saved' | 'cancelled';
+
+export type DesktopNativeCall = <T>(
+  name: string,
+  body?: Record<string, unknown>,
+  options?: { timeout: number },
+) => Promise<T>;
+
+export function desktopDownloadFilename(filePath: string, fallback = 'file.md'): string {
+  const clean = filePath
+    .split(/[?#]/, 1)[0]!
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+  const base = clean.split('/').pop()?.trim() ?? '';
+  return base || fallback;
+}
+
+export async function saveDesktopFileDownload(
+  call: DesktopNativeCall,
+  target:
+    | { kind: 'text'; filePath: string; content: string }
+    | { kind: 'lease'; lease: string },
+): Promise<DesktopDownloadResult> {
+  if (target.kind === 'text') {
+    const res = await call<{ saved?: boolean; cancelled?: boolean; path?: string }>(
+      'desktop.saveFile',
+      {
+        filename: desktopDownloadFilename(target.filePath),
+        content: target.content,
+      },
+      { timeout: 0 },
+    );
+    return res?.saved === true ? 'saved' : 'cancelled';
+  }
+  const res = await call<{ completed?: boolean }>(
+    'resources.present',
+    { lease: target.lease, action: 'save' },
+    { timeout: 0 },
+  );
+  return res?.completed === true ? 'saved' : 'cancelled';
+}
+
 /**
  * Extensions that Desktop should hand off to system apps / Finder directly
  * without fetching file bytes via `/api/fs/read` or `resources.read`.

@@ -173,6 +173,8 @@ pub(crate) async fn ensure_started(
             return Ok(existing.clone());
         }
         guard.gui_plugin_server = Some(info.clone());
+        #[cfg(windows)]
+        let _ = nsh_platform_windows::YURI_GUI_PORT.set(port);
     }
 
     let storage_lock = Arc::new(Mutex::new(()));
@@ -874,6 +876,36 @@ async fn proxy_loopback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_gui_catalog_can_reach_network_bridge_with_production_grants() {
+        use nsh_engine::{Bundle, EngineConfig, HostChannel, MountSink};
+
+        struct Sink;
+        impl MountSink for Sink {
+            fn submit(&self, _: nsh_core::MountBatch) {}
+        }
+
+        let manifest: Value = serde_json::from_str(include_str!("../../nsh.json")).unwrap();
+        let mut bundle = Bundle::source(r#"
+            import { host } from 'nsh';
+            host.call('plugins.gui.serverInfo', {})
+              .then(() => host.call('plugins.gui.network', { expectedHost: { hostID: 'local', lease: 'fixture' } }))
+              .then(result => host.post('runtime.request', result),
+                    error => host.post('runtime.request', error.code || error.message));
+        "#.to_owned());
+        bundle.policy.declared = Some(nsh_engine::Capabilities::from_json(&manifest["capabilities"]).unwrap());
+        let host = HostChannel::new();
+        host.handle("plugins.gui.serverInfo", |call| call.resolve(json!({"ready": true})));
+        host.handle("plugins.gui.network", |call| call.resolve(json!({"direct": true})));
+        let (tx, rx) = std::sync::mpsc::channel();
+        host.handle("runtime.request", move |mut call| tx.send(call.take_data()).unwrap());
+        let mut config = EngineConfig::new(bundle);
+        config.host = host;
+        let _engine = nsh_engine::Engine::start(config, || nsh_core::ApproxTextEngine, Sink).unwrap();
+        let result = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(result, json!({"direct": true}));
+    }
 
     #[test]
     fn immutable_cache_headers_cover_all_assets_but_not_index() {

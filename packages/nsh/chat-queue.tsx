@@ -1,4 +1,5 @@
 import { batch, cleanup, colorScheme, computed, effect, lifecycle, Overlay, platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ScrollEvent, type ScrollRef, type ViewRef, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
@@ -118,7 +119,7 @@ function queueOverlayLabel(payload: unknown): string {
   return line || t('chat.queuedMessage.empty');
 }
 
-export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; docked?: boolean; sessions?: () => readonly NativeMessageReferenceSession[]; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
+export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; visible?: boolean; docked?: boolean; sessions?: () => readonly NativeMessageReferenceSession[]; onEdited?: () => void; trailing?: JSX.Element; trailingVisible?: boolean; heldSource?: { item: Row; index: number } | null; onFlightSource?: (id: string, view: ViewRef | null, list: () => ViewRef | null) => void }) {
   const { chat } = props, disabled = () => !!chat.queueBusy() || chat.sending() || !chat.active();
   const desktop = platform?.desktop === true;
   const items = computed(() => {
@@ -142,14 +143,17 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
   const overlay = signal<ProjectsSessionDragProjection | null>(null);
   const draggedID = signal<string | null>(null);
   const shifts = signal<ReadonlyMap<string, number>>(new Map());
+  // Page positions use window points. Bounds and scroll commands use local points.
+  const zoom = () => props.zoom?.() ?? 1;
+  let scale = 1;
   const dragScroll: ProjectsOrderScroll = {
     async viewport() {
       const m = await listView?.measure();
-      return m ? { top: m.pagePosition.y, height: m.bounds.size.height } : null;
+      return m ? { top: m.pagePosition.y, height: m.bounds.size.height * scale } : null;
     },
-    offset: () => scrollOffset,
-    max: () => scrollMax,
-    scrollTo: y => listView?.scrollTo({ y, animated: false }),
+    offset: () => scrollOffset * scale,
+    max: () => scrollMax * scale,
+    scrollTo: y => listView?.scrollTo({ y: y / scale, animated: false }),
     claim() {
       if (untracked(dragging)) return null;
       dragging.set(true);
@@ -165,7 +169,8 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
   const drag = createProjectsSessionDrag({
     ids: () => [...reorderableIds()],
     geometry,
-    current: canReorder,
+    current: () => canReorder() && zoom() === scale,
+    pageScale: () => scale,
     generation: () => dragGeneration,
     scroll: dragScroll,
     batch,
@@ -187,13 +192,18 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
       void chat.reorderInbox?.(activeId, overId);
     },
   });
+  const startDrag = (id: string, e: GestureResponderEvent, mode?: 'distance') => {
+    if (!rowDraggable(id)) return;
+    scale = zoom();
+    drag.start(id, e, mode);
+  };
   const finishDrag = (id: string, e: GestureResponderEvent) => {
     const wasClaimed = drag.claimed(id);
     drag.finish(id, e);
     if (!desktop && wasClaimed) Haptics.impact('light');
   };
   const handleDragHandlers = (id: string) => ({
-    onTouchStartCapture: (e: GestureResponderEvent) => { if (rowDraggable(id)) drag.start(id, e, 'distance'); },
+    onTouchStartCapture: (e: GestureResponderEvent) => startDrag(id, e, 'distance'),
     onTouchMoveCapture: (e: GestureResponderEvent) => drag.move(id, e),
     onTouchEndCapture: (e: GestureResponderEvent) => finishDrag(id, e),
     onTouchCancelCapture: () => drag.cancel(),
@@ -206,7 +216,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
     onResponderTerminationRequest: () => !rowDraggable(id),
   });
   const previewDragHandlers = (id: string) => ({
-    onTouchStartCapture: (e: GestureResponderEvent) => { if (rowDraggable(id)) drag.start(id, e); },
+    onTouchStartCapture: (e: GestureResponderEvent) => startDrag(id, e),
     onTouchMoveCapture: (e: GestureResponderEvent) => drag.move(id, e),
     onTouchEndCapture: (e: GestureResponderEvent) => finishDrag(id, e),
     onTouchCancelCapture: () => drag.cancel(),
@@ -265,7 +275,7 @@ export function NativeChatQueue(props: { chat: QueueChat; visible?: boolean; doc
         };
       }
       const dark = colorScheme() === 'dark';
-      return platform.os === 'macos'
+      return hasMacGlass()
         ? {
             marginHorizontal: 14,
             marginBottom: -dockOverlap,

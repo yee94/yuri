@@ -35,10 +35,10 @@ test('persists the Web preference and reads only newly rendered settled replies 
   expect(x.call.mock.calls.filter(([name]) => name === 'speech.segment')).toHaveLength(1);
 });
 
-test('a playback failure is visible, drops the queue and never retries on further rendered events', async () => {
+test('an unavailable playback provider drops the queue and never retries on further rendered events', async () => {
   const x = setup(async name => {
     if (name === 'speech.prepare') return { visible: true, provider: 'browser', mode: 'final' };
-    if (name === 'speech.segment') throw new Error('Private failure must not leak');
+    if (name === 'speech.segment') throw new Error('speech_unavailable');
   });
   await x.preference.ready; await x.controller.toggle();
   x.rendered('one'); x.rendered('two', 40);

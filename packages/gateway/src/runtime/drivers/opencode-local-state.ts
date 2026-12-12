@@ -1,9 +1,11 @@
+import { guard } from 'radashi';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
 import { rawSessionV2ToBuiltinInfo } from '../../core/legacy-migration.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
+import { isRecord } from '../../core/values.ts';
 import type { BuiltinCatalog, BuiltinMessage, BuiltinSessionInfo } from './builtin-engine.ts';
 
 const CATALOG_TTL_MS = 5_000;
@@ -27,27 +29,20 @@ const ENV_PROVIDER_KEYS: ReadonlyArray<[string, string]> = [
   ['GROQ_API_KEY', 'groq'],
 ];
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 function readJsoncFile(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) return {};
-  try {
+  return guard(() => {
     const parsed = parseJsonc(fs.readFileSync(filePath, 'utf8'), [], { allowTrailingComma: true });
     return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  }) ?? {};
 }
 
 function readJsonFile(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) return {};
-  try {
+  return guard(() => {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
     return isRecord(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
+  }) ?? {};
 }
 
 function readFirstConfig(dir: string): Record<string, unknown> {

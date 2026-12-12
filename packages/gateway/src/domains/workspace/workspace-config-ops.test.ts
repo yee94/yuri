@@ -9,6 +9,8 @@ import { GatewayConfigLive } from '../../core/config.ts';
 import { NativeEngineLive } from '../../core/native-engine.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
+import { isUnreadableGlobalGitConfigError } from './git-service.ts';
+import { formatSettingsResponse } from '../config/service.ts';
 import {
   WorkspaceConfigOps,
   WorkspaceConfigOpsLive,
@@ -27,6 +29,7 @@ let remoteInstance = 'instance-a';
 let hostRevision = 1;
 const upstreamCalls: string[] = [];
 const publishedRemoteEvents: Array<{ type: string; targetHostId: string; properties: Record<string, unknown> }> = [];
+let projectCatalogChanges = 0;
 let upstreamSseAborted = false;
 
 const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -126,7 +129,10 @@ beforeAll(async () => {
         publishRemoteHostEvent: (event) => {
           publishedRemoteEvents.push(event);
         },
-        config: { homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
+        onProjectsChanged: () => {
+          projectCatalogChanges += 1;
+        },
+        config: { version: '9.9.9-test', homeDir: home, opencodeConfigDir: path.join(home, '.config', 'opencode') },
         ops: {
           home,
           env: {},
@@ -215,7 +221,30 @@ describe('workspace read boundary', () => {
   const owner = { 'x-test-client': 'client-1' };
   beforeAll(() => fs.writeFileSync(secret, 'outside-secret'));
 
-  it('rejects serve, read, stat, raw, list and find outside the workspace, including through links', async () => {
+  it('previews outside media and PDFs by exact path without granting directory or write access', async () => {
+    for (const name of ['image-1.PNG', 'diagram.svg', 'movie.mp4', 'audio.mp3', 'report.pdf']) {
+      const file = path.join(outside, name);
+      fs.writeFileSync(file, 'preview');
+      const query = param('path', file);
+      expect((await call('GET', `/api/fs/stat?${query}`)).status).toBe(200);
+      const raw = await call('GET', `/api/fs/raw?${query}`, undefined, { range: 'bytes=0-2' });
+      expect(raw.status).toBe(206);
+      expect(raw.text).toBe('pre');
+      if (name.endsWith('.svg')) expect(raw.headers.get('content-security-policy')).toContain('sandbox');
+      expect((await call('POST', '/api/fs/write', { path: file, content: 'replace' })).status).toBe(403);
+    }
+    const disguised = path.join(outside, 'link.png');
+    fs.symlinkSync(secret, disguised);
+    const privateImage = path.join(dataDir, 'private.png');
+    fs.writeFileSync(privateImage, 'private');
+    for (const file of [disguised, privateImage]) {
+      for (const route of ['stat', 'raw']) {
+        expect((await call('GET', `/api/fs/${route}?${param('path', file)}`)).status).toBe(403);
+      }
+    }
+  });
+
+  it('rejects non-preview reads, serve, list and find outside the workspace, including through links', async () => {
     const link = path.join(project, 'secret-link');
     fs.symlinkSync(secret, link);
     try {
@@ -395,6 +424,55 @@ describe('workspace git', () => {
       }
     }
   });
+
+  it('fast-paths nonexistent directories as non-git without returning 500', async () => {
+    const missingDir = path.join(project, '__deleted_worktree_missing__');
+
+    const light = await call('GET', `/api/git/status?${query(missingDir)}&mode=light`);
+    expect(light.status).toBe(200);
+    expect(light.data).toEqual({
+      isGitRepository: false,
+      files: [],
+      branch: null,
+      ahead: 0,
+      behind: 0,
+    });
+
+    const full = await call('GET', `/api/git/status?${query(missingDir)}`);
+    expect(full.status).toBe(200);
+    expect(full.data.isGitRepository).toBe(false);
+
+    const check = await call('GET', `/api/git/check?${query(missingDir)}`);
+    expect(check.status).toBe(200);
+    expect(check.data).toEqual({ isGitRepository: false });
+  });
+
+  it('detects unreadable global .gitconfig errors and preserves non-git empty branches', async () => {
+    expect(
+      isUnreadableGlobalGitConfigError(
+        "warning: unable to access '/Users/example/.gitconfig': Operation not permitted\nfatal: unknown error occurred while reading the configuration files\n",
+      ),
+    ).toBe(true);
+    expect(
+      isUnreadableGlobalGitConfigError(
+        "warning: unable to access '/home/example/.gitconfig': Permission denied\nfatal: unable to read config file '/home/example/.gitconfig': Permission denied\n",
+      ),
+    ).toBe(true);
+    expect(isUnreadableGlobalGitConfigError('fatal: not a git repository (or any of the parent directories): .git\n')).toBe(false);
+
+    const repoBranches = await call('GET', `/api/git/branches?${query(project)}`);
+    expect(repoBranches.status).toBe(200);
+    expect(repoBranches.data.current).toBeTruthy();
+    expect(Array.isArray(repoBranches.data.all)).toBe(true);
+    expect(repoBranches.data.all.length).toBeGreaterThan(0);
+
+    const plainDir = path.join(root, 'plain-no-git');
+    fs.mkdirSync(plainDir, { recursive: true });
+    const plainBranches = await call('GET', `/api/git/branches?${query(plainDir)}`);
+    expect(plainBranches.status).toBe(200);
+    expect(plainBranches.data.all).toEqual([]);
+    expect(plainBranches.data.current).toBe('');
+  });
 });
 
 describe('preview proxy', () => {
@@ -447,6 +525,7 @@ describe('config', () => {
       expect(response.text).not.toMatch(/relaySigningKey|relayEncryptionKey|privateJwk|signing-private|encryption-private|relay-secret|password-hash|vapid-private|unknown-value/);
     }
     expect((await call('GET', '/api/config/settings')).data.hasSummaryCustomAPIToken).toBe(true);
+    expect(formatSettingsResponse({})).toEqual({ projects: [] });
   });
 
   it('ignores writes to host-owned keys while persisting sanitized projects', async () => {
@@ -468,6 +547,67 @@ describe('config', () => {
       themeId: 'written-theme',
       projects: [{ id: 'proj-1', path: '/workspace/demo', label: 'Demo' }],
     });
+  });
+
+  it('round-trips recent global searches so every client reads the same list', async () => {
+    const written = await call('PUT', '/api/config/settings', { recentSearches: ['relay', '大搜'] });
+    expect(written.status).toBe(200);
+    expect(written.data.recentSearches).toEqual(['relay', '大搜']);
+    expect((await call('GET', '/api/config/settings')).data.recentSearches).toEqual(['relay', '大搜']);
+  });
+
+  it('notifies project catalog changes from every settings writer, only when the catalog really changes', async () => {
+    const start = projectCatalogChanges;
+    await call('PUT', '/api/config/settings', { themeId: 'theme-only' });
+    await services.settings.persist({ projects: (await services.settings.read()).projects });
+    await services.settings.persist(() => ({}));
+    expect(projectCatalogChanges).toBe(start);
+
+    expect((await call('PUT', '/api/config/settings', { hubProjectLayout: { hubId: 'hub-1', order: ['b', 'a'], collapsed: {} } })).status).toBe(200);
+    expect(projectCatalogChanges).toBe(start + 1);
+    expect((await call('PUT', '/api/config/settings', { projectSortOrder: 'a-z' })).status).toBe(200);
+    expect(projectCatalogChanges).toBe(start + 2);
+    await services.settings.persist((current) => ({
+      projects: [...(current.projects as unknown[]), { id: 'proj-new', path: '/workspace/new' }],
+    }));
+    expect(projectCatalogChanges).toBe(start + 3);
+  });
+
+  it('merges hubProjectLayout patches per project for the same hub and replaces across hubs', async () => {
+    const put = (hubProjectLayout: unknown) => call('PUT', '/api/config/settings', { hubProjectLayout });
+    await put({ hubId: 'hub-m', order: ['a', 'b', 'c'], collapsed: {} });
+    await put({ hubId: 'hub-m', order: [], collapsed: { a: true } });
+    const second = await put({ hubId: 'hub-m', order: [], collapsed: { b: true } });
+    expect(second.data.hubProjectLayout).toEqual({ hubId: 'hub-m', order: ['a', 'b', 'c'], collapsed: { a: true, b: true } });
+    const reordered = await put({ hubId: 'hub-m', order: ['c', 'b', 'a'], collapsed: {} });
+    expect(reordered.data.hubProjectLayout).toEqual({ hubId: 'hub-m', order: ['c', 'b', 'a'], collapsed: { a: true, b: true } });
+    const otherHub = await put({ hubId: 'hub-n', order: [], collapsed: { z: true } });
+    expect(otherHub.data.hubProjectLayout).toEqual({ hubId: 'hub-n', order: [], collapsed: { z: true } });
+  });
+
+  it('merges session promotions across clients without replaying activity after manual project moves', async () => {
+    const hubId = services.remoteHosts.hubId;
+    const put = (patch: unknown) => call('PUT', '/api/config/settings', patch);
+    const move = (order: string[]) => put({ projectSortOrder: 'manual', hubProjectLayout: { hubId, order, collapsed: { b: true } } });
+    const promote = (activity: Record<string, number>) => put({ promoteProjects: { activity } });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      await move(['a', 'b', 'c', 'd']);
+      clock.mockReturnValue(2000);
+      await Promise.all([promote({ d: 1500 }), promote({ c: 1200 })]);
+      const start = projectCatalogChanges;
+      await promote({ c: 1100, d: 1500 });
+      expect(projectCatalogChanges).toBe(start);
+      expect((await call('GET', '/api/config/settings')).data.hubProjectLayout).toEqual({ hubId, order: ['d', 'c', 'a', 'b'], collapsed: { b: true } });
+      await move(['b', 'a', 'd', 'c']);
+      clock.mockReturnValue(3000);
+      await put({ hubProjectLayout: { hubId, order: [], collapsed: { c: true } } });
+      expect((await promote({ c: 1500, d: 2500 })).data.hubProjectLayout).toEqual({ hubId, order: ['d', 'b', 'a', 'c'], collapsed: { b: true, c: true } });
+      await put({ projectSortOrder: 'a-z' });
+      expect((await promote({ c: 2900 })).data.hubProjectLayout).toMatchObject({ order: ['d', 'b', 'a', 'c'] });
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('resolves custom provider protocol URLs', async () => {
@@ -675,6 +815,41 @@ describe('config', () => {
     const dictationRes = await call('GET', '/api/dictation/status?provider=local');
     expect(dictationRes.status).toBe(200);
     expect(dictationRes.data).toMatchObject({ provider: 'local', available: false, models: [], ttsModels: [] });
+  });
+
+  it('applies native agent mutations as OpenCode fields without persisting the transport envelope', async () => {
+    const configDir = path.join(home, '.config', 'opencode');
+    const agentFile = path.join(configDir, 'agents', 'probe.md');
+    const configFile = path.join(configDir, 'opencode.json');
+    fs.mkdirSync(path.dirname(agentFile), { recursive: true });
+    fs.writeFileSync(agentFile, '---\nmodel: old/model\nvariant: high\n---\nOriginal prompt\n');
+    try {
+      const patched = await call('PATCH', '/api/config/agents/probe', { native: { model: 'new/model#low' }, scope: 'user' });
+      expect(patched.status).toBe(200);
+      expect((await call('GET', '/api/config/agents/probe/config')).data).toEqual({
+        source: 'md',
+        scope: 'user',
+        config: { model: 'new/model#low', system: 'Original prompt' },
+      });
+
+      expect((await call('PATCH', '/api/config/agents/probe', { native: { model: null, system: null }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe('');
+
+      expect((await call('PATCH', '/api/config/agents/explore', { native: { model: 'p/m#v' }, scope: 'user' })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).agents).toEqual({ explore: { model: 'p/m#v' } });
+      expect((await call('PATCH', '/api/config/agents/explore', { native: { system: null }, scope: 'user' })).status).toBe(200);
+      expect(JSON.parse(fs.readFileSync(configFile, 'utf8')).agents).toEqual({ explore: { model: 'p/m#v' } });
+
+      expect((await call('POST', '/api/config/agents/created', { native: { mode: 'subagent', model: 'p/m', system: 'Body' }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(path.join(configDir, 'agents', 'created.md'), 'utf8')).toBe('---\nmode: subagent\nmodel: p/m\n---\nBody');
+
+      fs.writeFileSync(agentFile, '---\nmodel: old/model\nnative:\n  model: lost/model\nscope: user\n---\nPrompt');
+      expect((await call('PATCH', '/api/config/agents/probe', { native: { model: 'kept/model' }, scope: 'user' })).status).toBe(200);
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe('---\nmodel: kept/model\n---\nPrompt');
+    } finally {
+      fs.rmSync(path.join(configDir, 'agents'), { recursive: true, force: true });
+      fs.rmSync(configFile, { force: true });
+    }
   });
 });
 
@@ -916,6 +1091,83 @@ describe('config sync hardening', () => {
       fs.rmSync(path.join(configDir, 'skills'), { recursive: true });
     }
   });
+
+  it('packs only requested allowlisted entries when entries query is supplied', async () => {
+    fs.mkdirSync(path.join(configDir, 'skills'), { recursive: true });
+    fs.writeFileSync(path.join(configDir, 'AGENTS.md'), 'rules');
+    fs.writeFileSync(path.join(configDir, 'opencode.json'), source);
+    fs.writeFileSync(path.join(configDir, 'skills', 's1.md'), 'skill-1');
+    try {
+      const subsetRes = await Effect.runPromise(
+        router.handle(new Request(`http://gateway.test${base}/download/config?entries=AGENTS.md,skills`)),
+      );
+      expect(subsetRes.status).toBe(200);
+      const unpacked = unpack(new Uint8Array(await subsetRes.arrayBuffer()));
+      expect(fs.readFileSync(path.join(unpacked, 'AGENTS.md'), 'utf8')).toBe('rules');
+      expect(fs.readFileSync(path.join(unpacked, 'skills', 's1.md'), 'utf8')).toBe('skill-1');
+      expect(fs.existsSync(path.join(unpacked, 'opencode.json'))).toBe(false);
+
+      const invalidRes = await Effect.runPromise(
+        router.handle(new Request(`http://gateway.test${base}/download/config?entries=../secret`)),
+      );
+      expect(invalidRes.status).toBe(400);
+    } finally {
+      fs.rmSync(path.join(configDir, 'skills'), { recursive: true, force: true });
+    }
+  });
+
+  it('transfers provider credentials and magpie config using default host transfers while preserving existing accounts', async () => {
+    const authDir = path.join(home, '.local', 'share', 'opencode');
+    const magpieDir = path.join(home, '.config', 'magpie');
+    fs.mkdirSync(authDir, { recursive: true });
+    fs.mkdirSync(magpieDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(authDir, 'auth.json'),
+      JSON.stringify({ openai: { type: 'api', key: 'sk-src-openai' }, existingOnly: { type: 'api', key: 'sk-keep' } }),
+    );
+    fs.writeFileSync(path.join(magpieDir, 'settings.json'), JSON.stringify({ port: 3425 }));
+    try {
+      const probed = await call('POST', `${base}/probe`, { plan: { providerCredentials: true, magpie: true } });
+      expect(probed.status).toBe(200);
+      expect(probed.data.inventory.providerCredentials).toEqual({ count: 2, providers: ['existingOnly', 'openai'] });
+      expect(probed.data.inventory.magpie).toMatchObject({ configured: true, fileCount: 1 });
+      // Plaintext secrets must never appear in probe responses.
+      expect(JSON.stringify(probed.data)).not.toContain('sk-src-openai');
+
+      const credPayload = await services.ops.configSync.download('credentials');
+      const magpiePayload = await services.ops.configSync.download('magpie');
+
+      // Mutate destination auth.json to simulate a peer with another account.
+      fs.writeFileSync(
+        path.join(authDir, 'auth.json'),
+        JSON.stringify({ anthropic: { type: 'api', key: 'sk-peer-anthropic' } }),
+      );
+      fs.writeFileSync(path.join(magpieDir, 'settings.json'), JSON.stringify({ port: 9999 }));
+
+      const plan = { providerCredentials: true, magpie: true };
+      await services.ops.configSync.prepare(plan, 'transfer-1');
+      await services.ops.configSync.put(
+        'transfer-1',
+        'credentials',
+        new Request(`http://gateway.test${base}`, { method: 'PUT', body: new Uint8Array(credPayload) }),
+      );
+      await services.ops.configSync.put(
+        'transfer-1',
+        'magpie',
+        new Request(`http://gateway.test${base}`, { method: 'PUT', body: new Uint8Array(magpiePayload) }),
+      );
+      const finalized = await services.ops.configSync.finalize('transfer-1');
+      expect(finalized.ok).toBe(true);
+
+      const mergedAuth = JSON.parse(fs.readFileSync(path.join(authDir, 'auth.json'), 'utf8'));
+      expect(mergedAuth.openai.key).toBe('sk-src-openai');
+      expect(mergedAuth.anthropic.key).toBe('sk-peer-anthropic');
+      expect(JSON.parse(fs.readFileSync(path.join(magpieDir, 'settings.json'), 'utf8'))).toEqual({ port: 3425 });
+    } finally {
+      fs.rmSync(authDir, { recursive: true, force: true });
+      fs.rmSync(magpieDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('ops authorization', () => {
@@ -932,5 +1184,6 @@ describe('ops authorization', () => {
     expect((await call('GET', '/api/yuri/onboarding/desktop-tools')).status).toBe(401);
     const authorized = await call('GET', '/api/system/update', undefined, { 'x-test-client': 'client-1' });
     expect(authorized.data.supported).toBe(false);
+    expect(authorized.data.currentVersion).toBe('9.9.9-test');
   });
 });

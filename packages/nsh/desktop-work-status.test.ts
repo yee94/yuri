@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
+import { summarizeWorkStatusTasks, type NativeTask } from './chat-tasks-model';
 
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
@@ -11,7 +12,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function renderWorkStatus(options: {
   sessionId?: string;
-  gitResponse: Record<string, unknown>;
+  gitResponse: Record<string, unknown> | Error;
   busy?: boolean;
   active?: boolean;
   fits?: boolean;
@@ -20,6 +21,7 @@ function renderWorkStatus(options: {
   remote?: boolean;
   shells?: readonly { id: string; sessionID: string; directory: string; command: string }[];
   subagents?: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[];
+  todos?: readonly NativeTask[];
   sharedQueryCache?: Map<string, unknown>;
   deferRequests?: boolean;
 }) {
@@ -59,6 +61,7 @@ function renderWorkStatus(options: {
   const messages = signal<readonly unknown[]>([]);
   const shells = signal<readonly { id: string; sessionID: string; directory: string; command: string }[]>(options.shells ?? []);
   const subagents = signal<readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]>(options.subagents ?? []);
+  const todos = signal<readonly NativeTask[]>(options.todos ?? []);
   let queryData: unknown = null;
 
   let sharedStore: [Record<string, ReturnType<typeof signal>>, (keyOrPatch: string | Record<string, unknown>, value?: unknown) => void] | null = null;
@@ -81,7 +84,10 @@ function renderWorkStatus(options: {
 
   const request = async (requestPath: string) => {
     requests.push(requestPath);
-    if (requestPath.startsWith('/api/git/status?')) return options.gitResponse;
+    if (requestPath.startsWith('/api/git/status?')) {
+      if (options.gitResponse instanceof Error) throw options.gitResponse;
+      return options.gitResponse;
+    }
     if (requestPath.startsWith('/api/git/worktrees?')) return [];
     if (requestPath.startsWith('/api/session?')) return [];
     return {};
@@ -133,6 +139,7 @@ function renderWorkStatus(options: {
     mutedForeground: '#888888',
     hover: '#222222',
     success: '#74b6a5',
+    successForeground: '#000000',
     error: '#c66767',
     warning: '#d9a05b',
   };
@@ -161,6 +168,7 @@ function renderWorkStatus(options: {
   });
 
   const imports: Record<string, unknown> = {
+    './desktop-window-keyboard': { desktopWindowAcceptsKeys: () => true },
     nsh: {
       cleanup: (work: () => void) => cleanups.push(work),
       Clipboard: { writeText: async () => {} },
@@ -196,13 +204,19 @@ function renderWorkStatus(options: {
       NativeAgentAvatar: 'NativeAgentAvatar',
       NativeAgentAvatarStack: avatarExports.NativeAgentAvatarStack,
     },
+    './chat-tasks': {
+      NativeTaskCompleteMark: 'NativeTaskCompleteMark',
+      NativeTaskGlyph: 'NativeTaskGlyph',
+      NativeTaskProgress: 'NativeTaskProgress',
+    },
     './chat-tasks-model': {
-      createTasksProjection: () => () => [],
-      summarizeTasks: () => ({ completed: 0, total: 0, left: 0 }),
+      createTasksProjection: () => () => todos(),
+      summarizeWorkStatusTasks,
     },
     './desktop-gui-plugins': { DesktopGuiWorkStatus: 'DesktopGuiWorkStatus' },
     './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
     './desktop-state': {
+      useDesktopWindowActions: () => imports['./desktop-state'],
       desktopOpenRightSidebar: () => {},
       desktopOpenSession: () => {},
       desktopOpenShellLogTab: () => {},
@@ -246,6 +260,9 @@ function renderWorkStatus(options: {
     './state': {
       app: { projects: () => [{ path: '/workspace/yuri', name: 'yuri' }] },
       sessionWork: () => ({ executing: new Set(), identities: new Map(), shells: shells() }),
+    },
+    './text-motion': {
+      NativeShimmerText: 'NativeShimmerText',
     },
   };
 
@@ -340,6 +357,7 @@ function renderWorkStatus(options: {
     setMessages: (next: readonly unknown[]) => messages.set(next),
     setShells: (next: readonly { id: string; sessionID: string; directory: string; command: string }[]) => shells.set(next),
     setSubagents: (next: readonly { key: string; sessionID?: string; label: string; seed: string; phase: 'working' | 'done' }[]) => subagents.set(next),
+    setTodos: (next: readonly NativeTask[]) => todos.set(next),
     refetchCount: () => queryRefetches.length,
     refetchedKeys: () => [...queryRefetches],
     lastSnapshot: () => queryData,
@@ -348,6 +366,31 @@ function renderWorkStatus(options: {
 }
 
 describe('DesktopWorkStatusPanel git diff stats parity', () => {
+  test('keeps the last branch on failure and retries from the overlay', async () => {
+    const options: Parameters<typeof renderWorkStatus>[0] = {
+      fits: false,
+      overlayOpen: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+    };
+    const f = renderWorkStatus(options);
+    const retry = () => f.renderTree().find(node => node.props.testID === 'desktop-work-status-git-retry');
+    try {
+      f.renderTree();
+      await settle();
+      options.gitResponse = new Error('Git unavailable');
+      f.bumpGitRevision();
+      await settle();
+      expect(f.renderTree().some(node => node.children.join('') === 'main')).toBe(true);
+      options.gitResponse = { isGitRepository: false };
+      (retry()!.props.onPress as () => void)();
+      await settle();
+      expect(retry()).toBeUndefined();
+      expect(f.renderTree().some(node => node.children.join('') === 'main')).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
   test('fetches full git status (not mode=light) and renders +additions and −deletions with tabular alignment', async () => {
     const f = renderWorkStatus({
       gitResponse: {
@@ -758,6 +801,88 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       expect(texts.indexOf('+20')).toBeLessThan(texts.indexOf('chat.workStatus.subagent.workingCount:1'));
     } finally {
       second.dispose();
+    }
+  });
+
+  test('renders todos matching Electron WorkStatusTodos header, shared glyphs, alignment, strikethrough, and all-complete mark', async () => {
+    const f = renderWorkStatus({
+      busy: true,
+      gitResponse: { isGitRepository: true, current: 'main', files: [] },
+      todos: [
+        { id: 't1', content: 'Confirm tool mounted', status: 'completed', priority: 'medium' },
+        { id: 't2', content: 'Test session todo list', status: 'in_progress', priority: 'medium' },
+        { id: 't3', content: 'Wait for user task', status: 'pending', priority: 'medium' },
+        { id: 't4', content: 'Dropped step', status: 'cancelled', priority: 'medium' },
+      ],
+    });
+    try {
+      let nodes = f.renderTree();
+      await settle();
+
+      const header = nodes.find(node => node.props.testID === 'desktop-work-status-todos-toggle');
+      expect(header).toBeDefined();
+      expect(header?.props.style).toMatchObject({ paddingHorizontal: 8, gap: 8 });
+      expect(header?.props.accessibilityState).toEqual({ expanded: true });
+
+      // Header uses shared NativeTaskProgress + Tasks title + tabular done/total (no chevron arrow).
+      const progress = nodes.find(node => node.type === 'NativeTaskProgress');
+      expect(progress?.props).toMatchObject({ completed: 1, total: 4, spinning: true, active: true, size: 14, color: '#f0f0f0' });
+      expect(nodes.some(node => node.type === 'NativeTaskCompleteMark')).toBe(false);
+      const texts = nodes.filter(node => node.type === 'Text');
+      expect(texts.some(node => node.children.join('') === 'chat.workStatus.todos.title' && (node.props.style as Record<string, unknown>)?.color === '#f0f0f0')).toBe(true);
+      expect(texts.some(node => node.children.join('') === '1/4' && Array.isArray((node.props.style as Record<string, unknown>)?.fontVariant))).toBe(true);
+      expect(header?.children.some(child => typeof child === 'object' && child !== null && (child as Element).type === 'Icon')).toBe(false);
+
+      // List rows share the exact 8px horizontal inset and 8px gap with the header for vertical glyph alignment.
+      const list = nodes.find(node => node.props.testID === 'desktop-work-status-todos-list');
+      expect(list?.props.style).not.toHaveProperty('paddingLeft');
+      const rows = ['t1:0', 't2:1', 't3:2', 't4:3'].map(key => nodes.find(node => node.props.testID === `desktop-work-status-todo-${key}`));
+      for (const row of rows) {
+        expect(row?.props.style).toMatchObject({ paddingHorizontal: 8, gap: 8, alignItems: 'flex-start' });
+      }
+
+      // Shared NativeTaskGlyph statuses and colors match Electron TodoList.
+      const glyphs = nodes.filter(node => node.type === 'NativeTaskGlyph');
+      expect(glyphs.map(g => [g.props.status, g.props.size, g.props.color])).toEqual([
+        ['completed', 14, '#888888'],
+        ['in_progress', 14, '#f0f0f0'],
+        ['pending', 14, '#888888'],
+        ['cancelled', 14, '#888888'],
+      ]);
+
+      // In-progress item uses NativeShimmerText; completed and cancelled items have strikethrough + 0.6 opacity; no 2-line clamp.
+      const shimmer = nodes.find(node => node.type === 'NativeShimmerText');
+      expect(shimmer?.props).toMatchObject({
+        active: true,
+        text: 'Test session todo list',
+        shimmerBaseColor: '#888888',
+        highlightColor: '#f0f0f0',
+      });
+      const completedText = texts.find(node => node.children.join('') === 'Confirm tool mounted');
+      const pendingText = texts.find(node => node.children.join('') === 'Wait for user task');
+      const cancelledText = texts.find(node => node.children.join('') === 'Dropped step');
+      expect(completedText?.props.style).toMatchObject({ textDecorationLine: 'line-through', opacity: 0.6, color: '#888888' });
+      expect(completedText?.props.style).not.toHaveProperty('numberOfLines');
+      expect(pendingText?.props.style).toMatchObject({ textDecorationLine: 'none', opacity: 1, color: '#888888' });
+      expect(cancelledText?.props.style).toMatchObject({ textDecorationLine: 'line-through', opacity: 0.6, color: '#888888' });
+
+      // Clicking header toggles collapse/expand.
+      (header!.props.onPress as () => void)();
+      nodes = f.renderTree();
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-todos-list')).toBe(false);
+      (nodes.find(node => node.props.testID === 'desktop-work-status-todos-toggle')!.props.onPress as () => void)();
+
+      // Once all items are completed or cancelled, header switches to green NativeTaskCompleteMark.
+      f.setTodos([
+        { id: 't1', content: 'Confirm tool mounted', status: 'completed', priority: 'medium' },
+        { id: 't4', content: 'Dropped step', status: 'cancelled', priority: 'medium' },
+      ]);
+      nodes = f.renderTree();
+      const completeMark = nodes.find(node => node.type === 'NativeTaskCompleteMark');
+      expect(completeMark?.props).toMatchObject({ size: 14, color: '#74b6a5', foregroundColor: '#000000' });
+      expect(nodes.some(node => node.type === 'NativeTaskProgress')).toBe(false);
+    } finally {
+      f.dispose();
     }
   });
 });

@@ -2,9 +2,9 @@ package com.yee94.yuri.nsh;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -13,6 +13,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.pdf.PdfRenderer;
@@ -20,10 +21,11 @@ import android.media.MediaExtractor;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
-import android.text.TextUtils;
+import android.provider.MediaStore;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
@@ -35,7 +37,6 @@ import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.MediaController;
-import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -252,6 +253,10 @@ public final class ResourceBridge {
         }
     }
 
+    private static boolean isAbsoluteHostPath(String path) {
+        return path.startsWith("/") || path.matches("[A-Za-z]:/.*");
+    }
+
     private static final class ReadRequest {
         final String path;
         final String requestID;
@@ -283,7 +288,7 @@ public final class ResourceBridge {
             String path = null;
             if (projectIcon == null) {
                 path = media != null ? media.path : contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
-                if (path == null || !path.startsWith("/") || path.contains("\\") || RuntimeHostText.hasControl(path)) {
+                if (path == null || !isAbsoluteHostPath(path) || path.contains("\\") || RuntimeHostText.hasControl(path)) {
                     throw ResourceFailure.invalid();
                 }
                 for (String part : path.split("/", -1)) if (part.equals(".") || part.equals("..")) throw ResourceFailure.invalid();
@@ -317,13 +322,13 @@ public final class ResourceBridge {
                 String path = ResourceJson.text(source.get("path")), directory = ResourceJson.text(source.get("directory"));
                 Object target = source.get("target");
                 if (!source.keySet().equals(Set.of("kind", "name", "path", "directory", "target")) || path == null || directory == null
-                        || !directory.startsWith("/") || directory.contains("\\") || RuntimeHostText.hasControl(directory)
+                        || !isAbsoluteHostPath(directory) || directory.contains("\\") || RuntimeHostText.hasControl(directory)
                         || java.util.Arrays.stream(directory.split("/", -1)).anyMatch(part -> part.equals(".") || part.equals(".."))
-                        || !path.startsWith(directory.equals("/") ? "/" : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
+                        || !path.startsWith(directory.endsWith("/") ? directory : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
                 return new LinkedMedia(path, "", null, null, directory, target);
             }
             String mime = ResourceJson.text(source.get("mime"));
-            if (mime == null || mime.length() > 128 || !mime.isEmpty() && !mime.matches("(?:video|audio)/[a-z0-9][a-z0-9.+-]*")) throw ResourceFailure.invalid();
+            if (mime == null || mime.length() > 128 || !mime.isEmpty() && !mime.matches("(?:video|audio|image)/[a-z0-9][a-z0-9.+-]*")) throw ResourceFailure.invalid();
             if (kind.equals("inlineMedia")) {
                 String data = ResourceJson.text(source.get("data"));
                 if (!source.keySet().equals(Set.of("kind", "name", "mime", "data")) || mime.isEmpty() || data == null || data.isEmpty()
@@ -349,7 +354,7 @@ public final class ResourceBridge {
 
         static boolean isMedia(String path, String mime) {
             String kind = ResourceMediaPolicy.kind(path, mime, false, false);
-            return kind.equals("audio") || kind.equals("video");
+            return kind.equals("audio") || kind.equals("video") || kind.equals("image") || kind.equals("svg");
         }
     }
 
@@ -370,6 +375,7 @@ public final class ResourceBridge {
     private final Map<String, Presenter> presenters = new HashMap<>();
     private final Map<String, Map<String, Runnable>> leaseObservers = new HashMap<>();
     private volatile int generation;
+    private volatile Runnable onClearCache;
     private String presented;
     private CompletableFuture<Object> completion;
     private Dialog dialog;
@@ -434,11 +440,17 @@ public final class ResourceBridge {
         view.handle("resources.clearCache", (data, reply) -> executor.execute(() -> {
             try {
                 imageCache.clearAll();
+                Runnable hook = onClearCache;
+                if (hook != null) hook.run();
                 main.post(() -> reply.resolve(true));
             } catch (Exception failure) {
                 main.post(() -> reply.reject(messageOf(failure)));
             }
         }));
+    }
+
+    public void setOnClearCache(Runnable onClearCache) {
+        this.onClearCache = onClearCache;
     }
 
     /** Host/authorization/generation change: revoke reads and presentations. */
@@ -603,7 +615,23 @@ public final class ResourceBridge {
         if (lease.download != null) lease.download.disconnect();
     }
 
+    private void emitProgress(String lease, String phase, long received, Long total, Integer percent) {
+        NshView target = view;
+        if (target == null || lease == null) return;
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("lease", lease);
+        payload.put("phase", phase);
+        payload.put("received", received);
+        if (total != null && total > 0L) payload.put("total", total);
+        payload.put("percent", percent == null ? null : Math.max(0, Math.min(100, percent)));
+        main.post(() -> target.send("resources.progress", payload));
+    }
+
     private void materialize(String key, Lease lease, int scope, long revision) throws Exception {
+        materialize(key, lease, scope, revision, null);
+    }
+
+    private void materialize(String key, Lease lease, int scope, long revision, java.util.function.Consumer<Integer> onProgress) throws Exception {
         ResourceMediaSource.Reader reader = lease.media == null ? null : lease.media.reader();
         boolean exported;
         synchronized (this) {
@@ -615,15 +643,26 @@ public final class ResourceBridge {
         }
         File directory = lease.file.getParentFile();
         File partial = new File(directory, UUID.randomUUID().toString());
+        final int[] lastPercent = new int[] { -2 };
+        java.util.function.BiConsumer<Long, Long> report = (received, total) -> {
+            Integer pct = (total != null && total > 0L) ? (int) Math.min(100L, (received * 100L) / total) : null;
+            int sentinel = pct == null ? -1 : pct;
+            if (sentinel == lastPercent[0]) return;
+            lastPercent[0] = sentinel;
+            emitProgress(key, "download", received, total, pct);
+            if (onProgress != null) main.post(() -> onProgress.accept(pct));
+        };
         try (ResourceMediaSource.Reader source = reader) {
             if (exported) {
                 if (lease.remoteMedia && source != null) source.revalidate();
+                report.accept(1L, 1L);
                 return;
             }
             if (!directory.mkdirs() && !directory.isDirectory()) throw new IOException("Resource directory unavailable");
             try (FileOutputStream output = new FileOutputStream(partial)) {
-                if (source == null) downloadMedia(lease, scope, revision, output);
+                if (source == null) downloadMedia(lease, scope, revision, output, report);
                 else {
+                    report.accept(0L, lease.media.size);
                     byte[] buffer = new byte[64 * 1024];
                     long position = 0;
                     while (position < lease.media.size) {
@@ -631,6 +670,7 @@ public final class ResourceBridge {
                         int count = source.readAt(position, buffer, 0, buffer.length);
                         output.write(buffer, 0, count);
                         position += count;
+                        report.accept(position, lease.media.size);
                     }
                 }
             }
@@ -638,6 +678,7 @@ public final class ResourceBridge {
                 if (held.get(key) != lease || !presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
                 java.nio.file.Files.move(partial.toPath(), lease.file.toPath());
             }
+            report.accept(1L, 1L);
         } finally {
             partial.delete();
             synchronized (this) {
@@ -648,7 +689,8 @@ public final class ResourceBridge {
         }
     }
 
-    private void downloadMedia(Lease lease, int scope, long revision, FileOutputStream output) throws Exception {
+    private void downloadMedia(Lease lease, int scope, long revision, FileOutputStream output,
+            java.util.function.BiConsumer<Long, Long> report) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) lease.publicMedia.toURL().openConnection();
         connection.setConnectTimeout(30_000);
         connection.setReadTimeout(30_000);
@@ -658,11 +700,17 @@ public final class ResourceBridge {
         }
         try {
             if (connection.getResponseCode() != 200 || String.valueOf(connection.getContentType()).startsWith("text/html")) throw ResourceFailure.invalid();
+            long contentLength = connection.getContentLengthLong();
+            Long total = contentLength > 0L ? contentLength : null;
+            long received = 0L;
+            report.accept(0L, total);
             try (InputStream input = connection.getInputStream()) {
                 byte[] buffer = new byte[64 * 1024];
                 for (int count; (count = input.read(buffer)) != -1;) {
                     if (!presentationCurrent(lease, scope, revision)) throw ResourceFailure.stale();
                     output.write(buffer, 0, count);
+                    received += count;
+                    report.accept(received, total);
                 }
             }
         } finally {
@@ -699,7 +747,11 @@ public final class ResourceBridge {
         presented = key;
         try {
             if ("save".equals(action)) {
-                saveDocument(lease, pending);
+                if (shouldSaveToGallery(lease.kind, Build.VERSION.SDK_INT)) {
+                    saveGalleryPresentation(lease, pending);
+                } else {
+                    saveDocument(lease, pending);
+                }
             } else if ("share".equals(action)) {
                 shareDocument(lease, pending);
             } else {
@@ -712,6 +764,118 @@ public final class ResourceBridge {
             if (error == null) reply.resolve(value);
             else reply.reject(messageOf(error));
         });
+    }
+
+    private void saveGalleryPresentation(Lease lease, CompletableFuture<Object> pending) {
+        if (executor.isShutdown()) {
+            finishPresentation(ResourceWebPreviewScope.unchecked(ResourceFailure.stale()));
+            return;
+        }
+        CompletableFuture.runAsync(() -> {
+            try {
+                saveToGallery(lease, () -> completion == pending && lease.current());
+            } catch (Exception error) {
+                main.post(() -> { if (completion == pending) finishPresentation(ResourceWebPreviewScope.unchecked(error)); });
+                return;
+            }
+            main.post(() -> { if (completion == pending) finishPresentation(null, completed(true)); });
+        }, executor);
+    }
+
+    private void saveToGallery(Lease lease, java.util.function.BooleanSupplier active) throws Exception {
+        if (!active.getAsBoolean()) throw ResourceFailure.stale();
+        if (!lease.file.isFile()) {
+            throw new ResourceFailure("response", isChineseLocale() ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.");
+        }
+        boolean video = "video".equals(lease.kind);
+        String mime = galleryMimeType(lease.kind, lease.mime, lease.file.getName());
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, lease.file.getName());
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                (video ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES) + "/Yuri");
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        var resolver = activity.getContentResolver();
+        Uri collection = video
+                ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+        Uri target;
+        try {
+            target = resolver.insert(collection, values);
+        } catch (RuntimeException failure) {
+            throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+        }
+        if (target == null) {
+            throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+        }
+        try {
+            copyFileToUri(lease.file, target, active);
+            if (!active.getAsBoolean()) throw ResourceFailure.stale();
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            if (resolver.update(target, done, null, null) != 1) {
+                throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+            }
+        } catch (Exception failure) {
+            deleteDestination(target);
+            if (failure instanceof RuntimeException) {
+                throw new ResourceFailure("save", isChineseLocale() ? "保存到相册失败" : "Failed to save to gallery");
+            }
+            throw failure;
+        }
+    }
+
+    static boolean shouldSaveToGallery(String kind, int sdkInt) {
+        return sdkInt >= Build.VERSION_CODES.Q && ("image".equals(kind) || "video".equals(kind));
+    }
+
+    static String galleryMimeType(String kind, String mime, String fileName) {
+        String base = normalizedMimeBase(mime);
+        if ("image".equals(kind) && base != null && base.startsWith("image/") && !"image/svg+xml".equals(base)) {
+            return base;
+        }
+        if ("video".equals(kind) && base != null && base.startsWith("video/")) {
+            return base;
+        }
+        String ext = ResourceMediaPolicy.extension(fileName == null ? "" : fileName);
+        if ("image".equals(kind)) {
+            switch (ext) {
+                case "jpg":
+                case "jpeg":
+                    return "image/jpeg";
+                case "png":
+                    return "image/png";
+                case "gif":
+                    return "image/gif";
+                case "webp":
+                    return "image/webp";
+                case "heic":
+                    return "image/heic";
+                case "heif":
+                    return "image/heif";
+                case "bmp":
+                    return "image/bmp";
+                case "tiff":
+                case "tif":
+                    return "image/tiff";
+                default:
+                    return "image/png";
+            }
+        }
+        switch (ext) {
+            case "mp4":
+            case "m4v":
+                return "video/mp4";
+            case "mov":
+                return "video/quicktime";
+            case "webm":
+                return "video/webm";
+            case "ogv":
+            case "ogg":
+                return "video/ogg";
+            default:
+                return "video/mp4";
+        }
     }
 
     private void saveDocument(Lease lease, CompletableFuture<Object> pending) {
@@ -851,14 +1015,42 @@ public final class ResourceBridge {
         root.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         if (media) {
-            LinearLayout topBar = buildMediaTopBar(key, lease, pending);
-            FrameLayout.LayoutParams barParams = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            barParams.gravity = Gravity.TOP;
-            root.addView(topBar, barParams);
+            ImageView closeButton = createMediaActionButton("close", isChineseLocale() ? "关闭" : "Close");
+            closeButton.setOnClickListener(ignored -> finishPresentation(null, completed(false)));
+            FrameLayout.LayoutParams closeParams = new FrameLayout.LayoutParams(dp(40), dp(40));
+            closeParams.gravity = Gravity.TOP | Gravity.END;
+            closeParams.topMargin = dp(8);
+            closeParams.rightMargin = dp(12);
+            root.addView(closeButton, closeParams);
+
+            MediaSaveRingDrawable saveDrawable = new MediaSaveRingDrawable();
+            FrameLayout saveHit = new FrameLayout(activity);
+            saveHit.setContentDescription(isChineseLocale() ? "保存文件" : "Save file");
+            saveHit.setFocusable(true);
+            saveHit.setClickable(true);
+            ImageView saveCircle = new ImageView(activity);
+            GradientDrawable saveBg = new GradientDrawable();
+            saveBg.setShape(GradientDrawable.OVAL);
+            saveBg.setColor(0xeb666666);
+            saveCircle.setBackground(saveBg);
+            saveCircle.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+            saveCircle.setPadding(dp(8), dp(8), dp(8), dp(8));
+            saveCircle.setImageDrawable(saveDrawable);
+            FrameLayout.LayoutParams circleParams = new FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER);
+            saveHit.addView(saveCircle, circleParams);
+            saveHit.setOnClickListener(ignored -> performMediaSave(key, lease, pending, saveHit, saveDrawable));
+
+            FrameLayout.LayoutParams saveParams = new FrameLayout.LayoutParams(dp(36), dp(36));
+            saveParams.gravity = Gravity.BOTTOM | Gravity.END;
+            saveParams.bottomMargin = dp(12);
+            saveParams.rightMargin = dp(12);
+            root.addView(saveHit, saveParams);
+
             root.setOnApplyWindowInsetsListener((view, insets) -> {
-                int top = Math.max(dp(12), topInsetOf(insets));
-                topBar.setPadding(dp(14), top, dp(12), dp(14));
+                closeParams.topMargin = topInsetOf(insets) + dp(8);
+                closeButton.setLayoutParams(closeParams);
+                saveParams.bottomMargin = bottomInsetOf(insets) + dp(12);
+                saveHit.setLayoutParams(saveParams);
                 return insets;
             });
         } else {
@@ -893,61 +1085,25 @@ public final class ResourceBridge {
         return top;
     }
 
-    private LinearLayout buildMediaTopBar(String key, Lease lease, CompletableFuture<Object> pending) {
-        LinearLayout bar = new LinearLayout(activity);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(14), dp(12), dp(12), dp(14));
-        GradientDrawable scrim = new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM, new int[] { 0xb8000000, 0x00000000 });
-        bar.setBackground(scrim);
-
-        TextView title = new TextView(activity);
-        title.setText(lease.file.getName());
-        title.setTextColor(0xffffffff);
-        title.setTextSize(15f);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titleParams.setMarginEnd(dp(10));
-        bar.addView(title, titleParams);
-
-        ProgressBar spinner = new ProgressBar(activity, null, android.R.attr.progressBarStyleSmall);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xffffffff));
-        spinner.setVisibility(View.GONE);
-        LinearLayout.LayoutParams spinnerParams = new LinearLayout.LayoutParams(dp(22), dp(22));
-        spinnerParams.setMarginEnd(dp(10));
-        bar.addView(spinner, spinnerParams);
-
-        ImageView saveButton = createMediaActionButton("save", isChineseLocale() ? "保存" : "Save");
-        ImageView shareButton = canShare() ? createMediaActionButton("share", isChineseLocale() ? "分享" : "Share") : null;
-        ImageView closeButton = createMediaActionButton("close", isChineseLocale() ? "关闭" : "Close");
-
-        saveButton.setOnClickListener(ignored -> performMediaAction(key, lease, pending, "save", saveButton, shareButton, spinner));
-        LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(dp(40), dp(40));
-        buttonParams.setMarginEnd(dp(8));
-        bar.addView(saveButton, buttonParams);
-
-        if (shareButton != null) {
-            shareButton.setOnClickListener(ignored -> performMediaAction(key, lease, pending, "share", saveButton, shareButton, spinner));
-            LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(dp(40), dp(40));
-            shareParams.setMarginEnd(dp(8));
-            bar.addView(shareButton, shareParams);
+    private static int bottomInsetOf(WindowInsets insets) {
+        if (insets == null) return 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            return insets.getInsets(WindowInsets.Type.navigationBars() | WindowInsets.Type.displayCutout()).bottom;
         }
-
-        closeButton.setOnClickListener(ignored -> finishPresentation(null, completed(false)));
-        bar.addView(closeButton, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        return bar;
+        int bottom = insets.getSystemWindowInsetBottom();
+        DisplayCutout cutout = insets.getDisplayCutout();
+        if (cutout != null) bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+        return bottom;
     }
 
     private ImageView createMediaActionButton(String icon, String label) {
         ImageView button = new ImageView(activity);
         GradientDrawable background = new GradientDrawable();
         background.setShape(GradientDrawable.OVAL);
-        background.setColor(0x66000000);
+        background.setColor(0xeb666666);
         button.setBackground(background);
         button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        button.setPadding(dp(9), dp(9), dp(9), dp(9));
+        button.setPadding(dp(10), dp(10), dp(10), dp(10));
         button.setImageDrawable(mediaIconDrawable(icon));
         button.setContentDescription(label);
         button.setFocusable(true);
@@ -955,9 +1111,10 @@ public final class ResourceBridge {
         return button;
     }
 
-    private void performMediaAction(String key, Lease lease, CompletableFuture<Object> pending, String action,
-            ImageView saveButton, ImageView shareButton, ProgressBar spinner) {
+    private void performMediaSave(String key, Lease lease, CompletableFuture<Object> pending,
+            View saveHit, MediaSaveRingDrawable drawable) {
         if (completion != pending || mediaAction != null || documentHold != null || executor.isShutdown()) return;
+        if (drawable.isSaved()) return;
         if (!lease.current()) {
             showToast(isChineseLocale() ? "Host 已切换或文件已关闭，请重新加载" : "Host changed or file closed. Please reload.");
             return;
@@ -967,30 +1124,39 @@ public final class ResourceBridge {
         int scope = generation;
         long revision;
         synchronized (this) { revision = lease.presentationRevision; }
-        saveButton.setImageDrawable(mediaIconDrawable("save"));
-        saveButton.setEnabled(false);
-        saveButton.setAlpha(0.45f);
-        if (shareButton != null) {
-            shareButton.setEnabled(false);
-            shareButton.setAlpha(0.45f);
-        }
-        spinner.setVisibility(View.VISIBLE);
+        saveHit.setEnabled(false);
+        drawable.setSaving(null);
+
+        Runnable spinTick = new Runnable() {
+            @Override
+            public void run() {
+                if (completion != pending || mediaAction != token || !drawable.isSpinning()) return;
+                drawable.advanceSpin();
+                main.postDelayed(this, 32);
+            }
+        };
+        main.postDelayed(spinTick, 32);
 
         Runnable restore = () -> {
             if (mediaAction != token) return;
             mediaAction = null;
-            saveButton.setEnabled(true);
-            saveButton.setAlpha(1f);
-            if (shareButton != null) {
-                shareButton.setEnabled(true);
-                shareButton.setAlpha(1f);
-            }
-            spinner.setVisibility(View.GONE);
+            main.removeCallbacks(spinTick);
+            saveHit.setEnabled(true);
+            drawable.setIdle();
         };
 
         CompletableFuture.runAsync(() -> {
             try {
-                if (lease.media != null || lease.publicMedia != null) materialize(key, lease, scope, revision);
+                if (lease.media != null || lease.publicMedia != null) {
+                    materialize(key, lease, scope, revision, percent -> {
+                        if (completion != pending || mediaAction != token) return;
+                        drawable.setSaving(percent);
+                    });
+                } else {
+                    main.post(() -> {
+                        if (completion == pending && mediaAction == token) drawable.setSaving(100);
+                    });
+                }
                 if (lease.contact != null) {
                     if (lease.transport == null) throw ResourceFailure.invalid();
                     lease.contact.readVerified((int) lease.contact.size, lease.transport);
@@ -1001,27 +1167,31 @@ public final class ResourceBridge {
                 if (!lease.file.isFile()) {
                     throw new ResourceFailure("response", isChineseLocale() ? "文件暂不可用，请重试" : "File is temporarily unavailable. Please try again.");
                 }
+                if (shouldSaveToGallery(lease.kind, Build.VERSION.SDK_INT)) {
+                    saveToGallery(lease, () -> completion == pending && mediaAction == token && presentationCurrent(lease, scope, revision));
+                    main.post(() -> {
+                        if (completion != pending || mediaAction != token) return;
+                        mediaAction = null;
+                        main.removeCallbacks(spinTick);
+                        saveHit.setEnabled(false);
+                        drawable.setSaved();
+                    });
+                    return;
+                }
                 main.post(() -> {
                     if (completion != pending || mediaAction != token || !presentationCurrent(lease, scope, revision)) {
                         restore.run();
                         return;
                     }
                     pausePlayerForSystemSheet();
-                    if ("save".equals(action)) {
-                        launchEmbeddedSave(lease, pending, token, scope, revision, saveButton, restore);
-                    } else {
-                        launchEmbeddedShare(lease, pending, token, restore);
-                    }
+                    launchEmbeddedSave(lease, pending, token, scope, revision, saveHit, drawable, restore);
                 });
             } catch (Exception failure) {
                 main.post(() -> {
                     if (completion != pending || mediaAction != token) return;
                     restore.run();
                     if (!isCancellationFailure(failure)) {
-                        String prefix = "save".equals(action)
-                                ? (isChineseLocale() ? "保存失败：" : "Save failed: ")
-                                : (isChineseLocale() ? "分享失败：" : "Share failed: ");
-                        showToast(prefix + messageOf(failure));
+                        showToast((isChineseLocale() ? "保存失败：" : "Save failed: ") + messageOf(failure));
                     }
                 });
             }
@@ -1040,7 +1210,7 @@ public final class ResourceBridge {
     }
 
     private void launchEmbeddedSave(Lease lease, CompletableFuture<Object> pending, Object token,
-            int scope, long revision, ImageView saveButton, Runnable restore) {
+            int scope, long revision, View saveHit, MediaSaveRingDrawable drawable, Runnable restore) {
         Intent intent = createSaveIntent(lease);
         ForegroundHold.Token hold = new ForegroundHold.Token();
         documentHold = hold;
@@ -1070,12 +1240,9 @@ public final class ResourceBridge {
                 }
                 main.post(() -> {
                     if (completion != pending || mediaAction != token) return;
-                    restore.run();
-                    saveButton.setImageDrawable(mediaIconDrawable("check"));
-                    showToast(isChineseLocale() ? "已保存到本地" : "Saved to device");
-                    main.postDelayed(() -> {
-                        if (completion == pending) saveButton.setImageDrawable(mediaIconDrawable("save"));
-                    }, 1600);
+                    mediaAction = null;
+                    saveHit.setEnabled(false);
+                    drawable.setSaved();
                 });
             }, executor);
         };
@@ -1090,30 +1257,129 @@ public final class ResourceBridge {
         }
     }
 
-    private void launchEmbeddedShare(Lease lease, CompletableFuture<Object> pending, Object token, Runnable restore) {
-        Uri uri = ResourceShareProvider.uriFor(activity, lease.file);
-        if (uri == null) {
-            restore.run();
-            showToast(isChineseLocale() ? "系统分享不可用" : "System share is unavailable");
-            return;
+    private final class MediaSaveRingDrawable extends Drawable {
+        private static final int MODE_IDLE = 0;
+        private static final int MODE_SAVING = 1;
+        private static final int MODE_SAVED = 2;
+
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF oval = new RectF();
+        private int mode = MODE_IDLE;
+        private Integer percent;
+        private float spinAngle;
+
+        MediaSaveRingDrawable() {
+            float strokeWidth = Math.max(1.8f, activity.getResources().getDisplayMetrics().density * 2.0f);
+            strokePaint.setColor(0xffffffff);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(strokeWidth);
+            strokePaint.setStrokeCap(Paint.Cap.ROUND);
+            strokePaint.setStrokeJoin(Paint.Join.ROUND);
+
+            trackPaint.setColor(0x40ffffff);
+            trackPaint.setStyle(Paint.Style.STROKE);
+            trackPaint.setStrokeWidth(strokeWidth);
+
+            fillPaint.setColor(0xffffffff);
+            fillPaint.setStyle(Paint.Style.FILL);
         }
-        Intent intent = createShareIntent(lease, uri);
-        ForegroundHold.Token hold = new ForegroundHold.Token();
-        documentHold = hold;
-        ShareRequest.pending = result -> {
-            hold.release();
-            if (documentHold == hold) documentHold = null;
-            if (completion == pending && mediaAction == token) restore.run();
-        };
-        try {
-            activity.startActivityForResult(Intent.createChooser(intent, null), ShareRequest.REQUEST_CODE);
-        } catch (RuntimeException failure) {
-            ShareRequest.pending = null;
-            hold.release();
-            if (documentHold == hold) documentHold = null;
-            restore.run();
-            showToast((isChineseLocale() ? "分享失败：" : "Share failed: ") + messageOf(failure));
+
+        boolean isSaved() { return mode == MODE_SAVED; }
+        boolean isSpinning() { return mode == MODE_SAVING && percent == null; }
+
+        void setIdle() {
+            mode = MODE_IDLE;
+            percent = null;
+            invalidateSelf();
         }
+
+        void setSaving(Integer pct) {
+            mode = MODE_SAVING;
+            percent = pct == null ? null : Math.max(0, Math.min(100, pct));
+            invalidateSelf();
+        }
+
+        void setSaved() {
+            mode = MODE_SAVED;
+            percent = 100;
+            invalidateSelf();
+        }
+
+        void advanceSpin() {
+            spinAngle = (spinAngle + 14f) % 360f;
+            invalidateSelf();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect bounds = getBounds();
+            float size = Math.min(bounds.width(), bounds.height());
+            if (size <= 0f) return;
+            float scale = size / 24f;
+            float ox = bounds.left + (bounds.width() - size) * 0.5f;
+            float oy = bounds.top + (bounds.height() - size) * 0.5f;
+
+            if (mode == MODE_SAVING) {
+                float r = 9f * scale;
+                float cx = ox + 12f * scale;
+                float cy = oy + 12f * scale;
+                oval.set(cx - r, cy - r, cx + r, cy + r);
+                canvas.drawOval(oval, trackPaint);
+                if (percent == null) {
+                    canvas.drawArc(oval, -90f + spinAngle, 90f, false, strokePaint);
+                } else if (percent > 0) {
+                    canvas.drawArc(oval, -90f, 360f * (percent / 100f), false, strokePaint);
+                }
+                return;
+            }
+
+            if (mode == MODE_SAVED) {
+                Path check = new Path();
+                check.moveTo(ox + 5.5f * scale, oy + 12.5f * scale);
+                check.lineTo(ox + 10f * scale, oy + 17f * scale);
+                check.lineTo(ox + 18.5f * scale, oy + 7.5f * scale);
+                canvas.drawPath(check, strokePaint);
+                return;
+            }
+
+            // Filled download icon matching WebView's download-2-fill.
+            Path arrow = new Path();
+            arrow.moveTo(ox + 10f * scale, oy + 3f * scale);
+            arrow.lineTo(ox + 14f * scale, oy + 3f * scale);
+            arrow.lineTo(ox + 14f * scale, oy + 9f * scale);
+            arrow.lineTo(ox + 19f * scale, oy + 9f * scale);
+            arrow.lineTo(ox + 12f * scale, oy + 16f * scale);
+            arrow.lineTo(ox + 5f * scale, oy + 9f * scale);
+            arrow.lineTo(ox + 10f * scale, oy + 9f * scale);
+            arrow.close();
+            canvas.drawPath(arrow, fillPaint);
+
+            Path tray = new Path();
+            tray.moveTo(ox + 4f * scale, oy + 12f * scale);
+            tray.lineTo(ox + 4f * scale, oy + 19f * scale);
+            tray.lineTo(ox + 20f * scale, oy + 19f * scale);
+            tray.lineTo(ox + 20f * scale, oy + 12f * scale);
+            tray.lineTo(ox + 22f * scale, oy + 12f * scale);
+            tray.lineTo(ox + 22f * scale, oy + 20.5f * scale);
+            tray.lineTo(ox + 2f * scale, oy + 20.5f * scale);
+            tray.lineTo(ox + 2f * scale, oy + 12f * scale);
+            tray.close();
+            canvas.drawPath(tray, fillPaint);
+        }
+
+        @Override public void setAlpha(int alpha) {
+            strokePaint.setAlpha(alpha);
+            trackPaint.setAlpha(Math.round(alpha * 0.25f));
+            fillPaint.setAlpha(alpha);
+        }
+        @Override public void setColorFilter(ColorFilter colorFilter) {
+            strokePaint.setColorFilter(colorFilter);
+            trackPaint.setColorFilter(colorFilter);
+            fillPaint.setColorFilter(colorFilter);
+        }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 
     private static boolean isCancellationFailure(Throwable error) {
@@ -1499,7 +1765,7 @@ public final class ResourceBridge {
         if (lease == null || !"text".equals(lease.kind) || !path.equals(lease.sourcePath)
                 || !lease.expectedHost.equals(expectedHost) || !lease.current()
                 || !ResourceMediaPolicy.isHtmlPath(lease.file.getName())) throw ResourceFailure.invalid();
-        byte[] data = readBounded(lease.file, ResourceMediaPolicy.TEXT_LIMIT);
+        byte[] data = readBounded(lease.file, ResourceWebPreviewScope.RESPONSE_LIMIT);
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("mime", lease.mime);
         result.put("data", data);
@@ -1649,7 +1915,7 @@ public final class ResourceBridge {
             Lease lease = new Lease();
             lease.file = new File(new File(folder, key), path.substring(1));
             lease.kind = ResourceMediaPolicy.kind(linked.url.getPath(), linked.mime, false, false);
-            lease.preview = "avkit";
+            lease.preview = ("audio".equals(lease.kind) || "video".equals(lease.kind)) ? "avkit" : "quicklook";
             lease.mime = linked.mime.isEmpty() ? "application/octet-stream" : linked.mime;
             lease.transport = transport;
             lease.expectedHost = request.expectedHost;
@@ -1727,8 +1993,7 @@ public final class ResourceBridge {
                 }
             }
         }
-        int limit = initialKind.equals("text") || initialKind.equals("svg")
-                ? ResourceMediaPolicy.TEXT_LIMIT : ResourceMediaPolicy.BINARY_LIMIT;
+        int limit = ResourceMediaPolicy.readLimit(request.path, initialKind);
         Double declaredSize = ResourceJson.number(metadata.get("size"));
         if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
                 && (remote != null || declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT)) {
@@ -1737,7 +2002,7 @@ public final class ResourceBridge {
                 remote != null ? remote::range : transport::readMediaRange, remote != null);
         }
         if (declaredSize != null && declaredSize > limit) {
-            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未下载文件");
+            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未下载文件");
         }
         String route = request.contact != null ? request.contact.route
                 : "/api/fs/raw?path=" + encodedPath;
@@ -1764,7 +2029,7 @@ public final class ResourceBridge {
             throw new ResourceFailure("response", "文件读取失败 (HTTP " + response.status + ")；原有预览保留，可重试");
         }
         if (response.data.length > limit) {
-            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，其他文件 25 MiB；未保存不完整文件");
+            throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未保存不完整文件");
         }
         if (response.mime.toLowerCase(java.util.Locale.ROOT).startsWith("text/html") && !ResourceMediaPolicy.isHtmlPath(path)) {
             throw new ResourceFailure("response", "Host 返回了 HTML 而非所需文件");
@@ -1805,7 +2070,7 @@ public final class ResourceBridge {
                 else result.put("previewError", "此媒体编码或容器无法由系统原生播放；可保存或分享原文件");
             }
             result.put("preview", preview);
-            if (kind.equals("text")) {
+            if (kind.equals("text") && response.data.length <= ResourceMediaPolicy.TEXT_LIMIT) {
                 String text = utf8(response.data);
                 if (text == null) throw new ResourceFailure("invalid", "文件不是有效的 UTF-8 文本，可按二进制文件导出");
                 result.put("text", text);

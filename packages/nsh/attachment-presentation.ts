@@ -2,7 +2,7 @@ import { isLikelyFileReferencePath, parseFileReference } from '../ui/src/compone
 import { isMediaSource } from '../ui/src/components/chat/video';
 import { contactDescriptorFrom, localAttachmentURI } from './attachments';
 import { record, text, type Attachment, type ChatTarget, type Row } from './model';
-import { resourceKind, resourcePath, resourceWithin } from './resources-model';
+import { resourceAbsolute, resourceKind, resourcePath, resourceWithin } from './resources-model';
 import type { RemoteRuntimeTarget } from './runtime';
 
 export type NativeMediaSource = { kind: 'inlineMedia'; name: string; mime: string; data: string } | { kind: 'publicMedia'; name: string; mime: string; url: string } | { kind: 'remoteMedia'; name: string; path: string; directory: string; target: RemoteRuntimeTarget };
@@ -13,11 +13,12 @@ const rasterMime = /^image\/(?:png|jpeg|jpg|gif|webp|avif|bmp|heic|heif)$/i, ras
 const mediaMime = /^(?:video|audio)\/[a-z\d][a-z\d.+-]*$/i, b64Re = /^[A-Za-z0-9+/]+={0,2}$/;
 const decodePath = (p: string) => { try { return decodeURIComponent(p); } catch { return p; } }, stripQuery = (s: string) => decodePath(s.split(/[?#]/, 1)[0]!);
 const isAudioVideo = (path: string, mime: string) => { const k = resourceKind(path, mime); return k === 'audio' || k === 'video'; };
+const hostUrlPath = (pathname: string) => resourcePath(decodePath(pathname).replace(/^\/(?=[a-z]:\/)/i, ''));
 const hostFsPath = (pathname: string, query: URLSearchParams, mime: string): string | undefined => {
-  if (pathname.startsWith(`${servePrefix}/`)) return resourcePath(decodePath(pathname.slice(servePrefix.length)));
+  if (pathname.startsWith(`${servePrefix}/`)) return hostUrlPath(pathname.slice(servePrefix.length));
   if (pathname !== '/api/fs/raw') return;
   const [path, ...dups] = query.getAll('path');
-  if (path?.startsWith('/') && !dups.length && isMediaSource(path, mime)) return resourcePath(path);
+  if (path && resourceAbsolute(path) && !dups.length && isMediaSource(path, mime)) return resourcePath(path);
 };
 const mediaName = (name: string, mime: string) => {
   const base = name.split(/[/\\]/).pop()?.trim() ?? '';
@@ -52,9 +53,9 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
   if (source.length <= 35 * 1024 * 1024 && rasterDataURL.test(source)) return { kind: 'direct', src: source };
   try {
     if (target.remote) return remoteMedia(source, mime, { ...target, remote: target.remote }, origin);
-    if (source.startsWith('file:')) { const url = new URL(source); return (url.hostname && url.hostname !== 'localhost') || url.search || url.hash ? UNAVAILABLE : { kind: 'file', path: resourcePath(decodePath(url.pathname)) }; }
+    if (source.startsWith('file:')) { const url = new URL(source); return (url.hostname && url.hostname !== 'localhost') || url.search || url.hash ? UNAVAILABLE : { kind: 'file', path: hostUrlPath(url.pathname) }; }
     if (source.startsWith(`${servePrefix}/`) || /^\/api\/fs\/raw(?:[?#]|$)/.test(source)) { const r = new URL(source, 'https://resource.invalid'), p = hostFsPath(r.pathname, r.searchParams, bytesMime); return p ? { kind: 'file', path: p } : UNAVAILABLE; }
-    if (source.startsWith('/') && !source.startsWith('//')) return { kind: 'file', path: resourcePath(stripQuery(source)) };
+    if (resourceAbsolute(source) && !source.startsWith('//')) return { kind: 'file', path: resourcePath(stripQuery(source)) };
     if (/^https?:/i.test(source)) {
       const url = new URL(source); if (url.username || url.password) return UNAVAILABLE;
       if (origin && url.origin === new URL(origin).origin) { const p = hostFsPath(url.pathname, url.searchParams, bytesMime); return p ? { kind: 'file', path: p } : UNAVAILABLE; }
@@ -62,7 +63,7 @@ export function nativeAttachmentSource(file: Row, target: ChatTarget, hostID: st
       const urlPath = decodePath(url.pathname);
       return isAudioVideo(urlPath, mime) ? { kind: 'publicMedia', name: mediaName(name || urlPath, mime), mime, url: url.href } : { kind: 'direct', src: source };
     }
-    if (source && target.directory.startsWith('/') && !/^[a-z][a-z\d+.-]*:|^\/\/|^#/i.test(source)) return { kind: 'file', path: resourcePath(`${target.directory}/${stripQuery(source)}`) };
+    if (source && resourceAbsolute(target.directory) && !/^[a-z][a-z\d+.-]*:|^\/\/|^#/i.test(source)) return { kind: 'file', path: resourcePath(`${target.directory}/${stripQuery(source)}`) };
   } catch { return UNAVAILABLE; }
   return UNAVAILABLE;
 }
@@ -74,11 +75,17 @@ export const nativeAttachmentVideo = (file: Row): boolean => {
   const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
   return resourceKind(stripQuery(nameOrUrl), mime) === 'video';
 };
+export const nativeAttachmentAudio = (file: Row): boolean => {
+  const mime = text(file.mime).toLowerCase();
+  if (mime.startsWith('audio/')) return true;
+  const nameOrUrl = nativeAttachmentName(file) || text(file.url) || text(file.uri) || text(record(file.source).uri);
+  return resourceKind(stripQuery(nameOrUrl), mime) === 'audio';
+};
 export function nativeMarkdownLink(value: string, target: ChatTarget, hostID: string, origin?: string): { kind: 'file'; path: string; line?: number } | { kind: 'image'; src: string } | { kind: 'external'; href: string } | NativeMediaSource | null {
   const href = value.trim(); if (!href || /^[#?]/.test(href)) return null;
   if (/^mailto:/i.test(href)) return target.remote ? null : { kind: 'external', href };
   const http = /^https?:/i.test(href), fileURL = /^file:/i.test(href), ref = http ? null : parseFileReference(href), line = ref?.line;
-  const localLoc = !http && !fileURL && line !== undefined && ref && (ref.path.startsWith('/') || isLikelyFileReferencePath(ref.path));
+  const localLoc = !http && !fileURL && line !== undefined && ref && (resourceAbsolute(ref.path) || isLikelyFileReferencePath(ref.path));
   const source = nativeAttachmentSource({ url: localLoc ? ref.path : fileURL && line !== undefined ? href.replace(/#.*$|:\d+(?:-\d+|:\d+)?$/, '') : href }, target, hostID, origin);
   if (source.kind === 'file') return { kind: 'file', path: source.path, ...(line !== undefined && line > 0 ? { line } : {}) };
   if (source.kind === 'publicMedia' || source.kind === 'inlineMedia' || source.kind === 'remoteMedia') return source;

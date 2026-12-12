@@ -39,6 +39,21 @@ beforeEach(() => {
 afterEach(() => { h.disposers.forEach(work => work()); h.cleanups.forEach(work => work()); vi.useRealTimers(); });
 async function chat() { const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush(); await chat.load(); return { state, chat }; }
 
+it('keeps one checkpoint per automatic compaction across gateway events and history refreshes in an open chat', async () => {
+  staged = null;
+  const { chat: c } = await chat();
+  for (const seq of [101, 102]) {
+    const id = `msg_original_${seq}`;
+    emit('session.compaction.started', { sessionID: 's', reason: 'auto' }, `evt_${seq}_12ab0001`);
+    rows.push({ id, type: 'compaction', status: 'running', reason: 'auto' });
+    await c.load(false, ['messages']);
+    emit('session.compaction.ended', { sessionID: 's', reason: 'auto', text: 'Summary' });
+    rows[rows.length - 1] = { ...rows.at(-1), status: 'completed', summary: 'Summary' };
+    await c.load(false, ['messages']);
+    expect(c.messages().filter(m => m.role === 'compaction').map(m => m.id)).toEqual(rows.filter(m => m.type === 'compaction').map(m => m.id));
+  }
+});
+
 it('projects live compaction into one timeline record and ignores late deltas after settlement', async () => {
   staged = null;
   const { chat: c } = await chat();

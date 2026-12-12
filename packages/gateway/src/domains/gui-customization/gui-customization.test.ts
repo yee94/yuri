@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GatewayRouter } from '../../core/router.ts';
+import { runRemoteProjectOperation } from './projects-remote.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { createSettingsStore } from '../config/settings-store.ts';
 import { createSessionIndex } from '../sessions/session-index.ts';
@@ -28,6 +29,36 @@ import {
   type RemoteHostGatewayLike,
   type SkillSessionClient,
 } from './index.ts';
+import {
+  installYuriOpenCodeSkill,
+  readScheduledTaskSkillReference,
+  readYuriGuiSkillDefinition,
+  readYuriSkillDefinition,
+  YURI_GUI_SKILL_ID,
+  YURI_SKILL_ID,
+} from './session-skill.ts';
+
+it('bounds discovery, retains host order and reports unavailable Relay pairings without leaking errors', async () => {
+  const hosts = Array.from({ length: 9 }, (_, i) => ({ id: String(i), name: `Box ${i}`, source: 'relay' }));
+  let active = 0, peak = 0;
+  const release = vi.fn();
+  const result = await runRemoteProjectOperation({
+    supported: true,
+    list: async () => ({ supported: true, hubId: 'hub', hosts, projects: [] }),
+    acquireTask: async hostId => {
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setTimeout(resolve, hostId === '0' ? 10 : 0));
+      active--;
+      if (hostId === '1') throw Object.assign(new Error('internal details'), { code: 'remote_authorization_required' });
+      return { target: { hubId: 'hub', hostId, instanceId: `i${hostId}` }, release, request: vi.fn(), json: vi.fn() };
+    },
+  }, 'remote-hosts', {});
+  expect(peak).toBe(4);
+  expect(result.complete).toBe(false);
+  expect(result.failed).toEqual([{ hostId: '1', name: 'Box 1', source: 'relay', code: 'remote_authorization_required' }]);
+  expect(result.hosts).toMatchObject(hosts.filter(h => h.id !== '1').map(h => ({ name: h.name, target: { hostId: h.id } })));
+  expect(release).toHaveBeenCalledTimes(8);
+});
 
 function runCommand(command: string, input?: unknown): Promise<{ code: number | null; stdout: string; stderr: string; value: any }> {
   return new Promise((resolve, reject) => {
@@ -430,7 +461,7 @@ describe('gui-customization session-skills', () => {
     expect(unbound.file).toContain('yuri-customization-');
     expect(unbound.projectsCommand).toBeNull();
     expect(unbound.remoteCommand).toBeNull();
-    expect(await fs.readFile(unbound.file!, 'utf8')).toContain('name: yuri-customization');
+    expect(await fs.readFile(unbound.file!, 'utf8')).toContain(`name: ${YURI_SKILL_ID}`);
     expect(await fs.readFile(path.join(path.dirname(unbound.file!), 'references/projects.md'), 'utf8')).toContain('# Projects');
 
     const skillToken = 'gateway-loopback-secret-value';
@@ -450,9 +481,48 @@ describe('gui-customization session-skills', () => {
       projectBinding: { hostOrigin: httpServer!.origin, upstreamOrigin, registrationFile },
     });
     const entry = instructions.get('ses_bound:yuri.customization');
+    expect(entry).toContain(`skill({"id":"${YURI_SKILL_ID}"})`);
+    expect(entry).not.toContain('SKILL.md');
     expect(entry).toContain('Bound project helper:');
     expect(entry).toContain('No bound SSH/Relay command is provided.');
     expect(entry).not.toContain(password);
+  });
+
+  it('installs both built-in skills in native OpenCode layout, prunes stale refs, and preserves user-owned definitions', async () => {
+    const skillsRoot = path.join(root, 'opencode', 'skills');
+    await Promise.all([installYuriOpenCodeSkill(skillsRoot), installYuriOpenCodeSkill(skillsRoot)]);
+    const opsDirectory = path.join(skillsRoot, YURI_SKILL_ID);
+    const guiDirectory = path.join(skillsRoot, YURI_GUI_SKILL_ID);
+    const [opsDef, guiDef] = await Promise.all([readYuriSkillDefinition(), readYuriGuiSkillDefinition()]);
+    expect(await fs.readFile(path.join(opsDirectory, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(opsDef.path, 'utf8'));
+    expect(await fs.readFile(path.join(opsDirectory, 'references', 'scheduled-tasks.md'), 'utf8')).toBe(await readScheduledTaskSkillReference());
+    expect(await fs.readFile(path.join(guiDirectory, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(guiDef.path, 'utf8'));
+    expect(await fs.readFile(path.join(guiDirectory, 'references', 'gui-api.md'), 'utf8')).toContain('Client support matrix');
+    expect((await fs.readdir(skillsRoot)).sort()).toEqual([YURI_SKILL_ID, YURI_GUI_SKILL_ID].sort());
+
+    // Upgrade prunes stale references and retires Yuri-managed legacy directories without touching user-owned ones.
+    const staleLegacyRef = path.join(opsDirectory, 'references', 'gui-api.md');
+    await fs.writeFile(staleLegacyRef, '# Stale legacy reference\n');
+    const legacyManagedDir = path.join(skillsRoot, 'yuri-customization');
+    await fs.mkdir(legacyManagedDir, { recursive: true });
+    await fs.writeFile(path.join(legacyManagedDir, '.yuri-managed'), 'yuri-customization\n');
+    await fs.writeFile(path.join(legacyManagedDir, 'SKILL.md'), '# Legacy managed\n');
+    await installYuriOpenCodeSkill(skillsRoot);
+    await expect(fs.access(staleLegacyRef)).rejects.toThrow();
+    await expect(fs.access(legacyManagedDir)).rejects.toThrow();
+
+    // User-owned definition for one skill (or a user-owned legacy-named directory) is preserved.
+    const userRoot = path.join(root, 'user-skills');
+    const userSkill = path.join(userRoot, YURI_SKILL_ID, 'SKILL.md');
+    const userLegacy = path.join(userRoot, 'yuri-customization', 'SKILL.md');
+    await fs.mkdir(path.dirname(userSkill), { recursive: true });
+    await fs.mkdir(path.dirname(userLegacy), { recursive: true });
+    await fs.writeFile(userSkill, '# User-maintained instructions\n');
+    await fs.writeFile(userLegacy, '# User-owned legacy name\n');
+    await expect(installYuriOpenCodeSkill(userRoot)).rejects.toThrow('already installed outside Yuri');
+    expect(await fs.readFile(userSkill, 'utf8')).toBe('# User-maintained instructions\n');
+    expect(await fs.readFile(userLegacy, 'utf8')).toBe('# User-owned legacy name\n');
+    expect(await fs.readFile(path.join(userRoot, YURI_GUI_SKILL_ID, 'SKILL.md'), 'utf8')).toBe(await fs.readFile(guiDef.path, 'utf8'));
   });
 
   it('executes staged projects.mjs end-to-end across local, workspace, lifecycle, import, and remote operations', async () => {

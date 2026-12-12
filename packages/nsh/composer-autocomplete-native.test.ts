@@ -70,11 +70,14 @@ test('slash releases keys and candidates during composition, selection, blur, Ho
   'await app.keyboard.press("mod+i");', 'await app.keyboard.press("down");',
   'expect(app.shows("id:command-suggestions")).toBe(false);', 'expect(app.texts().some(text => text.includes("fallback:down"))).toBe(true);',
   'await app.keyboard.press("mod+j");', 'await app.waitFor("id:command-model");',
-  'await app.press("id:selection");', 'await app.keyboard.press("enter");', 'expect(app.value("id:autocomplete-input")).toBe("/mo");',
+  'await app.keyboard.press("mod+shift+s");', 'expect(app.shows("id:command-suggestions")).toBe(false);',
+  'await app.keyboard.press("enter");', 'expect(app.value("id:autocomplete-input")).toBe("/mo");',
   'await app.press("id:model");', 'await app.type("id:other", "focus");', 'expect(app.shows("id:command-suggestions")).toBe(false);',
-  'await app.press("id:model");', 'await app.press("id:host");', 'await app.keyboard.press("tab");', 'expect(app.value("id:autocomplete-input")).toBe("/mo");',
-  'await app.press("id:model");', 'await app.press("id:page");', 'expect(app.shows("id:command-suggestions")).toBe(false);',
-  'await app.press("id:page");', 'await app.press("id:model");', 'await app.setLifecycle("background");',
+  'await app.press("id:model");', 'await app.waitFor("id:command-model");', 'await app.keyboard.press("mod+shift+h");',
+  'await app.keyboard.press("tab");', 'expect(app.value("id:autocomplete-input")).toBe("/mo");',
+  'await app.press("id:model");', 'await app.waitFor("id:command-model");', 'await app.keyboard.press("mod+shift+p");',
+  'expect(app.shows("id:command-suggestions")).toBe(false);',
+  'await app.keyboard.press("mod+shift+p");', 'await app.press("id:model");', 'await app.setLifecycle("background");',
   'await app.keyboard.press("enter");', 'expect(app.value("id:autocomplete-input")).toBe("/mo");', 'expect(app.shows("id:command-suggestions")).toBe(false);',
 ]), 100_000);
 test.skipIf(process.env.NSH_COMPOSER_IOS !== '1')('UIKit production glass input and both anchored candidates', () => run([

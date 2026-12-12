@@ -35,4 +35,6 @@
 
 Web 机制是完整响应非流式：12 条已完成 side turns 拼入 prompt、展示最多 50 条、loading 到最终 Markdown。cancel 结算当前 turn，可原位 retry；close 清历史/side draft。unknown、无 data、无 text、空 text、网络失败都为 failed，可重试。没有 session create/chat.send/session.command/PUT/history 写入或新后端。
 
+NSH 只对 `POST /api/session/:sessionID/generate` 取消 JS 桥和原生传输的固定回复时限。Relay 建连、隧道失联和 Host 切换仍由原有连接及租约机制处理。
+
 现有 `bindRequest`/Swift runtime.request 没有公开 AbortSignal/cancel。close/cancel/retire 只能 local abort：精确 request object 立即失权，迟到成功/失败不发布；**不能宣称取消远端模型费用或物理 HTTP**。同 owner 最多一条有发布权请求；取消后重试时原生旧 HTTP 可能仍运行。

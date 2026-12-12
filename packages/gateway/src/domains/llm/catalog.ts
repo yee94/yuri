@@ -1,4 +1,5 @@
 import { Effect, Option } from 'effect';
+import { getOrInsertComputed } from 'radashi';
 import { runAbortable } from './bridge-client.ts';
 
 /**
@@ -110,8 +111,7 @@ export function projectConnectedModels(source?: { providers?: unknown; models?: 
       acceptsImages: modelAcceptsImages(model),
     };
     models.push(entry);
-    if (!modelsByProvider.has(providerID)) modelsByProvider.set(providerID, []);
-    modelsByProvider.get(providerID)!.push({ id: modelID, name });
+    getOrInsertComputed(modelsByProvider, providerID, () => []).push({ id: modelID, name });
   }
 
   const connected: string[] = [];

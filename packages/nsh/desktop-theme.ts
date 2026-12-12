@@ -1,4 +1,5 @@
-import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
+import { colorScheme, host, platform, token, type ViewStyle } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import type { Theme } from '../ui/src/types/theme';
 import * as appearanceModule from './appearance';
@@ -32,6 +33,7 @@ export type DesktopPalette = Readonly<{
   buttonSolid: string;
   buttonSolidHover: string;
   success: string;
+  successForeground: string;
   warning: string;
   error: string;
   info: string;
@@ -174,6 +176,7 @@ export const ELECTRON_LIGHT_PALETTE: DesktopPalette = Object.freeze({
   buttonSolid: '#F4F4F4',
   buttonSolidHover: '#E8E8E8',
   success: '#198038',
+  successForeground: '#FFFFFF',
   warning: '#F1C21B',
   error: '#DA1E28',
   info: '#0043CE',
@@ -210,6 +213,7 @@ export const ELECTRON_DARK_PALETTE: DesktopPalette = Object.freeze({
   buttonSolid: '#2E2E2E',
   buttonSolidHover: '#383838',
   success: '#A3BE8C',
+  successForeground: '#000000',
   warning: '#EBCB8B',
   error: '#BF616A',
   info: '#81A1C1',
@@ -253,14 +257,21 @@ function resolveDesktopPaletteFromTheme(
     foreground,
     dark ? 0.06 : 0.07,
   );
-  const hover = normalizeDesktopColor(
-    interactive.hover,
-    desktopColorWithAlpha(foreground, dark ? 0.06 : 0.04),
-  );
-  const selection = normalizeDesktopColor(
-    interactive.selection,
-    desktopColorWithAlpha(foreground, dark ? 0.11 : 0.075),
-  );
+  // Mirror Electron cssGenerator & ELECTRON_LIGHT_PALETTE in light mode: neutral translucent
+  // foreground tints stay harmonious across warm/cool light themes (e.g. Ayu, Cursor, Gruvbox)
+  // instead of leaking raw editor hover/selection hues onto UI rows and sidebars.
+  const hover = !dark
+    ? desktopColorWithAlpha(foreground, 0.045)
+    : normalizeDesktopColor(
+        interactive.hover,
+        desktopColorWithAlpha(foreground, 0.06),
+      );
+  const selection = !dark
+    ? desktopColorWithAlpha(foreground, 0.075)
+    : normalizeDesktopColor(
+        interactive.selection,
+        desktopColorWithAlpha(foreground, 0.11),
+      );
   const rawSelectionForeground = normalizeDesktopColor(
     interactive.selectionForeground,
     dark ? '#FFFFFF' : foreground,
@@ -320,6 +331,7 @@ function resolveDesktopPaletteFromTheme(
     buttonSolid,
     buttonSolidHover,
     success: normalizeDesktopColor(status.success, base.success),
+    successForeground: normalizeDesktopColor(status.successForeground, base.successForeground),
     warning: normalizeDesktopColor(status.warning, base.warning),
     error: normalizeDesktopColor(status.error, base.error),
     info: normalizeDesktopColor(status.info, base.info),
@@ -329,14 +341,20 @@ function resolveDesktopPaletteFromTheme(
   };
 }
 
-const memoizedDesktopPalette = computed<DesktopPalette>(() => {
-  const dark = colorScheme() === 'dark';
+const desktopScheme = () => nativeAppearance.desktop?.()?.scheme() ?? colorScheme();
+const palettes = new WeakMap<Theme, DesktopPalette>();
+export function desktopPalette(): DesktopPalette {
+  const dark = desktopScheme() === 'dark';
   const expectedVariant = dark ? 'dark' : 'light';
   const base = dark ? ELECTRON_DARK_PALETTE : ELECTRON_LIGHT_PALETTE;
   const appearance = nativeAppearance.current();
   const webTheme = appearance?.webTheme?.[expectedVariant];
   if (webTheme && webTheme.metadata?.variant === expectedVariant) {
-    return resolveDesktopPaletteFromTheme(webTheme, base);
+    const cached = palettes.get(webTheme);
+    if (cached) return cached;
+    const palette = resolveDesktopPaletteFromTheme(webTheme, base);
+    palettes.set(webTheme, palette);
+    return palette;
   }
   const builtInTheme = tryResolveBuiltInNativeTheme(
     appearance?.themeIDs?.[expectedVariant],
@@ -370,10 +388,6 @@ const memoizedDesktopPalette = computed<DesktopPalette>(() => {
     info: syncedInfo,
     warning: syncedWarning,
   };
-});
-
-export function desktopPalette(): DesktopPalette {
-  return memoizedDesktopPalette();
 }
 
 const isMacDesktop = () => platform?.os === 'macos';
@@ -405,9 +419,23 @@ export function desktopStageSurfaceColor(): string {
   return desktopPalette().background;
 }
 
-/** Opaque base color matching `desktopStageSurfaceColor()` for smooth top/bottom gradient scrims. */
 export function desktopStageOpaqueColor(): string {
-  return desktopPalette().background;
+  const { background, dark } = desktopPalette();
+  const base = dark ? ELECTRON_DARK_PALETTE.background : ELECTRON_LIGHT_PALETTE.background;
+  return background === 'transparent' ? base : compositeOverOpaque(background, base);
+}
+
+const windowsGlassOpacity = { popover: 0.74, toolbar: 0.8, pill: 0.82, modal: 0.88, inspector: 0.88 };
+
+function windowsGlassFill(surface: keyof typeof windowsGlassOpacity, state: 'rest' | 'hover' | 'active' = 'rest'): string {
+  const p = desktopPalette();
+  const stage = desktopStageOpaqueColor();
+  const base = parseColorRgba(p.elevated) ? compositeOverOpaque(p.elevated, stage) : stage;
+  const fill = state === 'rest' ? base : compositeOverOpaque(
+    state === 'active' ? desktopGlassActiveFill() : desktopGlassHoverFill(), base,
+  );
+  // Older hosts draw menus in separate windows without the underlying pixels.
+  return desktopColorWithAlpha(fill, host.params.inWindowOverlays === true ? windowsGlassOpacity[surface] : 0.98);
 }
 
 /**
@@ -417,10 +445,10 @@ export function desktopStageOpaqueColor(): string {
  * `clear` glass with a whisper-thin rim and clean ambient lift (avoiding muddy grey scrims).
  */
 export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
@@ -428,7 +456,7 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
           backgroundColor: 'transparent',
           glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
           backdropFilter: 'blur(28px) saturate(1.5)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
@@ -438,8 +466,9 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.90)',
-          backdropFilter: 'blur(24px) saturate(1.4)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('popover')
+            : dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.74)',
+          backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(24px) saturate(1.4)',
           boxShadow: dark
             ? '0 16px 40px rgba(0, 0, 0, 0.42)'
             : '0 12px 32px rgba(0, 0, 0, 0.12)',
@@ -468,10 +497,10 @@ export const DESKTOP_GLASS_POPOVER_FADE_CLASS = 'opacity-0' as const;
  * Slightly higher tint density than popovers so dense text remains effortlessly legible.
  */
 export function desktopGlassModalStyle(radius = 20): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
@@ -489,29 +518,38 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
-          backdropFilter: 'blur(32px) saturate(1.4)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('modal')
+            : dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
+          backdropFilter: platform.os === 'windows' ? 'none' : 'blur(32px) saturate(1.4)',
           boxShadow: dark
             ? '0 24px 60px rgba(0, 0, 0, 0.48)'
             : '0 20px 52px rgba(0, 0, 0, 0.16)',
         };
 }
 
+// Sample the workspace before the animated card subtree, once per modal.
+export function desktopModalBackdropStyle(dark: boolean): ViewStyle {
+  return {
+    backgroundColor: dark ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
+    ...(platform.os === 'windows' ? { backdropFilter: 'blur(12px)' } : {}),
+  };
+}
+
 /**
  * Native macOS 26 Liquid Glass pill surface (Toasts, Floating Bot Header/Composer, Jump-to-Bottom).
  */
 export function desktopGlassPillStyle(radius = 999): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return platform.os === 'android'
     ? { borderRadius: radius }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderWidth: dark ? 0 : 0.5,
           ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.055)' } : {}),
           backgroundColor: 'transparent',
           glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.92)' } : {}),
+          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
           backdropFilter: 'blur(22px) saturate(1.5)',
           boxShadow: dark
             ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
@@ -521,8 +559,9 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.92)',
-          backdropFilter: 'blur(20px)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('pill')
+            : dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.74)',
+          backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)',
           boxShadow: dark
             ? '0 8px 24px rgba(0, 0, 0, 0.34)'
             : '0 6px 20px rgba(0, 0, 0, 0.10)',
@@ -531,27 +570,27 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
 
 /** Whisper-thin hairline divider color for inside glass containers (never harsh 1px wireframe grey). */
 export function desktopGlassDividerColor(): string {
-  return colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.06)';
+  return desktopScheme() === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.06)';
 }
 
 /** Borderless frosted inset surface for search inputs and nested pills inside glass overlays. */
 export function desktopGlassInsetFill(): string {
-  return colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.065)' : 'rgba(0, 0, 0, 0.045)';
+  return desktopScheme() === 'dark' ? 'rgba(255, 255, 255, 0.065)' : 'rgba(0, 0, 0, 0.045)';
 }
 
 /** Borderless luminous selection/highlight fill inside glass lists (no boxed border around active rows). */
 export function desktopGlassActiveFill(): string {
-  return colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.075)';
+  return desktopScheme() === 'dark' ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.075)';
 }
 
 /** Subtle hover fill inside glass lists. */
 export function desktopGlassHoverFill(): string {
-  return colorScheme() === 'dark' ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.045)';
+  return desktopScheme() === 'dark' ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.045)';
 }
 
 /** Borderless frosted keyboard shortcut pill (replaces harsh 1px boxed kbd chips). */
 export function desktopGlassKbdStyle(): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return {
     borderWidth: 0,
     borderRadius: 5,
@@ -567,7 +606,7 @@ export function desktopGlassKbdStyle(): ViewStyle {
  * wireframe borders, with a crisp frosted glass fallback on Windows and zero blur on Android.
  */
 export function desktopGlassCardStyle(radius = 22): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return platform.os === 'android'
     ? {
         borderRadius: radius,
@@ -594,7 +633,7 @@ export function desktopGlassCardStyle(radius = 22): ViewStyle {
  * Floating translucent capsule track for desktop Liquid Glass segmented controls.
  */
 export function desktopGlassSegmentTrackStyle(radius = 999): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return {
     borderRadius: radius,
     borderWidth: 0.5,
@@ -612,7 +651,7 @@ export function desktopGlassSegmentTrackStyle(radius = 999): ViewStyle {
  * Deliberately avoids nesting `NSGlassEffectView` inside glass cards so contrast stays razor-sharp.
  */
 export function desktopGlassSegmentThumbStyle(radius = 999): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return {
     borderRadius: radius,
     borderWidth: 0.5,
@@ -652,7 +691,7 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
  */
 export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   const p = desktopPalette();
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -695,7 +734,7 @@ export function desktopGlassToolbarCapsuleStyle(
 ): ViewStyle {
   const p = desktopPalette();
   const active = options?.active === true;
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -720,12 +759,12 @@ export function desktopGlassToolbarCapsuleStyle(
   return {
     borderRadius: radius,
     borderWidth: 0,
-    backgroundColor: active
+    backgroundColor: platform.os === 'windows' ? windowsGlassFill('toolbar', active ? 'active' : 'rest') : active
       ? desktopGlassActiveFill()
       : p.dark
         ? 'rgba(34, 34, 38, 0.86)'
         : 'rgba(255, 255, 255, 0.88)',
-    backdropFilter: 'blur(20px)',
+    backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)',
     ...(platform.os === 'android'
       ? {}
       : {
@@ -738,8 +777,9 @@ export function desktopGlassToolbarCapsuleStyle(
 
 /** Hover style for native Liquid Glass capsules (modulates `glassTintColor` on macOS without painting flat gray). */
 export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle {
-  const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
+  if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', active ? 'active' : 'hover') };
+  const dark = desktopScheme() === 'dark';
+  if (hasMacGlass()) {
     return {
       glassTintColor: dark
         ? active
@@ -755,8 +795,9 @@ export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle 
 
 /** Press/active style for native Liquid Glass capsules (keeps native `NSGlassEffectView` intact). */
 export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
-  const dark = colorScheme() === 'dark';
-  if (isMacDesktop()) {
+  if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', 'active'), transform: [{ scale: 0.97 }] };
+  const dark = desktopScheme() === 'dark';
+  if (hasMacGlass()) {
     return {
       glassEffect: 'regular',
       glassTintColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.54)',
@@ -771,7 +812,7 @@ export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
  * and engaged controls inside glass toolbar capsules (replaces flat gray `backgroundColor` blocks).
  */
 export function desktopGlassSelectionStyle(selected: boolean, radius = 10): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   if (!selected) {
     return {
       borderRadius: radius,
@@ -779,7 +820,7 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
       backgroundColor: 'transparent',
     };
   }
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -799,9 +840,9 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
 /**
  * Floating macOS 26 Liquid Glass composer card for active chat and new-session draft.
  */
-export function desktopGlassComposerStyle(radius = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
+export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
   const p = desktopPalette();
-  if (isMacDesktop()) {
+  if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
@@ -1019,7 +1060,7 @@ export function desktopIconButtonStyle(
       alignItems: 'center',
       justifyContent: 'center',
     };
-    if (isMacDesktop()) {
+    if (hasMacGlass()) {
       return {
         ...circleBase,
         borderWidth: 0,
@@ -1045,12 +1086,12 @@ export function desktopIconButtonStyle(
       ...DESKTOP_CONTROL_TRANSITION,
       borderWidth: 0.5,
       borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)',
-      backgroundColor: active
+      backgroundColor: platform.os === 'windows' ? windowsGlassFill('toolbar', active ? 'active' : 'rest') : active
         ? desktopGlassActiveFill()
         : dark
           ? 'rgba(255, 255, 255, 0.08)'
           : 'rgba(255, 255, 255, 0.88)',
-      backdropFilter: 'blur(20px)',
+      ...(isMacDesktop() ? {} : { backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)' }),
       ...(platform.os === 'android'
         ? {}
         : {
@@ -1103,10 +1144,11 @@ export function desktopIconButtonHoverStyle(
   variant: 'ghost' | 'secondary' | 'solid' | 'glass' = 'ghost',
   options?: { active?: boolean },
 ): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   const active = options?.active === true;
   if (variant === 'glass') {
-    if (isMacDesktop()) {
+    if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', active ? 'active' : 'hover') };
+    if (hasMacGlass()) {
       return {
         glassTintColor: dark
           ? active
@@ -1136,7 +1178,7 @@ export function desktopIconButtonHoverStyle(
  * matching `DesktopSettingsWindow` and `DesktopAssistantsView` floating panels.
  */
 export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
-  const dark = colorScheme() === 'dark';
+  const dark = desktopScheme() === 'dark';
   return platform.os === 'android'
     ? {
         borderRadius: radius,
@@ -1144,7 +1186,7 @@ export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
         borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.07)',
         backgroundColor: dark ? '#202024' : '#FFFFFF',
       }
-    : isMacDesktop()
+    : hasMacGlass()
       ? {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
@@ -1160,7 +1202,8 @@ export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
           borderRadius: radius,
           borderWidth: 0.5,
           borderColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
-          backgroundColor: dark ? 'rgba(26, 26, 30, 0.94)' : 'rgba(252, 252, 254, 0.95)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('inspector')
+            : dark ? 'rgba(26, 26, 30, 0.94)' : 'rgba(252, 252, 254, 0.95)',
           backdropFilter: 'blur(28px) saturate(1.4)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.42)'
@@ -1203,54 +1246,11 @@ function tryResolveBuiltInNativeTheme(
   }
 }
 
-function tryPersistDesktopAppearanceMode(
-  mode: DesktopThemeMode,
-  onSettled?: (committed: boolean) => void,
-): boolean {
-  try {
-    const fn = (appearanceModule as {
-      persistDesktopAppearanceMode?: (
-        next: DesktopThemeMode,
-        done?: (committed: boolean) => void,
-      ) => boolean;
-    }).persistDesktopAppearanceMode;
-    return typeof fn === 'function' ? fn(mode, onSettled) : false;
-  } catch {
-    return false;
-  }
-}
-
-let pendingDesktopThemeMode: DesktopThemeMode | null = null;
-let localDesktopThemeMode: DesktopThemeMode | null = null;
-
-/** Current desktop theme mode aligned with Electron (`light` | `dark` | `system`). */
-function getDesktopThemeMode(): DesktopThemeMode {
-  return pendingDesktopThemeMode ?? nativeAppearance.current()?.mode ?? localDesktopThemeMode ?? 'system';
-}
-
-/**
- * Cycles desktop theme mode (`light` → `dark` → `system`, matching Electron `cycle_theme`),
- * applies `setColorScheme` immediately for zero-latency UI response, and persists the
- * canonical mode to Host settings so `NativeAppearanceSync` and Settings stay in sync.
- */
 export function cycleDesktopTheme(): DesktopThemeMode {
-  const current = getDesktopThemeMode();
-  const next: DesktopThemeMode =
-    current === 'light' ? 'dark' : current === 'dark' ? 'system' : 'light';
-  pendingDesktopThemeMode = next;
-  localDesktopThemeMode = next;
-  setColorScheme(next);
-  const persisting = tryPersistDesktopAppearanceMode(next, committed => {
-    if (pendingDesktopThemeMode === next) {
-      pendingDesktopThemeMode = null;
-      if (!committed) {
-        localDesktopThemeMode = nativeAppearance.current()?.mode ?? null;
-      }
-    }
-  });
-  if (!persisting) {
-    pendingDesktopThemeMode = null;
-  }
+  const owner = nativeAppearance.desktop?.();
+  const current = owner?.mode() ?? 'system';
+  const next = current === 'light' ? 'dark' : current === 'dark' ? 'system' : 'light';
+  if (owner) void owner.saveMode(next, () => true).catch(() => owner.error.set('Desktop appearance update failed'));
   return next;
 }
 
@@ -1270,7 +1270,9 @@ export const DESKTOP_GEOMETRY = Object.freeze({
   bottomTerminalMinHeight: 180,
   bottomTerminalMaxHeight: 640,
   chatMaxWidth: 800,
+  chatLargeMaxWidth: 960,
   chatWideMaxWidth: 1024,
+  chatLargeWideMaxWidth: 1152,
   composerRadius: 24,
   controlRadius: 10,
   workspaceCardRadius: 12,

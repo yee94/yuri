@@ -71,6 +71,7 @@ const resetLabels: Readonly<Partial<Record<string, I18nKey>>> = {
 };
 
 export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & { active?: boolean; clearHistoryCache?: () => Promise<void> }) {
+  const desktop = nativeAppearance.desktop?.();
   const state = settingsPageLifetime(() => props.active !== false && lifecycle() === 'active');
   // This is the page's mirror of the authorized durable receipt owner, never
   // the replaceable operation lane. No GET can certify an unknown PUT.
@@ -116,7 +117,11 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   const brandTransportID = app.connection()?.transportID ?? null;
   const brand = useLocalOwner<SidebarBrandPreference>((op, set) => {
     const tid = app.connection()?.transportID;
-    return !op.scope || !brandTransportID || tid !== brandTransportID ? null : localCompatibilityPreferences.openSidebarBrand({ transportID: brandTransportID, expectedHost: op.scope, current: () => pageAlive && op.current(), currentHost: app.runtimeScope, currentTransportID: () => app.connection()?.transportID ?? null }, set);
+    return !op.scope || !brandTransportID || tid !== brandTransportID ? null : localCompatibilityPreferences.openSidebarBrand({
+      windowId: desktop?.windowId, transportID: brandTransportID, expectedHost: op.scope, current: () => pageAlive && op.current(),
+      currentHost: desktop?.currentHost ?? app.runtimeScope,
+      currentTransportID: desktop?.currentTransportID ?? (() => app.connection()?.transportID ?? null),
+    }, set);
   }, () => { app.connection()?.transportID; });
   const ios = useLocalOwner<IosNativeUiPreference>((op, set) => localCompatibilityPreferences.openIosNativeUi({ current: () => pageAlive && op.current(), changed: set }));
 
@@ -163,7 +168,10 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     } finally { if (saveFlag && s.operationSaving() === op) setS('operationSaving', null); }
   }
 
-  const initial = (key: string) => key === 'sidebarBrandName' ? brand.value()?.sidebarBrandName : key === 'iosNativeUiEnabled' ? ios.value()?.iosNativeUiEnabled : isDeviceAppearancePreference(key) ? deviceAppearance()?.[key] : isDeviceChatPreference(key) ? deviceChatPreferences()?.[key] : s.settings()[key] ?? fields.find(f => f.key === key)?.initial;
+  const initial = (key: string) => {
+    if (desktop?.owns(key)) return desktop.preferences()[key] ?? (isDeviceFontSize(key) ? deviceAppearance()?.[key] : fields.find(f => f.key === key)?.initial);
+    return key === 'sidebarBrandName' ? brand.value()?.sidebarBrandName : key === 'iosNativeUiEnabled' ? ios.value()?.iosNativeUiEnabled : isDeviceAppearancePreference(key) ? deviceAppearance()?.[key] : isDeviceChatPreference(key) ? deviceChatPreferences()?.[key] : s.settings()[key] ?? fields.find(f => f.key === key)?.initial;
+  };
   const value = (key: string) => key in s.changes() ? s.changes()[key] : initial(key);
   const pruneChanges = (keys: Iterable<string>, expected?: Record<string, number>) => {
     const retained = { ...s.changes() };
@@ -247,10 +255,10 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     if (!op.current()) return;
     if (receipt?.acknowledged && !settingsPreferenceReadbackMatches(receipt.patch, confirmed)) throw new Error(t('settings.preferences.native.notApplied'));
     setS('settings', confirmed); state.ready.set(true);
-    await refreshNativeAppearance(receipt?.acknowledged ? () => op.current() && s.pending() === receipt && journal === captured && captured?.current() === true : undefined);
+    await (desktop?.refresh ?? refreshNativeAppearance)(receipt?.acknowledged ? () => op.current() && s.pending() === receipt && journal === captured && captured?.current() === true : undefined);
     if (!op.current()) return;
     // Appearance reports failures through its signal as well as rejected calls.
-    if (nativeAppearance.error()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
+    if ((desktop ?? nativeAppearance).error()) throw new Error(t('chat.chatInput.toast.reloadFailed'));
     if (receipt && !receipt.acknowledged) throw new Error(t('settings.github.native.unknown'));
     if (s.pending() !== receipt) return;
     if (receipt) {
@@ -267,7 +275,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     if (notify) { state.notice.set(t('filesView.editor.saved')); showSaved(); }
   }
   const retryRefresh = () => perform(async op => { await restoreReceipt(true); await refreshCommitted(op); }, state.operation(), true);
-  const retryAppearance = () => perform(async op => { await refreshNativeAppearance(); if (op.current() && nativeAppearance.error()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void retryAppearance(); }); });
+  const retryAppearance = () => perform(async op => { await (desktop?.refresh ?? refreshNativeAppearance)(); if (op.current() && (desktop ?? nativeAppearance).error()) notifyError(t('chat.chatInput.toast.reloadFailed'), () => { void retryAppearance(); }); });
 
   async function dispatchPreferences(op: SettingsOperation, patch: Row, submitted: Row = {}): Promise<Row> {
     if (s.pending()) throw new Error(t('settings.github.native.unknown'));
@@ -394,7 +402,18 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         if ('sidebarBrandName' in snapshot && (!brand.owner()?.snapshot() || typeof snapshot.sidebarBrandName !== 'string')) throw new Error('sidebarBrandName');
         patch = !hostAdmitted || s.pending() ? {} : settingsPreferencePatch(Object.fromEntries(Object.entries(snapshot).filter(([k]) => k !== 'sidebarBrandName' && k !== 'iosNativeUiEnabled' && !isDeviceChatPreference(k) && !isDeviceAppearancePreference(k))));
       } catch (failure) { throw new Error(validationMessage(fields.find(item => item.key === (failure instanceof Error ? failure.message : '')))); }
+      if (desktop) {
+        const visual = Object.fromEntries(Object.entries({ ...patch, ...deviceValues }).filter(([key]) => desktop.owns(key)));
+        const keys = Object.keys(visual);
+        if (keys.length) {
+          await desktop.save(visual, lane.current);
+          if (!lane.current()) return;
+          pruneChanges(keys, submittedEdits);
+          for (const key of keys) delete patch[key];
+        }
+      }
       for (const key of ['codeFontSize', 'editorFontSize', 'fileEditorKeymap'] as const) {
+        if (desktop?.owns(key)) continue;
         if (deviceValues[key] === undefined) continue;
         setS('codeSaveBusy', true);
         try { if (key === 'fileEditorKeymap') await saveDeviceFileEditorKeymap(deviceValues[key]!); else await (key === 'codeFontSize' ? saveDeviceCodeFontSize : saveDeviceEditorFontSize)(deviceValues[key]!); }
@@ -416,7 +435,7 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         pruneChanges([key], submittedEdits); return true;
       };
       if (!await saveCompat('iosNativeUiEnabled', ios.owner, typeof snapshot.iosNativeUiEnabled === 'boolean' ? { iosNativeUiEnabled: snapshot.iosNativeUiEnabled } : null)) return;
-      if (!await saveCompat('sidebarBrandName', brand.owner, typeof snapshot.sidebarBrandName === 'string' ? { sidebarBrandName: snapshot.sidebarBrandName } : null, () => app.connection()?.transportID === brandTransportID)) return;
+      if (!await saveCompat('sidebarBrandName', brand.owner, typeof snapshot.sidebarBrandName === 'string' ? { sidebarBrandName: snapshot.sidebarBrandName } : null, () => (desktop ? desktop.currentTransportID() : app.connection()?.transportID) === brandTransportID)) return;
       if (!hostAdmitted) { showSaved(); return; }
       if (savingOperation === capturedSave) { setS('preferenceSaveBusy', false); savingOperation = null; }
       if (s.pending()) { await refreshCommitted(lane); return; }
@@ -431,10 +450,15 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
   const themeItems = (variant: 'light' | 'dark') => [...new Map([...themes, ...s.customThemes()].map(theme => [theme.metadata.id, theme])).values()]
     .filter(theme => theme.metadata.variant === variant).sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
     .map(({ metadata }) => { const suffix = variant === 'light' ? ' Light' : ' Dark'; return { value: metadata.id, title: metadata.name.endsWith(suffix) ? metadata.name.slice(0, -suffix.length) : metadata.name }; });
-  const themeValue = (variant: 'light' | 'dark') => nativeAppearance.current()?.themeIDs[variant] || text(s.settings()[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);
+  const themeValue = (variant: 'light' | 'dark') => nativeAppearance.current()?.themeIDs[variant] || text((desktop ? desktop.preferences() : s.settings())[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);
   const selectTheme = (variant: 'light' | 'dark', id: string, op: SettingsOperation | null = state.operation()) => !op?.current() || disabled() ? Promise.resolve() : perform(async lane => {
     if (s.pending()) { await refreshCommitted(lane); return; }
     if (!themeItems(variant).some(i => i.value === id)) return;
+    if (desktop) {
+      await desktop.save({ [variant === 'light' ? 'lightThemeId' : 'darkThemeId']: id }, lane.current);
+      if (lane.current()) showSaved();
+      return;
+    }
     const cur = settingsObject(await lane.request('/api/config/settings'));
     if (!lane.current()) return;
     await writePreferences(lane, { [variant === 'light' ? 'lightThemeId' : 'darkThemeId']: id, ...(nativeAppearanceModeFromSettings(cur) === variant ? { themeId: id, themeVariant: variant } : {}) });
@@ -443,6 +467,11 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     if ((next !== 'system' && next !== 'light' && next !== 'dark')) return;
     if (s.pending()) { await refreshCommitted(lane); return; }
     try {
+      if (desktop) {
+        await desktop.saveMode(next, lane.current);
+        if (lane.current()) showSaved();
+        return;
+      }
       await saveNativeAppearanceMode(next, lane.current, (p, m, b) => p === '/api/config/settings' && m?.toUpperCase() === 'PUT' ? dispatchPreferences(lane, settingsObject(b)) : lane.request(p, m, b));
     } catch (failure) { if (s.pending() && !s.pendingUnsent() && !s.pending()!.acknowledged) throw new Error(t('settings.github.native.unknown')); throw failure; }
     if (lane.current() && s.pending()) await refreshCommitted(lane);
@@ -515,11 +544,21 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
         </> : undefined}>
         <Each of={visibleRows(group())} key={id => id}>{(id, index) => <SettingsTarget id={id()} target={props.target} onReveal={node => { void navigation.reveal(node); }}>
           <If when={id() === 'appearance.theme-mode'}><SettingsRow label={t('settings.yuri.visual.field.themeMode')}>
-            <SettingsPreferenceSegments label={t('settings.yuri.visual.field.themeMode')} value={nativeAppearance.current()?.mode ?? nativeAppearanceModeFromSettings(s.settings())} disabled={disabled() || nativeAppearance.saving()} items={themeModeItems()} testID="settings-theme-mode" onChange={next => { void selectThemeMode(next); }} />
+            <SettingsPreferenceSegments label={t('settings.yuri.visual.field.themeMode')} value={desktop?.mode() ?? nativeAppearance.current()?.mode ?? nativeAppearanceModeFromSettings(s.settings())} disabled={disabled() || nativeAppearance.saving()} items={themeModeItems()} testID="settings-theme-mode" onChange={next => { void selectThemeMode(next); }} />
           </SettingsRow></If>
           <If when={id() === 'appearance.language'}><SettingsRow label={t('settings.appearance.language.label')} description={t('settings.appearance.language.description')}>
             <SettingsSelect label={t('settings.appearance.language.select')} value={language()} items={Object.entries(languageLabelKeys).map(([val, k]) => ({ value: val, title: t(k) }))} disabled={disabled()}
-              onChange={next => { if (disabled() || next === language()) return; void perform(async op => { await Storage.setItem('language', next); if (op.current()) { language.set(next); showSaved(); } }, state.operation(), true); }} />
+              onChange={next => {
+                if (disabled() || next === language()) return;
+                void perform(async op => {
+                  if (desktop) await desktop.save({ language: next }, op.current);
+                  else {
+                    await Storage.setItem('language', next);
+                    if (op.current()) language.set(next);
+                  }
+                  if (op.current()) showSaved();
+                }, state.operation(), true);
+              }} />
           </SettingsRow></If>
           <Each of={(['light', 'dark'] as const).filter(v => id() === `appearance.${v}-theme`)}>{variant => <SettingsRow separated label={t(variant() === 'light' ? 'settings.yuri.visual.field.lightTheme' : 'settings.yuri.visual.field.darkTheme')}>
             <SettingsSelect testID={`settings-theme-${variant()}`} searchable label={t(variant() === 'light' ? 'settings.yuri.visual.field.selectLightThemeAria' : 'settings.yuri.visual.field.selectDarkThemeAria')} value={themeValue(variant())} items={themeItems(variant())} disabled={disabled() || s.themeBusy() || nativeAppearance.saving()} onChange={next => { void selectTheme(variant(), next); }} />

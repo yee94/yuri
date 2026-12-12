@@ -5,7 +5,7 @@ import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
 import { NativeConfirmDialogHost } from './confirm-dialog';
-import { desktopGlassModalStyle, stripDesktopSurfaceClasses } from './desktop-theme';
+import { desktopGlassModalStyle, desktopModalBackdropStyle, stripDesktopSurfaceClasses } from './desktop-theme';
 import { t } from './i18n';
 
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
@@ -131,9 +131,7 @@ function DesktopDialogSheet(props: NativeSheetProps) {
       onClose={props.onClose}
       onCancel={props.onCancel}
       onOpenChange={handleOpenChange}
-      backdropStyle={{
-        backgroundColor: dark() ? 'rgba(0, 0, 0, 0.36)' : 'rgba(0, 0, 0, 0.20)',
-      }}
+      backdropStyle={desktopModalBackdropStyle(dark())}
       style={{
         flex: 1,
         alignItems: 'center',

@@ -18,8 +18,13 @@ test('actual NSH engine bundles the shared pure theme graph and applies Host typ
         'await app.waitFor("text:dark");',
         'expect(app.spanStyle("text:Native user body").fontSize).toBe(18);',
         'expect(app.spanStyle("text:Native code body").fontSize).toBe(13);',
-        'expect(app.spanStyle("text:Native user body").color).toBe("#cecdc3ff");',
-        'expect(app.spanStyle("text:Native assistant body").color).toBe("#cecdc3ff");',
+        'expect(app.spanStyle("text:Native user body").color).toBe("#dededeff");',
+        'expect(app.spanStyle("text:Native assistant body").color).toBe("#dededeff");',
+        'expect(app.spanStyle("text:Native assistant body").fontSize).toBe(18);',
+        'expect(app.spanStyle("text:inline-para").fontSize).toBe(18);',
+        'expect(app.spanStyle("text:inline-ul").fontSize).toBe(18);',
+        'expect(app.spanStyle("text:inline-ol").fontSize).toBe(18);',
+        'expect(app.spanStyle("text:fenced-code").fontSize).toBe(13);',
       ].join('\n'),
     });
     expect(result.error, result.stderr + result.stdout).toBeUndefined();

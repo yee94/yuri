@@ -1,3 +1,4 @@
+import { unique } from 'radashi';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import type { PluginRuntimeInfo } from '../ui/src/lib/opencode/plugin-runtime-types';
 import { configEntryRuntimeTarget, findRuntimeMatches, pluginFileRuntimeTarget, resolveEffectivePluginVersion, resolveLoadState, resolveUpdateFlag, type PluginRuntimeTarget } from '../ui/src/components/sections/plugins/pluginLoadState';
@@ -42,11 +43,11 @@ export async function readNativePluginRegistry(send: SettingsRequest, spec: stri
 }
 
 export async function readNativePluginRegistries(send: SettingsRequest, specs: readonly string[], directory?: string, refresh = false): Promise<Record<string, Row>> {
-  const unique = [...new Set(specs.map(s => s.trim()).filter(Boolean))];
-  if (!unique.length) return {};
+  const deduped = unique(specs.map(s => s.trim()).filter(Boolean));
+  if (!deduped.length) return {};
   const result: Record<string, Row> = {}, chunks: string[][] = [];
   let batch: string[] = [], length = 0;
-  for (const spec of unique) {
+  for (const spec of deduped) {
     const encoded = encodeURIComponent(spec), nextLength = batch.length ? length + 1 + encoded.length : encoded.length;
     if (batch.length && nextLength > 1500) { chunks.push(batch); batch = [spec]; length = encoded.length; }
     else { batch.push(spec); length = nextLength; }

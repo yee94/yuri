@@ -26,7 +26,7 @@ enum ComposerInlineChipPlan {
         let chips: [Chip]
     }
 
-    static let kinds: Set<String> = ["file", "directory", "agent", "skill", "session", "attachment"]
+    static let kinds: Set<String> = ["file", "directory", "agent", "skill", "session", "attachment", "paste"]
     static let icons: Set<String> = ["file", "folder", "ai-agent", "book-open", "chat-thread", "file-image", "attachment-2"]
     private static let hex = try! NSRegularExpression(pattern: "^#(?:[0-9a-fA-F]{6})$")
     private static let avatarKeyPattern = try! NSRegularExpression(pattern: "^[a-zA-Z0-9:#._-]{1,80}$")

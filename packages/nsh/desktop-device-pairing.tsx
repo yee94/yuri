@@ -24,6 +24,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createInterval, createScopeLane, createStore } from './kit';
 import { record, text } from './model';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { SettingsSwitch } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { app } from './state';
@@ -35,7 +36,7 @@ import {
   desktopCloseButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopShowToast } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
@@ -259,29 +260,6 @@ export function DesktopConnectedDevicesSection(props: {
           {t('settings.remoteInstances.clientAuth.title')}
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <Button
-            testID="desktop-devices-import-link"
-            style={desktopButtonStyle('secondary', 'sm')}
-            hoverStyle={desktopButtonHoverStyle('secondary')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={props.onImportLink}
-          >
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteInstances.direct.import.action')}
-            </Text>
-          </Button>
-          <Button
-            testID="desktop-devices-add-button"
-            style={desktopButtonStyle('solid', 'sm')}
-            hoverStyle={desktopButtonHoverStyle('solid')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={props.onAddDevice}
-          >
-            <Icon name="add" size={14} color={p().foreground} />
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteInstances.clientAuth.actions.addDevice')}
-            </Text>
-          </Button>
           <If when={revokedCount() > 0}>
             <Button
               testID="desktop-devices-clear-revoked"
@@ -294,11 +272,34 @@ export function DesktopConnectedDevicesSection(props: {
               activeStyle={st.purging() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => { void purgeRevoked(); }}
             >
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>
+              <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
                 {t('settings.remoteInstances.clientAuth.actions.clearRevoked')}
               </Text>
             </Button>
           </If>
+          <Button
+            testID="desktop-devices-import-link"
+            style={desktopButtonStyle('secondary', 'sm')}
+            hoverStyle={desktopButtonHoverStyle('secondary')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={props.onImportLink}
+          >
+            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+              {t('settings.remoteInstances.direct.import.action')}
+            </Text>
+          </Button>
+          <Button
+            testID="desktop-devices-add-button"
+            style={desktopButtonStyle('solid', 'sm')}
+            hoverStyle={desktopButtonHoverStyle('solid')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={props.onAddDevice}
+          >
+            <Icon name="add" size={13} color={p().foreground} />
+            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+              {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+            </Text>
+          </Button>
         </View>
       </View>
 
@@ -515,43 +516,43 @@ export function DesktopConnectedDevicesSection(props: {
                   </Text>
                 </View>
 
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                  <Button
-                    testID={`desktop-paired-client-edit-${c().id}`}
+                <View style={{ flexDirection: 'row', alignItems: 'center', flexShrink: 0 }}>
+                  <NativeActionMenuButton
+                    testID={`desktop-paired-client-more-${c().id}`}
+                    title={c().label}
+                    accessibilityLabel={t('desktopHostSwitcher.actions.instanceActionsAria')}
                     disabled={busy()}
-                    style={{ ...desktopButtonStyle('ghost', 'sm'), opacity: busy() ? 0.45 : 1 }}
-                    hoverStyle={busy() ? undefined : desktopButtonHoverStyle('ghost')}
-                    activeStyle={busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                    onPress={() => props.onRenameDevice({ id: c().id, label: c().label })}
-                  >
-                    <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-                      {t('settings.remoteInstances.clientAuth.edit.action')}
-                    </Text>
-                  </Button>
-                  <Button
-                    testID={`desktop-paired-client-revoke-${c().id}`}
-                    disabled={Boolean(c().revokedAt) || busy()}
                     style={{
-                      ...desktopButtonStyle('ghost', 'sm'),
-                      opacity: Boolean(c().revokedAt) || busy() ? 0.4 : 1,
+                      ...desktopIconButtonStyle('ghost', 'sm'),
+                      opacity: busy() ? 0.45 : 1,
                     }}
-                    hoverStyle={
-                      Boolean(c().revokedAt) || busy() ? undefined : desktopButtonHoverStyle('destructive')
-                    }
-                    activeStyle={
-                      Boolean(c().revokedAt) || busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE
-                    }
-                    onPress={() => { void revokeClient(c()); }}
+                    hoverStyle={busy() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                    activeStyle={busy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                    items={[
+                      {
+                        id: 'edit',
+                        label: t('settings.remoteInstances.clientAuth.edit.action'),
+                        icon: 'pencil',
+                      },
+                      {
+                        id: 'revoke',
+                        label: t('settings.remoteInstances.clientAuth.actions.revoke'),
+                        icon: 'delete-bin',
+                        role: 'destructive',
+                        separated: true,
+                        disabled: Boolean(c().revokedAt) || busy(),
+                      },
+                    ] satisfies NativeActionMenuItem[]}
+                    onSelect={action => {
+                      if (action === 'edit') {
+                        props.onRenameDevice({ id: c().id, label: c().label });
+                      } else if (action === 'revoke') {
+                        void revokeClient(c());
+                      }
+                    }}
                   >
-                    <Text
-                      style={{
-                        fontSize: 12,
-                        color: Boolean(c().revokedAt) ? p().mutedForeground : p().error,
-                      }}
-                    >
-                      {t('settings.remoteInstances.clientAuth.actions.revoke')}
-                    </Text>
-                  </Button>
+                    <Icon name="more" size={14} color={p().mutedForeground} />
+                  </NativeActionMenuButton>
                 </View>
               </View>
             );
@@ -578,6 +579,7 @@ export function DesktopAddDeviceDialog(props: {
   onClose: () => void;
   onClientsChanged: () => void;
 }) {
+  const { desktopShowToast } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const scopeLane = createScopeLane({ active: props.open, requireLifecycleActive: false });
   const [st, setSt] = createStore({

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use url::Url;
 
-use crate::local_server::{LocalServerManager, PreparedHostTarget};
+use crate::local_server::LocalServerManager;
 use crate::os::{
     app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
     pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
@@ -20,12 +20,13 @@ use crate::os::{
 use crate::relay::RelayTunnel;
 use crate::remote_desktop::RemoteDesktopHost;
 use crate::resources::{
-    MAX_LEASES, RESOURCE_BINARY_LIMIT, RESOURCE_TEXT_LIMIT, ResourceLease,
-    attach_desktop_media_url, build_resource_content, classify_resource_kind, encode_uri_component,
-    file_uri_from_host_path, materialize_lease, remote_headers_and_prefix, remove_lease_files,
-    resource_leases_root, sha256_hex, validate_resource_path,
+    CachedDesktopImage, DesktopImageCache, MAX_LEASES, RESOURCE_BINARY_LIMIT, RESOURCE_TEXT_LIMIT,
+    ResourceLease, attach_desktop_media_url, build_resource_content, classify_resource_kind,
+    encode_uri_component, file_uri_from_host_path, is_immutable_prompt_attachment,
+    materialize_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
+    sha256_hex, validate_resource_path,
 };
-use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_token};
+use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_tokens};
 use crate::store::{
     ConnectionStore, DraftFileStore, RelayConfiguration, SavedConnection, StagedAttachment,
     StagedAttachmentStore, staged_attachments_dir,
@@ -54,11 +55,16 @@ pub(crate) struct BridgeState {
     staged_attachments: StagedAttachmentStore,
     resource_leases: HashMap<String, ResourceLease>,
     resource_reads: HashMap<String, tokio::task::AbortHandle>,
+    image_cache: DesktopImageCache,
     cleanup_owner: String,
     diagnostics_enabled: bool,
     diagnostics_events: VecDeque<Value>,
     voice_invalidator: Option<crate::voice::VoiceInvalidator>,
     pub(crate) gui_plugin_server: Option<crate::gui_plugin_server::GuiPluginServerInfo>,
+    #[cfg(any(windows, test))]
+    gui_networks: HashMap<(String, String), crate::browser_proxy::GuiSocks>,
+    browser_proxy: Arc<crate::browser_proxy::BrowserProxyManager>,
+    rt: Handle,
 }
 
 fn shared_http_agent() -> &'static ureq::Agent {
@@ -75,7 +81,7 @@ fn shared_http_agent() -> &'static ureq::Agent {
 }
 
 impl BridgeState {
-    fn new() -> Self {
+    fn new(rt: Handle) -> Self {
         Self {
             store: ConnectionStore::load(),
             drafts: DraftFileStore::new(),
@@ -85,11 +91,16 @@ impl BridgeState {
             staged_attachments: StagedAttachmentStore::load(),
             resource_leases: HashMap::new(),
             resource_reads: HashMap::new(),
+            image_cache: DesktopImageCache::new(),
             cleanup_owner: format!("desktop_cache_{}", random_uuid().replace('-', "")),
             diagnostics_enabled: false,
             diagnostics_events: VecDeque::new(),
             voice_invalidator: None,
             gui_plugin_server: None,
+            #[cfg(any(windows, test))]
+            gui_networks: HashMap::new(),
+            browser_proxy: Arc::new(crate::browser_proxy::BrowserProxyManager::new()),
+            rt,
         }
     }
 
@@ -106,6 +117,38 @@ impl BridgeState {
             conn.relay.as_ref().map(|r| self.tunnel_for(r))
         };
         Ok((conn, tunnel))
+    }
+
+    #[cfg(any(windows, test))]
+    fn gui_network(&mut self, args: &Value) -> Result<Value, String> {
+        if let Some(owner) = args.get("release").and_then(Value::as_str) {
+            self.gui_networks.retain(|_, network| {
+                network.owners.remove(owner);
+                !network.owners.is_empty()
+            });
+            return Ok(Value::Null);
+        }
+        let expected = args.get("expectedHost");
+        let (conn, tunnel) = self.verify_scope_and_tunnel(expected, true)?;
+        if crate::browser_proxy::is_local_machine_connection(&conn, None) {
+            return Ok(json!({"direct": true}));
+        }
+        let lease = args["expectedHost"]["lease"].as_str().ok_or("host_scope_stale")?;
+        let key = (conn.id.clone(), lease.to_owned());
+        let network = match self.gui_networks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                crate::browser_proxy::GuiSocks::bind(&self.rt, conn, tunnel)
+                    .map_err(|_| "gui_network_bind_failed")?,
+            ),
+        };
+        let owner = random_uuid();
+        network.owners.insert(owner.clone());
+        Ok(json!({"owner": owner, "port": network.port}))
+    }
+
+    pub(crate) fn selected_scope(&self) -> Option<Value> {
+        self.store.runtime_scope()
     }
 
     pub(crate) fn selected_and_tunnel(
@@ -141,6 +184,20 @@ impl BridgeState {
             .clone()
     }
 
+    fn insert_resource_lease(&mut self, lease_id: String, lease: ResourceLease) {
+        if self.resource_leases.len() >= MAX_LEASES
+            && let Some(oldest_key) = self
+                .resource_leases
+                .iter()
+                .min_by_key(|(_, l)| l.created_ms)
+                .map(|(k, _)| k.clone())
+            && let Some(evicted) = self.resource_leases.remove(&oldest_key)
+        {
+            remove_lease_files(&evicted);
+        }
+        self.resource_leases.insert(lease_id, lease);
+    }
+
     fn stop_streams_for_host(&mut self, host_id: &str) -> Vec<RelayTunnel> {
         let stream_keys: Vec<(String, String)> = self
             .streams
@@ -165,6 +222,11 @@ impl BridgeState {
                 remove_lease_files(&lease);
             }
         }
+        self.image_cache.remove_host(host_id);
+        #[cfg(any(windows, test))]
+        self.gui_networks.retain(|(id, _), _| id != host_id);
+        self.browser_proxy
+            .spawn_remove_host(&self.rt, host_id.to_owned());
 
         let mut referenced_relays: HashSet<String> = self.store.active_relay_keys(Some(host_id));
         for active in self.streams.values() {
@@ -199,7 +261,101 @@ impl BridgeState {
             active.handle.abort();
         }
         self.terminals.clear();
+        self.image_cache.clear();
+        #[cfg(any(windows, test))]
+        self.gui_networks.clear();
+        self.browser_proxy.spawn_clear_all(&self.rt);
         self.tunnels.drain().map(|(_, t)| t).collect()
+    }
+}
+
+async fn lookup_desktop_image_cache(
+    st: &Arc<Mutex<BridgeState>>,
+    host_id: &str,
+    auth_id: Option<&str>,
+    key: &str,
+    expected_stat: Option<(u64, f64, bool)>,
+) -> (Option<CachedDesktopImage>, u64) {
+    let (mem_hit, epoch, disk_root) = {
+        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = guard.image_cache.get(key, expected_stat);
+        let epoch = guard.image_cache.current_epoch();
+        let disk_root = guard.image_cache.disk_config().0;
+        (hit, epoch, disk_root)
+    };
+    if mem_hit.is_some() {
+        return (mem_hit, epoch);
+    }
+    let Some(auth_owned) = auth_id.map(str::to_owned) else {
+        return (None, epoch);
+    };
+    let host_owned = host_id.to_owned();
+    let key_owned = key.to_owned();
+    let disk_hit = tokio::task::spawn_blocking(move || {
+        DesktopImageCache::read_from_disk(
+            &disk_root,
+            &host_owned,
+            Some(&auth_owned),
+            &key_owned,
+            expected_stat,
+        )
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(ref img) = disk_hit {
+        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .image_cache
+            .insert(key.to_owned(), img.clone(), epoch);
+    }
+    (disk_hit, epoch)
+}
+
+fn store_desktop_image_cache(
+    st: &Arc<Mutex<BridgeState>>,
+    auth_id: Option<&str>,
+    key: String,
+    entry: CachedDesktopImage,
+    expected_epoch: u64,
+    lease_id: String,
+    lease: ResourceLease,
+) {
+    let disk_write = {
+        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+        let valid_epoch = guard.image_cache.current_epoch() == expected_epoch;
+        let cfg = guard.image_cache.disk_config();
+        if valid_epoch {
+            guard
+                .image_cache
+                .insert(key.clone(), entry.clone(), expected_epoch);
+        }
+        guard.insert_resource_lease(lease_id, lease);
+        if valid_epoch {
+            auth_id.map(|a| (a.to_owned(), cfg))
+        } else {
+            None
+        }
+    };
+    if let Some((auth_owned, (disk_root, max_entries, max_bytes, max_item_bytes))) = disk_write {
+        let st_check = Arc::clone(st);
+        drop(tokio::task::spawn_blocking(move || {
+            let still_valid = {
+                let guard = st_check.lock().unwrap_or_else(|e| e.into_inner());
+                guard.image_cache.current_epoch() == expected_epoch
+            };
+            if still_valid {
+                DesktopImageCache::write_to_disk(
+                    &disk_root,
+                    Some(&auth_owned),
+                    &key,
+                    &entry,
+                    max_entries,
+                    max_bytes,
+                    max_item_bytes,
+                );
+            }
+        }));
     }
 }
 
@@ -234,6 +390,21 @@ fn canonical_origin(raw: &str) -> Result<String, String> {
     Ok(origin)
 }
 
+fn is_session_endpoint(path: &str, suffix: &str) -> bool {
+    let pathname = path.split_once('?').map_or(path, |(p, _)| p);
+    let Some(rest) = pathname.strip_prefix("/api/session/") else {
+        return false;
+    };
+    let Some(id) = rest.strip_suffix(suffix) else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
+}
+
+fn is_session_message_page_path(path: &str) -> bool {
+    is_session_endpoint(path, "/message")
+}
+
 pub(crate) async fn perform_http_raw(
     connection: &SavedConnection,
     tunnel: Option<RelayTunnel>,
@@ -246,10 +417,19 @@ pub(crate) async fn perform_http_raw(
     if !path.starts_with('/') || path.starts_with("//") {
         return Err("invalid_path".to_owned());
     }
+    let waits_for_generation = method == "POST" && is_session_endpoint(path, "/generate");
     let mut headers = extra_headers;
     headers
         .entry("accept".into())
         .or_insert_with(|| "application/json".into());
+    if (tunnel.is_some() || connection.ssh_host_id.is_some())
+        && method.eq_ignore_ascii_case("GET")
+        && is_session_message_page_path(path)
+    {
+        headers
+            .entry("x-yuri-message-projection".into())
+            .or_insert_with(|| "compact-tool-output-v1".into());
+    }
     if !connection.token.is_empty() {
         headers.insert(
             "authorization".into(),
@@ -258,6 +438,7 @@ pub(crate) async fn perform_http_raw(
     }
 
     if let Some(relay_tunnel) = tunnel {
+        let timeout_secs = if waits_for_generation { 0 } else { timeout_secs };
         let resp = relay_tunnel
             .request(path, method, headers, body_bytes, timeout_secs)
             .await?;
@@ -270,12 +451,16 @@ pub(crate) async fn perform_http_raw(
     }
 
     let full_url = format!("{}{}", connection.url.trim_end_matches('/'), path);
+    let health_check = path == "/health" && timeout_secs > 0;
     let method_owned = method.to_owned();
     tokio::task::spawn_blocking(move || {
         let agent = shared_http_agent();
         let mut resp = match method_owned.as_str() {
             "GET" => {
                 let mut req = agent.get(&full_url);
+                if health_check {
+                    req = req.config().timeout_global(Some(Duration::from_secs(timeout_secs))).build();
+                }
                 for (k, v) in &headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
@@ -290,6 +475,9 @@ pub(crate) async fn perform_http_raw(
             }
             "POST" => {
                 let mut req = agent.post(&full_url);
+                if waits_for_generation {
+                    req = req.config().timeout_global(None).build();
+                }
                 for (k, v) in &headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
@@ -336,6 +524,31 @@ pub(crate) async fn perform_http_raw(
     })
     .await
     .map_err(|e| format!("join_error: {e}"))?
+}
+
+pub(crate) async fn relay_host_request(
+    connection: &SavedConnection,
+    tunnel: RelayTunnel,
+    input: &Value,
+) -> Result<Value, (String, u16)> {
+    let invalid = || ("invalid_relay_request".to_owned(), 400);
+    let path = input["path"].as_str().ok_or_else(invalid)?;
+    let verb = input["verb"].as_str().ok_or_else(invalid)?;
+    if !path.starts_with("/api/") || path.starts_with("/api/event")
+        || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
+    {
+        return Err(invalid());
+    }
+    let body = input["body"].as_str().map(|s| STANDARD.decode(s)).transpose().map_err(|_| invalid())?;
+    let mut headers = HashMap::new();
+    if let Some(content_type) = input["contentType"].as_str() {
+        headers.insert("content-type".into(), content_type.to_owned());
+    }
+    let timeout = if verb == "GET" { 15 } else { 300 };
+    let (status, content_type, bytes) = perform_http_bytes(
+        connection, Some(tunnel), path, verb, body, headers, timeout,
+    ).await.map_err(|_| ("relay_unavailable".to_owned(), 503))?;
+    Ok(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
 }
 
 async fn perform_http_bytes(
@@ -387,6 +600,30 @@ async fn perform_http(
         timeout_secs,
     )
     .await
+}
+
+pub(crate) async fn probe_local_gateway(url: &str) -> Option<(bool, bool)> {
+    // /health is public. Never send a saved credential to an unverified listener.
+    let local = SavedConnection {
+        id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
+        label: "This Computer".to_owned(),
+        url: url.to_owned(),
+        token: String::new(),
+        last_used_at: 0.0,
+        relay: None,
+        ssh_host_id: None,
+        editor_version: None,
+        authorization_id: None,
+        transport_id: None,
+    };
+    let (200, _, bytes) = perform_http(&local, None, "/health", "GET", None, HashMap::new(), 3).await.ok()? else {
+        return None;
+    };
+    let body: Value = serde_json::from_slice(&bytes).ok()?;
+    if body["status"] != "ok" {
+        return None;
+    }
+    Some((body["openCodeRunning"].as_bool()?, body["isOpenCodeReady"].as_bool()?))
 }
 
 fn decode_response_body(content_type: &str, bytes: &[u8]) -> Value {
@@ -881,39 +1118,95 @@ pub fn register(
     remote_desktop_host: Arc<RemoteDesktopHost>,
     client_metadata: crate::ota::DesktopClientMetadata,
 ) {
-    let state = Arc::new(Mutex::new(BridgeState::new()));
+    let state = Arc::new(Mutex::new(BridgeState::new(rt.clone())));
+
+    {
+        let st = Arc::clone(&state);
+        let rt_clone = rt.clone();
+        let srv = Arc::clone(&local_server);
+        let host_notify = host.clone();
+        ssh_manager.set_credentials_refreshed_handler(Arc::new(move |cfg, local_url, token| {
+            let (old_tunnels, has_pending) = {
+                let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                let old = match guard.store.upsert_ssh(
+                    &cfg.id,
+                    cfg.label.clone(),
+                    local_url.to_owned(),
+                    token.to_owned(),
+                    false,
+                ) {
+                    Ok((conn, _, credentials_changed)) if credentials_changed => {
+                        guard.stop_streams_for_host(&conn.id)
+                    }
+                    _ => Vec::new(),
+                };
+                let pending = !guard.store.pending_retirements().is_empty();
+                (old, pending)
+            };
+            if !old_tunnels.is_empty() {
+                close_tunnels(&rt_clone, old_tunnels);
+            }
+            srv.notify_hosts_changed();
+            if has_pending {
+                let _ = host_notify.send("authorization.cache.pending", json!({}));
+            }
+        }));
+    }
 
     {
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
-        local_server.set_prepare_ssh_host_handler(
+        local_server.set_host_rpc_handler(
             rt.clone(),
-            Arc::new(move |id: String| {
+            Arc::new(move |id: String, input: Value| {
                 let ssh = Arc::clone(&ssh);
                 let st = Arc::clone(&st);
                 let rt_clone = rt_clone.clone();
                 Box::pin(async move {
+                    if input["method"] == "relayRequest" {
+                        let (conn, tunnel) = {
+                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                            let conn = guard.store.get(&id).cloned()
+                                .ok_or_else(|| ("host_unavailable".to_owned(), 404))?;
+                            let relay = conn.relay.as_ref().filter(|r| {
+                                conn.ssh_host_id.is_none() && !r.server_id.is_empty()
+                                    && input["serverId"] == r.server_id
+                                    && input["authorizationId"] == json!(conn.authorization_id)
+                                    && input["transportId"] == json!(conn.transport_id)
+                            }).ok_or_else(|| ("stale_host".to_owned(), 409))?;
+                            if conn.token.is_empty() {
+                                return Err(("remote_authorization_required".to_owned(), 401));
+                            }
+                            let tunnel = guard.tunnel_for(relay);
+                            (conn, tunnel)
+                        };
+                        return relay_host_request(&conn, tunnel, &input).await;
+                    }
                     let conn_id = format!("ssh:{id}");
-                    let existing_token = {
+                    let mut candidate_tokens: Vec<String> = Vec::new();
+                    if let Some(stored) = {
                         let guard = st.lock().unwrap_or_else(|e| e.into_inner());
                         guard
                             .store
                             .get(&conn_id)
                             .map(|c| c.token.clone())
                             .filter(|t| !t.is_empty())
+                    } {
+                        candidate_tokens.push(stored);
                     }
-                    .or_else(|| lookup_legacy_ssh_token(&id));
+                    for legacy in lookup_legacy_ssh_tokens(&id) {
+                        if !candidate_tokens.contains(&legacy) {
+                            candidate_tokens.push(legacy);
+                        }
+                    }
 
                     if let Some(active_url) = ssh.active_connected_url(&id) {
-                        return Ok(PreparedHostTarget {
-                            base_url: active_url,
-                            token: existing_token.unwrap_or_default(),
-                        });
+                        return Ok(json!({ "baseUrl": active_url, "token": candidate_tokens.into_iter().next().unwrap_or_default() }));
                     }
 
                     let (cfg, local_url, token, remote_version) = ssh
-                        .establish_tunnel(&id, None, existing_token.as_deref())
+                        .establish_tunnel(&id, None, &candidate_tokens)
                         .await
                         .map_err(|err| match err.as_str() {
                             "auth_required" | "unlock_failed" => {
@@ -950,10 +1243,7 @@ pub fn register(
                                 close_tunnels(&rt_clone, old_tunnels);
                             }
                             let _ = ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
-                            Ok(PreparedHostTarget {
-                                base_url: local_url,
-                                token,
-                            })
+                            Ok(json!({ "baseUrl": local_url, "token": token }))
                         }
                         Err(_) => {
                             let _ = ssh.disconnect(&id);
@@ -1148,8 +1438,10 @@ pub fn register(
     }
     {
         let st = Arc::clone(&state);
+        let rt_warmup = rt.clone();
         handle_async(host, "connection.activate", rt.clone(), move |call| {
             let st = Arc::clone(&st);
+            let rt_warmup = rt_warmup.clone();
             async move {
                 let id = call
                     .data()
@@ -1160,18 +1452,31 @@ pub fn register(
                 let res = tokio::task::spawn_blocking(move || {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     guard.store.activate(&id).map(|(conn, scope)| {
-                        json!({
-                            "connection": conn.public_value(),
-                            "runtimeScope": scope,
-                            "snapshot": guard.store.snapshot(),
-                        })
+                        let warmup_tunnel = if conn.ssh_host_id.is_none() {
+                            conn.relay.as_ref().map(|r| guard.tunnel_for(r))
+                        } else {
+                            None
+                        };
+                        (
+                            json!({
+                                "connection": conn.public_value(),
+                                "runtimeScope": scope,
+                                "snapshot": guard.store.snapshot(),
+                            }),
+                            warmup_tunnel,
+                        )
                     })
                 })
                 .await
                 .map_err(|e| format!("task_join_failed: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok(payload) => call.resolve(payload),
+                    Ok((payload, warmup_tunnel)) => {
+                        if let Some(tunnel) = warmup_tunnel {
+                            tunnel.warmup(&rt_warmup);
+                        }
+                        call.resolve(payload);
+                    }
                     Err(e) => call.reject(e),
                 }
             }
@@ -1256,13 +1561,22 @@ pub fn register(
             async move {
                 let id = call.data().get("id").and_then(Value::as_str).unwrap_or("").to_owned();
                 let res = tokio::task::spawn_blocking(move || {
-                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.store.remove(&id) {
-                        Ok(_) => {
-                            let old = guard.stop_streams_for_host(&id);
-                            Ok((guard.store.snapshot(), old))
+                    let result = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        match guard.store.remove(&id) {
+                            Ok(_) => {
+                                let old = guard.stop_streams_for_host(&id);
+                                let disk_root = guard.image_cache.disk_config().0;
+                                Ok((guard.store.snapshot(), old, disk_root))
+                            }
+                            Err(e) => Err(e),
                         }
-                        Err(e) => Err(e),
+                    };
+                    if let Ok((snap, old, disk_root)) = result {
+                        DesktopImageCache::remove_host_on_disk(&disk_root, &id);
+                        Ok((snap, old))
+                    } else {
+                        result.map(|(snap, old, _)| (snap, old))
                     }
                 })
                 .await
@@ -2550,6 +2864,124 @@ pub fn register(
                     return;
                 }
 
+                // 2b) Public media -> unauthenticated HTTP(S) download into a lease
+                if source_kind == "publicMedia" {
+                    let Some(src) = source else {
+                        call.reject("invalid_resource_source");
+                        return;
+                    };
+                    let name = src
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
+                        .unwrap_or("media")
+                        .to_owned();
+                    let hint_mime = src
+                        .get("mime")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let raw_url = src.get("url").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let parsed = match Url::parse(&raw_url) {
+                        Ok(u)
+                            if (u.scheme() == "http" || u.scheme() == "https")
+                                && u.host_str().is_some()
+                                && u.username().is_empty()
+                                && u.password().is_none()
+                                && !u.query_pairs().any(|(k, _)| {
+                                    matches!(
+                                        k.to_ascii_lowercase().as_str(),
+                                        "token" | "oc_client_token" | "yuri_url_token"
+                                    )
+                                }) =>
+                        {
+                            u
+                        }
+                        _ => {
+                            call.reject("invalid_public_media_url");
+                            return;
+                        }
+                    };
+                    let fetch_url = parsed.to_string();
+                    let downloaded = tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), String> {
+                        let agent = shared_http_agent();
+                        let mut resp = agent
+                            .get(&fetch_url)
+                            .call()
+                            .map_err(|e| format!("http_error: {e}"))?;
+                        let status = resp.status().as_u16();
+                        if status != 200 {
+                            return Err(format!("public_media_http_{status}"));
+                        }
+                        let ct = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_owned();
+                        if ct.to_ascii_lowercase().starts_with("text/html") {
+                            return Err("invalid_public_media_mime".to_owned());
+                        }
+                        let mut bytes = Vec::new();
+                        resp.body_mut()
+                            .as_reader()
+                            .take((RESOURCE_BINARY_LIMIT + 1) as u64)
+                            .read_to_end(&mut bytes)
+                            .map_err(|e| format!("read_failed: {e}"))?;
+                        if bytes.len() > RESOURCE_BINARY_LIMIT {
+                            return Err("resource_too_large".to_owned());
+                        }
+                        Ok((ct, bytes))
+                    })
+                    .await
+                    .map_err(|e| format!("join_error: {e}"))
+                    .and_then(|r| r);
+                    let (resp_ct, bytes) = match downloaded {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    let mime = if !resp_ct.is_empty() {
+                        resp_ct
+                    } else if !hint_mime.is_empty() {
+                        hint_mime
+                    } else {
+                        "application/octet-stream".to_owned()
+                    };
+                    let virtual_path = format!("/{name}");
+                    let host_id = conn.id.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking({
+                        let bytes = bytes.clone();
+                        let vp = virtual_path.clone();
+                        move || materialize_lease(&host_id, &vp, &bytes)
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let mut content = match build_resource_content(&virtual_path, &mime, &bytes, &lease_id, None) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            remove_lease_files(&lease);
+                            call.reject(e);
+                            return;
+                        }
+                    };
+                    attach_desktop_media_url(&mut content, &lease.path);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.resource_leases.insert(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
                 // 3) Contact attachment -> /api/yuri/assistants/:id/contact/attachments/:attachmentID
                 if source_kind == "contact" {
                     let Some(src) = source else {
@@ -2579,6 +3011,46 @@ pub fn register(
                         call.reject("invalid_contact_attachment");
                         return;
                     }
+                    let cache_key = DesktopImageCache::contact_key(
+                        &conn.id,
+                        conn.authorization_id.as_deref(),
+                        assistant_id,
+                        attachment_id,
+                        expected_sha,
+                        expected_size,
+                    );
+                    let (cached_hit, cache_epoch) = lookup_desktop_image_cache(
+                        &st,
+                        &conn.id,
+                        conn.authorization_id.as_deref(),
+                        &cache_key,
+                        None,
+                    )
+                    .await;
+                    let virtual_path = format!("/{filename}");
+                    if let Some(cached) = cached_hit {
+                        let host_id = conn.id.clone();
+                        let cached_bytes = Arc::clone(&cached.bytes);
+                        let vp = virtual_path.clone();
+                        let (lease_id, lease) = match tokio::task::spawn_blocking(move || {
+                            materialize_lease(&host_id, &vp, cached_bytes.as_slice())
+                        })
+                        .await
+                        {
+                            Ok(Ok(pair)) => pair,
+                            _ => {
+                                call.reject("lease_write_failed");
+                                return;
+                            }
+                        };
+                        let content = cached.to_resource_content(&lease_id);
+                        {
+                            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.insert_resource_lease(lease_id, lease);
+                        }
+                        call.resolve(content);
+                        return;
+                    }
                     let route = format!(
                         "/api/yuri/assistants/{}/contact/attachments/{}",
                         encode_uri_component(assistant_id),
@@ -2587,7 +3059,9 @@ pub fn register(
                     let mut headers = HashMap::new();
                     headers.insert("accept".into(), "*/*".into());
                     let bytes = match perform_http(&conn, tunnel, &route, "GET", None, headers, 60).await {
-                        Ok((200, _, b)) if b.len() == expected_size && sha256_hex(&b) == expected_sha => b,
+                        Ok((200, _, b)) if b.len() == expected_size && sha256_hex(&b) == expected_sha => {
+                            Arc::new(b)
+                        }
                         Ok((status, _, _)) => {
                             call.reject(format!("contact_read_failed_{status}"));
                             return;
@@ -2597,12 +3071,11 @@ pub fn register(
                             return;
                         }
                     };
-                    let virtual_path = format!("/{filename}");
                     let host_id = conn.id.clone();
                     let (lease_id, lease) = match tokio::task::spawn_blocking({
-                        let bytes = bytes.clone();
+                        let bytes = Arc::clone(&bytes);
                         let vp = virtual_path.clone();
-                        move || materialize_lease(&host_id, &vp, &bytes)
+                        move || materialize_lease(&host_id, &vp, bytes.as_slice())
                     })
                     .await
                     {
@@ -2612,18 +3085,31 @@ pub fn register(
                             return;
                         }
                     };
-                    let mut content = match build_resource_content(&virtual_path, mime, &bytes, &lease_id, None) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            remove_lease_files(&lease);
-                            call.reject(e);
-                            return;
-                        }
-                    };
+                    let mut content =
+                        match build_resource_content(&virtual_path, mime, bytes.as_slice(), &lease_id, None) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                remove_lease_files(&lease);
+                                call.reject(e);
+                                return;
+                            }
+                        };
                     attach_desktop_media_url(&mut content, &lease.path);
+                    if let Some(entry) =
+                        CachedDesktopImage::from_resource_content(&conn.id, bytes, &content, None)
                     {
+                        store_desktop_image_cache(
+                            &st,
+                            conn.authorization_id.as_deref(),
+                            cache_key,
+                            entry,
+                            cache_epoch,
+                            lease_id,
+                            lease,
+                        );
+                    } else {
                         let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.resource_leases.insert(lease_id, lease);
+                        guard.insert_resource_lease(lease_id, lease);
                     }
                     call.resolve(content);
                     return;
@@ -2680,6 +3166,71 @@ pub fn register(
                         (validated_path, String::new(), HashMap::new(), None)
                     };
 
+                let remote_tag = if source_kind == "remoteFile" || source_kind == "remoteMedia" {
+                    let instance_id = base_headers
+                        .get("x-yuri-target-instance")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    let scope_gen = base_headers
+                        .get("x-yuri-target-scope-generation")
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    format!(
+                        "{prefix}\0{instance_id}\0{scope_gen}\0{}",
+                        directory_query.as_deref().unwrap_or("")
+                    )
+                } else {
+                    String::new()
+                };
+                let cache_key = DesktopImageCache::file_key(
+                    &conn.id,
+                    conn.authorization_id.as_deref(),
+                    &remote_tag,
+                    &file_path,
+                );
+                let immutable_attachment =
+                    source_kind.is_empty() && is_immutable_prompt_attachment(&file_path);
+                let (immutable_hit, cache_epoch) = if immutable_attachment {
+                    lookup_desktop_image_cache(
+                        &st,
+                        &conn.id,
+                        conn.authorization_id.as_deref(),
+                        &cache_key,
+                        None,
+                    )
+                    .await
+                } else {
+                    let epoch = st
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .image_cache
+                        .current_epoch();
+                    (None, epoch)
+                };
+                if let Some(cached) = immutable_hit {
+                    let host_id = conn.id.clone();
+                    let cached_bytes = Arc::clone(&cached.bytes);
+                    let fp = file_path.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking(move || {
+                        materialize_lease(&host_id, &fp, cached_bytes.as_slice())
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let content = cached.to_resource_content(&lease_id);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.insert_resource_lease(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
                 let encoded_path = encode_uri_component(&file_path);
                 let dir_suffix = directory_query
                     .as_deref()
@@ -2727,6 +3278,43 @@ pub fn register(
                     return;
                 }
 
+                let stat_hit = if initial_kind == "image" || initial_kind == "svg" {
+                    lookup_desktop_image_cache(
+                        &st,
+                        &conn.id,
+                        conn.authorization_id.as_deref(),
+                        &cache_key,
+                        Some((stat_size, stat_mtime, stat_is_binary)),
+                    )
+                    .await
+                    .0
+                } else {
+                    None
+                };
+                if let Some(cached) = stat_hit {
+                    let host_id = conn.id.clone();
+                    let cached_bytes = Arc::clone(&cached.bytes);
+                    let fp = file_path.clone();
+                    let (lease_id, lease) = match tokio::task::spawn_blocking(move || {
+                        materialize_lease(&host_id, &fp, cached_bytes.as_slice())
+                    })
+                    .await
+                    {
+                        Ok(Ok(pair)) => pair,
+                        _ => {
+                            call.reject("lease_write_failed");
+                            return;
+                        }
+                    };
+                    let content = cached.to_resource_content(&lease_id);
+                    {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.insert_resource_lease(lease_id, lease);
+                    }
+                    call.resolve(content);
+                    return;
+                }
+
                 let mut raw_headers = base_headers;
                 raw_headers.insert("accept".into(), "*/*".into());
                 let (resp_ct, bytes) =
@@ -2736,7 +3324,7 @@ pub fn register(
                                 call.reject("resource_too_large");
                                 return;
                             }
-                            (ct, b)
+                            (ct, Arc::new(b))
                         }
                         Ok((status, _, _)) => {
                             call.reject(format!("resource_raw_http_{status}"));
@@ -2755,9 +3343,9 @@ pub fn register(
                 };
                 let host_id = conn.id.clone();
                 let (lease_id, lease) = match tokio::task::spawn_blocking({
-                    let bytes = bytes.clone();
+                    let bytes = Arc::clone(&bytes);
                     let fp = file_path.clone();
-                    move || materialize_lease(&host_id, &fp, &bytes)
+                    move || materialize_lease(&host_id, &fp, bytes.as_slice())
                 })
                 .await
                 {
@@ -2771,7 +3359,7 @@ pub fn register(
                 let mut content = match build_resource_content(
                     &file_path,
                     &effective_mime,
-                    &bytes,
+                    bytes.as_slice(),
                     &lease_id,
                     Some((stat_size, stat_mtime, stat_is_binary)),
                 ) {
@@ -2784,19 +3372,24 @@ pub fn register(
                 };
                 attach_desktop_media_url(&mut content, &lease.path);
 
-                {
+                if let Some(entry) = CachedDesktopImage::from_resource_content(
+                    &conn.id,
+                    bytes,
+                    &content,
+                    Some((stat_size, stat_mtime, stat_is_binary)),
+                ) {
+                    store_desktop_image_cache(
+                        &st,
+                        conn.authorization_id.as_deref(),
+                        cache_key,
+                        entry,
+                        cache_epoch,
+                        lease_id,
+                        lease,
+                    );
+                } else {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.resource_leases.len() >= MAX_LEASES
-                        && let Some(oldest_key) = guard
-                            .resource_leases
-                            .iter()
-                            .min_by_key(|(_, l)| l.created_ms)
-                            .map(|(k, _)| k.clone())
-                        && let Some(evicted) = guard.resource_leases.remove(&oldest_key)
-                    {
-                        remove_lease_files(&evicted);
-                    }
-                    guard.resource_leases.insert(lease_id, lease);
+                    guard.insert_resource_lease(lease_id, lease);
                 }
 
                 call.resolve(content);
@@ -2895,15 +3488,18 @@ pub fn register(
         handle_async(host, "resources.clearCache", rt.clone(), move |call| {
             let st = Arc::clone(&st);
             async move {
-                let leases: Vec<ResourceLease> = {
+                let (leases, disk_root) = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.resource_leases.drain().map(|(_, v)| v).collect()
+                    guard.image_cache.clear();
+                    let disk_root = guard.image_cache.disk_config().0;
+                    (guard.resource_leases.drain().map(|(_, v)| v).collect::<Vec<ResourceLease>>(), disk_root)
                 };
                 let _ = tokio::task::spawn_blocking(move || {
                     for lease in leases {
                         remove_lease_files(&lease);
                     }
                     let _ = std::fs::remove_dir_all(resource_leases_root());
+                    DesktopImageCache::clear_disk(&disk_root);
                 })
                 .await;
                 call.resolve(json!(true));
@@ -2916,9 +3512,22 @@ pub fn register(
         "resources.web.close",
         "plugins.preview.present",
         "plugins.preview.close",
+        "plugins.preview.refresh",
         "plugins.preview.sheetClosed",
     ] {
         host.handle(noop, |call| call.resolve(json!(true)));
+    }
+
+    #[cfg(any(windows, test))]
+    {
+        let st = Arc::clone(&state);
+        host.handle("plugins.gui.network", move |call| {
+            let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.gui_network(call.data()) {
+                Ok(value) => call.resolve(value),
+                Err(reason) => call.reject(reason),
+            }
+        });
     }
 
     // ---- Lazy Loopback GUI Plugin Asset & Storage Server ----
@@ -2945,14 +3554,92 @@ pub fn register(
         });
     }
 
+    // ---- Desktop Built-in Browser Loopback Proxy (Direct / Relay / SSH / Remote Host) ----
+    {
+        let st = Arc::clone(&state);
+        let rt_handle = rt.clone();
+        handle_async(host, "desktop.browserProxy.resolve", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            let rt_handle = rt_handle.clone();
+            async move {
+                let args = call.data().clone();
+                let url = args
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let owner = args
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let expected = args.get("expectedHost");
+                let remote = match crate::browser_proxy::RemoteTarget::from_value(args.get("remote")) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        call.reject(e);
+                        return;
+                    }
+                };
+                let (conn, tunnel, manager) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(expected, true) {
+                        Ok((conn, tunnel)) => (conn, tunnel, Arc::clone(&guard.browser_proxy)),
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+                match manager
+                    .resolve(&rt_handle, &owner, conn, tunnel, remote, &url)
+                    .await
+                {
+                    Ok(resolved) => call.resolve(json!({
+                        "mode": resolved.mode,
+                        "proxyUrl": resolved.proxy_url,
+                        "proxyOrigin": resolved.proxy_origin,
+                        "targetOrigin": resolved.target_origin,
+                    })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.browserProxy.release", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let owner = call
+                    .data()
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                if !owner.is_empty() {
+                    let manager = {
+                        let guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        Arc::clone(&guard.browser_proxy)
+                    };
+                    manager.release(&owner).await;
+                }
+                call.resolve(json!(true));
+            }
+        });
+    }
+
     // ---- Terminal PTY bridge ----
-    host.handle("terminal.capabilities", |call| {
+    let terminal_server = Arc::clone(&local_server);
+    host.handle("terminal.capabilities", move |call| {
+        let local = call.data()["expectedHost"]["hostID"].as_str() == Some(crate::store::LOCAL_CONNECTION_ID);
+        let available = !local || terminal_server.ready_info().is_some_and(|info| info.terminal_available);
         call.resolve(json!({
             "scope": "native-opaque",
             "wsVersion": 2,
             "durableMetadata": true,
             "actionDiscovery": false,
-            "nativeTerminal": true,
+            "nativeTerminal": available,
         }));
     });
     {
@@ -3079,33 +3766,6 @@ pub fn register(
                     }
                 };
 
-                // Mint scoped WS token if authenticated (real server route: POST /auth/url-token)
-                let url_token = if !conn.token.is_empty() {
-                    perform_http(
-                        &conn,
-                        tunnel.clone(),
-                        "/auth/url-token",
-                        "POST",
-                        Some(&json!({ "scope": "terminal" })),
-                        HashMap::new(),
-                        10,
-                    )
-                    .await
-                    .ok()
-                    .and_then(|(s, ct, b)| {
-                        if s == 200 {
-                            decode_response_body(&ct, &b)
-                                .get("token")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        } else {
-                            None
-                        }
-                    })
-                } else {
-                    None
-                };
-
                 let host_id = conn.id.clone();
                 let relay_key = conn.relay.as_ref().map(BridgeState::relay_key);
                 match open_terminal_socket(
@@ -3113,23 +3773,21 @@ pub fn register(
                     conn,
                     tunnel,
                     session_id.clone(),
-                    expected,
-                    url_token,
+                    expected.clone(),
                 )
                 .await
                 {
                     Ok(session) => {
-                        st.lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .terminals
-                            .insert(
-                                session_id,
-                                TerminalEntry {
-                                    host_id,
-                                    relay_key,
-                                    session,
-                                },
-                            );
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Err(error) = guard.store.verify_scope(Some(&expected), true) {
+                            call.reject(error);
+                            return;
+                        }
+                        guard.terminals.insert(
+                            session_id,
+                            TerminalEntry { host_id, relay_key, session },
+                        );
+                        drop(guard);
                         call.resolve(json!(true));
                     }
                     Err(e) => call.reject(e),
@@ -3662,34 +4320,6 @@ pub fn register(
                     }
                 };
 
-                // Probe live /health so openCodeReady reflects current state even after server boot.
-                let tmp = SavedConnection {
-                    id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
-                    label: "This Computer".to_owned(),
-                    url: ready.url.clone(),
-                    token: ready.client_token.clone(),
-                    last_used_at: 0.0,
-                    relay: None,
-                    ssh_host_id: None,
-                    editor_version: None,
-                    authorization_id: None,
-                    transport_id: None,
-                };
-                if let Ok((200, ct, bytes)) =
-                    perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 5).await
-                {
-                    let body = decode_response_body(&ct, &bytes);
-                    let running = body
-                        .get("openCodeRunning")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(ready.open_code_running);
-                    let is_ready = body
-                        .get("isOpenCodeReady")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(ready.open_code_ready);
-                    mgr.update_opencode_health(running, is_ready);
-                }
-
                 let (old_tunnels, result) = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     match guard
@@ -3867,21 +4497,38 @@ pub fn register(
             }
         });
     }
-    {
+    for (method, install) in [
+        ("desktop.localServer.setOpenCodeBinary", false),
+        ("desktop.localServer.installOpenCode", true),
+    ] {
         let mgr = Arc::clone(&local_server);
-        handle_async(host, "desktop.localServer.setOpenCodeBinary", rt.clone(), move |call| {
+        let progress_host = host.clone();
+        handle_async(host, method, rt.clone(), move |call| {
             let mgr = Arc::clone(&mgr);
+            let progress_host = progress_host.clone();
             async move {
-                let binary = call
-                    .data()
-                    .get("opencodeBinary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_owned();
+                let request_id = call.data().get("requestId").and_then(Value::as_u64);
+                let progress = |mut payload: Value| {
+                    if install && let Some(id) = request_id {
+                        payload["requestId"] = json!(id);
+                        let _ = progress_host.send("desktop.localServer.installProgress", payload);
+                    }
+                };
                 let Some(ready) = mgr.ready_info() else {
                     call.reject("local_server_not_ready");
                     return;
+                };
+                let binary = if install {
+                    match crate::local_server::install_opencode(progress).await {
+                        Ok(binary) => binary,
+                        Err(failure) => {
+                            call.resolve(failure);
+                            return;
+                        }
+                    }
+                } else {
+                    call.data().get("opencodeBinary").and_then(Value::as_str)
+                        .unwrap_or("").trim().to_owned()
                 };
                 let tmp = SavedConnection {
                     id: crate::store::LOCAL_CONNECTION_ID.to_owned(),
@@ -3896,7 +4543,8 @@ pub fn register(
                     transport_id: None,
                 };
                 let settings_body = json!({ "opencodeBinary": binary });
-                if let Err(err) = perform_http(
+                progress(json!({ "stage": "settings" }));
+                if !matches!(perform_http(
                     &tmp,
                     None,
                     "/api/config/settings",
@@ -3905,12 +4553,18 @@ pub fn register(
                     HashMap::new(),
                     10,
                 )
-                .await
+                .await, Ok((200..=299, _, _)))
                 {
-                    call.reject(err);
+                    if install {
+                        call.resolve(json!({ "installFailure": "settings" }));
+                    } else {
+                        call.reject("opencode_settings_failed");
+                    }
                     return;
                 }
-                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 15).await;
+                progress(json!({ "stage": "start" }));
+                let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 125).await;
+                progress(json!({ "stage": "health" }));
                 match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
                     Ok((200, ct, bytes)) => {
                         let body = decode_response_body(&ct, &bytes);
@@ -4161,11 +4815,13 @@ pub fn register(
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
         let srv = Arc::clone(&local_server);
+        let host_notify = host.clone();
         handle_async(host, "desktop.ssh.remove", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
             let srv = Arc::clone(&srv);
+            let host_notify = host_notify.clone();
             async move {
                 let id = call
                     .data()
@@ -4184,16 +4840,20 @@ pub fn register(
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     let _ = guard.store.remove(&conn_id);
                     let old_tunnels = guard.stop_streams_for_host(&conn_id);
+                    let has_pending = !guard.store.pending_retirements().is_empty();
                     let snap = guard.store.snapshot();
-                    Ok::<_, String>((hosts, snap, old_tunnels))
+                    Ok::<_, String>((hosts, snap, old_tunnels, has_pending))
                 })
                 .await
                 .map_err(|e| format!("ssh_remove_join: {e}"))
                 .and_then(|r| r);
                 match res {
-                    Ok((hosts, snap, old_tunnels)) => {
+                    Ok((hosts, snap, old_tunnels, has_pending)) => {
                         if !old_tunnels.is_empty() {
                             close_tunnels(&rt_clone, old_tunnels);
+                        }
+                        if has_pending {
+                            let _ = host_notify.send("authorization.cache.pending", json!({}));
                         }
                         srv.notify_hosts_changed();
                         call.resolve(json!({
@@ -4211,11 +4871,13 @@ pub fn register(
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
         let srv = Arc::clone(&local_server);
+        let host_notify = host.clone();
         handle_async(host, "desktop.ssh.connect", rt.clone(), move |call| {
             let ssh = Arc::clone(&ssh);
             let st = Arc::clone(&st);
             let rt_clone = rt_clone.clone();
             let srv = Arc::clone(&srv);
+            let host_notify = host_notify.clone();
             async move {
                 let args = call.data().clone();
                 let id = args
@@ -4237,20 +4899,60 @@ pub fn register(
                     .get("select")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let reuse_if_connected = args
+                    .get("reuseIfConnected")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
 
                 let conn_id = format!("ssh:{id}");
-                let existing_token = {
+                if reuse_if_connected
+                    && password.is_none()
+                    && let Some((_cfg, status, _local_url)) = ssh.healthy_active_tunnel(&id).await
+                {
+                    let reused = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.store.get(&conn_id).is_some() {
+                            if select {
+                                let _ = guard.store.select(&conn_id);
+                            }
+                            guard
+                                .store
+                                .activate(&conn_id)
+                                .ok()
+                                .map(|(conn, scope)| (conn, scope, guard.store.snapshot()))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((conn, scope, snap)) = reused {
+                        call.resolve(json!({
+                            "status": status,
+                            "connection": conn.public_value(),
+                            "runtimeScope": scope,
+                            "snapshot": snap,
+                        }));
+                        return;
+                    }
+                }
+                let mut candidate_tokens: Vec<String> = Vec::new();
+                if let Some(stored) = {
                     let guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     guard
                         .store
                         .get(&conn_id)
                         .map(|c| c.token.clone())
                         .filter(|t| !t.is_empty())
+                } {
+                    candidate_tokens.push(stored);
                 }
-                .or_else(|| lookup_legacy_ssh_token(&id));
+                for legacy in lookup_legacy_ssh_tokens(&id) {
+                    if !candidate_tokens.contains(&legacy) {
+                        candidate_tokens.push(legacy);
+                    }
+                }
 
                 let (cfg, local_url, token, remote_version) = match ssh
-                    .establish_tunnel(&id, password.as_deref(), existing_token.as_deref())
+                    .establish_tunnel(&id, password.as_deref(), &candidate_tokens)
                     .await
                 {
                     Ok(v) => v,
@@ -4275,16 +4977,20 @@ pub fn register(
                             } else {
                                 Vec::new()
                             };
-                            Ok((conn, scope, guard.store.snapshot(), old))
+                            let has_pending = !guard.store.pending_retirements().is_empty();
+                            Ok((conn, scope, guard.store.snapshot(), old, has_pending))
                         }
                         Err(e) => Err(e),
                     }
                 };
 
                 match store_res {
-                    Ok((conn, scope, snap, old_tunnels)) => {
+                    Ok((conn, scope, snap, old_tunnels, has_pending)) => {
                         if !old_tunnels.is_empty() {
                             close_tunnels(&rt_clone, old_tunnels);
+                        }
+                        if has_pending {
+                            let _ = host_notify.send("authorization.cache.pending", json!({}));
                         }
                         let status =
                             ssh.mark_connected(&id, &local_url, &conn.id, remote_version);
@@ -4607,5 +5313,16 @@ mod tests {
         assert!(collected.fallback_paths[3].is_directory);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_only_session_message_page_paths_for_projection_header() {
+        assert!(super::is_session_message_page_path("/api/session/ses_123/message"));
+        assert!(super::is_session_message_page_path(
+            "/api/session/ses_123/message?directory=%2Frepo&limit=20&order=desc"
+        ));
+        assert!(!super::is_session_message_page_path("/api/session/ses_123/message/msg_1"));
+        assert!(!super::is_session_message_page_path("/api/session//message"));
+        assert!(!super::is_session_message_page_path("/api/session/ses_123"));
     }
 }

@@ -103,7 +103,7 @@ describe('ProjectsCollapsible', () => {
       expanded.set(false);
     });
     expect(animateLayout).toHaveBeenCalledTimes(1);
-    expect(animateLayout).toHaveBeenLastCalledWith(mod.PROJECTS_COLLAPSE_SPRING);
+    expect(animateLayout).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'bezier', duration: 160 }));
 
     vi.advanceTimersByTime(100);
     // Interrupt mid-flight: re-expand before settle timer fires.
@@ -112,6 +112,7 @@ describe('ProjectsCollapsible', () => {
       expanded.set(true);
     });
     expect(animateLayout).toHaveBeenCalledTimes(2);
+    expect(animateLayout).toHaveBeenLastCalledWith(mod.PROJECTS_COLLAPSE_SPRING);
 
     // Advance past original settle time: cancelled timer must not unmount or trigger extra animations.
     vi.advanceTimersByTime(mod.PROJECTS_COLLAPSE_SETTLE_MS + 100);
@@ -124,7 +125,8 @@ describe('ProjectsCollapsible', () => {
       expanded.set(false);
     });
     expect(animateLayout).toHaveBeenCalledTimes(3);
-    vi.advanceTimersByTime(mod.PROJECTS_COLLAPSE_SETTLE_MS);
+    vi.advanceTimersByTime(160);
+    expect(vi.getTimerCount()).toBe(0);
 
     rt.disposeAll();
   });
@@ -224,6 +226,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       'nsh/base': { AlertDialog: {}, Button: 'Button', Input: 'Input' },
       'nsh/mobile': { Haptics: { impact: () => {} } },
       './confirm-dialog': { showNativeConfirm: vi.fn() },
+      './native-action-menu': { showNativeActionSheet: vi.fn(async () => ({ action: null })) },
       './Icon': { Icon: 'Icon' },
       './appearance': { nativeAppearance: { current: () => null }, nativeDensity: () => ({ scale: 1 }) },
       './glass-surface': { androidFlatSurface: () => ({}) },
@@ -243,7 +246,9 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
         projectHomeSurface: () => ({}),
       },
       './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
+      './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
       './projects-remote-catalog': catalogMod,
+      './session-order': await import('./session-order'),
       './runtime': {
         bindRemoteRequest: () => async () => ({ data: [], cursor: {} }),
         observeRemoteCatalog: () => () => {},
@@ -273,6 +278,7 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       './projects-order-touch': { createProjectsSessionDrag: vi.fn(), sessionDragHandlers: () => ({}) },
       './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: 'SessionListAnimatedRow' },
       './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+      './session-title-actions': {},
       './text-motion': { NativeShimmerText: 'NativeShimmerText' },
       './kit': {
         createDebouncedCallback: (fn: () => void) => ({ run: fn, cancel: () => {} }),

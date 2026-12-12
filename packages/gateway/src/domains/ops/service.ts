@@ -7,7 +7,13 @@ import type { GatewayRouter } from '../../core/router.ts';
 import { readJsonObject, writeFileAtomic, type SettingsStore } from '../config/settings-store.ts';
 import type { LlmDelegate } from '../llm/index.ts';
 import { body, fail, isRecord, json, route, text, type Body } from '../workspace/http.ts';
-import { createConfigSyncReceiver, type ConfigSyncTransfer } from './config-sync.ts';
+import {
+  createConfigSyncReceiver,
+  createDefaultCredentialsTransfer,
+  createDefaultMagpieTransfer,
+  type ConfigSyncRuntimeRequest,
+  type ConfigSyncTransfer,
+} from './config-sync.ts';
 import { createHostUpdateService } from './host-update.ts';
 import { createQuotaService, type QuotaServiceDeps } from './quota.ts';
 import { createRemoteDesktopService } from './remote-desktop.ts';
@@ -124,6 +130,7 @@ export interface OpsServiceDeps {
   readonly browserProviders?: BrowserProviderHost;
   readonly readCredentials?: QuotaServiceDeps['readCredentials'];
   readonly readProviderConfigs?: QuotaServiceDeps['readProviderConfigs'];
+  readonly runtimeRequest?: ConfigSyncRuntimeRequest;
   readonly configSyncCredentials?: ConfigSyncTransfer;
   readonly configSyncMagpie?: ConfigSyncTransfer;
   readonly usageSources?: () => string[];
@@ -143,7 +150,16 @@ export function createOpsService(deps: OpsServiceDeps) {
   });
   const voice = createVoiceService({ dataDir: config.dataDir, desktop: config.runtime === 'desktop', env, fetchImpl });
   const remoteDesktop = createRemoteDesktopService({ config });
-  const configSync = createConfigSyncReceiver({ home, credentials: deps.configSyncCredentials, magpie: deps.configSyncMagpie });
+  const configSync = createConfigSyncReceiver({
+    home,
+    dataDir: config.dataDir,
+    fetchImpl,
+    remoteHostsAdapter: config.remoteHostsAdapter,
+    credentials:
+      deps.configSyncCredentials ??
+      createDefaultCredentialsTransfer({ home, env, runtimeRequest: deps.runtimeRequest }),
+    magpie: deps.configSyncMagpie ?? createDefaultMagpieTransfer({ home, env }),
+  });
   const hostUpdate = createHostUpdateService({
     config,
     currentVersion: deps.currentVersion ?? '0.0.0',

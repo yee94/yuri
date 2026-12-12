@@ -10,11 +10,11 @@ import { assertContainedSymlinks, copyProductionDependencies } from './build.mjs
 const temporary = [];
 it('keeps Linux artifact uploads flat so both CLI archives reach the release inventory', async () => {
   const workflow = YAML.parse(await fs.readFile(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../../.github/workflows/release.yml'), 'utf8'));
-  const build = workflow.jobs['build-desktop-electron-linux'];
-  const paths = build.steps.find((step) => step.name === 'Upload validated Linux release files').with.path.trim().split('\n');
-  expect(paths.every((file) => file.startsWith('packages/electron/dist/'))).toBe(true);
-  expect(paths).toContain('packages/electron/dist/yuri-*.tar.gz');
-  const publish = workflow.jobs['publish-electron-linux'].steps.find((step) => step.uses?.startsWith('softprops/action-gh-release@'));
+  const build = workflow.jobs['build-portable-linux'];
+  const paths = build.steps.find((step) => step.name === 'Upload validated Linux CLI release files').with.path.trim().split('\n');
+  expect(paths.every((file) => file.startsWith('packages/web/portable-dist/'))).toBe(true);
+  expect(paths).toContain('packages/web/portable-dist/yuri-*.tar.gz');
+  const publish = workflow.jobs['publish-portable-linux'].steps.find((step) => step.uses?.startsWith('softprops/action-gh-release@'));
   expect(publish.with.files).toContain('artifacts/x64/yuri-');
   expect(publish.with.files).toContain('artifacts/arm64/yuri-');
 });
@@ -52,6 +52,19 @@ it('copies transitive versions, peers, optional assets and cyclic edges without 
   `], { cwd: destination, encoding: 'utf8' });
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toEqual(['1', '2', '1', 42]);
+});
+
+it.each([false, true])('keeps runtime assets and omits declarations and JS maps (flat=%s)', async flat => {
+  const root = await directory();
+  await pkg(root, 'host', '1', { a: '1' });
+  const dep = path.join(root, 'node_modules/a');
+  await pkg(dep, 'a', '1');
+  const extras = ['index.d.ts', 'index.d.cts.map', 'index.mjs.map'];
+  const runtime = ['LICENSE', 'worker.cjs', 'data.map', 'schema.ts'];
+  for (const name of [...extras, ...runtime]) await fs.writeFile(path.join(dep, name), name);
+  const out = path.join(root, 'out');
+  await copyProductionDependencies(root, out, { runtimeOnly: true, flat });
+  expect((await fs.readdir(path.join(out, 'node_modules/a'))).sort()).toEqual([...runtime, 'index.js', 'package.json'].sort());
 });
 
 it('fails instead of shipping a missing required runtime dependency', async () => {

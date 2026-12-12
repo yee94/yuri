@@ -154,10 +154,10 @@ final class ResourceWebPreviewView extends FrameLayout {
         web = created;
         addView(created, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // The entry URL keeps relative subresources inside the captured owner and entry directory.
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptThirdPartyCookies(created, false);
         if (prepared.loopback == null) created.loadUrl(ORIGIN + "/" + prepared.owner + prepared.entryPath);
         else {
-            CookieManager cookies = CookieManager.getInstance();
-            cookies.setAcceptThirdPartyCookies(created, false);
             cookies.setCookie(prepared.loopback.origin(), prepared.loopback.cookie(), accepted -> {
                 if (stopped || !prepared.current.current()) {
                     cookies.setCookie(prepared.loopback.origin(), prepared.loopback.expiredCookie());
@@ -270,6 +270,15 @@ final class ResourceWebPreviewView extends FrameLayout {
     boolean canGoBack() { return web != null && web.canGoBack(); }
 
     void goBack() { if (web != null) web.goBack(); }
+
+    /** Clears the process-wide Chromium WebView HTTP disk cache on the main thread. */
+    static void clearDiskCache(Context context) {
+        try {
+            WebView scratch = new WebView(context);
+            try { scratch.clearCache(true); }
+            finally { scratch.destroy(); }
+        } catch (Throwable ignored) { }
+    }
 
     void stop() {
         if (stopped) return;

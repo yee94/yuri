@@ -226,6 +226,65 @@ describe('desktop-illustrations artwork rendering', () => {
     expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-width="0.75" stroke-dasharray="24 161.35"');
     expect(recordingSvg).toContain('opacity="0.5"');
   });
+
+  it('renders DesktopConnectingState SVG artwork, staggered pulse beads, reduced-motion fallback, and startup connecting ring', () => {
+    const darkCtx = loadDesktopIllustrations({ dark: true });
+    const nodes = collectNodes(
+      darkCtx.mod.DesktopConnectingState({
+        title: 'Connecting to DevBox…',
+        description: '构建机 C++',
+        overlay: true,
+        bottomInset: 64,
+        rightReserve: 240,
+      }),
+    );
+    const img = nodes.find(n => n.type === 'Image');
+    const svg = decodeSvgDataUri(img?.props.src);
+    expect(svg).toContain('viewBox="0 0 240 160"');
+    expect(svg).toContain(darkCtx.palette.muted);
+    expect(svg).toContain(darkCtx.palette.card);
+    expect(svg).toContain(darkCtx.palette.primary);
+    expect(darkCtx.keyframesCalls).toHaveLength(3);
+    expect(darkCtx.keyframesCalls.map(c => c.opts.delay)).toEqual([0, 220, 440]);
+
+    const reducedCtx = loadDesktopIllustrations({ dark: false, reduceMotion: true });
+    const compactNodes = collectNodes(
+      reducedCtx.mod.DesktopConnectingState({ size: 'compact' }),
+    );
+    const compactImg = compactNodes.find(n => n.type === 'Image');
+    expect(compactImg?.props.style).toEqual({ width: 114, height: 76 });
+    expect(reducedCtx.keyframesCalls).toHaveLength(0);
+
+    const ringSvg = decodeSvgDataUri(
+      darkCtx.mod.buildDesktopStartupConnectingRingUri(darkCtx.palette),
+    );
+    expect(ringSvg).toContain('viewBox="0 0 188 188"');
+    expect(ringSvg).toContain(darkCtx.palette.primary);
+  });
+
+  it('serializes DesktopGitCleanEmpty SVG artwork with theme palette and renders title + description', () => {
+    const darkCtx = loadDesktopIllustrations({ dark: true });
+    const nodes = collectNodes(darkCtx.mod.DesktopGitCleanEmpty({ compact: true }));
+    const artwork = nodes.find(n => n.props.testID === 'git-clean-empty-artwork');
+    expect(artwork?.type).toBe('Image');
+    expect(artwork?.props.style).toEqual({ width: 92, height: 92 });
+    const darkSvg = decodeSvgDataUri(artwork?.props.src);
+    expect(darkSvg).toContain('viewBox="0 0 120 120"');
+    expect(darkSvg).toContain(`fill="${darkCtx.palette.card}"`);
+    expect(darkSvg).toContain(`stroke="${darkCtx.palette.success}"`);
+    expect(darkSvg).not.toContain('currentColor');
+    expect(darkSvg).not.toContain('var(--');
+    const texts = nodes.filter(n => n.type === 'Text').map(n => n.children.join(''));
+    expect(texts).toEqual(['gitView.empty.cleanTitle', 'gitView.empty.cleanDescription']);
+
+    const lightCtx = loadDesktopIllustrations({ dark: false });
+    const lightNodes = collectNodes(lightCtx.mod.DesktopGitCleanEmpty({}));
+    const lightArtwork = lightNodes.find(n => n.props.testID === 'git-clean-empty-artwork');
+    expect(lightArtwork?.props.style).toEqual({ width: 108, height: 108 });
+    const lightSvg = decodeSvgDataUri(lightArtwork?.props.src);
+    expect(lightSvg).toContain(`stroke="${lightCtx.palette.success}"`);
+    expect(lightSvg).not.toBe(darkSvg);
+  });
 });
 
 describe('desktop illustration adoption wiring', () => {
@@ -233,18 +292,27 @@ describe('desktop illustration adoption wiring', () => {
     const sidebar = readFileSync(path.join(root, 'desktop-sidebar.tsx'), 'utf8');
     const guiPlugins = readFileSync(path.join(root, 'desktop-gui-plugins.tsx'), 'utf8');
     const workbench = readFileSync(path.join(root, 'desktop-workbench.tsx'), 'utf8');
+    const changesWorkspace = readFileSync(path.join(root, 'chat-changes-workspace.tsx'), 'utf8');
     const chat = readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8');
+    const onboarding = readFileSync(path.join(root, 'desktop-onboarding.tsx'), 'utf8');
+    const chatModels = readFileSync(path.join(root, 'chat-models.tsx'), 'utf8');
     const voiceTest = readFileSync(path.join(root, 'settings-voice-test.tsx'), 'utf8');
 
     expect(sidebar).toContain('<DesktopTasksAllDoneEmpty');
+    expect(sidebar).toContain('<DesktopConnectingState');
     expect(guiPlugins).toContain('<DesktopGuiPreviewLoading');
     expect(guiPlugins).toContain('<DesktopFilePreviewError');
     expect(workbench).toContain('testID="desktop-file-preview-error"');
     expect(workbench).toContain('testID="desktop-image-preview-error"');
     expect(workbench).toContain('testID="desktop-diff-preview-error"');
     expect(workbench).toContain('testID="desktop-browser-preview-error"');
+    expect(workbench).toContain('<DesktopGitCleanEmpty');
+    expect(changesWorkspace).toContain('<DesktopGitCleanEmpty');
     expect(workbench).toContain('onViewSource={() =>');
     expect(chat).toContain('<DesktopChatEmptyState');
+    expect(chat).toContain('<DesktopConnectingState');
+    expect(onboarding).toContain('buildDesktopStartupConnectingRingUri');
+    expect(chatModels).toContain("kind: 'connecting' as const");
     expect(voiceTest).toContain('testID="settings-voice-asr-ring-artwork"');
   });
 });

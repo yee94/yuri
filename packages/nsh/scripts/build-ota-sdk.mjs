@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '7e837639e283a466db3b6d58598c506b9d8255da2ce17c098144eb19eda8de8f';
+const archiveHash = '3208c3c59f5c0dca5e294e8e0123d33c52ffcf1d2ddc65d27976d0066a8c0d0a';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -650,26 +650,26 @@ impl Detents {
         int maxInset = Math.max(0, scroll.getHeight() - px(48));
         scroll.setSheetPaddingBottom(Math.min(Math.round(ty), maxInset));
     }`);
-  // Pause infinite keyframe ValueAnimators while the target view is off-screen, GONE/INVISIBLE, or laid out to 0x0
-  // so hidden screens and display:none subtrees never wake Choreographer VSync.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `        a.addUpdateListener(animation -> {
-            Effects.keyframes(kind, (float) animation.getAnimatedValue(), v.getHeight(), easing, motion);
-            Dynamic d = statics.get(id);
-            if (d != null) applyDynamic(v, d);
-        });
-        keyframeAnimators.put(id, a);
-        a.start();`, `        a.addUpdateListener(animation -> {
-            if (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0) {
-                if (a.getRepeatCount() == ValueAnimator.INFINITE && !a.isPaused()) a.pause();
-                return;
-            }
-            Effects.keyframes(kind, (float) animation.getAnimatedValue(), v.getHeight(), easing, motion);
-            Dynamic d = statics.get(id);
-            if (d != null) applyDynamic(v, d);
-        });
-        keyframeAnimators.put(id, a);
-        a.start();
-        if (fx.iterations < 0 && (!v.isShown() || v.getWidth() <= 0 || v.getHeight() <= 0)) a.pause();`);
+  // NSH handles aggregated visibility. A visible view can also gain or lose its drawable area without changing visibility.
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '        keyframeAnimators.put(id, a);',
+    `        if (fx.iterations < 0) {
+            View.OnLayoutChangeListener size = (view, l, t, r, b, ol, ot, or, ob) -> {
+                if ((r > l && b > t) != (or > ol && ob > ot)) {
+                    keyframeVisibility(id, view.isShown() && view.getWindowVisibility() == View.VISIBLE);
+                }
+            };
+            v.addOnLayoutChangeListener(size);
+            a.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    v.removeOnLayoutChangeListener(size);
+                }
+            });
+        }
+        keyframeAnimators.put(id, a);`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', '        if (visible && animator.isPaused()) {',
+    `        View target = views.get(id);
+        visible = visible && target != null && target.getWidth() > 0 && target.getHeight() > 0;
+        if (visible && animator.isPaused()) {`);
   // Mark empty-frame display:none Box subtrees (0x0 without overflow or shader) as GONE so HWUI skips
   // syncing thousands of hidden descendant RenderNodes during prepareTree.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `    /** \`visibility: hidden\`. */
@@ -729,7 +729,6 @@ impl Detents {
             decor.collapsed = collapse;
             decor.applyBackface(this);
         }
-        mounter.keyframeVisibility(id, !collapse && isShown());
     }
 
     /** Places \`v\` at its frame right away (no layout pass). */

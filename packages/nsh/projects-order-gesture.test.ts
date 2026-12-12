@@ -27,6 +27,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
   const refs = sharedRefs ?? new Map(ids.map(id => [id, { measure: () => measured(id) }]));
   const rows = ids.map(id => ({ id, path: id, title: id, branch: id, directory: '/repo' }));
   const globals: Record<string, unknown> = {
+    Haptics: { impact },
     app: { connection: () => 'fixture' },
     signal, computed: (fn: () => unknown) => fn, untracked: (fn: () => void) => fn(), effect: (fn: () => void) => { effects.push(fn); }, cleanup: (fn: () => void) => cleanups.push(fn), epoch: () => epoch,
     PanResponder: { create: (handlers: Pan) => { pans.push(handlers); return { panHandlers: handlers }; } },
@@ -35,7 +36,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
     quiet: '', action: '', field: '', sessionCount: String,
     nativeDensity: () => nativeLayoutDensity(),
     geometry: projectHomeGeometry, homeGeometry: () => projectHomeDensityGeometry(), projectArchiveRailColors, projectHomeDivider,
-    homePressStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
+    mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}), mutedIcon: () => '#ffffff', token: () => '#ffffff', colorScheme: () => 'light', reduceMotion: () => false,
     relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}), ProjectsSessionIndicator: 'Indicator', Input: 'Input', NativeShimmerText: 'NativeShimmerText',
     createSessionTitleGeneratingSignal: () => () => false,
     sessionWork: () => ({ running: new Set() }),
@@ -65,6 +66,7 @@ function fixture(name: string, ids = ['/a', '/b', '/c'], centers = [28, 328, 388
   return { pan: (raw ?? pans.at(-1)) as Pan, swipe: pans[0]!, handle, invoke, touch, leased: () => leased, audit, cancelScroll: () => stops.forEach(stop => stop()), tree, props, commit, measured, refs, rows, reconcile: () => effects.forEach(fn => fn()), retire: () => { epoch++; effects.forEach(fn => fn()); }, close: () => { current = false; effects.forEach(fn => fn()); }, reopen: () => { current = true; }, pending: (keys: string[]) => { pending = keys; }, dispose: () => cleanups.forEach(fn => fn()) };
 }
 const g = (dy: number) => ({ dx: 0, dy });
+const impact = vi.fn();
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
 describe('production Projects drag closures', () => {
@@ -259,12 +261,15 @@ describe('production Projects drag closures', () => {
     f.invoke('onTouchStartCapture'); expect(f.invoke('onStartShouldSetResponder')).toBe(false); expect(f.leased()).toBe(false);
   });
   it('suppresses the selection click following a worktree drag', async () => {
+    impact.mockClear();
     const f = fixture('WorktreeRow');
     const find = (node: Element): Element | undefined => node?.props?.testID === 'project-worktree-/a' ? node : node?.children?.flat(Infinity).map(child => find(child as Element)).find(Boolean);
     const button = find(f.tree)!;
     f.pan.onPanResponderGrant(); f.pan.onPanResponderMove(null, g(300)); f.pan.onPanResponderRelease(null, g(300)); await settle();
     button.props.onPress!(); expect(f.props.onSelect).not.toHaveBeenCalled();
+    expect(impact).not.toHaveBeenCalled();
     button.props.onPress!(); expect(f.props.onSelect).toHaveBeenCalledOnce();
+    expect(impact).toHaveBeenCalledExactlyOnceWith('light');
   });
 });
 

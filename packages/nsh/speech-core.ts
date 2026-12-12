@@ -9,6 +9,9 @@ export type SpeechOperationSource = 'manual' | 'auto-read' | 'lifecycle';
 export type SpeechIntent = { kind: 'play' | 'stop' | 'invalidate' | 'dispose'; source: SpeechOperationSource };
 export type SpeechPassage = { source: string; start: number; end: number };
 type Checkpoint = { id: string; text: string; chunks: string[]; index: number; offset: number; mediaOffset: number; trackable: boolean };
+const speechStalled = new Error('Speech playback stalled');
+const speechStallInterval = 45_000;
+const speechRetryLimit = 2;
 
 export const normalizeSpeechText = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, '').replace(/./gu, c => c.toLowerCase());
 export const nativeSpokenText = (markdown: string) => sanitizeForTTS(markdown
@@ -37,7 +40,12 @@ export async function retrySpeechSettingsRead<T>(read: () => Promise<T>, current
  * bridge reports it as `cancelled` (Android `SpeechFailure`, iOS `SpeechFailure.cancelled`). It is a
  * lost race, not a voice failure the user can act on, so presentation must not claim one.
  */
-export const isSpeechCancellation = (failure: unknown) => (failure as { message?: unknown } | null | undefined)?.message === 'cancelled';
+const speechFailureMessage = (failure: unknown) => typeof failure === 'string' ? failure : (failure as { message?: unknown } | null)?.message;
+export const isSpeechCancellation = (failure: unknown) => speechFailureMessage(failure) === 'cancelled';
+function permanentSpeechFailure(failure: unknown) {
+  const message = speechFailureMessage(failure);
+  return typeof message === 'string' && /^(?:speech_)?(?:unavailable|invalid)$|unsupported|speech_not_configured|speech_text_too_long|not configured|api[ _-]key|unauthorized|forbidden|autoplay|\b(?:tts_)?http[ _]4(?!08|29)\d\d\b/i.test(message);
+}
 
 /** One page owner, no per-row IO. A checkpoint resumes at the interrupted segment. */
 export function createSpeechController(input: {
@@ -48,13 +56,41 @@ export function createSpeechController(input: {
   type Timed = { timeline: ReturnType<typeof createSpeechTimeline>; source: string; trackable: boolean; progress: Checkpoint; base: number; cue?: SpeechCue; lastCueStart: number; position?: number };
   let state: SpeechState = { status: 'unloaded' }, disposed = false, generation = 0, revision = 0, preparation = 0;
   let preparing: Promise<void> | undefined, checkpoint: Checkpoint | undefined, awakeRevision = 0, awakeGeneration = 0, awakeRequested = false;
-  let audible: { revision: number; valid: () => boolean; passage: SpeechPassage | null; timed?: Timed } | undefined;
+  let audible: { revision: number; valid: () => boolean; cancel: () => void; passage: SpeechPassage | null; timed?: Timed } | undefined;
   const listeners = new Set<(intent: SpeechIntent) => void>();
   const notify = (kind: SpeechIntent['kind'], source: SpeechOperationSource) => listeners.forEach(fn => fn({ kind, source }));
   const current = () => !disposed && input.current(), set = (next: SpeechState) => { state = next; if (!disposed) input.changed(next); };
   const call = (name: string, extra: Record<string, unknown> = {}) => input.call(`speech.${name}`, { owner: input.owner, ...extra });
-  const clearPassage = () => { audible = undefined; input.passage?.(null); };
+  const clearPassage = () => { const previous = audible; audible = undefined; previous?.cancel(); input.passage?.(null); };
   const appendSubtitles = (timed: Timed, items: unknown[]) => { for (const sub of items.slice(0, 1000)) { try { timed.timeline.append(sub); } catch { /* A malformed cue does not stop audio. */ } } };
+
+  async function playSegment(text: string, source: SpeechOperationSource, valid: () => boolean, passage: SpeechPassage | null, timed?: Timed) {
+    const next = ++revision;
+    // Keep the WebView's text-scaled watchdog, allowing for the minimum configured speech rate.
+    const duration = Math.max(speechStallInterval, text.length * 1000);
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const interrupted = new Promise<never>((_, reject) => {
+      audible = { revision: next, valid, passage, timed, cancel: () => reject(new Error('cancelled')) };
+      const deadline = Date.now() + duration;
+      let lastPosition: number | undefined;
+      const check = () => {
+        const position = timed?.position;
+        const stalled = position === undefined ? Date.now() >= deadline : lastPosition !== undefined && position <= lastPosition;
+        if (stalled) {
+          reject(speechStalled);
+          return;
+        }
+        lastPosition = position;
+        watchdog = setTimeout(check, speechStallInterval);
+      };
+      watchdog = setTimeout(check, timed ? speechStallInterval : duration);
+    });
+    try {
+      await Promise.race([interrupted, call('segment', { revision: next, text, source: source === 'auto-read' ? 'auto-read' : 'manual' })]);
+    } finally {
+      clearTimeout(watchdog);
+    }
+  }
 
   async function prepare() {
     if (!current() || state.settings) return;
@@ -94,7 +130,7 @@ export function createSpeechController(input: {
   async function play(id: string, text: string, restart = false, source: SpeechOperationSource = 'manual', targetCurrent = () => true): Promise<SpeechPlaybackResult> {
     if (!current() || !targetCurrent()) return 'cancelled';
     notify('play', source);
-    const request = generation + 1, valid = () => current() && request === generation && targetCurrent();
+    const request = generation + 1, ownsRequest = () => current() && request === generation, valid = () => ownsRequest() && targetCurrent();
     const fail = (failure?: unknown) => { set({ settings: state.settings, status: 'error', messageID: id, failed: true }); input.playbackFailed?.(source, failure); return 'failed' as const; };
     try { await halt(); } catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail(failure) : 'cancelled'; }
     if (!valid()) return 'cancelled';
@@ -102,6 +138,10 @@ export function createSpeechController(input: {
     if (!valid()) return 'cancelled';
     if (!settings) return state.cancelled ? 'cancelled' : state.failed ? fail() : 'unavailable';
     if (!settings.visible && source !== 'auto-read') return 'unavailable';
+    const cancel = () => {
+      if (ownsRequest()) { clearPassage(); set({ settings, status: 'idle' }); }
+      return 'cancelled' as const;
+    };
     set({ settings, status: 'loading', messageID: id });
     try {
       if (restart || checkpoint?.id !== id || checkpoint.text !== text) {
@@ -109,29 +149,40 @@ export function createSpeechController(input: {
         if (settings.mode === 'summarized' && text.length >= 600) {
           // Same explicit fallback as Web: model failure uses the cleaned original.
           try { spokenSource = await input.summarize?.(text) || text; } catch { spokenSource = text; }
-          if (!valid()) return 'cancelled';
+          if (!valid()) return cancel();
         }
         const spoken = nativeSpokenText(spokenSource);
         if (settings.provider === 'volcengine' && spoken.length > 10_000) throw new Error('Speech text limit exceeded');
         checkpoint = { id, text, chunks: settings.provider === 'volcengine' && spoken ? [spoken] : splitSpeechText(spoken), index: 0, offset: 0, mediaOffset: 0, trackable: spokenSource === text };
       }
       const progress = checkpoint!;
-      while (valid() && progress.index < progress.chunks.length) {
+      for (let attempt = 0; valid() && progress.index < progress.chunks.length;) {
         set({ settings, status: 'loading', messageID: id });
-        const segRev = ++revision, chunk = progress.chunks[progress.index], end = progress.offset + normalizeSpeechText(chunk).length, spoken = chunk.slice(progress.mediaOffset);
+        if (!valid()) return cancel();
+        const chunk = progress.chunks[progress.index], end = progress.offset + normalizeSpeechText(chunk).length, spoken = chunk.slice(progress.mediaOffset);
         const timed: Timed | undefined = settings.provider === 'volcengine' ? { timeline: createSpeechTimeline(spoken), source: progress.text, trackable: progress.trackable, progress, base: progress.mediaOffset, lastCueStart: -1 } : undefined;
-        audible = { revision: segRev, valid, timed, passage: !timed && progress.trackable ? { source: progress.text, start: progress.offset, end } : null };
-        await call('segment', { revision: segRev, text: spoken, source: source === 'auto-read' ? 'auto-read' : 'manual' });
-        if (!valid()) return 'cancelled';
-        clearPassage(); progress.index++; progress.offset = end;
+        const passage = !timed && progress.trackable ? { source: progress.text, start: progress.offset, end } : null;
+        try {
+          await playSegment(spoken, source, valid, passage, timed);
+        } catch (failure) {
+          if (!ownsRequest()) return 'cancelled';
+          clearPassage();
+          if (failure === speechStalled) await call('stop', { revision: ++revision });
+          if (!valid()) return cancel();
+          if (isSpeechCancellation(failure) || permanentSpeechFailure(failure) || attempt >= speechRetryLimit) throw failure;
+          set({ settings, status: 'loading', messageID: id });
+          await new Promise<void>(resolve => setTimeout(resolve, 600 * ++attempt));
+          continue;
+        }
+        if (!valid()) return cancel();
+        clearPassage(); progress.index++; progress.offset = end; progress.mediaOffset = 0; attempt = 0;
       }
       if (valid()) { checkpoint = undefined; set({ settings, status: 'idle' }); return 'completed'; }
-      return 'cancelled';
+      return cancel();
     } catch (failure) {
-      if (!valid()) return 'cancelled';
+      if (!valid() || isSpeechCancellation(failure)) return cancel();
       clearPassage();
-      if (!isSpeechCancellation(failure)) return fail(failure);
-      set({ settings, status: 'idle' }); return 'cancelled';
+      return fail(failure);
     }
   }
   function syncTimedPassage(timed: Timed) {

@@ -94,7 +94,7 @@ for (const file of (await readdir(path.join(root, 'ios'))).filter(file => file.e
   combined.push({ production: relative, originalSHA256: hash(original), appendix: fixture + '/' + appendix, combinedSHA256: hash(original + '\n' + extra) });
   swiftSources.push(target);
 }
-for (const relative of ['packages/mobile/ios/App/App/YuriViewExportRenderer.swift', fixture + '/SyntheticHost.swift', fixture + '/uikit-main.swift']) {
+for (const relative of ['packages/nsh/ios/YuriViewExportRenderer.swift', fixture + '/SyntheticHost.swift', fixture + '/uikit-main.swift']) {
   await freeze(relative); swiftSources.push(path.join(stage.cwd, 'source', relative));
 }
 for (const relative of [fixture + '/README.md', fixture + '/check-build.mjs', 'packages/nsh/resource-global-clear-fixture.test.ts', 'packages/nsh/scripts/build-resource-global-clear-uikit.mjs', 'packages/nsh/scripts/stage-native-application.mjs']) await freeze(relative);

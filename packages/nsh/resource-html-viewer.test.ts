@@ -158,10 +158,21 @@ function productionFixture() {
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const exports = {} as typeof import('./resource-html-viewer');
+  const animatedValues: Array<{ value: number; set: ReturnType<typeof vi.fn>; spring: ReturnType<typeof vi.fn>; timing: ReturnType<typeof vi.fn>; interpolate: ReturnType<typeof vi.fn> }> = [];
+  const createAnimatedValue = (initial = 0) => {
+    const node = {
+      value: initial,
+      set: vi.fn((next: number) => { node.value = next; }),
+      spring: vi.fn(async (next: number) => { node.value = next; return { finished: true }; }),
+      timing: vi.fn(async (next: number) => { node.value = next; return { finished: true }; }),
+      interpolate: vi.fn((config: Record<string, unknown>) => ({ animated: node, config })),
+    };
+    animatedValues.push(node);
+    return node;
+  };
   const modules: Record<string, unknown> = {
-    nsh: { View: 'View', Text: 'Text', signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), cleanup: () => {} },
-    'nsh/base': { Button: 'Button', Dialog: 'Dialog', NavPage: 'NavPage', NavStack: 'NavStack', createNavStack: (routes: string[]) => ({ routes: () => routes }) },
-    './navigation-page': { NavPage: 'NavPage' },
+    nsh: { View: 'View', Text: 'Text', signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => void) => work(), cleanup: () => {}, createAnimatedValue, reduceMotion: () => false, windowSize: () => ({ width: 390, height: 844 }) },
+    'nsh/base': { Button: 'Button', Dialog: 'Dialog' },
     './i18n': { t: (key: string) => key }, './Icon': { Icon: 'Icon' }, './resource-html-viewer-state': { createResourceHtmlViewer },
     './navigation-actions': { navigationIconActionClass: () => '' },
   };
@@ -188,19 +199,37 @@ function productionFixture() {
     walk(tree); return result;
   }
   const find = (id: string) => { const value = nodes().find(node => node.props.testID === id); if (!value) throw new Error('Missing production node ' + id); return value; };
-  return { controller: () => controller, nodes, find, closePreview, back, preview, update(value: ResourceHtmlInput) { input = value; effects.forEach(work => work()); }, press(id: string) { const node = find(id); if (node.props.disabled) throw new Error('Disabled production action'); (node.props.onPress as () => void)(); } };
+  return { controller: () => controller, nodes, find, closePreview, back, preview, animatedValues, update(value: ResourceHtmlInput) { input = value; effects.forEach(work => work()); }, press(id: string) { const node = find(id); if (node.props.disabled) throw new Error('Disabled production action'); (node.props.onPress as () => void)(); } };
 }
 
-test('production JSX callbacks switch the original source port, present native fullScreen/header actions, and Back preserves file detail', async () => {
+test('production JSX callbacks present true edge-to-edge fullScreen with gesture back and preserve inline detail', async () => {
   const f = productionFixture(); await settle(); expect(f.find('wk-port').props.presentation).toBe('inline');
   f.press('resource-html-mode'); await settle(); expect(f.find('original-source').props).toMatchObject({ selectable: true, links: 'report' });
+  f.press('resource-html-mode'); await settle(); expect(f.find('wk-port').props.presentation).toBe('inline');
   f.press('resource-html-fullscreen'); await settle();
-  let dialog = f.find('resource-html-dialog'); expect(dialog.props.presentation).toBe('fullScreen'); expect(dialog.props.open).toBe(true);
-  expect(f.nodes().some(node => node.type === 'NavStack')).toBe(true); expect(f.nodes().some(node => node.type === 'NavPage')).toBe(true);
-  (dialog.props.onOpen as () => void)(); await settle(); f.press('resource-html-mode'); await settle();
+  let dialog = f.find('resource-html-dialog');
+  expect(dialog.props.presentation).toBe('fullScreen');
+  expect(dialog.props.android).toEqual({ statusBarTranslucent: true });
+  expect(dialog.props.statusBar).toEqual({ hidden: true });
+  expect(dialog.props.open).toBe(true);
+  expect(f.nodes().some(node => node.type === 'NavStack' || node.type === 'NavPage')).toBe(false);
+  (dialog.props.onOpen as () => void)(); await settle();
   expect(f.find('wk-port').props.presentation).toBe('fullScreen');
-  f.closePreview.mockRejectedValueOnce(new Error('native_refused')); f.press('resource-html-back'); await settle();
+  const surface = f.find('resource-html-fullscreen-surface');
+  expect(surface.props.panActivation).toEqual({ edge: 'left' });
+  const swipeX = f.animatedValues.at(-1)!;
+  (surface.props.onPanEnd as (e: { cancelled: boolean; translation: { x: number; y: number }; velocity: { x: number; y: number } }) => void)({ cancelled: false, translation: { x: 40, y: 0 }, velocity: { x: 100, y: 0 } });
+  await settle();
+  expect(f.controller().state().dialog?.open).toBe(true);
+  expect(swipeX.spring).toHaveBeenCalledWith(0, { velocity: 100 });
+  (surface.props.onPanEnd as (e: { cancelled: boolean; translation: { x: number; y: number }; velocity: { x: number; y: number } }) => void)({ cancelled: true, translation: { x: 160, y: 0 }, velocity: { x: 800, y: 0 } });
+  await settle();
+  expect(f.controller().state().dialog?.open).toBe(true);
+  f.closePreview.mockRejectedValueOnce(new Error('native_refused'));
+  (surface.props.onPanEnd as (e: { cancelled: boolean; translation: { x: number; y: number }; velocity: { x: number; y: number } }) => void)({ cancelled: false, translation: { x: 120, y: 0 }, velocity: { x: 200, y: 0 } });
+  await settle();
   expect(f.find('resource-html-close-error')).toBeDefined(); expect(f.find('resource-html-dialog').props.open).toBe(true);
+  expect(swipeX.spring).toHaveBeenLastCalledWith(0, { velocity: 0 });
   const retained = f.find('wk-port').props.owner; f.press('resource-html-retry'); await settle();
   expect(f.closePreview).toHaveBeenLastCalledWith(retained); dialog = f.find('resource-html-dialog'); expect(dialog.props.open).toBe(true);
   expect(f.controller().state().dialog?.open).toBe(false);

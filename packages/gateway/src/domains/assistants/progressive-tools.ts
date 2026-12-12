@@ -1,7 +1,7 @@
 export const TOOL_DOMAINS = {
   'yuri.projects': 'Registered projects and worktrees.',
   'yuri.assistants': 'Yuri assistants and inter-assistant messages.',
-  'yuri.tasks': 'Scheduled tasks.',
+  'yuri.tasks': 'Manage session.settled triggers, scheduled assistant wake-ups, worker tasks, completion subscriptions (update_scheduled_task with reportToMe) and one-off scripts. See yuri references/automation.md.',
   'opencode.web': 'Web search and fetch.',
   'opencode.activity': 'Session activity and assigned work.',
   'opencode.catalog': 'Models, agents, skills and commands.',

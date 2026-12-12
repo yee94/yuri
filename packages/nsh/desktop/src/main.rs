@@ -1,22 +1,30 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod app_icon;
 mod bridge;
+mod browser_proxy;
 mod composer_inline_chip_icons;
 mod composer_inline_chips;
 #[cfg(feature = "dev")]
 mod dev_proxy;
+#[cfg(all(test, not(windows)))]
+#[path = "../windows-input/gui_network.rs"]
+mod windows_gui_network;
+mod dock_menu;
 mod github_star;
 mod gui_plugin_server;
 mod local_server;
 mod modifiers;
 mod os;
 mod ota;
+mod popup_panel_frame;
 mod relay;
 mod remote_desktop;
 mod resources;
 mod ssh;
 mod store;
 mod stream;
+mod system_proxy;
 mod text_field_alignment;
 mod view_export;
 mod voice;
@@ -84,9 +92,17 @@ fn resolve_bundle_dir() -> PathBuf {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn main() -> ExitCode {
+    let app_id = os::active_app_id();
+    #[cfg(windows)]
+    if platform::yuri_forward_launch(&app_id) {
+        return ExitCode::SUCCESS;
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let _ = rustls::crypto::ring::default_provider().install_default();
+
+    #[cfg(windows)]
+    system_proxy::init_engine_network();
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -104,7 +120,6 @@ fn main() -> ExitCode {
     platform::set_ui_sets(vec![nsh_base::registry()]);
 
     let is_dev = os::is_dev_mode();
-    let app_id = os::active_app_id();
     let dev_server = parse_arg("--dev-server").or_else(|| {
         std::env::var("YURI_NSH_DEV_SERVER")
             .ok()
@@ -117,12 +132,22 @@ fn main() -> ExitCode {
     } else {
         ota::read_shipped_updater_metadata(&bundle_dir)
     };
+    let installed_version = client_metadata.version.clone();
+    let mut update_trial_dir = None;
 
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
     params.insert("desktop".into(), JsonValue::Bool(true));
+    #[cfg(windows)]
+    params.insert("guiSocks".into(), JsonValue::Bool(true));
+    #[cfg(target_os = "windows")]
+    params.insert(
+        "inWindowOverlays".into(),
+        JsonValue::Bool(platform::YURI_IN_WINDOW_OVERLAYS),
+    );
     params.insert("devMode".into(), JsonValue::Bool(is_dev));
     params.insert("draftStorage".into(), JsonValue::Bool(true));
+    params.insert("openCodeInstaller".into(), JsonValue::Bool(true));
     params.insert(
         "platform".into(),
         JsonValue::String(os::platform_name().to_owned()),
@@ -175,6 +200,12 @@ fn main() -> ExitCode {
         } else {
             let support_dir = nsh_engine::support_dir();
             let launch = nsh_engine::updates::launch(bundle, &bundle_dir, support_dir.as_deref());
+            if launch.bundle.trial.is_some() {
+                update_trial_dir = support_dir
+                    .as_ref()
+                    .zip(launch.bundle.app_id.as_deref())
+                    .map(|(dir, id)| nsh_engine::updates::updates_dir(dir, id));
+            }
             let running_ota = if let Some(pkg) = launch.package {
                 client_metadata = client_metadata.with_running_package(pkg.version, pkg.build);
                 true
@@ -184,6 +215,19 @@ fn main() -> ExitCode {
             Some((launch.bundle, launch.assets, running_ota))
         }
     };
+
+    if client_metadata.updates_supported {
+        local_server.register_desktop_updater(
+            &host,
+            serde_json::json!({
+                "shellVersion": installed_version,
+                "runningVersion": client_metadata.version,
+                "runningBuild": client_metadata.build,
+                "trialPath": update_trial_dir.as_ref().map(|dir| dir.join(nsh_engine::updates::TRYING)),
+                "currentPath": update_trial_dir.as_ref().map(|dir| dir.join(nsh_engine::updates::CURRENT)),
+            }),
+        );
+    }
 
     bridge::register(
         &host,
@@ -200,11 +244,22 @@ fn main() -> ExitCode {
         });
     }
     modifiers::install(&host);
+    dock_menu::install(&host);
+    app_icon::install();
     text_field_alignment::install();
+    popup_panel_frame::install();
 
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),
         title: if is_dev { "Yuri Dev" } else { "Yuri" }.to_owned(),
+        #[cfg(windows)]
+        single_instance: true,
+        #[cfg(target_os = "windows")]
+        icon: if dev_server.is_some() {
+            Some(PathBuf::from("scripts/windows-installer.ico"))
+        } else {
+            Some(bundle_dir.join("icon.ico"))
+        },
         size: (1280, 800),
         limits: platform::Limits::standalone(),
         notifications: true,
@@ -215,10 +270,19 @@ fn main() -> ExitCode {
 
     #[cfg(feature = "dev")]
     if let Some(ws_url) = dev_server {
+        // The dev server's bundle carries the production app id. Keep its window
+        // session and other NSH storage in the same dev root as the host.
+        #[cfg(windows)]
+        if is_dev {
+            options.data_dir = Some(os::app_data_dir());
+        }
         // In NSH v0.8.0's window model v2, closing the hidden host container window (e.g. if an
         // uncaught runtime error unhides it) should hide that host window instead of quitting the
         // entire app and closing the real Yuri workspace window underneath.
-        options.keep_alive_on_close = true;
+        #[cfg(target_os = "macos")]
+        {
+            options.keep_alive_on_close = true;
+        }
         let effective_ws_url = match dev_proxy::start(rt.handle(), &ws_url) {
             Ok(proxy_url) => proxy_url,
             Err(err) => {
@@ -252,6 +316,11 @@ fn main() -> ExitCode {
         options.schemes = bundle.links.schemes().to_vec();
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        let server = std::sync::Arc::clone(&local_server);
+        let _ = platform::YURI_BEFORE_UPDATE.set(Box::new(move || server.shutdown()));
+    }
     let code = platform::run_app(platform::AppSource::Bundle(bundle), options);
     remote_desktop_host.stop_active_session();
     ssh_manager.shutdown_all();

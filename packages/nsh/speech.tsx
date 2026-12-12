@@ -51,8 +51,10 @@ export function createNativeSpeech(input: { current: () => boolean; preferredMod
       owner: `speech-${Date.now()}-${++owners}`, current,
       call: async (name, body) => {
         if (!['speech.release', 'speech.stop'].includes(name) && !current()) throw new Error('speech_operation_stale');
-        if (name === 'speech.prepare') return retrySpeechSettingsRead(() => native(name, body), () => current() && speechVisible());
-        return name === 'speech.segment' ? native(name, body, { timeout: 0 }) : native(name, body);
+        if (name !== 'speech.prepare' && name !== 'speech.segment') return native(name, body);
+        const payload = operation?.scope && (platform.os === 'macos' || platform.os === 'windows') ? { ...body, expectedHost: operation.scope } : body;
+        if (name === 'speech.prepare') return retrySpeechSettingsRead(() => native(name, payload), () => current() && speechVisible());
+        return native(name, payload, { timeout: 0 });
       },
       changed: v => { if (controller === next && !disposed) raw.set(v); },
       playbackFailed: (src, failure) => {

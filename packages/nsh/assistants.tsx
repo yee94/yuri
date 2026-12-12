@@ -1,10 +1,11 @@
 import { cleanup, computed, effect, lifecycle, List, signal, Text, token, untracked, View } from 'nsh';
-import { AlertDialog, Button } from 'nsh/base';
+import { Button } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
+import { showNativeActionSheet } from './native-action-menu';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { t } from './i18n';
 import { Icon } from './Icon';
-import { text, type ChatTarget, type Row } from './model';
+import { errMsg, text, type ChatTarget, type Row } from './model';
 import { app, epoch } from './state';
 import { createInterval, createRuntimeEvent, createScopeLane } from './kit';
 import { createReadSWR } from './read-swr';
@@ -50,7 +51,7 @@ export function AssistantHome(props: AssistantHomeProps) {
         capability.set(cap); enabled.set(snapshot.enabled === true); app.bots.set(snapshotBots(snapshot)); error.set('');
         return true;
       } catch (failure) {
-        if (current()) error.set(failure instanceof Error ? failure.message : String(failure));
+        if (current()) error.set(errMsg(failure));
         return false;
       } finally { if (current()) loading.set(false); }
     }, force);
@@ -62,7 +63,7 @@ export function AssistantHome(props: AssistantHomeProps) {
     if (busy() || !lane.current()) return;
     const cap = capture(); busy.set(true); error.set('');
     try { await work(cap); }
-    catch (f) { if (cap.current()) error.set(f instanceof Error ? f.message : String(f)); }
+    catch (f) { if (cap.current()) error.set(errMsg(f)); }
     finally { if (cap.current()) busy.set(false); }
   }
   async function remove(bot: Row) {
@@ -76,9 +77,9 @@ export function AssistantHome(props: AssistantHomeProps) {
   async function menu(bot: Row) {
     if (busy() || !lane.current()) return;
     const fence = capture();
-    const ans = await AlertDialog.show({ title: text(bot.name), presentation: 'actionSheet', actions: [
-      ...(bot.pinnedAt !== undefined ? [{ id: 'pin', label: t(bot.pinnedAt == null ? 'assistants.menu.pin' : 'assistants.menu.unpin') }] : []),
-      { id: 'edit', label: t('assistants.menu.edit') }, { id: 'delete', label: t('assistants.settings.delete'), role: 'destructive' }, { id: 'cancel', label: t('settings.common.actions.cancel'), role: 'cancel' },
+    const ans = await showNativeActionSheet({ title: text(bot.name), items: [
+      ...(bot.pinnedAt !== undefined ? [{ id: 'pin', label: t(bot.pinnedAt == null ? 'assistants.menu.pin' : 'assistants.menu.unpin'), icon: (bot.pinnedAt == null ? 'pushpin' : 'unpin') as 'pushpin' | 'unpin' }] : []),
+      { id: 'edit', label: t('assistants.menu.edit'), icon: 'edit' }, { id: 'delete', label: t('assistants.settings.delete'), icon: 'delete-bin', role: 'destructive' },
     ] });
     if (!fence.current()) return;
     if (ans.action === 'edit') props.onEdit(bot);

@@ -1,4 +1,5 @@
-import { cleanup, computed, platform, Scroll, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, platform, Scroll, Text, untracked, View, windowSize, type JSX, type PressEvent } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import {
@@ -29,15 +30,15 @@ import { DesktopNavPageProvider } from './navigation-page';
 import { app, refresh, run } from './state';
 import type { DesktopChatProps } from './desktop-chat';
 import {
+  createDesktopDoubleClickDetector,
+  recordDesktopPressDoubleClick,
+} from './desktop-double-click-core';
+import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_SOLID_ACTIVE_STYLE,
 } from './desktop-motion';
 import {
-  desktopCurrentDirectory,
-  desktopOpenMainTab,
-  desktopOpenSettings,
-  desktopRequestComposerFocus,
-  desktopState,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -48,7 +49,7 @@ import {
   desktopGlassPillStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 
 const desktopConnectionScopeKey = () => {
   const conn = app.connection();
@@ -70,6 +71,13 @@ export function DesktopAssistantsView(props: DesktopAssistantsViewProps) {
 }
 
 function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
+  const {
+    desktopCurrentDirectory,
+    desktopOpenMainTab,
+    desktopOpenSettings,
+    desktopRequestComposerFocus,
+    desktopState,
+  } = useDesktopWindowActions();
   const viewActive = () => props.active?.() ?? true;
   const p = () => desktopPalette();
   const bots = computed(() => app.bots());
@@ -104,6 +112,10 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
     pinnedHovered: false,
   });
   const hoveredRows = createKeySet<string>();
+  const assistantDoubleClick = createDesktopDoubleClickDetector();
+  effect(() => {
+    if (!viewActive()) assistantDoubleClick.reset();
+  });
   cleanup(clearDesktopAvatarPointer);
 
   const captureFence = (): AssistantFence | null => {
@@ -117,6 +129,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
   );
 
   function openCreateAssistant() {
+    assistantDoubleClick.reset();
     desktopState.editingBot.set(null);
     desktopState.creatingBot.set(false);
     desktopOpenSettings({
@@ -127,6 +140,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
   }
 
   function openEditAssistant(bot: Row) {
+    assistantDoubleClick.reset();
     desktopState.editingBot.set(null);
     desktopState.creatingBot.set(false);
     desktopOpenSettings({
@@ -134,6 +148,20 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
       entity: text(bot.id),
       directory: desktopCurrentDirectory(app.projects()) || undefined,
     });
+  }
+
+  function handleAssistantContactPress(assistantId: string, event: PressEvent) {
+    const isDoubleClick = assistantId
+      ? recordDesktopPressDoubleClick(assistantDoubleClick, assistantId, event)
+      : (assistantDoubleClick.reset(), false);
+    if (isDoubleClick && props.onOpenMiniChat && assistantId) {
+      props.onOpenMiniChat(assistantId);
+      return;
+    }
+    desktopState.creatingBot.set(false);
+    desktopState.editingBot.set(null);
+    desktopState.selectedAssistantId.set(assistantId);
+    desktopRequestComposerFocus(`assistant:${assistantId}`);
   }
 
   async function handleMarkAllRead() {
@@ -204,6 +232,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
   }
 
   function showAssistantContextMenu(bot: Row) {
+    assistantDoubleClick.reset();
     if (!isDesktopAvailable) return;
     const items: MenuItem[] = [
       {
@@ -257,11 +286,6 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
         <AssistantWallpaper />
       </If>
 
-      {/* Top-right Windows window controls overlay */}
-      <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 25 }}>
-        <DesktopWindowsWindowControls visible />
-      </View>
-
       {/* Floating Left Catalog Panel (Electron .yuri-assistant-catalog-panel: clamp(240, 20vw, 280), 28px radius) */}
       <View
         style={{
@@ -271,7 +295,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
           borderRadius: DESKTOP_GEOMETRY.assistantPanelRadius,
           overflow: 'hidden',
           flexDirection: 'column',
-          ...(platform.os !== 'android' && platform.os === 'macos'
+          ...(hasMacGlass()
             ? {
                 glassEffect: 'clear' as const,
                 backgroundColor: 'transparent',
@@ -385,7 +409,10 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                     accessibilityLabel={t('assistants.list.pinned')}
                     style={{ alignItems: 'center', paddingTop: 6, paddingBottom: 12 }}
                   >
-                    <Button
+                    <View
+                      role="button"
+                      accessible
+                      focusable
                       testID={`desktop-assistant-pinned-${text(pinned().id)}`}
                       onContextMenu={() => showAssistantContextMenu(pinned())}
                       onMouseEnter={() => setUi('pinnedHovered', true)}
@@ -397,17 +424,14 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                         paddingVertical: 12,
                         alignItems: 'center',
                         gap: 8,
+                        cursor: 'pointer',
                         backgroundColor: selected() ? selectedBg() : 'transparent',
                         ...DESKTOP_BTN_TRANSITION,
                       }}
                       hoverStyle={{ backgroundColor: selected() ? selectedBg() : desktopGlassHoverFill() }}
                       activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                      onPress={() => {
-                        const nextId = text(pinned().id);
-                        desktopState.creatingBot.set(false);
-                        desktopState.editingBot.set(null);
-                        desktopState.selectedAssistantId.set(nextId);
-                        desktopRequestComposerFocus(`assistant:${nextId}`);
+                      onPress={event => {
+                        handleAssistantContactPress(text(pinned().id), event);
                       }}
                     >
                       <View style={{ position: 'relative', width: 64, height: 64, flexShrink: 0 }}>
@@ -471,7 +495,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                       >
                         {text(pinned().name) || text(pinned().id)}
                       </Text>
-                    </Button>
+                    </View>
                   </View>
                 );
               }}
@@ -487,7 +511,10 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                   const unread = () => Number(record(bot()).unreadCount ?? 0);
                   const working = () => bot().working === true || !!bot().activeContactTurn;
                   return (
-                    <Button
+                    <View
+                      role="button"
+                      accessible
+                      focusable
                       testID={`desktop-assistant-row-${botId()}`}
                       onContextMenu={() => showAssistantContextMenu(bot())}
                       onMouseEnter={() => hoveredRows.add(botId())}
@@ -500,17 +527,14 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                         flexDirection: 'row',
                         alignItems: 'center',
                         gap: 12,
+                        cursor: 'pointer',
                         backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
                         ...DESKTOP_BTN_TRANSITION,
                       }}
                       hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                       activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                      onPress={() => {
-                        const nextId = botId();
-                        desktopState.creatingBot.set(false);
-                        desktopState.editingBot.set(null);
-                        desktopState.selectedAssistantId.set(nextId);
-                        desktopRequestComposerFocus(`assistant:${nextId}`);
+                      onPress={event => {
+                        handleAssistantContactPress(botId(), event);
                       }}
                     >
                       <View style={{ position: 'relative', width: 44, height: 44, flexShrink: 0 }}>
@@ -585,7 +609,7 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                           </Text>
                         </View>
                       </If>
-                    </Button>
+                    </View>
                   );
                 }}
               </Each>
@@ -812,8 +836,8 @@ function DesktopAssistantsViewBody(props: DesktopAssistantsViewProps) {
                 </Button>
               </View>
 
-              {/* Right 48px+ window drag flank */}
-              <View desktop={{ windowDrag: true }} style={{ flex: 1, minWidth: 48, height: 48 }} />
+              {/* Keep the identity clear of native caption buttons in narrow windows. */}
+              <View desktop={{ windowDrag: true }} style={{ flex: 1, minWidth: Math.max(48, titleBarRightInset()), height: 48 }} />
             </View>
           </If>
         </If>

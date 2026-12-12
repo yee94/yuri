@@ -73,7 +73,9 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, selection: () => undefined, restoreSelection: vi.fn(), onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
   const imports: Record<string, unknown> = {
-    nsh: { keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, reduceMotion: () => false, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
+    './mobile-press-motion': { mobilePressClass: () => '' },
+    './desktop-theme': {},
+    nsh: { colorScheme: () => 'light', keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, reduceMotion: () => false, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
       expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
       return name;
@@ -347,7 +349,7 @@ describe('new-session production page callback boundary', () => {
   it.each(['submit', 'candidate'] as const)('production %s /new reopens the current unsent draft idempotently and preserves resources', async via => {
     const page = await pageFixture();
     const owner = page.owners[0].owner; owner.setDraftText(via === 'submit' ? '/new tail' : '/n\ntail');
-    owner.setAttachments([{ uri: 'attachment://keep', mime: 'text/plain' }]);
+    owner.setAttachments([{ uri: 'attachment://keep', name: 'keep.txt', mime: 'text/plain' }]);
     if (via === 'submit') (page.find('send').props.onPress as () => void)();
     else expect(page.commandPorts[0].chooseCommand?.({ id: 'yuri:new', name: 'new', source: 'yuri' }, true, {
       owner: owner.operation()!, scope: owner.durable.scope, query: 'n', text: '/n\ntail', start: 0, end: 2, editing: true,

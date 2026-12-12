@@ -1,5 +1,5 @@
 import { pickerPreferences, preferenceUpdate, type ModelRef } from './chat-models-helpers';
-import { record, type Row } from './model';
+import { errMsg, record, type Row } from './model';
 
 /** Draft selection is local. Only the existing global favorite/recent preferences are written. */
 export function createFeaturePicker(options: {
@@ -8,7 +8,6 @@ export function createFeaturePicker(options: {
 }) {
   let preferences: Row = {}, loaded = false, busy = false, error = '', serial = 0;
   let pending: { patch: Row; close: boolean } | undefined, retryable: (() => Promise<void>) | undefined;
-  const errMsg = (f: unknown) => String(f instanceof Error ? f.message : f);
   const parseSettings = (value: unknown) => {
     const parsed = pickerPreferences(value);
     if (!parsed || parsed.failed === true || parsed.partial === true || parsed.complete === false) throw new Error('invalid-model-preferences');

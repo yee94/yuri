@@ -41,6 +41,59 @@ export function searchSessionsFrom(payload: unknown): SearchSession[] {
     }];
   });
 }
+export type SearchSessionPage = Readonly<{
+  sessions: SearchSession[];
+  rawCount: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+}>;
+
+export function searchSessionsPageFrom(payload: unknown, limit = 30): SearchSessionPage {
+  const rec = record(payload);
+  const { data } = rec;
+  if (!Array.isArray(data)) throw new Error('Invalid session search response');
+  const sessions = searchSessionsFrom(payload);
+  const rawNext = text(record(rec.cursor).next).trim();
+  const nextCursor = rawNext || null;
+  // OpenCode emits an anchor cursor whenever data.length > 0, even on the final partial page.
+  // Only treat the page as truncated when the raw upstream page hit the requested limit.
+  const hasMore = data.length >= limit && nextCursor !== null;
+  return { sessions, rawCount: data.length, nextCursor: hasMore ? nextCursor : null, hasMore };
+}
+
+export function mergeUniqueSearchSessions(
+  primary: readonly SearchSession[],
+  secondary: readonly SearchSession[],
+): SearchSession[] {
+  if (!secondary.length) return [...primary];
+  const seen = new Set(primary.map(item => item.id));
+  const merged = [...primary];
+  for (const item of secondary) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+export function mergeUniqueSearchMessages(
+  primary: readonly SearchMessage[],
+  secondary: readonly SearchMessage[],
+): SearchMessage[] {
+  if (!secondary.length) return [...primary];
+  const seen = new Set(primary.map(item => `${item.sessionID}\0${item.messageID}`));
+  const merged = [...primary];
+  for (const item of secondary) {
+    const key = `${item.sessionID}\0${item.messageID}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
 export function searchMessagesFrom(payload: unknown): SearchMessage[] {
   const { hits } = record(payload);
   if (!Array.isArray(hits)) throw new Error('Invalid content search response');

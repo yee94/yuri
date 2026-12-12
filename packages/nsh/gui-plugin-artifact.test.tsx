@@ -62,7 +62,7 @@ module.exports.default=G.Plugin.define({setup(ctx){
  }});
 }});`;
 
-async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string } = {}, documentMode?: { intent?: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput; nativePreviewControls?: boolean }) {
+async function launch(disabled: boolean, failStorage = false, delayed?: { wait: Promise<void>; waiting(): void; states: unknown[] }, deviceOutcome?: 'saved' | 'cancelled' | 'error', response: { inventory?: 'empty' | 'malformed' | 'throw'; bundle?: 'malformed' | 'throw'; locationEnvelope?: boolean; customCode?: string; bundleProvider?: () => { code: string; revision: string; options: Record<string, unknown> } } = {}, documentMode?: { intent?: Record<string, unknown>; network?: unknown; closeLabel?: string; workStatus?: GuiWorkStatusWireInput; nativePreviewControls?: boolean }) {
   const exports: unknown = new Function(readFileSync(path.join(artifact, 'assets/entry.js'), 'utf8') + ';return YuriGuiPluginPreview;')();
   if (!record(exports) || typeof exports.startGuiPluginPreview !== 'function') throw Error('Missing actual entry');
   const root = document.createElement('main'); root.id = 'gui-plugin-root'; document.body.append(root);
@@ -122,7 +122,7 @@ async function launch(disabled: boolean, failStorage = false, delayed?: { wait: 
         else if (url.searchParams.get('id') === 'failed-plugin') data = { code: "throw Error('synthetic setup failure')", revision: 'failed', options: {} };
         else {
           if (delayed) { delayed.waiting(); await delayed.wait; }
-          data = { code: response.customCode ?? code, revision: 'one', options: { message: 'synthetic-in-memory' } };
+          data = response.bundleProvider ? response.bundleProvider() : { code: response.customCode ?? code, revision: 'one', options: { message: 'synthetic-in-memory' } };
         }
       }
       else if (url.pathname === '/api/fs/stat') data = { isFile: true, size: 15, mtimeMs: 1 };
@@ -315,6 +315,24 @@ module.exports.default=G.Plugin.define({setup(ctx){
     expect(f.root.children).toHaveLength(0);
     expect(f.counts).toMatchObject({ setup: 1, pageRender: 0, cleanup: 1 });
   });
+  it('publishes only validated provider icons and decodes shared artwork once per catalog', async () => {
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABAQUJD';
+    const decode = vi.fn(async () => {});
+    vi.stubGlobal('Image', class { naturalWidth = 64; naturalHeight = 64; decode = decode; });
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(png);
+    try {
+      const customCode = `const G=require('@opencode/plugin/gui');module.exports.default=G.Plugin.define({setup(ctx){
+        const registry=G.Registry.define('yuri.provider-icon');
+        for (const providerID of ['custom-a','custom-b']) ctx.add(registry,{providerID,icon:'<svg xmlns="http://www.w3.org/2000/svg"><circle r="5"/></svg>'});
+        ctx.add(registry,{providerID:'unsafe',icon:'<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>'});
+      }});`;
+      const f = await launch(false, false, undefined, undefined, { customCode }, { intent: { kind: 'catalog', inventoryOnly: false } });
+      expect(f.catalog[0]).toMatchObject({ providerIcons: ['custom-a', 'custom-b'].map(providerID => ({ providerID, dark: png, light: png })) });
+      expect(decode).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('emits fileExtensions whitelist in catalog only for extensions with both yuri.file-icon and a matching LinkHandler', async () => {
     const pluginCode = `const G=require('@opencode/plugin/gui');
 module.exports=G.Plugin.define({setup(ctx){
@@ -387,6 +405,65 @@ module.exports=G.Plugin.define({setup(ctx){
     expect(f.counts.deviceMethods).toContain('exportPDF'); expect(f.counts.deviceMethods).toContain('exportLongImage');
     expect(f.calls.every(call => !call.route.includes('export') && !call.route.includes('save'))).toBe(true);
   });
+  it('reports desktop global command shortcuts (declarative and legacy) without changing mobile catalog, and dispatches live page commands', async () => {
+    const shortcutCode = `const G=require('@opencode/plugin/gui');
+module.exports.default=G.Plugin.define({setup(ctx){
+  const counts=globalThis.__guiArtifact;
+  ctx.add(G.Registry.define('yuri.page'),{id:'board',title:'Multica',bind:'mod+shift+m',render(){
+    const node=document.createElement('output'); node.textContent='Multica board'; return node;
+  }});
+  ctx.add(G.Command,{id:'open',title:'Open Multica',bind:'mod+m',run(){ counts.shortcutRan=(counts.shortcutRan||0)+1; }});
+  ctx.add(G.Command,{id:'scoped',title:'Local Only',bind:'n',scope:'.board',run(){}});
+}});`;
+    const intent = { kind: 'catalog', inventoryOnly: false, directory: '/work' };
+    const mobile = await launch(false, false, undefined, undefined, { customCode: shortcutCode }, { intent });
+    expect(mobile.catalog[0]).not.toHaveProperty('commandShortcuts');
+    close?.(); mobile.root.remove();
+
+    vi.stubGlobal('nsh', { postMessage() {} });
+    try {
+      const desktop = await launch(false, false, undefined, undefined, { customCode: shortcutCode }, { intent });
+      expect(desktop.catalog[0]).toMatchObject({
+        apps: [{ key: '["synthetic-plugin","board"]', pluginId: 'synthetic-plugin', title: 'Multica' }],
+        commandShortcuts: [
+          {
+            id: 'gui-plugin:["synthetic-plugin","open"]',
+            pluginId: 'synthetic-plugin',
+            commandId: 'open',
+            label: 'Open Multica',
+            defaultCombo: 'mod+m',
+            pageKey: '["synthetic-plugin","board"]',
+          },
+          {
+            id: 'gui-plugin-page:["synthetic-plugin","board"]',
+            pluginId: 'synthetic-plugin',
+            commandId: 'board',
+            label: 'Multica',
+            defaultCombo: 'mod+shift+m',
+            pageKey: '["synthetic-plugin","board"]',
+            declarative: true,
+          },
+        ],
+      });
+      close?.(); desktop.root.remove();
+
+      const pageRun = await launch(
+        false,
+        false,
+        undefined,
+        undefined,
+        { customCode: shortcutCode },
+        { intent: { kind: 'page', key: '["synthetic-plugin","board"]' }, network: { ready: true } },
+      );
+      expect(pageRun.states).toContain('mounted');
+      window.dispatchEvent(new MessageEvent('message', {
+        source: window,
+        data: JSON.stringify({ __yuriGuiRunCommand: 1, pluginId: 'synthetic-plugin', commandId: 'open' }),
+      }));
+      expect(pageRun.counts.shortcutRan).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('does not terminate native preparation when one plugin fails before another matches', async () => {
     let release!: () => void, waiting = false;
     const states: unknown[] = [], wait = new Promise<void>(resolve => { release = resolve; });
@@ -406,8 +483,17 @@ module.exports=G.Plugin.define({setup(ctx){
       const bytes = readFileSync(path.join(artifact, file.slice(1)));
       expect(value.bytes).toBe(bytes.length); expect(value.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
     }
-    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).toContain('startGuiPluginPreview');
-    expect(readFileSync(path.join(artifact, 'index.html'), 'utf8')).not.toContain('eficy');
+    const html = readFileSync(path.join(artifact, 'index.html'), 'utf8');
+    expect(html).toContain('startGuiPluginPreview');
+    expect(html).not.toContain('eficy');
+    // iOS/Android GuiPluginPreviewScope.asset strictly rejects query strings on /assets/* URLs.
+    expect(html).toMatch(/src="\/assets\/entry-[0-9a-f]{10}\.js"/);
+    expect(html).toMatch(/href="\/assets\/surface-[0-9a-f]{10}\.css"/);
+    for (const [, assetRef] of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) {
+      expect(assetRef).not.toContain('?');
+      expect(assetRef).not.toContain('#');
+      expect(Object.hasOwn(manifest.assets, assetRef!)).toBe(true);
+    }
     expect(readFileSync(path.join(artifact, 'assets/surface.css'), 'utf8')).toContain('@font-face{font-family:"JetBrains Mono"');
     expect(readFileSync(path.join(artifact, 'assets/fonts/JetBrainsMono-Regular.ttf'))).toEqual(readFileSync(path.join(root, 'assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf')));
     expect(readFileSync(path.join(artifact, 'assets/file-types.svg'))).toEqual(readFileSync(path.join(root, '../ui/src/assets/icons/file-types/sprite.svg')));
@@ -518,5 +604,58 @@ module.exports.default=G.Plugin.define({setup(ctx){
     const failed = await launch(false, true);
     expect(failed.counts.render).toBe(0); expect(failed.states).toContain('error');
     expect([...failed.storage.keys()].some(key => key.startsWith('yuri.gui-plugin.'))).toBe(false);
+  });
+  it('reapplies updated GUI plugin bundles in place on __yuriGuiRefresh while preserving unchanged DOM and failing safely', async () => {
+    const makeVersionedPlugin = (label: string) => `
+const G = require('@opencode/plugin/gui');
+const S = require('solid-js');
+const counts = globalThis.__guiArtifact;
+module.exports.default = G.Plugin.define({ setup(ctx) {
+  counts.setup++;
+  S.onCleanup(() => { counts.cleanup++; });
+  ctx.add(G.LinkHandler, { match: l => l.href.endsWith('.report.json'), open(l) { ctx.layout.open(ctx.id + ':' + l.href, ctx.sessions.current()); } });
+  ctx.add(G.Panel, { id: 'versioned', region: 'side', mobile: { title: 'Versioned', kind: 'menu' }, list: i => i.open.map(p => ({ id: p, title: p, file: p })), render() {
+    counts.render++;
+    const el = document.createElement('output');
+    el.dataset.version = ${JSON.stringify(label)};
+    el.textContent = ${JSON.stringify(label)};
+    S.onCleanup(() => { counts.unmount++; });
+    return el;
+  } });
+} });`;
+    let currentBundle: { code: string; revision: string; options: Record<string, unknown> } | 'throw' = {
+      code: makeVersionedPlugin('version-1'),
+      revision: 'rev-1',
+      options: {},
+    };
+    const f = await launch(false, false, undefined, undefined, {
+      bundleProvider: () => {
+        if (currentBundle === 'throw') throw new Error('Transient bundle fetch error');
+        return currentBundle;
+      },
+    });
+    const firstNode = f.root.querySelector('output');
+    expect(firstNode?.textContent).toBe('version-1');
+    expect(f.counts).toMatchObject({ setup: 1, cleanup: 0, render: 1 });
+
+    // Same revision refresh must keep the existing DOM node intact without remounting.
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await settle();
+    expect(f.root.querySelector('output')).toBe(firstNode);
+    expect(f.counts).toMatchObject({ setup: 1, cleanup: 0, render: 1 });
+
+    // Updated revision must clean up v1 and reapply v2 in place.
+    currentBundle = { code: makeVersionedPlugin('version-2'), revision: 'rev-2', options: {} };
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await vi.waitFor(() => expect(f.root.querySelector('output')?.textContent).toBe('version-2'));
+    expect(f.counts).toMatchObject({ setup: 2, cleanup: 1, render: 2 });
+
+    // Transient refresh failure must leave the live v2 DOM mounted instead of blanking out.
+    const v2Node = f.root.querySelector('output');
+    currentBundle = 'throw';
+    window.dispatchEvent(new MessageEvent('message', { data: { __yuriGuiRefresh: 1 } }));
+    await settle();
+    expect(f.root.querySelector('output')).toBe(v2Node);
+    expect(f.root.querySelector('output')?.textContent).toBe('version-2');
   });
 });

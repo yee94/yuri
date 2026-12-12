@@ -112,6 +112,42 @@ describe('Projects Location-level pending request authority', () => {
     f.source.accept(event('location.shutdown', {}, '/new')); late.resolve([form('z')]); await second;
     expect(f.snapshot()['/new']).toBeUndefined();
   });
+  describe('triggers during an in-flight round', () => {
+    const directories = ['/a', '/b', '/c', '/d'];
+    function gated() {
+      const f = fixture(), pending: Array<{ path: string; resolve: (value: unknown) => void }> = [], paths: string[] = [];
+      const send = (path: string) => { paths.push(path); const gate = deferred<unknown>(); pending.push({ path, resolve: gate.resolve }); return gate.promise; };
+      const answer = (item: (typeof pending)[number]) => item.resolve(item.path === '/api/debug/location' ? directories.map(directory => ({ directory })) : { data: [] });
+      const drain = async () => { for (let i = 0; i < 50; i++) { pending.splice(0).forEach(answer); await Promise.resolve(); await Promise.resolve(); } };
+      const step = async () => { pending.splice(0).forEach(answer); for (let i = 0; i < 10; i++) await Promise.resolve(); };
+      const count = (path: string) => paths.filter(value => value === path).length;
+      return { ...f, send, drain, step, count, paths };
+    }
+    it('during the Location inventory: re-reads the inventory and fans out once', async () => {
+      const g = gated(), first = g.source.refresh(g.send, () => true), second = g.source.refresh(g.send, () => true);
+      g.source.refresh(g.send, () => true);
+      await g.drain(); await Promise.all([first, second]);
+      expect(g.count('/api/debug/location')).toBe(2);
+      for (const d of directories) { expect(g.count(route('form', d))).toBe(1); expect(g.count(route('permission/request', d))).toBe(1); }
+      expect(g.read('root', '/a').questionsKnown).toBe(true);
+    });
+    it('mid fan-out: re-reads sent directories and reads the unsent ones once', async () => {
+      const g = gated(), first = g.source.refresh(g.send, () => true);
+      await g.step();
+      expect(g.paths).toHaveLength(5);
+      const second = g.source.refresh(g.send, () => true);
+      await g.drain(); await Promise.all([first, second]);
+      expect(g.count('/api/debug/location')).toBe(2);
+      for (const d of ['/a', '/b']) expect(g.count(route('form', d))).toBe(2);
+      for (const d of ['/c', '/d']) expect(g.count(route('form', d))).toBe(1);
+    });
+    it('cannot be starved by a trigger during every inventory read', async () => {
+      const g = gated(), flight = g.source.refresh(g.send, () => true);
+      for (let i = 0; i < 2; i++) { void g.source.refresh(g.send, () => true); await g.step(); }
+      await g.drain(); await flight;
+      expect(g.read('root', '/d').questionsKnown).toBe(true);
+    });
+  });
   it('coalesces reconnects, pauses hidden reads and rejects retired Host generations', async () => {
     const attention = createProjectsAttention(), delayed = deferred<unknown>(); attention.activate('A');
     const send = vi.fn(async (path: string): Promise<unknown> => path === '/api/debug/location' ? delayed.promise : []);

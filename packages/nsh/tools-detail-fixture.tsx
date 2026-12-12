@@ -54,6 +54,17 @@ function Fixture() {
       ].join('\n') }],
     },
   };
+  const executeTool: Row = {
+    id: 'code-execute',
+    name: 'execute',
+    time: { ran: 5000, completed: 8200 },
+    state: {
+      status: 'completed',
+      title: 'Execute',
+      input: { code: "return search({ namespace: 'wecom', limit: 20 });" },
+      content: [{ type: 'text', text: '{"items":[{"path":"tools.wecom.wecom_send","description":"Send message"}]}' }],
+    },
+  };
   const skill = { id: 'loaded-skill', name: 'skill', state: { status: 'completed', input: { id: 'fixture-skill' }, content: [{ type: 'text', text: '<skill_content name="fixture-skill">\n# Fixture skill heading\n\nUse **native Markdown** here.\n</skill_content>' }] } };
   const subagent: Row = { id: 'subagent-direct', name: 'subagent', state: { status: 'running', input: { subagent_type: 'platform', description: 'Check release runbook' }, metadata: { sessionID: 'ses_sub_1' } } };
   const failingSubagent: Row = { id: 'subagent-fail', name: 'subagent', state: { status: 'running', input: { subagent_type: 'reviewer', description: 'Trigger host toast only' }, metadata: { sessionID: 'ses_sub_fail' } } };
@@ -109,6 +120,7 @@ function Fixture() {
     <NativeToolRow tool={jsonShell} target={target} current={current} />
     <NativeToolRow tool={logShell} target={target} current={current} />
     <NativeToolRow tool={eventShell} target={target} current={current} />
+    <NativeToolRow tool={executeTool} target={target} current={current} />
     <NativeToolRow tool={skill} target={target} current={current} />
     <NativeToolRow tool={subagent} target={target} current={current} onOpenChat={next => openedChat.set(`${next.id}:${next.directory}`)} onError={key => toastError.set(key)} />
     <NativeToolRow tool={failingSubagent} target={target} current={current} onOpenChat={() => { throw new Error('synthetic open error'); }} onError={key => toastError.set(key)} />

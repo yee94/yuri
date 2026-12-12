@@ -75,9 +75,13 @@ test('production search forwards the exact message identity and loads its opaque
       'await app.waitFor("id:context-usage-list");',
       'await app.back();',
       'await app.waitFor("id:composer");',
+      // A Chat opened from search stacks over it: Back returns to the same query and results, then to Home.
       'await app.back();',
+      'await app.waitFor("id:projects-search-message:ses_1:focus-older");',
+      'expect(app.shows("id:composer")).toBe(false);',
+      'await app.back();',
+      'await app.waitFor("id:projects-global-search", { state: "gone" });',
       'await app.waitFor("text:Native conversation");',
-      'expect(app.shows("id:projects-global-search")).toBe(false);',
     ].join('\n') });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);

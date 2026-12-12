@@ -545,6 +545,56 @@ describe('root Projects attention observer', () => {
     emit('yuri:project-order-changed', {}, 'global');
     await state.loadConnections({ forceReconnect: true }); await vi.advanceTimersByTimeAsync(120); expect(changed).toHaveBeenCalledTimes(1);
   });
+  it('coalesces concurrent identical safe GETs without caching sequential reads', async () => {
+    const { bindRequest } = await import('./runtime');
+    const scope = { hostID: 'one', lease: 'one-lease' };
+    const req = bindRequest(scope);
+    const gate = deferred<unknown>();
+    const normal = handle;
+    handle = (path, method, body) => path === '/api/config/catalog/providers' ? gate.promise : normal(path, method, body);
+    const first = req('/api/config/catalog/providers');
+    const second = req('/api/config/catalog/providers');
+    expect(requests().filter(input => input.path === '/api/config/catalog/providers')).toHaveLength(1);
+    gate.resolve({ providers: ['p1'] });
+    expect(await Promise.all([first, second])).toEqual([{ providers: ['p1'] }, { providers: ['p1'] }]);
+
+    // Sequential read after settlement issues a fresh request (no stale caching).
+    handle = (path, method, body) => path === '/api/config/catalog/providers' ? { providers: ['p2'] } : normal(path, method, body);
+    expect(await req('/api/config/catalog/providers')).toEqual({ providers: ['p2'] });
+    expect(requests().filter(input => input.path === '/api/config/catalog/providers')).toHaveLength(2);
+  });
+  it('prefetchSessionHistory uses active DesktopHostPool runtime readiness when singleton runtimeReady is false', async () => {
+    const state = await import('./state');
+    const { bindRequest } = await import('./runtime');
+    const fakeScope = { hostID: 'relay-pc', lease: 'relay-lease' };
+    const fakeConnection = { id: 'relay-pc', label: 'Relay PC', url: 'https://relay.example', transport: 'relay' as const, lastUsedAt: 0 };
+    const fakeRuntime = {
+      ready: () => true,
+      online: () => true,
+      connection: () => fakeConnection,
+      runtimeScope: () => fakeScope,
+      epoch: () => 1,
+      captureHostOperation: () => ({
+        scope: fakeScope,
+        generation: 1,
+        current: () => true,
+        request: bindRequest(fakeScope),
+      }),
+    };
+    // Singleton runtime is not ready before loadConnections(); without a pool runtime, prefetch is a no-op.
+    state.prefetchSessionHistory({ kind: 'session', id: 's-ignored', title: 'Ignored', directory: '/repo' });
+    await flush();
+    expect(requests().some(input => input.path.includes('/api/session/s-ignored/message?'))).toBe(false);
+
+    const unregister = state.registerActiveHostRuntimeResolver(() => fakeRuntime as never);
+    try {
+      state.prefetchSessionHistory({ kind: 'session', id: 's-hover', title: 'Hover', directory: '/repo' });
+      await flush();
+      expect(requests().some(input => input.path.includes('/api/session/s-hover/message?') && input.expectedHost?.hostID === 'relay-pc')).toBe(true);
+    } finally {
+      unregister();
+    }
+  });
 });
 
 describe('native chat authority and lifecycle', () => {
@@ -1206,7 +1256,7 @@ describe('native chat authority and lifecycle', () => {
     handle = (path, method, body) => path === '/api/session/active' ? { s: { type: 'running' } } : normal(path, method, body);
     emit('session.execution.started', { sessionID: 's' });
     await chat.stop();
-    expect(requests().filter(input => input.method === 'POST')).toEqual([{ path: '/api/session/s/interrupt?directory=%2Frepo', method: 'POST', body: {}, expectedHost: { hostID: 'one', lease: 'one-lease' } }]);
+    expect(requests().filter(input => input.method === 'POST')).toEqual([{ path: '/api/session/s/interrupt?directory=%2Frepo&resume=true', method: 'POST', body: {}, expectedHost: { hostID: 'one', lease: 'one-lease' } }]);
     expect(chat.busy()).toBe(true);
     emit('session.execution.interrupted', { sessionID: 's', reason: 'user' }); expect(chat.busy()).toBe(false);
   });
@@ -1714,6 +1764,44 @@ describe('native chat authority and lifecycle', () => {
     await vi.advanceTimersByTimeAsync(120); expect(requests()).toHaveLength(0);
     for (let count = 0; count < 100; count++) emit('yuri:assistants-changed', { revision: count }, 'global');
     await vi.advanceTimersByTimeAsync(120); expect(requests().map(input => input.path)).toEqual(['/api/yuri/assistants/snapshot']);
+  });
+  it.each([
+    ['yuri:session-index-changed', []],
+    ['yuri:assistants-changed', ['/api/config/settings', '/api/yuri/assistants/snapshot', '/api/yuri/scheduled-tasks', '/api/yuri/session-index']],
+  ])('after a read has already delivered a %s tip, the debounce repeats only what it could not prove fresh', async (type, paths) => {
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') return { projects: [] };
+      if (path === '/api/yuri/session-index') return { available: true, directories: [] };
+      if (path === '/api/yuri/assistants/snapshot') return { assistants: [], enabled: false };
+      if (path === '/api/yuri/scheduled-tasks') return { tasks: [] };
+      return normal(path, method, body);
+    };
+    state.observeRuntime(() => { void state.refresh(); }); bindGlobalFixture(); await state.refresh(); await flush(); harness.call.mockClear();
+    emit(type, {}, 'global'); await state.refresh(); await flush(); harness.call.mockClear();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(requests().map(input => input.path).sort()).toEqual(paths);
+  });
+  it('publishes authoritative sessionIndexSnapshot on refresh and clears it on Host switch', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const indexPayload = { available: true, pinnedSessionIds: ['s1'], directories: [{ directory: '/repo', sessions: [{ id: 's1', title: 'S1', time: { updated: 100 } }] }] };
+    const normal = handle;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') return { projects: [] };
+      if (path === '/api/yuri/session-index') return indexPayload;
+      if (path === '/api/yuri/assistants/snapshot') return { assistants: [], enabled: false };
+      if (path === '/api/yuri/scheduled-tasks') return { tasks: [] };
+      return normal(path, method, body);
+    };
+    await state.refresh();
+    expect(state.sessionIndexSnapshot()).toMatchObject({ hostID: 'one', payload: indexPayload });
+    const firstSeq = state.sessionIndexSnapshot()!.seq;
+    await state.refresh();
+    expect(state.sessionIndexSnapshot()!.seq).toBeGreaterThan(firstSeq);
+    harness.call.mockResolvedValueOnce({ connections: [{ id: 'two', url: 'https://other.example' }], selected: 'two' });
+    await state.loadConnections();
+    expect(state.sessionIndexSnapshot()).toBeNull();
   });
   it('stages local selections without a Host write and retries only the unfinished attachment before sending', async () => {
     const state = await import('./state');

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Context, Effect, Fiber, Layer, Stream } from 'effect';
 import { GatewayConfig } from '../../core/config.ts';
+import { trimTrailingSlashes } from '../../core/values.ts';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { CanonicalEvent } from '../../core/types.ts';
 import type { GatewayRouter, RouteContext } from '../../core/router.ts';
@@ -49,7 +50,7 @@ const onlyKeys = (value: unknown, keys: string): value is Json =>
   isPlainObject(value) && Object.keys(value).every((key) => keys.split(' ').includes(key));
 const normalizeDirectory = (value: unknown): string | null => {
   if (typeof value !== 'string' || !value.trim() || value.startsWith('yuri-remote-location:')) return null;
-  const normalized = value.trim().replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  const normalized = trimTrailingSlashes(value.trim());
   return normalized.length <= MAX_PATH ? normalized : null;
 };
 const parse = (value: unknown): any => (typeof value === 'string' ? JSON.parse(value) : undefined);

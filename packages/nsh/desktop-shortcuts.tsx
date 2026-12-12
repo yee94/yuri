@@ -1,4 +1,4 @@
-import { host, lifecycle, platform, signal, Text, untracked, View, type ViewStyle } from 'nsh';
+import { host, lifecycle, platform, signal, Text, untracked, View, type ViewRef, type ViewStyle } from 'nsh';
 import type { ModelRef } from './chat-models-helpers';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -8,6 +8,10 @@ import {
   getEffectiveDesktopShortcutCombo,
 } from './desktop-shortcut-registry';
 import {
+  desktopColorWithAlpha,
+  desktopGlassDividerColor,
+  desktopGlassKbdStyle,
+  desktopGlassPillStyle,
   desktopPalette,
 } from './desktop-theme';
 import type { DesktopFirstSendHandoff } from './desktop-state';
@@ -37,11 +41,11 @@ export type DesktopShortcutCommand =
   | 'move-session-up'
   | 'move-session-down';
 
-type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId?: string) => void;
+type ShortcutListener = (cmd: DesktopShortcutCommand, targetWindowId: string) => void;
 const commandListeners = new Set<ShortcutListener>();
 
 /** Lightweight event bus connecting global desktop keymaps / Ctrl+X chords to active chat or draft views. */
-export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand, targetWindowId?: string): void {
+export function emitDesktopShortcutCommand(cmd: DesktopShortcutCommand, targetWindowId: string): void {
   for (const listener of [...commandListeners]) {
     try {
       listener(cmd, targetWindowId);
@@ -94,41 +98,78 @@ export function consumeDesktopWindowFirstSend(
   return handoff;
 }
 
-/** Ordered first 9 logically visible sidebar session rows (for global Mod+1..9 & Cmd-hold badges). */
-export const desktopVisibleSessionSlots = signal<readonly Session[]>([]);
+export type DesktopNavigableSession = Session | Extract<ChatTarget, { kind: 'session' }>;
+
+/**
+ * Stable lookup key for Mod+1..9 shortcut slots & prev/next session navigation.
+ * Returns bare `session.id` for local sessions (preserving full backwards compatibility)
+ * and a Hub/Host/Directory-scoped key for remote sessions.
+ */
+export function desktopSessionSlotKey(
+  item: Pick<Session, 'id'> | Pick<Extract<ChatTarget, { kind: 'session' }>, 'id' | 'directory' | 'remote'>,
+): string {
+  if ('remote' in item && item.remote) {
+    return `remote:${item.remote.hubId}:${item.remote.hostId}:${item.remote.instanceId}:${item.directory}:${item.id}`;
+  }
+  return item.id;
+}
+
+const windowNavigableSessionReaders = new Map<string, () => readonly DesktopNavigableSession[]>();
+
+/** Registers a window's full logically visible sidebar session reader (unbounded past the 9 shortcut slots). */
+export function registerDesktopNavigableSessions(
+  windowId: string,
+  read: () => readonly DesktopNavigableSession[],
+): () => void {
+  windowNavigableSessionReaders.set(windowId, read);
+  return () => {
+    if (windowNavigableSessionReaders.get(windowId) === read) {
+      windowNavigableSessionReaders.delete(windowId);
+    }
+  };
+}
+
+/** An unmounted sidebar cannot supply targets for another window's shortcuts. */
+export function readDesktopNavigableSessions(windowId: string): readonly DesktopNavigableSession[] {
+  return windowNavigableSessionReaders.get(windowId)?.() ?? [];
+}
 
 /** Tracks whether the bottom terminal dock currently owns keyboard focus (for terminal-scoped shortcuts). */
 export const desktopTerminalFocused = signal(false);
-const desktopTerminalFocusedWindowId = signal<string | null>(null);
+// Each window keeps its own first responder, so focusing one window's terminal must not clear another's.
+const desktopTerminalFocusedWindowIds = signal<ReadonlySet<string>>(new Set());
 
 export function setDesktopTerminalFocused(focused: boolean, windowId?: string): void {
+  const prev = untracked(desktopTerminalFocusedWindowIds);
+  const key = windowId ?? '';
+  let next: Set<string>;
   if (focused) {
-    desktopTerminalFocusedWindowId.set(windowId ?? null);
-    desktopTerminalFocused.set(true);
-    return;
+    if (prev.has(key)) return;
+    next = new Set(prev);
+    next.add(key);
+  } else if (windowId) {
+    if (!prev.has(key)) return;
+    next = new Set(prev);
+    next.delete(key);
+  } else {
+    if (prev.size === 0) return;
+    next = new Set();
   }
-  const currentWindowId = untracked(desktopTerminalFocusedWindowId);
-  if (!windowId || !currentWindowId || currentWindowId === windowId) {
-    desktopTerminalFocusedWindowId.set(null);
-    desktopTerminalFocused.set(false);
-  }
+  desktopTerminalFocusedWindowIds.set(next);
+  desktopTerminalFocused.set(next.size > 0);
 }
 
 export function isDesktopTerminalFocused(windowId?: string): boolean {
-  if (!desktopTerminalFocused()) return false;
-  const focusedWindowId = desktopTerminalFocusedWindowId();
-  if (!windowId || !focusedWindowId) return true;
-  return focusedWindowId === windowId;
+  const ids = desktopTerminalFocusedWindowIds();
+  if (!windowId) return ids.size > 0;
+  return ids.has(windowId) || ids.has('');
 }
 
-/** Suspends global desktop keymap handlers while the user is recording a shortcut in Settings. */
-export const desktopShortcutCaptureActive = signal(false);
-
 /** O(1) lookup of a session's 1..9 shortcut slot (null if outside top 9). */
-export function desktopSessionSlotNumber(sessionId: string): number | null {
-  const slots = desktopVisibleSessionSlots();
+export function desktopSessionSlotNumber(sessionIdOrKey: string, slots: readonly DesktopNavigableSession[]): number | null {
   for (let i = 0; i < Math.min(9, slots.length); i++) {
-    if (slots[i]?.id === sessionId) return i + 1;
+    const slot = slots[i];
+    if (slot && desktopSessionSlotKey(slot) === sessionIdOrKey) return i + 1;
   }
   return null;
 }
@@ -447,6 +488,33 @@ const modHintController = createDelayedModHintController({
   setVisible: next => desktopModHintsVisible.set(next),
 });
 
+type PrimaryModifierListener = (held: boolean) => void;
+const primaryModifierListeners = new Set<PrimaryModifierListener>();
+let primaryModifierHeld = false;
+
+export function isDesktopPrimaryModifierHeld(): boolean {
+  return primaryModifierHeld;
+}
+
+export function subscribeDesktopPrimaryModifier(listener: PrimaryModifierListener): () => void {
+  primaryModifierListeners.add(listener);
+  return () => {
+    primaryModifierListeners.delete(listener);
+  };
+}
+
+function setDesktopPrimaryModifierHeld(held: boolean): void {
+  if (primaryModifierHeld === held) return;
+  primaryModifierHeld = held;
+  for (const listener of [...primaryModifierListeners]) {
+    try {
+      listener(held);
+    } catch {
+      // One modifier listener error must not block others.
+    }
+  }
+}
+
 let nativeModifiersWired = false;
 
 export function notifyDesktopPrimaryModifier(held: boolean): void {
@@ -468,6 +536,7 @@ export function ensureDesktopModifierMonitor(): void {
         if (!payload || typeof payload !== 'object') return;
         const p = payload as Record<string, unknown>;
         const primary = p.primary === true;
+        setDesktopPrimaryModifierHeld(primary);
         const anyOther =
           platform?.os === 'macos'
             ? p.control === true || p.alt === true || p.shift === true
@@ -493,27 +562,54 @@ export function createDesktopLeaderController(
   const timer = createInjectableTimeout(options);
   const pending = signal(false);
   let token = 0;
+  let restore: (() => void) | undefined;
+
+  function clear() {
+    token++;
+    timer.clear();
+    restore = undefined;
+    if (untracked(pending)) pending.set(false);
+  }
+
+  function cancel() {
+    const focus = restore;
+    clear();
+    focus?.();
+  }
 
   return {
     pending,
+    focusedComposerHasSelection: signal<(() => boolean) | undefined>(undefined),
+    clear,
+    cancel,
+    takeFocus(view: ViewRef, restoreFocus: () => void) {
+      if (!untracked(pending) || restore) return;
+      restore = restoreFocus;
+      view.focus();
+    },
     arm() {
       const currentToken = ++token;
       pending.set(true);
       timer.schedule(() => {
-        if (token === currentToken) {
-          pending.set(false);
-        }
+        if (token === currentToken) cancel();
       }, timeoutMs);
-    },
-    clear() {
-      token++;
-      timer.clear();
-      if (untracked(pending)) pending.set(false);
     },
   };
 }
 
-export const desktopLeaderKey = createDesktopLeaderController();
+const windowShortcuts = new WeakMap<object, {
+  desktopLeaderKey: ReturnType<typeof createDesktopLeaderController>;
+  desktopShortcutCaptureActive: ReturnType<typeof signal<boolean>>;
+}>();
+
+export function desktopShortcutsForWindow(owner: object) {
+  let state = windowShortcuts.get(owner);
+  if (!state) {
+    state = { desktopLeaderKey: createDesktopLeaderController(), desktopShortcutCaptureActive: signal(false) };
+    windowShortcuts.set(owner, state);
+  }
+  return state;
+}
 
 const LEADER_CORE_ACTIONS = [
   { key: 'M', labelKey: 'chat.leaderKey.action.model' as const },
@@ -523,17 +619,21 @@ const LEADER_CORE_ACTIONS = [
 ] as const;
 
 /**
- * Subtle floating pending-state HUD anchored above the desktop composer without occupying
- * layout height while the leader chord window is armed (matching Electron `LeaderKeyHint.tsx`).
+ * Subtle floating Liquid Glass pending-state HUD anchored above the desktop composer
+ * without occupying layout height while the leader chord window is armed.
  */
 export function DesktopLeaderKeyHint(props: {
+  active: () => boolean;
+  leader: ReturnType<typeof createDesktopLeaderController>;
+  inputFocused: () => boolean;
+  composing: () => boolean;
+  restoreFocus: () => void;
   showProjectAction?: boolean;
   showBranchAction?: boolean;
 }) {
   const p = () => desktopPalette();
   const leaderDisplay = () =>
     formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('leader_key') || 'ctrl+x');
-  const leaderTokens = () => parseDesktopShortcutTokens(leaderDisplay());
 
   const actions = () => [
     ...LEADER_CORE_ACTIONS,
@@ -541,32 +641,29 @@ export function DesktopLeaderKeyHint(props: {
     ...(props.showBranchAction ? [{ key: 'B', labelKey: 'chat.leaderKey.action.branch' as const }] : []),
   ];
 
-  const keycapBg = () =>
-    p().dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(33, 33, 33, 0.06)';
-  const keycapColor = () =>
-    p().dark ? 'rgba(138, 138, 138, 0.65)' : 'rgba(134, 133, 133, 0.65)';
+  const actionKeycapInk = () =>
+    desktopColorWithAlpha(p().foreground, p().dark ? 0.86 : 0.82);
+  const actionLabelColor = () =>
+    desktopColorWithAlpha(p().foreground, p().dark ? 0.68 : 0.64);
 
-  const renderSubtleKeycap = (label: string) => (
+  const renderActionKeycap = (label: string) => (
     <View
       accessible={false}
       style={{
-        height: 20,
-        minWidth: 20,
-        paddingHorizontal: 6,
-        borderRadius: 6,
-        borderWidth: 0,
-        backgroundColor: keycapBg(),
-        alignItems: 'center',
-        justifyContent: 'center',
+        ...desktopGlassKbdStyle(),
+        height: 18,
+        minWidth: 18,
+        paddingHorizontal: 5,
+        borderRadius: 999,
         flexShrink: 0,
       }}
     >
       <Text
         style={{
-          fontSize: 11,
-          fontWeight: '500',
+          fontSize: 10.5,
+          fontWeight: '600',
           lineHeight: 12,
-          color: keycapColor(),
+          color: actionKeycapInk(),
         }}
       >
         {formatKeycapText(label)}
@@ -575,9 +672,16 @@ export function DesktopLeaderKeyHint(props: {
   );
 
   return (
-    <If when={desktopLeaderKey.pending() && lifecycle() === 'active'}>
+    <If when={props.leader.pending() && props.active() && lifecycle() === 'active'}>
       <View
         testID="desktop-leader-key-hint-anchor"
+        focusable
+        ref={view => {
+          // A focused editable field lets the IME consume the next letter before keymap sees it.
+          if (!view || !untracked(props.inputFocused) || untracked(props.composing)) return;
+          props.leader.takeFocus(view, props.restoreFocus);
+        }}
+        onBlur={props.leader.clear}
         style={{
           position: 'absolute',
           left: 0,
@@ -586,7 +690,9 @@ export function DesktopLeaderKeyHint(props: {
           height: 36,
           justifyContent: 'flex-end',
           alignItems: 'center',
-          pointerEvents: 'none',
+          // Win32 keyboard::targetable rejects `none` even on focusable views.
+          // The pill below still ignores clicks, so the whole hint is click-through.
+          pointerEvents: platform.os === 'windows' ? 'box-none' : 'none',
           zIndex: 20,
         }}
       >
@@ -594,70 +700,51 @@ export function DesktopLeaderKeyHint(props: {
           testID="desktop-leader-key-hint"
           accessibilityLabel={t('chat.leaderKey.pendingAria')}
           style={{
-            paddingHorizontal: 10,
-            paddingVertical: 5,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: p().border,
-            backgroundColor: p().elevated,
+            ...desktopGlassPillStyle(999),
+            height: 30,
+            paddingLeft: 6,
+            paddingRight: 12,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 8,
             pointerEvents: 'none',
-            ...(platform.os === 'android'
-              ? {}
-              : {
-                  boxShadow: p().dark
-                    ? '0 1px 2px rgba(0, 0, 0, 0.25)'
-                    : '0 1px 2px rgba(0, 0, 0, 0.06)',
-                }),
           }}
         >
+          <DesktopShortcutKbd shortcut={leaderDisplay()} variant="hint" />
+          <View
+            accessible={false}
+            style={{
+              width: 0.5,
+              height: 12,
+              backgroundColor: desktopGlassDividerColor(),
+              flexShrink: 0,
+            }}
+          />
           <View
             style={{
               flexDirection: 'row',
               alignItems: 'center',
-              gap: 4,
-              opacity: 0.35,
-              flexShrink: 0,
+              gap: 10,
             }}
           >
-            <Each of={leaderTokens()} key={(tok, idx) => `${tok}-${idx}`}>
-              {(tok, idx) => (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <If when={idx() > 0}>
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: '600',
-                        lineHeight: 12,
-                        color: p().mutedForeground,
-                      }}
-                    >
-                      +
-                    </Text>
-                  </If>
-                  {renderSubtleKeycap(tok())}
+            <Each of={actions()} key={item => item.key}>
+              {item => (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  {renderActionKeycap(item().key)}
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '400',
+                      lineHeight: 14,
+                      color: actionLabelColor(),
+                    }}
+                  >
+                    {t(item().labelKey)}
+                  </Text>
                 </View>
               )}
             </Each>
           </View>
-          <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-          <Each of={actions()} key={item => item.key}>
-            {(item, index) => (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <If when={index() > 0}>
-                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>·</Text>
-                </If>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  {renderSubtleKeycap(item().key)}
-                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                    {t(item().labelKey)}
-                  </Text>
-                </View>
-              </View>
-            )}
-          </Each>
         </View>
       </View>
     </If>

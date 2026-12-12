@@ -1,3 +1,4 @@
+import { alphabetical } from 'radashi';
 import type { GitStatus } from '@/lib/api/types';
 
 export const TREE_INDENT_PX = 14;
@@ -103,7 +104,7 @@ export const flattenChangesTree = (
       }
     }
 
-    const directFiles = [...node.directFiles].sort((a, b) => a.path.localeCompare(b.path));
+    const directFiles = alphabetical(node.directFiles, (x) => x.path);
 
     for (const file of directFiles) {
       rows.push({

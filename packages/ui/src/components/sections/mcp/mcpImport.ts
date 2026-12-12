@@ -1,3 +1,4 @@
+import { isRecord } from '../shared/isRecord';
 import type { McpDraft } from '../../../lib/mcp-config-types';
 
 export interface ImportedMcpResult {
@@ -22,10 +23,6 @@ type ImportedMcpError =
   | { readonly ok: false; readonly error: string; readonly parsed: unknown };
 
 export type ImportedMcpOutcome = ImportedMcpResult | ImportedMcpError;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function stringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((v) => typeof v === 'string');
@@ -114,7 +111,7 @@ function buildEnv(
 ): Array<{ key: string; value: string }> {
   for (const key of keys) {
     const val = raw[key];
-    if (!isObject(val)) continue;
+    if (!isRecord(val)) continue;
 
     const entries = Object.entries(val as Record<string, unknown>).filter(
       ([k, v]) => k && typeof v === 'string',
@@ -130,7 +127,7 @@ function buildOAuthEnabled(raw: Record<string, unknown>): boolean {
   if (raw.oauth === false || raw.oauth === null || raw.oauth === undefined) {
     return false;
   }
-  if (!isObject(raw.oauth)) {
+  if (!isRecord(raw.oauth)) {
     return false;
   }
   const oauth = raw.oauth as Record<string, unknown>;
@@ -174,12 +171,12 @@ function extractSingleServer(
   obj: Record<string, unknown>,
 ): { name: string; entry: Record<string, unknown> } | null {
   const mcpServers = obj.mcpServers;
-  if (isObject(mcpServers)) {
+  if (isRecord(mcpServers)) {
     const keys = Object.keys(mcpServers);
     if (keys.length === 1) {
       const name = keys[0]!;
       const entry = mcpServers[name];
-      if (isObject(entry)) {
+      if (isRecord(entry)) {
         return { name, entry };
       }
     }
@@ -190,7 +187,7 @@ function extractSingleServer(
 
   const serverKeys = Object.keys(obj).filter((k) => {
     const v = obj[k];
-    return k !== 'mcpServers' && isObject(v);
+    return k !== 'mcpServers' && isRecord(v);
   });
 
   if (serverKeys.length === 1) {
@@ -242,7 +239,7 @@ export function parseImportedMcpSnippet(
     );
   }
 
-  if (!isObject(parsed)) {
+  if (!isRecord(parsed)) {
     return buildError('Expected a JSON object, not an array or primitive');
   }
 
@@ -250,7 +247,7 @@ export function parseImportedMcpSnippet(
 
   // Detect single named entry inside { "mcpServers": { "name": { ... } } }
   const mcpServers = obj.mcpServers;
-  if (isObject(mcpServers)) {
+  if (isRecord(mcpServers)) {
     const keys = Object.keys(mcpServers);
     if (keys.length === 0) {
       return buildError('mcpServers object is empty', parsed);
@@ -265,7 +262,7 @@ export function parseImportedMcpSnippet(
     }
     const serverName = keys[0]!;
     const entry = mcpServers[serverName];
-    if (!isObject(entry)) {
+    if (!isRecord(entry)) {
       return buildError('Server entry is not a valid object', parsed);
     }
     return buildResult(serverName, inferType(entry as Record<string, unknown>), entry as Record<string, unknown>);
@@ -273,7 +270,7 @@ export function parseImportedMcpSnippet(
 
   // Detect OpenCode config shape { "mcp": { "name": { ... } } }
   const mcp = obj.mcp;
-  if (isObject(mcp)) {
+  if (isRecord(mcp)) {
     const keys = Object.keys(mcp);
     if (keys.length === 0) {
       return buildError('mcp object is empty', parsed);
@@ -288,7 +285,7 @@ export function parseImportedMcpSnippet(
     }
     const serverName = keys[0]!;
     const entry = mcp[serverName];
-    if (!isObject(entry)) {
+    if (!isRecord(entry)) {
       return buildError('Server entry in mcp is not a valid object', parsed);
     }
     return buildResult(serverName, inferType(entry as Record<string, unknown>), entry as Record<string, unknown>);

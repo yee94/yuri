@@ -37,6 +37,7 @@ import NativeShell
     /// Web `--yuri-mobile-header-fade`: the background at 85%, not opaque.
     private static let fadeOpacity: CGFloat = 0.85
     private static let transcriptID = "transcript"
+    private static let hiddenEdgeScrollIDs: Set<String> = [transcriptID, "new-session-scroll"]
     private let anchor = HeaderEdgeAnchorView(frame: .zero)
     private let fade = HeaderEdgeFadeView(frame: .zero)
     private let context: NshComponentContext
@@ -164,7 +165,7 @@ import NativeShell
               let navigation = owner.navigationController, navigation.topViewController === owner else {
             fade.removeFromSuperview(); titleButton.removeFromSuperview(); return
         }
-        hideScrollEdgeEffect(in: root, inside: false)
+        hideScrollEdgeEffect(in: root, inside: false, isTranscript: false)
         let bar = navigation.navigationBar
         let menuItem = owner.navigationItem.rightBarButtonItem
         if #available(iOS 26, *), let menuItem, !menuItem.hidesSharedBackground {
@@ -208,19 +209,22 @@ import NativeShell
         CATransaction.commit()
     }
 
-    /// Only the transcript list: sheets and other scroll views keep the system look.
-    private func hideScrollEdgeEffect(in view: UIView, inside: Bool) {
-        let inside = inside || view.accessibilityIdentifier == Self.transcriptID
+    /// Only the transcript list and new-session scroll: sheets and other scroll views keep the system look.
+    private func hideScrollEdgeEffect(in view: UIView, inside: Bool, isTranscript: Bool) {
+        let nowTranscript = isTranscript || view.accessibilityIdentifier == Self.transcriptID
+        let inside = inside || nowTranscript || view.accessibilityIdentifier.map({ Self.hiddenEdgeScrollIDs.contains($0) }) == true
         if inside, let scroll = view as? UIScrollView {
-            // A tap anywhere on the header (the bar's glass button capsule included) otherwise starts UIKit's animated
-            // "scroll to top", which the chat must never do: its history is read from the bottom.
-            scroll.scrollsToTop = false
+            if nowTranscript {
+                // A tap anywhere on the header (the bar's glass button capsule included) otherwise starts UIKit's animated
+                // "scroll to top", which the chat must never do: its history is read from the bottom.
+                scroll.scrollsToTop = false
+            }
             if #available(iOS 26.0, *) {
                 // A list laid out upside down puts its visual top on the scroll view's bottom edge.
                 let flipped = scroll.transform.d < 0 || scroll.layer.affineTransform().d < 0
                 if flipped { scroll.bottomEdgeEffect.isHidden = true } else { scroll.topEdgeEffect.isHidden = true }
             }
         }
-        for child in view.subviews { hideScrollEdgeEffect(in: child, inside: inside) }
+        for child in view.subviews { hideScrollEdgeEffect(in: child, inside: inside, isTranscript: nowTranscript) }
     }
 }

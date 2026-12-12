@@ -11,6 +11,8 @@ import { clearSessionInterruptAcknowledgement } from "./session-interrupt"
 import { stripSessionDiffSnapshots, summarizeFileDiffs } from "./sanitize"
 import { applySessionRename, shouldSkipStaleSessionEvent } from "./session-event-freshness"
 import { isQuestionFormMetadata, mapV2PermissionRequest, mapV2QuestionRequest } from "./v2-runtime"
+import { shake } from "radashi"
+import { stringOrUndefined } from "./wire-guards"
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null
@@ -82,7 +84,7 @@ export function questionRequestFromEventProperties(properties: unknown): Questio
       question: asNonEmptyString(question.question) ?? "",
       header: asNonEmptyString(question.header) ?? "",
       options,
-      ...(question.multiple === true ? { multiple: true } : {}),
+      ...shake({ multiple: question.multiple === true ? true : undefined }),
     }]
   })
   const tool = asRecord(record.tool)
@@ -121,28 +123,27 @@ export function questionRequestFromFormProperties(properties: unknown): Question
         ? field.options.flatMap((option) => {
           const rec = asRecord(option)
           if (!rec) return []
-          return [{
-            ...(typeof rec.label === "string" ? { label: rec.label } : {}),
-            ...(typeof rec.value === "string" ? { value: rec.value } : {}),
-            ...(typeof rec.description === "string" ? { description: rec.description } : {}),
-          }]
+          return [shake({
+            label: stringOrUndefined(rec.label),
+            value: stringOrUndefined(rec.value),
+            description: stringOrUndefined(rec.description),
+          })]
         })
         : undefined
-      return [{
+      return [shake({
         key,
-        ...(typeof field.type === "string" ? { type: field.type } : {}),
-        ...(typeof field.title === "string" ? { title: field.title } : {}),
-        ...(typeof field.description === "string" ? { description: field.description } : {}),
-        ...(options && options.length > 0 ? { options } : {}),
-      }]
+        type: stringOrUndefined(field.type),
+        title: stringOrUndefined(field.title),
+        description: stringOrUndefined(field.description),
+        options: options && options.length > 0 ? options : undefined,
+      })]
     })
     : undefined
   return mapV2QuestionRequest({
     id,
     sessionID,
     title: typeof form.title === "string" ? form.title : undefined,
-    ...(fields && fields.length > 0 ? { fields } : {}),
-    ...(metadata ? { metadata } : {}),
+    ...shake({ fields: fields && fields.length > 0 ? fields : undefined, metadata }),
   })
 }
 

@@ -53,7 +53,7 @@ function loadProductionModule<T>(code: string, modules: Record<string, unknown>)
 }
 
 /** Execute actual Chat controllers, event callbacks and JSX props; no app bootstrap, engine, Host or model. */
-function fixture() {
+function fixture({ immediateBtwPresentation = false } = {}) {
   const scope = { host: 'host', draft: 'session', directory: '/repo' };
   let document: ScopedReferenceDocument = { text: '', references: [], scope }, revision = 0;
   const route = { kind: 'chat' } as Record<string, unknown>, routes = signal<Array<Record<string, unknown>>>([route]), active = signal(true), lifecycle = signal('active');
@@ -65,7 +65,7 @@ function fixture() {
     requests.push({ runtime: captured, path: requestPath, method, body }); return reply(requestPath, method, body);
   };
   let operation = { generation: 1, scope: runtime(), current: () => active() && lifecycle() === 'active' && routes().at(-1) === route, request: nativeRequest(runtime()!) };
-  const operations = { operation: () => operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
+  const operations = { operation: () => immediateBtwPresentation && !operation.current() ? null : operation, current: () => operation.current(), displayCurrent: () => active(), onRetire: () => {} };
   const createPageOperations = (isActive: () => boolean = () => true) => {
     let cached: (typeof operation) | undefined;
     let cachedGen = 0;
@@ -105,10 +105,25 @@ function fixture() {
   };
   const cleanup = (stop: () => void) => (currentEffect?.stops ?? globals).push(stop);
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
+  let batchDepth = 0, presentationPending = false, syncPresentation: (() => void) | undefined;
+  const batch = <T>(work: () => T) => {
+    batchDepth++;
+    try { return work(); } finally {
+      if (--batchDepth === 0 && presentationPending) { presentationPending = false; syncPresentation?.(); }
+    }
+  };
+  const presentRevision = <T>(value: T) => {
+    const revision = signal(value), setRevision = revision.set;
+    revision.set = next => {
+      setRevision(next);
+      if (batchDepth) presentationPending = true; else syncPresentation?.();
+    };
+    return revision;
+  };
   const btwSource = ts.createSourceFile('chat-btw.tsx', readFileSync(path.join(root, 'chat-btw.tsx'), 'utf8'), ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
   const btwOwner = btwSource.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeBtwOwner')!;
   const createNativeOwner = vi.fn(vm.runInNewContext(transpile(`(${btwOwner.getText(btwSource).replace(/^export /, '')})`), {
-    signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
+    signal: immediateBtwPresentation ? presentRevision : signal, computed: (work: () => unknown) => work, effect, cleanup, untracked: (work: () => unknown) => work(), bindRequest: nativeRequest, createBtwGenerate, createBtwOwner,
   }) as typeof createNativeBtwOwner);
   let keyboard: Parameters<typeof createNativeReferenceKeyboard>[0] | undefined;
   const scrollToEnd = vi.fn(), expand = vi.fn(), modelDismiss = vi.fn(), openChat = vi.fn(), focus = vi.fn(), historyProps = vi.fn();
@@ -124,7 +139,7 @@ function fixture() {
     computed: (work: () => unknown) => work,
     effect,
     cleanup,
-    batch: <T>(work: () => T) => work(),
+    batch,
     untracked: <T>(work: () => T) => work(),
     lifecycle,
     keyboardFrame: () => ({ height: 0, duration: 0 }),
@@ -177,10 +192,11 @@ function fixture() {
       }),
     },
   });
+  const sendFlightBegin = vi.fn();
   const { createChatDispatchController: makeDispatch } = loadProductionModule<{ createChatDispatchController: typeof createChatDispatchController }>(dispatchSource, {
     nsh: nshMock,
     '../ui/src/stores/composerQuotes': { EMPTY_COMPOSER_QUOTES },
-    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: () => {}, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: sendFlightBegin, cancel: () => {}, hidden: () => false, pending: () => false, composerSnapshot: () => '', awaitsReveal: () => false }) },
     './chat-composer-commands': { createChatComposerCommands },
     './composer': { compileNativePrompt: vi.fn(), magicCommand: vi.fn(() => false) },
     './composer-command-router': { isNativeBtwCommand },
@@ -191,7 +207,7 @@ function fixture() {
       },
     },
     './drafts': { sameAttachment: () => false },
-    './model': { list: () => [], messageFrom: () => null, record: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '' },
+    './model': { list: () => [], messageFrom: (value: { messageID?: string }) => value?.messageID ? { id: value.messageID, role: 'user', parts: [] } : null, record: () => ({}), text: (value: unknown) => typeof value === 'string' ? value : '' },
     './new-session-admission': { createNewSessionAdmission: () => ({ run: async () => {}, reconcile: async () => {}, replaceOperation: () => {}, close: async () => {} }) },
   });
 
@@ -225,6 +241,7 @@ function fixture() {
   const btwEffects = effects.slice(beforeBtwEffects);
   const btwOwnerEffect = btwEffects[2]!;
   const btwSyncEffect = btwEffects[3]!;
+  if (immediateBtwPresentation) syncPresentation = () => run(btwSyncEffect);
 
   const scrollController = makeScroll({
     mode,
@@ -260,11 +277,13 @@ function fixture() {
   const openSelection = () => { if (!readOnlyPrompt()) overlays.modelPicker.set('model'); };
   const openNewSessionDraft = () => { nav.push({ kind: 'new-session', project: { id: 'p', path: '/repo', name: 'Project' }, directory: '/repo' }); };
 
+  const conversationQuotes = signal<readonly string[]>(EMPTY_COMPOSER_QUOTES);
+  const editorRect = { pagePosition: { x: 20, y: 640 }, bounds: { origin: { x: 20, y: 640 }, size: { width: 320, height: 40 } } };
   const dispatch = makeDispatch({
     target,
     chat: chat as never,
     operations: operations as never,
-    conversationQuotes: () => EMPTY_COMPOSER_QUOTES,
+    conversationQuotes,
     readOnlyPrompt,
     composerHeight: scrollController.composerHeight,
     headerBottom: mode.headerBottom,
@@ -284,7 +303,7 @@ function fixture() {
     selectionBar: () => false,
     contactComposing: () => false,
     uncertainGoal: () => false,
-    editor: () => undefined,
+    editor: () => ({ measure: async () => editorRect } as never),
     compactEditor: () => null,
     btwOwner: () => overlays.btw()?.owner ?? null,
     openNewSessionDraft,
@@ -302,6 +321,9 @@ function fixture() {
     btwDraft: dispatch.btwDraft,
     sendDraft: dispatch.sendDraft,
     sendDisabled: dispatch.sendDisabled,
+    displayedQuotes: dispatch.displayedQuotes,
+    bindComposerQuoteStrip: dispatch.bindComposerQuoteStrip,
+    clearAdmittedQuotes: dispatch.clearAdmittedQuotes,
     resumeLatest: scrollController.resumeLatest,
     openNewSessionDraft,
   };
@@ -327,7 +349,8 @@ function fixture() {
   const disposeAll = () => { effects.forEach(dispose); globals.forEach(stop => stop()); };
   const syncBtwRoute = () => run(btwSyncEffect);
   return { api, chat, attachments, queue, pending, setText, document: () => document, error, requests, candidate, timeline, evaluate, elements, nav, route,
-    createNativeOwner, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
+    conversationQuotes, sendFlightBegin,
+    createNativeOwner, returnSubmits: () => keyboard!.returnSubmits, scroll: scrollToEnd, expand, modelDismiss, historyProps, sessionActions, focus,
     rerunOwner: () => { run(btwOwnerEffect); syncBtwRoute(); }, syncBtwRoute, setReply: (next: typeof reply) => { reply = next; },
     replaceLease: () => { runtime.set({ hostID: 'host', lease: 'lease-2' }); operation = { ...operation, generation: 2, scope: runtime(), request: nativeRequest(runtime()!) }; },
     operation: () => operation, active, lifecycle, routes, dispose: disposeAll };
@@ -456,6 +479,25 @@ test('actual candidate replacement clears only body references, and BTW Enter us
   model.chat.setReferenceDocument({ ...next, scope: model.document().scope }, model.document()); const before = model.document();
   model.api.sendDraft(); expect(model.document()).toBe(before); expect(model.api.modelPicker()).toBe('model'); expect(model.attachments).toHaveLength(1); model.dispose();
 });
+test('Chat Return opens a blank side conversation for the bare BTW command', () => {
+  const x = fixture(), returnSubmits = () => x.returnSubmits()!;
+  for (const draft of ['hello', '/model keep', '/btw Why?']) { x.setText(draft); expect(returnSubmits().active()).toBe(false); }
+  x.setText('/\u2003btw '); expect(returnSubmits().active()).toBe(true); returnSubmits().submit();
+  expect(x.api.btw()!.state()).toMatchObject({ open: true, turns: [] });
+  expect(x.chat.draft()).toBe(''); expect(x.requests).toEqual([]); expect(x.chat.send).not.toHaveBeenCalled(); x.dispose();
+});
+test.each(['/btw', '/b'])('mobile Return clears %s even when presenting BTW retires the Chat operation synchronously', draft => {
+  const x = fixture({ immediateBtwPresentation: true });
+  x.setText(draft);
+  if (draft === '/b') expect(x.candidate('btw', true)).toBe(true);
+  else { expect(x.returnSubmits()!.active()).toBe(true); x.returnSubmits()!.submit(); }
+  expect(x.routes().at(-1)).toMatchObject({ kind: 'btw' });
+  expect(x.chat.draft()).toBe('');
+  expect(x.attachments).toHaveLength(1);
+  expect(x.chat.send).not.toHaveBeenCalled();
+  expect(x.requests).toEqual([]);
+  x.dispose();
+});
 test('production timeline JSX uses original history/focus and shared latest callback; command selection only inserts and submit preserves body', async () => {
   const x = fixture(); x.setText('/t\nold tail'); expect(x.candidate('timeline', true)).toBe(true); expect(x.api.timelineOpen()).toBe(false); expect(x.chat.draft()).toBe('/\u2003timeline ');
   x.api.sendDraft(); expect(x.api.timelineOpen()).toBe(true); expect(x.chat.draft()).toBe('/\u2003timeline '); expect(x.attachments).toHaveLength(1);
@@ -485,4 +527,35 @@ test('Host identity and Goal remain on their original route, and both real send 
     expect(x.evaluate<boolean>(print(expression))).toBe(false);
   }
   expect(x.api.sendDisabled()).toBe(false); x.setText('Main message'); expect(x.api.sendDisabled()).toBe(true); x.dispose();
+});
+test('mobile quoted sends clear quotes optimistically, keep newly added quotes, and run text-bubble send-flight with editor fallback', async () => {
+  const x = fixture();
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000']);
+  x.api.bindComposerQuoteStrip({ measure: async () => null } as never);
+  let resolveSend!: (ok: boolean) => void;
+  x.chat.send.mockImplementationOnce((options: { onPromptPreview?: (input: { id: string; text: string; draftRevision: number; files: never[] }) => void }) => {
+    options.onPromptPreview?.({ id: 'msg_q1', text: 'Quoted from the conversation:\n\n> - TOOL_CHARS = 8_000', draftRevision: x.chat.draftRevision(), files: [] });
+    return new Promise<boolean>(done => { resolveSend = done; });
+  });
+
+  x.api.sendDraft();
+  expect(x.api.displayedQuotes()).toEqual([]);
+  expect(x.sendFlightBegin).toHaveBeenCalledTimes(1);
+  const [flightId, sourcePromise, flightOpts] = x.sendFlightBegin.mock.calls[0]!;
+  expect(flightId).toBe('msg_q1');
+  expect(flightOpts).toMatchObject({ media: false });
+  expect(await sourcePromise).toMatchObject({ pagePosition: { x: 20, y: 640 } });
+
+  // Adding a second quote while in-flight shows only the new quote.
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+  expect(x.api.displayedQuotes()).toEqual(['New follow-up quote']);
+
+  // Admission clears the submitted quote from dispatch so re-quoting it later is never hidden.
+  x.api.clearAdmittedQuotes(['- TOOL_CHARS = 8_000']);
+  x.conversationQuotes.set(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+  expect(x.api.displayedQuotes()).toEqual(['- TOOL_CHARS = 8_000', 'New follow-up quote']);
+
+  resolveSend(true);
+  await flush();
+  x.dispose();
 });

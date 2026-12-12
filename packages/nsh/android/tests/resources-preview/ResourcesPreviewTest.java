@@ -74,6 +74,23 @@ public final class ResourcesPreviewTest {
                 "video/quicktime".equals(ResourceBridge.shareMimeType("Video/QuickTime; charset=binary"))
                         && "*/*".equals(ResourceBridge.shareMimeType("invalid")));
 
+        check("gallery save enabled for image and video on Android 10+",
+                ResourceBridge.shouldSaveToGallery("image", 29)
+                        && ResourceBridge.shouldSaveToGallery("video", 35)
+                        && !ResourceBridge.shouldSaveToGallery("image", 28)
+                        && !ResourceBridge.shouldSaveToGallery("video", 28)
+                        && !ResourceBridge.shouldSaveToGallery("audio", 35)
+                        && !ResourceBridge.shouldSaveToGallery("svg", 35)
+                        && !ResourceBridge.shouldSaveToGallery("pdf", 35)
+                        && !ResourceBridge.shouldSaveToGallery("text", 35)
+                        && !ResourceBridge.shouldSaveToGallery("binary", 35));
+        check("gallery MIME preserves clean image/video MIME and falls back to extension",
+                "image/jpeg".equals(ResourceBridge.galleryMimeType("image", "IMAGE/JPEG; charset=binary", "photo"))
+                        && "image/webp".equals(ResourceBridge.galleryMimeType("image", "", "pic.webp"))
+                        && "image/png".equals(ResourceBridge.galleryMimeType("image", "image/svg+xml", "opaque"))
+                        && "video/quicktime".equals(ResourceBridge.galleryMimeType("video", "", "clip.mov"))
+                        && "video/mp4".equals(ResourceBridge.galleryMimeType("video", "application/octet-stream", "clip")));
+
         ForegroundHold.WindowToken dialogHold = new ForegroundHold.WindowToken();
         ForegroundHold.Token pickerHold = new ForegroundHold.Token();
         check("in-player picker holds both window and foreground tokens",
@@ -123,6 +140,9 @@ public final class ResourcesPreviewTest {
         Map<String, Object> withExts = new LinkedHashMap<>(result);
         withExts.put("fileExtensions", List.of("eficy", "report.json"));
         check("Apps catalog retains valid fileExtensions", GuiPluginPreviewBridge.readCatalog(withExts, fullIntent).get("fileExtensions").equals(List.of("eficy", "report.json")));
+        Map<String, Object> withIcons = new java.util.HashMap<>(withExts);
+        withIcons.put("providerIcons", List.of(Map.of("providerID", "custom", "dark", "night", "light", "day")));
+        check("Provider icons coexist with file extensions", GuiPluginPreviewBridge.readCatalog(withIcons, fullIntent).get("providerIcons").equals(withIcons.get("providerIcons")));
         Map<String, Object> invExts = new LinkedHashMap<>(Map.of("name", "catalog", "expectedHost", scope.publicValue(),
                 "enabledPluginCount", 1, "apps", List.of(), "fileExtensions", List.of("eficy")));
         expectInvalid("inventory-only does not accept fileExtensions", () -> GuiPluginPreviewBridge.readCatalog(invExts, GuiPluginPreviewBridge.Intent.parse(catalog)));
@@ -144,7 +164,7 @@ public final class ResourcesPreviewTest {
         check("Apps refuses HTTP and local or credential URLs", List.of("http://example.com/", "https://127.0.0.2/", "https://test.localhost/",
                 "https://owner.yuri-plugin.invalid/", "https://user@example.com/").stream().noneMatch(GuiPluginPreviewScope::externalHttps));
         check("Proxied GUI allows HTTP intranet and loopback URLs", List.of(
-                "http://devcloud.example.internal:3456/?embedOrigin=https%3A%2F%2Fowner.yuri-plugin.invalid#/summary",
+                "http://buildbox.example.internal:3456/?embedOrigin=https%3A%2F%2Fowner.yuri-plugin.invalid#/summary",
                 "http://localhost:3000/app",
                 "http://127.0.0.1:8080/api",
                 "http://[::1]:5173/",
@@ -295,6 +315,7 @@ public final class ResourcesPreviewTest {
         check("m3u playlist", ResourceMediaPolicy.kind("/a/list.m3u", "", false, false).equals("binary"));
         check("hls mime", ResourceMediaPolicy.kind("/a/x", "application/vnd.apple.mpegurl", false, false).equals("binary"));
         check("png", ResourceMediaPolicy.kind("/a/b.PNG", "", false, false).equals("image"));
+        check("jpeg mime", ResourceMediaPolicy.kind("/a/opaque", "image/jpeg; charset=x", false, false).equals("image"));
         check("svg by ext", ResourceMediaPolicy.kind("/a/b.svg", "", false, false).equals("svg"));
         check("svg by mime", ResourceMediaPolicy.kind("/a/b", "image/svg+xml", false, false).equals("svg"));
         check("pdf", ResourceMediaPolicy.kind("/a/b.pdf", "", false, false).equals("pdf"));
@@ -307,6 +328,10 @@ public final class ResourcesPreviewTest {
         check("null byte", ResourceMediaPolicy.kind("/a/b.txt", "", false, true).equals("binary"));
         check("trailing dot extension", ResourceMediaPolicy.kind("/a/dir.v2/file", "", false, false).equals("text"));
         check("html path", ResourceMediaPolicy.isHtmlPath("/a/b.HTM"));
+        check("HTML file reads use the native preview limit", ResourceMediaPolicy.readLimit("/a/b.HTM", "text") == ResourceWebPreviewScope.RESPONSE_LIMIT);
+        check("text and SVG keep their source limit", ResourceMediaPolicy.readLimit("/a/b.txt", "text") == ResourceMediaPolicy.TEXT_LIMIT
+                && ResourceMediaPolicy.readLimit("/a/b.svg", "svg") == ResourceMediaPolicy.TEXT_LIMIT);
+        check("attachment text does not receive the HTML file limit", ResourceMediaPolicy.readLimit(null, "text") == ResourceMediaPolicy.TEXT_LIMIT);
         check("null scan", ResourceMediaPolicy.containsNull(new byte[] {1, 0, 2}));
     }
 

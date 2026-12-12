@@ -24,7 +24,17 @@ function Fixture() {
       if (run) action.set(command.name);
     },
   });
-  keymap.bind({ 'mod+i': () => keyboard.onCompositionChange({ composing: true }), 'mod+j': () => keyboard.onCompositionChange({ composing: false }), 'mod+f': () => fail.set(!fail()) }, { when: 'always' });
+  const selectRange = () => keyboard.onSelectionChange({ start: 0, end: 2 });
+  const switchHost = () => host.set('other');
+  const togglePage = () => active.set(!active());
+  keymap.bind({
+    'mod+i': () => keyboard.onCompositionChange({ composing: true }),
+    'mod+j': () => keyboard.onCompositionChange({ composing: false }),
+    'mod+f': () => fail.set(!fail()),
+    'mod+shift+s': selectRange,
+    'mod+shift+h': switchHost,
+    'mod+shift+p': togglePage,
+  }, { when: 'always' });
   const seed = (text: string, cursor = text.length) => { keyboard.beforeChange(); doc.set({ text, references: [] }); input?.focus(); keyboard.onFocus(); input?.setSelection(cursor); keyboard.onSelectionChange({ start: cursor, end: cursor }); };
   async function request(path: string) {
     if (path.startsWith('/api/fs/find?')) return { data: [{ path: 'src/neutral.ts', type: 'file' }] };
@@ -42,11 +52,11 @@ function Fixture() {
       <Button testID="mention-empty" onPress={() => seed('@')}><Text>Empty mention</Text></Button>
       <Button testID="ordinary" onPress={() => seed('ordinary')}><Text>Ordinary</Text></Button>
       <Button testID="failure" onPress={() => fail.set(!fail())}><Text>Failure</Text></Button>
-      <Button testID="host" onPress={() => host.set('other')}><Text>Host</Text></Button>
-      <Button testID="page" onPress={() => active.set(!active())}><Text>Page</Text></Button>
+      <Button testID="host" onPress={switchHost}><Text>Host</Text></Button>
+      <Button testID="page" onPress={togglePage}><Text>Page</Text></Button>
       <Button testID="ime" onPress={() => keyboard.onCompositionChange({ composing: true })}><Text>IME</Text></Button>
       <Button testID="ime-end" onPress={() => keyboard.onCompositionChange({ composing: false })}><Text>IME end</Text></Button>
-      <Button testID="selection" onPress={() => keyboard.onSelectionChange({ start: 0, end: 2 })}><Text>Selection</Text></Button>
+      <Button testID="selection" onPress={selectRange}><Text>Selection</Text></Button>
     </View>
     <Input testID="other" />
     <View testID="composer-glass" ref={node => anchor.set(node)} style={nativeComposerSurface} class="px-3 py-2">

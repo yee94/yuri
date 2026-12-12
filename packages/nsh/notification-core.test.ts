@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createNotificationDelivery, createNotificationOnboarding, createNotificationOnboardingEnable, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationOnboardingStorageKey, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
+import { createNotificationDelivery, createNotificationOnboarding, notificationAuthorized, notificationConfiguration, notificationLanguage, notificationOnboardingStorageKey, notificationStatus, notificationTarget, requestNotificationEnable, type NotificationLiveEvent, type NotificationScope } from './notification-core';
 import { notificationMessageKeys } from './notification-messages';
 import { createNotificationAdmission } from '../web/shared/notification-admission-event.js';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
@@ -43,24 +43,18 @@ describe('native notification boundary', () => {
     expect(options).toEqual([undefined, { timeout: 0 }]);
     await expect(requestNotificationEnable(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
   });
-  it('requests mobile notification permission at most once per install after connecting, notifies on grant, and retries only after transient failure', async () => {
+  it('requests notification permission at most once per install after connecting and retries after transient failure', async () => {
     const store = new Map<string, string>();
     const storage = {
       getItem: async (key: string) => store.get(key) ?? null,
       setItem: async (key: string, value: string) => { store.set(key, value); },
     };
-    const desktopCalls: string[] = [];
-    const desktop = createNotificationOnboarding({ os: 'darwin', call: async name => { desktopCalls.push(name); return status('notDetermined'); }, storage, active: () => true });
-    expect(await desktop()).toBe(false);
-    expect(desktopCalls).toEqual([]);
-
-    let active = false, authorized = 0, failRequest = true;
+    let active = false, failRequest = true;
     const calls: string[] = [];
     const ios = createNotificationOnboarding({
       os: 'ios',
       storage,
       active: () => active,
-      onAuthorized: () => { authorized++; },
       call: async name => {
         calls.push(name);
         if (name === 'notification.status') return status('notDetermined');
@@ -75,12 +69,10 @@ describe('native notification boundary', () => {
     expect(await ios()).toBe(false);
     expect(calls).toEqual(['notification.status', 'notification.request']);
     expect(store.has(notificationOnboardingStorageKey('ios'))).toBe(false);
-    expect(authorized).toBe(0);
 
     failRequest = false;
     expect(await ios()).toBe(true);
     expect(store.get(notificationOnboardingStorageKey('ios'))).toBe('1');
-    expect(authorized).toBe(1);
 
     const beforeRepeat = calls.length;
     expect(await ios()).toBe(false);
@@ -111,52 +103,16 @@ describe('native notification boundary', () => {
     expect(decidedCalls).toEqual(['notification.status']);
     expect(alreadyDecidedStore.get(notificationOnboardingStorageKey('ios'))).toBe('1');
   });
-  it('enables nativeNotificationsEnabled after onboarding grant, survives transient stale scope, and never writes to a different Host', async () => {
-    let currentScope: NotificationScope | null = null;
+  it('checks the current opt-in again after reading native permission', async () => {
     let active = true;
-    let hostEnabled = false;
-    let failStale = true;
-    const writes: Array<{ nativeNotificationsEnabled: boolean }> = [];
-    let refreshes = 0;
-    const enabler = createNotificationOnboardingEnable({
-      scope: () => currentScope,
-      active: () => active,
-      read: async () => {
-        if (failStale) throw new Error('notification_stale');
-        return { nativeNotificationsEnabled: hostEnabled };
-      },
-      write: async changes => { writes.push(changes); hostEnabled = changes.nativeNotificationsEnabled; },
-      refresh: async () => { refreshes++; },
+    const calls: string[] = [];
+    const request = createNotificationOnboarding({
+      os: 'android', active: () => active,
+      storage: { getItem: async () => null, setItem: async () => {} },
+      call: async name => { calls.push(name); active = false; return status('notDetermined'); },
     });
-
-    enabler.arm('host-a');
-    expect(await enabler.run()).toBe(false);
-    expect(enabler.pending()).toBe('host-a');
-
-    currentScope = { hostID: 'host-a', generation: 1 };
-    expect(await enabler.run()).toBe(false);
-    expect(enabler.pending()).toBe('host-a');
-    expect(writes).toEqual([]);
-
-    failStale = false;
-    currentScope = { hostID: 'host-a', generation: 2 };
-    expect(await enabler.run()).toBe(true);
-    expect(enabler.pending()).toBeNull();
-    expect(writes).toEqual([{ nativeNotificationsEnabled: true }]);
-    expect(refreshes).toBe(1);
-
-    // Already enabled on Host: refreshes without issuing a redundant PUT.
-    enabler.arm('host-a');
-    expect(await enabler.run()).toBe(true);
-    expect(writes).toHaveLength(1);
-    expect(refreshes).toBe(2);
-
-    // Switching to another Host drops the armed enable instead of writing to the wrong Host.
-    enabler.arm('host-a');
-    currentScope = { hostID: 'host-b', generation: 3 };
-    expect(await enabler.run()).toBe(false);
-    expect(enabler.pending()).toBeNull();
-    expect(writes).toHaveLength(1);
+    expect(await request()).toBe(false);
+    expect(calls).toEqual(['notification.status']);
   });
   it('preserves Web defaults and event toggles but never forwards settings text or secrets', () => {
     expect(config).toEqual({ hostID: 'host-a', enabled: true, mode: 'hidden-only', language: 'en', events: ['completion', 'error', 'question', 'permission', 'schedule', 'assistant', 'goal'] });

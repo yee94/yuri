@@ -59,6 +59,7 @@ export const DELETE_ASSISTANT_TOOL_NAME = 'delete_assistant';
 export const SCHEDULE_TASK_TOOL_NAME = 'schedule_task';
 const LIST_SCHEDULED_TASKS_TOOL_NAME = 'list_scheduled_tasks';
 const UPDATE_SCHEDULED_TASK_TOOL_NAME = 'update_scheduled_task';
+export const RUN_SCRIPT_TOOL_NAME = 'run_script';
 export const MESSAGE_ASSISTANT_TOOL_NAME = 'message_assistant';
 export const NEW_CONVERSATION_TOOL_NAME = 'new_conversation';
 export const CLEAR_CHAT_HISTORY_TOOL_NAME = 'clear_chat_history';
@@ -179,8 +180,9 @@ const deleteAssistantParameters = typeboxObject({
 
 const scheduleTaskParameters = typeboxObject({
   name: typeboxString('Short scheduled-task name.'),
-  prompt: typeboxString('Prompt the scheduled run should send to the worker session.'),
-  projectPath: typeboxOptional(typeboxString('Registered project path. Required when more than one project exists.')),
+  prompt: typeboxOptional(typeboxString('Start or continue a worker session on every run.')),
+  script: typeboxOptional(typeboxString('JS source for a script task, run in the Yuri script sandbox instead of a worker session (see run_script). Mutually exclusive with prompt/providerID/modelID/model/reuseSession.')),
+  projectPath: typeboxOptional(typeboxString('Registered project path. Required for prompt tasks when more than one project exists. Omit for a global script task; pass it only when the script belongs to that project.')),
   kind: typeboxOptional(typeboxString('Schedule kind: daily, weekly, once, or cron. Default daily.')),
   time: typeboxOptional(typeboxString('HH:mm local time, e.g. 18:00.')),
   timezone: typeboxOptional(typeboxString('IANA timezone, e.g. Asia/Shanghai.')),
@@ -194,6 +196,7 @@ const scheduleTaskParameters = typeboxObject({
 });
 
 const listScheduledTasksParameters = typeboxObject({
+  reportsToMe: typeboxOptional({ type: 'boolean', description: 'Compact list filtered by whether this assistant receives completion reviews. Use false to find tasks not linked to you, including tasks linked to other assistants.' }),
   projectPath: typeboxOptional(typeboxString('Registered project path or id to limit the listing. Omit to list every registered project.')),
   query: typeboxOptional(typeboxString('Optional filter against task name, id, prompt, or provider/model.')),
   includeRuns: typeboxOptional({ type: 'boolean', description: 'Set true to include recent execution runs (status, startedAt, finishedAt, sessionId, error). Use when asked about recent scheduled-task runs or failures.' }),
@@ -202,11 +205,13 @@ const listScheduledTasksParameters = typeboxObject({
 });
 
 const updateScheduledTaskParameters = typeboxObject({
+  reportToMe: typeboxOptional({ type: 'boolean', description: 'With only taskID and projectID, subscribe (true) or unsubscribe (false) this assistant to future result reviews. Leaves task settings and other recipients intact.' }),
   taskID: typeboxString('Exact task id from list_scheduled_tasks.'),
-  projectID: typeboxString('Exact project id from list_scheduled_tasks.'),
+  projectID: typeboxString('Exact project id from list_scheduled_tasks. Empty string "" for a global script task.'),
   name: typeboxOptional(typeboxString('New task name.')),
   enabled: typeboxOptional(typeboxString('"true" or "false" to enable or pause the task.')),
   prompt: typeboxOptional(typeboxString('New prompt for the scheduled run.')),
+  script: typeboxOptional(typeboxString('New JS source; converts the task to (or replaces) a script task. Mutually exclusive with prompt/providerID/modelID/model.')),
   providerID: typeboxOptional(typeboxString('New OpenCode provider ID from the connected catalog.')),
   modelID: typeboxOptional(typeboxString('New OpenCode model ID from the connected catalog.')),
   model: typeboxOptional(typeboxString('New provider/model string from the connected catalog.')),
@@ -216,6 +221,12 @@ const updateScheduledTaskParameters = typeboxObject({
   date: typeboxOptional(typeboxString('YYYY-MM-DD for kind=once.')),
   weekdays: typeboxOptional(typeboxString('Comma-separated 0-6 weekdays for kind=weekly.')),
   cron: typeboxOptional(typeboxString('Cron expression for kind=cron.')),
+});
+
+const runScriptParameters = typeboxObject({
+  source: typeboxString('JS source. Top-level await and `return <JSON value>` are supported; the returned value is the run result.'),
+  name: typeboxOptional(typeboxString('Optional display name for the run record.')),
+  wait: typeboxOptional({ type: 'boolean', description: 'Default true: wait for the run to finish and return its result. false starts it and returns the runId immediately.' }),
 });
 
 const messageAssistantParameters = typeboxObject({
@@ -373,8 +384,79 @@ const trim = (value: Loose, max: Loose = 10_000) => {
   return next;
 };
 
+const SCRIPT_SOURCE_MAX_CHARS = 100_000;
+const SCRIPT_PREVIEW_CHARS = 200;
+const SCRIPT_LOG_TAIL_CHARS = 4_000;
+const SCRIPT_RESULT_MAX_CHARS = 8_000;
+const SCRIPT_TRACE_TAIL = 5;
+const taskCardGuidance = (projectID: string, updated = false) =>
+  projectID === ''
+    ? `Call reference_resource with cardType=schedule, the taskID and projectID "" (global task) to send the ${updated ? 'updated ' : 'scheduled-'}task card.`
+    : `Call reference_resource to send the ${updated ? 'updated ' : 'scheduled-'}task card.`;
+const SESSION_EXECUTION_KEYS = ['prompt', 'providerID', 'modelID', 'model', 'reuseSession'] as const;
+
+export const isScriptExecution = (execution: Loose) => execution?.kind === 'script';
+
+/** First non-empty line of a script, capped, for model-facing listings. */
+export function scriptSourcePreview(source: Loose) {
+  const text = typeof source === 'string' ? source : '';
+  const firstLine = text.split('\n').find((line: string) => line.trim()) ?? '';
+  const line = firstLine.trim();
+  const truncated = line.length > SCRIPT_PREVIEW_CHARS || text.trim().length > line.length;
+  return truncated ? `${line.slice(0, SCRIPT_PREVIEW_CHARS)}…` : line;
+}
+
+/** Returns the raw script (undefined when absent). Throws when present but empty/oversized. */
+function readScriptSource(value: Loose, toolName: Loose) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new AssignError('validation_error', `${toolName} script must be a non-empty string.`);
+  }
+  if (value.length > SCRIPT_SOURCE_MAX_CHARS) {
+    throw new AssignError('validation_error', `${toolName} script exceeds ${SCRIPT_SOURCE_MAX_CHARS} characters.`);
+  }
+  return value;
+}
+
+const tailChars = (text: Loose, max: Loose) => (text.length > max ? `…${text.slice(text.length - max)}` : text);
+
+/** Compact model-facing view of a script run: bounded result, log tail, call count and last trace entries. */
+export function summarizeScriptRun(handle: Loose) {
+  const runId = handle?.runId ?? null;
+  const outcome = handle?.outcome;
+  if (!outcome) return { runId, status: 'running' };
+  const serialized = outcome.result === undefined ? undefined : JSON.stringify(outcome.result);
+  const resultTooLong = typeof serialized === 'string' && serialized.length > SCRIPT_RESULT_MAX_CHARS;
+  const trace = Array.isArray(outcome.trace) ? outcome.trace : [];
+  const logs = typeof outcome.logs === 'string' ? outcome.logs : '';
+  return {
+    runId,
+    status: outcome.status,
+    ...(serialized !== undefined
+      ? resultTooLong
+        ? { result: `${serialized.slice(0, SCRIPT_RESULT_MAX_CHARS)}…`, resultTruncated: true }
+        : { result: outcome.result }
+      : {}),
+    ...(outcome.error
+      ? { error: { code: outcome.error.code, message: outcome.error.message, ...(outcome.error.line ? { line: outcome.error.line } : {}) } }
+      : {}),
+    ...(outcome.skipReason ? { skipReason: outcome.skipReason } : {}),
+    logs: tailChars(logs, SCRIPT_LOG_TAIL_CHARS),
+    calls: trace.length,
+    trace: trace.slice(-SCRIPT_TRACE_TAIL).map((entry: Loose) => ({
+      seq: entry.seq,
+      line: entry.line,
+      name: entry.name,
+      ok: entry.ok,
+      ...(entry.error ? { error: entry.error } : {}),
+      durationMs: entry.durationMs,
+    })),
+  };
+}
+
 /** Model-facing scheduled-task summary: identity, schedule, model, bounded prompt preview, and compact run state. */
 export function summarizeScheduledTask(task: Loose, projectID: Loose) {
+  const script = isScriptExecution(task?.execution);
   const prompt = typeof task?.execution?.prompt === 'string' ? task.execution.prompt : '';
   const rawState = task?.state && typeof task.state === 'object' ? task.state : null;
   const state = rawState
@@ -389,10 +471,14 @@ export function summarizeScheduledTask(task: Loose, projectID: Loose) {
       }
     : null;
   return {
-    id: task?.id ?? null, projectID, name: task?.name ?? null,
+    id: task?.id ?? null, projectID, ...(projectID === '' ? { scope: 'global' } : {}), name: task?.name ?? null,
     enabled: task?.enabled !== false, schedule: task?.schedule ?? null,
-    providerID: task?.execution?.providerID ?? null, modelID: task?.execution?.modelID ?? null,
-    promptPreview: prompt.length > 200 ? `${prompt.slice(0, 200)}…` : prompt,
+    ...(script
+      ? { kind: 'script', sourcePreview: scriptSourcePreview(task.execution.source), ...(Array.isArray(task.missingDependencies) && task.missingDependencies.length ? { missingDependencies: task.missingDependencies } : {}) }
+      : {
+          providerID: task?.execution?.providerID ?? null, modelID: task?.execution?.modelID ?? null,
+          promptPreview: prompt.length > 200 ? `${prompt.slice(0, 200)}…` : prompt,
+        }),
     ...(state ? { state } : {}),
   };
 }
@@ -575,6 +661,12 @@ export function createContactTools({
   scheduleTask,
   listScheduledTasks,
   updateScheduledTask,
+  listTriggers,
+  createTrigger,
+  updateTrigger,
+  deleteTrigger,
+  runScript,
+  scriptPluginNamespaces = [] as string[],
   deliverPeerMessage,
   clearContactMemory,
   resetContact,
@@ -716,7 +808,7 @@ export function createContactTools({
           sessionID: { type: 'string', minLength: 1, maxLength: 256 },
           assistantID: { type: 'string', minLength: 1, maxLength: 256 },
           taskID: { type: 'string', minLength: 1, maxLength: 256 },
-          projectID: { type: 'string', minLength: 1, maxLength: 256, description: 'Required for schedule cards. Optional redundant context for session cards; ignored because the Host resolves the actual project from sessionID. Omit for Bot cards.' },
+          projectID: { type: 'string', maxLength: 256, description: 'Required for schedule cards; "" (empty) references a global task. Optional redundant non-empty context for session cards; ignored because the Host resolves the actual project from sessionID. Omit for Bot cards.' },
         },
       },
       execute: async (_callID: Loose, params: Loose, signal: Loose) => {
@@ -727,7 +819,11 @@ export function createContactTools({
           const contextKeys = params?.cardType === 'session' && Object.hasOwn(params, 'projectID') ? ['projectID'] : [];
           const target = parseExecutionTarget(params?.target);
           if ((target && params.cardType !== 'session') || !keys || Object.keys(params).some((key: Loose) => !['cardType', 'target', ...keys, ...contextKeys].includes(key))
-            || [...keys, ...contextKeys].some((key: Loose) => typeof params[key] !== 'string' || !params[key].trim() || params[key].length > 256)) {
+            || [...keys, ...contextKeys].some((key: Loose) => {
+              const id = params[key];
+              const globalProject = params.cardType === 'schedule' && key === 'projectID' && id === '';
+              return typeof id !== 'string' || id.length > 256 || (!globalProject && !id.trim());
+            })) {
             throw new AssignError('validation_error', 'Use cardType=session + sessionID, assistant + assistantID, or schedule + projectID + taskID. Do not supply card contents.');
           }
           if (typeof resolveResource !== 'function' || typeof onCard !== 'function') throw new AssignError('upstream_error', 'Resource references are unavailable.');
@@ -1081,7 +1177,7 @@ export function createContactTools({
       name: DELETE_ASSISTANT_TOOL_NAME,
       label: 'Delete assistant',
       description: [
-        'Permanently delete another Yuri assistant contact together with its chat history and its scheduled tasks. This cannot be undone.',
+        'Permanently delete another Yuri assistant contact together with its chat history and memory. Scheduled tasks themselves are not deleted; only their links to this assistant are removed. This cannot be undone.',
         'Resolve the target by exact display name (to) or toAssistantID; call it directly when the user clearly named or pointed at the assistant (e.g. one you just created), without asking again.',
         'Refuses to delete yourself. If several assistants share a name, use toAssistantID. Only claim deletion after this tool succeeds.',
       ].join(' '),
@@ -1108,12 +1204,14 @@ export function createContactTools({
       name: SCHEDULE_TASK_TOOL_NAME,
       label: 'Schedule task',
       description: [
-        'Create a new scheduled task (排定时任务 / schedule daily ping) on a registered project, owned by THIS calling contact. Its eventual result returns to this contact, which reviews and reports it.',
+        'For completion reports from existing tasks use update_scheduled_task with reportToMe. Create a separate digest only when the user requests its own schedule.',
+        'Create a new scheduled task (排定时任务 / schedule daily ping), owned by THIS calling contact. A `prompt` task needs a registered project; a `script` task without projectPath is global (not tied to any project). Its eventual result returns to this contact, which reviews and reports it.',
         'To give another contact a scheduled task, use message_assistant to send that contact the full scheduling request; they create it with their own tools. This tool has no recipient/owner override.',
-        'Needs name, prompt, and a daily/weekly/once/cron schedule (time + timezone).',
+        'Supply name, daily/weekly/once/cron timing, timezone and exactly one of prompt or script. Use prompt for recurring coding work such as running tests every day, even if only failures should be reported. To decide whether to start a session yourself, use a one-line script: await yuri.assistants.send("CURRENT_ASSISTANT_ID", "instructions"); substitute your actual Current contact ID. Custom scripts can also handle deterministic steps directly. For local session events use create_assistant_trigger.',
+        'See yuri references/automation.md for wake-ups and script-workflows.md for custom logic. Test data lookups separately. Never test a self-wake by sending to yourself from run_script.',
         'Preserve the user reporting intent in prompt: deliver requested findings, or keep successful background work quiet when no report is wanted.',
         'Reuses this contact\'s provider/model unless the user named another connected model.',
-        'By default every run appends to the same worker session (the first run creates it); pass reuseSession="false" only when the user wants a fresh session per run.',
+        'Only prompt tasks reuse a worker session by default. Pass reuseSession="false" for a fresh worker each run.',
         'After success, call reference_resource to send its schedule card.',
       ].join(' '),
       parameters: scheduleTaskParameters,
@@ -1123,9 +1221,29 @@ export function createContactTools({
             throw new AssignError('upstream_error', 'Scheduling a task is unavailable.');
           }
           const name = trim(params?.name, 80);
+          const script = readScriptSource(params?.script, 'schedule_task');
+          if (script !== undefined) {
+            if (!name) throw new AssignError('validation_error', 'schedule_task requires a name.');
+            if (SESSION_EXECUTION_KEYS.some((key) => params?.[key] != null && params[key] !== '')) {
+              throw new AssignError('validation_error', 'schedule_task takes either script or prompt/model fields, not both.');
+            }
+            const { prompt: _prompt, providerID: _provider, modelID: _model, model: _combined, reuseSession: _reuse, ...rest } = params;
+            const scheduled = await scheduleTask({ ...rest, name, script });
+            const scheduledProjectID = scheduled.projectID ?? '';
+            return {
+              content: [{ type: 'text', text: JSON.stringify({
+                scheduled: true,
+                reference: { cardType: 'schedule', taskID: scheduled.taskID || scheduled.task?.id, projectID: scheduledProjectID },
+                task: scheduled.task ? summarizeScheduledTask(scheduled.task, scheduledProjectID) : scheduled,
+                guidance: taskCardGuidance(scheduledProjectID),
+              }) }],
+              details: { scheduled },
+              terminate: false,
+            };
+          }
           const prompt = trim(params?.prompt, 20_000);
           if (!name || !prompt) {
-            throw new AssignError('validation_error', 'schedule_task requires a name and prompt.');
+            throw new AssignError('validation_error', 'schedule_task requires a name and either prompt or script.');
           }
           const model = resolveContactProviderModel(params, currentAssistant);
           if (!model) {
@@ -1152,7 +1270,7 @@ export function createContactTools({
     {
       name: LIST_SCHEDULED_TASKS_TOOL_NAME,
       label: 'List scheduled tasks',
-      description: 'List scheduled tasks across registered projects with id, projectID, name, enabled, schedule, provider/model, last run state (nextRunAt, lastRunAt, lastStatus, lastError, lastSessionId), and a prompt preview. Pass includeRuns=true (optionally with taskId and runsLimit) to inspect recent run history and failures. Partial failures list failed projects.',
+      description: 'List scheduled tasks across registered projects and global tasks (projectID ""). Each task includes reportsToMe for automatic completion reviews. Use update_scheduled_task with reportToMe to change this link. Omit reportsToMe for full summaries including schedule, execution preview and last run state. Pass includeRuns=true for recent runs. Partial failures list failed projects.',
       parameters: listScheduledTasksParameters,
       execute: async (_toolCallId: Loose, params: Loose) => {
         try {
@@ -1165,20 +1283,177 @@ export function createContactTools({
     {
       name: UPDATE_SCHEDULED_TASK_TOOL_NAME,
       label: 'Update scheduled task',
-      description: 'Update one existing scheduled task by exact taskID + projectID from list_scheduled_tasks. Pass only fields to change. An explicit model must exist in the connected catalog. After success, call reference_resource to send its card.',
+      description: 'Update one existing task by taskID + projectID from list_scheduled_tasks ("" for global). For result delivery alone pass reportToMe with those IDs. Reviews can stay silent when nothing changed. For task edits pass only changed fields. An explicit model must exist in the connected catalog. Pass script instead of prompt/model fields to set JS source. Read the yuri skill reference script-workflows first and dry-run with run_script when feasible. After editing task content send its card via reference_resource.',
       parameters: updateScheduledTaskParameters,
       execute: async (_toolCallId: Loose, params: Loose) => {
         try {
           if (typeof updateScheduledTask !== 'function') throw new AssignError('upstream_error', 'Updating a scheduled task is unavailable.');
           const taskID = trim(params?.taskID, 256);
-          const projectID = trim(params?.projectID, 256);
-          if (!taskID || !projectID) throw new AssignError('validation_error', 'update_scheduled_task requires taskID and projectID from list_scheduled_tasks.');
+          // Global script tasks are listed with projectID "" and must be passed back as "".
+          const projectID = params?.projectID === '' ? '' : trim(params?.projectID, 256);
+          if (!taskID || projectID === null) throw new AssignError('validation_error', 'update_scheduled_task requires taskID and projectID from list_scheduled_tasks.');
+          if (params.reportToMe !== undefined) {
+            if (typeof params.reportToMe !== 'boolean' || Object.keys(params).some(key => !['projectID', 'taskID', 'reportToMe'].includes(key))) {
+              throw new AssignError('validation_error', 'Pass only projectID, taskID and a boolean reportToMe for result subscriptions.');
+            }
+            const result = await updateScheduledTask({ projectID, taskID, reportToMe: params.reportToMe });
+            if (result?.reportsToMe !== params.reportToMe) throw new AssignError('upstream_error', 'Subscription was not confirmed.');
+            const details = { projectID, taskID, reportsToMe: result.reportsToMe };
+            return { content: [{ type: 'text', text: JSON.stringify(details) }], details, terminate: false };
+          }
+          const script = readScriptSource(params?.script, 'update_scheduled_task');
+          if (script !== undefined && SESSION_EXECUTION_KEYS.some((key) => params?.[key] != null && params[key] !== '')) {
+            throw new AssignError('validation_error', 'update_scheduled_task takes either script or prompt/model fields, not both.');
+          }
           const updated = await updateScheduledTask({ ...params, taskID, projectID });
           const task = updated?.task || {};
-          return { content: [{ type: 'text', text: JSON.stringify({ updated: true, task: summarizeScheduledTask(task, projectID), reference: { cardType: 'schedule', projectID, taskID }, guidance: 'Call reference_resource to send the updated task card.' }) }], details: { updated }, terminate: false };
+          return { content: [{ type: 'text', text: JSON.stringify({ updated: true, task: summarizeScheduledTask(task, projectID), reference: { cardType: 'schedule', projectID, taskID }, guidance: taskCardGuidance(projectID, true) }) }], details: { updated }, terminate: false };
         } catch (error: Loose) { return toolFailure(error, 'update_scheduled_task_failed', 'Could not update that scheduled task.'); }
       },
     },
+    {
+      name: RUN_SCRIPT_TOOL_NAME,
+      label: 'Run script',
+      description: [
+        'Run a JS script once in the sandboxed Yuri script runtime and return its result. Use it for multi-step or batch Yuri operations, and to dry-run a script before schedule_task.',
+        'Namespaces: `projects` registers projects, `sessions` operates on coding sessions, `assistants` manages assistants and messages, `tasks` manages saved scripts and runs, `triggers` manages assistant event triggers, `models` selects models, `hosts` lists authorized machines, `git` reads repository changes, `github` reads issues and PRs, `web` searches, `opencode` reads capabilities, `links` builds deep links, `plugins` calls installed Yuri tools, and `api.describe(prefix?)` lists signatures and schemas.',
+        ...(scriptPluginNamespaces.length ? [`Installed script namespaces: ${scriptPluginNamespaces.join(', ')}. Discover each namespace with yuri.api.describe.`] : []),
+        'Globals: `yuri`, `run` (id, trigger, caller, state, lastRun, event, assistantId, skip(reason)), `console`. Top-level await and `return <JSON>` work.',
+        'Sandboxed: no fs, network, timers or imports. Limits: 64 MB memory, 10 s cumulative guest CPU, 200 ms per continuous slice (`cpu_slice_exceeded`), 500 yuri calls, result 256 KB; time spent waiting on yuri calls is not counted.',
+        'Read the `yuri` skill references scripts and script-workflows for the API and patterns before writing. Returns runId, status, result, error {code,message,line}, skipReason, log tail, call count and last trace entries. wait=false only starts the run.',
+      ].join(' '),
+      parameters: runScriptParameters,
+      execute: async (_toolCallId: Loose, params: Loose, signal: Loose) => {
+        try {
+          if (typeof runScript !== 'function') throw new AssignError('upstream_error', 'Running scripts is unavailable.');
+          signal?.throwIfAborted();
+          const source = readScriptSource(params?.source, 'run_script');
+          if (source === undefined) throw new AssignError('validation_error', 'run_script requires source.');
+          const name = trim(params?.name, 80);
+          const wait = !(params?.wait === false || params?.wait === 'false');
+          const handle = await runScript({ source, ...(name ? { name } : {}), wait, ...(signal ? { signal } : {}) });
+          const details = summarizeScriptRun(handle);
+          return { content: [{ type: 'text', text: JSON.stringify(details) }], details, terminate: false };
+        } catch (error: Loose) {
+          return toolFailure(error, 'run_script_failed', 'Could not run that script.');
+        }
+      },
+    },
+    ...(typeof listTriggers === 'function' ? [{
+      name: 'list_assistant_triggers',
+      label: 'List assistant triggers',
+      description: 'List this assistant’s Code Mode automation triggers (kind, config, enabled, once, overlap, last run status, source preview).',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      execute: async () => {
+        try {
+          const triggers = await listTriggers();
+          return { content: [{ type: 'text', text: JSON.stringify({ triggers }) }], details: { triggers }, terminate: false };
+        } catch (error: Loose) {
+          return toolFailure(error, 'list_triggers_failed', 'Could not list assistant triggers.');
+        }
+      },
+    }] : []),
+    ...(typeof createTrigger === 'function' ? [{
+      name: 'create_assistant_trigger',
+      label: 'Create assistant trigger',
+      description: [
+        'Create a Code Mode automation trigger owned by THIS assistant.',
+        'When a matching event occurs (currently `kind: "session.settled"` for completed/errored/cancelled local sessions), the sandboxed JS `source` runs with `run.event`, `run.assistantId`, `run.state`, and the `yuri.*` API.',
+        'Filter in `config` (`projectId?`, `directory?`, `sessionId?`, `status?: "complete"|"error"|"cancelled"|"any"`, `includeSystemSessions?`) so non-matching events never start the VM.',
+        'Set `once: true` for a single match. See yuri references/automation.md for wake-ups and script-workflows.md for custom logic.',
+      ].join(' '),
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'source'],
+        properties: {
+          name: { type: 'string', description: 'Short trigger name.' },
+          kind: { type: 'string', description: 'Event source kind (default "session.settled").' },
+          config: {
+            type: 'object',
+            description: 'Host-side filter: { projectId?, directory?, sessionId?, status?: "complete"|"error"|"cancelled"|"any", includeSystemSessions? }.',
+          },
+          source: { type: 'string', description: 'Sandboxed JS workflow script executed when the trigger fires.' },
+          enabled: { type: 'boolean', description: 'Whether the trigger starts enabled (default true).' },
+          once: { type: 'boolean', description: 'Auto-disable after the first matching event (default false).' },
+          overlap: { type: 'string', enum: ['queue', 'skip'], description: 'Behavior when another event arrives while running (default "queue").' },
+        },
+      },
+      execute: async (_toolCallId: Loose, params: Loose) => {
+        try {
+          const name = trim(params?.name, 120);
+          const source = readScriptSource(params?.source, 'create_assistant_trigger');
+          if (!name || !source) throw new AssignError('validation_error', 'create_assistant_trigger requires name and source.');
+          const trigger = await createTrigger({
+            name,
+            source,
+            ...(typeof params?.kind === 'string' && params.kind.trim() ? { kind: params.kind.trim() } : {}),
+            ...(params?.config && typeof params.config === 'object' ? { config: params.config } : {}),
+            ...(typeof params?.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+            ...(typeof params?.once === 'boolean' ? { once: params.once } : {}),
+            ...(typeof params?.overlap === 'string' ? { overlap: params.overlap } : {}),
+          });
+          return { content: [{ type: 'text', text: JSON.stringify({ created: true, trigger }) }], details: { trigger }, terminate: false };
+        } catch (error: Loose) {
+          return toolFailure(error, 'create_trigger_failed', 'Could not create that assistant trigger.');
+        }
+      },
+    }] : []),
+    ...(typeof updateTrigger === 'function' ? [{
+      name: 'update_assistant_trigger',
+      label: 'Update assistant trigger',
+      description: 'Update one of this assistant’s triggers by exact triggerId from list_assistant_triggers. Pass only fields to change (name, enabled, config, source, once, overlap).',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['triggerId'],
+        properties: {
+          triggerId: { type: 'string', description: 'Exact trigger id from list_assistant_triggers.' },
+          name: { type: 'string' },
+          kind: { type: 'string' },
+          config: { type: 'object' },
+          source: { type: 'string' },
+          enabled: { type: 'boolean' },
+          once: { type: 'boolean' },
+          overlap: { type: 'string', enum: ['queue', 'skip'] },
+        },
+      },
+      execute: async (_toolCallId: Loose, params: Loose) => {
+        try {
+          const triggerId = trim(params?.triggerId, 256);
+          if (!triggerId) throw new AssignError('validation_error', 'update_assistant_trigger requires triggerId.');
+          const { triggerId: _id, ...patch } = params ?? {};
+          if (patch.source !== undefined) patch.source = readScriptSource(patch.source, 'update_assistant_trigger');
+          const trigger = await updateTrigger(triggerId, patch);
+          return { content: [{ type: 'text', text: JSON.stringify({ updated: true, trigger }) }], details: { trigger }, terminate: false };
+        } catch (error: Loose) {
+          return toolFailure(error, 'update_trigger_failed', 'Could not update that assistant trigger.');
+        }
+      },
+    }] : []),
+    ...(typeof deleteTrigger === 'function' ? [{
+      name: 'delete_assistant_trigger',
+      label: 'Delete assistant trigger',
+      description: 'Delete one of this assistant’s triggers by exact triggerId from list_assistant_triggers.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['triggerId'],
+        properties: {
+          triggerId: { type: 'string', description: 'Exact trigger id from list_assistant_triggers.' },
+        },
+      },
+      execute: async (_toolCallId: Loose, params: Loose) => {
+        try {
+          const triggerId = trim(params?.triggerId, 256);
+          if (!triggerId) throw new AssignError('validation_error', 'delete_assistant_trigger requires triggerId.');
+          const deleted = await deleteTrigger(triggerId);
+          return { content: [{ type: 'text', text: JSON.stringify(deleted) }], details: deleted, terminate: false };
+        } catch (error: Loose) {
+          return toolFailure(error, 'delete_trigger_failed', 'Could not delete that assistant trigger.');
+        }
+      },
+    }] : []),
     {
       name: MESSAGE_ASSISTANT_TOOL_NAME,
       label: 'Message assistant',

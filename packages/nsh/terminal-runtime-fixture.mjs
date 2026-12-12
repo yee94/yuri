@@ -39,7 +39,7 @@ export async function compileTerminalRuntime(root, temporary, harness, runnerNam
   const iosModules = path.join(temporary, 'ios-modules'); await mkdir(iosModules, { recursive: true });
   await copyFile(path.join(temporary, 'NativeShell-ios.swiftmodule'), path.join(iosModules, 'NativeShell.swiftmodule'));
   await runTerminalFixture('xcrun', ['swiftc', ...iosFlags, '-I', iosModules, '-parse-as-library', '-typecheck', contracts,
-    ...sources.filter(file => file !== 'ResourceBridge.swift').map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
+    ...sources.filter(file => file !== 'ResourceBridge.swift').map(file => path.join(root, 'ios', file)), path.join(root, 'ios/YuriViewExportRenderer.swift')]);
   const runner = path.join(temporary, runnerName);
   await runTerminalFixture('xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-warnings-as-errors', '-I', temporary, '-L', temporary, '-lNativeShell', '-Xlinker', '-rpath', '-Xlinker', temporary,
     contracts, ...sources.map(file => path.join(root, 'ios', file)), harness, '-o', runner]);

@@ -66,6 +66,7 @@ function settingsControls(density: ReturnType<typeof nativeLayoutDensity>) {
     if (id === './error-notice') return { NativeToast: 'NativeToast' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
     if (id === './navigation-inset') return { androidNavigationHeaderTopInset: () => 0 };
+    if (id === './glass-surface') return { hasMacGlass: () => false };
     if (id === './desktop-theme') return {
       DESKTOP_BUTTON_ACTIVE_STYLE: {}, desktopButtonHoverStyle: () => ({}), desktopButtonStyle: () => ({}),
       desktopColorWithAlpha: (c: string) => c, desktopGlassActiveFill: () => 'transparent',

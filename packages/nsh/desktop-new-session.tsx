@@ -1,4 +1,7 @@
-import { batch, cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { shake } from 'radashi';
+import { batch, cleanup, computed, createMotion, effect, keymap, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import {
   clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
@@ -13,7 +16,7 @@ import {
 import { Button, Input, Popover } from 'nsh/base';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { createProjectIdFromPath } from '../ui/src/lib/projectId';
-import { buildWorkspacePromptContext, isWorkspaceId } from '../ui/src/lib/workspacePaths';
+import { buildSessionWorkspaceMetadataPatch, buildWorkspacePromptContext, isWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import {
@@ -24,12 +27,13 @@ import {
 } from '../ui/src/lib/worktrees/branchSearch';
 import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/worktrees/worktreeNames';
 import { NativeAttachmentCard } from './attachment-card';
+import { nativeAppearance } from './appearance';
 import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText } from './assistants-send-flight';
 import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
 import { openDraft } from './drafts';
-import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import { magicCommand } from './composer';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import {
@@ -45,7 +49,8 @@ import {
   desktopConversationQuotes,
   desktopRemoveConversationQuote,
 } from './desktop-selection';
-import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
+import { getAgentDisplayName } from '../ui/src/components/chat/mobileControlsUtils';
+import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, modelRefs, wireModelOf } from './chat-models-helpers';
 import { ChatModels } from './chat-models';
 import { Icon } from './Icon';
@@ -56,6 +61,7 @@ import {
   createScopeLane,
   createStore,
   createTimeout,
+  type ScopeLane,
   type ScopeLaneRequest,
 } from './kit';
 import {
@@ -69,7 +75,9 @@ import {
   text,
   unwrap,
   type Attachment,
+  type ChatTarget,
   type Project,
+  type RemoteProjectDraftTarget,
   type Row,
   type Session,
   type Submission,
@@ -99,7 +107,9 @@ import {
 } from './new-session-ui-helpers';
 import { NativeProjectIcon } from './projects-icon';
 import { requestWorktree } from './projects-worktree-form';
-import { native, query, sessionPath } from './runtime';
+import { bindRemoteRequest, native, query, sessionDraftHost, sessionPath } from './runtime';
+import { compactRemoteHostName } from './desktop-sidebar-model';
+import { remoteProjectDraft, remoteProjectEntries } from './projects-remote-catalog';
 import { deviceChatPreferences } from './settings-preferences-device';
 import { app, createSession, refresh, run, sessionIndexCheckouts } from './state';
 import { desktopHostPool, runWithHostRuntime, useHostRuntime } from './desktop-host-pool';
@@ -143,8 +153,7 @@ import {
 import {
   DesktopKbd,
   DesktopLeaderKeyHint,
-  desktopLeaderKey,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
   isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
   stageDesktopWindowFirstSend,
@@ -153,17 +162,17 @@ import {
 import { hasDesktopEscapeBlocker } from './desktop-abort-escape';
 import { hasNativeConfirmation } from './confirm-dialog';
 import {
-  desktopClearPendingComposerFocus,
-  desktopCurrentDirectory,
-  desktopHasOpenModal,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopSetLastDraftTarget,
   desktopState,
+  desktopWorkStatusFits,
   runWithDesktopWindowState,
   useDesktopWindowState,
   type DesktopFirstSendHandoff,
+  useDesktopWindowActions,
 } from './desktop-state';
+import {
+  resolveDesktopChatColumnLayout,
+  resolveDesktopChatContentWidth,
+} from './desktop-chat-layout';
 import {
   DESKTOP_GEOMETRY,
   desktopColorWithAlpha,
@@ -208,6 +217,9 @@ import {
   desktopDictationRingStyle,
   desktopVoiceInputPlaceholder,
 } from './desktop-voice';
+
+type DraftRemoteProjectOption = { key: string; remote: RemoteProjectDraftTarget };
+type DraftProjectOption = { key: string; project: Project; remote?: RemoteProjectDraftTarget };
 
 type StarterPickerSection = 'built-in' | 'command' | 'skill';
 
@@ -326,6 +338,7 @@ function InlineGitCreateRow(props: {
   const p = () => desktopPalette();
   const empty = () => !sanitizeBranchNameInput(props.value()).trim();
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         'escape',
@@ -613,6 +626,7 @@ function createMiniChatDraftState(initialDirectory?: string, initialProjectId?: 
     draftDirectory: signal(directory),
     draftDirectoryExplicit: signal(Boolean(directory)),
     draftProject: signal<Project | null>(project),
+    draftRemoteProject: signal<RemoteProjectDraftTarget | null>(null),
     activeProjectId: signal<string | null>(initialProjectId ?? null),
     lastDraftTarget: signal(directory || initialProjectId ? null : untracked(desktopState.lastDraftTarget)),
     draftInitialPrompt: signal(''),
@@ -650,9 +664,20 @@ export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) 
 }
 
 function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
+  const {
+    desktopBumpRemoteCatalogSync,
+    desktopClearPendingComposerFocus,
+    desktopCurrentDirectory,
+    desktopHasOpenModal,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopSetLastDraftTarget,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const ownerHost = useHostRuntime();
   const ownerWindow = useDesktopWindowState();
+  const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(ownerWindow);
   const miniChat = props?.miniChat === true;
   const quoteWindowId = miniChat ? props?.windowId : undefined;
   // `desktopState` resolves to the main window from inside MiniChat, so MiniChat keeps its own draft target.
@@ -660,15 +685,32 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     ? createMiniChatDraftState(props?.initialDirectory, props?.initialProjectId)
     : desktopState;
   const rememberDraftTarget: typeof desktopSetLastDraftTarget = target => {
-    if (!miniChat) desktopSetLastDraftTarget(target);
+    if (!miniChat && !untracked(remoteDraft)) desktopSetLastDraftTarget(target);
   };
   const mainWindowBlocksInput = () =>
     !miniChat && (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen());
   const entranceMotion = createDesktopSessionEntranceMotion({
     animate: props?.animateEntrance === true,
   });
-  const lane = createScopeLane({ requireLifecycleActive: false });
+  const hostLane = createScopeLane({ requireLifecycleActive: false });
   const alive = createActive(undefined, false);
+  const remoteDraft = computed(() => draftState.draftRemoteProject());
+  // Host lane whose request is routed through the Hub to the remote machine while a remote project draft is active.
+  const lane = {
+    lane: computed<ScopeLane | null>(() => {
+      const base = hostLane.lane();
+      const remote = remoteDraft()?.remote;
+      if (!base || !remote) return base;
+      const send = bindRemoteRequest(base.scope, remote);
+      const request: ScopeLaneRequest = async (path, method, body) => {
+        if (!base.current()) throw new Error('page_operation_stale');
+        const result = await send(path, method, body);
+        if (!base.current()) throw new Error('page_operation_stale');
+        return result;
+      };
+      return Object.freeze({ ...base, remote, request });
+    }),
+  };
   const actionToastTimer = createTimeout();
   const pickerOpenTimer = createTimeout();
   const draftFocusTimer = createTimeout();
@@ -756,8 +798,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let draftSelection: PasteSelectionRange | undefined;
   let draftComposing = false;
   const draftSelectedRange = signal<{ start: number } | undefined>(undefined);
-  let agentPickerFocusSearch: (() => void) | null = null;
-  let modelPickerFocusSearch: (() => void) | null = null;
   let hydrateSerial = 0;
   let startersHydrateSerial = 0;
   let branchHydrateSerial = 0;
@@ -781,12 +821,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const hostScope = computed(() => {
     const conn = app.connection();
-    return conn ? `${conn.id}:${conn.authorizationID ?? ''}` : '';
+    if (!conn) return '';
+    const remote = remoteDraft()?.remote;
+    const base = `${conn.id}:${conn.authorizationID ?? ''}`;
+    return remote ? `${base}|remote:${remote.hubId}:${remote.hostId}:${remote.instanceId}` : base;
   });
 
   const catalogScope = computed(() => {
     const conn = app.connection();
-    const scope = stableCatalogScope(conn);
+    const scope = stableCatalogScope(conn, remoteDraft()?.remote);
     if (scope) return scope;
     const rt = app.runtimeScope();
     return rt ? JSON.stringify(rt) : undefined;
@@ -824,14 +867,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   );
 
   const canonicalRootsQuery = createQuery<Array<[string, string]>>({
-    lane,
+    lane: hostLane,
     key: () => {
       const target = baseDraftTarget();
       const source = sourceSession();
       const needsCanonical =
         target.isUnregisteredDirectory ||
         (Boolean(source?.projectID) && !target.project);
-      return needsCanonical ? ['desktop-new-session-canonical-roots'] : null;
+      return needsCanonical && !remoteDraft() ? ['desktop-new-session-canonical-roots'] : null;
     },
     staleTime: 60_000,
     initialData: [],
@@ -891,7 +934,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const newSessionDraft = createDesktopNewSessionDraft({
     scope: () =>
       resolveDesktopNewSessionDraftScope({
-        connectionId: app.connection()?.id,
+        connectionId: remoteDraft()?.remote
+          ? sessionDraftHost(app.connection(), app.connection()?.id ?? '', remoteDraft()!.remote)
+          : app.connection()?.id,
         projectId: selectedProject()?.id ?? null,
         directory: directory(),
       }),
@@ -923,6 +968,48 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
   const previewStatusPresentation = createNativeReplyStatusPresentation(previewReplyStatus, alive);
 
+  const sendWorkStatusInline = computed(
+    () => !miniChat && desktopWorkStatusFits(windowSize().width) && desktopState.workStatusPanelEnabled(),
+  );
+  const welcomeLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      miniChat,
+      workStatusInline: false,
+    }),
+  );
+  const sendPreviewLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      miniChat,
+      workStatusInline: sendWorkStatusInline(),
+    }),
+  );
+  const welcomePaneWidth = signal(0);
+
+  const estimatePreviewColumnWidth = (): number | undefined => {
+    const winW = untracked(() => windowSize().width);
+    if (!(winW > 0)) return undefined;
+    const sidebarW = untracked(() => (!miniChat && desktopState.sidebarOpen() ? desktopState.sidebarWidth() : 0));
+    const rightW =
+      !miniChat && untracked(() => desktopState.contextPanelOpen())
+        ? untracked(() => desktopState.contextPanelWidth())
+        : 0;
+    const paneW = Math.max(240, winW - sidebarW - rightW);
+    return resolveDesktopChatContentWidth(paneW, untracked(sendPreviewLayout));
+  };
+
+  const previewColumnWidth = signal<number | undefined>(estimatePreviewColumnWidth());
+  effect(() => {
+    const paneW = welcomePaneWidth();
+    if (!(paneW > 0)) return;
+    const next = resolveDesktopChatContentWidth(paneW, sendPreviewLayout());
+    if (next !== untracked(previewColumnWidth)) previewColumnWidth.set(next);
+  });
   const launchTransitionActive = signal(false);
   const submittedDraftHold = signal<{ id?: string; text: string } | null>(null);
   const previewFlight = createNativeSendFlight(false, () => 0, undefined, undefined, () => 0);
@@ -939,6 +1026,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   let welcomeRootRef: ViewRef | null = null;
   let composerCardRef: ViewRef | null = null;
   let draftAttachmentsRef: ViewRef | null = null;
+  let draftQuotesRef: ViewRef | null = null;
   let shellPreviewRowRef: ViewRef | null = null;
   let lastMeasuredComposerRect: DesktopTransitionRect | null = null;
   let composerMeasureSeq = 0;
@@ -951,8 +1039,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   effect(() => {
     const moving = previewFlight.moving();
     const pending = previewFlight.pending();
+    const revealed = pending ? previewFlight.naturalRevealed(pending.id) : false;
     if (!onFlightTakeoff) return;
-    if (moving || !pending) {
+    if (moving || revealed || !pending) {
       const cb = onFlightTakeoff;
       onFlightTakeoff = null;
       flightSyncTimer.clear();
@@ -1038,6 +1127,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     welcomeRootRef = null;
     composerCardRef = null;
     draftAttachmentsRef = null;
+    draftQuotesRef = null;
     shellPreviewRowRef = null;
   });
 
@@ -1322,7 +1412,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         return result;
       };
 
-      const nextCatalog = createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, false);
+      const nextCatalog = createNewSessionCatalog(dir, isCurrent, catalogRequest, cScope, !!remoteDraft());
       activeSelectionCatalog.set(nextCatalog);
 
       const RETRY_DELAYS_MS = [1000, 2000, 4000] as const;
@@ -1470,6 +1560,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   const activeAgent = computed(() => draft.selection().agent || 'build');
+  const agentLabelTimer = createTimeout();
 
   function cycleAgent(dir: 1 | -1) {
     if (draft.submitting()) return;
@@ -1484,6 +1575,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const modelChanged =
       next.model?.providerID !== prev.model?.providerID ||
       next.model?.id !== prev.model?.id;
+    agentLabelTimer.schedule(() => {}, AGENT_CYCLE_LABEL_HOLD_MS);
     setDraft({
       userManuallyPickedAgent: true,
       ...(modelChanged ? { userManuallyPickedModel: true } : {}),
@@ -1525,7 +1617,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!next) return;
     const known = catalog.models().find(m => m.providerID === next.providerID && m.id === next.modelID);
     const variant = next.variant && known?.variants.includes(next.variant) ? next.variant : undefined;
-    const ref = { providerID: next.providerID, modelID: next.modelID, ...(variant ? { variant } : {}) };
+    const ref = shake({ providerID: next.providerID, modelID: next.modelID, variant: variant || undefined });
     setDraft({
       userManuallyPickedModel: true,
       selection: { ...draft.selection(), model: wireModelOf(ref) },
@@ -1541,8 +1633,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const draftPickerAdapter = computed(() => {
     const dir = directory();
+    const remote = remoteDraft();
     return {
       directory: dir,
+      ...(remote ? { remoteProject: remote } : {}),
+      captureOperation: () => {
+        const activeLane = untracked(lane.lane);
+        if (!activeLane?.current()) throw new Error('page_operation_stale');
+        return activeLane;
+      },
       current: () => pickers.open() !== null,
       selection: () => draft.selection(),
       select: async (next: NativeNewSessionSelection) => {
@@ -1665,7 +1764,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!isDraftActive()) return;
     cleanup(
       subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
-        if (miniChat ? !targetWindowId || targetWindowId !== props?.windowId : targetWindowId && targetWindowId !== ownerWindow.windowId) return;
+        if (targetWindowId !== (miniChat ? props?.windowId : ownerWindow.windowId)) return;
         if (!alive() || !isDraftActive() || draft.submitting()) return;
         if (cmd === 'toggle-model-picker') {
           toggleShortcutPicker('model');
@@ -1699,10 +1798,58 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     return `…/${parts.slice(-2).join('/')}`;
   }
 
+  function syncRemoteDraftDirectory(dir: string) {
+    const remote = untracked(remoteDraft);
+    if (remote) draftState.draftRemoteProject.set({ ...remote, directory: dir, folderId: undefined });
+  }
+
+  // Online remote projects offered next to local ones; read from the Hub catalog each time the picker opens.
+  const remoteProjectOptions = signal<DraftRemoteProjectOption[]>([]);
+  let remoteOptionsSerial = 0;
+  function loadRemoteProjectOptions() {
+    const hostOp = untracked(hostLane.lane);
+    if (!hostOp?.current()) return;
+    const serial = ++remoteOptionsSerial;
+    void hostOp
+      .request('/api/hosts')
+      .then(payload => {
+        if (!alive() || serial !== remoteOptionsSerial || !hostOp.current()) return;
+        const options: DraftRemoteProjectOption[] = [];
+        for (const entry of remoteProjectEntries(payload).entries) {
+          if (!entry.online || !entry.target) continue;
+          options.push({
+            key: `remote:${entry.key}`,
+            remote: remoteProjectDraft(entry.project, entry.target, entry.host?.name ?? ''),
+          });
+        }
+        remoteProjectOptions.set(options);
+      })
+      .catch(() => {
+        if (alive() && serial === remoteOptionsSerial) remoteProjectOptions.set([]);
+      });
+  }
+
+  function selectRemoteProject(remote: RemoteProjectDraftTarget) {
+    setPickers({ projectOpen: false, projectSearch: '' });
+    setGit({ pendingBranch: null, creatingBranch: false, creatingWorktree: false });
+    const current = untracked(remoteDraft);
+    if (!current || current.hubProjectId !== remote.hubProjectId || current.remote.hostId !== remote.remote.hostId) {
+      setDraft({ userManuallyPickedModel: false, userManuallyPickedAgent: false });
+    }
+    draftState.draftRemoteProject.set(remote);
+    draftState.draftProject.set(remote.project);
+    draftState.draftDirectory.set(remote.directory);
+    draftState.draftDirectoryExplicit.set(true);
+    draftState.draftSourceSessionId.set(null);
+    if (remote.hubProjectId) draftState.activeProjectId.set(remote.hubProjectId);
+  }
+
   function selectProject(proj: Project) {
     setPickers({ projectOpen: false, projectSearch: '' });
     setGit({ pendingBranch: null, creatingBranch: false, creatingWorktree: false });
-    if (proj.id !== selectedProject()?.id) {
+    const wasRemote = !!untracked(remoteDraft);
+    if (wasRemote) draftState.draftRemoteProject.set(null);
+    if (wasRemote || proj.id !== selectedProject()?.id) {
       setDraft({
         userManuallyPickedModel: false,
         userManuallyPickedAgent: false,
@@ -1726,7 +1873,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       setPickers({ branchOpen: false, projectOpen: false });
       return;
     }
-    const curIdx = projects.findIndex(item => item.id === selectedProject()?.id);
+    loadRemoteProjectOptions();
+    const options = untracked(filteredProjects);
+    const curIdx = options.findIndex(isDraftOptionSelected);
     setPickers({
       branchOpen: false,
       projectSearch: '',
@@ -1757,14 +1906,35 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     hydrateGitBranches(directory(), hostScope(), projectRootDirectory(), true);
   }
 
-  const filteredProjects = computed(() => {
+  const filteredProjects = computed<DraftProjectOption[]>(() => {
     const q = pickers.projectSearch().trim();
-    const all = app.projects();
+    const all: DraftProjectOption[] = [
+      ...app.projects().map(project => ({ key: project.id, project })),
+      ...remoteProjectOptions().map(option => ({ key: option.key, project: option.remote.project, remote: option.remote })),
+    ];
     if (!q) return all;
-    return scoreByFuzzyQuery(all, q, proj => [proj.name, proj.path, ...(proj.paths ?? [])]).map(
-      entry => entry.item,
-    );
+    return scoreByFuzzyQuery(all, q, option => [
+      option.project.name,
+      option.project.path,
+      ...(option.project.paths ?? []),
+      ...(option.remote ? [option.remote.hostLabel] : []),
+    ]).map(entry => entry.item);
   });
+
+  function isDraftOptionSelected(option: DraftProjectOption): boolean {
+    const current = remoteDraft();
+    if (!option.remote) return !current && selectedProject()?.id === option.project.id;
+    return (
+      !!current &&
+      current.hubProjectId === option.remote.hubProjectId &&
+      current.remote.hostId === option.remote.remote.hostId
+    );
+  }
+
+  function selectDraftOption(option: DraftProjectOption) {
+    if (option.remote) selectRemoteProject(option.remote);
+    else selectProject(option.project);
+  }
 
   async function handlePickAttachment() {
     const currentLane = untracked(lane.lane);
@@ -1831,7 +2001,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
             },
             plan.textToInsert,
-            { sessions: untracked(app.sessions), includeIconSlot: false },
+            { sessions: untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
           );
           if (pastedChips && newSessionDraft.applyPastedContent(pastedChips)) {
             draftSelection = { start: pastedChips.caret, end: pastedChips.caret };
@@ -1934,6 +2104,32 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     newSessionDraft.removeAttachment(target);
   }
 
+  async function assignRemoteDraftFolder(
+    send: ScopeLaneRequest,
+    sessionID: string,
+    folderDirectory: string,
+    folderId: string,
+  ) {
+    const snapshot = record(await send('/api/session-folders'));
+    const foldersMap = record(snapshot.foldersMap);
+    const folders = foldersMap[folderDirectory];
+    if (!Array.isArray(folders) || !Array.isArray(snapshot.collapsedFolderIds)) return;
+    const destination = folders.find(folder => folder.id === folderId);
+    if (!destination) return;
+    const next = folders.map(folder => ({
+      ...folder,
+      sessionIds: [
+        ...(Array.isArray(folder.sessionIds) ? folder.sessionIds.filter((i: unknown) => i !== sessionID) : []),
+        ...(folder.id === folderId ? [sessionID] : []),
+      ],
+    }));
+    await send('/api/session-folders', 'POST', {
+      ...snapshot,
+      foldersMap: { ...foldersMap, [folderDirectory]: next },
+      updatedAt: Date.now(),
+    });
+  }
+
   async function ensureLocalProjectRegistered(
     req: ScopeLaneRequest,
     rootPath: string,
@@ -2023,11 +2219,17 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       ownerHost;
     const hostID = currentLane.scope?.hostID || app.connection()?.id || '';
     if (!hostID) return false;
+    // Same durable-draft host key `DesktopChat` (state.ts `openChat`) derives for a remote session target.
+    const submitRemote = untracked(remoteDraft);
+    const draftHostKey = submitRemote
+      ? sessionDraftHost(app.connection(), app.connection()?.id ?? hostID, submitRemote.remote)
+      : hostID;
 
     setDraft('submitting', true);
 
     const animateTransition = !untracked(reduceMotion);
-    const media = !isShell && (pendingFiles.length > 0 || (pendingQuotes.length > 0 && !parsedCommand && !rawPrompt.startsWith('/')));
+    const media = !isShell && pendingFiles.length > 0;
+    const quoteOnlySource = !isShell && !rawPrompt && pendingFiles.length === 0 && pendingQuotes.length > 0 ? draftQuotesRef : null;
     const messageSourceView = isShell
       ? (draftInputBoxRef ?? composerCardRef)
       : pendingFiles.length > 0
@@ -2035,7 +2237,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         : (sendOpts?.starterRef ?? draftInputRef ?? draftInputBoxRef);
     const rootMeasurePromise = animateTransition ? welcomeRootRef?.measure().catch(() => null) : undefined;
     const composerMeasurePromise = animateTransition ? composerCardRef?.measure().catch(() => null) : undefined;
-    const messageSourcePromise = animateTransition ? messageSourceView?.measure().catch(() => null) : undefined;
+    const fallbackMessageSourcePromise = animateTransition ? messageSourceView?.measure().catch(() => null) : undefined;
+    const messageSourcePromise = animateTransition
+      ? quoteOnlySource
+        ? quoteOnlySource.measure().catch(() => null).then(rect => (rect && rect.bounds.size.height > 0 ? rect : (fallbackMessageSourcePromise ?? null)))
+        : fallbackMessageSourcePromise
+      : undefined;
 
     const [beforeRootMeasurement, beforeComposerMeasurement] = animateTransition
       ? await Promise.all([rootMeasurePromise ?? null, composerMeasurePromise ?? null])
@@ -2328,7 +2535,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       const executeSubmit = async () => {
         const req = currentLane.request;
         let resolvedProject = project;
-        if (!resolvedProject) {
+        if (!resolvedProject && !submitRemote) {
           const registrationRoot = projectRootDirectory() || targetDir;
           resolvedProject = await ensureLocalProjectRegistered(req, registrationRoot, isStillCurrent);
           if (!isStillCurrent()) return;
@@ -2347,11 +2554,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               ) ?? undefined)
             : undefined;
         if (workspaceId || workspaceContext) {
-          handoff = {
+          handoff = shake({
             ...handoff,
-            ...(workspaceId ? { workspaceId } : {}),
-            ...(workspaceContext ? { workspaceContext } : {}),
-          };
+            workspaceId: workspaceId || undefined,
+            workspaceContext: workspaceContext || undefined,
+          });
         }
         const sessionTarget: Project = resolvedProject
           ? { ...resolvedProject, path: targetDir }
@@ -2360,9 +2567,33 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               name: draftProjectLabel() || nameOf(targetDir),
               path: targetDir,
             };
-        const created = await (targetHost
-          ? targetHost.createSession(sessionTarget)
-          : createSession(sessionTarget));
+        let remoteCreated: ChatTarget | null = null;
+        if (submitRemote) {
+          const metadata = buildSessionWorkspaceMetadataPatch(submitRemote.project.id);
+          const response = record(
+            unwrap(
+              await req('/api/session', 'POST', shake({
+                location: { directory: targetDir },
+                metadata: metadata || undefined,
+              })),
+            ),
+          );
+          if (!isStillCurrent()) return;
+          const remoteSessionId = text(response.id);
+          if (!remoteSessionId) throw new Error('Server returned no session ID');
+          remoteCreated = {
+            kind: 'session',
+            id: remoteSessionId,
+            title: text(response.title) || submitRemote.project.name,
+            directory: targetDir,
+            remote: submitRemote.remote,
+            remoteProject: { ...submitRemote, directory: targetDir, folderId: undefined },
+          };
+          if (submitRemote.folderId) await assignRemoteDraftFolder(req, remoteSessionId, targetDir, submitRemote.folderId);
+        }
+        const created = remoteCreated
+          ? remoteCreated
+          : await (targetHost ? targetHost.createSession(sessionTarget) : createSession(sessionTarget));
         if (!isStillCurrent()) return;
 
         if (sel.agent) {
@@ -2390,7 +2621,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
         // Persist the unsent first message (including staged `local-attachment:` files) directly into the
         // new session's durable draft so `DesktopChat` + `state.ts` upload and dispatch it in the background.
-        const targetDraft = openDraft(hostID, created, {
+        const targetDraft = openDraft(draftHostKey, remoteCreated ?? created, {
           persistChatDraft: () => deviceChatPreferences()?.persistChatDraft ?? null,
         });
         try {
@@ -2452,9 +2683,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           props.onSessionCreated({ id: created.id, title: created.title, directory: created.directory, updated: createdAt });
         } else {
           runWithDesktopWindowState(ownerWindow, () => {
-            desktopOpenSession(created, { firstSend: handoff });
+            desktopOpenSession(remoteCreated ?? created, { firstSend: handoff });
           });
         }
+        if (remoteCreated) desktopBumpRemoteCatalogSync();
         void (targetHost ? targetHost.refresh() : refresh()).catch(() => {});
       };
       await (targetHost ? runWithHostRuntime(targetHost, () => run(executeSubmit)) : run(executeSubmit));
@@ -2564,6 +2796,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     if (!entry.path || git.checkingOut()) return;
     if (entry.branch) recordDesktopBranchUsage(projectRootDirectory() || entry.path, entry.branch);
     draftState.draftDirectory.set(entry.path);
+    syncRemoteDraftDirectory(entry.path);
     draftState.draftDirectoryExplicit.set(true);
     draftState.draftSourceSessionId.set(null);
     rememberDraftTarget({
@@ -2656,6 +2889,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       if (!alive() || !currentLane.current() || !createdPath) return;
       recordDesktopBranchUsage(rootDir, branchName);
       draftState.draftDirectory.set(createdPath);
+      syncRemoteDraftDirectory(createdPath);
       draftState.draftDirectoryExplicit.set(true);
       draftState.draftSourceSessionId.set(null);
       rememberDraftTarget({
@@ -2704,6 +2938,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       if (!alive() || !currentLane.current() || !createdPath) return;
       recordDesktopBranchUsage(rootDir, name);
       draftState.draftDirectory.set(createdPath);
+      syncRemoteDraftDirectory(createdPath);
       draftState.draftDirectoryExplicit.set(true);
       draftState.draftSourceSessionId.set(null);
       rememberDraftTarget({
@@ -2810,7 +3045,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const items = filteredProjects();
     const idx = pickers.projectActiveIndex();
     if (idx >= 0 && idx < items.length) {
-      selectProject(items[idx]!);
+      selectDraftOption(items[idx]!);
     } else {
       setPickers('projectOpen', false);
       desktopState.addProjectDialogOpen.set(true);
@@ -2836,6 +3071,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   // Project picker keyboard navigation via `keymap.bind` (NSH macOS `<Input>` ignores `captureKeys`/`onKeyDown`).
   effect(() => {
     if (!pickers.projectOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -2864,6 +3100,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   effect(() => {
     if (!pickers.projectOpen() || pickers.projectSearch().trim().length > 0 || git.isGitRepo() === false) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(keymap.bind('right', () => openBranchPicker(), { when: 'always', overFocused: true }));
   });
 
@@ -2873,13 +3110,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     const proj = filteredProjects()[idx];
     if (!proj) return;
     untracked(() => {
-      projectRowRefs.get(proj.id)?.reveal({ vertical: 'nearest', animated: false });
+      projectRowRefs.get(proj.key)?.reveal({ vertical: 'nearest', animated: false });
     });
   });
 
   // Branch picker keyboard navigation via `keymap.bind`.
   effect(() => {
     if (!pickers.branchOpen() || !!git.pendingBranch() || git.creatingBranch() || git.creatingWorktree()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -2911,6 +3149,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   });
 
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       !pickers.branchOpen() ||
       !!git.pendingBranch() ||
@@ -2942,6 +3181,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   effect(() => {
     if (!pickers.starterOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         {
@@ -2981,9 +3221,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const composer = createDesktopComposerController({
     keymapScope: miniChat ? 'window' : undefined,
     trackFocus: true,
+    focusedComposerHasSelection: desktopLeaderKey.focusedComposerHasSelection,
     keyboardActive: () =>
       alive() &&
       isDraftActive() &&
+      desktopWindowAcceptsKeys() &&
       !draft.submitting() &&
       !dictation.active() &&
       pickers.open() === null &&
@@ -3015,7 +3257,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       return currentLane.request(path);
     },
     localSessions: () =>
-      untracked(app.sessions)
+      untracked(remoteDraft)
+        ? []
+        : untracked(app.sessions)
         .filter(s => s.id)
         .map(s => ({ kind: 'session' as const, value: s.id, label: s.title || s.id, directory: s.directory })),
     setDraftText: newSessionDraft.setText,
@@ -3039,6 +3283,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   // New-session composer `Tab` / `Shift+Tab` agent cycle; the composer controller owns `Mod+Enter`.
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       composer.activePopup() !== null ||
       !draftInputFocused() ||
@@ -3067,6 +3312,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   // (preventing NSH macOS `<Input>` cancelOperation from blurring the field).
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
+    if (!desktopWindowAcceptsKeys()) return;
     const effectiveWinId = props?.windowId ?? ownerWindow.windowId;
     if (
       !alive() ||
@@ -3189,7 +3435,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   const composerScrimBackground = () => {
     const bg = desktopStageOpaqueColor();
-    if (platform.os === 'macos') {
+    if (hasMacGlass()) {
       if (!p().dark) {
         return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} 14%, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
       }
@@ -3204,7 +3450,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         welcomeRootRef = r;
         previewFlight.transcriptRef(r);
       }}
-      onLayout={refreshIdleComposerRect}
+      onLayout={({ bounds }) => {
+        if (bounds.size.width > 0 && Math.abs(bounds.size.width - untracked(welcomePaneWidth)) > 1) {
+          welcomePaneWidth.set(bounds.size.width);
+        }
+        refreshIdleComposerRect();
+      }}
       testID="desktop-new-session-welcome"
       style={{
         flex: 1,
@@ -3238,12 +3489,19 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           backgroundColor: 'transparent',
           alignItems: 'center',
           justifyContent: 'center',
-          paddingHorizontal: miniChat ? 12 : 24,
+          paddingRight: launchTransitionActive() ? sendPreviewLayout().rightReserve : 0,
           paddingTop: DESKTOP_GEOMETRY.headerHeight + (miniChat ? 8 : 0),
           paddingBottom: miniChat ? 16 : 56,
         }}
       >
-        <View style={{ width: '100%', maxWidth: DESKTOP_GEOMETRY.chatMaxWidth, ...entranceMotion.style }}>
+        <View
+          style={{
+            width: '100%',
+            maxWidth: welcomeLayout().maxWidth,
+            paddingHorizontal: welcomeLayout().paddingInline,
+            ...entranceMotion.style,
+          }}
+        >
           <View
             accessibilityElementsHidden={launchTransitionActive()}
             style={{
@@ -3325,7 +3583,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               closeOnPressOutside
               onOpenChange={e => {
                 if (e.open) {
-                  const curIdx = app.projects().findIndex(item => item.id === selectedProject()?.id);
+                  loadRemoteProjectOptions();
+                  const curIdx = untracked(filteredProjects).findIndex(isDraftOptionSelected);
                   setPickers({
                     projectOpen: true,
                     branchOpen: false,
@@ -3354,10 +3613,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                   onMouseLeave={() => setPickers('projectHovered', false)}
                 >
                   <If
-                    when={!!selectedProject()}
+                    when={!!selectedProject() && !remoteDraft()}
                     else={() => (
                       <Icon
-                        name="folder"
+                        name={remoteDraft() ? 'computer' : 'folder'}
                         size={14}
                         color={
                           pickers.projectHovered() || pickers.projectOpen()
@@ -3401,6 +3660,22 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                   >
                     {draftProjectLabel()}
                   </Text>
+                  <If when={remoteDraft()}>
+                    {remote => (
+                      <Text
+                        testID="desktop-draft-remote-host"
+                        style={{
+                          fontSize: 11,
+                          color: p().mutedForeground,
+                          maxWidth: miniChat ? 90 : 140,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                        }}
+                      >
+                        {compactRemoteHostName(remote().hostLabel, true)}
+                      </Text>
+                    )}
+                  </If>
                   <View style={draftChipChevronStyle(projectChipExpanded())}>
                     <Icon name="arrow-down-s" size={13} color={p().mutedForeground} />
                   </View>
@@ -3423,18 +3698,19 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 <View style={{ height: 0.5, backgroundColor: desktopGlassDividerColor() }} />
                 <Scroll style={{ maxHeight: 240 }}>
                   <View style={{ flexDirection: 'column', padding: 6, gap: 2 }}>
-                    <Each of={filteredProjects()} key={proj => proj.id}>
-                      {(proj, idx) => {
-                        const isSelected = () => selectedProject()?.id === proj().id;
+                    <Each of={filteredProjects()} key={option => option.key}>
+                      {(option, idx) => {
+                        const proj = () => option().project;
+                        const isSelected = () => isDraftOptionSelected(option());
                         const isFocused = () => pickers.projectActiveIndex() === idx();
                         return (
                           <Button
                             ref={node => {
-                              const id = proj().id;
+                              const id = option().key;
                               if (node) projectRowRefs.set(id, node);
                               else projectRowRefs.delete(id);
                             }}
-                            testID={`desktop-draft-project-item-${proj().id}`}
+                            testID={`desktop-draft-project-item-${option().key}`}
                             style={{
                               paddingHorizontal: 8,
                               paddingVertical: 6,
@@ -3452,14 +3728,21 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                             }}
                             hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                             onMouseEnter={() => setPickers('projectActiveIndex', idx())}
-                            onPress={() => selectProject(proj())}
+                            onPress={() => selectDraftOption(option())}
                           >
-                            <NativeProjectIcon
-                              project={proj()}
-                              active={isSelected()}
-                              size={14}
-                              fallback={<Icon name="folder" size={14} color={p().mutedForeground} />}
-                            />
+                            <If
+                              when={option().remote}
+                              else={() => (
+                                <NativeProjectIcon
+                                  project={proj()}
+                                  active={isSelected()}
+                                  size={14}
+                                  fallback={<Icon name="folder" size={14} color={p().mutedForeground} />}
+                                />
+                              )}
+                            >
+                              <Icon name="computer" size={14} color={p().mutedForeground} />
+                            </If>
                             <View style={{ flex: 1, minWidth: 0, flexDirection: 'column', gap: 1 }}>
                               <Text
                                 style={{
@@ -3480,7 +3763,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                                   textOverflow: 'ellipsis',
                                 }}
                               >
-                                {formatShortProjectPath(proj().path)}
+                                {option().remote
+                                  ? `${compactRemoteHostName(option().remote!.hostLabel, true)} · ${formatShortProjectPath(proj().path)}`
+                                  : formatShortProjectPath(proj().path)}
                               </Text>
                             </View>
                             <If when={isSelected()}>
@@ -4057,7 +4342,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             ...(launchTransitionActive() ? composerGlideMotion.style : {}),
           }}
         >
-          <DesktopLeaderKeyHint showProjectAction showBranchAction />
+          <DesktopLeaderKeyHint
+            active={() => !miniChat && isDraftActive()}
+            leader={desktopLeaderKey}
+            inputFocused={composer.inputFocused}
+            composing={composer.composing}
+            restoreFocus={focusDraftInputNow}
+            showProjectAction
+            showBranchAction
+          />
 
           <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
             <DesktopComposerPopups controller={composer} />
@@ -4109,13 +4402,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           <If when={!composer.isShellMode()}>
             <NativeConversationQuoteChips
               quotes={displayedDraftQuotes()}
+              listRef={r => { draftQuotesRef = r; }}
               disabled={draft.submitting()}
               onRemove={idx => {
                 if (!draft.submitting()) desktopRemoveConversationQuote('draft', idx, quoteWindowId);
               }}
             />
           </If>
-          <If when={platform.os !== 'macos' && !composer.isShellMode()}>
+          <If when={!desktopUsesInlineChips() && !composer.isShellMode()}>
             <DesktopComposerReferenceChips
               references={launchTransitionActive() ? [] : newSessionDraft.references()}
               disabled={draft.submitting()}
@@ -4270,9 +4564,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 margin={12}
                 closeOnEscape
                 closeOnPressOutside
-                onOpen={() => {
-                  agentPickerFocusSearch?.();
-                }}
                 onOpenChange={e => {
                   if (draft.submitting()) return;
                   if (e.open) openPicker('agent');
@@ -4289,10 +4580,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     accessibilityLabel={t('chat.modelControls.selectAgent')}
                     disabled={draft.submitting()}
                     style={{
-                      width: 28,
+                      minWidth: 28,
                       height: 28,
+                      paddingHorizontal: 4,
                       borderRadius: 7,
                       borderWidth: 0,
+                      flexDirection: 'row',
                       alignItems: 'center',
                       justifyContent: 'center',
                       flexShrink: 0,
@@ -4303,6 +4596,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                   >
                     <NativeAgentAvatar name={activeAgent()} size={20} />
+                    <NativeAgentCycleLabel
+                      testID="desktop-new-session-agent-cycle-label"
+                      agent={activeAgent()}
+                      label={getAgentDisplayName([], activeAgent()) ?? ''}
+                      visible={agentLabelTimer.active()}
+                    />
                   </View>
                 }
               >
@@ -4313,10 +4612,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       active={() => pickers.open() === 'agent'}
                       initialTab="agent"
                       embedded
-                      focusSearchRef={fn => {
-                        agentPickerFocusSearch = fn;
-                        if (fn && untracked(pickers.open) === 'agent') fn();
-                      }}
                       onCycleAgent={cycleAgent}
                       onDone={() => closePicker(true)}
                     />
@@ -4332,9 +4627,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 margin={12}
                 closeOnEscape
                 closeOnPressOutside
-                onOpen={() => {
-                  modelPickerFocusSearch?.();
-                }}
                 onOpenChange={e => {
                   if (draft.submitting()) return;
                   if (e.open) openPicker('model');
@@ -4407,10 +4699,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       active={() => pickers.open() === 'model'}
                       initialTab="model"
                       embedded
-                      focusSearchRef={fn => {
-                        modelPickerFocusSearch = fn;
-                        if (fn && untracked(pickers.open) === 'model') fn();
-                      }}
                       onCycleAgent={cycleAgent}
                       onDone={() => closePicker(true)}
                     />
@@ -4707,9 +4995,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               bottom: 0,
               zIndex: 5,
               pointerEvents: 'none',
+              overflow: 'hidden',
               backgroundColor: 'transparent',
               alignItems: 'center',
-              paddingHorizontal: 24,
+              paddingRight: sendPreviewLayout().rightReserve,
               paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
               paddingBottom: 24,
             }}
@@ -4717,7 +5006,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             <View
               style={{
                 width: '100%',
-                maxWidth: DESKTOP_GEOMETRY.chatMaxWidth,
+                maxWidth: sendPreviewLayout().maxWidth,
+                paddingHorizontal: sendPreviewLayout().paddingInline,
                 flex: 1,
                 minWidth: 0,
               }}
@@ -4737,6 +5027,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       sendFlight={previewFlight}
                       stagedAttachmentPreview
                       userSendState="sending"
+                      containerWidth={previewColumnWidth}
+                      collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null}
                       target={draftAttachmentTarget()}
                       current={alive}
                       renderCard={() => null}

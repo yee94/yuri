@@ -13,6 +13,27 @@ function fixture() {
   return { core, read, submitUpdate, changed, retire: () => { current = false; } };
 }
 describe('Host update real CGI orchestration, all synthetic', () => {
+  test('an accepted task keeps its notes after the plan disappears', async () => {
+    const { core, read } = fixture();
+    await core.prepareUpdate(); await core.confirmUpdate();
+    read.mockResolvedValue({ ...snapshot, update: null, operation: { ...task, status: 'downloading' } });
+    await core.reconcileUpdate();
+    expect(core.state().hostUpdate.value?.task).toMatchObject({ releaseNotes: plan.releaseNotes });
+    expect(core.state().hostUpdate.value?.plan).toBeNull();
+  });
+  test('download progress only advances within the same Host task', async () => {
+    const { core, read } = fixture();
+    const poll = async (progress: number | null, id = task.id, serverId = snapshot.serverId) => {
+      read.mockResolvedValue({ ...snapshot, serverId, update: null, operation: { ...task, id, status: 'downloading', progress } });
+      await core.reconcileUpdate();
+      return core.state().hostUpdate.value?.task?.progress;
+    };
+    expect([await poll(null), await poll(30), await poll(0), await poll(null), await poll(24), await poll(56)])
+      .toEqual([null, 30, 30, 30, 30, 56]);
+    expect(await poll(0, 'retry')).toBe(0);
+    expect(await poll(80, 'retry')).toBe(80);
+    expect(await poll(null, 'retry', 'other')).toBeNull();
+  });
   test('POST 502 is NOT the GET partial-success contract, even if its body contains an operation', () => {
     expect(() => aboutSubmitResponse({ status: 502, body: { operation: task } })).toThrow('about_update_not_accepted');
     expect(() => aboutSubmitResponse({ status: 409, body: { operation: task } })).toThrow();

@@ -5,16 +5,18 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import * as presentation from './attachment-presentation';
+import * as desktopImageCache from './desktop-image-cache';
 import * as scopes from './runtime-scope';
 import { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead } from './resources-request';
 import type { ChatTarget } from './model';
 
 type Node = { type: string; props: Record<string, unknown>; children: unknown[] };
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
-function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop?: boolean; compact?: boolean }) {
-  const scope = { hostID: 'fixture-host', lease: 'fixture-authority' };
+function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop?: boolean; compact?: boolean; messageThumbnail?: boolean; maxWidth?: number; windowWidth?: number; preserveDesktopCache?: boolean; scope?: { hostID: string; lease: string } | null }) {
+  if (!options?.preserveDesktopCache) desktopImageCache.clearDesktopImageCache();
+  let scope: { hostID: string; lease: string } | null = options?.scope !== undefined ? options.scope : { hostID: 'fixture-host', lease: 'fixture-authority' };
   const target: ChatTarget = { kind: 'session', id: 's', title: '', directory: '/work', remote };
-  let active = true, file = { name: 'a.png', mime: 'image/png', uri: 'file:///work/a.png' };
+  let active = true, life: 'active' | 'inactive' | 'background' = 'active', file = { name: 'a.png', mime: 'image/png', uri: 'file:///work/a.png' };
   const effects: Array<() => void> = [], cleanup: Array<() => void> = [], reads: Array<(content: unknown) => void> = [];
   const native = vi.fn(async (name: string, _input: Record<string, unknown>) => name === 'resources.read'
     ? await new Promise(resolve => reads.push(resolve)) : true);
@@ -30,14 +32,14 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
     return ts.visitNode(file, visit) as ts.SourceFile;
   };
   const modules: Record<string, unknown> = {
-    nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: options?.desktop === true }, computed: (fn: () => unknown) => fn, lifecycle: () => 'active', windowSize: () => ({ width: 390, height: 844 }),
+    nsh: { View: 'View', Text: 'Text', Image: 'Image', platform: { desktop: options?.desktop === true }, computed: (fn: () => unknown) => fn, lifecycle: () => life, windowSize: () => ({ width: options?.windowWidth ?? 390, height: 844 }),
       signal: (initial: unknown) => { let value = initial; return Object.assign(() => value, { set(next: unknown) { value = next; } }); },
       effect: (fn: () => void) => effects.push(fn), cleanup: (fn: () => void) => cleanup.push(fn), untracked: (fn: () => unknown) => fn() },
     './kit': {
-      createActive: (active: () => boolean = () => true) => {
+      createActive: (check: () => boolean = () => true, requireLifecycle = true) => {
         let alive = true;
         cleanup.push(() => { alive = false; });
-        return () => alive && active();
+        return () => alive && (!requireLifecycle || life === 'active') && check();
       },
       createStore: <T extends Record<string, unknown>>(initial: T) => {
         const values = { ...initial };
@@ -51,8 +53,8 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
       },
     },
     'nsh/base': { Button: 'Button' }, './Icon': { Icon: 'Icon' }, './file-type-icon': { NativeFileTypeIcon: 'FileTypeIcon' }, './attachment-presentation': presentation,
-    './native-image-preview': { NativeContentImage: 'ContentImage' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
-    './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './runtime': { native }, './runtime-scope': scopes,
+    './native-image-preview': { NativeContentImage: 'ContentImage' }, './native-media-save': { createNativeMediaSaver: () => async () => 'saved' }, './resource-raster-presentation': { ResourceRasterPresentation: 'Raster' }, './resource-svg': { ResourceSVGImage: 'SVG' },
+    './resources-request': { bindContactAttachmentRead, bindResourceRead, scheduleResourceRead }, './desktop-image-cache': desktopImageCache, './runtime': { native }, './runtime-scope': scopes,
     './state': { app: { runtimeScope: () => scope, connection: () => ({ url: 'https://host.example' }) } },
     './model': { id: (() => { let id = 0; return () => `read-${++id}`; })() }, './i18n': { t: (key: string) => key },
   };
@@ -67,7 +69,7 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
   },
     require: (name: string) => { if (!(name in modules)) throw Error('Unexpected import: ' + name); return modules[name]; } });
   const open = vi.fn(), remove = vi.fn();
-  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, compact: options?.compact, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
+  const tree = exports.NativeAttachmentCard!({ get file() { return file; }, target, compact: options?.compact, messageThumbnail: options?.messageThumbnail, maxWidth: options?.maxWidth, current: () => active, onOpen: open, onRemove: remove, removeTestID: 'remove' });
   const nodes = (value: unknown): Node[] => {
     if (!value || typeof value !== 'object') return [];
     const node = value as Node;
@@ -80,7 +82,12 @@ function fixture(remote?: NonNullable<ChatTarget['remote']>, options?: { desktop
   return { native, reads, open, sync: () => effects.forEach(fn => fn()), nodes: () => nodes(tree), image: () => nodes(tree).find(node => node.type === 'ContentImage')!,
     button: (id: string) => nodes(tree).find(node => node.type === 'Button' && node.props.testID === id),
     switchToRemote() { target.remote = { hubId: 'hub', hostId: 'remote', instanceId: 'instance' }; },
-    replace(uri = 'file:///work/b.png') { file = { ...file, name: 'b.png', uri }; }, hide() { active = false; }, dispose: () => cleanup.forEach(fn => fn()) };
+    replace(uri = 'file:///work/b.png') { file = { ...file, name: 'b.png', uri }; },
+    hide() { active = false; },
+    show() { active = true; },
+    setLifecycle(next: 'active' | 'inactive' | 'background') { life = next; },
+    setScope(next: { hostID: string; lease: string } | null) { scope = next; },
+    dispose: () => cleanup.forEach(fn => fn()) };
 }
 
 it('keeps the displayed bitmap and lease when the same attachment source is reprojected', async () => {
@@ -176,5 +183,231 @@ it('still previews local staged draft images when the target session is remote',
   });
   expect(f.image().props.src).toBe('data:image/png;base64,staged');
   f.dispose();
+  await flush();
+});
+
+it('on desktop, window blur and refocus (lifecycle active -> inactive -> active) keeps loaded images and direct URLs without releasing or re-reading', async () => {
+  const f = fixture(undefined, { desktop: true });
+  f.sync();
+  await flush();
+  expect(f.reads).toHaveLength(1);
+  f.reads[0]({ kind: 'image', lease: 'desk-focus', thumbnail: 'data:image/png;base64,focus', width: 120, height: 80 });
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,focus');
+  expect(f.image().props.active).toBe(true);
+
+  f.setLifecycle('inactive');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,focus');
+  expect(f.image().props.active).toBe(true);
+  expect(f.native.mock.calls.some(([name]) => name === 'resources.release')).toBe(false);
+
+  f.setLifecycle('active');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,focus');
+  expect(f.reads).toHaveLength(1);
+  expect(f.native.mock.calls.some(([name]) => name === 'resources.release')).toBe(false);
+
+  // Direct external URLs also keep src stable across window blur/focus.
+  f.replace('https://cdn.example/diagram.png');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('https://cdn.example/diagram.png');
+  f.setLifecycle('inactive');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('https://cdn.example/diagram.png');
+  f.setLifecycle('active');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('https://cdn.example/diagram.png');
+  expect(f.reads).toHaveLength(1);
+
+  f.dispose();
+  await flush();
+});
+
+it('on desktop, warm-pool hide/show keeps loaded images, cancels in-flight reads when hidden, and clears on runtime scope change', async () => {
+  const f = fixture(undefined, { desktop: true });
+  f.sync();
+  await flush();
+  expect(f.reads).toHaveLength(1);
+
+  // Hiding while in-flight cancels the pending read; showing again starts a fresh read.
+  f.hide();
+  f.sync();
+  await flush();
+  expect(f.native.mock.calls.some(([name]) => name === 'resources.cancel')).toBe(true);
+  f.reads[0]({ kind: 'image', lease: 'late-hidden', thumbnail: 'data:image/png;base64,late' });
+  await flush();
+  expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'late-hidden' }]);
+
+  f.show();
+  f.sync();
+  await flush();
+  expect(f.reads).toHaveLength(2);
+  f.reads[1]({ kind: 'image', lease: 'warm-kept', thumbnail: 'data:image/png;base64,warm' });
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,warm');
+
+  // Once loaded, warm-pool hide/show keeps src & lease without re-reading.
+  f.hide();
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,warm');
+  expect(f.native.mock.calls.some(([name, input]) => name === 'resources.release' && input.lease === 'warm-kept')).toBe(false);
+
+  f.show();
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,warm');
+  expect(f.reads).toHaveLength(2);
+
+  // Runtime scope invalidation MUST still clear src and release the held lease.
+  f.setScope({ hostID: 'fixture-host', lease: 'rotated-authority' });
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('');
+  expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'warm-kept' }]);
+
+  f.dispose();
+  await flush();
+});
+
+it('on mobile, losing foreground lifecycle still clears src and releases the lease immediately', async () => {
+  const f = fixture(undefined, { desktop: false });
+  f.sync();
+  await flush();
+  f.reads[0]({ kind: 'image', lease: 'mobile-lease', thumbnail: 'data:image/png;base64,mob' });
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,mob');
+
+  f.setLifecycle('inactive');
+  f.sync();
+  await flush();
+  expect(f.image().props.src).toBe('');
+  expect(f.native.mock.calls).toContainEqual(['resources.release', { lease: 'mobile-lease' }]);
+
+  f.dispose();
+  await flush();
+});
+
+it('desktop chat statusCurrent and desktop media gallery slides opt out of foreground-only lifecycle gating', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const desktopChatSrc = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
+  expect(desktopChatSrc).toContain('const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);');
+
+  const gallerySrc = readFileSync(path.join(dir, 'native-media-gallery.tsx'), 'utf8');
+  expect(gallerySrc).toContain('createActive(() => props.active() && sameRuntimeScope(props.scope, app.runtimeScope()), !platform?.desktop)');
+});
+
+it('on desktop, remounting a card hits the synchronous JS display cache with zero IPC reads and isolates by RuntimeScope', async () => {
+  const f1 = fixture(undefined, { desktop: true });
+  f1.sync();
+  await flush();
+  expect(f1.reads).toHaveLength(1);
+  f1.reads[0]({ kind: 'image', lease: 'first-lease', thumbnail: 'data:image/png;base64,cached-png', width: 320, height: 180 });
+  await flush();
+  expect(f1.image().props.src).toBe('data:image/png;base64,cached-png');
+  f1.dispose();
+  await flush();
+
+  // Fresh mount (e.g. virtual list recycle, session switch beyond warm pool, or second window):
+  // src is ready synchronously on frame 0 before any effect runs, with zero resources.read calls.
+  const f2 = fixture(undefined, { desktop: true, preserveDesktopCache: true });
+  expect(f2.image().props.src).toBe('data:image/png;base64,cached-png');
+  expect(f2.image().props.width).toBe(320);
+  expect(f2.image().props.height).toBe(180);
+  f2.sync();
+  await flush();
+  expect(f2.reads).toHaveLength(0);
+  f2.dispose();
+  await flush();
+
+  // Different RuntimeScope lease MUST NOT inherit the previous scope's cached thumbnail.
+  const f3 = fixture(undefined, {
+    desktop: true,
+    preserveDesktopCache: true,
+    scope: { hostID: 'fixture-host', lease: 'rotated-authority' },
+  });
+  expect(f3.image().props.src).toBe('');
+  f3.sync();
+  await flush();
+  expect(f3.reads).toHaveLength(1);
+  f3.reads[0]({ kind: 'image', lease: 'rotated-lease', thumbnail: 'data:image/png;base64,rotated' });
+  await flush();
+  expect(f3.image().props.src).toBe('data:image/png;base64,rotated');
+  f3.dispose();
+  await flush();
+});
+
+it('on desktop, stale cached mutable images render immediately while silently revalidating in background', async () => {
+  const scope = { hostID: 'fixture-host', lease: 'fixture-authority' };
+  desktopImageCache.clearDesktopImageCache();
+  desktopImageCache.setDesktopImageThumbnail(
+    scope,
+    '/work/a.png',
+    { kind: 'image', preview: 'quicklook', lease: 'old', size: 12, thumbnail: 'data:image/png;base64,old-cached', width: 100, height: 80 },
+    false,
+    Date.now() - desktopImageCache.DESKTOP_IMAGE_FRESH_TTL_MS - 1_000,
+  );
+
+  const f = fixture(undefined, { desktop: true, preserveDesktopCache: true, scope });
+  // Immediate frame-0 display from stale cache (no blank flash).
+  expect(f.image().props.src).toBe('data:image/png;base64,old-cached');
+  f.sync();
+  await flush();
+  // Quiet background revalidation fires once.
+  expect(f.reads).toHaveLength(1);
+  f.reads[0]({ kind: 'image', lease: 'fresh-lease', thumbnail: 'data:image/png;base64,updated-png', width: 200, height: 120 });
+  await flush();
+  expect(f.image().props.src).toBe('data:image/png;base64,updated-png');
+  expect(f.image().props.width).toBe(200);
+  f.dispose();
+  await flush();
+});
+
+it('desktop loaded-image cache hashes large data URIs compactly and supports error eviction', () => {
+  desktopImageCache.clearDesktopImageCache();
+  const largeDataUri = `data:image/png;base64,${'A'.repeat(20_000)}`;
+  const key = desktopImageCache.desktopImageSrcKey(largeDataUri);
+  expect(key).toBeTruthy();
+  expect(key!.length).toBeLessThan(80);
+  expect(desktopImageCache.hasDesktopLoadedImage(largeDataUri)).toBe(false);
+
+  desktopImageCache.markDesktopImageLoaded(largeDataUri, { width: 640, height: 480 });
+  expect(desktopImageCache.hasDesktopLoadedImage(largeDataUri)).toBe(true);
+  expect(desktopImageCache.getDesktopLoadedImageSize(largeDataUri)).toEqual({ width: 640, height: 480 });
+
+  desktopImageCache.forgetDesktopImageLoaded(largeDataUri);
+  expect(desktopImageCache.hasDesktopLoadedImage(largeDataUri)).toBe(false);
+});
+
+it('passes bounded default frameWidth and container maxFrameWidth instead of raw window width, and keeps desktop thumbnail errors compact', async () => {
+  const f = fixture(undefined, { desktop: true, windowWidth: 1440, maxWidth: 420 });
+  f.sync();
+  await flush();
+  expect(f.image().props.frameWidth).toBe(280);
+  expect(f.image().props.maxFrameWidth).toBe(420);
+
+  f.reads[0]({ kind: 'binary', lease: 'bad-full' });
+  await flush();
+  expect(JSON.stringify(f.nodes())).toContain('chat.fileAttachment.image.loadFailed');
+  f.dispose();
+  await flush();
+
+  const thumb = fixture(undefined, { desktop: true, messageThumbnail: true, windowWidth: 1440 });
+  thumb.sync();
+  await flush();
+  expect(thumb.image().props.frameWidth).toBe(96);
+  expect(thumb.image().props.maxFrameWidth).toBe(96);
+  thumb.reads[0]({ kind: 'binary', lease: 'bad-thumb' });
+  await flush();
+  const thumbTexts = thumb.nodes().filter(n => n.type === 'Text').flatMap(n => n.children);
+  expect(thumbTexts).not.toContain('chat.fileAttachment.image.loadFailed');
+  expect(thumbTexts).toContain('chat.questionDelegate.retry');
+  thumb.dispose();
   await flush();
 });

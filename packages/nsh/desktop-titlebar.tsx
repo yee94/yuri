@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   cleanup,
   Clipboard,
@@ -17,7 +18,8 @@ import {
   type ViewRef,
 } from 'nsh';
 import { Button, Input, Popover } from 'nsh/base';
-import { isAvailable as isDesktopAvailable, titleBar } from 'nsh/desktop';
+import { isAvailable as isDesktopAvailable, titleBar, windowState } from 'nsh/desktop';
+import { windowsCaption } from './windows-caption';
 import { desktopHostConnectionIcon } from '../ui/src/components/desktop/desktopHostConnectionIcon';
 import {
   DEFAULT_OPEN_IN_APP_ID,
@@ -46,41 +48,32 @@ import {
   type ScopeLaneController,
 } from './kit';
 import { onLocalCompatibilityPreferenceSaved } from './local-compatibility-preferences';
-import { list, record, text } from './model';
+import { list, record, text, type ChatTarget, type Connection } from './model';
 import { native } from './runtime';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { app } from './state';
 import { createHostUsageQuotaCache, usageHostCacheKey } from './usage-insights-cache';
 import {
+  extractSshErrorCode,
+  formatSshErrorMessage,
   formatSshUpdateSummary,
   getSshStatuses,
+  isSshPhaseConnected,
   retrySshHostUpdate,
   subscribeSshStatus,
   type SshHostStatus,
 } from './desktop-ssh-core';
 import {
+  desktopInstanceChoices,
   openNewDesktopWindow,
   switchDesktopWindowConnection,
 } from './desktop-window-manager';
 import {
-  desktopCurrentDirectory,
-  desktopOpenAddConnection,
-  desktopOpenCommandPalette,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopRequestComposerFocus,
   desktopState,
-  desktopToggleBottomTerminal,
-  desktopToggleBrowserTab,
-  desktopToggleContextPanel,
-  desktopToggleContextUsageTab,
-  desktopToggleSidebar,
-  desktopToggleWorkStatus,
   desktopWorkStatusFits,
   useDesktopWindowState,
   type DesktopContextUsage,
+  useDesktopWindowActions,
 } from './desktop-state';
 import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import {
@@ -121,6 +114,7 @@ import {
 import { NativeShimmerText } from './text-motion';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
 import { UsageRingGrid } from './usage-ring-grid';
+import { clamp } from 'radashi';
 
 const isMac = () => platform.os === 'macos';
 const isWindows = () => platform.os === 'windows';
@@ -328,62 +322,74 @@ function ensureOpenInAppsInitialized() {
   void refreshInstalledOpenInApps(false);
 }
 
-function titleBarLeftInset(): number {
-  const z = desktopState.zoomFactor();
-  if (isDesktopAvailable) {
-    const tb = titleBar();
-    if (tb.left > 0) return Math.ceil((tb.left + 8) / z);
+const DESKTOP_DEFAULT_LEFT_INSET = 12;
+const MAC_SIDEBAR_TOPBAR_FULLSCREEN_PADDING_LEFT = 16;
+
+function resolveTitleBarLeftInset(params: {
+  isMac: boolean;
+  isDesktopAvailable: boolean;
+  zoomFactor: number;
+  titleBarLeft: number;
+  windowMode?: string | null;
+}): number {
+  const z = params.zoomFactor > 0 ? params.zoomFactor : 1;
+  if (params.isDesktopAvailable) {
+    if (params.titleBarLeft > 0) return Math.ceil((params.titleBarLeft + 8) / z);
+    if (params.isMac && params.windowMode === 'fullScreen') return DESKTOP_DEFAULT_LEFT_INSET;
   }
-  return isMac() ? Math.ceil(78 / z) : 12;
+  return params.isMac ? Math.ceil(78 / z) : DESKTOP_DEFAULT_LEFT_INSET;
 }
 
-function titleBarRightInset(): number {
+function resolveSidebarTopBarPaddingLeft(params: {
+  isMac: boolean;
+  leftInset: number;
+}): number {
+  if (params.isMac) {
+    return Math.max(MAC_SIDEBAR_TOPBAR_FULLSCREEN_PADDING_LEFT, params.leftInset - 16);
+  }
+  return Math.max(8, params.leftInset - 5);
+}
+
+function titleBarLeftInset(): number {
   const z = desktopState.zoomFactor();
+  const mac = isMac();
   if (isDesktopAvailable) {
     const tb = titleBar();
-    if (tb.right > 0) return Math.ceil(tb.right / z);
+    if (tb.left > 0) {
+      return resolveTitleBarLeftInset({
+        isMac: mac,
+        isDesktopAvailable: true,
+        zoomFactor: z,
+        titleBarLeft: tb.left,
+      });
+    }
+    return resolveTitleBarLeftInset({
+      isMac: mac,
+      isDesktopAvailable: true,
+      zoomFactor: z,
+      titleBarLeft: 0,
+      windowMode: mac ? (windowState()?.mode ?? null) : null,
+    });
   }
-  return 0;
+  return resolveTitleBarLeftInset({
+    isMac: mac,
+    isDesktopAvailable: false,
+    zoomFactor: z,
+    titleBarLeft: 0,
+  });
+}
+
+export function titleBarRightInset(zoom?: number): number {
+  const width = windowsCaption().right;
+  return width ? Math.ceil(width / (zoom ?? desktopState.zoomFactor())) : 0;
 }
 
 export function desktopLeftControlsClearance(): number {
   return titleBarLeftInset() + (isWindows() ? 104 : 80);
 }
 
-export function DesktopWindowsWindowControls(props: { visible?: boolean; height?: number; testID?: string }) {
-  const p = () => desktopPalette();
-  const [st, setSt] = createStore({ closeHovered: false });
-  const btnStyle = () => ({
-    width: 44,
-    height: props.height ?? DESKTOP_GEOMETRY.headerHeight,
-    alignItems: 'center' as const,
-    justifyContent: 'center' as const,
-    ...DESKTOP_BTN_TRANSITION,
-  });
-  return (
-    <If when={isWindows() && props.visible !== false}>
-      <View testID={props.testID ?? 'desktop-windows-window-controls'} style={{ flexDirection: 'row', alignItems: 'center' }}>
-        <View desktop={{ windowDrag: false, windowControl: 'minimize' }} style={btnStyle()} hoverStyle={{ backgroundColor: p().hover }}>
-          <Icon name="subtract" size={14} color={p().foreground} />
-        </View>
-        <View desktop={{ windowDrag: false, windowControl: 'maximize' }} style={btnStyle()} hoverStyle={{ backgroundColor: p().hover }}>
-          <Icon name="checkbox-blank" size={12} color={p().foreground} />
-        </View>
-        <View
-          desktop={{ windowDrag: false, windowControl: 'close' }}
-          onMouseEnter={() => setSt('closeHovered', true)}
-          onMouseLeave={() => setSt('closeHovered', false)}
-          style={btnStyle()}
-          hoverStyle={{ backgroundColor: p().error }}
-        >
-          <Icon name="close" size={14} color={st.closeHovered() ? '#FFFFFF' : p().foreground} />
-        </View>
-      </View>
-    </If>
-  );
-}
-
 export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void }) {
+  const { desktopOpenCommandPalette, desktopState, desktopToggleSidebar } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const iconBtnStyle = () => ({
     width: 28,
@@ -505,11 +511,13 @@ function resolveDesktopSidebarBrand(sidebarBrandName: string): DesktopSidebarBra
 }
 
 export function DesktopSidebarTopBar() {
+  const { desktopOpenSettings } = useDesktopWindowActions();
+  const { windowId } = useDesktopWindowState();
   const p = () => desktopPalette();
   const rawBrandName = signal<string>(DEFAULT_SIDEBAR_BRAND_NAME);
   const storageKey = computed(() => {
     const transportID = app.connection()?.transportID;
-    return transportID ? `${SIDEBAR_BRAND_STORAGE_PREFIX}${transportID}` : null;
+    return transportID ? `${SIDEBAR_BRAND_STORAGE_PREFIX}${transportID}.${windowId}` : null;
   });
 
   let alive = true;
@@ -519,11 +527,12 @@ export function DesktopSidebarTopBar() {
     const key = storageKey();
     const version = ++readVersion;
     untracked(() => {
+      rawBrandName.set(DEFAULT_SIDEBAR_BRAND_NAME);
       if (!key) {
-        rawBrandName.set(DEFAULT_SIDEBAR_BRAND_NAME);
         return;
       }
       void Promise.resolve(Storage.getItem(key))
+        .then(raw => raw ?? Storage.getItem(key.slice(0, -windowId.length - 1)))
         .then(raw => {
           if (!alive || version !== readVersion) return;
           rawBrandName.set(parseStoredSidebarBrandName(raw));
@@ -556,7 +565,10 @@ export function DesktopSidebarTopBar() {
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingLeft: isMac() ? Math.max(8, titleBarLeftInset() - 16) : Math.max(8, titleBarLeftInset() - 5),
+        paddingLeft: resolveSidebarTopBarPaddingLeft({
+          isMac: isMac(),
+          leftInset: titleBarLeftInset(),
+        }),
         paddingRight: isWindows() ? 114 : 68,
         overflow: 'hidden',
       }}
@@ -581,7 +593,7 @@ export function DesktopSidebarTopBar() {
             }}
             hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
             activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
-            onPress={() => desktopOpenSettings({ page: 'appearance', target: 'appearance.sidebar-brand' })}
+            onPress={() => desktopOpenSettings({ page: 'general', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
               <YuriMark pixelSize={15} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
@@ -700,6 +712,7 @@ function DesktopOpenInAppButton(props: { directory: () => string }) {
 
   effect(() => {
     if (!st.menuOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const step = (delta: number) => {
       const len = menuItemCount();
       if (len > 0) setSt('activeIndex', prev => (prev + delta + len) % len);
@@ -1073,11 +1086,44 @@ function DesktopGitHubControl() {
   );
 }
 
+export function resolveDesktopHeaderRemoteHostLabel(
+  chat: Pick<ChatTarget, 'kind' | 'remote' | 'remoteProject'> | null | undefined,
+  connections: readonly Pick<Connection, 'id' | 'label' | 'sshHostId'>[] = [],
+): string {
+  if (!chat || chat.kind !== 'session' || !chat.remote) return '';
+  const hostId = chat.remote.hostId.trim();
+  const projectHostLabel = chat.remoteProject?.hostLabel?.trim() ?? '';
+  if (hostId) {
+    const matched = connections.find(
+      conn =>
+        conn.id !== 'local' &&
+        (conn.sshHostId === hostId || conn.id === hostId || conn.id === `ssh:${hostId}`),
+    );
+    const connLabel = matched?.label?.trim() ?? '';
+    if (connLabel && connLabel !== hostId) return connLabel;
+    if (projectHostLabel && projectHostLabel !== hostId) return projectHostLabel;
+    if (connLabel) return connLabel;
+  }
+  return projectHostLabel || hostId;
+}
+
 export function DesktopHeader(props: {
   sessionTitle?: string;
   contextUsage?: DesktopContextUsage | null;
   onRefresh?: () => void;
 }) {
+  const {
+    desktopCurrentDirectory,
+    desktopOpenNewSession,
+    desktopOpenSession,
+    desktopRequestComposerFocus,
+    desktopState,
+    desktopToggleBottomTerminal,
+    desktopToggleBrowserTab,
+    desktopToggleContextPanel,
+    desktopToggleContextUsageTab,
+    desktopToggleWorkStatus,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [header, setHeader] = createStore({
     contextHover: false,
@@ -1108,6 +1154,10 @@ export function DesktopHeader(props: {
     if (chat?.title) return chat.title;
     return app.projects().find(item => item.path === activeDir())?.name ?? 'Yuri';
   });
+
+  const remoteHostLabel = computed(() =>
+    resolveDesktopHeaderRemoteHostLabel(activeChat(), app.connections()),
+  );
 
   const headerSessionIdentityKey = computed(() => {
     const chat = activeChat();
@@ -1145,6 +1195,7 @@ export function DesktopHeader(props: {
 
   effect(() => {
     if (!desktopState.sessionSwitcherOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const step = (delta: number) => {
       const len = filteredSessions().length;
       if (len > 0) setHeader('switcherIndex', prev => (prev + delta + len) % len);
@@ -1248,7 +1299,7 @@ export function DesktopHeader(props: {
   // Subtle ContextUsageDisplay ring: 18x18 viewBox, strokeWidth 2, visible track & muted arc matching Electron
   const contextRingSrc = computed(() => {
     const usage = props.contextUsage;
-    const progressPct = !usage || usage.pending ? 0 : Math.max(0, Math.min(100, usage.percentage));
+    const progressPct = !usage || usage.pending ? 0 : clamp(usage.percentage, 0, 100);
     const size = 18, strokeWidth = 2, r = (size - strokeWidth) / 2, c = 2 * Math.PI * r;
     const offset = c * (1 - progressPct / 100);
     const track = p().dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.16)';
@@ -1286,7 +1337,7 @@ export function DesktopHeader(props: {
         alignItems: 'center',
         backgroundColor: 'transparent',
         paddingLeft: 10,
-        paddingRight: isWindows() && !desktopState.contextPanelOpen() ? titleBarRightInset() : 12,
+        paddingRight: 12 + titleBarRightInset(),
       }}
     >
       {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
@@ -1370,6 +1421,50 @@ export function DesktopHeader(props: {
                   }}
                 />
               </View>
+              <If when={!!remoteHostLabel()}>
+                <View
+                  testID="desktop-header-remote-host"
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 6,
+                    flexShrink: 0,
+                    minWidth: 0,
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 1,
+                      height: 12,
+                      backgroundColor: desktopGlassDividerColor(),
+                      flexShrink: 0,
+                    }}
+                  />
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 4,
+                      minWidth: 0,
+                      maxWidth: 160,
+                    }}
+                  >
+                    <Icon name="computer" size={12} color={p().mutedForeground} />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: p().mutedForeground,
+                        flexShrink: 1,
+                        minWidth: 0,
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {remoteHostLabel()}
+                    </Text>
+                  </View>
+                </View>
+              </If>
             </View>
           }
         >
@@ -1452,15 +1547,6 @@ export function DesktopHeader(props: {
             </Scroll>
           </View>
         </Popover>
-
-        <If when={!!activeChat()?.remote}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-            <Icon name="computer" size={12} color={p().mutedForeground} />
-            <Text style={{ fontSize: 12, color: p().mutedForeground, maxWidth: 100, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-              {activeChat()?.remote?.hostId ?? ''}
-            </Text>
-          </View>
-        </If>
       </View>
 
       {/* Top-Right Controls — exact 1:1 order and geometry with Electron Header.tsx:
@@ -1470,8 +1556,7 @@ export function DesktopHeader(props: {
           4. OpenInAppButton (48x28 split pill with real app icon + chevron)
           5. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
           6. Right workbench panel toggle (folder-3)
-          7. DesktopGitHubControl (24x24 circular avatar / account switcher)
-          8. WindowsWindowControls (Windows only when right panel closed) */}
+          7. DesktopGitHubControl (24x24 circular avatar / account switcher) */}
       <View
         desktop={{ windowDrag: false }}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}
@@ -1574,7 +1659,16 @@ export function DesktopHeader(props: {
               testID="desktop-header-menu-browser"
               style={{ ...glassMenuRowStyle(), ...desktopGlassSelectionStyle(isBrowserTabActive(), 8) }}
               hoverStyle={isBrowserTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(() => desktopToggleBrowserTab(activeDir(), t('contextPanel.mode.browser')))}
+              onPress={() =>
+                runMoreAction(() =>
+                  desktopToggleBrowserTab(
+                    activeDir(),
+                    t('contextPanel.mode.browser'),
+                    undefined,
+                    activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
+                  ),
+                )
+              }
             >
               <Icon name="global" size={14} color={p().mutedForeground} />
               <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
@@ -1719,8 +1813,6 @@ export function DesktopHeader(props: {
         <DesktopGitHubControl />
         </View>
 
-        {/* 8. Windows frameless window controls */}
-        <DesktopWindowsWindowControls visible={!desktopState.contextPanelOpen()} />
       </View>
     </View>
   );
@@ -1755,6 +1847,14 @@ function DesktopServicesPopover(props: {
   directory: () => string;
   onRefresh?: () => void;
 }) {
+  const {
+    owner,
+    desktopOpenAddConnection,
+    desktopOpenMainTab,
+    desktopOpenSettings,
+    desktopShowToast,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const activeTab = () => desktopState.servicesTab();
   const alive = createActive(() => true, false);
@@ -2003,17 +2103,18 @@ function DesktopServicesPopover(props: {
         <View style={{ gap: 6 }}>
           <Scroll style={{ maxHeight: 320 }}>
             <View style={{ gap: 4 }}>
-              <Each of={app.connections()} key={c => c.id}>
+              <Each of={desktopInstanceChoices()} key={c => c.id}>
                 {conn => {
                   const selected = () => app.connection()?.id === conn().id;
+                  const label = () => conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label;
                   const sshHostId = () => conn().sshHostId ?? (conn().id.startsWith('ssh:') ? conn().id.slice(4) : undefined);
                   const sshStatus = () => {
                     const sid = sshHostId();
                     return sid ? sshStatuses.map()[sid] : undefined;
                   };
-                  const sshUpdateSummary = () => {
+                  const connectionDetail = () => {
                     const st = sshStatus();
-                    return st ? formatSshUpdateSummary(st) : '';
+                    return (st ? formatSshUpdateSummary(st) : '') || conn().url;
                   };
                   const connIcon = () =>
                     desktopHostConnectionIcon({
@@ -2035,6 +2136,7 @@ function DesktopServicesPopover(props: {
                       }}
                     >
                       <Button
+                        testID={`desktop-services-switch-${conn().id}`}
                         style={{
                           flex: 1,
                           minWidth: 0,
@@ -2051,8 +2153,25 @@ function DesktopServicesPopover(props: {
                         hoverStyle={{ backgroundColor: selected() ? 'transparent' : desktopGlassHoverFill() }}
                         onPress={() => {
                           desktopState.servicesMenuOpen.set(false);
-                          if (!selected()) {
-                            void switchDesktopWindowConnection(conn().id);
+                          // Re-selecting Local must also check and recover the owned Gateway.
+                          if (!selected() || conn().id === 'local') {
+                            const target = conn();
+                            const targetLabel = label();
+                            const sid = sshHostId();
+                            if (sid && !isSshPhaseConnected(sshStatus()?.phase)) {
+                              desktopShowToast(
+                                t('desktopHostSwitcher.startup.connectingTo', { host: target.label || sid }),
+                                'info',
+                              );
+                            }
+                            void switchDesktopWindowConnection(target.id, owner).catch(err => {
+                              desktopShowToast(
+                                sid
+                                  ? formatSshErrorMessage(extractSshErrorCode(err))
+                                  : t('desktopHostSwitcher.toast.instanceUnreachable', { host: targetLabel }),
+                                'error',
+                              );
+                            });
                           } else {
                             props.onRefresh?.();
                           }
@@ -2073,11 +2192,13 @@ function DesktopServicesPopover(props: {
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            {conn().id === 'local' ? t('desktopHostSwitcher.instance.local') : conn().label}
+                            {label()}
                           </Text>
-                          <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                            {sshUpdateSummary() || conn().url}
-                          </Text>
+                          <If when={!!connectionDetail()}>
+                            <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                              {connectionDetail()}
+                            </Text>
+                          </If>
                         </View>
                         <If when={selected()}>
                           <Icon name="check" size={14} color={p().primary} />

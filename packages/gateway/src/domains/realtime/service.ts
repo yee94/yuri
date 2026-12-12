@@ -1,5 +1,7 @@
+import { guard } from 'radashi';
 import { Context, Effect, Layer, Scope, Stream } from 'effect';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
+import { trimTrailingSlashes } from '../../core/values.ts';
 import {
   isAllowedWsPath,
   isSsePath,
@@ -13,7 +15,7 @@ import type { CanonicalEvent } from '../../core/types.ts';
 import { route } from '../auth/http.ts';
 import { hasCrlf, isRequestOriginAllowed, sanitizeForwardHeaders } from '../auth/security.ts';
 import type { AuthSecurity } from '../auth/service.ts';
-import { createOutboundProjector, projectSessionWork, type OutboundOptions } from './projection.ts';
+import { createOutboundProjector, createPartTypeRegistry, projectSessionWork, type OutboundOptions } from './projection.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from './upstream-ws.ts';
 
 const HEARTBEAT_MS = 15_000;
@@ -56,7 +58,7 @@ export interface RealtimeSink {
   readonly ready: () => void;
 }
 
-const normalizeDir = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+const normalizeDir = (value: string) => trimTrailingSlashes(value);
 
 const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null => {
   const base = { eventId: String(event.seq), directory: event.directory ?? 'global' };
@@ -69,6 +71,15 @@ const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null 
   // A published `yuri:session-work` is re-projected so a raw body can never pass through.
   const isWork = event.type === 'yuri:session-work';
   if (event.type.startsWith('yuri:') && !isWork) return { ...base, payload: { type: event.type, properties: event.properties } };
+  if (event.type === 'plugin.updated' || event.type === 'config.updated') {
+    return {
+      ...base,
+      payload: {
+        type: 'yuri:plugins-changed',
+        properties: { source: event.type, occurredAt: event.timestamp },
+      },
+    };
+  }
   const inner = event.properties as { type?: unknown; properties?: unknown; directory?: unknown };
   const work = isWork
     ? projectSessionWork(
@@ -83,7 +94,9 @@ const toFrame = (scope: StreamScope, event: CanonicalEvent): StreamFrame | null 
 const makeRealtime = (bus: CanonicalEventBusService) =>
   Effect.gen(function* () {
     const listeners = new Set<(event: CanonicalEvent) => void>();
+    const partTypes = createPartTypeRegistry();
     const dispatchEvent = (event: CanonicalEvent) => {
+      partTypes.observe(event);
       if (listeners.size === 0) return;
       for (const listener of listeners) {
         try {
@@ -106,7 +119,7 @@ const makeRealtime = (bus: CanonicalEventBusService) =>
 
     /** Delivers `replay -> ready -> live`. Returns an unsubscribe function. */
     const attach = (request: StreamRequest, sink: RealtimeSink): (() => void) => {
-      const project = createOutboundProjector(request);
+      const project = createOutboundProjector(request, partTypes);
       const latest = Effect.runSync(bus.latestSeq());
       // A cursor ahead of this process (unpersisted sequences before a restart) must not mute live events.
       let lastSeq = Math.min(request.afterSeq ?? latest, latest);
@@ -237,14 +250,10 @@ export function resolveRealtimeProxyTarget(
   const raw = requestUrl.searchParams.get('url');
   const headers = sanitizeForwardHeaders(config?.requestHeaders);
   if (!raw || hasCrlf(raw) || !config?.apiBaseUrl || Object.keys(headers).length === 0) return null;
-  let target: URL;
-  let base: URL;
-  try {
-    target = new URL(raw);
-    base = new URL(config.apiBaseUrl);
-  } catch {
-    return null;
-  }
+  const apiBaseUrl = config.apiBaseUrl;
+  const parsedUrls = guard(() => ({ target: new URL(raw), base: new URL(apiBaseUrl) }));
+  if (!parsedUrls) return null;
+  const { target, base } = parsedUrls;
   const protocols = kind === 'ws' ? ['ws:', 'wss:'] : ['http:', 'https:'];
   if (!protocols.includes(target.protocol) || target.username || target.password) return null;
   const comparable = new URL(target);

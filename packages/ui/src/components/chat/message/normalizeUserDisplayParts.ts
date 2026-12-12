@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import type { Part } from '@/lib/opencode/v2-types';
 import { stripSessionMentionInstruction } from '../../../composer/session-mention-display';
 import { stripSystemReminders } from '../../../lib/systemReminder';
@@ -39,11 +40,7 @@ const parseSyntheticJsonPayload = <T>(text: string, prefix: string): T | null =>
         return null;
     }
 
-    try {
-        return JSON.parse(normalizedText.slice(jsonStart)) as T;
-    } catch {
-        return null;
-    }
+    return (guard(() => JSON.parse(normalizedText.slice(jsonStart)) as unknown) ?? null) as T | null;
 };
 
 const buildGitHubAttachmentPart = (text: string): Part | null => {

@@ -547,10 +547,15 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
   });
 
   it('[P0-1] resolveCustomizationSkill resolves dynamically per assistant and degrades gracefully on error', async () => {
-    const seenSystemPrompts: string[] = [];
+    const skillResults: string[] = [];
     const createChatCompletion: CreateChatCompletionFn = async (input) => {
-      const sys = input.messages.find((m) => m.role === 'system');
-      seenSystemPrompts.push(String(sys?.content ?? ''));
+      const loaded = input.messages.find((m) => m.role === 'tool' && m.name === 'skill');
+      if (!loaded) return {
+        choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+          { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri"}' } },
+        ] } }],
+      };
+      skillResults.push((JSON.parse(String(loaded.content)) as { content: string }).content);
       return {
         choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
       };
@@ -582,7 +587,8 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
       await h.assistants.whenSettled(botA.id);
 
       expect(resolveCustomizationSkill).toHaveBeenCalledWith(botA.id);
-      expect(seenSystemPrompts[0]).toContain(`/skills/${botA.id}/SKILL.md`);
+      expect(skillResults[0]).toContain(`Base directory: "/skills/${botA.id}"`);
+      expect(skillResults[0]).toContain(`yuri-projects-${botA.id}`);
 
       // Now make resolver throw and ensure graceful fallback without crashing the turn
       resolveCustomizationSkill.mockRejectedValueOnce(new Error('transient skill read error'));
@@ -593,7 +599,8 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
         '[assistants] resolveCustomizationSkill failed; degrading gracefully:',
         'transient skill read error',
       );
-      expect(seenSystemPrompts[1]).toContain('/skills/fallback/SKILL.md');
+      expect(skillResults[1]).toContain('Base directory: "/skills/fallback"');
+      expect(skillResults[1]).toContain('yuri-projects-fallback');
     } finally {
       warnSpy.mockRestore();
       await h.close();
@@ -828,7 +835,7 @@ describe('Stream B: Gateway Assistants Parity Fixes', () => {
       createChatCompletion,
       listProjects: async () => [{ id: 'p1', path: projectDir, label: 'Build Repo' }],
       scheduledTasks: {
-        list: async () => [
+        list: async (projectId?: string) => projectId !== 'p1' ? [] : [
           {
             id: 't_daily',
             name: 'Daily Build',

@@ -4,6 +4,7 @@ import com.yee94.yuri.nsh.ConnectionEditorInput;
 import com.yee94.yuri.nsh.ConnectionEditorRecords;
 import com.yee94.yuri.nsh.ConnectionEditorRelay;
 import com.yee94.yuri.nsh.ConnectionEditorRetirement;
+import com.yee94.yuri.nsh.RelayTunnel;
 import com.yee94.yuri.nsh.RelayTunnelCrypto;
 import com.yee94.yuri.nsh.RelayTunnelFailure;
 import com.yee94.yuri.nsh.RelayTunnelFrame;
@@ -55,6 +56,8 @@ public final class CoreRuntimeTest {
         scope();
         records();
         sse();
+        urlTokens();
+        previewInboxBudget();
         chatStream();
         relayCodec();
         relayCrypto();
@@ -261,6 +264,59 @@ public final class CoreRuntimeTest {
 
         check("cursor accepts", SessionMessageStream.validCursor(null) && SessionMessageStream.validCursor("abc"));
         check("cursor rejects", !SessionMessageStream.validCursor("a\nb") && !SessionMessageStream.validCursor("a\0"));
+    }
+
+    private static void urlTokens() throws Exception {
+        long serverNow = 1_796_950_800_000L; // Fri, 11 Dec 2026 01:00:00 GMT
+        String dateHeader = "Fri, 11 Dec 2026 01:00:00 GMT";
+        Map<String, Object> validBody = Map.of("token", "url_tok_abc123", "expiresAt", (double) (serverNow + 60_000L));
+
+        // Strict urlToken accepts both lowercase and mixed-case Date headers.
+        SessionMessageStream.UrlToken lower = SessionMessageStream.urlToken(200, Map.of("date", dateHeader), validBody, "bearer_cred", 1000L, 1050L);
+        check("urlToken lowercase date", "url_tok_abc123".equals(lower.value(1050L)));
+        SessionMessageStream.UrlToken upper = SessionMessageStream.urlToken(200, Map.of("Date", dateHeader), validBody, "bearer_cred", 1000L, 1050L);
+        check("urlToken mixed-case Date", "url_tok_abc123".equals(upper.value(1050L)));
+        fails("urlToken rejects missing date", () -> SessionMessageStream.urlToken(200, Map.of(), validBody, "bearer_cred", 1000L, 1050L));
+
+        // Immediate socketUrlToken matches iOS TerminalTransportWire.token: accepts missing Date when expiresAt is in the future.
+        String fallback = SessionMessageStream.socketUrlToken(200, Map.of(), validBody, "bearer_cred", 1000L, 1050L, serverNow + 5_000L);
+        check("socketUrlToken accepts missing Date with future expiresAt", "url_tok_abc123".equals(fallback));
+        String withDate = SessionMessageStream.socketUrlToken(200, Map.of("Date", dateHeader), validBody, "bearer_cred", 1000L, 1050L, serverNow + 5_000L);
+        check("socketUrlToken validates Date when present", "url_tok_abc123".equals(withDate));
+        fails("socketUrlToken rejects expired without Date", () -> SessionMessageStream.socketUrlToken(200, Map.of(), validBody, "bearer_cred", 1000L, 1050L, serverNow + 60_000L));
+        fails("socketUrlToken rejects credential echo", () -> SessionMessageStream.socketUrlToken(200, Map.of(), validBody, "url_tok_abc123", 1000L, 1050L, serverNow + 5_000L));
+        fails("socketUrlToken rejects non-200", () -> SessionMessageStream.socketUrlToken(401, Map.of(), validBody, "bearer_cred", 1000L, 1050L, serverNow + 5_000L));
+        fails("socketUrlToken rejects malformed Date when present", () -> SessionMessageStream.socketUrlToken(200, Map.of("date", "not-a-date"), validBody, "bearer_cred", 1000L, 1050L, serverNow + 5_000L));
+    }
+
+    private static void previewInboxBudget() throws Exception {
+        RelayTunnel.Inbox inbox = RelayTunnel.Inbox.remotePreview();
+        inbox.didOpen();
+        // 32 streams * 128 KiB window = 256 chunks of 16 KiB + 4 byte stream ID must fit without hitting LIMIT.
+        int frames = 32 * 8;
+        for (int i = 0; i < frames; i++) {
+            byte[] data = new byte[16 * 1024 + 4];
+            data[0] = (byte) (i & 0xff);
+            inbox.consume(9, data, false);
+        }
+        for (int i = 0; i < frames; i++) {
+            check("preview inbox order " + i, (inbox.receive(100).binary[0] & 0xff) == (i & 0xff));
+        }
+        // Oversized single frame (> 16 KiB + 4) is still rejected.
+        fails("preview inbox oversized frame", () -> inbox.consume(9, new byte[16 * 1024 + 5], false));
+        // Still bounded at 5 MiB total buffered bytes.
+        RelayTunnel.Inbox bounded = RelayTunnel.Inbox.remotePreview();
+        bounded.didOpen();
+        boolean hitLimit = false;
+        for (int i = 0; i < 400; i++) {
+            try {
+                bounded.consume(9, new byte[16 * 1024 + 4], false);
+            } catch (RelayTunnelFailure failure) {
+                hitLimit = failure.kind == RelayTunnelFailure.Kind.LIMIT;
+                break;
+            }
+        }
+        check("preview inbox bounded at 5 MiB", hitLimit);
     }
 
     // ------------------------------------------------------------------ chat stream

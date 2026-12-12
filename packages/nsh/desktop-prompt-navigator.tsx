@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   batch,
   cleanup,
@@ -33,7 +34,7 @@ import {
   type DesktopPromptEntry,
 } from './desktop-prompt-navigator-core';
 import { DESKTOP_BTN_TRANSITION, DesktopSpinner } from './desktop-motion';
-import { desktopSetPromptNavigatorPanelOpen, desktopState } from './desktop-state';
+import { useDesktopWindowActions } from './desktop-state';
 import {
   desktopColorWithAlpha,
   desktopGlassPopoverStyle,
@@ -61,6 +62,7 @@ export type DesktopPromptNavigatorRailProps = {
   viewportWidth: () => number;
   viewportHeight: () => number;
   maxColumnWidth: () => number;
+  workStatusReserve?: () => number;
   topInset: () => number;
   bottomInset: () => number;
   active: () => boolean;
@@ -73,6 +75,7 @@ type VisibleTickSlot = {
 };
 
 export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProps) {
+  const { desktopSetPromptNavigatorPanelOpen, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const highlightedIndex = signal<number | null>(null);
   const windowStart = signal(0);
@@ -94,7 +97,9 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
   const hasMoreAbove = computed(() => clampedWindowStart() > 0);
   const hasMoreBelow = computed(() => windowEnd() < props.entries().length);
   const gutterHeight = computed(() => visibleCount() * PROMPT_NAV_TICK_PITCH_PX);
-  const isNarrowGutter = computed(() => resolvePromptNarrowGutter(props.viewportWidth(), props.maxColumnWidth()));
+  const isNarrowGutter = computed(() =>
+    resolvePromptNarrowGutter(props.viewportWidth(), props.maxColumnWidth(), props.workStatusReserve?.() ?? 0),
+  );
   const gutterWidth = computed(() =>
     isNarrowGutter() ? PROMPT_NAV_GUTTER_NARROW_WIDTH_PX : PROMPT_NAV_GUTTER_WIDTH_PX,
   );
@@ -308,7 +313,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
       });
       return;
     }
-    if (!keyboardOpen) return;
+    if (!keyboardOpen || !desktopWindowAcceptsKeys()) return;
     untracked(() => {
       cancelScheduledHide();
       if (highlightedIndex() === null) {
@@ -382,7 +387,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
   const promptPreviewStyles = computed<TextViewStyles>(() => ({
     root: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground },
     paragraph: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground, marginTop: 0, marginBottom: 0 },
-    code: { fontSize: 11.5, lineHeight: 18, color: p().foreground },
+    code: { fontSize: '1em', color: p().foreground },
   }));
 
   const replyPreviewStyles = computed<TextViewStyles>(() => ({
@@ -392,7 +397,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
     heading2: { fontSize: 12.5, lineHeight: 18.5, fontWeight: 600, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },
     heading3: { fontSize: 12, lineHeight: 18.5, fontWeight: 600, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },
     listItem: { fontSize: 12, lineHeight: 18.5, color: p().mutedForeground },
-    code: { fontSize: 11.5, lineHeight: 17.5, color: p().mutedForeground },
+    code: { fontSize: '1em', color: p().mutedForeground },
   }));
 
   const availablePaneHeight = computed(() =>

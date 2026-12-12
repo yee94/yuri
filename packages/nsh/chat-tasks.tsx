@@ -18,17 +18,26 @@ export function createNativeChatStatusPopovers() {
   return { ...controller, opened: computed(() => { revision(); return controller.opened(); }) };
 }
 
-export function NativeTaskGlyph(props: { status: TodoStatus; size?: number; animate?: boolean }) {
+export function NativeTaskGlyph(props: { status: TodoStatus; size?: number; animate?: boolean; color?: string }) {
   const motion = createMotion(props.animate === false ? undefined : { enter: { keyframes: [{ scale: .55, opacity: 0 }, { scale: 1, opacity: 1 }], duration: 260, easing: ease } });
   cleanup(motion.stop);
   const size = () => props.size ?? 14;
   const source = () => {
-    const color = String(token(props.status === 'in_progress' ? 'foreground' : 'muted-foreground'));
+    const color = props.color ?? String(token(props.status === 'in_progress' ? 'foreground' : 'muted-foreground'));
     const dash = props.status === 'pending' ? ' stroke-width="1.2" pathLength="24" stroke-dasharray="1 1"' : '';
     const path = props.status === 'in_progress' ? 'M4.8 8h6.4M8.6 5.4 11.2 8l-2.6 2.6' : props.status === 'completed' ? 'M5 8 7.5 11 11 5.5' : props.status === 'cancelled' ? 'M3.5 12.5 12.5 3.5' : '';
     return svg(`<circle cx="8" cy="8" r="6.5"${dash}/>${path ? `<path d="${path}"/>` : ''}`, color);
   };
   return <View style={props.animate === false ? undefined : motion.style}><Image src={source()} accessibilityLabel={t(labels[props.status])} style={{ width: size(), height: size(), opacity: props.status === 'pending' || props.status === 'cancelled' ? .6 : 1 }} /></View>;
+}
+
+/** All-complete header mark matching Web `TodoCompleteMark`: success disc with centered check. */
+export function NativeTaskCompleteMark(props: { size?: number; color?: string; foregroundColor?: string }) {
+  const size = () => props.size ?? 14;
+  const bg = () => props.color ?? String(token('success'));
+  const fg = () => props.foregroundColor ?? String(token('background'));
+  const source = () => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="8" fill="${bg()}"/><g transform="translate(2.4 2.4) scale(0.7)"><path d="M4.5 8.2 7 10.8 11.5 5.5" stroke="${fg()}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></g></svg>`)}`;
+  return <Image src={source()} style={{ width: size(), height: size() }} />;
 }
 
 function NativeTaskCount(props: { completed: number; total: number }) {
@@ -55,12 +64,18 @@ export function NativeTaskProgress(props: { completed: number; total: number; sp
 }
 
 /** Single todo row matching Web TodoList glyph, hanging indent, muted pending, and strikethrough done/cancelled. */
-export function NativeTodoItemRow(props: { content: string; status: TodoStatus; divider?: boolean; testID?: string; textStyle?: TextStyle }) {
+export function NativeTodoItemRow(props: { content: string; status: TodoStatus; divider?: boolean; testID?: string; textStyle?: TextStyle; current?: () => boolean }) {
   const done = () => isDone(props.status);
-  return <View testID={props.testID} class={props.divider ? 'px-2 py-1.5 flex-row items-start gap-2 border-t border-border/20' : 'px-2 py-1.5 flex-row items-start gap-2'} accessibilityLabel={`${t(labels[props.status])}: ${props.content}`}>
-    <View style={{ paddingTop: 2 }}><NativeTaskGlyph status={props.status} size={13} animate={false} /></View>
-    <If when={props.status === 'in_progress'} else={<Text class={done() ? 'flex-1 text-muted-foreground line-through' : 'flex-1 text-muted-foreground'} style={{ ...props.textStyle, ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.content}</Text>}>
-      <NativeShimmerText active class="flex-1 text-muted-foreground" text={props.content} shimmerBaseColor={nativeToolPaletteTokens()?.mutedForeground} highlightColor={nativeToolPaletteTokens()?.foreground} style={{ ...props.textStyle, ...(nativeToolPaletteTokens()?.mutedForeground ? { color: nativeToolPaletteTokens()!.mutedForeground } : {}), flex: 1, minWidth: 0, numberOfLines: 3 }} />
+  const palette = () => nativeToolPaletteTokens();
+  const itemLineHeight = () => Math.max(18, Math.round((typeof props.textStyle?.fontSize === 'number' ? props.textStyle.fontSize : 13) * 1.5));
+  const itemTextStyle = () => ({ ...props.textStyle, lineHeight: itemLineHeight() });
+  const glyphColor = () => props.status === 'in_progress'
+    ? (palette()?.foreground ?? String(token('foreground')))
+    : (palette()?.mutedForeground ?? String(token('muted-foreground')));
+  return <View testID={props.testID} class={props.divider ? 'pr-2 py-1 flex-row items-start gap-2 border-t border-border/10' : 'pr-2 py-1 flex-row items-start gap-2'} accessibilityLabel={`${t(labels[props.status])}: ${props.content}`}>
+    <View style={{ width: 14, height: itemLineHeight(), alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}><NativeTaskGlyph status={props.status} size={14} animate={false} color={glyphColor()} /></View>
+    <If when={props.status === 'in_progress'} else={<Text class={done() ? 'flex-1 text-muted-foreground line-through' : 'flex-1 text-muted-foreground'} style={{ ...itemTextStyle(), ...(palette()?.mutedForeground ? { color: palette()!.mutedForeground } : {}), numberOfLines: 3, opacity: done() ? .6 : 1 }}>{props.content}</Text>}>
+      <NativeShimmerText active current={props.current} class="flex-1 text-foreground" text={props.content} shimmerBaseColor={palette()?.mutedForeground} highlightColor={palette()?.foreground} style={{ ...itemTextStyle(), ...(palette()?.foreground ? { color: palette()!.foreground } : {}), flex: 1, minWidth: 0, numberOfLines: 3 }} />
     </If>
   </View>;
 }

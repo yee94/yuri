@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as model from './model';
+import * as sessionTitleActions from './session-title-actions';
 import * as historyBackup from './transcript-actions-backup';
 import { createTranscriptActions, nativeRevertFrom } from './transcript-actions-core';
 import { inNativeSessionActionStorageLane } from './transcript-actions-storage';
@@ -115,7 +116,9 @@ function harness() {
     } });
   });
   const captureHostRequest = () => captureHostOperation().request;
-  const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest };
+  const ports = { ...reactive, app, lifecycle, epoch: generation, captureHostOperation, captureHostRequest,
+    platform: { os: 'macos' }, speechVisible: () => lifecycle() !== 'background', resolveActiveHostRuntime: () => null,
+    isSpeechNotConfiguredError: production('speech.tsx', 'isSpeechNotConfiguredError', {}) };
   const createPageOperations = production('page-operations.ts', 'createPageOperations', ports);
   const makeAbortController = production('kit/scope.ts', 'makeAbortController', {});
   const isLifecycleActive = production('kit/scope.ts', 'isLifecycleActive', { lifecycle });
@@ -270,7 +273,7 @@ describe('application stable display and replaceable operation owners (no engine
     const ports: Record<string, unknown> = { nsh: { ...h, host: { on: () => () => {} }, platform: { os: 'ios' } }, 'nsh/base': {}, './state': { ...h, sessionWork: () => emptySessionWork }, './page-operations': h, './read-swr': { createReadSWR },
       '../ui/src/components/session/sidebar/sessionOwnership': { createSessionOwnershipIndex }, '../ui/src/lib/workspacePaths': { getWorkspacePaths },
       '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata },
-      './model': model, './session-order': sessionOrder, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
+      './model': model, './session-title-actions': sessionTitleActions, './session-order': sessionOrder, './runtime': { query: (directory: string) => `directory=${encodeURIComponent(directory)}`, sessionPath: (id: string, suffix: string) => `/api/session/${id}/${suffix}` },
       './i18n': { t: (key: string) => key }, './projects-delete': { createProjectsDeletes }, './projects-attention': { projectsAttention: createProjectsAttention() },
       './appearance': { nativeAppearance: { current: () => null } }, './projects-presentation': { projectHomeDensityGeometry }, './settings-protocol': { createSettingsTransaction: () => ({ replaceLane: () => {} }) } };
     const kitMods: Record<string, unknown> = {};
@@ -330,6 +333,28 @@ describe('application stable display and replaceable operation owners (no engine
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(1);
     expect(await fresh.play('current', 'Read this.')).toBe('completed');
     expect(calls.filter(call => call.name === 'speech.prepare')).toHaveLength(2);
+  });
+
+  it('refreshes dictation on the mounted Relay host even when another window has focus', async () => {
+    const h = setup(), relay = setup();
+    relay.switchHost('B');
+    relay.respond(() => ({ dictationEnabled: true, sttProvider: 'local' }));
+    let focused = relay;
+    const revision = h.signal(0);
+    const observe = production('voice-settings.ts', 'observeNativeVoiceSettings', {
+      ...h, resolveActiveHostRuntime: () => focused, captureHostOperation: () => focused.captureHostOperation(),
+      snapshot: h.signal(undefined), revision, read: createReadSWR(() => 'relay', 0), sameRuntimeScope,
+      record: model.record, retrySpeechSettingsRead, speechSettings,
+    });
+    const voice = observe(relay.app.runtimeScope);
+    await flush();
+    expect(voice()?.dictation).toBe('local');
+    focused = h;
+    relay.respond(() => ({ dictationEnabled: true, sttProvider: 'volcengine' }));
+    revision.set(1);
+    await flush();
+    expect(voice()?.dictation).toBe('volcengine');
+    expect(h.accepted).toHaveLength(0);
   });
 
   it('shares one settings read, keeps the confirmed voice options after a failed refresh, and fences the old Host', async () => {

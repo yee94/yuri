@@ -1,6 +1,7 @@
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { applyEdits, modify, parse, type ParseError } from 'jsonc-parser';
+import { mapValues } from 'radashi';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { fail, isRecord, text, type Body } from '../workspace/http.ts';
 import { writeFileAtomic } from './settings-store.ts';
@@ -145,8 +146,11 @@ const splitBody = (kind: MarkdownKind, input: Body) => {
   let content: string | undefined;
   for (const key of kind.bodyKeys) {
     if (typeof fields[key] === 'string') content = fields[key] as string;
+    else if (fields[key] === null) content ??= '';
     delete fields[key];
   }
+  // `provider/model#variant` is the complete selection; a stale legacy `variant` would be re-joined onto it.
+  if (Object.hasOwn(fields, 'model') && !Object.hasOwn(fields, 'variant')) fields.variant = null;
   return { fields, content };
 };
 
@@ -156,14 +160,18 @@ export async function createEntity(kind: MarkdownKind, name: string, input: Body
   if (scope === 'project' && !roots.project) throw fail(400, 'validation_error', 'directory is required for project scope');
   const base = scope === 'project' ? projectConfigDir(roots.project!) : roots.user;
   const { fields, content } = splitBody(kind, input);
-  await writeMarkdown(path.join(base, kind.directory, `${name}.md`), fields, content ?? '');
+  const stored = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== null && value !== undefined));
+  await writeMarkdown(path.join(base, kind.directory, `${name}.md`), stored, content ?? '');
 }
 
 export async function updateEntity(kind: MarkdownKind, name: string, updates: Body, roots: ConfigRoots) {
   const { markdown, entry } = await locate(kind, name, roots);
   const { fields, content } = splitBody(kind, updates);
+  // Earlier saves persisted the request envelope verbatim; drop it so OpenCode reads the entity again.
+  const envelope = (stored: Body | undefined) => Object.fromEntries(['native', 'scope'].filter((key) => stored && Object.hasOwn(stored, key)).map((key) => [key, null]));
   if (markdown) {
     const document = readFrontmatter(await fsp.readFile(markdown.path, 'utf8'));
+    Object.assign(fields, envelope(document.fields));
     const next = { ...document.fields };
     for (const [key, value] of Object.entries(fields)) {
       if (value === null) delete next[key];
@@ -175,7 +183,7 @@ export async function updateEntity(kind: MarkdownKind, name: string, updates: Bo
   // Built-ins get a JSON override in the user config rather than a shadow markdown file.
   const target = entry?.path ?? (await configFile(roots.user));
   const key = entry?.key ?? kind.directory;
-  for (const [field, value] of Object.entries({ ...fields, ...(content !== undefined ? { [kind.bodyKeys[0]!]: content } : {}) })) {
+  for (const [field, value] of Object.entries({ ...envelope(entry?.value), ...fields, ...(content !== undefined ? { [kind.bodyKeys[0]!]: content || null } : {}) })) {
     await writeJsonc(target, [key, name, field], value === null ? undefined : value);
   }
 }
@@ -203,10 +211,9 @@ const maskMcp = (value: Body): Body => {
 };
 
 const restoreMasked = (next: Body, stored: Body): Body =>
-  Object.fromEntries(Object.entries(next).map(([key, value]) => [
-    key,
+  mapValues(next, (value, key) =>
     value === MASK ? stored[key] : isRecord(value) ? restoreMasked(value, isRecord(stored[key]) ? (stored[key] as Body) : {}) : value,
-  ]));
+  ) as Body;
 
 async function mcpEntries(roots: ConfigRoots) {
   const entries = new Map<string, { path: string; keys: string[]; scope: Scope; value: Body }>();

@@ -5,7 +5,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { record, text, type ChatTarget, type Row } from './model';
 import { app, sessionWork } from './state';
-import { DIFF_FILE_TOOLS, DIRECT_FILE_TOOLS, SHELL_TOOLS, TODO_TOOLS, isFileSearchToolName, isPathToolName, isWebMarkdownToolName, nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
+import { CODE_EXEC_TOOLS, DIFF_FILE_TOOLS, DIRECT_FILE_TOOLS, SHELL_TOOLS, TODO_TOOLS, isFileSearchToolName, isPathToolName, isWebMarkdownToolName, nativeMultiFileEntries, nativeQuestionBody, nativeReadImagePath, nativeReadImageResult, nativeSearchOutput, nativeToolDescription, nativeToolDescriptionIsPath, nativeToolDetails, nativeToolDuration, nativeToolLineDiffTotals, type NativeQuestionBody, type NativeToolFile } from './transcript-tools-model';
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { getSkillNameFromToolPart } from '../ui/src/components/chat/message/parts/skillToolGrouping';
 import { parseShellOutput } from '../ui/src/components/chat/message/parts/shellOutputModel';
@@ -19,7 +19,7 @@ import { androidMotionInFlight } from './glass-surface';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { nativeChatTextStyle, nativeToolPaletteTokens, nativeToolRailStyle } from './appearance';
-import { nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeAssistantMarkdownTextStyle, nativeRemoteTranscriptMarkdownOptions, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { NativeAttachmentCard } from './attachment-card';
 import { NativeImagePreview } from './native-image-preview';
 import { navigationIconActionClass } from './navigation-actions';
@@ -97,28 +97,30 @@ export function NativeToolRow(props: NativeToolRowProps) {
   const desktop = platform?.desktop === true;
   const fileActionClass = desktop ? 'h-7 px-2.5 rounded-md hover:bg-accent active:bg-accent disabled:opacity-40 items-center justify-center' : action;
   const localExpanded = signal(false), disclosure = computed(() => props.disclosure ?? localExpanded), expanded = () => disclosure()(), setExpanded = (v: boolean) => disclosure().set(v);
-  const [ui, setUi] = createStore({ pendingOpen: false, skillPreview: null as { title: string; markdown: string } | null, skillOpen: false, shellOpen: false, shellMounted: false, searchOpen: false, searchMounted: false, searchMaterializing: false, searchMaterializeFailed: false, readPreview: null as { src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null });
+  const [ui, setUi] = createStore({ pendingOpen: false, skillPreview: null as { title: string; markdown: string } | null, skillOpen: false, shellOpen: false, shellMounted: false, codeOpen: false, codeMounted: false, searchOpen: false, searchMounted: false, toolMaterializing: false, toolMaterializeFailed: false, readPreview: null as { src: string; path: string; scope: RuntimeScope; toolID: Row['id'] } | null });
   const skillPreview = ui.skillPreview, now = signal(Date.now()), current = createActive(() => props.current(), false);
   const details = computed(() => nativeToolDetails(props.tool)), multi = computed(() => nativeMultiFileEntries(details())), question = computed(() => nativeQuestionBody(details()));
-  const isTodo = () => TODO_TOOLS.has(details().name), todoDone = () => details().todos.filter(x => x.status === 'completed').length, active = () => details().active, shell = () => SHELL_TOOLS.has(details().name), fileSearch = () => isFileSearchToolName(details().name), sheetInspector = () => shell() || fileSearch(), toolID = () => String(props.tool.id || details().name);
+  const isTodo = () => TODO_TOOLS.has(details().name), todoDone = () => details().todos.filter(x => x.status === 'completed').length, active = () => details().active, shell = () => SHELL_TOOLS.has(details().name), codeExec = () => CODE_EXEC_TOOLS.has(details().name), fileSearch = () => isFileSearchToolName(details().name), sheetInspector = () => shell() || codeExec() || fileSearch(), toolID = () => String(props.tool.id || details().name);
   let openingReadImage = false, previousToolID: string | undefined;
   // Reset transient per-tool state when a recycled List cell switches to another tool.
   effect(() => { const id = toolID(); if (previousToolID !== undefined && id !== previousToolID) untracked(() => { localExpanded.set(false); setUi.reset(); openingReadImage = false; }); previousToolID = id; });
   const parsedShell = computed(() => shell() && ui.shellMounted() ? parseShellOutput(details().output, details().exitCode) : null);
+  const parsedCode = computed(() => codeExec() && ui.codeMounted() ? parseShellOutput(details().output, null) : null);
   const parsedSearch = computed(() => fileSearch() && ui.searchMounted() ? nativeSearchOutput(details(), props.target.directory) : null);
-  async function triggerSearchMaterialize() {
-    if (!current() || !details().slim || !props.materializeTool || ui.searchMaterializing()) return;
-    const id = toolID(); setUi({ searchMaterializing: true, searchMaterializeFailed: false });
-    try { await props.materializeTool(); if (current() && toolID() === id && details().slim) setUi('searchMaterializeFailed', true); }
-    catch { if (current() && toolID() === id) setUi('searchMaterializeFailed', true); } finally { if (toolID() === id) setUi('searchMaterializing', false); }
+  async function triggerToolMaterialize() {
+    if (!current() || !details().slim || !props.materializeTool || ui.toolMaterializing()) return;
+    const id = toolID(); setUi({ toolMaterializing: true, toolMaterializeFailed: false });
+    try { await props.materializeTool(); if (current() && toolID() === id && details().slim) setUi('toolMaterializeFailed', true); }
+    catch { if (current() && toolID() === id) setUi('toolMaterializeFailed', true); } finally { if (toolID() === id) setUi('toolMaterializing', false); }
   }
   const rowStyle = nativeToolLabelStyle, palette = nativeToolPaletteTokens, failed = () => ['error', 'failed'].includes(details().status);
   const taskBusy = () => { const d = details(); return d.task && !failed() && (active() || !props.target.remote && !!d.sessionID && props.childExecuting?.(d.sessionID) === true); };
   const grouped = () => props.agentGroup === true && details().task, titleColor = () => grouped() ? palette()?.description : palette()?.title, descriptionColor = () => grouped() ? palette()?.title : palette()?.description;
   const icon = () => toolIconSpec(details().name), skillName = computed(() => details().name === 'skill' ? getSkillNameFromToolPart(props.tool) : null), hasSkillOutput = () => details().name === 'skill' && details().status === 'completed' && !!details().output.trim();
   const filePath = () => { const d = details(); return d.name === 'lsp' || d.name === 'skill' || isTodo() ? '' : d.path || (d.files.length === 1 ? d.files[0].path : ''); };
+  const descriptionText = () => skillName() || nativeToolDescription(details(), props.target.directory);
   const descriptionIsPath = () => !skillName() && nativeToolDescriptionIsPath(details());
-  const totals = computed(() => { const f = details().files; return f.some(x => x.additions !== undefined || x.deletions !== undefined) ? { added: f.reduce((s, x) => s + (x.additions ?? 0), 0), removed: f.reduce((s, x) => s + (x.deletions ?? 0), 0) } : undefined; });
+  const totals = computed(() => nativeToolLineDiffTotals(props.tool, details().name));
   const directFile = () => {
     if (props.target.remote || !props.onOpenFile || props.target.kind !== 'session') return undefined;
     const d = details();
@@ -128,8 +130,8 @@ export function NativeToolRow(props: NativeToolRowProps) {
   };
   const readImagePath = computed(() => details().name === 'read' && details().status === 'completed' ? nativeReadImagePath(details().path, props.target.directory) : undefined), diffTool = () => DIFF_FILE_TOOLS.has(details().name);
   const navigation = () => hasSkillOutput() || !!readImagePath() && !expanded() && !!app.runtimeScope() || !props.target.remote && ((details().task && !!props.onOpenChat) || !!directFile() || (diffTool() && (!!details().files[0] || details().name === 'apply_patch' && !!props.onOpenDiff)));
-  effect(() => { if (!current()) setUi({ skillOpen: false, shellOpen: false, searchOpen: false }); });
-  createInterval(() => now.set(Date.now()), () => shell() && active() && details().start !== undefined && details().end === undefined ? 250 : false, { active: current });
+  effect(() => { if (!current()) setUi({ skillOpen: false, shellOpen: false, codeOpen: false, searchOpen: false }); });
+  createInterval(() => now.set(Date.now()), () => (shell() || codeExec()) && active() && details().start !== undefined && details().end === undefined ? 250 : false, { active: current });
   const durationText = () => nativeToolDuration(details().start, details().end, active() ? now() : undefined);
   const title = () => details().agent ? details().agent!.charAt(0).toUpperCase() + details().agent!.slice(1) : (details().task && !details().sessionID && !['completed', 'error'].includes(details().status) ? t('chat.assistantStatus.delegatingTask') : toolDisplayName(details().name));
   const navigate = (work: () => void) => { if (!props.target.remote && current()) try { work(); } catch { if (current()) props.onError?.('common.unavailable'); } };
@@ -150,21 +152,32 @@ export function NativeToolRow(props: NativeToolRowProps) {
       else setExpanded(!expanded());
     } finally { openingReadImage = false; }
   }
+  async function openToolChanges() {
+    if (details().slim && props.materializeTool && props.onOpenDiff) {
+      if (ui.toolMaterializing()) return;
+      const id = toolID(), scope = app.runtimeScope(), target = props.target;
+      await triggerToolMaterialize();
+      if (!current() || !isToolForeground() || toolID() !== id || !sameRuntimeScope(scope, app.runtimeScope()) ||
+          props.target.id !== target.id || props.target.directory !== target.directory) return;
+    }
+    const d = details(), first = d.files[0];
+    const multiple = !!first && d.files.some(f => f.path !== first.path);
+    if (props.onOpenDiff && (d.name === 'apply_patch' || multiple || !!(first && (first.patch || first.before !== undefined || first.after !== undefined)))) return navigate(() => props.onOpenDiff?.(first && !multiple ? first.path : undefined, props.target, d.files));
+    if (first && props.onOpenFile) return navigate(() => props.onOpenFile?.(first.path, props.target, d.line));
+    setExpanded(!expanded());
+  }
   function mainPress() {
     if (!current()) return; chatPressFeedback();
-    const d = details(), first = d.files[0];
+    const d = details();
     if (hasSkillOutput()) { if (skillPreview()) return; const output = d.output.trim(), wrapped = /^<skill_content\b[^>\r\n]*>\r?\n?([\s\S]*)<\/skill_content>$/.exec(output); return setUi({ skillPreview: { title: skillName() || title(), markdown: wrapped?.[1].trim() ?? output }, skillOpen: true }); }
     if (!props.target.remote && d.task && props.onOpenChat) return d.sessionID ? openChild() : setUi('pendingOpen', true);
     const imagePath = readImagePath(), path = directFile();
     if (imagePath && app.runtimeScope()) { void openReadImage(imagePath); return; }
     if (path) return navigate(() => props.onOpenFile?.(path, props.target, d.line));
-    if (!props.target.remote && diffTool()) {
-      const multiple = !!first && d.files.some(f => f.path !== first.path);
-      if (props.onOpenDiff && (d.name === 'apply_patch' || multiple || !!(first && (first.patch || first.before !== undefined || first.after !== undefined)))) return navigate(() => props.onOpenDiff?.(first && !multiple ? first.path : undefined, props.target, d.files));
-      if (first && props.onOpenFile) return navigate(() => props.onOpenFile?.(first.path, props.target, d.line));
-    }
-    if (shell()) return setUi({ shellMounted: true, shellOpen: true });
-    if (fileSearch()) { setUi({ searchMounted: true, searchOpen: true }); if (d.slim && props.materializeTool) void triggerSearchMaterialize(); return; }
+    if (!props.target.remote && diffTool()) return void openToolChanges();
+    if (shell()) { setUi({ shellMounted: true, shellOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
+    if (codeExec()) { setUi({ codeMounted: true, codeOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
+    if (fileSearch()) { setUi({ searchMounted: true, searchOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
     setExpanded(!expanded());
   }
   const maxScroll = (ratio: number) => Math.max(0, windowSize().height - safeArea().top - safeArea().bottom) * ratio;
@@ -174,18 +187,23 @@ export function NativeToolRow(props: NativeToolRowProps) {
         <Button testID={details().task && details().sessionID ? `tool-session-${details().sessionID}` : `tool-expand-${toolID()}`} class={multi().length > 0 ? 'min-h-6 w-full min-w-0 flex-row flex-wrap flex-1 items-center rounded-lg py-0.5 active:bg-foreground/5' : 'min-h-6 min-w-0 flex-row flex-1 items-center gap-1.5 rounded-lg py-0.5 active:bg-foreground/5'} style={multi().length > 0 ? { columnGap: 8, rowGap: 2 } : undefined} hitSlop={8} disabled={!current()} onPress={mainPress} accessibilityLabel={title()}>
           <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: desktop ? 24 : 16 }}><If when={details().task && !!(details().agent || details().sessionID)} else={<If when={active()} else={<If when={isTodo() && details().todos.length > 0} else={<Icon name={icon().name} size={icon().size} color={failed() ? palette()?.error : palette()?.icon} />}><NativeTaskProgress completed={todoDone()} total={details().todos.length} active={current()} size={14} color={palette()?.icon} /></If>}><NativeToolOrb current={current} color={palette()?.icon} /></If>}><NativeAgentAvatar name={details().sessionID || details().agent} size={14} /></If></View>
           <If when={active() || taskBusy()} else={<NativeCharacterFadeText class={failed() ? 'text-destructive font-medium' : 'text-muted-foreground font-medium'} style={{ ...rowStyle(), color: failed() ? palette()?.error : titleColor(), flexShrink: 0 }} text={title()} current={current} />}><NativeShimmerText testID={details().task && details().sessionID ? `tool-session-working-${details().sessionID}` : undefined} class="text-muted-foreground font-medium" active text={title()} shimmerBaseColor={titleColor()} highlightColor={palette()?.foreground} style={{ ...rowStyle(), color: titleColor(), flexShrink: 0 }} current={current} /></If>
-          <If when={shell() && !!durationText()}><Text testID={`tool-duration-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), opacity: .8, fontVariant: ['tabular-nums'], flexShrink: 0 }}>{durationText()}</Text></If>
-          <If when={multi().length > 0} else={<><If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If><NativeFadeInText class="text-muted-foreground flex-1 min-w-0" style={{ ...rowStyle(), color: descriptionColor(), numberOfLines: 1, textOverflow: descriptionIsPath() ? 'ellipsis-middle' : 'ellipsis' }} text={skillName() || nativeToolDescription(details(), props.target.directory)} current={current} /></>}>
+          <If when={(shell() || codeExec()) && !!durationText()}><Text testID={`tool-duration-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), opacity: .8, fontVariant: ['tabular-nums'], flexShrink: 0 }}>{durationText()}</Text></If>
+          <If when={multi().length > 0} else={
+            <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+              <If when={!!filePath()}><NativeFileTypeIcon path={filePath()} isDirectory={/[\\/]$/.test(filePath())} size={13} /></If>
+              <If when={!!descriptionText()}><NativeFadeInText class="text-muted-foreground min-w-0" style={{ ...rowStyle(), color: descriptionColor(), flexShrink: 1, numberOfLines: 1, textOverflow: descriptionIsPath() ? 'ellipsis-middle' : 'ellipsis' }} text={descriptionText()} current={current} /></If>
+              <If when={!!totals()}><NativeDiffCounts added={totals()!.added} removed={totals()!.removed} showZero={totals()!.showZero} /></If>
+              <If when={details().todos.length > 0}><Text testID={`tool-todo-count-${toolID()}`} class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
+            </View>
+          }>
             <Each of={multi()} key={entry => entry.path}>{entry => <View class="flex-row items-center gap-1" style={{ maxWidth: '100%', flexShrink: 1, minWidth: 0 }}><NativeFileTypeIcon path={entry().path} size={13} /><Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.description, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{entry().name}</Text><NativeDiffCounts added={entry().added} removed={entry().removed} showZero slashColor={palette()?.description} /></View>}</Each>
           </If>
-          <If when={multi().length === 0 && !!totals()}><NativeDiffCounts added={totals()!.added} removed={totals()!.removed} showZero /></If>
-          <If when={details().todos.length > 0}><Text class="text-muted-foreground" style={{ ...rowStyle(), color: palette()?.mutedForeground ?? token('muted-foreground'), fontVariant: ['tabular-nums'], flexShrink: 0 }}>{todoDone()}/{details().todos.length}</Text></If>
           <If when={!navigation()}><NativeToolChevron expanded={sheetInspector() ? false : expanded()} /></If>
         </Button>
         <If when={navigation() && details().task}><Button testID={`tool-details-${toolID()}`} class="min-h-0 h-6 w-6 items-end justify-center rounded-lg active:bg-foreground/6" hitSlop={8} accessibilityLabel={t('chat.toolPart.output')} disabled={!current()} onPress={() => setExpanded(!expanded())}><NativeToolChevron expanded={expanded()} /></Button></If>
       </View>
       <If when={expanded() && !sheetInspector()}>
-        <If when={isTodo() && details().todos.length > 0}><Scroll style={{ maxHeight: maxScroll(.46) }} contentClass="ml-0.5 pl-1.5 border-l py-0.5" contentStyle={nativeToolRailStyle()}><Each of={details().todos}>{(todo, index) => <NativeTodoItemRow testID={`tool-todo-${toolID()}-${index()}`} content={String(todo().content || '')} status={toTodoStatus(text(todo().status))} divider={index() > 0} textStyle={rowStyle()} />}</Each></Scroll></If>
+        <If when={isTodo() && details().todos.length > 0}><Scroll testID={`tool-todo-scroll-${toolID()}`} style={{ maxHeight: maxScroll(.46) }} contentClass="ml-2 pl-3 border-l py-0.5" contentStyle={nativeToolRailStyle()}><Each of={details().todos}>{(todo, index) => <NativeTodoItemRow testID={`tool-todo-${toolID()}-${index()}`} content={String(todo().content || '')} status={toTodoStatus(text(todo().status))} divider={index() > 0} textStyle={rowStyle()} current={current} />}</Each></Scroll></If>
         <If when={!(isTodo() && details().todos.length > 0)}>
           <Each of={details().files} key={file => file.path}>{file => <View class="gap-1">
             <View class="flex-row items-center gap-2"><NativeFileTypeIcon path={file().path} size={14} /><Text class="flex-1 min-w-0 text-sm text-foreground">{file().path}{file().additions === undefined ? '' : ` +${file().additions}`}{file().deletions === undefined ? '' : ` −${file().deletions}`}</Text></View>
@@ -201,15 +219,16 @@ export function NativeToolRow(props: NativeToolRowProps) {
             <If when={!navigation() && !question() && !details().todos.length && !details().task && Object.keys(details().input).length > 0}><Text class="text-muted-foreground italic" style={{ ...rowStyle(), opacity: .7 }}>{typeof details().input.content === 'string' ? text(details().input.content) : formatToolInput(details().input, details().name)}</Text></If>
             <If when={!!details().streamingInput}><RawToolText value={details().streamingInput} /></If>
             <Each of={details().summary}>{entry => <View class="flex-row items-center gap-1.5"><Icon name={toolIconSpec(entry().tool || 'tool').name} size={14} color={palette()?.icon} /><Text class="text-muted-foreground" style={rowStyle()}>{toolDisplayName(entry().tool || 'tool')}</Text><Text class="text-muted-foreground flex-1 min-w-0" style={{ ...rowStyle(), numberOfLines: 1, textOverflow: isPathToolName(entry().tool || '') ? 'ellipsis-middle' : 'ellipsis' }}>{entry().state?.title}</Text></View>}</Each>
-            <If when={!!details().output && !question() && !details().todos.length}><If when={details().task || isWebMarkdownToolName(details().name)} else={<RawToolText value={details().output} />}><TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'} options={props.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!props.onOpenLink } : undefined} onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={rowStyle()} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} /></If></If>
+            <If when={!!details().output && !question() && !details().todos.length}><If when={details().task || isWebMarkdownToolName(details().name)} else={<RawToolText value={details().output} />}><TextView markdown={details().output} selectable links={props.target.remote || props.onOpenLink ? 'report' : 'open'} options={props.target.remote ? { ...nativeRemoteTranscriptMarkdownOptions, links: !!props.onOpenLink } : undefined} onLinkPress={event => { if (current()) props.onOpenLink?.(event.url); }} style={nativeAssistantMarkdownTextStyle(rowStyle())} styles={nativeTranscriptMarkdownStyles('assistant', false, undefined, 'framed')} renderImage={props.target.remote ? image => <NativeAttachmentCard file={{ type: 'file', url: image.src, filename: image.alt, mime: 'image/*' }} target={props.target} current={current} /> : undefined} /></If></If>
             <If when={!details().slim && !details().output && details().status === 'completed'}><Text class="text-xs text-muted-foreground">{t('chat.toolPart.noOutputProduced')}</Text></If>
           </Scroll>
         </If>
       </If>
     </View>
     <If when={ui.readPreview()}>{preview => { const v = preview(), activeRead = () => readCurrent(v.scope, v.toolID, v.path); return <NativeImagePreview open items={[{ src: v.src, label: v.path.split('/').at(-1) }]} active={activeRead()} current={activeRead} onOpenChange={() => {}} onClosed={() => setUi('readPreview', null)} />; }}</If>
-    <If when={ui.shellMounted() && !!parsedShell()}><NativeShellOutputInspector open={ui.shellOpen()} mounted={ui.shellMounted()} title={nativeToolDescription(details(), props.target.directory) || title()} command={details().command || details().streamingInput} parsed={parsedShell()!} duration={durationText() || undefined} error={details().error || undefined} current={current} onOpenChange={o => setUi('shellOpen', o)} onClosed={() => setUi('shellMounted', false)} /></If>
-    <If when={ui.searchMounted() && !!parsedSearch()}><NativeSearchOutputInspector open={ui.searchOpen()} mounted={ui.searchMounted()} toolName={details().name} title={title()} parsed={parsedSearch()!} running={active()} slim={details().slim} materializing={ui.searchMaterializing()} materializeFailed={ui.searchMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerSearchMaterialize(); } : undefined} error={details().error || undefined} canOpenFile={!props.target.remote && !!props.onOpenFile && props.target.kind === 'session'} current={current} onOpenFile={(p, l) => navigate(() => props.onOpenFile?.(p, props.target, l))} onOpenChange={o => setUi('searchOpen', o)} onClosed={() => setUi('searchMounted', false)} /></If>
+    <If when={ui.shellMounted() && !!parsedShell()}><NativeShellOutputInspector open={ui.shellOpen()} mounted={ui.shellMounted()} title={nativeToolDescription(details(), props.target.directory) || title()} command={details().command || details().streamingInput} parsed={parsedShell()!} duration={durationText() || undefined} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} current={current} onOpenChange={o => setUi('shellOpen', o)} onClosed={() => setUi('shellMounted', false)} /></If>
+    <If when={ui.codeMounted() && !!parsedCode()}><NativeShellOutputInspector kind="code" codeLanguage={details().codeLanguage || 'javascript'} open={ui.codeOpen()} mounted={ui.codeMounted()} title={(details().description && details().description.toLowerCase() !== 'execute' ? details().description : '') || title()} command={details().code || details().streamingInput} parsed={parsedCode()!} duration={durationText() || undefined} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} current={current} onOpenChange={o => setUi('codeOpen', o)} onClosed={() => setUi('codeMounted', false)} /></If>
+    <If when={ui.searchMounted() && !!parsedSearch()}><NativeSearchOutputInspector open={ui.searchOpen()} mounted={ui.searchMounted()} toolName={details().name} title={title()} parsed={parsedSearch()!} running={active()} slim={details().slim} materializing={ui.toolMaterializing()} materializeFailed={ui.toolMaterializeFailed()} onRetryMaterialize={props.materializeTool ? () => { void triggerToolMaterialize(); } : undefined} error={details().error || undefined} canOpenFile={!props.target.remote && !!props.onOpenFile && props.target.kind === 'session'} current={current} onOpenFile={(p, l) => navigate(() => props.onOpenFile?.(p, props.target, l))} onOpenChange={o => setUi('searchOpen', o)} onClosed={() => setUi('searchMounted', false)} /></If>
     <If when={!!skillPreview()}><NativeSheet testID="tool-skill-sheet" open={ui.skillOpen()} closeOnSwipe closeOnBackdropPress closeOnEscape detents={[.72, .98]} viewportDetents popupClass={desktop ? undefined : 'bg-background rounded-t-3xl'} onOpenChange={e => setUi('skillOpen', e.open)} onClose={() => setUi('skillPreview', null)}>
       <View
         class={desktop ? 'flex-row items-center gap-2 px-4 py-3' : 'min-h-14 flex-row items-center gap-2 px-4'}

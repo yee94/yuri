@@ -18,6 +18,7 @@ function SettingsOuterTestApp() {
     onEditConnection: (id: string) => instanceAction.set(`edit:${id}`),
   };
   return <If when={boot.mounted()}><View class="flex-1"><View class="gap-2 p-2">
+    <Button testID="settings-project-fixture-open" disabled={!boot.active()} onPress={() => callbacks.onOpen({ page: 'projects' })}><Text>Open project settings</Text></Button>
     <If when={!!instanceAction()}><Text>{instanceAction()}</Text></If>
     <Button testID="settings-provider-fixture-preflight" disabled={!boot.active() || preflightArmed()} onPress={() => {
       const operation = captureHostOperation();

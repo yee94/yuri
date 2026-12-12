@@ -1,4 +1,5 @@
 import { batch, cleanup, effect, host, lifecycle, locale, platform, signal, Storage, untracked, type Accessor, type Signal } from 'nsh';
+import { getOrInsertComputed, shake } from 'radashi';
 import { createStore } from './kit/store';
 const isDesktopLifecycle = () => {
   if (host?.params?.desktop === true) return true;
@@ -26,12 +27,14 @@ import { mergeHistoryMessages, reconcileStreamOverlay, retainStreamedBody, stabl
 import { messageIDFromEventID } from '../ui/src/sync/context-usage-projection';
 import { getSessionCompactionCard } from '../ui/src/sync/session-compaction';
 import { createNativeHistoryCache, isSettledHistoryMessage, nativeHistoryCacheKey } from './history-cache';
+import { clearDesktopImageCache } from './desktop-image-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
-import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues } from './session-catalog';
+import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
+import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
 import type { NativeHistoryPresentation } from './history-presentation';
 import { hasEnoughInitialContext, isAuthoredUser } from './history-context';
 import { createActivityMaterializer, materializedActivityMessage } from './transcript-materialization';
@@ -52,10 +55,10 @@ const contactLanguage = () => {
     return 'en';
   }
 };
-import { createErrorFeedback, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
+import { createErrorFeedback, feedbackDetails, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -64,7 +67,6 @@ import { compareContactMessageKeyset, isContactVisiblePart } from '../ui/src/que
 import { parseAssistantReadPosition, parseAssistantReadResponse, type AssistantReadPosition } from '../ui/src/queries/assistantDTO';
 
 type SignalStore<T extends Record<string, unknown>> = { readonly [K in keyof T]: Signal<T[K]> };
-const errText = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 const isNonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
 const isLocalFile = (file: Attachment | CompiledFile): file is { kind?: 'session'; uri: string; name?: string } => file.kind !== 'contact' && localAttachmentURI(file.uri);
 const normalizeSlash = (value: string) => value.replace(/^(\s*)\/\u2003/, '$1/');
@@ -127,6 +129,7 @@ export type ActiveHostRuntime = Readonly<{
   tasks: Accessor<Row[]>;
   sessionWork: Accessor<SessionWorkSnapshot>;
   sessionIndexCheckouts: Accessor<ReadonlyMap<string, SessionCheckout>>;
+  sessionIndexDirectories?: Accessor<ReadonlyMap<string, SessionIndexDirectoryPagination>>;
   sessionIndexPins: Accessor<readonly string[]>;
   sessionIndexSupportsTaskSettle: Accessor<boolean>;
   notificationCatalog: Accessor<NotificationCatalogState>;
@@ -237,14 +240,20 @@ const chatAuthorityRetirements = new Set<(reason?: 'suspend' | 'host') => void>(
 const runtimeReady = signal(false);
 const singletonSessionWork = signal(emptySessionWork);
 const singletonSessionIndexCheckouts = signal<ReadonlyMap<string, SessionCheckout>>(new Map());
+const singletonSessionIndexDirectories = signal<ReadonlyMap<string, SessionIndexDirectoryPagination>>(new Map());
 const singletonSessionIndexPins = signal<readonly string[]>([]);
 const singletonSessionIndexSupportsTaskSettle = signal(false);
+export type SessionIndexSnapshotEnvelope = Readonly<{ seq: number; hostID: string; generation: number; payload: unknown }>;
+const singletonSessionIndexSnapshot = signal<SessionIndexSnapshotEnvelope | null>(null);
+let sessionIndexSnapshotSeq = 0;
 const singletonProjectLayoutOrder = signal<readonly string[] | undefined>(undefined);
 const singletonProjectSortOrder = signal<ProjectSortOrder | undefined>(undefined);
 export const sessionWork = routedSignal(singletonSessionWork, rt => rt.sessionWork);
 export const sessionIndexCheckouts = routedSignal(singletonSessionIndexCheckouts, rt => rt.sessionIndexCheckouts);
+export const sessionIndexDirectories = routedSignal(singletonSessionIndexDirectories, rt => rt.sessionIndexDirectories ?? singletonSessionIndexDirectories);
 export const sessionIndexPins = routedSignal(singletonSessionIndexPins, rt => rt.sessionIndexPins);
 export const sessionIndexSupportsTaskSettle = routedSignal(singletonSessionIndexSupportsTaskSettle, rt => rt.sessionIndexSupportsTaskSettle);
+export const sessionIndexSnapshot = (): SessionIndexSnapshotEnvelope | null => singletonSessionIndexSnapshot();
 export const projectLayoutOrder = routedSignal(singletonProjectLayoutOrder, rt => rt.projectLayoutOrder ?? singletonProjectLayoutOrder);
 export const projectSortOrder = routedSignal(singletonProjectSortOrder, rt => rt.projectSortOrder ?? singletonProjectSortOrder);
 let globalDisconnected = false, connectivityRevision = 0, refreshFlight: Promise<void> | undefined, catalogRefreshGeneration = 0, liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
@@ -409,17 +418,20 @@ const feedbackOwner = () => {
   const g = generation, s = singletonApp.runtimeScope(), c = singletonApp.connection();
   return () => g === generation && sameRuntimeScope(s, singletonApp.runtimeScope()) && c === singletonApp.connection() && runtimeForeground();
 };
-export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => rootErrorActions.publish(t(feedbackErrorKey(error)), options.current ?? feedbackOwner(), options.retry);
+function publishFailure(error: unknown, current: () => boolean, retry?: () => Promise<unknown>, messageKey?: I18nKey) {
+  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), current, retry, messageKey ? undefined : feedbackDetails(error, t));
+}
+export const report = (error: unknown, options: { current?: () => boolean; retry?: () => Promise<unknown> } = {}) => publishFailure(error, options.current ?? feedbackOwner(), options.retry);
 /** Cleanup survives its page; admission still belongs to the original native lease and exact retirement owner. */
 export function reportOwnedError(error: unknown, owner: Readonly<{ scope: RuntimeScope | null; current: () => boolean; retry?: () => Promise<unknown> }>, messageKey?: I18nKey) {
   const scope = runtimeScopeFrom(owner.scope);
   const rt = resolveActiveHostRuntime();
-  rootErrorActions.publish(t(messageKey ?? feedbackErrorKey(error)), () => !!scope && sameRuntimeScope(scope, rt ? rt.runtimeScope() : singletonApp.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry);
+  publishFailure(error, () => !!scope && sameRuntimeScope(scope, rt ? rt.runtimeScope() : singletonApp.runtimeScope()) && runtimeForeground() && owner.current(), owner.retry, messageKey);
 }
 export async function run(work: () => Promise<unknown>, options: { retry?: () => Promise<unknown>; current?: () => boolean } = {}) {
   const owner = feedbackOwner(), page = options.current ?? captureFeedbackPage?.() ?? (() => true), current = () => owner() && page(), previous = rootErrorFeedback();
   try { const result = await work(); if (current() && previous?.retry === work) rootErrorActions.resolve(previous.id); return result; }
-  catch (error) { rootErrorActions.publish(t(feedbackErrorKey(error)), current, options.retry); }
+  catch (error) { publishFailure(error, current, options.retry); }
 }
 
 /** Call with forceReconnect only after native connection.connect succeeds. */
@@ -436,7 +448,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); nativeCatalogCache.clear(); clearQueryClient(); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -454,7 +466,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); nativeCatalogCache.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -462,7 +474,8 @@ function adoptConnections(saved: ConnectionSnapshot) {
       connectivityRevision++; globalDisconnected = false; refreshFlight = undefined; dirtyDomains.clear();
       if (changed || authorizationChanged) {
         singletonApp.projects.set([]); singletonApp.activeProjectId.set(null); singletonApp.sessions.set([]); singletonApp.bots.set([]); singletonApp.botsEnabled.set(false); singletonApp.tasks.set([]);
-        singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonSessionIndexCheckouts.set(new Map()); singletonSessionIndexDirectories.set(new Map()); singletonSessionIndexPins.set([]); singletonSessionIndexSupportsTaskSettle.set(false);
+        singletonSessionIndexSnapshot.set(null);
         singletonProjectLayoutOrder.set(undefined); singletonProjectSortOrder.set(undefined);
         singletonApp.authExpired.set(false); singletonApp.relayAuthFailed.set(false); singletonApp.everConnectedForHost.set(false);
       }
@@ -538,7 +551,7 @@ export async function refresh() {
       liveEventsDuringSessionsFetch = pendingLiveEvents;
       let raw: unknown;
       try {
-        raw = await request('/api/yuri/session-index');
+        raw = await sessionIndexReader.read(request, sessionIndexOwner(scope?.hostID, scope?.authorizationID));
       } finally {
         if (liveEventsDuringSessionsFetch === pendingLiveEvents) liveEventsDuringSessionsFetch = null;
       }
@@ -552,12 +565,21 @@ export async function refresh() {
       const indexRecord = record(raw);
       batch(() => {
         const prevCheckouts = untracked(singletonSessionIndexCheckouts);
+        const dirEntries = list(indexRecord.directories);
         const nextCheckouts = indexSessionCheckouts(
-          list(indexRecord.directories).map(e => ({ directory: text(e.directory), checkout: e.checkout })),
+          dirEntries.map(e => ({ directory: text(e.directory), checkout: e.checkout })),
           prevCheckouts,
         );
         if (nextCheckouts !== prevCheckouts) {
           singletonSessionIndexCheckouts.set(nextCheckouts);
+        }
+        const prevDirectories = untracked(singletonSessionIndexDirectories);
+        const nextDirectories = indexSessionDirectoryPagination(
+          dirEntries.map(e => ({ directory: text(e.directory), hasMore: e.hasMore, nextCursor: e.nextCursor })),
+          prevDirectories,
+        );
+        if (nextDirectories !== prevDirectories) {
+          singletonSessionIndexDirectories.set(nextDirectories);
         }
         if (Array.isArray(indexRecord.pinnedSessionIds)) {
           const nextPins = indexRecord.pinnedSessionIds.filter((v): v is string => typeof v === 'string');
@@ -572,6 +594,9 @@ export async function refresh() {
         if (finalSessions !== prevSessions) {
           singletonApp.sessions.set(finalSessions);
         }
+        if (scope) {
+          singletonSessionIndexSnapshot.set({ seq: ++sessionIndexSnapshotSeq, hostID: scope.hostID, generation: started, payload: raw });
+        }
       });
       catalogSources.sessions = finalSessions; sessionIssues = value.issues;
       return value.complete;
@@ -584,7 +609,7 @@ export async function refresh() {
     tasks: async () => {
       const value = record(await request('/api/yuri/scheduled-tasks'));
       if (value.failedProjectIds !== undefined && !Array.isArray(value.failedProjectIds)) throw new Error('Invalid scheduled tasks snapshot');
-      assertCompleteList(value, 'tasks', i => !!text(i.projectId) && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
+      assertCompleteList(value, 'tasks', i => typeof i.projectId === 'string' && !!text(record(i.task).id), 'Invalid scheduled tasks snapshot');
       if (!aliveScope()) return;
       const failed = new Set(Array.isArray(value.failedProjectIds) ? value.failedProjectIds : []);
       singletonApp.tasks.set([...list(value.tasks), ...singletonApp.tasks().filter(i => failed.has(i.projectId))]);
@@ -604,7 +629,7 @@ export async function refresh() {
     if (started !== generation) return;
     for (const d of domains) if (catalogDomainRevisions[d] !== revisions[d]) status[d] = 'unknown';
     const failed = results.find(r => r.status === 'rejected');
-    if (catalogCurrent()) notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(d => status[d] === 'complete'), domains: { ...status }, error: failed?.status === 'rejected' ? errText(failed.reason) : null, ...(sessionIssues ? { sessionIssues } : {}) });
+    if (catalogCurrent()) notificationCatalogAuthority.set({ scope, refreshGeneration: turn, complete: !dirtyDomains.size && domains.every(d => status[d] === 'complete'), domains: { ...status }, error: failed?.status === 'rejected' ? errMsg(failed.reason) : null, ...(sessionIssues ? { sessionIssues } : {}) });
     if (connectivityCurrent()) {
       const settings = results[selected.indexOf('projects')], settingsStatus = settings?.status === 'rejected' ? (settings.reason as { status?: unknown } | null)?.status : undefined;
       batch(() => {
@@ -680,9 +705,19 @@ function applyLiveSessionUpdateEvent(event: RuntimeEvent) {
   }
 }
 
+/**
+ * True when a read begun after these tips already delivered them; refresh() would then re-read every domain.
+ * Session index only: other catalog GETs can join an older in-flight request in runtime.ts.
+ */
+function sessionTipsAlreadyRead(due: readonly Domain[]) {
+  const receipt = singletonNotificationCatalogState();
+  return due.every(d => d === 'sessions') && domains.every(d => receipt.domains[d] === 'complete');
+}
+
 /** Root observer: catalog scheduling excludes token/status traffic; attention has a separate cheap gate. */
 export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEvent, scope: { hostID: string; generation: number }) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined, attentionScope: string | undefined;
+  const scheduled = new Set<Domain>();
   const makeAttentionSource = () => createProjectsAttentionSource({
     attention: projectsAttention, sessions: () => app.sessions(), request: captureHostRequest(), syncUnread: true,
     workSession: id => sessionWork().identities.get(id), onUnreadWriteFailure: failure => report(failure),
@@ -705,10 +740,14 @@ export function observeRuntime(onChange: () => void, onEvent?: (event: RuntimeEv
     if (!switching && isProjectsAttentionEvent(attentionEvent)) { const key = syncAttentionScope(); if (key) { attentionSource.setActive(key, true); attentionSource.accept(key, attentionEvent); } }
     const changed = catalogDomains(event);
     if (!changed.length) return;
-    invalidateCatalog(changed); changed.forEach(domain => dirtyDomains.add(domain));
+    invalidateCatalog(changed); changed.forEach(domain => { dirtyDomains.add(domain); scheduled.add(domain); });
     if (timer) return;
     const started = generation;
-    timer = setTimeout(() => { timer = undefined; if (started === generation && runtimeForeground()) onChange(); }, 120);
+    timer = setTimeout(() => {
+      timer = undefined;
+      const due = [...scheduled]; scheduled.clear();
+      if (started === generation && runtimeForeground() && !sessionTipsAlreadyRead(due)) onChange();
+    }, 120);
   });
   effect(() => { app.connection(); runtimeReady(); const active = runtimeForeground(); untracked(() => { const key = syncAttentionScope(); attentionSource.setActive(key, active && !switching); }); });
   cleanup(() => { stop(); if (timer) clearTimeout(timer); attentionSource.dispose(); if (attentionScope) projectsAttention.retire(attentionScope); });
@@ -813,15 +852,113 @@ export type SendOptions = {
 };
 
 const chatOwners = signal<number[]>([]);
-const historyCache = createNativeHistoryCache(Storage, { sessions: 24, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
-export const clearHistoryCache = async (): Promise<void> => { await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
+const historyCache = createNativeHistoryCache(Storage, { sessions: 40, bytes: 12 * 1024 * 1024, durableSessions: 150 }, { durableDelay: 1000 });
+export const clearHistoryCache = async (): Promise<void> => { clearDesktopImageCache(); clearSessionPrefetchCache(); await historyCache.clear(); try { await native('resources.clearCache'); } catch { /* Headless or older shell without image disk cache. */ } };
 export const invalidateSessionHistoryValidation = (target: ChatTarget) => historyCache.invalidateValidation(nativeHistoryCacheKey(app.connection(), target));
 export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise<void> => {
   const key = nativeHistoryCacheKey(app.connection(), target);
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+
+type PrefetchedSessionFlight = {
+  session: Promise<Row>;
+  messages: Promise<unknown>;
+};
+const prefetchedSessionFlights = new Map<string, PrefetchedSessionFlight>();
+const prefetchedSessionRecords = new Map<string, { at: number; value: Row }>();
+const PREFETCH_SESSION_RECORD_TTL_MS = 12_000;
+const PREFETCH_SESSION_RECORD_MAX = 16;
+
+function clearSessionPrefetchCache() {
+  prefetchedSessionFlights.clear();
+  prefetchedSessionRecords.clear();
+}
+
+function prefetchScopeKey(scope: RuntimeScope | null | undefined, target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>): string | null {
+  if (!scope || target.kind !== 'session' || target.remote || !target.id || !target.directory) return null;
+  return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id]);
+}
+
+function rememberPrefetchedSessionRecord(key: string, value: Row) {
+  prefetchedSessionRecords.delete(key);
+  prefetchedSessionRecords.set(key, { at: Date.now(), value });
+  while (prefetchedSessionRecords.size > PREFETCH_SESSION_RECORD_MAX) {
+    const oldest = prefetchedSessionRecords.keys().next().value;
+    if (oldest === undefined) break;
+    prefetchedSessionRecords.delete(oldest);
+  }
+}
+
+/** Synchronous peek of a recently hover-prefetched session metadata record for the current host scope. */
+export function peekPrefetchedSessionRecord(target: ChatTarget, maxAgeMs = PREFETCH_SESSION_RECORD_TTL_MS): Row | null {
+  const key = prefetchScopeKey(untracked(app.runtimeScope), target);
+  if (!key) return null;
+  const cached = prefetchedSessionRecords.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.at > maxAgeMs) {
+    prefetchedSessionRecords.delete(key);
+    return null;
+  }
+  return cached.value;
+}
+
+/**
+ * Opportunistic, host-scoped hover prefetch for local sidebar sessions.
+ * Populates in-memory `historyCache` (never disk, never overwriting an existing entry, and
+ * without skipping authoritative reconciliation on open) plus deduplicates in-flight reads
+ * if the user clicks before the prefetch settles.
+ */
+export function prefetchSessionHistory(target: ChatTarget): void {
+  const ready = untracked(() => {
+    const activeRuntime = resolveActiveHostRuntime();
+    return activeRuntime
+      ? (activeRuntime.ready ? activeRuntime.ready() : Boolean(activeRuntime.runtimeScope()))
+      : runtimeReady();
+  });
+  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !ready) return;
+  const hostOp = captureHostOperation();
+  const key = prefetchScopeKey(hostOp.scope, target);
+  if (!key || prefetchedSessionFlights.has(key) || prefetchedSessionFlights.size >= 2) return;
+  const connection = untracked(app.connection);
+  const cacheKey = nativeHistoryCacheKey(connection, target);
+  if (cacheKey && historyCache.peek(cacheKey)) return;
+  const cachedRecord = prefetchedSessionRecords.get(key);
+  if (!cacheKey && cachedRecord && Date.now() - cachedRecord.at <= PREFETCH_SESSION_RECORD_TTL_MS) return;
+
+  const readFence = historyCache.captureRead(cacheKey);
+  const startGen = hostOp.generation;
+  const dirQuery = query(target.directory);
+  const encodedId = encodeURIComponent(target.id);
+  const sessionPromise = hostOp.request(`/api/session/${encodedId}?${dirQuery}`).then(raw => {
+    const session = record(unwrap(raw));
+    if (!hostOp.current()) throw new Error('Session history source changed');
+    if (session.id !== target.id) throw new Error('Invalid session history authority');
+    rememberPrefetchedSessionRecord(key, session);
+    return session;
+  });
+  const messagesPromise = hostOp.request(`/api/session/${encodedId}/message?${dirQuery}&limit=20&order=desc`);
+  const flight: PrefetchedSessionFlight = { session: sessionPromise, messages: messagesPromise };
+  prefetchedSessionFlights.set(key, flight);
+  void Promise.all([sessionPromise, messagesPromise]).then(
+    ([session, messagesRaw]) => {
+      if (!hostOp.current()) return;
+      if (cacheKey && readFence()) {
+        const page = messagesFrom(messagesRaw, false, 20);
+        const revert = session.revert ? nativeRevertFrom(session.revert) : null;
+        const idle = record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
+        const validation = idle ? { generation: startGen, at: Date.now() } : undefined;
+        historyCache.retainMemory(cacheKey, { ...page, revert }, () => hostOp.current() && readFence(), validation);
+      }
+    },
+    () => {
+      // Opportunistic prefetch never surfaces errors; actual open performs authoritative load.
+    },
+  ).finally(() => {
+    if (prefetchedSessionFlights.get(key) === flight) prefetchedSessionFlights.delete(key);
+  });
+}
 
 const turnChangeFlights = new Map<string, Promise<readonly HistoricalChange[]>>();
 // Legacy connections without an authorization generation have no disk partition. They still keep
@@ -852,12 +989,16 @@ let nextChatOwner = 0;
 
 export function createChat(target: ChatTarget, dependencies: {
   messageStreamTransport?: () => NativeMessageStreamTransport | null; followUpBehavior?: () => 'queue' | 'steer' | null;
+  /** Hidden reasoning is projected away by the Host so it never crosses the wire; omitted means include. */
+  includeReasoning?: () => boolean;
   deviceChatPreferences?: () => { allowPromptingSubagentSessions: boolean; persistChatDraft: boolean } | null;
   beforeHistoryPresentationFlush?: (next: NativeHistoryPresentation) => void; beforeOlderHistoryCommit?: () => Promise<void | (() => void)> | undefined;
   canMarkAssistantRead?: () => boolean; canMarkRemoteViewed?: () => boolean; onLiveContent?: (event: RuntimeEvent, previous: Message | undefined) => void;
   pendingModelWrite?: () => Promise<boolean> | undefined; beforeInboxDelivery?: (item: Row) => void;
   onQuotesAdmitted?: (quotes: readonly string[]) => void; onGoalError?: () => void; onQueueError?: (kind: 'failed' | 'unknown') => void;
   loadLatestUser?: boolean; disableInitialContextFill?: boolean; detachedFirstSend?: boolean;
+  /** The target was just created by this client without a parent; skips the first-send session read. */
+  createdRootSession?: boolean;
 } = {}) {
   const detached = dependencies.detachedFirstSend === true, isSession = target.kind === 'session', isAssistant = !isSession;
   const remote = target.remote === undefined ? undefined : Object.freeze({ ...target.remote });
@@ -915,7 +1056,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const pub = rawPub as unknown as SignalStore<ReturnType<typeof setPub.peek>>;
   const [rawInt, setInt] = createStore({
     laneRevision: 0, resolvedAuthority: false, streamingIDs: emptyStreamingIDs, initialHistoryReadyGeneration: -1,
-    parentAuthority: { parentID: null as string | null, fresh: false }, syncDemand: !detached,
+    parentAuthority: { parentID: null as string | null, fresh: isSession && dependencies.createdRootSession === true }, syncDemand: !detached,
     revertSource: null as NativeRevert | null, compactionInbox: [] as Row[], goalRevision: 0, taskSnapshot: [] as readonly NativeTask[], activityRevision: 0,
   });
   const priv = rawInt as unknown as SignalStore<ReturnType<typeof setInt.peek>>;
@@ -946,6 +1087,11 @@ export function createChat(target: ChatTarget, dependencies: {
   };
   const snapshotCommitted = (failure?: string) => { if (messageCommitListeners.size) emitMessageCommit({ kind: 'snapshot', ...(failure ? { error: failure } : {}) }); };
   const observeMessageCommits = (listener: (commit: MessageCommit) => void) => !current() ? () => {} : (messageCommitListeners.add(listener), () => { messageCommitListeners.delete(listener); });
+  let onLiveSuccess: ((id: string) => void) | undefined;
+  function observeLiveSuccess(listener: (id: string) => void) {
+    onLiveSuccess = listener;
+    return () => { if (onLiveSuccess === listener) onLiveSuccess = undefined; };
+  }
 
   // Hydration/reset authority is independent of request activity and the private read fence.
   const assistantQueue = isAssistant ? signal<AssistantQueue | null>(null) : undefined;
@@ -955,7 +1101,7 @@ export function createChat(target: ChatTarget, dependencies: {
 
   let cancelActivityFill: ((clear?: boolean) => void) | undefined;
   const streamingParts = new Map<string, Set<number>>(), endedParts = new Map<string, Set<number>>();
-  const addOrdinal = (map: Map<string, Set<number>>, key: string, ordinal: number) => (map.get(key) ?? (map.set(key, new Set()), map.get(key)!)).add(ordinal);
+  const addOrdinal = (map: Map<string, Set<number>>, key: string, ordinal: number) => getOrInsertComputed(map, key, () => new Set<number>()).add(ordinal);
   function clearStreamingSelection(forgetEnded = true) {
     if (forgetEnded) endedParts.clear();
     else for (const [msgID, parts] of streamingParts) parts.forEach(o => addOrdinal(endedParts, msgID, o));
@@ -1085,7 +1231,9 @@ export function createChat(target: ChatTarget, dependencies: {
   let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined, reorderingInbox = false;
 
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
-  const current = () => laneCurrent(operationLane);
+  // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
+  // view computed while suspended (e.g. the send button) never hears that the lane was rebuilt.
+  const current = () => { priv.laneRevision(); return laneCurrent(operationLane); };
   const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
   const localRelaySession = () => isSession && !remote && chatConnection()?.transport === 'relay';
@@ -1334,7 +1482,7 @@ export function createChat(target: ChatTarget, dependencies: {
   }
   chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane);
 
-  const fail = (failure: unknown) => { if (current()) pub.error.set(errText(failure)); };
+  const fail = (failure: unknown) => { if (current()) pub.error.set(errMsg(failure)); };
   const activityFill = createActivityMaterializer({
     current: () => isSession && foreground(),
     message: msgID => streaming.has(msgID) || priv.streamingIDs().has(msgID) ? undefined : visibleMessages().find(m => m.id === msgID),
@@ -1355,11 +1503,45 @@ export function createChat(target: ChatTarget, dependencies: {
     request: activityFill.request, hasFailed: () => { priv.activityRevision(); return activityFill.hasFailed(); }, retryFailed: activityFill.retryFailed,
   };
 
-  async function readSessionRecord(lane: OperationLane, valid: () => boolean) {
-    const session = record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
-    if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
-    if (session.id !== target.id) throw new Error('Invalid session history authority');
-    return session;
+  let inFlightSessionRecord: { lane: OperationLane; promise: Promise<Row> } | null = null;
+  let lastSessionRecord: { lane: OperationLane; at: number; value: Row } | null = null;
+  async function readSessionRecord(lane: OperationLane, valid: () => boolean, opts?: { reuseFreshMs?: number }) {
+    if (opts?.reuseFreshMs && lastSessionRecord && lastSessionRecord.lane === lane && Date.now() - lastSessionRecord.at <= opts.reuseFreshMs) {
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return lastSessionRecord.value;
+    }
+    const pKey = !remote ? prefetchScopeKey(lane.scope, target) : null;
+    if (opts?.reuseFreshMs && pKey) {
+      const prefetchedRecord = prefetchedSessionRecords.get(pKey);
+      if (prefetchedRecord && Date.now() - prefetchedRecord.at <= opts.reuseFreshMs) {
+        if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+        lastSessionRecord = { lane, at: prefetchedRecord.at, value: prefetchedRecord.value };
+        return prefetchedRecord.value;
+      }
+    }
+    if (inFlightSessionRecord && inFlightSessionRecord.lane === lane) {
+      const session = await inFlightSessionRecord.promise;
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return session;
+    }
+    const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
+    const promise = (async () => {
+      const session = prefetchFlight
+        ? await prefetchFlight.session
+        : record(unwrap(await lane.request(`/api/session/${encodeURIComponent(target.id)}?${query(target.directory)}`)));
+      if (!laneCurrent(lane)) throw new Error('Session history source changed');
+      if (session.id !== target.id) throw new Error('Invalid session history authority');
+      lastSessionRecord = { lane, at: Date.now(), value: session };
+      return session;
+    })();
+    inFlightSessionRecord = { lane, promise };
+    try {
+      const session = await promise;
+      if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
+      return session;
+    } finally {
+      if (inFlightSessionRecord?.promise === promise) inFlightSessionRecord = null;
+    }
   }
   async function refreshHistory(valid: () => boolean = current, lane = operationLane, syncDuringEdit = false) {
     if (!isSession) return null;
@@ -1459,7 +1641,7 @@ export function createChat(target: ChatTarget, dependencies: {
     const fg = () => laneForeground(lane), revision = historyRevision;
     let page: ReturnType<typeof messagesFrom>;
     try { page = messagesFrom(await lane.request(`${scoped('message')}&limit=20&order=desc`), false); }
-    catch (failure) { if (fg() && revision === historyRevision) recordHistoryReadFailure(errText(failure)); throw failure; }
+    catch (failure) { if (fg() && revision === historyRevision) recordHistoryReadFailure(errMsg(failure)); throw failure; }
     if (!fg() || revision !== historyRevision) throw new Error('Session history source changed');
     commitHistoryPage(page, { older: false, reset: false, replacing: true, streamAtStart: streamRevision });
     rememberHistory();
@@ -1516,6 +1698,8 @@ export function createChat(target: ChatTarget, dependencies: {
   const checkpointPart = (m: Message) => m.role === 'compaction' || m.projectionInfo?.clientRole === 'compaction' ? getSessionCompactionCard(m.content) ?? getSessionCompactionCard(m.cards) : undefined;
   function projectCompactionEvent(event: RuntimeEvent) {
     const { type, body } = event, inputID = text(body.inputID), starting = type === 'session.compaction.started', failed = type === 'session.compaction.failed', ended = type === 'session.compaction.ended';
+    // Older gateways replaced the upstream event ID. The scheduled history read supplies the real checkpoint.
+    if (starting && !inputID && event.id && /^evt_\d+_[0-9a-f]{8}$/.test(event.id)) return;
     const last = pub.messages().at(-1), resolved = (m: Message | undefined) => m && (streaming.get(m.id)?.message ?? m);
     let previous = resolved(last);
     if (!starting && previous && !checkpointPart(previous)) previous = resolved(pub.messages().findLast(m => inputID ? m.id === inputID : !!checkpointPart(m)));
@@ -1548,12 +1732,8 @@ export function createChat(target: ChatTarget, dependencies: {
       shellID,
       command: text(shell.command) || existing?.projectionInfo?.command,
       status: text(shell.status) || (starting ? 'running' : 'exited'),
-      ...(shell.exit !== undefined ? { exit: shell.exit } : {}),
-      ...(event.body.output !== undefined ? { output: event.body.output } : existing?.projectionInfo?.output !== undefined ? { output: existing.projectionInfo.output } : {}),
-      time: {
-        ...(created !== undefined ? { created } : {}),
-        ...(ended && event.created !== undefined ? { completed: event.created } : {}),
-      },
+      ...shake({ exit: shell.exit, output: event.body.output !== undefined ? event.body.output : existing?.projectionInfo?.output }),
+      time: shake({ created, completed: ended ? event.created : undefined }),
     });
     if (message) {
       invalidateHistoryValidation();
@@ -1601,6 +1781,10 @@ export function createChat(target: ChatTarget, dependencies: {
    * pending revert repair.
    */
   const historyDisplayable = () => pub.historySeedShown() || messagesResolved() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser));
+  const maxInitialFillRequests = () => {
+    const transport = chatConnection()?.transport;
+    return transport === 'relay' || transport === 'ssh' ? 1 : 3;
+  };
   const finishInitialHistory = () => { initialHistoryTimer.clear(); priv.initialHistoryReadyGeneration.set(pub.historyGeneration()); };
   function updateInitialHistory(lane: OperationLane) {
     const gen = pub.historyGeneration();
@@ -1609,14 +1793,14 @@ export function createChat(target: ChatTarget, dependencies: {
     const fill = initialFill?.generation === gen ? initialFill : (initialFill = { generation: gen, requests: 0, hasAuthoredUser: false }), rows = presentedMessages();
     fill.hasAuthoredUser = rows.some(row => isAuthoredUser(row) && authorityMessageIDs.has(row.id));
     if (!fill.hasAuthoredUser) { initialHistoryTimer.clear(); return; }
-    if (fill.requests >= 3 || hasEnoughInitialContext(rows, { minHeight: 560 })) { finishInitialHistory(); return; }
+    if (fill.requests >= maxInitialFillRequests() || hasEnoughInitialContext(rows, { minHeight: 560 })) { finishInitialHistory(); return; }
     if (initialHistoryTimer.active() || !laneForeground(lane)) return;
     const started = activation;
     initialHistoryTimer.schedule(() => { if (started === activation && gen === pub.historyGeneration() && laneCurrent(lane)) finishInitialHistory(); }, 1200);
   }
   const canFillInitialHistory = (fill: InitialHistoryFill, lane: OperationLane) =>
     fillInitialContext && laneForeground(lane) && pub.active() && fill.generation === pub.historyGeneration() && fill.generation !== priv.initialHistoryReadyGeneration()
-    && messagesResolved() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < 3);
+    && messagesResolved() && !pub.hasGap() && !pub.historyRepairPending() && !pub.messageReadError() && !pub.historyError() && pub.more() && !!cursor && (!fill.hasAuthoredUser || fill.requests < maxInitialFillRequests());
   const loadInitialHistory = (lane: OperationLane) => { if (!olderFlight && initialFill && canFillInitialHistory(initialFill, lane)) void loadOlderPages(true, lane, initialFill); };
   const loadOlder = (automatic = false, lane = operationLane) => loadOlderPages(automatic, lane);
 
@@ -1630,10 +1814,10 @@ export function createChat(target: ChatTarget, dependencies: {
       // Serialize history writes without putting a cursor read behind forms, inbox or permissions.
       if (snapshotHistoryFlight) await snapshotHistoryFlight;
       if (opening) {
-        // Searching for the first authored turn can outlast the three requests used to fill a short window.
+        // Searching for the first authored turn can outlast the context fill requests used for a short window.
         while (valid() && canFillInitialHistory(opening, lane)) {
           const at = cursor; await loadSnapshot(true, ['messages'], lane, false, opening);
-          if (cursor === at) { if (valid() && opening.generation === pub.historyGeneration() && opening.hasAuthoredUser && opening.requests >= 3) finishInitialHistory(); break; }
+          if (cursor === at) { if (valid() && opening.generation === pub.historyGeneration() && opening.hasAuthoredUser && opening.requests >= maxInitialFillRequests()) finishInitialHistory(); break; }
         }
         return;
       }
@@ -1727,9 +1911,13 @@ export function createChat(target: ChatTarget, dependencies: {
         // so the opening fill costs a few round trips instead of one per 20 rows.
         const pageLimit = isAssistant ? 30 : opening ? [40, 80][opening.requests] ?? 100 : 20;
         const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
-        // Make the Relay round trips concurrent. Publish only after the metadata fence, and
-        // refetch if its revert boundary changed while this first page was in flight.
-        const initialPage = !older && !messagesLoaded && localRelaySession() ? request(path).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f })) : undefined;
+        // Make metadata and first-page message reads concurrent on cold open, joining any
+        // matching in-flight hover prefetch for the same host scope to avoid duplicate HTTP.
+        const pKey = !older && !messagesLoaded && !reuseHistory && !remote && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
+        const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
+        const initialPage = !older && !messagesLoaded && !reuseHistory
+          ? (prefetchFlight ? prefetchFlight.messages : request(path)).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f }))
+          : undefined;
         await historyRead;
         if (reuseHistory) await sessionStatusRead;
         if (!valid()) return;
@@ -1766,7 +1954,7 @@ export function createChat(target: ChatTarget, dependencies: {
         if (!older && isAssistant) assistantReadPage = page;
         if (!historyReadFailed) { rememberHistory(); if (!older) historyValidation = { revision: validationAtStart, at: Date.now() }; }
       } catch (failure) {
-        if (valid()) { const msg = errText(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
+        if (valid()) { const msg = errMsg(failure); batch(() => { recordHistoryReadFailure(msg, older); if (initialFill?.generation === pub.historyGeneration() && initialFill.hasAuthoredUser) finishInitialHistory(); }); snapshotCommitted(msg); }
         throw failure;
       }
     }) : historyRead;
@@ -1801,7 +1989,7 @@ export function createChat(target: ChatTarget, dependencies: {
       ]);
       if (valid() && assistantReadPage && assistantReadSnapshot && assistantReadPage.generation === contactGeneration) void confirmAssistantRead(lane, assistantReadPage, assistantReadSnapshot);
       if (valid() && historyValidation?.revision === historyValidationRevision && laneForeground(lane) && !pub.olderLoading() && !initialHistoryPending() && !pendingRefresh.has('messages')) rememberHistory(historyValidation.at);
-      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errText).join('\n') : pub.executionError());
+      if (valid() && (errors.length || pub.error() === errorAtStart)) pub.error.set(errors.length ? errors.map(errMsg).join('\n') : pub.executionError());
     })();
     flightDomains = selected; flightActivation = activation; flight = work;
     try { await work; }
@@ -1877,7 +2065,7 @@ export function createChat(target: ChatTarget, dependencies: {
       try { await durable.whenReady(); return curr() && !subagentPromptReadOnly() ? await work(lane) : false; }
       catch (f) {
         if (curr()) {
-          pub.queueError.set(errText(f));
+          pub.queueError.set(errMsg(f));
           dependencies.onQueueError?.(queueEdit() ? 'unknown' : 'failed');
         }
         return false;
@@ -1994,6 +2182,8 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!curr() || !pending || pub.sending()) return false;
       const references = submissionReferences(pending); assertRefScope(references);
       if (pending.command || pending.inputMode === 'shell') { if (pending.uncertain) pub.error.set('上次命令结果未知，请核对会话；不会自动重复执行'); return false; }
+      // send() persists uncertain:true before every dispatch, so a certain pending never reached the Host.
+      if (!pending.uncertain && inboxTerminals.get(pending.id) !== 'delivered') return false;
       const rev = durable.draftRevision();
       let found = false;
       try { found = await reconcile(pending, lane); } catch (f) { if (record(f).status !== 404) throw f; }
@@ -2374,7 +2564,7 @@ export function createChat(target: ChatTarget, dependencies: {
     if (isAssistant) return;
     const lane = operationLane, curr = () => laneCurrent(lane);
     if (!pub.active() || !curr()) return;
-    await lane.request(scoped('interrupt'), 'POST', {});
+    await lane.request(`${scoped('interrupt')}&resume=true`, 'POST', {});
     if (curr()) await load(false, allChatDomains, lane);
   }
 
@@ -2483,6 +2673,10 @@ export function createChat(target: ChatTarget, dependencies: {
         setPub({ executionError: msg, ...(msg ? { error: msg } : {}) });
       } else if (event.type === 'session.execution.started' || event.type === 'session.execution.succeeded') setPub({ ...(pub.executionError() ? { error: '' } : {}), executionError: '' });
       if (isSession && TERMINAL_SESSION_EVENTS.has(event.type)) batch(() => { publishStream(); clearStreamingSelection(false); });
+      if (isSession && event.type === 'session.execution.succeeded' && nativeStreamReady && !streamDisconnected && pub.active() && foreground()) {
+        const key = event.id ?? (event.sequence !== undefined ? `seq:${event.sequence}` : undefined);
+        if (key) onLiveSuccess?.(key);
+      }
       if (isAssistant && event.type === 'yuri:contact-turn-end') {
         const turnID = text(event.body.turnID);
         batch(() => { publishStream(); for (const msgID of [...streamingParts.keys()]) if (!turnID || msgID.startsWith(`${turnID}:bubble:`)) setStreamingPart(msgID, 0, false); });
@@ -2583,6 +2777,10 @@ export function createChat(target: ChatTarget, dependencies: {
   const readMessageStreamTransport = dependencies.messageStreamTransport;
   const messageStreamMode = signal<NativeMessageStreamTransport | null>(readMessageStreamTransport ? null : 'sse');
   if (!detached && !remote && readMessageStreamTransport) effect(() => { const req = readMessageStreamTransport(); untracked(() => { if (messageStreamMode() !== req) messageStreamMode.set(req); }); });
+  // Toggling reconnects the stream; the reopening snapshot restores reasoning dropped while hidden.
+  const readIncludeReasoning = dependencies.includeReasoning;
+  const streamReasoning = signal(true);
+  if (!detached && !remote && readIncludeReasoning) effect(() => { const req = readIncludeReasoning(); untracked(() => { if (streamReasoning() === req) return; if (req) invalidateHistoryValidation(); streamReasoning.set(req); }); });
 
   let activeRemoteUnread: ReturnType<typeof createProjectsUnread> | undefined;
   let wasRemoteViewed = false;
@@ -2601,7 +2799,7 @@ export function createChat(target: ChatTarget, dependencies: {
   if (!detached) effect(() => {
     priv.laneRevision();
     // Only the most recently mounted chat owns foreground safety polling.
-    const visible = chatRuntimeReady() && priv.syncDemand() && runtimeForeground() && isTopChatOwner(), connection = chatConnection(), mode = messageStreamMode();
+    const visible = chatRuntimeReady() && priv.syncDemand() && runtimeForeground() && isTopChatOwner(), connection = chatConnection(), mode = messageStreamMode(), reasoning = streamReasoning();
     // Leaving keeps the latest displayed window, including rows that arrived over the live stream.
     if (!visible || !connection || !current()) { untracked(() => rememberHistory()); clearStreamingSelection(); cancelTransientWork(); void durable.flush().catch(() => {}); return; }
     activation++;
@@ -2660,7 +2858,7 @@ export function createChat(target: ChatTarget, dependencies: {
     }) : undefined;
     const chatStreamGuard = () => useChatStream && laneCurrent(lane) && streamOwnerID === ownerID;
     const chatStreamRetry = createBackoffRetry(1000, 30_000, async () => {
-      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
+      try { await native('runtime.stream', { path: `/api/event?${query(target.directory)}${reasoning ? '' : '&includeReasoning=false'}`, key: 'chat', ownerID, mode, ...(lane.scope ? { expectedHost: lane.scope } : {}) }); }
       catch (f) { if (chatStreamGuard()) { streamDisconnected = true; pub.streamState.set('disconnected'); fail(f); } throw f; }
     });
     if (useChatStream) void chatStreamRetry.attempt(chatStreamGuard);
@@ -2730,9 +2928,10 @@ export function createChat(target: ChatTarget, dependencies: {
     ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
     compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
     editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks,
-    activityMaterialization, observeMessageCommits, get messageScope() { priv.laneRevision(); return messageScope; },
+    activityMaterialization, observeMessageCommits, observeLiveSuccess, get messageScope() { priv.laneRevision(); return messageScope; },
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
+    readSessionRecord: (reuseFreshMs?: number) => readSessionRecord(operationLane, current, reuseFreshMs ? { reuseFreshMs } : undefined),
     loadCommands, command, draft, references: durable.references, referenceDocument: durable.document, referenceScope: durable.scope,
     setReferenceDocument, applyPastedContent, setDraftText, insertReference, attachments, pendingSend, queueEdit,
     editInbox, cancelInbox, steerInbox, reorderInbox, recoverQueueEdit, discardQueueEdit, recoverPendingSend, editPendingSend, pendingPreview,

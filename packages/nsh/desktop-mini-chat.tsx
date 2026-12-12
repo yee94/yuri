@@ -39,7 +39,6 @@ import {
   shortcutComboToNshKeystroke,
 } from './desktop-shortcut-registry';
 import {
-  desktopShortcutCaptureActive,
   emitDesktopShortcutCommand,
   type DesktopShortcutCommand,
 } from './desktop-shortcuts';
@@ -55,9 +54,11 @@ import {
   desktopOpenSession,
   desktopShowToast,
   desktopState,
+  DesktopWindowStateProvider,
   getDesktopWindowState,
   runWithDesktopWindowState,
   type DesktopContextUsage,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -74,7 +75,7 @@ import {
   desktopPalette,
   desktopStageOpaqueColor,
 } from './desktop-theme';
-import { DesktopWindowsWindowControls } from './desktop-titlebar';
+import { titleBarRightInset } from './desktop-titlebar';
 import {
   registerMiniChatWindowOwner,
   unregisterMiniChatWindowOwner,
@@ -296,9 +297,12 @@ export function resolveMiniChatShortcutBindings(
 
 // ---- Open / navigate ----
 
-type MiniChatWindowRecord = { ownerConnectionId: string; contentKey: () => string | null };
+type MiniChatWindowRecord = { ownerWindowId: string; ownerConnectionId: string; contentKey: () => string | null };
 
 const openMiniChats = new Map<string, MiniChatWindowRecord>();
+export function miniChatOwnerWindowId(id: string): string | undefined {
+  return openMiniChats.get(id)?.ownerWindowId;
+}
 let draftWindowSeq = 0;
 let draftViewSeq = 0;
 
@@ -347,6 +351,7 @@ export function openDesktopMiniChatTargetInMain(
 }
 
 export function openDesktopMiniChatWindow(request: DesktopMiniChatRequest, deps: DesktopMiniChatDeps = {}): void {
+  const ownerWindow = getDesktopWindowState(request.ownerWindowId);
   const ownerHost = useHostRuntime();
   const openInMain = () =>
     deps.onOpenInMain ? deps.onOpenInMain(request) : openDesktopMiniChatTargetInMain(request, ownerHost);
@@ -400,22 +405,25 @@ export function openDesktopMiniChatWindow(request: DesktopMiniChatRequest, deps:
   };
 
   try {
-    openMiniChats.set(winId, { ownerConnectionId, contentKey: () => miniChatContentKey(untracked(view)) });
+    openMiniChats.set(winId, { ownerWindowId: request.ownerWindowId, ownerConnectionId, contentKey: () => miniChatContentKey(untracked(view)) });
     registerMiniChatWindowOwner(winId, ownerConnectionId);
     Window.open(
       () => {
         cleanup(release);
-        const body = (
-          <DesktopMiniChatSurface
-            winId={winId}
-            testID={testID}
-            view={view}
-            ownerWindowId={request.ownerWindowId}
-            ownerHost={ownerHost}
-            deps={deps}
-          />
+        return (
+          <DesktopWindowStateProvider value={ownerWindow ?? null}>
+            <HostRuntimeProvider value={ownerHost}>
+              <DesktopMiniChatSurface
+                winId={winId}
+                testID={testID}
+                view={view}
+                ownerWindowId={request.ownerWindowId}
+                ownerHost={ownerHost}
+                deps={deps}
+              />
+            </HostRuntimeProvider>
+          </DesktopWindowStateProvider>
         );
-        return ownerHost ? <HostRuntimeProvider value={ownerHost}>{body}</HostRuntimeProvider> : body;
       },
       {
         id: winId,
@@ -462,6 +470,7 @@ type MiniChatSurfaceProps = {
 };
 
 export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = currentWindow();
   const { winId, ownerHost, view } = props;
@@ -541,7 +550,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
       titleBar: {
         style: 'hidden',
         height: headerHeight,
-        controlsOffset: { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) },
+        controlsOffset: mac ? { x: 16, y: Math.max(8, Math.round(headerHeight / 2 - 7)) } : null,
       },
     });
   });
@@ -656,7 +665,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
       safeBindDesktopKeymap(
         binding.keystroke,
         () => {
-          if (!untracked(miniFocused) || untracked(desktopShortcutCaptureActive)) return;
+          if (!untracked(miniFocused)) return;
           if (binding.doublePress) {
             const now = Date.now();
             const second = now - lastAbortEscapeAt <= DESKTOP_ABORT_ESCAPE_WINDOW_MS;
@@ -768,7 +777,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
             gap: 8,
             backgroundColor: 'transparent',
             paddingLeft: mac ? Math.ceil(78 / desktopState.zoomFactor()) : 12,
-            paddingRight: mac ? 10 : 0,
+            paddingRight: mac ? 10 : titleBarRightInset() + 8,
           }}
         >
           <View
@@ -845,11 +854,6 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
             >
               <Icon name="external-link" size={14} color={p().mutedForeground} />
             </Button>
-            <DesktopWindowsWindowControls
-              visible
-              height={DESKTOP_GEOMETRY.headerHeight}
-              testID="desktop-mini-chat-window-controls"
-            />
           </View>
         </View>
       </View>

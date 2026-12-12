@@ -1,3 +1,4 @@
+import { shake } from 'radashi';
 import type { NotificationLanguage, NotificationStatus } from './notification-core';
 
 export type DesktopNotificationPermission = 'default' | 'granted' | 'denied' | 'unavailable';
@@ -39,6 +40,7 @@ export interface DesktopNotificationControllerDeps {
   findOwnerWindow: (connectionId: string, options: { localOnly: boolean }) => string | null;
   show: (options: DesktopNotificationShowOptions) => Promise<boolean>;
   openTarget: (route: DesktopNotificationRoute) => void;
+  onEnabled?: () => void;
   setBadge?: (count: number) => Promise<void> | void;
   now?: () => number;
 }
@@ -98,17 +100,17 @@ export function normalizeDesktopNotificationPayload(raw: unknown): DesktopNotifi
   const requireHidden = typeof requireHiddenRaw === 'boolean' ? requireHiddenRaw : undefined;
   const desktopNotificationDelivered = nested.desktopNotificationDelivered === true;
 
-  return {
+  return shake({
     title,
     body,
-    ...(tag ? { tag } : {}),
-    ...(kind ? { kind } : {}),
-    ...(sessionId ? { sessionId } : {}),
-    ...(assistantID ? { assistantID } : {}),
-    ...(directory ? { directory } : {}),
-    ...(requireHidden !== undefined ? { requireHidden } : {}),
-    ...(desktopNotificationDelivered ? { desktopNotificationDelivered } : {}),
-  };
+    tag: tag || undefined,
+    kind: kind || undefined,
+    sessionId: sessionId || undefined,
+    assistantID: assistantID || undefined,
+    directory: directory || undefined,
+    requireHidden,
+    desktopNotificationDelivered: desktopNotificationDelivered || undefined,
+  });
 }
 
 /** Matches Electron's `nativeNotificationIdentity` for cross-window & dual-channel dedupe. */
@@ -216,6 +218,7 @@ export function createDesktopNotificationController(deps: DesktopNotificationCon
   return {
     setHostSettings(connectionId: string, next: DesktopHostNotificationSettings) {
       hostSettings.set(connectionId, { enabled: next.enabled, mode: next.mode });
+      if (next.enabled) deps.onEnabled?.();
     },
     getHostSettings(connectionId: string): DesktopHostNotificationSettings | undefined {
       return hostSettings.get(connectionId);

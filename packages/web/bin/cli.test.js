@@ -214,8 +214,10 @@ describe('cli args', () => {
     expect(resolveServeRuntime({})).toBe('web');
 
     const { assertServeRelayHostAllowed } = await import('./lib/commands-serve.js');
-    expect(() => assertServeRelayHostAllowed('web', { relayHost: true })).toThrow(/ssh-remote/);
-    expect(() => assertServeRelayHostAllowed('ssh-remote', { relayHost: true })).not.toThrow();
+    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, {})).not.toThrow();
+    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, { YURI_DEV: '1' })).toThrow(/development/i);
+    expect(() => assertServeRelayHostAllowed('web', { relayHost: true }, { NODE_ENV: 'development' })).toThrow(/development/i);
+    expect(() => assertServeRelayHostAllowed('ssh-remote', { relayHost: true }, {})).not.toThrow();
 
     await withTempYuriDataDir(async (dir) => {
       applyRelayHostOptIn({ relayHost: true });
@@ -874,6 +876,54 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
         ]);
       } finally {
         await server.close();
+      }
+    });
+  });
+
+  it('connect-url --relay enables the private relay on the running instance before emitting the pairing link', async () => {
+    await withTempYuriDataDir(async () => {
+      const { createConnectUrlCommand } = await import('./lib/commands-connect-url.js');
+      const enableCalls = [];
+      const server = createServer((req, res) => {
+        if (req.url === '/api/system/info') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ runtime: 'web', pid: process.pid }));
+          return;
+        }
+        if (req.url === '/api/yuri/relay/enable' && req.method === 'POST') {
+          enableCalls.push(req.url);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ enabled: true, hostAllowed: true, state: 'connecting' }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      fs.writeFileSync(await getPidFilePath(port), String(process.pid));
+      fs.writeFileSync(await getInstanceFilePath(port), JSON.stringify({ port, host: '127.0.0.1' }, null, 2));
+
+      try {
+        const connectUrl = createConnectUrlCommand({
+          serveCommand: async () => {
+            throw new Error('should not auto-start when already running');
+          },
+        });
+        const output = await captureStdout(() => connectUrl({
+          port,
+          host: '127.0.0.1',
+          relay: true,
+          json: true,
+        }));
+        const payload = JSON.parse(output);
+        expect(enableCalls).toEqual(['/api/yuri/relay/enable']);
+        expect(payload.connectUrl).toMatch(/^yuri:\/\/connect\?v=2&p=/);
+        expect(payload.candidates).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: 'relay' }),
+        ]));
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
       }
     });
   });

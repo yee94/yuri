@@ -98,6 +98,9 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   precondition(result.json["enabledPluginCount"] as? Int == 2 && Set(result.json.keys) == ["apps", "enabledPluginCount"])
   let withExts = try GuiPluginAppCatalog(catalog([app], 2).merging(["fileExtensions":["eficy", "report.json"]]) { _,b in b }, intent:full)
   precondition((withExts.json["fileExtensions"] as? [String]) == ["eficy", "report.json"] && Set(withExts.json.keys) == ["apps", "enabledPluginCount", "fileExtensions"])
+  let icons = [["providerID":"custom", "dark":"night", "light":"day"]]
+  let withIcons = try GuiPluginAppCatalog(catalog([app], 1).merging(["providerIcons":icons]) { _,b in b }, intent:full)
+  precondition((withIcons.json["providerIcons"] as? [[String:String]]) == icons)
   _ = try GuiPluginAppCatalog(catalog([], 9007199254740991 as Int64), intent:inventory)
   let malformedCatalogs = [catalog([app, app], 2), catalog([app], 0), catalog([], true), catalog([], 0.5),
    catalog([], -1), catalog([], 9007199254740992 as Int64), catalog([app.merging(["extra":true]) { a,_ in a }], 1),
@@ -262,7 +265,7 @@ it.skipIf(process.platform !== 'darwin')('typechecks isolated WKWebView and regi
     writeFileSync(stub, '@MainActor public final class NshAppView { public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {}; public func send(_ name: String, _ data: Any? = nil) {} }');
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios26.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temporary, 'NativeShell.swiftmodule')]);
-    run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, '../mobile/ios/App/App/YuriViewExportRenderer.swift')]);
+    run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck', ...['RuntimeHostScope.swift', 'ResourceWebPreviewBridge.swift', 'ResourceWebPreviewView.swift', 'GuiPluginPreviewBridge.swift', 'GuiNetworkWire.swift', 'GuiNetworkGateway.swift', 'GuiNetworkLease.swift', 'GuiPluginDeviceBridge.swift', 'GuiPluginResourceResolver.swift'].map(file => path.join(root, 'ios', file)), path.join(root, 'ios/YuriViewExportRenderer.swift')]);
     const source = readFileSync(path.join(root, 'ios/GuiPluginPreviewBridge.swift'), 'utf8');
     expect(source).not.toMatch(/URLSession|RelayTunnel\s*\(|evaluateJavaScript\(|localStorage|Authorization|websiteDataStore\s*=\s*\.default\(\)|WKWebsiteDataStore\.default\(\)/);
     expect(source).toContain('WKWebsiteDataStore.nonPersistent()');

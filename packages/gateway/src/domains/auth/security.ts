@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import net from 'node:net';
 
 /**
@@ -67,12 +68,9 @@ export function isRequestOriginAllowed(request: Request, publicOrigin?: unknown)
   if (!origin) return false;
   if (PACKAGED_CLIENT_ORIGINS.has(origin)) return true;
 
-  let normalized: string;
-  try {
-    normalized = new URL(origin).origin;
-  } catch {
-    return false;
-  }
+  const parsedOrigin = guard(() => new URL(origin).origin);
+  if (parsedOrigin === undefined) return false;
+  const normalized = parsedOrigin;
 
   const allowed = new Set<string>();
   const current = requestOrigin(request);
@@ -134,10 +132,8 @@ const isPrivateAddress = (host: string): boolean => {
  */
 export function isSafePublicHttpsUrl(value: string): boolean {
   if (hasCrlf(value)) return false;
-  try {
+  return guard(() => {
     const url = new URL(value);
     return url.protocol === 'https:' && !url.username && !url.password && !isPrivateAddress(url.hostname);
-  } catch {
-    return false;
-  }
+  }) ?? false;
 }

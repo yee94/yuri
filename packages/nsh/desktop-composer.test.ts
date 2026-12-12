@@ -234,6 +234,7 @@ function makeScope(overrides: Partial<ReferenceScope> = {}): ReferenceScope {
 }
 
 function createFixture(opts?: {
+  nextPrompt?: { text: () => string };
   initialText?: string;
   commands?: Row[];
   loadCommands?: () => Promise<void>;
@@ -391,6 +392,7 @@ function createFixture(opts?: {
     send,
     inputRef: () => ({ focus: inputFocus, setSelection: inputSetSelection }) as never,
     onBeforeSend: beforeSend,
+    nextPrompt: opts?.nextPrompt,
     onCycleAgent: cycleAgent,
     actions,
     onToast: (message, kind) => toasts.push({ message, kind }),
@@ -558,20 +560,25 @@ describe('Desktop Composer `/` Slash Commands', () => {
   it('inserts argument-taking commands (`/btw`, magic commands, host commands) on selection and routes manual submit cleanly', async () => {
     const fx = createFixture();
 
-    // 1. `/btw` selection inserts `/btw ` and keeps focus; submitting `/btw why?` calls actions.btw
+    // 1. `/btw` Enter opens the side conversation at once; Tab only inserts; `/btw why?` carries the question
     fx.controller.handleChange('/bt');
     const btwRow = fx.controller.slashRows().find(r => r.command.name === 'btw');
     expect(btwRow).toBeDefined();
     expect(fx.controller.selectSlashCommand(btwRow!, true)).toBe(true);
+    expect(fx.docSig().text).toBe('');
+    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
+
+    fx.controller.handleChange('/bt');
+    expect(fx.controller.selectSlashCommand(fx.controller.slashRows().find(r => r.command.name === 'btw')!, false)).toBe(true);
     expect(fx.docSig().text).toBe('/btw ');
-    expect(fx.actions.btw).not.toHaveBeenCalled();
+    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
     expect(fx.inputFocus).toHaveBeenCalled();
 
     fx.controller.handleChange('/btw why did this fail?');
     expect(fx.controller.isBtwDraft()).toBe(true);
     expect(await fx.controller.submit()).toBe(true);
-    expect(fx.actions.btw).toHaveBeenCalledTimes(1);
-    expect((fx.actions.btw as ReturnType<typeof vi.fn>).mock.calls[0][0].argument).toBe('why did this fail?');
+    expect(fx.actions.btw).toHaveBeenCalledTimes(2);
+    expect((fx.actions.btw as ReturnType<typeof vi.fn>).mock.calls[1][0].argument).toBe('why did this fail?');
 
     // 2. Host command `/deploy` inserts `/deploy ` and manual submit passes to `send`
     fx.controller.handleChange('/dep');
@@ -870,7 +877,7 @@ describe('Desktop Composer `!` Shell Mode', () => {
 });
 
 describe('Desktop Composer Liquid Glass Styling', () => {
-  it('uses native macOS Liquid Glass (`desktopGlassPopoverStyle`) without opaque backgrounds or wireframe borders', () => {
+  it('uses native macOS Liquid Glass with a transparent background and a hairline border in light mode', () => {
     mockRuntime.appearance.os = 'macos';
     mockRuntime.appearance.scheme = 'dark';
     const darkGlass = desktopComposerPopupSurfaceStyle();
@@ -881,9 +888,9 @@ describe('Desktop Composer Liquid Glass Styling', () => {
 
     mockRuntime.appearance.scheme = 'light';
     const lightGlass = desktopComposerPopupSurfaceStyle();
-    expect(lightGlass.glassEffect).toBe('regular');
+    expect(lightGlass.glassEffect).toBe('clear');
     expect(lightGlass.backgroundColor).toBe('transparent');
-    expect(lightGlass.borderWidth).toBe(0);
+    expect(lightGlass.borderWidth).toBe(0.5);
 
     // Shell mode composer accent style toggles cleanly
     expect(desktopComposerShellAccentStyle(false)).toEqual({});
@@ -909,6 +916,27 @@ describe('Desktop Composer Liquid Glass Styling', () => {
 });
 
 describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () => {
+  it('retains the placeholder across focus and Escape, only accepting Tab on an empty draft', () => {
+    const text = signal('Run tests');
+    const fx = createFixture({ nextPrompt: { text } });
+    fx.controller.handleFocus();
+    expect(mockRuntime.pressKeymap('escape')).toBe(false);
+    fx.controller.handleBlur();
+    fx.controller.handleFocus();
+    fx.controller.handleChange('mine');
+    expect(mockRuntime.pressKeymap('tab')).toBe(true);
+    expect(fx.docSig().text).toBe('mine');
+    expect(fx.cycleAgent).toHaveBeenCalledWith(1);
+    fx.controller.handleChange('');
+    expect(mockRuntime.pressKeymap('shift+tab')).toBe(true);
+    expect(fx.cycleAgent).toHaveBeenCalledWith(-1);
+    expect(mockRuntime.pressKeymap('tab')).toBe(true);
+    expect(fx.docSig().text).toBe('Run tests');
+    expect(fx.inputSetSelection).toHaveBeenCalledWith(9);
+    expect(fx.cycleAgent).toHaveBeenCalledTimes(2);
+    expect(fx.send).not.toHaveBeenCalled();
+  });
+
   it('binds up/down/enter/tab/escape via keymap.bind without intercepting Backspace or typing keys', () => {
     const draftSig = mockRuntime.nsh.signal('');
     const revSig = mockRuntime.nsh.signal(0);

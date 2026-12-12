@@ -96,7 +96,7 @@ struct GuiPluginAppCatalog {
     let json: [String: Any]
 
     init(_ args: [String: Any], intent: GuiPluginPreviewIntent) throws {
-        let keysSet = Set(args.keys)
+        let keysSet = Set(args.keys).subtracting(["providerIcons"])
         guard intent.isCatalog,
               keysSet == ["name", "expectedHost", "apps", "enabledPluginCount"]
                 || keysSet == ["name", "expectedHost", "apps", "enabledPluginCount", "fileExtensions"],
@@ -117,6 +117,11 @@ struct GuiPluginAppCatalog {
         }
         guard plugins.count <= enabled else { throw GuiPluginPreviewFailure.invalid }
         var result: [String: Any] = ["apps": apps, "enabledPluginCount": enabled]
+        if let raw = args["providerIcons"] {
+            guard !intent.inventoryOnly, enabled > 0, let icons = raw as? [[String: String]], icons.count <= 64,
+                  try JSONSerialization.data(withJSONObject: icons).count <= 384 * 1024 else { throw GuiPluginPreviewFailure.invalid }
+            result["providerIcons"] = icons
+        }
         if let rawExtensions = args["fileExtensions"] {
             guard let extensions = rawExtensions as? [String], extensions.count <= 512,
                   !intent.inventoryOnly || extensions.isEmpty,
@@ -402,6 +407,8 @@ struct GuiPluginPreviewResponse {
     private let directory: URL
     private var responses: [Key: GuiPluginPreviewResponse] = [:]
     private var validatedAt: [Key: Date] = [:]
+    private var validatedEpoch: [Key: Int] = [:]
+    private var refreshEpoch: Int = 0
     private let revalidateAfter: TimeInterval = 30
     private let maxInventoryBytes = 1024 * 1024
 
@@ -442,16 +449,24 @@ struct GuiPluginPreviewResponse {
     /// Ephemeral catalog WebViews and empty-inventory file checks tear down before background
     /// revalidation finishes; refresh those synchronously when the revalidation window is open.
     func shouldRevalidateSynchronously(_ key: Key, hit: GuiPluginPreviewResponse, isCatalog: Bool, now: Date = Date()) -> Bool {
+        if refreshEpoch > 0 && (validatedEpoch[key] ?? 0) < refreshEpoch { return true }
         guard shouldRevalidate(key, now: now) else { return false }
         if isCatalog { return true }
         if case .inventory = key { return Self.activeGuiCount(hit.data) == 0 }
         return false
     }
 
+    /// Forces the next read of every cached entry to revalidate synchronously while keeping persisted code intact.
+    func invalidateFreshness() {
+        refreshEpoch += 1
+        validatedAt.removeAll()
+    }
+
     /// Stores the authoritative response and reports whether a served value changed.
     @discardableResult func store(_ key: Key, _ response: GuiPluginPreviewResponse, now: Date = Date()) -> Bool {
         let previous = responses[key]
         validatedAt[key] = now
+        validatedEpoch[key] = refreshEpoch
         guard response.status == 200 else {
             responses.removeValue(forKey: key)
             if case .inventory(let scope) = key { try? FileManager.default.removeItem(at: fileURL(for: scope)) }
@@ -476,7 +491,7 @@ struct GuiPluginPreviewResponse {
         return previous.data != next.data || previous.headers != next.headers
     }
 
-    func clear() { responses.removeAll(); validatedAt.removeAll() }
+    func clear() { responses.removeAll(); validatedAt.removeAll(); validatedEpoch.removeAll() }
 
     private static func inventoryResponse(_ data: Data) -> GuiPluginPreviewResponse {
         GuiPluginPreviewResponse(status: 200, mime: "application/json; charset=utf-8", data: data)
@@ -1155,6 +1170,19 @@ import Network
             await ownership.waitClosed(ticket)
         }
     }
+    func refresh(_ input: Any?) throws {
+        guard let args = input as? [String: Any], Set(args.keys) == ["expectedHost"] else { throw GuiPluginPreviewFailure.invalid }
+        let expectedHost = try RuntimeHostScope(args["expectedHost"])
+        let captured = try capture(expectedHost, nil, nil)
+        guard captured.expectedHost == expectedHost, captured.isCurrent(expectedHost), captured.resource.isCurrent() else {
+            throw GuiPluginPreviewFailure.stale
+        }
+        hostHints.invalidate()
+        captured.responseCache?.invalidateFreshness()
+        if let active = ownership.active, active.intent.expectedHost == expectedHost, !active.intent.isCatalog {
+            surface?.refreshLive()
+        }
+    }
     private func terminate(_ ticket: GuiPluginPreviewOwnership.Ticket, result: Result<Any?, Error>, animated: Bool) {
         guard ownership.startClosing(ticket) else { return }
         deadline?.cancel(); deadline = nil
@@ -1514,6 +1542,13 @@ import Network
         try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
         return GuiPluginBundleCodeCache.materialize(pluginID: pluginID, cached: nil, response: fallback, cache: bundleCache) ?? fallback
     }
+    /// Triggers an in-place live plugin refresh for an active non-catalog surface.
+    func refreshLive() {
+        guard !stopped, !intent.isCatalog, current() else { return }
+        revalidations.values.forEach { $0.cancel() }
+        revalidations.removeAll()
+        web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", arguments: [:], in: nil, in: .page, completionHandler: nil)
+    }
     /// Background check after a cache hit; a changed answer refreshes the live document in place.
     private func revalidate(_ request: GuiPluginPreviewRequest, key: GuiPluginResponseCache.Key, generation: UUID) {
         guard revalidations[key] == nil else { return }
@@ -1750,6 +1785,9 @@ extension GuiPluginPreviewBridge {
         }
         app.handle("plugins.preview.close") { [weak self] input async throws -> Any? in
             guard let self else { throw GuiPluginPreviewFailure.unavailable }; try await self.close(input); return true
+        }
+        app.handle("plugins.preview.refresh") { [weak self] input async throws -> Any? in
+            guard let self else { throw GuiPluginPreviewFailure.unavailable }; try self.refresh(input); return true
         }
     }
 }

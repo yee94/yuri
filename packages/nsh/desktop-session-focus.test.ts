@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
+import * as radashi from 'radashi';
 import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -375,7 +376,7 @@ describe('Desktop NSH session switch composer focus', () => {
           };
         }
         if (id === './desktop-state') {
-          return {
+          const actions = {
             desktopCurrentDirectory: () => activeChat()?.directory || draftDirectory() || '/repo',
             desktopTerminalScopeKey: (chat: { id?: string } | null, dir: string) =>
               chat?.id ? `session:${chat.id}` : `draft:${dir || '.'}`,
@@ -397,6 +398,7 @@ describe('Desktop NSH session switch composer focus', () => {
             },
             useDesktopWindowState: () => ({ windowId: 'main' }),
           };
+          return { ...actions, useDesktopWindowActions: () => actions };
         }
         if (id === './desktop-theme') {
           return {
@@ -431,6 +433,7 @@ describe('Desktop NSH session switch composer focus', () => {
           };
         }
         if (id === './desktop-shortcuts') return shortcuts;
+        if (id === 'radashi') return radashi;
         throw new Error(`Unexpected desktop-terminal-dock require: ${id}`);
       },
       { exports: dockExports },

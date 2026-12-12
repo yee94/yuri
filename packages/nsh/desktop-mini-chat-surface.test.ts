@@ -136,6 +136,7 @@ describe('MiniChat surface: draft first send', () => {
       ...handoffs,
       props: { windowId: 'mini-1', onSessionCreated },
       ownerWindow: { windowId: 'main' },
+      remoteCreated: null,
       created,
       createdAt: 1,
       handoff,

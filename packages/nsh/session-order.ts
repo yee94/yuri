@@ -6,6 +6,14 @@ export const PINNED_SESSION_ORDER_SCOPE = '__pinned__';
 /** Shared persistent scope for active task-view session ordering across desktop, mobile, and web. */
 export const TASK_SESSION_ORDER_SCOPE = '__tasks__';
 
+export function remoteOrderScopeKey(project: { path: string; id: string }): string {
+  return project.path.replace(/\\/g, '/').replace(/\/+$/, '') || project.id;
+}
+
+export function effectiveRemoteOrder(summary: SessionOrderSnapshot | null, override?: SessionOrderSnapshot): SessionOrderSnapshot | null {
+  return override && override.revision >= (summary?.revision ?? 0) ? override : summary;
+}
+
 export type SessionOrderSnapshot = {
   revision: number;
   sessionOrderByScope: Record<string, string[]>;
@@ -95,32 +103,96 @@ export function orderScopedSessions<T extends OrderableSession>(
   getActivity: (item: T) => number = sessionActivityAt,
   options?: { preserveNaturalOrder?: boolean },
 ): T[] {
-  const natural = options?.preserveNaturalOrder
-    ? [...sessions]
-    : [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  let natural: T[];
+  if (options?.preserveNaturalOrder || sessions.length <= 1) {
+    natural = [...sessions];
+  } else {
+    let alreadySorted = true;
+    let prevAct = getActivity(sessions[0]!);
+    for (let i = 1; i < sessions.length; i++) {
+      const act = getActivity(sessions[i]!);
+      if (act > prevAct) {
+        alreadySorted = false;
+        break;
+      }
+      prevAct = act;
+    }
+    natural = alreadySorted
+      ? [...sessions]
+      : [...sessions].sort((a, b) => getActivity(b) - getActivity(a));
+  }
   const saved = snapshot?.sessionOrderByScope[scopeKey];
   if (!saved || saved.length === 0) return natural;
 
-  const savedRank = new Map(saved.map((id, i) => [id, i]));
-  const baseOrder = [...natural].sort(
-    (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
-  );
+  let baseOrder: T[];
+  const byId = new Map<string, T>();
+  let uniqueIds = true;
+  for (let i = 0; i < natural.length; i++) {
+    const item = natural[i]!;
+    if (byId.has(item.id)) {
+      uniqueIds = false;
+      break;
+    }
+    byId.set(item.id, item);
+  }
+  if (uniqueIds) {
+    baseOrder = [];
+    for (let i = 0; i < saved.length; i++) {
+      const id = saved[i]!;
+      const item = byId.get(id);
+      if (item !== undefined) {
+        baseOrder.push(item);
+        byId.delete(id);
+      }
+    }
+    if (byId.size > 0) {
+      for (let i = 0; i < natural.length; i++) {
+        const item = natural[i]!;
+        if (byId.has(item.id)) baseOrder.push(item);
+      }
+    }
+  } else {
+    const savedRank = new Map(saved.map((id, i) => [id, i]));
+    baseOrder = [...natural].sort(
+      (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
+    );
+  }
   const savedActivity = snapshot?.sessionOrderActivityByScope[scopeKey];
   if (!savedActivity) return baseOrder;
 
-  const isBumped = (item: T): boolean => {
-    const baseline = savedActivity[item.id];
-    if (baseline === undefined) return !savedRank.has(item.id);
-    return getActivity(item) > baseline;
-  };
+  let savedSet: Set<string> | null = null;
+  let maxSavedBaseline = 0;
+  for (const ts of Object.values(savedActivity)) {
+    if (ts > maxSavedBaseline) maxSavedBaseline = ts;
+  }
 
   const bumped: T[] = [];
-  const stable: T[] = [];
-  for (const item of baseOrder) {
-    if (isBumped(item)) bumped.push(item);
-    else stable.push(item);
+  const savedStable: T[] = [];
+  const unseenUnbumped: T[] = [];
+  for (let i = 0; i < baseOrder.length; i++) {
+    const item = baseOrder[i]!;
+    const baseline = savedActivity[item.id];
+    if (baseline !== undefined) {
+      if (getActivity(item) > baseline) bumped.push(item);
+      else savedStable.push(item);
+      continue;
+    }
+    if (!savedSet) savedSet = new Set(saved);
+    if (savedSet.has(item.id)) {
+      savedStable.push(item);
+      continue;
+    }
+    // Only promote an unseen session above manual order if its activity is genuinely newer than
+    // the recorded manual-order baseline. Older sessions loaded asynchronously (e.g. remote SSH
+    // hosts connecting after local tasks were ordered) merge by activity among stable rows.
+    if (maxSavedBaseline > 0 && getActivity(item) > maxSavedBaseline) {
+      bumped.push(item);
+    } else {
+      unseenUnbumped.push(item);
+    }
   }
-  if (bumped.length === 0) return baseOrder;
+
+  if (bumped.length === 0 && unseenUnbumped.length === 0) return baseOrder;
 
   const baseIndex = new Map(baseOrder.map((item, i) => [item.id, i]));
   bumped.sort((left, right) => {
@@ -128,7 +200,41 @@ export function orderScopedSessions<T extends OrderableSession>(
     if (activityDelta !== 0) return activityDelta;
     return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
   });
-  return [...bumped, ...stable];
+
+  if (unseenUnbumped.length === 0) {
+    return [...bumped, ...savedStable];
+  }
+
+  unseenUnbumped.sort((left, right) => {
+    const activityDelta = getActivity(right) - getActivity(left);
+    if (activityDelta !== 0) return activityDelta;
+    return (baseIndex.get(left.id) ?? 0) - (baseIndex.get(right.id) ?? 0);
+  });
+
+  // Merge unseen older sessions into savedStable using suffix-max baselines so an older
+  // remote session never jumps above a newer saved row (or a row manually dragged above it),
+  // while preserving savedStable's exact manual relative order.
+  const suffixMax = new Array<number>(savedStable.length);
+  for (let i = savedStable.length - 1; i >= 0; i--) {
+    const item = savedStable[i]!;
+    const stamp = savedActivity[item.id] ?? getActivity(item);
+    suffixMax[i] = i + 1 < savedStable.length ? Math.max(stamp, suffixMax[i + 1]!) : stamp;
+  }
+  const mergedStable: T[] = [];
+  let sIdx = 0;
+  let uIdx = 0;
+  while (sIdx < savedStable.length && uIdx < unseenUnbumped.length) {
+    const unseenItem = unseenUnbumped[uIdx]!;
+    if (getActivity(unseenItem) > suffixMax[sIdx]!) {
+      mergedStable.push(unseenItem);
+      uIdx++;
+    } else {
+      mergedStable.push(savedStable[sIdx++]!);
+    }
+  }
+  while (sIdx < savedStable.length) mergedStable.push(savedStable[sIdx++]!);
+  while (uIdx < unseenUnbumped.length) mergedStable.push(unseenUnbumped[uIdx++]!);
+  return [...bumped, ...mergedStable];
 }
 
 /**
@@ -158,7 +264,8 @@ export function buildSessionReorderMutation(input: {
 } | null {
   const { snapshot, scopeKey, visibleIds, allScopeIds, activityById, activeId, overId } = input;
   if (!scopeKey || activeId === overId) return null;
-  const nextVisible = [...visibleIds];
+  const nextVisible = [...new Set(visibleIds)];
+  const visible = [...nextVisible];
   const from = nextVisible.indexOf(activeId);
   const to = nextVisible.indexOf(overId);
   if (from < 0 || to < 0 || from === to) return null;
@@ -166,24 +273,31 @@ export function buildSessionReorderMutation(input: {
   nextVisible.splice(from, 1);
   nextVisible.splice(to, 0, activeId);
 
-  const seen = new Set(nextVisible);
-  const hidden: string[] = [];
   const previousOrder = snapshot?.sessionOrderByScope[scopeKey] ?? [];
-  for (const id of previousOrder) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      hidden.push(id);
+  const savedIds = new Set(previousOrder.length ? previousOrder : allScopeIds);
+  const visibleSet = new Set(visible);
+  const order: string[] = [];
+  let slot = 0;
+  // Fill only visible slots. Newly loaded rows occupy their current visual positions
+  // alongside the ranked rows, even if another host has not finished loading.
+  for (const id of savedIds) {
+    if (!visibleSet.has(id)) {
+      order.push(id);
+      continue;
     }
+    while (slot < visible.length && !savedIds.has(visible[slot]!)) order.push(nextVisible[slot++]!);
+    order.push(nextVisible[slot++]!);
   }
+  while (slot < nextVisible.length) order.push(nextVisible[slot++]!);
   for (const id of allScopeIds) {
-    if (!seen.has(id)) {
-      seen.add(id);
-      hidden.push(id);
+    if (!savedIds.has(id) && !visibleSet.has(id)) {
+      savedIds.add(id);
+      order.push(id);
     }
   }
-
-  const order = [...nextVisible, ...hidden];
-  const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : { ...activityById };
+  const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : {
+    ...snapshot?.sessionOrderActivityByScope[scopeKey], ...activityById,
+  };
   const optimistic: SessionOrderSnapshot = {
     revision: snapshot?.revision ?? 0,
     sessionOrderByScope: {

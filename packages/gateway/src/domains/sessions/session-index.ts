@@ -150,7 +150,7 @@ const initializeSchema = (db: SqliteDb) => {
       ['pinned_at', 'INTEGER'], ['model_json', 'TEXT'], ['model_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
       ['model_sequence', 'INTEGER'], ['worktree_json', 'TEXT'], ['workspace_id', 'TEXT'], ['project_id', 'TEXT'],
     ]);
-    addColumns('runtime_directory', [['partial', 'INTEGER NOT NULL DEFAULT 0']]);
+    addColumns('runtime_directory', [['partial', 'INTEGER NOT NULL DEFAULT 0'], ['next_cursor', 'TEXT']]);
     db.prepare('INSERT OR REPLACE INTO session_index_meta(key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
   });
 };
@@ -246,11 +246,18 @@ export const createSessionIndex = ({
     ).run(key, directory, now());
   };
 
-  const trim = (key: string, directory: string) => db.prepare(
-    `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
-       SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
-       ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?)`,
-  ).run(key, directory, key, directory, MAX_ROOT_SESSIONS);
+  const trim = (key: string, directory: string) => {
+    const res = db.prepare(
+      `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
+         SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
+         ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?)`,
+    ).run(key, directory, key, directory, MAX_ROOT_SESSIONS);
+    if (res.changes > 0) {
+      db.prepare('UPDATE runtime_directory SET has_more = 1, next_cursor = NULL WHERE runtime_key = ? AND directory = ?')
+        .run(key, directory);
+    }
+    return res;
+  };
 
   /** Merge symlink aliases onto the physical directory; any failure rolls the whole conversion back. */
   const reconcileAliases = (key: string) => {
@@ -283,7 +290,7 @@ export const createSessionIndex = ({
         for (const row of merged.values()) insertRow(key, { ...row, directory: target });
         trim(key, target);
         db.prepare('UPDATE OR REPLACE session_child SET directory = ? WHERE runtime_key = ? AND directory = ?').run(target, key, source);
-        db.prepare('UPDATE runtime_directory SET has_more = 1, last_full_synced_at = 0 WHERE runtime_key = ? AND directory = ?').run(key, target);
+        db.prepare('UPDATE runtime_directory SET has_more = 1, next_cursor = NULL, last_full_synced_at = 0 WHERE runtime_key = ? AND directory = ?').run(key, target);
         db.prepare('DELETE FROM runtime_directory WHERE runtime_key = ? AND directory = ?').run(key, source);
       }
     });
@@ -477,6 +484,7 @@ export const createSessionIndex = ({
     ).all<Json>(key).filter((entry) => !isAssistantWorkspace(entry.directory as string)).map((entry) => ({
       directory: entry.directory as string,
       cursor: entry.cursor ?? null,
+      nextCursor: typeof entry.next_cursor === 'string' && entry.next_cursor ? entry.next_cursor : null,
       hasMore: Boolean(entry.has_more),
       partial: Boolean(entry.partial),
       lastSyncedAt: entry.last_synced_at as number,
@@ -545,7 +553,7 @@ export const createSessionIndex = ({
     let active: Json[] = [];
     for (let page = 0; page < SCAN_PAGE_BUDGET; page += 1) {
       const result: { data: Json[]; next: string | null } = await listPage(
-        { directory, limit: String(MAX_ROOT_SESSIONS), ...(cursor ? { cursor } : {}) });
+        { directory, parentID: 'null', order: 'desc', limit: String(MAX_ROOT_SESSIONS), ...(cursor ? { cursor } : {}) });
       for (const session of result.data) if (typeof session?.id === 'string') collected.set(session.id, session);
       active = await visible();
       cursor = result.next;
@@ -557,19 +565,24 @@ export const createSessionIndex = ({
     if (!exhausted && active.length < MAX_ROOT_SESSIONS) throw new Error('Directory scan incomplete; retaining prior session index');
     const rows = active.map((session) => toRow(session, directory)!)
       .sort((left, right) => right.activity_updated_at - left.activity_updated_at || right.session_id.localeCompare(left.session_id));
+    const hasMore = !exhausted || rows.length > MAX_ROOT_SESSIONS;
+    // Persist the upstream cursor only when no visible row fetched so far was truncated; otherwise
+    // keep nextCursor null so on-demand pagination never skips sessions between page boundaries.
+    const nextCursor = hasMore && !exhausted && rows.length === MAX_ROOT_SESSIONS ? cursor : null;
     db.transaction(() => {
-      reconcileDirectoryRows(key, directory, rows.slice(0, MAX_ROOT_SESSIONS), !exhausted || rows.length > MAX_ROOT_SESSIONS);
+      reconcileDirectoryRows(key, directory, rows.slice(0, MAX_ROOT_SESSIONS), hasMore, nextCursor);
     });
     return 'completed';
   };
 
-  const reconcileDirectoryRows = (key: string, directory: string, rows: SummaryRow[], hasMore: boolean) => {
+  const reconcileDirectoryRows = (key: string, directory: string, rows: SummaryRow[], hasMore: boolean, nextCursor: string | null = null) => {
     const previous = new Map(rowsFor(key, directory).map((row) => [row.session_id, row]));
-    db.prepare(`INSERT INTO runtime_directory(runtime_key, directory, has_more, last_synced_at, last_full_synced_at, last_accessed_at, partial)
-      VALUES (?, ?, ?, ?, ?, ?, 0)
-      ON CONFLICT(runtime_key, directory) DO UPDATE SET has_more = excluded.has_more, last_synced_at = excluded.last_synced_at,
+    const persistedCursor = hasMore ? nextCursor : null;
+    db.prepare(`INSERT INTO runtime_directory(runtime_key, directory, has_more, next_cursor, last_synced_at, last_full_synced_at, last_accessed_at, partial)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+      ON CONFLICT(runtime_key, directory) DO UPDATE SET has_more = excluded.has_more, next_cursor = excluded.next_cursor, last_synced_at = excluded.last_synced_at,
         last_full_synced_at = excluded.last_full_synced_at, last_accessed_at = excluded.last_accessed_at, partial = 0
-    `).run(key, directory, hasMore ? 1 : 0, now(), now(), now());
+    `).run(key, directory, hasMore ? 1 : 0, persistedCursor, now(), now(), now());
     db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?').run(key, directory);
     for (const row of rows) {
       if (isBlockedByMove(key, row.session_id, directory, row.updated_at)) continue;
@@ -980,6 +993,7 @@ export const SessionIndexServiceLive = Layer.effect(
 );
 
 const CHECKOUT_CACHE_TTL_MS = 15_000;
+const CHECKOUT_CACHE_MAX_ENTRIES = 2048;
 
 /** Git HEAD of indexed local directories; bounded async reads shared through a 15s cache. */
 export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) => {
@@ -1022,7 +1036,7 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
         if (!lookup || lookup.until <= now()) {
           lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: readCheckout(entry.directory).catch(() => undefined) };
           cache.set(entry.directory, lookup);
-          if (cache.size > 512) cache.delete(cache.keys().next().value!);
+          if (cache.size > CHECKOUT_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
         }
         const checkout = await lookup.value;
         if (checkout) directories[index] = { ...entry, checkout };
@@ -1076,7 +1090,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return { ...snapshot, directories, pinnedSessionIds: pinned };
   };
 
-  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string }> } | null = null;
+  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
 
   const buildListBody = async (snapshot: Json, status: number, extra: Json = {}): Promise<{ status: number; bodyText: string }> => {
     let projected: Json;
@@ -1097,22 +1111,27 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     });
   };
 
-  router.get(base, route(async () => {
+  router.get(base, route(async (ctx) => {
     const snapshot = index.snapshot();
     const rev = typeof snapshot.revision === 'number' ? snapshot.revision : -1;
     let flight = inFlightGet;
     if (!flight || flight.revision !== rev) {
-      const promise = buildListBody(snapshot, 200, { available: true }).finally(() => {
-        if (inFlightGet?.promise === promise) inFlightGet = null;
-      });
+      const promise = buildListBody(snapshot, 200, { available: true })
+        .then((built) => (built.status === 200 ? { ...built, contentTag: sha256(built.bodyText).slice(0, 32) } : built))
+        .finally(() => {
+          if (inFlightGet?.promise === promise) inFlightGet = null;
+        });
       flight = { revision: rev, promise };
       inFlightGet = flight;
     }
     const built = await flight.promise;
-    return new Response(built.bodyText, {
-      status: built.status,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-    });
+    const headers = { 'content-type': 'application/json; charset=utf-8' };
+    if (!built.contentTag) return new Response(built.bodyText, { status: built.status, headers });
+    // The tag digests the exact projected body, so a match proves the client's copy is byte-identical.
+    if (ctx.query.get('contentTag') === built.contentTag) {
+      return new Response(JSON.stringify({ available: true, unchanged: true, contentTag: built.contentTag }), { status: 200, headers });
+    }
+    return new Response(`{"contentTag":${JSON.stringify(built.contentTag)},${built.bodyText.slice(1)}`, { status: built.status, headers });
   }));
   router.post(`${base}/sync`, bodyRoute((_ctx, body) => list(
     body.startup === true

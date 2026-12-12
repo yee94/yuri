@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 import { text, type Row } from './model';
 import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsPageActions, SettingsPluginIcon, SettingsRow, SettingsSpinner, settingsPageLifetime, settingsPalette, settingsType, type SettingsHeaderRegistration, type SettingsOperation } from './settings-controls';
 import { PLUGIN_WARNING_KEYS, pluginItemInfo, readNativePluginInventory, readNativePluginRegistry, reloadNativePlugins, updateNativePlugin, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
+import { notifyGuiPluginsChanged } from './gui-live-refresh';
 
 export function SettingsPluginRuntime(props: { item: Row; directory?: string; active?: boolean; disabled: boolean; registerHeader?: SettingsHeaderRegistration; headerActions: (reload: JSX.Element) => JSX.Element; onUpdated: (spec?: string) => void; onBusy: (value: boolean) => void }) {
   const isDesktop = () => platform?.desktop === true;
@@ -36,12 +37,13 @@ export function SettingsPluginRuntime(props: { item: Row; directory?: string; ac
   registryState.observeOperation(op => { if (op) void readRegistry(); });
 
   const runFlag = async (flag: 'reloading' | 'checking' | 'updating', work: (op: SettingsOperation) => Promise<void>) => { if (props.disabled || !current()) return; setS(flag, true); try { await state.perform(work); } finally { setS(flag, false); } };
-  const reload = () => runFlag('reloading', async op => { await reloadNativePlugins(op.request, op.current); if (op.current()) { state.notice.set(t('settings.plugins.page.toast.reloaded')); await snapshot(false, op); } });
+  const reload = () => runFlag('reloading', async op => { await reloadNativePlugins(op.request, op.current); if (op.current()) { notifyGuiPluginsChanged(op.scope); state.notice.set(t('settings.plugins.page.toast.reloaded')); await snapshot(false, op); } });
   const checkUpdates = () => info().isPackage ? runFlag('checking', async op => { await snapshot(true, op); await readRegistry(op, true); }) : Promise.resolve();
   const updatePackage = () => runFlag('updating', async op => {
     const meta = info(); if (!meta.target || !available()) return;
     const result = await updateNativePlugin(op.request, meta.target, text(props.item.id), currentRegistry(), directory, op.current);
     if (!(op.current() && current())) return;
+    notifyGuiPluginsChanged(op.scope);
     props.onUpdated(meta.rewrite || undefined);
     if (meta.rewrite) setS('registry', null);
     if (result.warning) state.error.set(result.warning); else state.notice.set(t('settings.plugins.update.toast.done', { name: text(props.item.spec) }));

@@ -11,7 +11,7 @@ import { text, type Connection, type Row } from './model';
 import { native } from './runtime';
 import { app, loadConnections, switchConnection } from './state';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSpinner, SettingsTextInput, SettingsToggleRow, settingsPageContent, settingsPageLifetime, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
+import { confirmSettingsAction, createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsErrorToast, SettingsPageActions, SettingsFeedback, SettingsField, SettingsGroup, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsSpinner, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsPageContent, settingsPageLifetime, settingsPalette, type SettingsHostOperation, type SettingsOperation } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { SettingsDefaults } from './settings-defaults';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -131,7 +131,7 @@ function SettingsConnections(props: SettingsCallbacks & { state: ReturnType<type
 export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; retention?: RetentionController; operationToken?: SettingsHostOperation | null }) {
   if (props.page === 'appearance' || props.page === 'chat') return <SettingsPreferences {...props} />;
   if (props.page === 'about') return <SettingsAbout target={props.target} active={props.active} />;
-  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} registerHeader={props.registerHeader} />;
+  if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />;
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsPageLifetime(pageActive, () => props.operationToken);
   const [s, setS] = createStore({ data: {} as Row, changes: {} as Row, prompt: '', initialPrompt: '', behaviorReadback: null as Row | null, voiceRevision: 0, voiceTestVersion: 0, recognitionReady: false, recognitionError: false, recognitionAttempt: 0 });
@@ -164,7 +164,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     const isCleanup = name === 'speech.stop' || name === 'speech.release';
     if (!isCleanup && !op?.current()) return Promise.reject(new Error('settings_operation_stale'));
     const key = isCleanup ? JSON.stringify([name, input.owner, input.revision]) : '';
-    const flight = native(name, input);
+    const payload = !isCleanup && platform.desktop && op?.scope ? { ...input, expectedHost: op.scope } : input;
+    const flight = native(name, payload);
     testerFlights.add(flight);
     void flight.then(() => { testerFlights.delete(flight); if (isCleanup) failedTesterCleanup.delete(key); }, () => { testerFlights.delete(flight); if (isCleanup) failedTesterCleanup.set(key, () => testerCall(op)(name, input)); });
     return flight;
@@ -289,7 +290,9 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
 
   const visibleFields = (defs: ReturnType<typeof settingsBasicFields>) => defs.filter(f => !f.managed && settingsBasicFieldVisible(f, s.data()));
   const fields = (defs: ReturnType<typeof settingsBasicFields>) => <Each of={visibleFields(defs)} key={f => f.key}>{(f, i) => {
-    const label = () => t(f().label ?? f().title), fieldAX = () => t(f().title), stacked = () => f().kind === 'multiline', desc = () => f().local ? t('settings.view.unavailable.description') : undefined;
+    const isCustomResponse = () => f().key === 'responseStyleCustomInstructions';
+    const label = () => isCustomResponse() ? t('settings.behavior.page.responseStyle.option.custom') : t(f().label ?? f().title);
+    const fieldAX = () => t(f().title), stacked = () => f().kind === 'multiline', desc = () => f().local ? t('settings.view.unavailable.description') : undefined;
     return <SettingsTarget id={settingsBasicTarget(props.page, f())} target={props.target} onReveal={reveal}>
       <If when={f().kind === 'boolean'}><SettingsToggleRow testID={`settings-basics-${f().key}`} label={label()} accessibilityLabel={fieldAX()} checked={s.data()[f().key] === true} separated={i() > 0} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
       <If when={f().kind !== 'boolean'}><SettingsRow label={label()} separated={i() > 0} layout={stacked() ? 'stacked' : 'inline'} description={desc()}>
@@ -307,7 +310,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
           />
         </If>
         <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>
-        <If when={!f().local && f().kind !== 'model' && !f().options}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} inputStyle={stacked() && props.page === 'behavior' ? { fontFamily: nativeChatTextStyle('code').fontFamily } : undefined} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !f().options && !(stacked() && props.page === 'behavior')}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !f().options && stacked() && props.page === 'behavior'}><View class="w-full" style={{ paddingTop: 4 }}><SettingsCodeEditor testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} placeholder={isCustomResponse() ? t('settings.behavior.page.responseStyle.customPlaceholder') : undefined} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} language="markdown" variant="inset" minRows={4} maxRows={9} maxHeight={200} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></View></If>
       </SettingsRow></If>
     </SettingsTarget>;
   }}</Each>;
@@ -328,10 +332,16 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'instances'}><SettingsConnections {...props} state={state} active={pageActive} onReveal={reveal} /></If>
     <If when={props.page === 'assistants'}><SettingsField layout="stacked"><SettingsActionButton label={t('mobile.tabs.assistant')} onPress={() => props.onAssistants?.()} /></SettingsField></If>
     <If when={props.page === 'behavior' && state.ready()}>
-      <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}><SettingsGroup label={t('settings.behavior.page.section.systemPrompt')} description={t('settings.behavior.page.warning.description', { path: '~/.config/opencode/AGENTS.md' })}>
-        <SettingsRow layout="stacked"><SettingsTextInput testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')} placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} inputStyle={{ fontFamily: nativeChatTextStyle('code').fontFamily }} multiline autoCapitalize="none" autoCorrect={false} value={s.prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) setS('prompt', next); }} /></SettingsRow>
+      <SettingsTarget id="behavior.system-prompt" target={props.target} onReveal={reveal}><SettingsGroup label={t('settings.behavior.page.section.systemPrompt')}>
+        <SettingsRow label="~/.config/opencode/AGENTS.md"><SettingsValue>Markdown</SettingsValue></SettingsRow>
+        <SettingsRow separated layout="flush"><SettingsCodeEditor testID="settings-behavior-prompt" accessibilityLabel={t('settings.behavior.page.section.systemPrompt')} placeholder={t('settings.behavior.page.field.systemPromptPlaceholder')} language="markdown" variant="flush" minRows={8} maxRows={16} maxHeight={340} value={s.prompt()} disabled={fieldsDisabled()} onChange={next => { if (!fieldsDisabled()) setS('prompt', next); }} /></SettingsRow>
       </SettingsGroup></SettingsTarget>
-      <SettingsGroup label={t('settings.behavior.page.section.responseStyle')} description={t('settings.behavior.page.responseStyle.tooltip')}>{fields(pageFields)}</SettingsGroup>
+      <SettingsGroup label={t('settings.behavior.page.section.responseStyle')}>{fields(pageFields)}</SettingsGroup>
+      <SettingsGroup label={t('settings.nsh.behavior.advancedPrompts')}>
+        <SettingsRow testID="settings-behavior-magic-prompts" label={t('settings.page.magicPrompts.title')} onLabelPress={() => props.onOpen({ page: 'magic-prompts' })}>
+          <Icon name="arrow-right-s" size={16} color={settingsPalette().chevron} />
+        </SettingsRow>
+      </SettingsGroup>
     </If>
     <If when={props.page === 'sessions' && state.ready()}><SettingsGroup label={t('settings.yuri.defaults.title')}>{fields(pageFields)}</SettingsGroup></If>
     <If when={props.page === 'voice' && state.ready()}>

@@ -69,7 +69,7 @@ beforeEach(() => {
     if (path === '/api/session/s?directory=%2Ffixture') return { id: 's' };
     if (path.startsWith('/api/session/s/message?')) return page();
     if (path.startsWith('/api/session/s/inbox?') || path.startsWith('/api/session/s/form?') || path === '/api/permission/request?directory=%2Ffixture') return [];
-    if (path === '/api/session/s/interrupt?directory=%2Ffixture' && method === 'POST') return null;
+    if ((path === '/api/session/s/interrupt?directory=%2Ffixture' || path === '/api/session/s/interrupt?directory=%2Ffixture&resume=true') && method === 'POST') return null;
     if (path === '/api/session/s/prompt?directory=%2Ffixture' && method === 'POST') return { id: body.id, sessionID: 's', type: 'user', payload: { text: body.text } };
     if (path === '/api/rpc/opencode.goal/get?location%5Bdirectory%5D=%2Ffixture' && method === 'POST') return { output: null };
     if (path === '/api/magic-prompts' && method === 'GET') return {};
@@ -433,6 +433,16 @@ it('same-Host foreground builds a new operation lane while preserving the Chat, 
   expect(chat.messageScope.generation).toBe(state.epoch()); expect(chat.messagesResolved()).toBe(true);
   await chat.stop(); expect(mutations().at(-1).expectedHost).toEqual(state.app.runtimeScope());
   expect(state.resumeChatOperations()).toBe(0);
+});
+
+it('a mounted send control observes admission reopening after a same-Host foreground', async () => {
+  const { chat } = await open(), { effect } = await import('nsh');
+  let enabled = false;
+  effect(() => { enabled = chat.canSend(); });
+  expect(enabled).toBe(true);
+  background(); expect(enabled).toBe(false);
+  foreground(); await ticks();
+  expect(chat.canSend()).toBe(true); expect(enabled).toBe(true);
 });
 
 it('an old preparation continuation cannot dispatch or clear the resumed lane, even with identical Host id', async () => {

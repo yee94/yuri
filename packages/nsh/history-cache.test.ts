@@ -546,3 +546,31 @@ it('coalesces a burst of page writes into one delayed disk record, and a flush c
     expect(await stored()).toEqual(['left']);
   } finally { vi.useRealTimers(); }
 });
+
+it('retainMemory populates memory only without disk writes, never overwrites existing entries, and respects retirement and settlement fences', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage), key = authorizationKey(), retiredKey = authorizationKey('host', 'retired');
+  const validation = { generation: 2, at: 1234 };
+  expect(cache.retainMemory(key, snapshot('prefetched'), () => false, validation)).toBe(false);
+  expect(cache.peek(key)).toBeUndefined();
+  expect(cache.retainMemory(key, snapshot('prefetched'), () => true, validation)).toBe(true);
+  expect(cache.peek(key)?.messages[0].id).toBe('prefetched');
+  expect(cache.validation(key)).toEqual(validation);
+  expect(storage.setItem).not.toHaveBeenCalled();
+
+  // Never overwrites an existing memory entry.
+  expect(cache.retainMemory(key, snapshot('overwrite'), () => true, { generation: 3, at: 5678 })).toBe(false);
+  expect(cache.peek(key)?.messages[0].id).toBe('prefetched');
+  expect(cache.validation(key)).toEqual(validation);
+
+  // Unsettled snapshot drops validation while still seeding memory.
+  const runningKey = authorizationKey('host', 'running');
+  const live = { ...message('live'), time: { created: 1 } };
+  expect(cache.retainMemory(runningKey, { ...snapshot('unused'), messages: [live] }, () => true, validation)).toBe(true);
+  expect(cache.peek(runningKey)?.messages[0].id).toBe('live');
+  expect(cache.validation(runningKey)).toBeUndefined();
+
+  // Retired authorization is rejected.
+  await cache.retireAuthorization('host', 'retired');
+  expect(cache.retainMemory(retiredKey, snapshot('blocked'), () => true, validation)).toBe(false);
+  expect(cache.peek(retiredKey)).toBeUndefined();
+});

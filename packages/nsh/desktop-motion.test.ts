@@ -125,9 +125,11 @@ function loadDesktopMotion(reduced: () => boolean) {
     Fragment: 'Fragment',
     If: 'If',
     require: (id: string) => {
+      if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => true };
       if (id === 'nsh') return nsh;
       if (id === 'nsh/base') return { Button: 'Button' };
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './glass-surface') return { hasMacGlass: () => nsh.platform.os === 'macos' };
       if (id === './error-notice') return {
         UndoCountdown: 'UndoCountdown',
         createSwipeNotice: errorNoticeExports.createSwipeNotice,
@@ -581,7 +583,7 @@ describe('createDesktopPanelMotion', () => {
     expect(slideMotion.play).toHaveBeenCalledTimes(3);
   });
 
-  it('omits the close icon on DesktopToastHost and dismisses on left swipe without replaying downward exit', async () => {
+  it('omits the close icon on DesktopToastHost and dismisses on right or left swipe without replaying downward exit', async () => {
     type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
     const collect = (value: unknown): Node[] => {
       if (Array.isArray(value)) return value.flatMap(collect);
@@ -632,9 +634,9 @@ describe('createDesktopPanelMotion', () => {
     const swipeNode = tree.find(n => typeof n.props.onMoveShouldSetPanResponderCapture === 'function')!;
     const pan = swipeNode.props as unknown as Pan;
 
-    // Only horizontal leftward drag claims; vertical upward or rightward drags do not.
+    // Horizontal rightward or leftward drags claim; vertical drags do not.
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 0, dy: -20, numberActiveTouches: 1 })).toBe(false);
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(false);
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 20, dy: 0, numberActiveTouches: 1 })).toBe(true);
     expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -16, dy: 2, numberActiveTouches: 1 })).toBe(true);
 
     // Small leftward drag snaps back to 0 without dismissing.
@@ -646,23 +648,129 @@ describe('createDesktopPanelMotion', () => {
     expect(animatedValues[0].value).toBe(1);
     expect(onDismiss).not.toHaveBeenCalled();
 
-    // Past threshold slides out to the left, calls onDismiss, and skips redundant downward exit motion.
-    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: -14, dy: 0, numberActiveTouches: 1 })).toBe(true);
+    // Past threshold slides out to the right, calls onDismiss, and skips redundant downward exit motion.
+    expect(pan.onMoveShouldSetPanResponderCapture(null, { dx: 14, dy: 0, numberActiveTouches: 1 })).toBe(true);
     pan.onPanResponderGrant();
-    pan.onPanResponderMove(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
-    pan.onPanResponderRelease(null, { dx: -64, dy: 0, vx: -200, vy: 0 });
+    pan.onPanResponderMove(null, { dx: 64, dy: 0, vx: 200, vy: 0 });
+    pan.onPanResponderRelease(null, { dx: 64, dy: 0, vx: 200, vy: 0 });
     await Promise.resolve();
+    expect(animatedValues[2].value).toBeGreaterThanOrEqual(220);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(toastMotion.play).toHaveBeenCalledTimes(1);
 
-    // Next toast resets translateX/opacity and can also be dismissed with a trackpad left-scroll.
+    // Next toast resets translateX/opacity and can be dismissed with trackpad right-scroll (negative delta.x) or left-scroll.
     msg.set({ title: 'Copied', kind: 'info' });
     expect(animatedValues[0].value).toBe(1);
     expect(animatedValues[2].value).toBe(0);
     expect(toastMotion.play).toHaveBeenCalledTimes(2);
-    pan.onWheel?.({ delta: { x: 56, y: 0 }, deltaMode: 'points' });
+    pan.onWheel?.({ delta: { x: -56, y: 0 }, deltaMode: 'points' });
     await Promise.resolve();
+    expect(animatedValues[2].value).toBeGreaterThanOrEqual(220);
     expect(onDismiss).toHaveBeenCalledTimes(2);
     expect(toastMotion.play).toHaveBeenCalledTimes(2);
+
+    msg.set({ title: 'Saved', kind: 'success' });
+    pan.onWheel?.({ delta: { x: 56, y: 0 }, deltaMode: 'points' });
+    await Promise.resolve();
+    expect(animatedValues[2].value).toBeLessThanOrEqual(-220);
+    expect(onDismiss).toHaveBeenCalledTimes(3);
+    expect(toastMotion.play).toHaveBeenCalledTimes(3);
+  });
+
+  it('preserves measured layout under visibility:hidden when preserveLayoutWhenClosed is enabled', () => {
+    vi.useFakeTimers();
+    const { rt, createDesktopPanelMotion } = loadDesktopMotion(() => false);
+    const open = rt.signal(true);
+    const animateLayout = vi.fn();
+
+    const panel = createDesktopPanelMotion({
+      axis: 'horizontal',
+      open,
+      size: () => 480,
+      minSize: 320,
+      maxSize: 960,
+      durationMs: 200,
+      preserveLayoutWhenClosed: true,
+    });
+    panel.setSlotRef({ animateLayout });
+    panel.onSlotLayout({ bounds: { size: { width: 640, height: 800 } } });
+
+    open.set(false);
+    vi.advanceTimersByTime(230);
+    expect(panel.settledClosed()).toBe(true);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 640,
+      visibility: 'hidden',
+      pointerEvents: 'none',
+    });
+
+    open.set(true);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 640,
+    });
+    vi.advanceTimersByTime(230);
+    expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+
+  it('lazily allocates createMotion on closed desktop overlays, trays, toasts, and confirm pops', () => {
+    const { rt, exports, motions, animatedValues } = loadDesktopMotion(() => false);
+    const DesktopModalOverlay = exports.DesktopModalOverlay as (props: {
+      open: () => boolean;
+      onClose: () => void;
+      children: unknown;
+    }) => unknown;
+    const DesktopFadeSlide = exports.DesktopFadeSlide as (props: {
+      open: () => boolean;
+      children: unknown;
+    }) => unknown;
+    const DesktopTraySlide = exports.DesktopTraySlide as (props: {
+      open: () => boolean;
+      children: unknown;
+    }) => unknown;
+    const DesktopToastHost = exports.DesktopToastHost as (props: {
+      message: { title: string } | null;
+    }) => unknown;
+    const DesktopConfirmPop = exports.DesktopConfirmPop as (props: {
+      active: () => boolean;
+      children: unknown;
+    }) => unknown;
+
+    const modalOpen = rt.signal(false);
+    const fadeOpen = rt.signal(false);
+    const trayOpen = rt.signal(false);
+    const toastMsg = rt.signal<{ title: string } | null>(null);
+    const confirmActive = rt.signal(false);
+
+    DesktopModalOverlay({ open: modalOpen, onClose: () => {}, children: 'modal' });
+    DesktopFadeSlide({ open: fadeOpen, children: 'fade' });
+    DesktopTraySlide({ open: trayOpen, children: 'tray' });
+    DesktopToastHost({ get message() { return toastMsg(); } });
+    DesktopConfirmPop({ active: confirmActive, children: 'icon' });
+
+    // Zero native motion/animated allocations while all overlays/controls start closed or idle.
+    expect(motions).toHaveLength(0);
+    expect(animatedValues).toHaveLength(0);
+
+    // Opening allocates on demand and plays animations.
+    fadeOpen.set(true);
+    expect(motions).toHaveLength(1);
+    expect(motions[0].play).toHaveBeenCalledTimes(1);
+
+    trayOpen.set(true);
+    expect(motions).toHaveLength(2);
+    expect(motions[1].play).toHaveBeenCalledTimes(1);
+
+    modalOpen.set(true);
+    expect(motions).toHaveLength(4);
+    expect(motions[2].play).toHaveBeenCalledTimes(1);
+    expect(motions[3].play).toHaveBeenCalledTimes(1);
   });
 });

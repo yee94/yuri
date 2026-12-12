@@ -195,6 +195,9 @@ describe('desktop-prompt-navigator-core', () => {
     // Wide viewport leaves plenty of left margin -> full 28px gutter; narrow viewport -> 12px gutter
     expect(resolvePromptNarrowGutter(1200, 800)).toBe(false);
     expect(resolvePromptNarrowGutter(840, 800)).toBe(true);
+    // Inline WorkStatus reserve shifts the column left; narrow left margin shrinks the gutter
+    expect(resolvePromptNarrowGutter(1200, 960, 210)).toBe(true);
+    expect(resolvePromptNarrowGutter(1340, 960, 210)).toBe(false);
 
     // Preview card top stays clamped inside pane bounds
     expect(resolvePromptPreviewCardTop(6, 120, 40, 400, 8)).toBe(8 - 40);

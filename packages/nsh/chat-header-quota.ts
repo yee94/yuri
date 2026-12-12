@@ -1,9 +1,10 @@
+import { guard, max, shake } from 'radashi';
 import { accountHeadingForWindows, tagWindowsWithAccount } from '../ui/src/lib/quota/accountGroups';
 import { isMagpieRefreshConflict, magpieRefreshKey, mergeMagpieRefreshResult, resolveMagpieRefreshTarget, type MagpieRefreshTarget } from '../ui/src/lib/quota/magpieRefresh';
 import { orderQuotaProviders, QUOTA_PROVIDERS } from '../ui/src/lib/quota/providers';
 import { getDisplayModelName } from '../ui/src/lib/quota/model-families';
 import type { ProviderResult, UsageWindow } from '../ui/src/types/quota';
-import { record, text, type Row } from './model';
+import { errMsg, record, text, type Row } from './model';
 import { createReadSWR } from './read-swr';
 import { usageResultFrom } from './settings-usage-core';
 import type { HostUsageQuotaCache } from './usage-insights-cache';
@@ -15,7 +16,6 @@ export type HeaderQuotaSnapshot = { loading: boolean; groups: HeaderQuotaGroup[]
 
 const knownProviders = new Map(QUOTA_PROVIDERS.map(p => [p.id as string, p.name]));
 const finite = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
-const errMsg = (c: unknown) => c instanceof Error ? c.message : String(c);
 const strList = (v: unknown, limit = 200, nonEmpty = false) => Array.isArray(v) ? v.filter((i): i is string => typeof i === 'string' && (!nonEmpty || i.length > 0)).slice(0, limit) : undefined;
 const emptySnapshot = (): HeaderQuotaSnapshot => ({ loading: false, groups: [], errors: [], displayMode: 'usage', timeFormat: 'auto' });
 const isValidMagpieResult = (item: Row | ProviderResult, sourceId: string) => item.source === 'magpie' && item.sourceId === sourceId && text(item.providerId).startsWith(`magpie:${sourceId}:`);
@@ -56,58 +56,31 @@ export function headerQuotaGroup(payload: unknown, selectedModels: Row = {}, now
   return { id: providerId, name: text(result.providerName) || providerId, logoID: text(result.upstreamProviderId) || providerId, rows, stale: rows.some(r => r.stale), ...(sourceId ? { sourceId } : {}), ...(isMagpie && accounts.some(e => e.manualRefresh === true) ? { refreshKey: providerId } : {}), ...(result.ok === false ? { error: text(result.error) || 'Unable to refresh quota' } : {}), fetchedAt: finite(result.fetchedAt) ?? undefined };
 }
 
-function quotaPreferences(payload: unknown): Row {
-  const v = record(payload), models: Row = {}, dropdown = strList(v.usageDropdownProviders);
+/** One normalizer for both the in-memory shape (`full`: order/hidden default to []) and the cache shape (optional). */
+function normalizeQuotaPreferences(payload: unknown, full: boolean) {
+  const v = record(payload), models: Record<string, string[]> = {}, order = strList(v.usageProviderOrder, 200, true), hidden = strList(v.magpieHiddenProviders);
   for (const [id, entries] of Object.entries(record(v.usageSelectedModels)).slice(0, 200)) { const list = strList(entries, 500); if (list) models[id] = list; }
-  return {
+  return shake({
     usageDisplayMode: v.usageDisplayMode === 'remaining' ? 'remaining' : 'usage',
     timeFormatPreference: v.timeFormatPreference === '12h' || v.timeFormatPreference === '24h' ? v.timeFormatPreference : 'auto',
     usageSelectedModels: models,
-    ...(dropdown ? { usageDropdownProviders: dropdown } : {}),
-    usageProviderOrder: strList(v.usageProviderOrder, 200, true) ?? [],
-    magpieHiddenProviders: strList(v.magpieHiddenProviders) ?? [],
-    ...(typeof v.usageAutoRefresh === 'boolean' ? { usageAutoRefresh: v.usageAutoRefresh } : {}),
-    ...(finite(v.usageRefreshIntervalMs) !== null ? { usageRefreshIntervalMs: finite(v.usageRefreshIntervalMs) } : {}),
-    ...(typeof v.usageShowPredValues === 'boolean' ? { usageShowPredValues: v.usageShowPredValues } : {}),
-    ...(typeof v.magpieUsageUrl === 'string' ? { magpieUsageUrl: v.magpieUsageUrl } : {}),
-  };
+    usageDropdownProviders: strList(v.usageDropdownProviders),
+    usageProviderOrder: full ? order ?? [] : order,
+    magpieHiddenProviders: full ? hidden ?? [] : hidden,
+    usageAutoRefresh: typeof v.usageAutoRefresh === 'boolean' ? v.usageAutoRefresh : undefined,
+    usageRefreshIntervalMs: finite(v.usageRefreshIntervalMs) ?? undefined,
+    usageShowPredValues: typeof v.usageShowPredValues === 'boolean' ? v.usageShowPredValues : undefined,
+    magpieUsageUrl: typeof v.magpieUsageUrl === 'string' ? v.magpieUsageUrl : undefined,
+  });
 }
+const quotaPreferences = (payload: unknown): Row => normalizeQuotaPreferences(payload, true);
+const toUsageQuotaPreferences = (prefs: Row): UsageQuotaPreferences => normalizeQuotaPreferences(prefs, false) as UsageQuotaPreferences;
 
-function toUsageQuotaPreferences(prefs: Row): UsageQuotaPreferences {
-  const models: Record<string, string[]> = {};
-  for (const [id, entries] of Object.entries(record(prefs.usageSelectedModels))) {
-    const list = strList(entries, 500);
-    if (list) models[id] = list;
-  }
-  const dropdown = strList(prefs.usageDropdownProviders);
-  const order = strList(prefs.usageProviderOrder, 200, true);
-  const hidden = strList(prefs.magpieHiddenProviders);
-  return {
-    usageDisplayMode: prefs.usageDisplayMode === 'remaining' ? 'remaining' : 'usage',
-    timeFormatPreference: prefs.timeFormatPreference === '12h' || prefs.timeFormatPreference === '24h' ? prefs.timeFormatPreference : 'auto',
-    usageSelectedModels: models,
-    ...(dropdown ? { usageDropdownProviders: dropdown } : {}),
-    ...(order ? { usageProviderOrder: order } : {}),
-    ...(hidden ? { magpieHiddenProviders: hidden } : {}),
-    ...(typeof prefs.usageAutoRefresh === 'boolean' ? { usageAutoRefresh: prefs.usageAutoRefresh } : {}),
-    ...(finite(prefs.usageRefreshIntervalMs) !== null ? { usageRefreshIntervalMs: finite(prefs.usageRefreshIntervalMs)! } : {}),
-    ...(typeof prefs.usageShowPredValues === 'boolean' ? { usageShowPredValues: prefs.usageShowPredValues } : {}),
-    ...(typeof prefs.magpieUsageUrl === 'string' ? { magpieUsageUrl: prefs.magpieUsageUrl } : {}),
-  };
-}
-
-function tryProviderResult(payload: unknown, expectedID?: string): ProviderResult | null {
-  try { return usageResultFrom(payload, expectedID); } catch { return null; }
-}
+const tryProviderResult = (payload: unknown, expectedID?: string): ProviderResult | null => guard(() => usageResultFrom(payload, expectedID)) ?? null;
 
 function maxFetchedAt(results: readonly ProviderResult[]): number | undefined {
-  let latest: number | undefined;
-  for (const item of results) {
-    if (typeof item.fetchedAt === 'number' && Number.isFinite(item.fetchedAt)) {
-      latest = latest === undefined ? item.fetchedAt : Math.max(latest, item.fetchedAt);
-    }
-  }
-  return latest;
+  const times = results.map(r => finite(r.fetchedAt)).filter((t): t is number => t !== null);
+  return times.length ? max(times) ?? undefined : undefined;
 }
 
 export function createHeaderQuotas(options: { directory: string; remote?: boolean; read: (path: string) => Promise<unknown>; write?: (path: string, method: string, body?: unknown) => Promise<unknown>; current: () => boolean; changed: (snapshot: HeaderQuotaSnapshot) => void; now?: () => number; cache?: HostUsageQuotaCache | null }) {

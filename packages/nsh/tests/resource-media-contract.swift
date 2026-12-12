@@ -19,14 +19,34 @@ import Foundation
             require(ResourceMediaPolicy.kind(path: "/fixture/list.mp4", mime: mime) == "binary", "reject manifest MIME")
         }
         require(ResourceMediaPolicy.kind(path: "/fixture/image.PNG", binary: true) == "image", "image")
+        require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/jpeg; charset=binary") == "image", "MIME image")
+        require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/webp") == "image", "MIME webp")
+        require(ResourceMediaPolicy.prefersPhotoLibrarySave(kind: "image"), "image saves to photo library")
+        require(ResourceMediaPolicy.prefersPhotoLibrarySave(kind: "video"), "video saves to photo library when compatible")
+        for nonPhoto in ["audio", "svg", "pdf", "text", "binary"] {
+            require(!ResourceMediaPolicy.prefersPhotoLibrarySave(kind: nonPhoto), "non-photo uses document picker: \(nonPhoto)")
+        }
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "photo.jpg", mime: "image/png", isVideo: false) == "photo.jpg", "keep existing extension")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "photo", mime: "image/jpeg", isVideo: false) == "photo.jpg", "append image extension from MIME")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "clip", mime: "video/quicktime", isVideo: true) == "clip.mov", "append video extension from MIME")
+        require(ResourceMediaPolicy.preferredPhotoFilename(name: "", mime: "", isVideo: false) == "image.png", "default image filename")
         require(ResourceMediaPolicy.kind(path: "/fixture/file.pdf", binary: true) == "pdf", "PDF")
         require(ResourceMediaPolicy.kind(path: "/fixture/mp4") == "text", "no extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/.mp4") == "text", "hidden name has no extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/file.bin", containsNull: true) == "binary", "binary")
         require(ResourceMediaPolicy.binaryLimit == 26_214_400 && ResourceMediaPolicy.textLimit == 1_000_000, "unchanged bounded limits")
+        require(ResourceMediaPolicy.readLimit(filePath: "/fixture/page.HTM", kind: "text") == 8 * 1024 * 1024, "HTML uses the native preview limit")
+        require(ResourceMediaPolicy.readLimit(filePath: "/fixture/readme.txt", kind: "text") == 1_000_000, "plain text keeps its source limit")
+        require(ResourceMediaPolicy.readLimit(filePath: nil, kind: "text") == 1_000_000, "attachments keep their source limit")
         require(ResourceMediaPolicy.kind(path: "/fixture/image.SVG", binary: true) == "svg", "SVG extension")
         require(ResourceMediaPolicy.kind(path: "/fixture/opaque", mime: "image/svg+xml") == "svg", "SVG MIME")
         let scope = RuntimeHostScope(hostID: "fixture", lease: UUID())
+        let drivePath = "C:/Temp/image 1.png"
+        let driveRead = try! ResourceReadRequest(["path": drivePath, "expectedHost": scope.publicValue])
+        require(driveRead.path == drivePath, "Windows host path")
+        for invalid in ["C:image.png", "C:/../image.png", "https://example.invalid/image.png"] {
+            require((try? ResourceReadRequest(["path": invalid, "expectedHost": scope.publicValue])) == nil, "invalid host path")
+        }
         let source: [String: Any] = ["kind": "projectIcon", "projectID": "é #?", "updatedAt": 123]
         let request = try! ResourceReadRequest(["source": source, "expectedHost": scope.publicValue])
         require(request.projectIcon?.route == "/api/projects/%C3%A9%20%23%3F/icon?v=123" && request.path == nil, "project icon route")

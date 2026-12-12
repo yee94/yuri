@@ -1,8 +1,9 @@
 {
   "name": "@yuriai/web",
-  "version": "0.4.0-beta.37",
+  "version": "0.4.0-beta.90",
   "private": false,
   "type": "module",
+  "license": "Elastic-2.0",
   "main": "./dist-gateway/index.mjs",
   "exports": {
     ".": "./dist-gateway/index.mjs",
@@ -20,22 +21,21 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "bun run build:watch",
     "dev:server": "bun run build:gateway && cross-env NODE_ENV=development bun dist-gateway/index.mjs --port ${YURI_PORT:-3001}",
     "dev:server:watch": "bun run build:gateway && cross-env NODE_ENV=development bun --watch dist-gateway/index.mjs --port ${YURI_PORT:-3001}",
-    "build": "bun run build:gateway && vite build",
+    "build": "bun run build:gateway",
     "build:gateway": "bun scripts/build-gateway.mjs",
     "pack:portable": "node scripts/portable/build.mjs",
     "prepack": "bun run build:gateway",
-    "build:watch": "vite build --watch",
-    "type-check": "tsc --noEmit",
-    "lint": "eslint \"./src/**/*.{ts,tsx}\" --config ../../eslint.config.js",
+    "type-check": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
+    "lint": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
     "test": "vitest run",
     "start": "node bin/cli.js serve"
   },
   "dependencies": {
     "@wecom/aibot-node-sdk": "1.0.7",
     "@clack/prompts": "^1.1.0",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@larksuite/channel": "0.7.1",
     "@larksuite/vercel-chat-adapter": "0.3.0",
     "@octokit/rest": "^22.0.1",
@@ -52,16 +52,18 @@
     "luxon": "^3.5.0",
     "openai": "^4.79.0",
     "qrcode-terminal": "^0.12.0",
+    "quickjs-emscripten-core": "0.32.0",
+    "radashi": "^13.1.2",
     "reflect-metadata": "^0.2.2",
     "web-push": "^3.6.7",
     "yaml": "^2.8.1"
   },
   "optionalDependencies": {
-    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.37",
-    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.37",
-    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.37",
-    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.37",
-    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.37"
+    "@yuriai/gateway-native-linux-x64-gnu": "0.4.0-beta.90",
+    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.0-beta.90",
+    "@yuriai/gateway-native-darwin-arm64": "0.4.0-beta.90",
+    "@yuriai/gateway-native-darwin-x64": "0.4.0-beta.90",
+    "@yuriai/gateway-native-win32-x64": "0.4.0-beta.90"
   },
   "devDependencies": {
     "@opencode/ai": "2.2.1",
@@ -124,11 +126,9 @@
     "zustand": "^5.0.8"
   },
   "files": [
-    "dist",
     "dist-gateway",
     "shared",
     "bin",
-    "public",
     "package.json",
     "README.md"
   ]

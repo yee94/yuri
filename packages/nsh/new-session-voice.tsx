@@ -12,7 +12,7 @@ export type NewSessionVoiceDeps = {
   /** Page and Host-generation fence. */
   current: () => boolean;
   /** Draft surfaces that currently accept dictation. */
-  canStart: () => boolean; canHold: () => boolean; recording: () => boolean; setRecording: (value: boolean) => void;
+  enabled?: () => boolean; canStart: () => boolean; canHold: () => boolean; recording: () => boolean; setRecording: (value: boolean) => void;
   draft: () => string; draftRevision: () => number; attachments: () => unknown; setDraft: (text: string) => void;
   send: () => void; focus: () => void; failed: () => void;
 };
@@ -55,7 +55,12 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
 
   return {
     cancel: holdToTalk.cancel,
-    dictation: { enabled: () => available() && (!deps.recording() || state.tapRecording()), recording: state.tapRecording, onPress: holdToTalk.toggle },
+    dictation: {
+      enabled: () => provider() !== null && (deps.enabled ? deps.enabled() : available()),
+      disabled: () => !state.tapRecording() && !canStart(false),
+      recording: state.tapRecording,
+      onPress: holdToTalk.toggle,
+    },
     text: () => state.tapRecording() ? draftWithTranscript(deps.draft(), holdToTalk.caption().trim()) : deps.draft(),
     readonly: () => state.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,

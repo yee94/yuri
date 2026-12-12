@@ -1,6 +1,7 @@
 /** Web Push, APNs and Live Activity registrations, scoped to the registering UI session. */
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { shake } from 'radashi';
 import webPush from 'web-push';
 import { writeFileAtomic, type SettingsFile } from '../auth/settings-file.ts';
 
@@ -40,6 +41,11 @@ function createJsonStore(filePath: string, version: number) {
   };
 }
 
+const entriesOf = (value: unknown): Array<{ session: string; entry: Entry }> =>
+  Object.entries((value as BySession | undefined) ?? {}).flatMap(([session, entries]) =>
+    Array.isArray(entries) ? entries.map((entry) => ({ session, entry })) : [],
+  );
+
 export function createPushStore(dataDir: string, settings: SettingsFile) {
   const web = createJsonStore(path.join(dataDir, 'push-subscriptions.json'), 1);
   const apns = createJsonStore(path.join(dataDir, 'apns-tokens.json'), 2);
@@ -55,7 +61,7 @@ export function createPushStore(dataDir: string, settings: SettingsFile) {
   const drop = (sessions: BySession, token: string, key: string, value: string) => {
     sessions[token] = (sessions[token] ?? []).filter((item) => item[key] !== value);
   };
-  const defined = (entry: Entry) => Object.fromEntries(Object.entries(entry).filter(([, v]) => v !== undefined));
+  const defined = (entry: Entry) => shake(entry);
 
   const vapidKeys = async (): Promise<{ publicKey: string; privateKey: string }> => {
     const read = (value: Record<string, unknown>) => {
@@ -85,8 +91,28 @@ export function createPushStore(dataDir: string, settings: SettingsFile) {
       apns.update('tokensBySession', (s) => drop(s, session, 'deviceToken', deviceToken)),
     addLiveActivityToken: (session: string, entry: Entry & { token: string }) =>
       apns.update('liveActivityTokensBySession', (s) => upsert(s, session, 'token', defined(entry))),
-    removeLiveActivityToken: (session: string, token: string) =>
-      apns.update('liveActivityTokensBySession', (s) => drop(s, session, 'token', token)),
+    async removeLiveActivityToken(session: string, token: string) {
+      let removed = false;
+      await apns.update('liveActivityTokensBySession', (all) => {
+        removed = all[session]?.some((entry) => entry.token === token) ?? false;
+        drop(all, session, 'token', token);
+      });
+      return removed;
+    },
+
+    /** Every APNs registration with its owning UI session. */
+    apnsTokens: async () => entriesOf((await apns.read()).tokensBySession)
+      .sort((a, b) => Number(b.entry.lastSeenAt ?? 0) - Number(a.entry.lastSeenAt ?? 0)),
+    liveActivityTokens: async () => entriesOf((await apns.read()).liveActivityTokensBySession),
+    /** Forgets a token APNs reported as gone, whichever UI session registered it. */
+    forgetApnsToken: (deviceToken: string) =>
+      apns.update('tokensBySession', (all) => {
+        for (const session of Object.keys(all)) drop(all, session, 'deviceToken', deviceToken);
+      }),
+    forgetLiveActivityToken: (token: string) =>
+      apns.update('liveActivityTokensBySession', (all) => {
+        for (const session of Object.keys(all)) drop(all, session, 'token', token);
+      }),
 
     async sendToAll(payload: Record<string, unknown>): Promise<void> {
       const sessions = ((await web.read()).subscriptionsBySession as BySession) ?? {};

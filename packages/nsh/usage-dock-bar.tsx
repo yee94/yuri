@@ -7,7 +7,7 @@ import { androidFloatingTabBar } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
 import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
 import { loadUsageInsightsCache, readCachedUsageAnalytics, usageHostCacheKey, writeCachedUsageAnalytics } from './usage-insights-cache';
-import { buildUsageAnalyticsRequestPath, formatInsightsCompactOrbCurrency, isUsageAnalyticsResponse, isUsageHeroSummaryFresh, publishUsageHeroSummary, readCachedUsageHeroSummary, resolveUsageOrbTone, subscribeUsageHeroSummary, summarizeUsageHero, type UsageHeroSummary, type UsageOrbTone } from './usage-insights-core';
+import { buildUsageAnalyticsRequestPath, formatInsightsCompactOrbCurrency, isUsageAnalyticsResponse, isUsageHeroSummaryFresh, publishUsageHeroSummary, readCachedUsageHeroSummary, resolveUsageOrbTone, subscribeUsageHeroSummary, summarizeUsageHero, USAGE_HERO_CACHE_TTL_MS, type UsageHeroSummary, type UsageOrbTone } from './usage-insights-core';
 
 const NativeUsageOrbGlass = nativeComponent<{ tint: string }, { ready: Record<never, never> }>('yuri.usage.orb.glass', { props: ['tint'], events: ['ready'] });
 
@@ -53,8 +53,10 @@ const ORB_PALETTES: Record<UsageOrbTone, { light: OrbVisualPalette; dark: OrbVis
 };
 
 const EQUALIZER_BAR_HEIGHTS = [8, 15, 11] as const;
-/** Same request the Usage page makes for its default 24h view, so both share one cached answer. */
-const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: '24h', groupBy: 'provider', provider: null, model: null, project: null });
+/** Spend since local midnight (the gateway resolves the day from the sent timezone offset). */
+const HERO_ANALYTICS_PATH = () => buildUsageAnalyticsRequestPath({ range: 'today', groupBy: 'provider', provider: null, model: null, project: null });
+/** One hero read per Host lease across every mounted orb; each publishes through the shared summary store. */
+let heroFlight: { id: string; startTs: number; current: () => boolean } | undefined;
 const circle = (size: number): ViewStyle => ({ width: size, height: size, borderRadius: size / 2 });
 const spring = (property: string, stiffness: number, damping: number, delay?: number): ViewStyle =>
   (reduceMotion() ? {} : { transitionProperty: property, transitionTimingFunction: `spring(${stiffness}, ${damping})`, ...(delay !== undefined ? { transitionDelay: delay } : {}) });
@@ -62,13 +64,13 @@ const spring = (property: string, stiffness: number, damping: number, delay?: nu
 /**
  * Detached bottom-right circular Liquid Glass Usage Tab orb sitting beside the Home TabBar.
  * Acts as an independent 5th root tab (never pushes a subpage), pairing a chromatic 3-bar glyph
- * with today's compact 24h spend, spend-temperature interactive iOS 26 UIGlassEffect, and native spring motion.
+ * with today's compact spend since local midnight, spend-temperature interactive iOS 26 UIGlassEffect, and native spring motion.
  */
 export function UsageDockBar(props: { active: boolean; selected: boolean; onSelect: () => void }) {
   const hostId = computed(() => usageHostCacheKey(app.connection()));
   const initialSummary = readCachedUsageHeroSummary(untracked(hostId));
   const [orb, setOrb] = createStore({ summary: initialSummary as UsageHeroSummary | null, entered: reduceMotion(), entranceSettled: reduceMotion(), pressed: false, glassReady: false, spendRevealed: Boolean(initialSummary?.hasAnalytics) || reduceMotion() });
-  const isVisible = createActive(() => props.active && app.online()), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout();
+  const isVisible = createActive(() => props.active), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout(), refreshTimer = createTimeout();
   let fetchToken = 0;
 
   cleanup(subscribeUsageHeroSummary((next) => { if (next.identityKey === untracked(hostId)) setOrb('summary', next); }));
@@ -92,22 +94,38 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   });
 
   effect(() => {
-    const id = hostId(), visible = isVisible();
+    const id = hostId(), visible = isVisible(), online = app.online();
     app.runtimeScope(); epoch();
-    untracked(() => {
+    const refresh = () => {
       const cached = readCachedUsageHeroSummary(id);
-      if (orb.summary()?.identityKey !== id || (cached && cached !== orb.summary())) setOrb('summary', cached);
-      if (!visible || !id || isUsageHeroSummaryFresh(cached)) return;
-      const op = captureHostOperation();
-      if (!op.current()) return;
-      const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH();
-      void op.request(analyticsPath).then((payload) => {
-        if (ticket !== fetchToken || !op.current() || untracked(hostId) !== id || !isUsageAnalyticsResponse(payload)) return;
-        writeCachedUsageAnalytics(id, analyticsPath, payload);
-        const next = summarizeUsageHero(id, payload);
-        if (next) publishUsageHeroSummary(next);
-      }, () => { /* Keep fallback tab label when analytics endpoint is unavailable. */ });
-    });
+      if (cached !== orb.summary()) setOrb('summary', cached);
+      refreshTimer.clear();
+      if (!visible || !id) { fetchTimer.clear(); return; }
+      const now = Date.now(), midnight = new Date(now).setHours(24, 0, 0, 0);
+      const fresh = isUsageHeroSummaryFresh(cached, now);
+      const expires = (fresh && cached ? cached.fetchedAt : now) + USAGE_HERO_CACHE_TTL_MS;
+      refreshTimer.schedule(refresh, (online ? Math.min(expires, midnight) : midnight) - now);
+      if (!online || fresh) { fetchTimer.clear(); return; }
+      // Resume churns online/scope/epoch in quick succession; read once the lease has settled.
+      fetchTimer.schedule(() => {
+        if (untracked(hostId) !== id || !untracked(isVisible) || !app.online() || isUsageHeroSummaryFresh(readCachedUsageHeroSummary(id))) return;
+        const op = captureHostOperation();
+        if (!op.current()) return;
+        // An outstanding request from yesterday must never block today's first read.
+        const startTs = new Date().setHours(0, 0, 0, 0);
+        if (heroFlight?.id === id && heroFlight.startTs === startTs && heroFlight.current()) return;
+        const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH(), own = { id, startTs, current: op.current };
+        heroFlight = own;
+        void op.request(analyticsPath).then((payload) => {
+          if (ticket !== fetchToken || !op.current() || untracked(hostId) !== id || !isUsageAnalyticsResponse(payload)) return;
+          const next = summarizeUsageHero(id, payload);
+          if (!next || next.startTs !== startTs) return;
+          writeCachedUsageAnalytics(id, analyticsPath, payload);
+          publishUsageHeroSummary(next);
+        }, () => { /* Keep fallback tab label when analytics endpoint is unavailable. */ }).finally(() => { if (heroFlight === own) heroFlight = undefined; });
+      }, 300);
+    };
+    untracked(refresh);
   });
 
   const dark = () => colorScheme() === 'dark';

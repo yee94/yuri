@@ -65,86 +65,124 @@ export function UndoCountdown(props: { deadline: number; duration: number }) {
   </View>;
 }
 
-type SwipeNoticeDirection = 'left' | 'up';
+type SwipeNoticeDirection = 'left' | 'right' | 'up';
 
-const SWIPE_CLAIM_PX = 8, SWIPE_DISMISS_DY = -28, SWIPE_DISMISS_DX = -48, SWIPE_DISMISS_V = -450, SWIPE_EXIT_Y = -110, SWIPE_EXIT_X = -220, SWIPE_RESISTANCE = 0.18, WHEEL_SETTLE_MS = 140;
+const SWIPE_CLAIM_PX = 8, SWIPE_DISMISS_DY = -28, SWIPE_DISMISS_DX = 48, SWIPE_DISMISS_V = 450, SWIPE_EXIT_Y = -110, SWIPE_EXIT_X = 220, SWIPE_RESISTANCE = 0.18, WHEEL_SETTLE_MS = 140;
 export function createSwipeNotice(options: { canStart: () => boolean; directions?: readonly SwipeNoticeDirection[]; onDragChange?: (dragging: boolean) => void; onDismiss: () => void }) {
-  const dirs = options.directions ?? (['left', 'up'] as const);
-  const allowLeft = dirs.includes('left'), allowUp = dirs.includes('up');
+  const dirs = options.directions ?? (['left', 'right', 'up'] as const);
+  const allowLeft = dirs.includes('left'), allowRight = dirs.includes('right'), allowX = allowLeft || allowRight, allowUp = dirs.includes('up');
   const opacity = createAnimatedValue(1), translateY = createAnimatedValue(0), translateX = createAnimatedValue(0);
   let dragging = false, dismissing = false, generation = 0, axis: 'x' | 'y' | null = null;
+  let originX: number | null = null, originY: number | null = null, grantOffsetX = 0, grantOffsetY = 0, claimVx = 0, claimVy = 0;
   let wheelX = 0, wheelActive = false, wheelTimer: ReturnType<typeof setTimeout> | undefined;
   const setDragging = (next: boolean) => { if (dragging !== next) { dragging = next; options.onDragChange?.(next); } };
+  const clearClaim = () => { originX = null; originY = null; grantOffsetX = 0; grantOffsetY = 0; claimVx = 0; claimVy = 0; };
   const clearWheelTimer = () => { if (wheelTimer !== undefined) { clearTimeout(wheelTimer); wheelTimer = undefined; } };
   const clearWheel = () => { clearWheelTimer(); wheelX = 0; if (wheelActive) { wheelActive = false; options.onDragChange?.(false); } };
   const stopMotion = () => { void opacity.stop(); void translateX.stop(); void translateY.stop(); };
+  const applyX = (raw: number) => {
+    const x = raw < 0 ? (allowLeft ? raw : Math.max(-12, raw * SWIPE_RESISTANCE)) : raw > 0 ? (allowRight ? raw : Math.min(12, raw * SWIPE_RESISTANCE)) : 0;
+    translateX.set(x);
+    const dist = x < 0 && allowLeft ? -x : x > 0 && allowRight ? x : 0;
+    opacity.set(1 - Math.min(1, dist / 140) * 0.65);
+    return x;
+  };
+  const applyY = (raw: number) => {
+    const y = raw <= 0 ? raw : Math.min(12, raw * SWIPE_RESISTANCE);
+    translateY.set(y); opacity.set(1 - Math.min(1, Math.max(0, -y / 96)) * 0.45);
+    return y;
+  };
   const snapBack = () => {
-    axis = null;
+    axis = null; clearClaim();
     if (reduceMotion()) { translateX.set(0); translateY.set(0); opacity.set(1); return; }
-    if (allowLeft) void translateX.timing(0, { duration: 200, easing: 'easeOut' });
+    if (allowX) void translateX.timing(0, { duration: 200, easing: 'easeOut' });
     if (allowUp) void translateY.timing(0, { duration: 200, easing: 'easeOut' });
     void opacity.timing(1, { duration: 180, easing: 'easeOut' });
   };
-  const reset = () => { generation++; dismissing = false; axis = null; clearWheel(); setDragging(false); };
-  const resolveAxis = (g: { dx: number; dy: number }): 'x' | 'y' | null =>
-    allowLeft && allowUp ? (g.dx < 0 && Math.abs(g.dx) >= Math.abs(g.dy) ? 'x' : 'y') : allowLeft ? 'x' : allowUp ? 'y' : null;
-  const commitDismiss = (dir: 'x' | 'y', offset: number) => {
-    dismissing = true; axis = null; const cap = ++generation;
+  const reset = () => { generation++; dismissing = false; axis = null; clearClaim(); clearWheel(); setDragging(false); };
+  const resolveAxis = (g: { dx: number; dy: number }): 'x' | 'y' | null => {
+    const xAllowed = (allowLeft && g.dx < 0) || (allowRight && g.dx > 0);
+    if (allowX && allowUp) return xAllowed && Math.abs(g.dx) >= Math.abs(g.dy) ? 'x' : 'y';
+    return allowX ? 'x' : allowUp ? 'y' : null;
+  };
+  const commitDismiss = (dir: 'x' | 'y', offset: number, sign: -1 | 1 = -1) => {
+    dismissing = true; axis = null; clearClaim(); const cap = ++generation;
     if (reduceMotion()) { dismissing = false; options.onDismiss(); return; }
     void opacity.timing(0, { duration: 150, easing: 'easeIn' });
     const exit = dir === 'x'
-      ? translateX.timing(Math.min(SWIPE_EXIT_X, offset - 120), { duration: 170, easing: 'easeIn' })
+      ? translateX.timing(sign < 0 ? Math.min(-SWIPE_EXIT_X, offset - 120) : Math.max(SWIPE_EXIT_X, offset + 120), { duration: 170, easing: 'easeIn' })
       : translateY.timing(Math.min(SWIPE_EXIT_Y, offset - 64), { duration: 170, easing: 'easeIn' });
     void exit.then(() => { if (generation === cap) { dismissing = false; options.onDismiss(); } });
   };
   const pan = PanResponder.create({
     onMoveShouldSetPanResponderCapture: (_, g) => {
       if (dismissing || !options.canStart() || g.numberActiveTouches > 1) return false;
-      if (allowLeft && g.dx <= -SWIPE_CLAIM_PX && Math.abs(g.dx) > Math.abs(g.dy) * 1.2) { axis = 'x'; return true; }
-      if (allowUp && g.dy <= -SWIPE_CLAIM_PX && Math.abs(g.dy) > Math.abs(g.dx) * 1.2) { axis = 'y'; return true; }
+      const horizontal = Math.abs(g.dx) >= SWIPE_CLAIM_PX && Math.abs(g.dx) > Math.abs(g.dy) * 1.2;
+      if (horizontal && ((allowLeft && g.dx <= -SWIPE_CLAIM_PX) || (allowRight && g.dx >= SWIPE_CLAIM_PX))) {
+        axis = 'x';
+        originX = Number.isFinite(g.x0) ? g.x0 : null;
+        originY = Number.isFinite(g.y0) ? g.y0 : null;
+        claimVx = Number.isFinite(g.vx) ? g.vx : 0;
+        claimVy = 0;
+        return true;
+      }
+      if (allowUp && g.dy <= -SWIPE_CLAIM_PX && Math.abs(g.dy) > Math.abs(g.dx) * 1.2) {
+        axis = 'y';
+        originX = Number.isFinite(g.x0) ? g.x0 : null;
+        originY = Number.isFinite(g.y0) ? g.y0 : null;
+        claimVx = 0;
+        claimVy = Number.isFinite(g.vy) ? g.vy : 0;
+        return true;
+      }
       return false;
     },
-    onPanResponderGrant: () => { clearWheel(); setDragging(true); stopMotion(); },
+    onPanResponderGrant: (_, g) => {
+      clearWheel(); setDragging(true); stopMotion();
+      grantOffsetX = g && originX !== null && Number.isFinite(g.x0) ? g.x0 - originX : 0;
+      grantOffsetY = g && originY !== null && Number.isFinite(g.y0) ? g.y0 - originY : 0;
+      if (axis === 'x' && grantOffsetX !== 0) applyX(grantOffsetX);
+      else if (axis === 'y' && grantOffsetY !== 0) applyY(grantOffsetY);
+    },
     onPanResponderMove: (_, g) => {
       if (!dragging || dismissing) return;
-      const cur = axis ?? (axis = resolveAxis(g));
-      if (cur === 'x') {
-        const x = g.dx <= 0 ? g.dx : Math.min(12, g.dx * SWIPE_RESISTANCE);
-        translateX.set(x); opacity.set(1 - Math.min(1, Math.max(0, -x / 140)) * 0.65);
-        return;
-      }
-      if (cur === 'y') {
-        const y = g.dy <= 0 ? g.dy : Math.min(12, g.dy * SWIPE_RESISTANCE);
-        translateY.set(y); opacity.set(1 - Math.min(1, Math.max(0, -y / 96)) * 0.45);
-      }
+      const dx = grantOffsetX + g.dx, dy = grantOffsetY + g.dy;
+      const cur = axis ?? (axis = resolveAxis({ dx, dy }));
+      if (cur === 'x') { applyX(dx); return; }
+      if (cur === 'y') applyY(dy);
     },
     onPanResponderRelease: (_, g) => {
       if (!dragging) return;
       setDragging(false);
-      const cur = axis ?? resolveAxis(g);
-      if (cur === 'x' && (g.dx <= SWIPE_DISMISS_DX || (g.vx <= SWIPE_DISMISS_V && g.dx < -SWIPE_CLAIM_PX))) { commitDismiss('x', g.dx); return; }
-      if (cur === 'y' && (g.dy <= SWIPE_DISMISS_DY || (g.vy <= SWIPE_DISMISS_V && g.dy < -SWIPE_CLAIM_PX))) { commitDismiss('y', g.dy); return; }
+      const dx = grantOffsetX + g.dx, dy = grantOffsetY + g.dy;
+      const vx = Number.isFinite(g.vx) && g.vx !== 0 ? g.vx : (g.dx === 0 ? claimVx : 0);
+      const vy = Number.isFinite(g.vy) && g.vy !== 0 ? g.vy : (g.dy === 0 ? claimVy : 0);
+      const cur = axis ?? resolveAxis({ dx, dy });
+      if (cur === 'x') {
+        if (allowLeft && (dx <= -SWIPE_DISMISS_DX || (vx <= -SWIPE_DISMISS_V && dx < -SWIPE_CLAIM_PX))) { commitDismiss('x', dx, -1); return; }
+        if (allowRight && (dx >= SWIPE_DISMISS_DX || (vx >= SWIPE_DISMISS_V && dx > SWIPE_CLAIM_PX))) { commitDismiss('x', dx, 1); return; }
+      }
+      if (cur === 'y' && (dy <= SWIPE_DISMISS_DY || (vy <= -SWIPE_DISMISS_V && dy < -SWIPE_CLAIM_PX))) { commitDismiss('y', dy, -1); return; }
       snapBack();
     },
-    onPanResponderTerminate: () => { if (!dragging) return; setDragging(false); if (!dismissing) snapBack(); },
+    onPanResponderTerminate: () => { if (!dragging) return; setDragging(false); if (!dismissing) snapBack(); else clearClaim(); },
   });
-  const onWheel = allowLeft ? (e: WheelEvent) => {
+  const onWheel = allowX ? (e: WheelEvent) => {
     if (dismissing || dragging || !options.canStart() || e.deltaMode !== 'points') return;
     const dx = Number.isFinite(e.delta.x) ? e.delta.x : 0, dy = Number.isFinite(e.delta.y) ? e.delta.y : 0;
     if (dx === 0 || Math.abs(dx) < Math.abs(dy) * (wheelActive ? 1 : 1.2)) return;
     const nextX = wheelX - dx;
-    if (!wheelActive && nextX >= 0) return;
+    if (!wheelActive && ((nextX < 0 && !allowLeft) || (nextX > 0 && !allowRight))) return;
     wheelX = nextX;
     if (!wheelActive) { wheelActive = true; stopMotion(); options.onDragChange?.(true); }
-    const x = wheelX <= 0 ? wheelX : Math.min(12, wheelX * SWIPE_RESISTANCE);
-    translateX.set(x); opacity.set(1 - Math.min(1, Math.max(0, -x / 140)) * 0.65);
-    if (wheelX <= SWIPE_DISMISS_DX) { clearWheel(); commitDismiss('x', x); return; }
+    const x = applyX(wheelX);
+    if (allowLeft && wheelX <= -SWIPE_DISMISS_DX) { clearWheel(); commitDismiss('x', x, -1); return; }
+    if (allowRight && wheelX >= SWIPE_DISMISS_DX) { clearWheel(); commitDismiss('x', x, 1); return; }
     clearWheelTimer();
     wheelTimer = setTimeout(() => { wheelTimer = undefined; clearWheel(); if (!dismissing && !dragging) snapBack(); }, WHEEL_SETTLE_MS);
   } : undefined;
   cleanup(reset);
   const transform: NonNullable<ViewStyle['transform']> = [
-    ...(allowLeft ? [{ translateX }] : []),
+    ...(allowX ? [{ translateX }] : []),
     ...(allowUp ? [{ translateY }] : []),
   ];
   return { panHandlers: pan.panHandlers, onWheel, opacity, translateX, translateY, reset, stopMotion, style: { opacity, transform } as ViewStyle };
@@ -231,14 +269,17 @@ export function NativeFeedbackLayer(props: { children?: JSX.Element; layoutKey?:
 }
 
 /** Safe, localized copy only. A notice has no access to exceptions, URLs or credentials. */
-export function NativeErrorNotice(props: { testID: string; message: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
+export function NativeErrorNotice(props: { testID: string; message: string; description?: string; severity?: 'error' | 'warning'; busy?: boolean; onRetry?: () => void; onClose: () => void }) {
   const swipe = createSwipeNotice({ canStart: () => true, onDismiss: () => props.onClose() });
   effect(() => { props.message; swipe.reset(); swipe.opacity.set(1); swipe.translateX.set(0); swipe.translateY.set(0); return swipe.stopMotion; });
   return <View {...swipe.panHandlers} onWheel={swipe.onWheel} style={swipe.style}>
     <View testID={props.testID} style={{ ...noticeSurfaceStyle(24), paddingHorizontal: 14, paddingVertical: 13, gap: 11 }}>
       <View class="flex-row items-start min-w-0" style={{ gap: 11 }}>
         <NoticeBadge kind={props.severity === 'warning' ? 'warning' : 'error'} />
-        <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="flex-1 min-w-0 text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
+        <View class="flex-1 min-w-0" style={{ gap: 3 }}>
+          <Text testID={props.testID + '-message'} role={props.severity === 'warning' ? 'summary' : 'alert'} class="text-sm font-medium text-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.message}</Text>
+          <If when={!!props.description}><Text testID={props.testID + '-description'} class="text-xs text-muted-foreground" allowFontScaling maxFontSizeMultiplier={0}>{props.description}</Text></If>
+        </View>
       </View>
       <View class="flex-row flex-wrap justify-end gap-2">
         <PillAction testID={props.testID + '-close'} label={t('mobile.surface.closeAria')} class={`${noticeBtn} bg-secondary active:bg-accent`} textClass="text-xs font-medium text-foreground" allowFontScaling onPress={props.onClose} />

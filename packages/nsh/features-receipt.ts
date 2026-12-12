@@ -14,7 +14,7 @@ function decode(raw: string): FeatureReceipt | null {
   if (!raw) return null;
   const row = record(JSON.parse(raw)), op = record(row.operation);
   if (row.version !== 1 || !['unknown', 'acknowledged'].includes(text(row.phase)) || !['save', 'delete', 'run', 'toggle'].includes(text(op.action))
-    || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(text(op.method)) || !/^\/api\/(?:yuri\/assistants(?:\/[^/?#]+)?|projects\/[^/?#]+\/scheduled-tasks(?:\/[^/?#]+(?:\/run)?)?)$/.test(text(op.path))
+    || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(text(op.method)) || !/^\/api\/(?:yuri\/assistants(?:\/[^/?#]+)?|(?:yuri|projects\/[^/?#]+)\/scheduled-tasks(?:\/[^/?#]+(?:\/run)?)?(?:\?projectId=)?)$/.test(text(op.path))
     || typeof op.resourceID !== 'string' || !row.draft || typeof row.draft !== 'object' || Array.isArray(row.draft)
     || op.beforeIDs !== undefined && (!Array.isArray(op.beforeIDs) || op.beforeIDs.some(v => typeof v !== 'string'))
     || op.expectedRevision !== undefined && !Number.isSafeInteger(op.expectedRevision)) throw new Error('invalid-feature-receipt');

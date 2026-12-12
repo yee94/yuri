@@ -1,7 +1,6 @@
 import {
   Canvas,
   cleanup,
-  colorScheme,
   effect,
   Image,
   lifecycle,
@@ -15,6 +14,7 @@ import {
   type JSX,
   type ViewStyle,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Tab, Tabs } from 'nsh/base';
 import claudeIcon from './assets/model-icons/claude.svg';
 import deepseekIcon from './assets/model-icons/deepseek.svg';
@@ -78,8 +78,8 @@ const YURI_CONTOUR_FLAT: ReadonlyArray<readonly [number, number]> = YURI_CONTOUR
 
 /** Adaptive Liquid Glass aurora palette shared across all onboarding scenes. */
 export function desktopTourPalette() {
-  const dark = colorScheme() === 'dark';
   const p = desktopPalette();
+  const dark = p.dark;
   return {
     dark,
     cyan: dark ? '#38bdf8' : '#0284c7',
@@ -93,6 +93,8 @@ export function desktopTourPalette() {
     rose: dark ? '#fb7185' : '#e11d48',
     deepseek: '#4d6bfe',
     fg: p.foreground,
+    connectPanel: p.background,
+    connectNode: p.elevated,
     fgMuted: p.mutedForeground,
     fgSubtle: dark ? 'rgba(255, 255, 255, 0.44)' : 'rgba(15, 23, 42, 0.46)',
     border: dark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)',
@@ -188,7 +190,7 @@ export function desktopTourGlassCardStyle(options?: {
           ? tp.borderStrong
           : tp.border;
 
-  return platform.os !== 'android' && platform.os === 'macos'
+  return hasMacGlass()
     ? {
         borderRadius: radius,
         borderCurve: 'continuous',
@@ -221,7 +223,7 @@ export function desktopTourGlassCapsuleStyle(options?: {
   const radius = options?.radius ?? 999;
   const variant = options?.variant ?? 'clear';
 
-  return platform.os !== 'android' && platform.os === 'macos'
+  return hasMacGlass()
     ? {
         borderRadius: radius,
         ...(radius < 999 ? { borderCurve: 'continuous' as const } : {}),
@@ -245,7 +247,7 @@ export function desktopTourGlassCapsuleStyle(options?: {
 /** Hover highlight for interactive Liquid Glass tour cards (preserves native refracted rim on macOS without transform op-list snap). */
 export function desktopTourGlassCardHoverStyle(selected = false): ViewStyle {
   const tp = desktopTourPalette();
-  if (platform.os === 'macos') {
+  if (hasMacGlass()) {
     return {
       glassTintColor: selected ? tp.glassTintSelected : tp.glassTintHover,
     };
@@ -889,11 +891,13 @@ export function DesktopTourEmblem(props: {
   const size = props.size ?? 92;
   const logoSize = Math.round(size * 0.70);
   const canvasW = Math.round(size * 1.96);
-  const canvasH = Math.round(size * 1.54);
+  const layoutH = Math.round(size * 1.54);
   // Concentric self-contained canvas (never relies on negative-offset overflow) so assemble stardust & lens share exact (w/2, h/2).
   const boxW = props.assemble ? Math.max(canvasW, 360) : canvasW;
+  // The rotating major axis and its beads need the same clearance vertically as horizontally.
+  const canvasH = props.orbit ? canvasW : layoutH;
   const boxH = props.assemble ? Math.max(canvasH, 224) : canvasH;
-  const vTrim = props.assemble ? Math.round((boxH - canvasH) / 2) : 0;
+  const vTrim = (boxH - layoutH) / 2;
   const isActive = () => props.active?.() ?? true;
   const clock = createAnimationClock(isActive);
 
@@ -1247,7 +1251,7 @@ export function DesktopTourEmblem(props: {
           width: size,
           height: size,
           borderRadius: size / 2,
-          ...(platform.os !== 'android' && platform.os === 'macos'
+          ...(hasMacGlass()
             ? {
                 borderWidth: 0,
                 backgroundColor: 'transparent',
@@ -1975,12 +1979,16 @@ export function DesktopTourConnectTopology(props: {
 
   const nodeW = 152;
   const padX = 14;
+  const coreRadius = 28;
+  const haloRadius = 46;
 
   return (
     <View
       testID="desktop-tour-connect-topology"
       style={{
         ...desktopTourGlassCardStyle({ variant: 'regular', radius: 18 }),
+        backgroundColor: tp().connectPanel,
+        backgroundImage: tp().cardSheen,
         height: 192,
         position: 'relative',
         flexDirection: 'row',
@@ -2132,7 +2140,7 @@ export function DesktopTourConnectTopology(props: {
           cx.strokeStyle = p.dark ? 'rgba(52, 211, 153, 0.34)' : 'rgba(5, 150, 105, 0.28)';
           cx.setLineDash([6, 12]);
           cx.beginPath();
-          cx.arc(0, 0, 46, 0, Math.PI * 2);
+          cx.arc(0, 0, haloRadius, 0, Math.PI * 2);
           cx.stroke();
           cx.restore();
         }}
@@ -2154,8 +2162,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(true)}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(0)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(0)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => props.onOpenPairing()}
         >
           {/* Mini Phone Bezel */}
@@ -2216,8 +2224,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('channels'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(2)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(2)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(2)}
         >
           <View
@@ -2245,16 +2253,17 @@ export function DesktopTourConnectTopology(props: {
       </View>
 
       {/* Center E2EE Core Glass Lens */}
-      <View style={{ alignItems: 'center', gap: 6, zIndex: 2 }}>
+      <View style={{ flex: 1, position: 'relative', alignItems: 'center', justifyContent: 'center', alignSelf: 'stretch', zIndex: 2 }}>
         <View
           style={{
-            ...desktopTourGlassCapsuleStyle({
-              variant: 'clear',
-              radius: 28,
-              tint: tp().glassTintSelected,
-            }),
-            width: 56,
-            height: 56,
+            width: coreRadius * 2,
+            height: coreRadius * 2,
+            borderRadius: coreRadius,
+            backgroundColor: tp().connectNode,
+            backgroundImage: tp().cardSelectedSheen,
+            borderColor: tp().borderStrong,
+            borderWidth: 1,
+            boxShadow: tp().cardSelectedShadow,
             alignItems: 'center',
             justifyContent: 'center',
           }}
@@ -2263,19 +2272,24 @@ export function DesktopTourConnectTopology(props: {
         </View>
         <View
           style={{
-            ...desktopTourGlassCapsuleStyle({
-              variant: 'clear',
-              tint: tp().glassTintEmerald,
-            }),
-            paddingHorizontal: 8,
-            paddingVertical: 2.5,
+            position: 'absolute',
+            top: '50%',
+            marginTop: haloRadius + 8,
+            borderRadius: 999,
+            backgroundColor: tp().connectNode,
+            backgroundImage: tp().cardSheen,
+            borderColor: tp().glassTintEmerald,
+            borderWidth: 1,
+            boxShadow: tp().cardShadow,
+            paddingHorizontal: 10,
+            paddingVertical: 4,
             flexDirection: 'row',
             alignItems: 'center',
             gap: 4,
           }}
         >
-          <Icon name="shield-check" size={10} color={tp().emerald} />
-          <Text style={{ fontSize: 10, fontWeight: '600', color: tp().emerald }}>
+          <Icon name="shield-check" size={12} color={tp().emerald} />
+          <Text style={{ fontSize: 11, fontWeight: '600', color: tp().emerald }}>
             {t('tour.connectTunnelLabel')}
           </Text>
         </View>
@@ -2297,8 +2311,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('local'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(0)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(0)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(0)}
         >
           <View
@@ -2338,8 +2352,8 @@ export function DesktopTourConnectTopology(props: {
           }}
           hoverStyle={desktopTourGlassCardHoverStyle(isNodeLit('ssh'))}
           activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
-          onHoverIn={() => hoveredRoute.set(1)}
-          onHoverOut={() => hoveredRoute.set(null)}
+          onMouseEnter={() => hoveredRoute.set(1)}
+          onMouseLeave={() => hoveredRoute.set(null)}
           onPress={() => routeIdx.set(1)}
         >
           <View
@@ -2471,7 +2485,7 @@ export function DesktopTourGhostCta(props: {
       hoverStyle={
         props.disabled
           ? undefined
-          : props.bordered && platform.os === 'macos'
+          : props.bordered && hasMacGlass()
             ? {
                 glassTintColor: tp().glassTintHover,
               }

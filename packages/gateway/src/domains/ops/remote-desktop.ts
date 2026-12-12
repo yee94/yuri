@@ -1,3 +1,4 @@
+import { guard } from 'radashi';
 import type { GatewayConfigData, RemoteDesktopAdapter, RemoteDesktopSession } from '../../core/config.ts';
 import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
 import { json, route } from '../workspace/http.ts';
@@ -63,11 +64,8 @@ function finiteNumber(value: unknown): number | null {
 export function parseRemoteDesktopClientMessage(raw: string): RemoteDesktopClientMessage | null {
   if (Buffer.byteLength(raw, 'utf8') > MAX_REMOTE_DESKTOP_SIGNAL_BYTES) return null;
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  parsed = guard(() => JSON.parse(raw));
+  if (parsed === undefined) return null;
   if (!isPlainRecord(parsed) || typeof parsed.type !== 'string') return null;
 
   switch (parsed.type) {
@@ -314,22 +312,14 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
             if (bytes.byteLength === 0 || bytes.byteLength > MAX_REMOTE_DESKTOP_FRAME_BYTES) {
               return false;
             }
-            try {
-              const result = ws.send(bytes);
-              return result !== false;
-            } catch {
-              return false;
-            }
+            return guard(() => ws.send(bytes) !== false) ?? false;
           }
           if (!isPlainRecord(payload)) return false;
-          try {
+          return guard(() => {
             const serialized = JSON.stringify(payload);
             if (Buffer.byteLength(serialized, 'utf8') > MAX_REMOTE_DESKTOP_SIGNAL_BYTES) return false;
-            const result = ws.send(serialized);
-            return result !== false;
-          } catch {
-            return false;
-          }
+            return ws.send(serialized) !== false;
+          }) ?? false;
         };
 
         const onEnded = (code?: string) => {

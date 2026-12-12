@@ -37,11 +37,10 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
     'console.log("[features-phase] explicit created Bot ID verified without replay");',
     'await app.press("id:features-memory-open-task"); await app.waitUntil(() => app.enabled("id:features-task-more"));',
     'console.log("[features-phase] task actions and history next");',
-    'dialogAnswer = "Run now"; await app.press("id:features-task-more"); await app.waitFor("text:Schedule started");',
+    'await app.press("id:features-task-more"); await app.waitFor("id:features-task-more-sheet-option-run"); await app.press("id:features-task-more-sheet-option-run"); await app.waitFor("text:Schedule started");',
     'await app.waitUntil(() => app.enabled("id:features-task-more"));',
     'console.log("[features-phase] run action settled; History menu next");',
-    'dialogAnswer = "History"; const historyDialogsBefore = app.dialogs().length; const historyAnswersBefore = dialogAnswers; await app.press("id:features-task-more");',
-    'expect(app.dialogs().length).toBe(historyDialogsBefore + 1); expect(dialogAnswers).toBe(historyAnswersBefore + 1);',
+    'await app.press("id:features-task-more"); await app.waitFor("id:features-task-more-sheet-option-history"); await app.press("id:features-task-more-sheet-option-history");',
     'await app.waitFor("id:features-history-close");',
     'console.log("[features-phase] editor History mounted; first opaque page next");',
     'await app.waitUntil(() => app.enabled("id:features-history-more"));',
@@ -50,7 +49,7 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
     'await app.waitUntil(() => !app.shows("id:features-history-close"));',
     'await app.waitUntil(() => app.enabled("id:features-task-more"));',
     'console.log("[features-phase] history older page verified and closed; Pause next");',
-    'dialogAnswer = "Pause"; await app.press("id:features-task-more"); await app.waitFor("text:Schedule saved");',
+    'await app.press("id:features-task-more"); await app.waitFor("id:features-task-more-sheet-option-toggle"); await app.press("id:features-task-more-sheet-option-toggle"); await app.waitFor("text:Schedule saved");',
     'await app.waitUntil(() => app.enabled("id:features-task-more"));',
     'await app.back(); await app.waitFor("id:features-memory-ready");',
     'await app.press("id:features-memory-lose-task"); await app.waitFor("id:features-task-name"); await app.type("id:features-task-name", "Restored task"); await app.press("id:features-task-save"); await app.waitFor("id:features-write-uncertain");',
@@ -77,11 +76,7 @@ it('memory-only production editors preserve unknown receipts, pick models and ex
       if (editor.split(before).length !== 2) throw new Error('History diagnostic anchor changed');
       editor = editor.replace(before, after);
     };
-    inject('async function menu() {\n    if (disabled() || props.active === false || !taskID()) return;', 'async function menu() { featureHistoryPhase("menu-enter");\n    if (disabled() || props.active === false || !taskID()) { featureHistoryPhase("menu-rejected"); if (state.busy()) featureHistoryPhase("menu-rejected-busy"); if (state.committed()) featureHistoryPhase("menu-rejected-committed"); if (state.restoring()) featureHistoryPhase("menu-rejected-restoring"); if (state.uncertain()) featureHistoryPhase("menu-rejected-uncertain"); if (!state.interactive()) featureHistoryPhase("menu-rejected-inactive"); if (props.active === false) featureHistoryPhase("menu-rejected-prop-inactive"); if (!taskID()) featureHistoryPhase("menu-rejected-no-task"); return; }');
-    inject("let choice = '';", 'featureHistoryPhase("menu-admitted"); let choice = "";');
-    inject('const answer = await AlertDialog.show({ title: text(taskAuthority().name)', 'featureHistoryPhase("menu-dialog-requested"); const answer = await AlertDialog.show({ title: text(taskAuthority().name)');
-    inject('] }); state.assertCurrent(); choice = text(answer.action);', '] }); featureHistoryPhase("menu-dialog-returned"); state.assertCurrent(); choice = text(answer.action);');
-    inject('choice = text(answer.action);', 'choice = text(answer.action); featureHistoryPhase(["run", "history", "toggle", "delete", "cancel"].includes(choice) ? `menu-choice-${choice}` : "menu-choice-other");');
+    inject('async function handleMenuAction(choice: string) {\n    if (disabled() || props.active === false || !taskID() || !state.current()) return;', 'async function handleMenuAction(choice: string) { featureHistoryPhase("menu-enter");\n    if (disabled() || props.active === false || !taskID() || !state.current()) { featureHistoryPhase("menu-rejected"); return; } featureHistoryPhase(["run", "history", "toggle", "delete"].includes(choice) ? `menu-choice-${choice}` : "menu-choice-other");');
     inject("if (choice === 'history') {", 'featureHistoryPhase("menu-perform-settled"); if (choice === "history") { featureHistoryPhase("history-branch-entered");');
     inject('else { historyMounted.set(true); historyOpen.set(true); }', 'else { featureHistoryPhase("history-local-requested"); historyMounted.set(true); featureHistoryPhase(historyMounted() ? "history-mounted-true" : "history-mounted-false"); historyOpen.set(true); featureHistoryPhase(historyOpen() ? "history-open-true" : "history-open-false"); }');
     inject('<NativeSheet open={historyOpen()}', '<NativeSheet onLayout={event => featureHistoryLayout("sheet-host", event.bounds)} onOpen={() => featureHistoryPhase("history-sheet-opened")} open={historyOpen()}');

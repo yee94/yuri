@@ -45,6 +45,26 @@ test('files and directories use the exact Web flat path rank, extension intent a
   expect(mixedReferenceRows([candidate('file', 'src/native'), candidate('directory', 'src/native')], 'native')[0].candidate.kind).toBe('directory');
 });
 
+test('weighted @write search interleaves skills and sessions before paths', async () => {
+  vi.useFakeTimers();
+  let state: MixedReferenceSearchState | undefined;
+  const search = createMixedReferenceSearch(async (path) => {
+    if (path.startsWith('/api/skill?')) return { data: [
+      { id: 'writing-for-agents', name: 'writing-for-agents' },
+      { id: 'review', name: 'review', description: 'Write and review changes' },
+    ] };
+    if (path.startsWith('/api/session?')) return { items: [{ id: 'benchmark', title: 'Write benchmark runners' }] };
+    if (path.includes('type=file')) return { data: [{ path: 'scripts/write-installer-feed.mjs', type: 'file' }] };
+    return { data: [] };
+  }, next => { state = next; });
+  search.update(scope, 'write', true);
+  await vi.advanceTimersByTimeAsync(180);
+  expect(state?.rows.map(row => row.candidate.value)).toEqual([
+    'writing-for-agents', 'benchmark', 'review', 'scripts/write-installer-feed.mjs',
+  ]);
+  search.dispose();
+});
+
 test('Web ten non-session slots do not consume the independently bounded session matches', () => {
   const rows = mixedReferenceRows([
     ...Array.from({ length: 20 }, (_, i) => candidate('skill', `native-${i}`)),

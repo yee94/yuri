@@ -35,6 +35,7 @@ import {
   isWsClosePayload,
   normalizeTunnelRequest,
 } from './tunnel-payloads';
+import { shake } from 'radashi';
 
 const EMPTY_PAYLOAD = new Uint8Array(0);
 const textEncoder = new TextEncoder();
@@ -1000,8 +1001,10 @@ export const createRelayTunnelClient = (options: RelayTunnelClientOptions): Rela
       const openPayload: TunnelWsOpenPayload = {
         path,
         query,
-        ...(protocols && protocols.length > 0 ? { protocols } : {}),
-        ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+        ...shake({
+          protocols: protocols && protocols.length > 0 ? protocols : undefined,
+          headers: headers && Object.keys(headers).length > 0 ? headers : undefined,
+        }),
       };
       channel.send(encodeTunnelFrame(TunnelFrameType.WsOpen, streamId, encodeJsonPayload(openPayload)));
     })();

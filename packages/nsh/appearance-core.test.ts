@@ -76,12 +76,20 @@ describe('Host-authoritative native appearance mapping', () => {
     const other = await appearanceFromSettings({ themeId: 'nord-light', themeVariant: 'light' }, custom);
     expect(other.cssVars.light).toEqual(nativeThemeTokens(getThemeById('nord-light')!));
     expect(other.cssVars.light.background).not.toBe(appearance.cssVars.dark.background);
+    // Light themes mirror CSSVariableGenerator neutral 7% foreground accent instead of raw editor selection hues.
+    for (const id of ['ayu-light', 'cursor-light', 'carbonfox-light', 'nord-light']) {
+      const lightTheme = getThemeById(id)!;
+      const tokens = nativeThemeTokens(lightTheme);
+      expect(tokens.accent, id).toMatch(/^#[\da-f]{6}12$/i);
+      expect(tokens.accent.slice(0, 7).toLowerCase(), id).toBe(lightTheme.colors.surface.foreground.slice(0, 7).toLowerCase());
+      expect(tokens['accent-foreground'], id).toBe(lightTheme.colors.surface.foreground);
+    }
   });
   it('supports two Host-selected system palettes and rejects unavailable ids, bad variants and failed catalogs', async () => {
     const value = await appearanceFromSettings({ useSystemTheme: true, lightThemeId: 'jetbrains-light', darkThemeId: 'flexoki-dark' }, custom);
     expect(value.mode).toBe('system');
-    expect(value.cssVars.light).toMatchObject({ foreground: '#000000', 'chat-user-foreground': '#000000', 'chat-assistant-foreground': '#000000' });
-    expect(value.cssVars.dark).toMatchObject({ foreground: '#CECDC3', 'chat-user-foreground': '#CECDC3', 'chat-assistant-foreground': '#CECDC3' });
+    expect(value.cssVars.light).toMatchObject({ foreground: '#212121', 'chat-user-foreground': '#212121', 'chat-assistant-foreground': '#212121' });
+    expect(value.cssVars.dark).toMatchObject({ foreground: '#DEDEDE', 'chat-user-foreground': '#DEDEDE', 'chat-assistant-foreground': '#DEDEDE' });
     expect(value.agentAvatarTokens.light).toEqual(agentAvatarThemeTokens(getThemeById('jetbrains-light')!.colors));
     expect(value.agentAvatarTokens.dark).toEqual(agentAvatarThemeTokens(getThemeById('flexoki-dark')!.colors));
     await expect(appearanceFromSettings(null, custom)).rejects.toThrow('Invalid Host');
@@ -98,8 +106,8 @@ describe('Host-authoritative native appearance mapping', () => {
     theme.colors.chat = { ...theme.colors.chat, userMessage: '#aabbccdd', assistantMessage: '#bbcceedd' };
     const load = vi.fn(async () => ({ themes: [theme] }));
     const result = await appearanceFromSettings({ ...settings, themeId: 'custom-dark' }, load);
-    expect(result.cssVars.dark).toMatchObject({ background: theme.colors.surface.background, foreground: '#aaa8',
-      'card-foreground': '#b1a190e0', 'chat-user-foreground': '#aabbccdd', 'chat-assistant-foreground': '#bbcceedd' });
+    expect(result.cssVars.dark).toMatchObject({ background: theme.colors.surface.background, foreground: '#DEDEDE',
+      'card-foreground': '#DEDEDE', 'chat-user-foreground': '#DEDEDE', 'chat-assistant-foreground': '#DEDEDE' });
     expect(load).toHaveBeenCalledOnce();
     theme.colors.surface.background = 'url(https://invalid.example)';
     await expect(appearanceFromSettings({ ...settings, themeId: 'custom-dark' }, load)).rejects.toThrow('hexadecimal');
@@ -215,6 +223,9 @@ describe('one root appearance synchronization lane', () => {
     const h = harness(); h.sync.setScope(one);
     expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
     await h.sync.refresh();
+    expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
+    h.readSettings.mockResolvedValueOnce({ ...settings, showReasoningTraces: true });
+    await h.sync.refresh();
     expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
     h.readSettings.mockResolvedValueOnce({ ...settings, showReasoningTraces: false });
     await h.sync.refresh();
@@ -321,7 +332,7 @@ describe('one root appearance synchronization lane', () => {
     const h = harness(); h.reset.mockRejectedValueOnce(new Error('reset failed'));
     h.sync.setScope(one); await h.sync.refresh();
     expect(h.error()).toBe('reset failed'); expect(h.current()).toBeNull();
-    expect(h.readSettings).toHaveBeenCalledOnce(); expect(h.reasoningChanged).toHaveBeenLastCalledWith(true);
+    expect(h.readSettings).toHaveBeenCalledOnce(); expect(h.reasoningChanged).toHaveBeenLastCalledWith(false);
     h.apply.mockRejectedValueOnce(new Error('native rejected')); await h.sync.refresh();
     expect(h.error()).toBe('native rejected'); expect(h.current()).toBeNull();
     await h.sync.refresh(); expect(h.current()).not.toBeNull(); expect(h.error()).toBe('');

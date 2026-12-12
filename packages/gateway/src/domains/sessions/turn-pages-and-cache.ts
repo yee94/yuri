@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clamp } from 'radashi';
 import path from 'node:path';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig } from '../../core/config.ts';
@@ -7,7 +8,7 @@ import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import {
   isSettled, projectDiffEntry, projectDiffSummary, projectSessionMessage, projectSessionMessages,
-  projectSlimRecord, stripReasoning, type MessageRecord,
+  projectSlimRecord, slimRelayMessagePage, stripReasoning, stripReasoningFromMessagePage, type MessageRecord,
 } from './message-projection.ts';
 import { isVisibleSession } from './session-index.ts';
 import {
@@ -311,7 +312,53 @@ export const createTurnPages = (options: TurnPageOptions) => {
     return { diff };
   };
 
-  return { loadPage, reconcile, exactMessage, changes };
+  const forwardMessagePage = async (input: {
+    sessionID: string;
+    query: URLSearchParams;
+    headers: Headers;
+    signal?: AbortSignal;
+    slim: boolean;
+  }): Promise<Response> => {
+    const base = options.upstream.apiBaseUrl() ?? 'http://opencode.internal';
+    const target = new URL(`/api/session/${encodeURIComponent(input.sessionID)}/message`, base);
+    const omitReasoning = input.query.get('includeReasoning') === 'false';
+    for (const [key, value] of input.query) {
+      if (key === 'slim' || key === 'includeReasoning') continue;
+      target.searchParams.append(key, value);
+    }
+    const headers = new Headers();
+    for (const [key, value] of input.headers) {
+      const lower = key.toLowerCase();
+      if (
+        lower === 'host'
+        || lower === 'connection'
+        || lower === 'keep-alive'
+        || lower === 'transfer-encoding'
+        || lower === 'content-length'
+        || lower === 'x-yuri-relay-connection'
+      ) continue;
+      headers.set(key, value);
+    }
+    const upstreamRes = await options.upstream.fetch(target.toString(), {
+      method: 'GET',
+      headers,
+      signal: input.signal,
+    });
+    if ((!input.slim && !omitReasoning) || !upstreamRes.ok) return upstreamRes;
+    const contentType = (upstreamRes.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType && !contentType.includes('json')) return upstreamRes;
+    const rawText = await upstreamRes.text();
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return new Response(rawText, { status: upstreamRes.status, headers: upstreamRes.headers });
+    }
+    const visible = omitReasoning ? stripReasoningFromMessagePage(parsed) : parsed;
+    return json(input.slim ? slimRelayMessagePage(visible) : visible, upstreamRes.status);
+  };
+
+  return { loadPage, reconcile, exactMessage, changes, forwardMessagePage };
 };
 
 export type TurnPagesApi = ReturnType<typeof createTurnPages>;
@@ -542,7 +589,7 @@ export const createTranscriptCache = (db: SqliteDb, now: () => number = Date.now
         conditions.push('id IN (SELECT rowid FROM transcript_search_fts WHERE transcript_search_fts MATCH ?)');
         args.push(match);
       }
-      args.push(Math.min(50, Math.max(1, requested)));
+      args.push(clamp(requested, 1, 50));
       const rows = db.prepare(`SELECT session_id, message_id, role, created_at, body FROM transcript_search
         WHERE ${conditions.join(' AND ')} ORDER BY created_at DESC, message_id DESC LIMIT ?`).all<Json>(...args);
       return {
@@ -820,7 +867,7 @@ export const createContentSearch = (options: { db: SqliteDb; upstream: SessionUp
   const search = (query: string, { limit = 30, directory }: { limit?: number; directory?: string } = {}) => {
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (!terms.length) return [];
-    const maxHits = Math.min(50, Math.max(1, limit));
+    const maxHits = clamp(limit, 1, 50);
     const runtime = runtimeKey();
     const runQuery = (extraWhere: string[], extraArgs: unknown[], remaining: number, excludeSessions: string[] = []): Array<Json & { snippet: string }> => {
       if (remaining <= 0) return [];
@@ -1048,6 +1095,26 @@ export const registerTranscriptRoutes = (router: GatewayRouter, domain: Transcri
         sessionID: ctx.params.id!, turns, scanLimit, before: ctx.query.get('before') || undefined, signal: signalFor(ctx),
       });
       return json({ ...page, records: withReasoning(ctx, page.records.map(projectSlimRecord)), partsProjection: 'slim-v1' });
+    } catch (error) {
+      return upstreamFailure(ctx, error);
+    }
+  }));
+
+  router.get('/api/session/:id/message', route(async (ctx) => {
+    if (!boundedID(ctx.params.id)) return json({ error: 'invalid session', code: 'invalid_session' }, 400);
+    const slimParam = ctx.query.get('slim');
+    const projectionHeader = (ctx.headers.get('x-yuri-message-projection') || '').trim().toLowerCase();
+    const headerRequestsSlim = projectionHeader === 'compact-tool-output-v1' || projectionHeader === 'slim';
+    const slim = slimParam === '1'
+      || (slimParam !== '0' && (ctx.headers.has('x-yuri-relay-connection') || headerRequestsSlim));
+    try {
+      return await turnPages.forwardMessagePage({
+        sessionID: ctx.params.id!,
+        query: ctx.query,
+        headers: ctx.headers,
+        signal: signalFor(ctx),
+        slim,
+      });
     } catch (error) {
       return upstreamFailure(ctx, error);
     }

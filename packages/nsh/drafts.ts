@@ -22,7 +22,7 @@ export async function flushAllDrafts(): Promise<void> {
 const sameFiles = (a: Attachment[], b: Attachment[]) => a.length === b.length && a.every((f, i) => !!b[i] && sameAttachmentValue(f, b[i]));
 const sameReferences = (a: readonly NativeReference[], b: readonly NativeReference[]) => a.length === b.length && a.every((r, i) => { const o = b[i]; return !!o && r.kind === o.kind && r.value === o.value && r.label === o.label && r.display === o.display && r.start === o.start && r.end === o.end && r.directory === o.directory && r.description === o.description; });
 const isDataUriFile = (f: { kind?: string; uri?: string }) => f.kind !== 'contact' && typeof f.uri === 'string' && /^data:/i.test(f.uri);
-const validReferenceKinds = new Set<ReferenceKind>(['file', 'directory', 'agent', 'skill', 'session']);
+const validReferenceKinds = new Set<ReferenceKind>(['file', 'directory', 'agent', 'skill', 'session', 'paste']);
 const assert = (ok: unknown, message: string) => { if (!ok) throw new Error(message); };
 
 function referencesFrom(value: unknown, text: string): NativeReference[] {

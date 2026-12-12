@@ -35,6 +35,7 @@ it('typechecks the complete UIKit/AVKit bridge against the real iOS SDK without 
     const stub = path.join(temp, 'NativeShell.swift');
     writeFileSync(stub, `@MainActor public final class NshAppView {
       public func handle(_ name: String, _ body: @escaping @MainActor (Any?) async throws -> Any?) {}
+      public func send(_ name: String, _ data: Any? = nil) {}
     }`);
     const flags = ['-swift-version', '5', '-sdk', sdk, '-target', 'arm64-apple-ios15.0-simulator'];
     run(['swiftc', ...flags, '-emit-module', '-module-name', 'NativeShell', stub, '-emit-module-path', path.join(temp, 'NativeShell.swiftmodule')]);
@@ -58,6 +59,13 @@ it('guards native-only local media, bounded captured transport and lifecycle wir
   expect(source).toContain('guard response.status == 200');
   expect(source).toContain('if key == presented { closePresentation');
   expect(source).toContain('UIApplication.willResignActiveNotification');
+  expect(source).toContain('UIApplication.didEnterBackgroundNotification');
+  expect(source).toContain('if photoLibrarySaveActive { return }');
+  expect(source).toContain('NSPhotoLibraryAddUsageDescription');
+  expect(source).toContain('PHPhotoLibrary.requestAuthorization(for: .addOnly)');
+  expect(source).toContain('UIVideoAtPathIsCompatibleWithSavedPhotosAlbum');
+  expect(source).toContain('PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: stagedURL)');
+  expect(source).toContain('PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: stagedURL)');
   expect(source).toContain('for task in reads.values { task.cancel() }');
   expect(source).toContain('player?.replaceCurrentItem(with: nil)');
   expect(source).toContain('AVPlayerItem.failedToPlayToEndTimeNotification');

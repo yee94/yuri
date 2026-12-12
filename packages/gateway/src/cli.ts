@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { guard } from 'radashi';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,11 +84,7 @@ export async function runGatewayCli(
 }
 
 const isMain = (() => {
-  try {
-    return Boolean(process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)));
-  } catch {
-    return false;
-  }
+  return guard(() => Boolean(process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)))) ?? false;
 })();
 
 if (isMain) {

@@ -154,6 +154,7 @@ public final class NativeHandlers {
     private void wireResources() {
         resources = new ResourceBridge(activity, leases, view);
         webPreview = new ResourceWebPreviewBridge(activity, leases, view);
+        resources.setOnClearCache(webPreview::clearCache);
         if (runtime instanceof RuntimeBridge bridge) {
             webPreview.setNetworkAcquirer(bridge::acquireGuiNetwork);
         }

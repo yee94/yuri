@@ -19,7 +19,9 @@ import {
   type SkillAuthOptions,
   type SkillSessionClient,
 } from '../gui-customization/skill-caller.ts';
-import type { CustomizationSkillInstaller, SkillBinding } from '../gui-customization/session-skill.ts';
+import { readScheduledTaskSkillReference, YURI_SKILL_ID, type CustomizationSkillInstaller, type SkillBinding } from '../gui-customization/session-skill.ts';
+import { summarizeScriptRun } from '../assistants/contact-tools.ts';
+import { ScriptRunnerError, type ScriptRunner } from '../scripts/contract.ts';
 import type { RunQuery, ScheduledTasksServiceShape } from './scheduled-tasks.ts';
 
 const execFileAsync = promisify(execFile);
@@ -29,7 +31,7 @@ export const SCHEDULED_TASKS_SKILL_PATH = '/api/yuri/session-skills/scheduled-ta
 export const SCHEDULED_TASK_SKILL_KEY = 'yuri.scheduled-task';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' } as const;
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 256 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const OPERATIONS = new Set([
@@ -44,6 +46,7 @@ const OPERATIONS = new Set([
   'delete',
   'run-now',
   'list-runs',
+  'run-script',
 ]);
 
 const noStoreJson = (body: unknown, status = 200) => Response.json(body, { status, headers: NO_STORE_HEADERS });
@@ -57,10 +60,12 @@ export interface ScheduledTaskProjectInfo {
 
 export interface ScheduledTaskSessionSkillOptions {
   readonly yuriDataDir: string;
-  /** Optional explicit directory containing `scheduled-task-client.mjs` and `SESSION_SKILL.md`. */
+  /** Optional explicit directory containing `scheduled-task-client.mjs`. */
   readonly sourceDir?: string;
   /** Override node/bun executable path used when formatting helper commands. */
   readonly executable?: string;
+  /** Script runner getter for the `run-script` operation; absent or null answers 503. */
+  readonly scriptRunner?: () => ScriptRunner | null;
 }
 
 export interface AttachScheduledTaskSessionOptions {
@@ -172,6 +177,9 @@ async function selectCurrentProject(
 }
 
 function mapServiceErrorStatus(error: unknown): { status: number; message: string } | null {
+  if (error instanceof ScriptRunnerError) {
+    return { status: error.code === 'overlap' ? 409 : 400, message: error.message };
+  }
   if (error instanceof GatewayValidationError) return { status: 400, message: error.message };
   if (error instanceof GatewayNotFoundError) return { status: 404, message: error.message };
   if (error instanceof GatewayHttpError) return { status: error.status, message: error.message };
@@ -183,21 +191,22 @@ function mapServiceErrorStatus(error: unknown): { status: number; message: strin
 }
 
 /**
- * Stages `scheduled-task-client.mjs` + `SESSION_SKILL.md` into `yuriDataDir/session-skills/<hash>/`,
+ * Stages `scheduled-task-client.mjs` into `yuriDataDir/session-skills/<hash>/`,
  * provides `attachToSession(...)` for `POST /api/session` admission, and registers the
  * authenticated bridge routes on `GatewayRouter`.
  */
 export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSkillOptions) {
-  const { yuriDataDir, sourceDir, executable = process.execPath } = options;
+  const { yuriDataDir, sourceDir, executable = process.execPath, scriptRunner } = options;
   let resourcesPromise: Promise<{ readonly script: string; readonly skill: string }> | undefined;
   /** Tracks session-created task ownership in-process so `list` surfaces `own: true`. */
-  const sourceSessionByTaskId = new Map<string, string>();
+  const sourceSessionByTask = new Map<string, string>();
+  const taskKey = (projectId: string, taskId: string) => JSON.stringify([projectId, taskId]);
 
   const prepareResources = (): Promise<{ readonly script: string; readonly skill: string }> => {
     resourcesPromise ??= (async () => {
       const [client, skill] = await Promise.all([
         readFile(resolveAutomationAsset('scheduled-task-client.mjs', sourceDir), 'utf8'),
-        readFile(resolveAutomationAsset('SESSION_SKILL.md', sourceDir), 'utf8'),
+        readScheduledTaskSkillReference(),
       ]);
       const hash = createHash('sha256').update(client).update(skill).digest('hex').slice(0, 16);
       const directory = path.join(yuriDataDir, 'session-skills', hash);
@@ -283,7 +292,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
     await put({
       sessionID,
       key: SCHEDULED_TASK_SKILL_KEY,
-      value: `Yuri built-in skill: scheduled tasks. When the user asks to create, find, edit, pause, resume, run or delete scheduled tasks (including other projects, global tasks and run history), load the skill by running:\n${describeCommand}\nThe result supplies the workflow and authenticated task-management commands. Prefer this session's tasks when the target is unspecified. Do not ask for credentials or project IDs.`,
+      value: `For scheduled tasks, load skill({"id":"${YURI_SKILL_ID}"}) and read its scheduled-task reference.\nBound scheduled-task helper: ${describeCommand}`,
     });
 
     if (attachOptions.customizationSkill) {
@@ -382,17 +391,55 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
             skill,
             project: currentProject ? { id: currentProject.id, name: currentProject.name } : null,
             projects: projects.map(({ id, name }) => ({ id, name })),
+            globalScriptTasks: { projectId: '' },
             timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           });
         }
 
         const rawInput = body.input;
         const payload = (rawInput === undefined ? {} : rawInput) as Record<string, unknown>;
+
+        if (operation === 'run-script') {
+          if (
+            !payload
+            || typeof payload !== 'object'
+            || Array.isArray(payload)
+            || Object.keys(payload).some((key) => !['source', 'name', 'wait'].includes(key))
+            || typeof payload.source !== 'string'
+            || !payload.source.trim()
+            || (payload.name !== undefined && (typeof payload.name !== 'string' || !payload.name.trim()))
+            || (payload.wait !== undefined && typeof payload.wait !== 'boolean')
+          ) {
+            return noStoreJson({ error: 'Invalid script input' }, 400);
+          }
+          const runner = scriptRunner?.() ?? null;
+          if (!runner) return noStoreJson({ error: 'Script runtime is unavailable' }, 503);
+          const wait = payload.wait !== false;
+          const handle = await runner.start({
+            source: payload.source,
+            ...(typeof payload.name === 'string' ? { name: payload.name.trim() } : {}),
+            trigger: 'adhoc',
+            caller: caller.kind === 'session'
+              ? { kind: 'session', sessionID: caller.id }
+              : { kind: 'assistant', assistantID: caller.id },
+            task: null,
+          });
+          if (!wait) return noStoreJson(summarizeScriptRun({ runId: handle.runId }));
+          const onAbort = () => { runner.cancel(handle.runId); };
+          ctx.request.signal.addEventListener('abort', onAbort, { once: true });
+          try {
+            const outcome = await handle.done;
+            return noStoreJson(summarizeScriptRun({ runId: handle.runId, outcome }));
+          } finally {
+            ctx.request.signal.removeEventListener('abort', onAbort);
+          }
+        }
+
         const allowed =
           operation === 'create'
-            ? ['projectId', 'name', 'enabled', 'schedule', 'execution']
+            ? ['projectId', 'name', 'enabled', 'schedule', 'execution', 'script']
             : operation === 'update'
-              ? ['projectId', 'taskId', 'name', 'enabled', 'schedule', 'execution']
+              ? ['projectId', 'taskId', 'name', 'enabled', 'schedule', 'execution', 'script']
               : operation === 'list'
                 ? ['projectId']
                 : operation === 'list-runs'
@@ -404,9 +451,10 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
           || typeof payload !== 'object'
           || Array.isArray(payload)
           || Object.keys(payload).some((key) => !allowed.includes(key))
-          || (payload.projectId !== undefined && (typeof payload.projectId !== 'string' || !payload.projectId.trim()))
+          || (payload.projectId !== undefined && payload.projectId !== '' && (typeof payload.projectId !== 'string' || !payload.projectId.trim()))
           || (payload.taskId !== undefined && (typeof payload.taskId !== 'string' || !payload.taskId.trim()))
           || (payload.enabled !== undefined && typeof payload.enabled !== 'boolean')
+          || (payload.script !== undefined && (typeof payload.script !== 'string' || !payload.script.trim() || (payload.execution !== undefined)))
           || (payload.limit !== undefined && (!Number.isInteger(payload.limit) || (payload.limit as number) < 1 || (payload.limit as number) > 100))
           || (payload.before !== undefined && (typeof payload.before !== 'string' || !payload.before.trim()))
           || (['schedule', 'execution'] as const).some(
@@ -419,7 +467,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
         }
 
         if (operation === 'list-runs') {
-          if (payload.projectId !== undefined && !projects.some(({ id }) => id === payload.projectId)) {
+          if (payload.projectId !== undefined && payload.projectId !== '' && !projects.some(({ id }) => id === payload.projectId)) {
             return noStoreJson({ error: 'Configured project not found; choose a project from describe' }, 404);
           }
           const query: RunQuery = {
@@ -435,7 +483,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
         const project =
           payload.projectId === undefined
             ? currentProject
-            : projects.find(({ id }) => id === payload.projectId) ?? null;
+            : payload.projectId === '' ? { id: '', path: '' } : projects.find(({ id }) => id === payload.projectId) ?? null;
         const globalList = operation === 'list' && payload.projectId === undefined;
         if (!globalList && !project) {
           return noStoreJson({ error: 'Configured project not found; choose a project from describe' }, 404);
@@ -453,7 +501,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
           const tasks = rows
             .map(({ projectId, task }) => {
               const sourceSession =
-                (task as unknown as { sourceSessionID?: string }).sourceSessionID ?? sourceSessionByTaskId.get(task.id);
+                (task as unknown as { sourceSessionID?: string }).sourceSessionID ?? sourceSessionByTask.get(taskKey(projectId, task.id));
               return {
                 ...task,
                 projectId,
@@ -487,7 +535,24 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
             return noStoreJson({ error: 'Scheduled task already exists' }, 409);
           }
 
-          const { projectId: _projectId, ...taskInput } = payload;
+          const { projectId: _projectId, script, ...taskInput } = payload;
+          const scriptExecution = typeof script === 'string' ? { kind: 'script', source: script } : taskInput.execution;
+          if (scriptExecution && typeof scriptExecution === 'object' && 'kind' in scriptExecution && scriptExecution.kind === 'script') {
+            const result = await scheduledTasks.upsert(project!.id, {
+              ...taskInput,
+              id: taskID,
+              execution: scriptExecution,
+            } as Parameters<typeof scheduledTasks.upsert>[1]);
+            if (caller.kind === 'session') {
+              sourceSessionByTask.set(taskKey(project!.id, result.task.id), caller.id);
+            }
+            return noStoreJson({
+              projectId: project!.id,
+              task: result.task,
+              created: result.created,
+              schedulerSynced: true,
+            });
+          }
           const execution = taskInput.execution as Record<string, unknown> | undefined;
           if (!execution || typeof execution !== 'object' || Array.isArray(execution)) {
             return noStoreJson({ error: 'Execution is required' }, 400);
@@ -518,7 +583,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
             },
           });
           if (caller.kind === 'session') {
-            sourceSessionByTaskId.set(result.task.id, caller.id);
+            sourceSessionByTask.set(taskKey(project!.id, result.task.id), caller.id);
           }
           return noStoreJson({
             projectId: project!.id,
@@ -529,7 +594,8 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
         }
 
         if (operation === 'update') {
-          const { projectId: _projectId, taskId: _taskId, ...changes } = payload;
+          const { projectId: _projectId, taskId: _taskId, script, ...rest } = payload;
+          const changes = typeof script === 'string' ? { ...rest, execution: { kind: 'script', source: script } } : rest;
           const result = await scheduledTasks.patch(targetID as string, changes, project!.id);
           return noStoreJson({ projectId: project!.id, task: result.task, schedulerSynced: true });
         }
@@ -541,7 +607,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
 
         if (operation === 'delete') {
           await scheduledTasks.remove(targetID as string, project!.id);
-          sourceSessionByTaskId.delete(targetID as string);
+          sourceSessionByTask.delete(taskKey(project!.id, targetID as string));
           return noStoreJson({ projectId: project!.id, taskId: targetID, deleted: true, schedulerSynced: true });
         }
 

@@ -1,3 +1,4 @@
+import { makeScheduledTaskTestRunner } from '../automation/scheduled-task-test-runner.ts';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +92,7 @@ const fakeWeixin = () => {
 };
 
 async function boot(options: { devMode?: boolean; automation?: AutomationPortsData } = {}) {
+  let runner: ReturnType<typeof makeScheduledTaskTestRunner> | null = null;
   const replies: string[] = [];
   const channel = fakeAdapters();
   const weixin = fakeWeixin();
@@ -108,7 +110,7 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
         },
       },
     }),
-    Layer.succeed(AutomationPorts, options.automation ?? {}),
+    Layer.succeed(AutomationPorts, { ...options.automation, scriptRunner: () => runner }),
     Layer.succeed(AssistantChannelAdapters, channel.adapters),
     Layer.succeed(PersonalWeixinApi, weixin.api),
   );
@@ -117,6 +119,7 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
   );
   cleanups.push(() => runtime.dispose());
   const services: AssistantsAndAutomationServices = await runtime.runPromise(assistantsAndAutomationServices);
+  runner = makeScheduledTaskTestRunner(services.scheduledTasks.scriptRunStore);
   const bus = await runtime.runPromise(
     Effect.gen(function* () {
       return yield* CanonicalEventBus;
@@ -143,6 +146,21 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
 }
 
 describe('assistant routes', () => {
+  it('pins the first assistant without replacing a manual pin or undoing an unpin', async () => {
+    const { call, createAssistant } = await boot();
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const snapshot = async () => (await call('GET', '/api/yuri/assistants/snapshot')).body.assistants;
+    const initial = await snapshot();
+    expect(initial).toMatchObject([{ id: first, pinnedAt: expect.any(Number) }, { id: second, pinnedAt: null }]);
+    const pinned = await call('PATCH', `/api/yuri/assistants/${second}`, { pinned: true, expectedRevision: initial[1].revision });
+    await createAssistant();
+    expect(await snapshot()).toMatchObject([{ pinnedAt: null }, { id: second, pinnedAt: expect.any(Number) }, { pinnedAt: null }]);
+    await call('PATCH', `/api/yuri/assistants/${second}`, { pinned: false, expectedRevision: pinned.body.revision });
+    await createAssistant();
+    expect(await snapshot()).toMatchObject(Array.from({ length: 4 }, () => ({ pinnedAt: null })));
+  });
+
   it('creates, lists, updates with revision checks and deletes assistants', async () => {
     const { call, createAssistant } = await boot();
     const id = await createAssistant();
@@ -179,6 +197,23 @@ describe('assistant routes', () => {
     const page = await call('GET', `/api/yuri/assistants/${id}/contact/messages`);
     expect(page.body.messages.map((message: { role: string }) => message.role)).toEqual(['user', 'assistant']);
     await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
+  it('delivers a script message under a scheduled_ turn ID and exposes the settled reply', async () => {
+    const { createAssistant, services } = await boot();
+    const id = await createAssistant();
+    const turnID = `scheduled_${id}_run_1_1`;
+    const watched = services.assistants.watchTurn(id, turnID);
+    await services.assistants.deliverScriptMessage(id, { text: 'from script', turnID });
+    await watched;
+    expect(services.assistants.turnReply(id, turnID)).toEqual({ replied: true, text: 'done' });
+    await expect(services.assistants.deliverScriptMessage(id, { text: 'again', turnID })).rejects.toMatchObject({
+      code: 'idempotency_conflict',
+    });
+    const abort = new AbortController();
+    const pending = services.assistants.watchTurn(id, 'never', abort.signal);
+    abort.abort(new Error('stop'));
+    await expect(pending).rejects.toThrow('stop');
   });
 
   it('publishes yuri:assistants-changed when contact read advances and stays quiet on idempotent re-read', async () => {
@@ -478,7 +513,6 @@ const task = {
 describe('scheduled tasks', () => {
   const automation: AutomationPortsData = {
     listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
-    executor: { start: async ({ runId }) => ({ sessionId: `ses_${runId}`, status: 'success' }) },
   };
 
   it('supports CRUD, pause and resume over HTTP', async () => {
@@ -494,6 +528,117 @@ describe('scheduled tasks', () => {
     expect((await call('DELETE', `/api/yuri/scheduled-tasks/${id}`)).body.deleted).toBe(true);
     expect((await call('GET', `/api/yuri/scheduled-tasks/${id}`)).status).toBe(404);
     expect((await call('POST', '/api/projects/missing/scheduled-tasks', { task })).status).toBe(404);
+  });
+
+  it('supports project-scoped PUT/PATCH/GET/DELETE/run/pause/resume routes used by NSH', async () => {
+    const { call } = await boot({ automation });
+    const created = await call('PUT', '/api/projects/p1/scheduled-tasks', {
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit',
+        enabled: true,
+        schedule: { kind: 'daily', times: ['21:00'], timezone: 'Asia/Shanghai' },
+        execution: {
+          prompt: '  Inspect memory  ',
+          providerID: 'provider',
+          modelID: 'model',
+          agent: 'build',
+          variant: 'high',
+          goalEnabled: true,
+        },
+      },
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({
+      created: true,
+      schedulerSynced: true,
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit',
+        enabled: true,
+        execution: {
+          prompt: 'Inspect memory',
+          providerID: 'provider',
+          modelID: 'model',
+          agent: 'build',
+          variant: 'high',
+          goalEnabled: true,
+        },
+      },
+    });
+    expect(created.body.tasks).toHaveLength(1);
+
+    // Full edit via PATCH /api/projects/:projectId/scheduled-tasks (NSH TaskEditor.save)
+    const edited = await call('PATCH', '/api/projects/p1/scheduled-tasks', {
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit updated',
+        enabled: true,
+        schedule: { kind: 'weekly', times: ['22:30'], weekdays: [1, 5], timezone: 'Asia/Shanghai' },
+        execution: {
+          prompt: 'Updated prompt',
+          providerID: 'provider',
+          modelID: 'model-2',
+          agent: '',
+          variant: '',
+          goalEnabled: false,
+        },
+      },
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body).toMatchObject({
+      schedulerSynced: true,
+      task: {
+        id: 'task_nsh_1',
+        name: 'Nightly audit updated',
+        schedule: { kind: 'weekly', times: ['22:30'], weekdays: [1, 5], timezone: 'Asia/Shanghai' },
+        execution: { prompt: 'Updated prompt', providerID: 'provider', modelID: 'model-2' },
+      },
+    });
+    expect(edited.body.task.execution.agent).toBeUndefined();
+    expect(edited.body.task.execution.variant).toBeUndefined();
+    expect(edited.body.task.execution.goalEnabled).toBeUndefined();
+
+    // Toggle via PATCH /api/projects/:projectId/scheduled-tasks (NSH catalog.mutate & TaskEditor.taskAction)
+    const toggled = await call('PATCH', '/api/projects/p1/scheduled-tasks', {
+      task: { id: 'task_nsh_1', enabled: false },
+    });
+    expect(toggled.status).toBe(200);
+    expect(toggled.body).toMatchObject({
+      schedulerSynced: true,
+      task: { id: 'task_nsh_1', enabled: false },
+    });
+    expect(toggled.body.tasks).toHaveLength(1);
+
+    // PATCH with missing task id returns 404, missing id field returns 400
+    expect((await call('PATCH', '/api/projects/p1/scheduled-tasks', { task: { id: 'missing', enabled: true } })).status).toBe(404);
+    expect((await call('PATCH', '/api/projects/p1/scheduled-tasks', { task: { enabled: true } })).status).toBe(400);
+
+    // Project-scoped single-item GET / PATCH / pause / resume / run / DELETE
+    expect((await call('GET', '/api/projects/p1/scheduled-tasks/task_nsh_1')).body.task.name).toBe('Nightly audit updated');
+    const patchedById = await call('PATCH', '/api/projects/p1/scheduled-tasks/task_nsh_1', {
+      task: { name: 'Patched by id' },
+    });
+    expect(patchedById.status).toBe(200);
+    expect(patchedById.body).toMatchObject({ schedulerSynced: true, task: { name: 'Patched by id' } });
+
+    const resumed = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/resume');
+    expect(resumed.status).toBe(200);
+    expect(resumed.body).toMatchObject({ schedulerSynced: true, task: { enabled: true } });
+
+    const ran = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/run');
+    expect(ran.status).toBe(200);
+    expect(ran.body).toMatchObject({ ok: true, projectId: 'p1', task: { id: 'task_nsh_1' } });
+    expect(typeof ran.body.sessionId).toBe('string');
+
+    const paused = await call('POST', '/api/projects/p1/scheduled-tasks/task_nsh_1/pause');
+    expect(paused.status).toBe(200);
+    expect(paused.body).toMatchObject({ schedulerSynced: true, task: { enabled: false } });
+
+    const deleted = await call('DELETE', '/api/projects/p1/scheduled-tasks/task_nsh_1');
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toMatchObject({ deleted: true, projectId: 'p1', tasks: [], schedulerSynced: true });
+    expect((await call('GET', '/api/projects/p1/scheduled-tasks/task_nsh_1')).status).toBe(404);
   });
 
   it('pages run history by keyset, exposing prompts only to pending results', async () => {
@@ -518,11 +663,50 @@ describe('scheduled tasks', () => {
     const assistantID = await createAssistant();
     const id = (await call('POST', '/api/yuri/scheduled-tasks', { projectId: 'p1', task: { ...task, assistantID } }))
       .body.task.id;
-    expect((await call('GET', `/api/yuri/assistants/${assistantID}/scheduled-tasks`)).body.tasks[0].taskID).toBe(id);
+    const linked = await call('GET', `/api/yuri/assistants/${assistantID}/scheduled-tasks`);
+    expect(linked.body).toMatchObject({
+      complete: true,
+      tasks: [{ assistantID, projectID: 'p1', taskID: id, task: { id, name: task.name, enabled: true } }],
+    });
     await call('POST', `/api/yuri/scheduled-tasks/${id}/run`);
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
     await services.assistants.whenSettled(assistantID);
-    expect(replies).toHaveLength(1);
     expect((await call('GET', '/api/yuri/scheduled-task-runs/pending')).body.runs).toEqual([]);
+  });
+
+  it('deduplicates wake-only success per recipient but delivers additional results and errors once', async () => {
+    const { createAssistant, services, replies } = await boot({ automation });
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const { assistants } = services;
+    const { task: saved } = await services.scheduledTasks.upsert('p1', { ...task, assistantID: first });
+    assistants.linkScheduledTask(second, 'p1', saved.id);
+    for (const [index, status] of ['success', 'success', 'error'].entries()) {
+      const id = `run_delivery_${index}`;
+      await assistants.deliverScriptMessage(first, { text: 'check', turnID: `scheduled_${first}_${id}_1`, taskRunID: id, background: true });
+      const report = { id, projectId: 'p1', taskId: saved.id, taskName: saved.name, status, prompt: null,
+        error: status === 'error' ? 'failed' : null, outputSummary: index === 1 ? 'additional result' : undefined };
+      await assistants.reportScheduledTaskResult(report);
+      await assistants.reportScheduledTaskResult(report);
+      await assistants.whenSettled();
+      expect(replies).toHaveLength(2 + index * 3);
+    }
+  });
+
+  it('unlinks a deleted project task from every assistant and leaves tasks when deleting their owner', async () => {
+    const { call, createAssistant, services } = await boot({ automation });
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const created = await call('POST', '/api/projects/p1/scheduled-tasks', { task: { ...task, assistantID: first } });
+    const id = created.body.task.id;
+    services.assistants.linkScheduledTask(second, 'p1', id);
+    expect((await call('DELETE', `/api/projects/p1/scheduled-tasks/${id}`)).status).toBe(200);
+    expect(services.assistants.listScheduledTaskLinks(first)).toEqual([]);
+    expect(services.assistants.listScheduledTaskLinks(second)).toEqual([]);
+    const remaining = await call('POST', '/api/projects/p1/scheduled-tasks', { task: { ...task, assistantID: first } });
+    const row = services.assistants.snapshot().assistants.find((entry) => entry.id === first);
+    expect((await call('DELETE', `/api/yuri/assistants/${first}`, { expectedRevision: row?.revision })).status).toBe(200);
+    expect((await call('GET', `/api/projects/p1/scheduled-tasks/${remaining.body.task.id}`)).status).toBe(200);
   });
 
   it('fires a due slot once in production and never in devMode', async () => {
@@ -531,6 +715,9 @@ describe('scheduled tasks', () => {
       const starts: string[] = [];
       const config: GatewayConfigData = buildGatewayConfig({ dataDir: dir, devMode });
       const db = await openSqliteDb(':memory:');
+      let release!: () => void;
+      const settled = new Promise<void>((resolve) => { release = resolve; });
+      let runner: ReturnType<typeof makeScheduledTaskTestRunner>;
       const service = makeScheduledTasksService({
         config,
         db,
@@ -538,19 +725,19 @@ describe('scheduled tasks', () => {
         clock: () => now,
         ports: {
           listProjects: async () => [{ id: 'p1', paths: ['/work/p1'] }],
-          executor: {
-            start: async ({ runId }) => {
-              starts.push(runId);
-              return { sessionId: 'ses' };
-            },
-          },
+          scriptRunner: () => runner,
         },
       });
+      runner = makeScheduledTaskTestRunner(service.scriptRunStore, async () => {
+        starts.push('ses');
+        return 'ses';
+      }, () => settled);
       await service.upsert('p1', task);
       now = Date.UTC(2026, 0, 1, 9, 0, 1);
       await Promise.all([service.tick(), service.tick()]);
       const before = service.listRuns().runs.map((item) => item.status);
-      await service.handleEvent({ type: 'turn.completed', sessionId: 'ses', properties: {} } as never);
+      release();
+      await vi.waitFor(() => expect(service.listRuns().runs.every((run) => run.status === 'success')).toBe(true));
       const after = service.listRuns().runs.map((item) => item.status);
       const tasks = service.list();
       db.close();
@@ -585,19 +772,17 @@ describe('scheduled tasks', () => {
         };
       },
     } as typeof db;
-    const service = makeScheduledTasksService({
+    const service: ReturnType<typeof makeScheduledTasksService> = makeScheduledTasksService({
       config: buildGatewayConfig({ dataDir: dir }),
       db: contended,
       bus: { publish: () => Effect.succeed({}) } as never,
       clock: () => now,
       ports: {
         ...automation,
-        executor: {
-          start: async ({ runId }) => {
-            starts.push(runId);
-            return { sessionId: 'ses' };
-          },
-        },
+        scriptRunner: () => makeScheduledTaskTestRunner(service.scriptRunStore, async () => {
+          starts.push('ses');
+          return 'ses';
+        }),
       },
     });
     await service.upsert('p1', task);
@@ -624,6 +809,22 @@ describe('scheduled tasks', () => {
     const url = '/api/internal/managed-opencode/scheduled-task';
     expect((await call('POST', url, { operation: 'list' })).status).toBe(403);
     expect((await call('POST', url, { operation: 'list' }, { 'x-yuri-scheduled-task-token': 'wrong' })).status).toBe(403);
+  });
+
+  it('normalizes managed OpenCode prompt writes through the same script generator', async () => {
+    const { call } = await boot({ automation: {
+      ...automation,
+      managedToolToken: 'expected-token',
+      upstream: async (url) => ({ ok: true, status: 200, body: url.endsWith('/message')
+        ? [{ id: 'msg_a', model: { providerID: 'p', id: 'm' } }] : { id: 'ses_a', directory: '/work/p1' } }),
+    } });
+    const headers = { 'x-yuri-scheduled-task-token': 'expected-token' };
+    const url = '/api/internal/managed-opencode/scheduled-task';
+    const context = { sessionID: 'ses_a', messageID: 'msg_a', directory: '/work/p1' };
+    const created = await call('POST', url, { operation: 'create', context, input: { ...task, execution: { prompt: 'Managed prompt' } } }, headers);
+    expect(created.body.task.execution).toMatchObject({ kind: 'script', prompt: 'Managed prompt', source: expect.stringContaining('Managed prompt') });
+    const updated = await call('POST', url, { operation: 'update', context, input: { taskId: created.body.task.id, execution: { prompt: '/status' } } }, headers);
+    expect(updated.body.task.execution).toMatchObject({ kind: 'script', source: expect.stringContaining('"name":"status"') });
   });
 });
 
@@ -670,30 +871,79 @@ describe('automatic policies', () => {
   };
   const questionHarness = async () => {
     const posts: unknown[] = [];
+    const published: Array<{ type: string; properties: Record<string, unknown> }> = [];
+    const trackingBus = {
+      publish: (ev: { type: string; properties?: Record<string, unknown> }) => {
+        published.push({ type: ev.type, properties: ev.properties ?? {} });
+        return Effect.succeed({});
+      },
+    } as never;
     const upstream = async (_url: string, options?: { method?: string; body?: unknown }): Promise<UpstreamResult> => {
       if (options?.method === 'POST') posts.push(options.body);
       return { ok: true, status: 200, body: { data: form } };
     };
     const question = makeQuestionAutoDelegate({
-      config: buildGatewayConfig({ dataDir: dir }),
-      bus,
+      config: buildGatewayConfig({ dataDir: dir, runtime: 'test' }),
+      bus: trackingBus,
       ports: { upstream },
     });
     cleanups.push(async () => question.dispose());
     await question.load();
-    return { question, posts };
+    return { question, posts, published };
   };
 
-  it('replies automatically after 30 seconds', async () => {
-    const { question, posts } = await questionHarness();
+  it('replies automatically after 30 seconds and populates full snapshot contract fields', async () => {
+    const { question, posts, published } = await questionHarness();
     vi.useFakeTimers();
     try {
       await question.handleEvent(event('form.created', { form }));
+      const counting = question.snapshot();
+      expect(typeof counting.epoch).toBe('string');
+      expect(counting.epoch.length).toBeGreaterThan(0);
+      expect(counting.coverage).toEqual({ state: 'ready', failedDirectories: [] });
+      expect(counting.requests[0]).toMatchObject({
+        requestID: 'q1',
+        state: 'counting',
+        pauseReason: null,
+        submittedBy: null,
+        resolution: null,
+      });
+      expect(published.at(-1)).toMatchObject({
+        type: 'yuri:question-auto-delegate-changed',
+        properties: { epoch: counting.epoch, revision: counting.revision },
+      });
       await vi.advanceTimersByTimeAsync(29_999);
       expect(posts).toEqual([]);
       await vi.advanceTimersByTimeAsync(1);
       expect(posts).toEqual([{ answer: { choice: QUESTION_AUTO_DELEGATE_ANSWER } }]);
-      expect(question.snapshot().requests[0]!.state).toBe('settled');
+      expect(question.snapshot().requests[0]).toMatchObject({
+        state: 'settled',
+        submittedBy: 'auto',
+        resolution: 'replied',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses a counting question on interaction and prevents automatic reply', async () => {
+    const { question, posts } = await questionHarness();
+    vi.useFakeTimers();
+    try {
+      expect(question.pause({ requestID: 'missing', reason: 'interaction' }).outcome).toBe('not_found');
+      await question.handleEvent(event('form.created', { form }));
+      const paused = question.pause({ requestID: 'q1', sessionID: 's1', directory: '/repo', reason: 'interaction' });
+      expect(paused.outcome).toBe('paused');
+      expect(paused.snapshot.requests[0]).toMatchObject({
+        requestID: 'q1',
+        state: 'paused',
+        deadlineAt: null,
+        pauseReason: 'interaction',
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(posts).toEqual([]);
+      question.syncEnabled(false);
+      expect(question.snapshot().enabled).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -712,7 +962,7 @@ describe('automatic policies', () => {
   it('recovers an untracked question from the pending list before a manual reply', async () => {
     const posts: string[] = [];
     const question = makeQuestionAutoDelegate({
-      config: buildGatewayConfig({ dataDir: dir }),
+      config: buildGatewayConfig({ dataDir: dir, runtime: 'test' }),
       bus,
       ports: {
         upstream: async (url, options) => {
@@ -734,9 +984,249 @@ describe('automatic policies', () => {
     expect((await call('PUT', '/api/permission-auto-accept/sessions/s1', { enabled: false })).body.sessions).toEqual({
       s1: false,
     });
-    expect((await call('GET', '/api/question-auto-delegate')).body).toMatchObject({ enabled: true, delayMs: 30_000 });
+    expect((await call('GET', '/api/question-auto-delegate')).body).toMatchObject({
+      enabled: true,
+      delayMs: 30_000,
+      coverage: { state: 'ready', failedDirectories: [] },
+    });
+    expect(typeof (await call('GET', '/api/question-auto-delegate')).body.epoch).toBe('string');
+    expect((await call('POST', '/api/question-auto-delegate/requests/q1/pause', { reason: 'interaction' })).body).toMatchObject({
+      outcome: 'not_found',
+      snapshot: { enabled: true, delayMs: 30_000 },
+    });
     expect((await call('PUT', '/api/question-auto-delegate', { enabled: false })).body.enabled).toBe(false);
     expect((await call('GET', '/api/question-auto-delegate/requests')).body.requests).toEqual([]);
     expect((await call('POST', '/api/question/q1/reply', {})).status).toBe(400);
+  });
+
+  it('registers only one gateway as the auto-delegate owner on a shared OpenCode service and honors pauses across gateways', async () => {
+    const sharedStateDir = path.join(dir, 'shared-auto-policies');
+    const dirA = path.join(dir, 'gw-a');
+    const dirB = path.join(dir, 'gw-b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+    const postsA: unknown[] = [];
+    const postsB: unknown[] = [];
+    const makeUpstream = (bucket: unknown[]) => async (_url: string, options?: { method?: string; body?: unknown }): Promise<UpstreamResult> => {
+      if (options?.method === 'POST') bucket.push(options.body);
+      return { ok: true, status: 200, body: { data: form } };
+    };
+
+    const gwA = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: { upstream: makeUpstream(postsA) },
+    });
+    const gwB = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: { upstream: makeUpstream(postsB) },
+    });
+    cleanups.push(async () => {
+      gwB.dispose();
+      gwA.dispose();
+    });
+    await gwA.load();
+    await gwB.load();
+
+    vi.useFakeTimers();
+    try {
+      // 1. Both gateways see the same question, user pauses on Owner (gwA): neither auto-replies.
+      await gwA.handleEvent(event('form.created', { form }));
+      await gwB.handleEvent(event('form.created', { form }));
+      expect(gwA.pause({ requestID: 'q1', sessionID: 's1', directory: '/work', reason: 'interaction' }).outcome).toBe('paused');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(postsA).toEqual([]);
+      expect(postsB).toEqual([]);
+
+      // 2. Next question, neither pauses: only Owner (gwA) submits ONE auto-reply (standby gwB does not arm a timer).
+      const form2 = { ...form, id: 'q2' };
+      const postsA2: unknown[] = [];
+      const postsB2: unknown[] = [];
+      const gwA2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir + '-2' }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') postsA2.push(options.body);
+            return { ok: true, status: 200, body: { data: form2 } };
+          },
+        },
+      });
+      const gwB2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: sharedStateDir + '-2' }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') postsB2.push(options.body);
+            return { ok: true, status: 200, body: { data: form2 } };
+          },
+        },
+      });
+      cleanups.push(async () => {
+        gwB2.dispose();
+        gwA2.dispose();
+      });
+      await gwA2.load();
+      await gwB2.load();
+      await gwA2.handleEvent(event('form.created', { form: form2 }));
+      await gwB2.handleEvent(event('form.created', { form: form2 }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(postsA2).toHaveLength(1);
+      expect(postsB2).toHaveLength(0);
+
+      // 3. User clicks option in Standby (gwB2): Owner (gwA2) must NOT auto-reply.
+      const form3 = { ...form, id: 'q3' };
+      await gwA2.handleEvent(event('form.created', { form: form3 }));
+      await gwB2.handleEvent(event('form.created', { form: form3 }));
+      expect(gwB2.pause({ requestID: 'q3', sessionID: 's1', directory: '/work', reason: 'interaction' }).outcome).toBe('paused');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(postsA2).toHaveLength(1);
+      expect(postsB2).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preempts a dev owner when a non-dev gateway starts and fails over when the owner disposes', async () => {
+    const sharedStateDir = path.join(dir, 'shared-preempt');
+    const dirDev = path.join(dir, 'gw-dev');
+    const dirProd = path.join(dir, 'gw-prod');
+    fs.mkdirSync(dirDev, { recursive: true });
+    fs.mkdirSync(dirProd, { recursive: true });
+    const devPosts: unknown[] = [];
+    const prodPosts: unknown[] = [];
+    const devForm = { ...form, id: 'q_dev' };
+
+    const devGw = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirDev, devMode: true, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') devPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: devForm } };
+        },
+      },
+    });
+    const prodGw = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirProd, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') prodPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: devForm } };
+        },
+      },
+    });
+    cleanups.push(async () => {
+      prodGw.dispose();
+      devGw.dispose();
+    });
+
+    vi.useFakeTimers();
+    try {
+      await devGw.load();
+      await devGw.handleEvent(event('form.created', { form: devForm }));
+      // Production starts while dev is counting: production preempts ownership, so dev's timer yields.
+      await prodGw.load();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(devPosts).toEqual([]);
+
+      // After production disposes, dev can reclaim ownership for a new question.
+      prodGw.dispose();
+      const afterForm = { ...form, id: 'q_after' };
+      const devPostsAfter: unknown[] = [];
+      const devGw2 = makeQuestionAutoDelegate({
+        config: buildGatewayConfig({ dataDir: dirDev, devMode: true, autoPolicyStateDir: sharedStateDir }),
+        bus,
+        ports: {
+          upstream: async (_url, options) => {
+            if (options?.method === 'POST') devPostsAfter.push(options.body);
+            return { ok: true, status: 200, body: { data: afterForm } };
+          },
+        },
+      });
+      cleanups.push(async () => devGw2.dispose());
+      await devGw2.load();
+      await devGw2.handleEvent(event('form.created', { form: afterForm }));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(devPostsAfter).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps pause state when interaction arrives before form.created and isolates permission auto-accept to the single owner', async () => {
+    const sharedStateDir = path.join(dir, 'shared-early-pause');
+    const dirA = path.join(dir, 'perm-a');
+    const dirB = path.join(dir, 'perm-b');
+    fs.mkdirSync(dirA, { recursive: true });
+    fs.mkdirSync(dirB, { recursive: true });
+
+    // Early pause before form.created prevents arming when form.created arrives.
+    const earlyForm = { ...form, id: 'q_early' };
+    const earlyPosts: unknown[] = [];
+    const q = makeQuestionAutoDelegate({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: sharedStateDir }),
+      bus,
+      ports: {
+        upstream: async (_url, options) => {
+          if (options?.method === 'POST') earlyPosts.push(options.body);
+          return { ok: true, status: 200, body: { data: earlyForm } };
+        },
+      },
+    });
+    cleanups.push(async () => q.dispose());
+    await q.load();
+    vi.useFakeTimers();
+    try {
+      expect(q.pause({ requestID: 'q_early', reason: 'interaction' }).outcome).toBe('not_found');
+      await q.handleEvent(event('form.created', { form: earlyForm }));
+      expect(q.snapshot().requests.find((r) => r.requestID === 'q_early')).toMatchObject({
+        state: 'paused',
+        pauseReason: 'interaction',
+        deadlineAt: null,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(earlyPosts).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Permission auto-accept: Owner disables session s1; Standby (default allow) must NOT auto-accept.
+    const permStateDir = path.join(dir, 'shared-perm-owner');
+    const postsA: string[] = [];
+    const postsB: string[] = [];
+    const permA = makePermissionAutoAccept({
+      config: buildGatewayConfig({ dataDir: dirA, devMode: false, autoPolicyStateDir: permStateDir }),
+      bus,
+      retryDelaysMs: [0],
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') postsA.push(url);
+          return { ok: true, status: 200, body: { data: [] } };
+        },
+      },
+    });
+    const permB = makePermissionAutoAccept({
+      config: buildGatewayConfig({ dataDir: dirB, devMode: true, autoPolicyStateDir: permStateDir }),
+      bus,
+      retryDelaysMs: [0],
+      ports: {
+        upstream: async (url, options) => {
+          if (options?.method === 'POST') postsB.push(url);
+          return { ok: true, status: 200, body: { data: [] } };
+        },
+      },
+    });
+    cleanups.push(async () => {
+      permB.dispose();
+      permA.dispose();
+    });
+    await permA.setSessionPolicy('s_perm', false);
+    await permA.handleEvent(event('permission.asked', { id: 'p1', sessionID: 's_perm' }));
+    await permB.handleEvent(event('permission.asked', { id: 'p1', sessionID: 's_perm' }));
+    expect(postsA).toEqual([]);
+    expect(postsB).toEqual([]);
   });
 });

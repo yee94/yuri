@@ -1,19 +1,18 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, Clipboard, computed, effect, keymap, Scroll, Text, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
 import { mergeWorkStatusSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { messageWork } from './chat-background-work';
 import { NativeAgentAvatar, NativeAgentAvatarStack } from './chat-identity';
-import { createTasksProjection, summarizeTasks } from './chat-tasks-model';
+import { NativeTaskCompleteMark, NativeTaskGlyph, NativeTaskProgress } from './chat-tasks';
+import { createTasksProjection, summarizeWorkStatusTasks } from './chat-tasks-model';
 import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
 import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
 import {
-  desktopOpenRightSidebar,
-  desktopOpenShellLogTab,
-  desktopOpenSubagentTab,
-  desktopState,
   desktopWorkStatusFits,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GEOMETRY,
@@ -27,6 +26,7 @@ import { t } from './i18n';
 import { createActive, createQuery, createScopeLane, createStore, createTimeout } from './kit';
 import { nameOf, record, text, unwrap, type ChatTarget, type Message } from './model';
 import { app, sessionWork } from './state';
+import { NativeShimmerText } from './text-motion';
 
 const DESKTOP_WORK_STATUS_INLINE_WIDTH = 196;
 const DESKTOP_WORK_STATUS_SCROLLBAR_LANE = 14;
@@ -37,6 +37,7 @@ type GitStatusInfo = { state: GuiWorkStatusWireInput['git']['state']; branch: st
 type WorktreeInfo = { name: string; path: string };
 type ChildSessionRow = { id: string; title: string; directory: string };
 type DirectoryStatusSnapshot = {
+  gitFailed?: boolean;
   gitInfo: GitStatusInfo;
   worktree: WorktreeInfo | null;
 };
@@ -104,9 +105,17 @@ export function DesktopWorkStatusPanel(props: {
   messages: () => readonly Message[];
   busy: () => boolean;
   active?: () => boolean;
+  ready?: () => boolean;
 }) {
+  const {
+    desktopOpenRightSidebar,
+    desktopOpenShellLogTab,
+    desktopOpenSubagentTab,
+    desktopState,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const active = () => props.active?.() ?? true;
+  const ready = () => props.ready?.() ?? true;
   const fits = computed(() => desktopWorkStatusFits(windowSize().width));
   const isOverlay = computed(() => !fits());
   const visible = computed(() =>
@@ -128,7 +137,7 @@ export function DesktopWorkStatusPanel(props: {
 
   const panelMounted = computed(() => {
     if (fits()) {
-      return desktopState.workStatusPanelEnabled() && (active() || ui.panelWarmed());
+      return desktopState.workStatusPanelEnabled() && ((active() && ready()) || ui.panelWarmed());
     }
     return (active() && desktopState.workStatusOverlayOpen()) || ui.panelWarmed();
   });
@@ -140,12 +149,13 @@ export function DesktopWorkStatusPanel(props: {
     const isFits = fits();
     const inlineEnabled = desktopState.workStatusPanelEnabled();
     const isVis = visible();
+    const isReady = ready();
     untracked(() => {
       if (isFits && !inlineEnabled) {
         if (ui.panelWarmed()) setUi('panelWarmed', false);
         return;
       }
-      if (isVis && !ui.panelWarmed()) {
+      if (isVis && (!isFits || isReady) && !ui.panelWarmed()) {
         setUi('panelWarmed', true);
       }
     });
@@ -167,6 +177,7 @@ export function DesktopWorkStatusPanel(props: {
   // Escape closes overlay popover (matching Electron WorkStatusPanel).
   effect(() => {
     if (!isOverlay() || !visible()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind('escape', () => { desktopState.workStatusOverlayOpen.set(false); }, {
         when: 'always',
@@ -191,18 +202,22 @@ export function DesktopWorkStatusPanel(props: {
         request(`/api/git/status?directory=${encodedDir}`),
         request(`/api/git/worktrees?directory=${encodedDir}`),
       ]);
+      const git = gitRes.status === 'fulfilled' ? gitRes.value : null;
+      const gitFailed = typeof record(git).isGitRepository !== 'boolean';
       return {
-        gitInfo: gitRes.status === 'fulfilled' ? parseGitInfo(gitRes.value) : prev.gitInfo,
+        gitFailed,
+        gitInfo: gitFailed ? prev.gitInfo : parseGitInfo(git),
         worktree: wtRes.status === 'fulfilled' && Array.isArray(wtRes.value) ? parseWorktree(wtRes.value, dir) : prev.worktree,
       };
     },
   });
 
   // Fetch child sessions per session ID while keeping its own cache entry across LRU eviction.
+  // Deferred until the chat transcript reveals so it never contends with initial cold open.
   const childrenQuery = createQuery<readonly ChildSessionRow[]>({
     lane,
-    key: () => (visible() && props.target.directory ? ['desktop-work-status-children', props.target.directory, props.target.id] : null),
-    staleTime: 5_000,
+    key: () => (visible() && ready() && props.target.directory ? ['desktop-work-status-children', props.target.directory, props.target.id] : null),
+    staleTime: 15_000,
     initialData: EMPTY_CHILDREN,
     keepPreviousData: true,
     queryFn: async ({ request, previous }) => {
@@ -216,12 +231,25 @@ export function DesktopWorkStatusPanel(props: {
     },
   });
 
-  // Refresh Git diff stats when Git status bumps or a busy session turn finishes.
+  // Refresh Git diff stats when Git status bumps, window refocuses, or a busy session turn finishes.
   let lastGitRev = untracked(desktopState.gitStatusRevision);
+  let lastGitRevalidateRev = untracked(() =>
+    typeof desktopState.gitRevalidateRevision === 'function' ? desktopState.gitRevalidateRevision() : 0,
+  );
   effect(() => {
     const rev = desktopState.gitStatusRevision();
     if (rev !== lastGitRev) {
       lastGitRev = rev;
+      if (untracked(visible) && props.target.directory) {
+        void dirStatusQuery.refetch(true);
+      }
+    }
+  });
+  effect(() => {
+    const rev =
+      typeof desktopState.gitRevalidateRevision === 'function' ? desktopState.gitRevalidateRevision() : 0;
+    if (rev !== lastGitRevalidateRev) {
+      lastGitRevalidateRev = rev;
       if (untracked(visible) && props.target.directory) {
         void dirStatusQuery.refetch(true);
       }
@@ -294,7 +322,8 @@ export function DesktopWorkStatusPanel(props: {
 
   const projectTodos = createTasksProjection();
   const todos = computed(() => projectTodos(props.messages()) ?? []);
-  const todoSummary = computed(() => summarizeTasks(todos(), props.busy()));
+  const todoSummary = computed(() => summarizeWorkStatusTasks(todos(), props.busy()));
+  const todoRows = computed(() => todoSummary().rows());
 
   const work = () => (props.target.remote ? undefined : sessionWork());
   const childByID = computed(() => {
@@ -480,6 +509,20 @@ export function DesktopWorkStatusPanel(props: {
                 </View>
               </If>
 
+              <If when={dirSnapshot().gitFailed === true}>
+                <Button
+                  testID="desktop-work-status-git-retry"
+                  accessibilityLabel={`${t('gitView.toast.refreshRepositoryFailed')} · ${t('chat.questionDelegate.retry')}`}
+                  tooltip={t('chat.questionDelegate.retry')}
+                  style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
+                  hoverStyle={{ backgroundColor: hoverBg() }}
+                  disabled={dirStatusQuery.isFetching()}
+                  onPress={() => { void dirStatusQuery.refetch(true); }}
+                >
+                  <Icon name="git-branch" size={14} color={p().mutedForeground} />
+                  <Text style={labelStyle()}>{t('gitView.toast.refreshRepositoryFailed')}</Text>
+                </Button>
+              </If>
               <If when={!!gitInfo().branch}>
                 <View
                   style={rowStyle()}
@@ -583,65 +626,126 @@ export function DesktopWorkStatusPanel(props: {
                 />
               </If>
 
-              <If when={todos().length > 0}>
-                <View style={{ width: '100%', minWidth: 0, marginTop: 4, gap: 2 }}>
+              <If when={todoSummary().total > 0}>
+                <View
+                  testID="desktop-work-status-todos"
+                  accessibilityLabel={t('chat.workStatus.todos.title')}
+                  style={{ width: '100%', minWidth: 0, marginTop: 6, gap: 2 }}
+                >
                   <Button
+                    testID="desktop-work-status-todos-toggle"
+                    accessibilityLabel={t('chat.workStatus.todos.title')}
+                    accessibilityState={{ expanded: ui.todosExpanded() }}
                     style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
                     hoverStyle={{ backgroundColor: hoverBg() }}
                     onPress={() => setUi('todosExpanded', prev => !prev)}
                   >
-                    <Icon
-                      name={todoSummary().left === 0 ? 'checkbox-circle' : 'list-check-3'}
-                      size={14}
-                      color={todoSummary().left === 0 ? p().success : p().mutedForeground}
-                    />
-                    <Text style={labelStyle()}>{`${todoSummary().completed}/${todoSummary().total}`}</Text>
-                    <Icon
-                      name={ui.todosExpanded() ? 'arrow-down-s' : 'arrow-right-s'}
-                      size={14}
-                      color={p().mutedForeground}
-                    />
+                    <If
+                      when={todoSummary().allDone}
+                      else={() => (
+                        <NativeTaskProgress
+                          completed={todoSummary().completed}
+                          total={todoSummary().total}
+                          spinning={todoSummary().spinning}
+                          active={visible()}
+                          size={14}
+                          color={p().foreground}
+                        />
+                      )}
+                    >
+                      <NativeTaskCompleteMark
+                        size={14}
+                        color={p().success}
+                        foregroundColor={p().successForeground}
+                      />
+                    </If>
+                    <Text style={{ ...labelStyle(), color: p().foreground }}>
+                      {t('chat.workStatus.todos.title')}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: p().mutedForeground,
+                        flexShrink: 0,
+                        fontVariant: ['tabular-nums'],
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {`${todoSummary().completed}/${todoSummary().total}`}
+                    </Text>
                   </Button>
                   <If when={ui.todosExpanded()}>
-                    <View style={{ width: '100%', minWidth: 0, paddingLeft: 8, gap: 3 }}>
-                      <Each of={todos()} key={(item, idx) => item.id ?? `${idx}:${item.content}`}>
-                        {todo => {
-                          const status = () => todo().status;
+                    <View
+                      testID="desktop-work-status-todos-list"
+                      style={{ width: '100%', minWidth: 0, paddingTop: 2, gap: 2 }}
+                    >
+                      <Each of={todoRows()} key={row => row.key}>
+                        {row => {
+                          const status = () => row().status;
+                          const done = () => status() === 'completed' || status() === 'cancelled';
                           return (
-                            <View style={{ width: '100%', minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: 6, paddingVertical: 3, paddingHorizontal: 4, overflow: 'hidden' }}>
-                              <Icon
-                                name={
-                                  status() === 'completed'
-                                    ? 'check'
-                                    : status() === 'in_progress'
-                                      ? 'loader-4'
-                                      : status() === 'cancelled'
-                                        ? 'close'
-                                        : 'circle-dashed'
-                                }
-                                size={12}
-                                color={
-                                  status() === 'completed'
-                                    ? p().success
-                                    : status() === 'in_progress'
-                                      ? p().warning
-                                      : p().mutedForeground
-                                }
-                              />
-                              <Text
+                            <View
+                              testID={`desktop-work-status-todo-${row().key}`}
+                              tooltip={row().todo.content}
+                              style={{
+                                width: '100%',
+                                minWidth: 0,
+                                flexDirection: 'row',
+                                alignItems: 'flex-start',
+                                gap: 8,
+                                paddingVertical: 3,
+                                paddingHorizontal: 8,
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <View
                                 style={{
-                                  flex: 1,
-                                  minWidth: 0,
-                                  fontSize: 12,
-                                  lineHeight: 16,
-                                  color: status() === 'in_progress' ? p().foreground : p().mutedForeground,
-                                  textDecorationLine: status() === 'cancelled' ? 'line-through' : 'none',
-                                  numberOfLines: 2,
-                                  textOverflow: 'ellipsis',
+                                  width: 14,
+                                  height: 18,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
                                 }}
                               >
-                                {todo().content}
-                              </Text>
+                                <NativeTaskGlyph
+                                  status={status()}
+                                  size={14}
+                                  animate={false}
+                                  color={status() === 'in_progress' ? p().foreground : p().mutedForeground}
+                                />
+                              </View>
+                              <If
+                                when={status() === 'in_progress'}
+                                else={() => (
+                                  <Text
+                                    style={{
+                                      flex: 1,
+                                      minWidth: 0,
+                                      fontSize: 12,
+                                      lineHeight: 18,
+                                      color: p().mutedForeground,
+                                      textDecorationLine: done() ? 'line-through' : 'none',
+                                      opacity: done() ? 0.6 : 1,
+                                    }}
+                                  >
+                                    {row().todo.content}
+                                  </Text>
+                                )}
+                              >
+                                <NativeShimmerText
+                                  active={visible()}
+                                  text={row().todo.content}
+                                  shimmerBaseColor={p().mutedForeground}
+                                  highlightColor={p().foreground}
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    fontSize: 12,
+                                    lineHeight: 18,
+                                    color: p().foreground,
+                                  }}
+                                />
+                              </If>
                             </View>
                           );
                         }}

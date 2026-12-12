@@ -64,3 +64,6 @@ export function androidMenuSurface(): ViewStyle {
     : `color-mix(in srgb, ${card} 36%, ${token('background')})`;
   return androidFloatingSurface(fill);
 }
+
+/** `NSGlassEffectView` arrived in macOS 26; earlier systems ignore `glassEffect` and need a painted fill. */
+export const hasMacGlass = () => platform.os === 'macos' && !(Number.parseInt(platform.version, 10) < 26);

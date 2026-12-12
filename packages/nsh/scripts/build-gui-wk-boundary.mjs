@@ -101,7 +101,7 @@ try {
     'packages/nsh/ios/GuiNetworkLease.swift',
     'packages/nsh/ios/GuiPluginResourceResolver.swift',
     'packages/nsh/ios/GuiPluginDeviceBridge.swift',
-    'packages/mobile/ios/App/App/YuriViewExportRenderer.swift',
+    'packages/nsh/ios/YuriViewExportRenderer.swift',
     'packages/nsh/tests/gui-wk-boundary/GuiPluginWKBoundaryFixture.swift',
     'packages/nsh/tests/gui-wk-boundary/main.swift',
   ].sort();

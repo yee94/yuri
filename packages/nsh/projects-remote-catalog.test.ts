@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { createRemoteProjectCatalog, remoteProjectEntries } from './projects-remote-catalog';
+import { effectiveRemoteOrder, orderScopedSessions, remoteOrderScopeKey } from './session-order';
 
 const host = (id: string, state = 'connected', instanceId: string | undefined = `instance-${id}`) => ({
   id, name: `Fixture ${id}`, source: 'relay', state, instanceId, scopeGeneration: `scope-${id}`,
@@ -116,6 +117,75 @@ test('reads project sorting on a Host without Hub project layout', async () => {
   await catalog.refresh(false);
   expect(catalog.layout()).toBeNull();
   expect(catalog.sortOrder()).toBe('a-z');
+});
+
+test('only promotes fresh activity and retries failed writes without replacing confirmed order', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const initial = { hubId: 'hub-fixture', order: ['local', 'peer'], collapsed: {} };
+  const saved = { ...initial, order: ['peer', 'local'] };
+  const promote = vi.fn(async (activity: Record<string, number>) => ({ hubProjectLayout: saved, projectOrderActivity: { since: 100, byId: activity } }));
+  catalog.bind({ current: () => true, readCatalog: async () => payload([], []), readPage: async () => [], promote,
+    readLayout: async () => ({ hubProjectLayout: initial, projectOrderActivity: { since: 100, byId: {} } }) });
+  await catalog.refresh(false);
+  await catalog.promote(new Map([['local', 90], ['peer', 100]]));
+  expect(promote).not.toHaveBeenCalled();
+  promote.mockRejectedValueOnce(new Error('offline'));
+  const update = new Map([['local', 90], ['peer', 110]]);
+  await catalog.promote(update);
+  expect(catalog.layout()).toEqual(initial);
+  await Promise.all([catalog.promote(update), catalog.promote(update)]);
+  expect(catalog.layout()).toEqual(saved);
+  expect(promote).toHaveBeenLastCalledWith({ peer: 110 });
+  for (let i = 0; i < 50; i++) await catalog.promote(new Map([['peer', 110 + i]]));
+  expect(promote).toHaveBeenCalledTimes(2);
+  catalog.acceptLayout(initial, initial.hubId, { since: 200, byId: {} });
+  await catalog.promote(update);
+  expect(catalog.layout()).toEqual(initial);
+  expect(promote).toHaveBeenCalledTimes(2);
+});
+
+test('two clients reconcile mixed Hub order and independent remote ranks for identical paths', async () => {
+  const snapshot = (revision: number, ids: string[]) => ({ revision, sessionOrderByScope: { '/repo': ids }, sessionOrderActivityByScope: { '/repo': { a: 2, b: 1 } } });
+  const old = snapshot(1, ['a', 'b']);
+  let targetOrder = old;
+  let layout = { hubId: 'hub-fixture', order: ['local', 'peer', 'solo'], collapsed: { peer: true } };
+  let byId: Record<string, number> = {};
+  const settings = () => ({ hubProjectLayout: layout, projectOrderActivity: { since: 100, byId } });
+  const desktop = createRemoteProjectCatalog(() => {}), mobile = createRemoteProjectCatalog(() => {});
+  const orderReads: string[] = [];
+  for (const client of [desktop, mobile]) {
+    client.bind({ current: () => true, readCatalog: async () => payload(undefined, [project('a', 'solo'), project('a', 'other', '/extra'), project('b', 'peer')]),
+      readLayout: async () => settings(), readSummary: async t => ({ hostId: t.hostId, stale: false }),
+      readPage: async (t, path) => {
+        if (path === '/api/session-folders/order') { orderReads.push(t.hostId); return t.hostId === 'a' ? targetOrder : old; }
+        if (path.startsWith('/api/git/')) return [];
+        return page([session('a', '/repo', 2), session('b', '/repo', 1)]);
+      },
+      promote: async activity => {
+        byId = activity;
+        layout = { ...layout, order: [...Object.keys(activity), ...layout.order.filter(id => !(id in activity))] };
+        mobile.invalidate();
+        return settings();
+      },
+    });
+    await client.refresh(false);
+  }
+  expect(orderReads.sort()).toEqual(['a', 'a', 'b', 'b']);
+  targetOrder = snapshot(2, ['b', 'a']);
+  await desktop.promote(new Map([['solo', 200]]));
+  await mobile.refresh(false);
+  expect(mobile.layout()).toEqual(desktop.layout());
+  expect(mobile.layout()).toMatchObject({ order: ['solo', 'local', 'peer'], collapsed: { peer: true } });
+  const ids = (id: string) => {
+    const entry = mobile.entries().find(e => e.project.id === id)!;
+    const state = mobile.projectState(entry.key);
+    return orderScopedSessions(state.rows, remoteOrderScopeKey(entry.project), effectiveRemoteOrder(state.summary?.order ?? null, old), r => r.activity).map(r => r.id);
+  };
+  expect(ids('solo')).toEqual(['b', 'a']);
+  expect(ids('peer')).toEqual(['a', 'b']);
+  targetOrder = old;
+  await mobile.refresh();
+  expect(ids('solo')).toEqual(['b', 'a']);
 });
 
 test('loads another page only for the selected remote workspace directory', async () => {
@@ -273,4 +343,52 @@ test('uses scoped Hub summaries for the visible directory, pages archive separat
   const archived = catalog.projectState(entry!.key).rows;
   expect(archived).toMatchObject([{ id: 'old', archived: true }]);
   expect(catalog.open(entry!.key, archived[0]!)).toMatchObject({ sessionId: 'old' });
+});
+
+test('invalidate() during an in-flight catalog read queues a follow-up read instead of being dropped', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let reads = 0;
+  const readCatalog = vi.fn(async () => {
+    reads++;
+    if (reads === 1) await gate;
+    return payload([host('a')], [project('a', 'solo')]);
+  });
+  const readPage = vi.fn(async (_target, path: string) => path.startsWith('/api/git/worktrees') ? [] : page([]));
+  catalog.bind({ cacheKey: 'invalidate-flight', current: () => true, readCatalog, readPage });
+  const first = catalog.refresh(false);
+  catalog.invalidate();
+  release();
+  await first;
+  await vi.waitFor(() => expect(readCatalog).toHaveBeenCalledTimes(2));
+});
+
+test('orders and deduplicates remote project sessions by activityUpdatedAt when time.updated does not advance', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const lane = {
+    cacheKey: 'remote-activity-order',
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readPage: async (_target: unknown, path: string) => path.startsWith('/api/git/worktrees') ? [] : page([]),
+    readSummary: async () => ({
+      hubId: 'hub-fixture',
+      hostId: 'a',
+      stale: false,
+      revision: 1,
+      pinnedSessionIds: [],
+      directories: [{
+        directory: '/repo',
+        lastSyncedAt: 1,
+        sessions: [
+          { ...session('older-bumped', '/repo', 100), metadata: { yuri: { titleRefresh: { activityUpdatedAt: 500 } } } },
+          session('newer-idle', '/repo', 200),
+        ],
+      }],
+    }),
+  };
+  catalog.bind(lane);
+  await catalog.refresh(false);
+  const [entry] = catalog.entries();
+  expect(catalog.projectState(entry!.key).rows.map(r => r.id)).toEqual(['older-bumped', 'newer-idle']);
 });

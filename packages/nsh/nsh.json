@@ -72,8 +72,10 @@
       "resources.web.close",
       "plugins.preview.present",
       "plugins.preview.close",
+      "plugins.preview.refresh",
       "plugins.preview.sheetClosed",
       "plugins.gui.serverInfo",
+      "plugins.gui.network",
       "speech.prepare",
       "speech.voices",
       "passkey.authorizeManagement",
@@ -133,6 +135,7 @@
       "desktop.openInApp",
       "desktop.getInstalledApps",
       "desktop.dictationCursor",
+      "desktop.dockMenu.set",
       "desktop.githubStar",
       "desktop.saveFile",
       "desktop.viewExport.capabilities",
@@ -147,6 +150,8 @@
       "desktop.localServer.checkOpenCode",
       "desktop.localServer.retryOpenCode",
       "desktop.localServer.setOpenCodeBinary",
+      "desktop.localServer.installOpenCode",
+      "desktop.hostUpdate.reply",
       "desktop.remoteDesktop.status",
       "desktop.remoteDesktop.setEnabled",
       "desktop.remoteDesktop.requestPermission",
@@ -160,7 +165,9 @@
       "desktop.ssh.logs",
       "desktop.ssh.checkUpdate",
       "desktop.ssh.upgrade",
-      "desktop.ssh.retryUpdate"
+      "desktop.ssh.retryUpdate",
+      "desktop.browserProxy.resolve",
+      "desktop.browserProxy.release"
     ]
   }
 }

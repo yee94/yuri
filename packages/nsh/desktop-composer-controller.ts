@@ -36,6 +36,7 @@ import {
   type NativeComposerAction,
   type NativeSlashCommand,
 } from './composer-commands-model';
+import { attachmentCitationRanges } from './composer-attachments';
 import { composerSkillColor } from './composer-inline-chips';
 import {
   createMixedReferenceSearch,
@@ -43,6 +44,7 @@ import {
   normalizeNativeReferenceDeletion,
   replaceNativeReferenceText,
   sameReferenceScope,
+  snapSelectionToChips,
   type MixedReferenceRow,
   type MixedReferenceSearchState,
   type NativeReference,
@@ -91,6 +93,7 @@ export type DesktopComposerControllerOptions = {
   keymapScope?: 'window' | 'app';
   /** When true, autocomplete popups and keymap bindings require `<Input>` focus (`handleFocus`/`handleBlur`). */
   trackFocus?: boolean;
+  focusedComposerHasSelection?: import('nsh').Signal<(() => boolean) | undefined>;
   /** Current session ID, excluded from `@` session mention results. */
   sessionID?: () => string | undefined;
   /** Authoritative ReferenceScope for the active draft (`chat.referenceScope`). */
@@ -111,6 +114,7 @@ export type DesktopComposerControllerOptions = {
   request: (path: string) => Promise<unknown>;
   /** Draft mutation callbacks from `chat`. */
   setDraftText: (text: string) => void;
+  nextPrompt?: { text: () => string };
   setReferenceDocument: (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => boolean;
   insertReference: (candidate: ReferenceCandidate, start?: number, end?: number) => boolean;
   /** Atomic inline attachment citation reconciliation (matches mobile `createNativeReferenceKeyboard`). */
@@ -801,13 +805,12 @@ export function createDesktopComposerController(options: DesktopComposerControll
       return true;
     }
 
-    // Commands that take arguments (such as `/btw`, magic commands, host commands)
+    // Commands that take arguments (such as magic commands, host commands)
     // insert `/<name> ` and keep focus in the composer on selection.
     const wired = wiredActionNames();
     const shouldAutoSubmit =
       submit &&
       localAction !== undefined &&
-      localAction !== 'btw' &&
       wired.includes(localAction) &&
       shouldSubmitWebCommandOnSelection(row.command, true);
 
@@ -985,6 +988,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
 
   function handleSelectionChange(range: { start: number; end: number }) {
     selectedRange.set(undefined);
+    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
+    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
+    if (snapped) {
+      caret.set(snapped);
+      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+      return;
+    }
     caret.set(range);
   }
 
@@ -1050,6 +1060,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
     return dispatchSend(intent);
   }
 
+  function acceptNextPrompt() {
+    const value = options.nextPrompt?.text();
+    if (!value || options.draft() || inputMode() !== 'normal' || composing() || activePopup() !== null) return false;
+    options.setDraftText(value);
+    restoreFocusAndCaret(value.length);
+    return true;
+  }
   const captureKeys = computed<readonly string[]>(() => {
     if (!isEnabled()) return DESKTOP_BASE_CAPTURE_KEYS;
     if ((slashOpen() && slashRows().length > 0) || (mentionOpen() && mentionRows().length > 0)) {
@@ -1103,6 +1120,20 @@ export function createDesktopComposerController(options: DesktopComposerControll
       isInputFocused() &&
       !composing(),
   );
+  const focusedSelection = options.focusedComposerHasSelection;
+  if (platform.os === 'windows' && focusedSelection) {
+    const hasSelection = computed(() => {
+      const range = caret();
+      return range != null && range.start !== range.end;
+    });
+    effect(() => {
+      if (!keyboardEligible()) return;
+      focusedSelection.set(hasSelection);
+      cleanup(() => {
+        if (untracked(focusedSelection) === hasSelection) focusedSelection.set(undefined);
+      });
+    });
+  }
   const popupHasRows = computed(
     () => (slashOpen() && slashRows().length > 0) || (mentionOpen() && mentionRows().length > 0),
   );
@@ -1192,7 +1223,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
       keymap.bind(
         {
           tab: () => {
-            void options.onCycleAgent?.(1);
+            if (!untracked(acceptNextPrompt)) void options.onCycleAgent?.(1);
           },
           'shift+tab': () => {
             void options.onCycleAgent?.(-1);
@@ -1328,6 +1359,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
       options.commandContext().hasSession &&
       options.onCycleAgent
     ) {
+      if (!mods.shift && acceptNextPrompt()) return true;
       void options.onCycleAgent(mods.shift ? -1 : 1);
       return true;
     }
@@ -1393,6 +1425,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
     placeholder,
 
     // Actions & Input event adapters
+    acceptNextPrompt,
     restoreFocusAndCaret,
     selectSlashCommand,
     selectMention,

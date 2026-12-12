@@ -44,6 +44,10 @@ pub struct SshHostConfig {
     pub ssh_config_alias: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_upgrade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_mode: Option<String>,
     pub created_at: f64,
     pub updated_at: f64,
 }
@@ -53,6 +57,7 @@ pub struct SshHostConfig {
 pub enum SshConnectionPhase {
     Disconnected,
     Connecting,
+    Bootstrapping,
     Tunneling,
     Probing,
     Connected,
@@ -168,11 +173,14 @@ pub struct SshUpdateCheckOutcome {
 struct SshHostsFile {
     #[serde(default)]
     hosts: Vec<SshHostConfig>,
+    #[serde(default)]
+    legacy_migrated: bool,
 }
 
 struct ActiveTunnel {
     run_id: String,
     local_port: u16,
+    remote_port: u16,
     local_url: String,
     child: Arc<Mutex<Child>>,
     intentional_stop: Arc<std::sync::atomic::AtomicBool>,
@@ -192,9 +200,12 @@ struct SshInner {
     upgrade_meta: HashMap<String, UpgradeMemory>,
 }
 
+type CredentialsRefreshCallback = Arc<dyn Fn(&SshHostConfig, &str, &str) + Send + Sync>;
+
 pub struct SshManager {
     path: PathBuf,
     host_channel: Option<HostChannel>,
+    on_credentials_refreshed: Mutex<Option<CredentialsRefreshCallback>>,
     inner: Mutex<SshInner>,
 }
 
@@ -322,27 +333,193 @@ pub fn build_ssh_args_with_remote_port(
     Ok(args)
 }
 
-/// Probes the remote host's `~/.config/yuri/run/yuri-*.pid` files to detect the live
-/// managed Yuri server port when no explicit `remote_port` was configured.
-/// Only reads PID files (never JSON state files containing passwords).
-fn detect_live_remote_yuri_port(cfg: &SshHostConfig) -> Option<u16> {
-    const PROBE_CMD: &str = r#"for f in $(ls -t "$HOME/.config/yuri/run"/yuri-*.pid 2>/dev/null); do p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done"#;
-    let args = build_ssh_exec_args(cfg, PROBE_CMD).ok()?;
-    let output = Command::new("ssh")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
+const REMOTE_SHELL_PATH_SETUP: &str = r#"if [ -n "${ZSH_VERSION:-}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+for _yuri_root in /codev/opt/nodejs /opt/codev/nodejs "$HOME/.nvm/versions/node" "$HOME/.local/share/mise/installs/node"; do
+  if [ -d "$_yuri_root" ]; then
+    for _yuri_ver in "$_yuri_root"/*; do
+      if [ -d "$_yuri_ver/bin" ]; then PATH="$_yuri_ver/bin:$PATH"; fi
+    done
+  fi
+done
+for _yuri_root in "$HOME/.fnm/node-versions" "$HOME/.local/share/fnm/node-versions"; do
+  if [ -d "$_yuri_root" ]; then
+    for _yuri_ver in "$_yuri_root"/*; do
+      if [ -d "$_yuri_ver/installation/bin" ]; then PATH="$_yuri_ver/installation/bin:$PATH"; fi
+    done
+  fi
+done
+if [ -d "$HOME/.volta/bin" ]; then PATH="$HOME/.volta/bin:$PATH"; fi
+if command -v npm >/dev/null 2>&1; then
+  _yuri_npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+  if [ -n "$_yuri_npm_prefix" ] && [ -d "$_yuri_npm_prefix/bin" ]; then
+    PATH="$_yuri_npm_prefix/bin:$PATH"
+  fi
+fi
+export PATH"#;
+
+fn extract_ssh_error_detail(stderr: &str, stdout: &str, exit_code: Option<i32>) -> String {
+    let meaningful_stderr: Vec<&str> = stderr
         .lines()
         .map(str::trim)
-        .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0))
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("Warning: Permanently added ")
+                && !line.starts_with("npm warn ")
+                && !line.starts_with("npm WARN ")
+                && !line.starts_with("npm notice")
+        })
+        .collect();
+    let priority_errors: Vec<&str> = meaningful_stderr
+        .iter()
+        .copied()
+        .filter(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("notarget")
+                || lower.contains("err!")
+                || lower.starts_with("npm error ")
+                || lower.starts_with("ssh_upgrade_")
+                || lower.starts_with("ssh_bootstrap_")
+        })
+        .collect();
+    let raw = if !priority_errors.is_empty() {
+        priority_errors.join(" | ")
+    } else if !meaningful_stderr.is_empty() {
+        meaningful_stderr.join(" | ")
+    } else if !stdout.trim().is_empty() {
+        stdout.trim().to_owned()
+    } else if !stderr.trim().is_empty() {
+        stderr.trim().to_owned()
+    } else {
+        format!("ssh_exit_{}", exit_code.unwrap_or(-1))
+    };
+    sanitize_log_line(&raw)
+}
+
+/// Probes the remote host for an already-running Yuri server port.
+/// Returns `Ok(Some(port))` when a live process is detected, `Ok(None)` when SSH succeeded
+/// but no managed Yuri daemon is running yet, and `Err(reason)` when SSH itself failed.
+/// Only reads PID files (never JSON state files containing passwords).
+fn detect_live_remote_yuri_port(
+    cfg: &SshHostConfig,
+    preferred_port: Option<u16>,
+) -> Result<Option<u16>, String> {
+    let probe_cmd = match preferred_port.filter(|&p| p > 0) {
+        Some(port) => format!(
+            r#"if [ -n "${{ZSH_VERSION:-}}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+for d in "${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run" "$HOME/.config/yuri/run"; do [ -r "$d/yuri-{port}.pid" ] || continue; p=$(cat "$d/yuri-{port}.pid" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then printf '%s\n' "{port}"; exit 0; fi; done
+if command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://127.0.0.1:{port}/health" >/dev/null 2>&1; then printf '%s\n' "{port}"; exit 0; fi
+exit 0"#
+        ),
+        None => r#"if [ -n "${ZSH_VERSION:-}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
+for d in "${XDG_CONFIG_HOME:-$HOME/.config}/yuri/run" "$HOME/.config/yuri/run"; do [ -d "$d" ] || continue; for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do [ -r "$f" ] || continue; p=$(cat "$f" 2>/dev/null); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p'; exit 0; fi; done; done; exit 0"#.to_owned(),
+    };
+    let args = build_ssh_exec_args(cfg, &probe_cmd)?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("ssh_spawn_failed: {}", sanitize_log_line(&e.to_string())))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(extract_ssh_error_detail(
+            &stderr,
+            &stdout,
+            output.status.code(),
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.parse::<u16>().ok().filter(|&p| p > 0)))
+}
+
+fn parse_managed_ui_password_json(raw: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(raw).ok()?;
+    val.get("uiPassword")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_managed_launch_mode_json(raw: &[u8]) -> Option<String> {
+    let val = serde_json::from_slice::<Value>(raw).ok()?;
+    val.get("launchMode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn read_remote_managed_meta_raw(cfg: &SshHostConfig, remote_port: u16) -> Option<Vec<u8>> {
+    if remote_port == 0 {
+        return None;
+    }
+    let remote_cmd = format!(
+        r#"f="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri/run/yuri-{remote_port}.json"; if [ -r "$f" ]; then cat "$f"; elif [ -r "$HOME/.config/yuri/run/yuri-{remote_port}.json" ]; then cat "$HOME/.config/yuri/run/yuri-{remote_port}.json"; fi"#
+    );
+    let args = build_ssh_exec_args(cfg, &remote_cmd).ok()?;
+    let mut cmd = Command::new("ssh");
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() || output.stdout.is_empty() {
+        return None;
+    }
+    Some(output.stdout)
+}
+
+/// Reads the ephemeral `uiPassword` from the remote managed Yuri daemon's
+/// owner-only (0600) run metadata file (`yuri-<port>.json`) over the already
+/// authorized SSH channel. Used purely in memory to mint a long-lived
+/// `clientToken` over the local tunnel when stored tokens are missing or stale;
+/// never logged or persisted.
+fn read_remote_managed_ui_password(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+    let raw = read_remote_managed_meta_raw(cfg, remote_port)?;
+    parse_managed_ui_password_json(&raw)
+}
+
+fn read_remote_managed_launch_mode(cfg: &SshHostConfig, remote_port: u16) -> Option<String> {
+    let raw = read_remote_managed_meta_raw(cfg, remote_port)?;
+    parse_managed_launch_mode_json(&raw)
+}
+
+fn should_promote_managed_remote_for_relay(
+    is_external: bool,
+    relay_status: Option<&Value>,
+    system_info: Option<&Value>,
+    launch_mode: Option<&str>,
+) -> bool {
+    if is_external {
+        return false;
+    }
+    if relay_status.and_then(|v| v.get("hostAllowed")).and_then(Value::as_bool) != Some(false) {
+        return false;
+    }
+    if system_info.and_then(|v| v.get("runtime")).and_then(Value::as_str) != Some("web") {
+        return false;
+    }
+    !matches!(launch_mode, Some("foreground"))
 }
 
 pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
@@ -764,8 +941,11 @@ pub fn parse_host_update_check(
     health_body: Option<&Value>,
     update_body: Option<&Value>,
     endpoint: Option<&str>,
-    expected_local_version: Option<&str>,
 ) -> ParsedHostUpdateCheck {
+    let is_placeholder_version = |v: &str| {
+        let trimmed = v.trim().trim_start_matches(['v', 'V']);
+        trimmed.is_empty() || trimmed == "0.0.0"
+    };
     let remote_version = update_body
         .and_then(|b| {
             b.get("currentVersion")
@@ -773,12 +953,17 @@ pub fn parse_host_update_check(
                 .or_else(|| b.get("version"))
                 .and_then(Value::as_str)
         })
-        .or_else(|| {
-            health_body
-                .and_then(|h| h.get("version").and_then(Value::as_str))
-        })
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !is_placeholder_version(s))
+        .or_else(|| {
+            health_body.and_then(|h| {
+                h.get("version")
+                    .or_else(|| h.get("yuriVersion"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !is_placeholder_version(s))
+            })
+        })
         .map(str::to_owned);
 
     let update_obj = update_body.and_then(|b| b.get("update")).filter(|v| v.is_object());
@@ -787,7 +972,7 @@ pub fn parse_host_update_check(
         .or_else(|| update_body.and_then(|b| b.get("planId").and_then(Value::as_str)))
         .map(str::to_owned);
 
-    let mut target_version = update_obj
+    let target_version = update_obj
         .and_then(|u| u.get("version").and_then(Value::as_str))
         .or_else(|| {
             update_body.and_then(|b| {
@@ -799,14 +984,6 @@ pub fn parse_host_update_check(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-
-    if target_version.is_none()
-        && let Some(expected) = expected_local_version.map(str::trim).filter(|s| !s.is_empty())
-        && let Some(ref remote) = remote_version
-        && compare_semver(expected, remote) == Some(std::cmp::Ordering::Greater)
-    {
-        target_version = Some(expected.to_owned());
-    }
 
     let channel = update_body
         .and_then(|b| b.get("channel").and_then(Value::as_str))
@@ -941,6 +1118,105 @@ fn http_get_json(url: &str, token: &str, timeout_secs: u64) -> Result<(u16, Opti
     Ok((status, body))
 }
 
+fn latest_host_release<'a>(versions: impl Iterator<Item = &'a str>, channel: &str) -> Option<&'a str> {
+    versions
+        .filter(|v| is_valid_release_version(v) && compare_semver(v, v).is_some())
+        .filter(|v| channel == "beta" || !v.contains('-'))
+        .max_by(|a, b| compare_semver(a, b).expect("validated release versions"))
+}
+
+fn portable_release_version<'a>(release: &'a Value, arch: &str) -> Option<&'a str> {
+    if release.get("draft").and_then(Value::as_bool) != Some(false) {
+        return None;
+    }
+    let version = release.get("tag_name")?.as_str()?.strip_prefix('v')?;
+    let archive = format!("yuri-{version}-linux-{arch}.tar.gz");
+    let checksum = format!("{archive}.sha256");
+    let assets = release.get("assets")?.as_array()?;
+    let uploaded = |name: &str| {
+        assets.iter().any(|asset| {
+            asset.get("name").and_then(Value::as_str) == Some(name)
+                && asset.get("state").and_then(Value::as_str) == Some("uploaded")
+        })
+    };
+    (uploaded(&archive) && uploaded(&checksum)).then_some(version)
+}
+
+fn read_host_release_metadata(url: &str) -> Result<Value, String> {
+    match http_get_json(url, "", 8) {
+        Ok((200, Some(body))) => Ok(body),
+        _ => Err("ssh_host_release_check_failed".to_owned()),
+    }
+}
+
+fn discover_ssh_host_release(
+    config: &SshHostConfig,
+    channel: &str,
+    read_metadata: impl Fn(&str) -> Result<Value, String>,
+) -> Result<(&'static str, Option<String>), String> {
+    let platform = match config.install_method.as_deref() {
+        Some("npm" | "bun") => "npm".to_owned(),
+        _ => run_ssh_exec_script(
+            config,
+            r#"
+if [ -x "$HOME/.local/share/yuri/current/yuri" ]; then
+  printf '%s:%s\n' "$(uname -s)" "$(uname -m)"
+else
+  printf 'npm\n'
+fi
+"#,
+        )?,
+    };
+    if platform == "npm" {
+        let tags = read_metadata("https://registry.npmjs.org/-/package/@yuriai/web/dist-tags")?;
+        let keys: &[&str] = if channel == "beta" {
+            &["latest", "beta"]
+        } else {
+            &["latest"]
+        };
+        let versions = keys.iter().filter_map(|&key| tags.get(key)?.as_str());
+        let version = latest_host_release(versions, channel)
+            .ok_or_else(|| "ssh_host_release_check_failed".to_owned())?;
+        return Ok(("npm", Some(version.to_owned())));
+    }
+    let arch = match platform.as_str() {
+        "Linux:x86_64" => "x64",
+        "Linux:aarch64" | "Linux:arm64" => "arm64",
+        _ => return Err("ssh_host_portable_platform_unsupported".to_owned()),
+    };
+    Ok((
+        "portable",
+        discover_portable_host_release(arch, channel, read_metadata)?,
+    ))
+}
+
+fn discover_portable_host_release(
+    arch: &str,
+    channel: &str,
+    read_metadata: impl Fn(&str) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
+    const PAGE_SIZE: usize = 100;
+    let mut page = 1;
+    loop {
+        let metadata = read_metadata(&format!(
+            "https://api.github.com/repos/yee94/yuri/releases?per_page={PAGE_SIZE}&page={page}"
+        ))?;
+        let releases = metadata
+            .as_array()
+            .ok_or_else(|| "ssh_host_release_check_failed".to_owned())?;
+        let versions = releases
+            .iter()
+            .filter_map(|release| portable_release_version(release, arch));
+        if let Some(version) = latest_host_release(versions, channel) {
+            return Ok(Some(version.to_owned()));
+        }
+        if releases.len() < PAGE_SIZE {
+            return Ok(None);
+        }
+        page += 1;
+    }
+}
+
 fn http_post_json(
     url: &str,
     token: &str,
@@ -963,6 +1239,125 @@ fn http_post_json(
     let text = resp.body_mut().read_to_string().unwrap_or_default();
     let body = serde_json::from_str::<Value>(&text).ok();
     Ok((status, body))
+}
+
+fn exchange_password_for_token(probe_url: &str, pwd: &str) -> Result<String, String> {
+    let login_payload = json!({
+        "password": pwd,
+        "issueClientToken": true,
+        "trustDevice": true,
+        "clientKind": "desktop",
+        "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
+        "devicePlatform": crate::os::platform_name(),
+        "dedupeKey": format!("yuri-nsh-desktop-{}", crate::os::platform_name()),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+    });
+    for auth_path in ["/auth/session", "/auth/login"] {
+        match http_post_json(&format!("{probe_url}{auth_path}"), "", &login_payload, 10) {
+            Ok((200, Some(body))) => {
+                if let Some(cred) = body
+                    .get("clientToken")
+                    .or_else(|| body.get("token"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    return Ok(cred.to_owned());
+                }
+            }
+            Ok((404, _)) => continue,
+            Ok((401 | 403, _)) => return Err("unlock_failed".to_owned()),
+            _ => {}
+        }
+    }
+    Err("unlock_failed".to_owned())
+}
+
+fn probe_and_authenticate_tunnel<F>(
+    probe_url: &str,
+    password: Option<&str>,
+    candidate_tokens: &[String],
+    fetch_managed_password: F,
+) -> Result<(String, Option<String>), String>
+where
+    F: FnOnce() -> Option<String>,
+{
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut health_body: Option<Value> = None;
+    let mut last_err = "ssh_health_probe_failed".to_owned();
+    while Instant::now() < deadline {
+        match http_get_json(&format!("{probe_url}/health"), "", 3) {
+            Ok((200, body)) => {
+                health_body = body;
+                break;
+            }
+            Ok((status, _)) => {
+                last_err = format!("health_http_{status}");
+            }
+            Err(e) => {
+                last_err = e;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if health_body.is_none() {
+        return Err(last_err);
+    }
+    let remote_version = health_body
+        .as_ref()
+        .and_then(|b| {
+            b.get("version")
+                .or_else(|| b.get("yuriVersion"))
+                .and_then(Value::as_str)
+        })
+        .map(str::to_owned);
+
+    if let Some(pwd) = password.filter(|p| !p.is_empty()) {
+        let token = exchange_password_for_token(probe_url, pwd)?;
+        return match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
+            Ok((200, _)) => Ok((token, remote_version)),
+            Ok((401 | 403, _)) => Err("auth_required".to_owned()),
+            Ok((status, _)) => Err(format!("probe_http_{status}")),
+            Err(e) => Err(e),
+        };
+    }
+
+    let mut tokens_to_try: Vec<&str> = Vec::new();
+    for tok in candidate_tokens {
+        let trimmed = tok.trim();
+        if !trimmed.is_empty() && !tokens_to_try.contains(&trimmed) {
+            tokens_to_try.push(trimmed);
+        }
+    }
+    if tokens_to_try.is_empty() {
+        tokens_to_try.push("");
+    }
+
+    let mut saw_auth_error = false;
+    for tok in tokens_to_try {
+        match http_get_json(&format!("{probe_url}/api/config/settings"), tok, 8) {
+            Ok((200, _)) => return Ok((tok.to_owned(), remote_version)),
+            Ok((401 | 403, _)) => {
+                saw_auth_error = true;
+            }
+            Ok((status, _)) => return Err(format!("probe_http_{status}")),
+            Err(e) => return Err(e),
+        }
+    }
+
+    if saw_auth_error
+        && let Some(managed_pwd) = fetch_managed_password().filter(|p| !p.is_empty())
+        && let Ok(minted) = exchange_password_for_token(probe_url, &managed_pwd)
+    {
+        return match http_get_json(&format!("{probe_url}/api/config/settings"), &minted, 8) {
+            Ok((200, _)) => Ok((minted, remote_version)),
+            Ok((401 | 403, _)) => Err("auth_required".to_owned()),
+            Ok((status, _)) => Err(format!("probe_http_{status}")),
+            Err(e) => Err(e),
+        };
+    }
+
+    Err("auth_required".to_owned())
 }
 
 fn fetch_remote_health_and_update(
@@ -1032,34 +1427,421 @@ fn spawn_ssh_process(args: &[String]) -> Result<Child, String> {
     cmd.spawn().map_err(|e| format!("ssh_spawn_failed: {e}"))
 }
 
-fn probe_remote_cli_over_ssh(cfg: &SshHostConfig) -> Result<String, String> {
-    let script = "yuri --version 2>/dev/null || \"$HOME/.yuri/current/yuri\" --version 2>/dev/null || true";
-    let args = build_ssh_exec_args(cfg, script)?;
+fn run_ssh_exec_script_with_stdin(
+    cfg: &SshHostConfig,
+    remote_cmd: &str,
+    stdin_payload: Option<&str>,
+) -> Result<String, String> {
+    let args = build_ssh_exec_args(cfg, remote_cmd)?;
     let mut cmd = Command::new("ssh");
-    cmd.args(&args).stdin(Stdio::null());
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if stdin_payload.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = cmd
-        .output()
-        .map_err(|e| format!("ssh_probe_failed: {}", sanitize_log_line(&e.to_string())))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("ssh_exec_failed: {}", sanitize_log_line(&e.to_string())))?;
+    if let Some(payload) = stdin_payload
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        use std::io::Write;
+        let _ = stdin.write_all(payload.as_bytes());
+        let _ = stdin.write_all(b"\n");
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("ssh_exec_failed: {}", sanitize_log_line(&e.to_string())))?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if !output.status.success() {
+        return Err(extract_ssh_error_detail(
+            &stderr,
+            &stdout,
+            output.status.code(),
+        ));
+    }
     Ok(sanitize_log_line(&stdout))
 }
 
-fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
+fn run_ssh_exec_script(cfg: &SshHostConfig, remote_cmd: &str) -> Result<String, String> {
+    run_ssh_exec_script_with_stdin(cfg, remote_cmd, None)
+}
+
+pub fn is_valid_release_version(version: &str) -> bool {
+    let trimmed = version.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return false;
+    }
+    let Some((core, pre)) = trimmed
+        .split_once('-')
+        .map(|(c, p)| (c, Some(p)))
+        .or(Some((trimmed, None)))
+    else {
+        return false;
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if parts.len() != 3 || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    if let Some(pre) = pre {
+        if pre.is_empty() {
+            return false;
+        }
+        if !pre
+            .split('.')
+            .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Builds a remote shell script that installs/upgrades Yuri while the existing daemon stays live.
+/// Supports portable Linux releases (atomic `current` symlink switch) as well as `bun`/`npm` global installs.
+pub fn build_ssh_install_script(
+    target_version: Option<&str>,
+    preferred_method: Option<&str>,
+) -> Result<String, String> {
+    let version = match target_version.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(v) => {
+            let clean = v.strip_prefix('v').unwrap_or(v);
+            if !is_valid_release_version(clean) {
+                return Err("invalid_target_version".to_owned());
+            }
+            Some(clean.to_owned())
+        }
+        None => None,
+    };
+    let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("download_release" | "portable") => "portable",
+        Some("bun") => "bun",
+        Some("npm") => "npm",
+        _ => "auto",
+    };
+    let pkg_spec = match version.as_deref() {
+        Some(v) => format!("@yuriai/web@{v}"),
+        None => "@yuriai/web@latest".to_owned(),
+    };
+    let ver_literal = version.as_deref().unwrap_or("");
+    let script = format!(
+        r#"set -eu
+{REMOTE_SHELL_PATH_SETUP}
+TARGET_VERSION='{ver_literal}'
+PREF='{pref}'
+PKG_SPEC='{pkg_spec}'
+PORTABLE_DIR="$HOME/.local/share/yuri"
+
+install_portable() {{
+  if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
+    if [ -n "$TARGET_VERSION" ]; then
+      bash "$PORTABLE_DIR/current/install.sh" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link
+    else
+      bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link
+    fi
+    return $?
+  fi
+  return 1
+}}
+
+install_bun() {{
+  command -v bun >/dev/null 2>&1 || return 1
+  bun add -g "$PKG_SPEC" --trust || bun add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/
+}}
+
+install_npm() {{
+  command -v npm >/dev/null 2>&1 || return 1
+  npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/
+}}
+
+INSTALLED=0
+if [ "$PREF" = "portable" ] || {{ [ "$PREF" = "auto" ] && [ -x "$PORTABLE_DIR/current/yuri" ]; }}; then
+  install_portable || exit 1
+  INSTALLED=1
+fi
+if [ "$INSTALLED" = "0" ]; then
+  if [ "$PREF" = "npm" ]; then
+    if install_npm || install_bun; then INSTALLED=1; fi
+  else
+    if install_bun || install_npm; then INSTALLED=1; fi
+  fi
+fi
+if [ "$INSTALLED" = "0" ]; then
+  echo "ssh_upgrade_no_supported_installer" >&2
+  exit 1
+fi
+
+YURI_BIN="$PORTABLE_DIR/current/yuri"
+if [ ! -x "$YURI_BIN" ]; then
+  YURI_BIN="$(command -v yuri || true)"
+fi
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  echo "ssh_upgrade_yuri_binary_missing" >&2
+  exit 1
+fi
+NEW_VER="$("$YURI_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r\n')"
+if [ -n "$TARGET_VERSION" ] && [ "${{NEW_VER#v}}" != "$TARGET_VERSION" ]; then
+  echo "ssh_upgrade_version_mismatch:$NEW_VER" >&2
+  exit 1
+fi
+printf '%s\n' "$NEW_VER"
+"#
+    );
+    Ok(script)
+}
+
+/// Builds a remote shell script that gracefully restarts the managed Yuri daemon on the exact
+/// same port, preserving `YURI_DATA_DIR`, `YURI_RUNTIME=ssh-remote`, bind host, and `uiPassword`
+/// without printing any secrets to stdout/stderr.
+pub fn build_ssh_restart_script(remote_port: u16) -> Result<String, String> {
+    if remote_port == 0 {
+        return Err("invalid_remote_port".to_owned());
+    }
+    let script = format!(
+        r#"set -eu
+{REMOTE_SHELL_PATH_SETUP}
+PORT='{remote_port}'
+DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
+if [ ! -r "$DATA_DIR/run/yuri-$PORT.json" ] && [ -r "$HOME/.config/yuri/run/yuri-$PORT.json" ]; then
+  DATA_DIR="$HOME/.config/yuri"
+fi
+export YURI_DATA_DIR="$DATA_DIR"
+export YURI_RUNTIME="ssh-remote"
+
+YURI_BIN="$HOME/.local/share/yuri/current/yuri"
+if [ ! -x "$YURI_BIN" ]; then
+  YURI_BIN="$(command -v yuri || true)"
+fi
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  echo "ssh_restart_yuri_binary_missing" >&2
+  exit 1
+fi
+
+BIND_HOST="127.0.0.1"
+UI_PASS=""
+API_ONLY=""
+META_FILE="$DATA_DIR/run/yuri-$PORT.json"
+run_js() {{
+  if command -v bun >/dev/null 2>&1; then
+    bun "$@"
+  elif command -v node >/dev/null 2>&1; then
+    node "$@"
+  elif [ -x "$HOME/.local/share/yuri/current/runtime/node" ]; then
+    LD_LIBRARY_PATH="$HOME/.local/share/yuri/current/runtime/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" "$HOME/.local/share/yuri/current/runtime/node" "$@"
+  else
+    return 1
+  fi
+}}
+if [ -r "$META_FILE" ]; then
+  BIND_HOST="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.host==="string"&&d.host.trim())process.stdout.write(d.host.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+  UI_PASS="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+  API_ONLY="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(d.apiOnly===true)process.stdout.write("1");}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+fi
+[ -n "$BIND_HOST" ] || BIND_HOST="127.0.0.1"
+
+"$YURI_BIN" stop --port "$PORT" --json >/dev/null 2>&1 || true
+
+if [ -n "$UI_PASS" ]; then
+  export YURI_UI_PASSWORD="$UI_PASS"
+fi
+if [ "$API_ONLY" = "1" ]; then
+  "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --api-only --json >/dev/null
+else
+  "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --json >/dev/null
+fi
+printf 'restarted:%s\n' "$PORT"
+"#
+    );
+    Ok(script)
+}
+
+/// Builds a remote shell script that ensures a managed Yuri daemon is installed and running
+/// on the target SSH host, reading any ephemeral fallback `uiPassword` from stdin (never CLI args).
+/// Outputs `started:<port>` on stdout without logging or echoing secrets.
+pub fn build_ssh_bootstrap_start_script(
+    preferred_port: Option<u16>,
+    preferred_method: Option<&str>,
+) -> String {
+    let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("download_release" | "portable") => "portable",
+        Some("bun") => "bun",
+        Some("npm") => "npm",
+        _ => "auto",
+    };
+    let port_literal = preferred_port
+        .filter(|&p| p > 0)
+        .map(|p| p.to_string())
+        .unwrap_or_default();
+    format!(
+        r#"set -eu
+IFS= read -r BOOTSTRAP_PASS || true
+{REMOTE_SHELL_PATH_SETUP}
+PREF='{pref}'
+PKG_SPEC='@yuriai/web@latest'
+PREFERRED_PORT='{port_literal}'
+PORTABLE_DIR="$HOME/.local/share/yuri"
+DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
+if [ ! -d "$DATA_DIR/run" ] && [ -d "$HOME/.config/yuri/run" ]; then
+  DATA_DIR="$HOME/.config/yuri"
+fi
+export YURI_DATA_DIR="$DATA_DIR"
+export YURI_RUNTIME="ssh-remote"
+
+for d in "$DATA_DIR/run" "$HOME/.config/yuri/run"; do
+  [ -d "$d" ] || continue
+  if [ -n "$PREFERRED_PORT" ]; then
+    if [ -r "$d/yuri-$PREFERRED_PORT.pid" ]; then
+      p=$(cat "$d/yuri-$PREFERRED_PORT.pid" 2>/dev/null || true)
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        printf 'started:%s\n' "$PREFERRED_PORT"
+        exit 0
+      fi
+    fi
+  else
+    for f in $(ls -t "$d"/yuri-*.pid 2>/dev/null); do
+      p=$(cat "$f" 2>/dev/null || true)
+      if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then
+        existing_port=$(basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.pid$/\1/p')
+        if [ -n "$existing_port" ]; then
+          printf 'started:%s\n' "$existing_port"
+          exit 0
+        fi
+      fi
+    done
+  fi
+done
+
+find_yuri_bin() {{
+  if [ -x "$PORTABLE_DIR/current/yuri" ]; then
+    printf '%s\n' "$PORTABLE_DIR/current/yuri"
+    return 0
+  fi
+  command -v yuri 2>/dev/null || true
+}}
+
+YURI_BIN="$(find_yuri_bin)"
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  INSTALLED=0
+  if [ "$PREF" = "portable" ] || [ "$PREF" = "auto" ]; then
+    if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
+      bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+    fi
+  fi
+  if [ "$INSTALLED" = "0" ]; then
+    if [ "$PREF" = "npm" ]; then
+      (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || true
+    else
+      (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || true
+    fi
+  fi
+  YURI_BIN="$(find_yuri_bin)"
+fi
+
+if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
+  echo "ssh_bootstrap_yuri_binary_missing" >&2
+  exit 1
+fi
+
+PORT="$PREFERRED_PORT"
+if [ -z "$PORT" ]; then
+  for d in "$DATA_DIR/run" "$HOME/.config/yuri/run"; do
+    [ -d "$d" ] || continue
+    for f in $(ls -t "$d"/yuri-*.json 2>/dev/null); do
+      cand=$(basename "$f" | sed -n 's/^yuri-\([0-9][0-9]*\)\.json$/\1/p')
+      if [ -n "$cand" ]; then
+        PORT="$cand"
+        break
+      fi
+    done
+    [ -n "$PORT" ] && break
+  done
+fi
+[ -n "$PORT" ] || PORT='{DEFAULT_REMOTE_PORT}'
+
+UI_PASS=""
+META_FILE="$DATA_DIR/run/yuri-$PORT.json"
+run_js() {{
+  if command -v bun >/dev/null 2>&1; then
+    bun "$@"
+  elif command -v node >/dev/null 2>&1; then
+    node "$@"
+  elif [ -x "$PORTABLE_DIR/current/runtime/node" ]; then
+    LD_LIBRARY_PATH="$PORTABLE_DIR/current/runtime/lib${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}" "$PORTABLE_DIR/current/runtime/node" "$@"
+  else
+    return 1
+  fi
+}}
+if [ -r "$META_FILE" ]; then
+  UI_PASS="$(run_js -e 'const f=process.argv[1];try{{const d=JSON.parse(require("fs").readFileSync(f,"utf8"));if(typeof d.uiPassword==="string"&&d.uiPassword.trim())process.stdout.write(d.uiPassword.trim());}}catch{{}}' "$META_FILE" 2>/dev/null || true)"
+fi
+if [ -z "$UI_PASS" ] && [ -n "$BOOTSTRAP_PASS" ]; then
+  UI_PASS="$BOOTSTRAP_PASS"
+fi
+if [ -n "$UI_PASS" ]; then
+  export YURI_UI_PASSWORD="$UI_PASS"
+fi
+
+"$YURI_BIN" serve --port "$PORT" --host 127.0.0.1 --json >/dev/null
+printf 'started:%s\n' "$PORT"
+"#
+    )
+}
+
+fn parse_bootstrap_started_port(stdout: &str) -> Option<u16> {
+    stdout.lines().rev().find_map(|line| {
+        let trimmed = line.trim();
+        let rest = trimmed.strip_prefix("started:").unwrap_or(trimmed);
+        rest.parse::<u16>().ok().filter(|&p| p > 0)
+    })
+}
+
+pub(crate) fn legacy_settings_paths(app_data: &std::path::Path) -> Vec<PathBuf> {
     let mut paths = vec![
         app_data.join("yuri").join("settings.json"),
         app_data.join("settings.json"),
     ];
-    if let Some(home) = home_dir() {
-        let legacy = home.join(".config").join("yuri").join("settings.json");
-        if !paths.contains(&legacy) {
-            paths.push(legacy);
+    let mut push_unique = |candidate: PathBuf| {
+        if !paths.contains(&candidate) {
+            paths.push(candidate);
         }
+    };
+    if let Some(home) = home_dir() {
+        #[cfg(target_os = "macos")]
+        {
+            let app_support = home.join("Library").join("Application Support");
+            for dir_name in ["Yuri", "Yuri Preview"] {
+                push_unique(app_support.join(dir_name).join("yuri-data").join("settings.json"));
+                push_unique(app_support.join(dir_name).join("settings.json"));
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
+                for dir_name in ["Yuri", "Yuri Preview"] {
+                    push_unique(appdata.join(dir_name).join("yuri-data").join("settings.json"));
+                    push_unique(appdata.join(dir_name).join("settings.json"));
+                }
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let xdg_data = std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local").join("share"));
+            push_unique(xdg_data.join("yuri").join("settings.json"));
+        }
+        push_unique(home.join(".config").join("yuri").join("settings.json"));
     }
     paths
 }
@@ -1155,13 +1937,27 @@ pub fn parse_legacy_electron_ssh_instances(raw: &Value) -> Vec<SshHostConfig> {
             }
         }
 
+        let remote_yuri = obj.get("remoteYuri").and_then(Value::as_object);
         let remote_port = obj
             .get("preferredRemotePort")
+            .or_else(|| remote_yuri.and_then(|ry| ry.get("preferredPort")))
             .or_else(|| obj.get("remotePort"))
             .and_then(Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
             .filter(|&v| v > 0);
         let auto_upgrade = obj.get("autoUpgrade").and_then(Value::as_bool);
+        let install_method = remote_yuri
+            .and_then(|ry| ry.get("installMethod"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| matches!(*s, "download_release" | "portable" | "bun" | "npm"))
+            .map(str::to_owned);
+        let remote_mode = remote_yuri
+            .and_then(|ry| ry.get("mode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| matches!(*s, "managed" | "external"))
+            .map(str::to_owned);
         let label = obj
             .get("nickname")
             .and_then(Value::as_str)
@@ -1181,6 +1977,8 @@ pub fn parse_legacy_electron_ssh_instances(raw: &Value) -> Vec<SshHostConfig> {
             remote_port,
             ssh_config_alias: None,
             auto_upgrade,
+            install_method,
+            remote_mode,
             created_at: now,
             updated_at: now,
         };
@@ -1191,12 +1989,13 @@ pub fn parse_legacy_electron_ssh_instances(raw: &Value) -> Vec<SshHostConfig> {
     out
 }
 
-pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option<String> {
+pub fn lookup_legacy_ssh_tokens_from_paths(id: &str, paths: &[PathBuf]) -> Vec<String> {
     let target = id.trim();
     if target.is_empty() {
-        return None;
+        return Vec::new();
     }
-    for path in paths {
+    let mut entries: Vec<(std::time::SystemTime, usize, String)> = Vec::new();
+    for (idx, path) in paths.iter().enumerate() {
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
         };
@@ -1206,6 +2005,9 @@ pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option
         let Some(hosts) = val.get("desktopHosts").and_then(Value::as_array) else {
             continue;
         };
+        let mtime = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
         for host in hosts {
             if host.get("id").and_then(Value::as_str).map(str::trim) != Some(target) {
                 continue;
@@ -1216,15 +2018,31 @@ pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                return Some(tok.to_owned());
+                entries.push((mtime, idx, tok.to_owned()));
             }
         }
     }
-    None
+    // Prefer tokens from the most recently updated settings file first while
+    // keeping deterministic path order for equal timestamps.
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut deduped = Vec::new();
+    for (_, _, tok) in entries {
+        if !deduped.contains(&tok) {
+            deduped.push(tok);
+        }
+    }
+    deduped
 }
 
-pub fn lookup_legacy_ssh_token(id: &str) -> Option<String> {
-    lookup_legacy_ssh_token_from_paths(id, &legacy_settings_paths(&app_data_dir()))
+pub fn lookup_legacy_ssh_tokens(id: &str) -> Vec<String> {
+    lookup_legacy_ssh_tokens_from_paths(id, &legacy_settings_paths(&app_data_dir()))
+}
+
+#[cfg(test)]
+pub fn lookup_legacy_ssh_token_from_paths(id: &str, paths: &[PathBuf]) -> Option<String> {
+    lookup_legacy_ssh_tokens_from_paths(id, paths)
+        .into_iter()
+        .next()
 }
 
 impl SshManager {
@@ -1247,11 +2065,16 @@ impl SshManager {
         path: PathBuf,
         legacy_paths: &[PathBuf],
     ) -> Arc<Self> {
+        let file_existed = path.exists();
         let mut loaded = std::fs::read_to_string(&path)
             .ok()
             .and_then(|raw| serde_json::from_str::<SshHostsFile>(&raw).ok())
             .unwrap_or_default();
-        if !path.exists() && loaded.hosts.is_empty() && !legacy_paths.is_empty() {
+        if !loaded.legacy_migrated && !legacy_paths.is_empty() {
+            let mut seen_ids: std::collections::HashSet<String> =
+                loaded.hosts.iter().map(|h| h.id.clone()).collect();
+            let mut merged_any = false;
+            let mut backfilled_meta = false;
             for candidate in legacy_paths {
                 let Ok(raw) = std::fs::read_to_string(candidate) else {
                     continue;
@@ -1260,12 +2083,26 @@ impl SshManager {
                     continue;
                 };
                 let migrated = parse_legacy_electron_ssh_instances(&val);
-                if !migrated.is_empty() {
-                    loaded.hosts = migrated;
-                    if let Ok(bytes) = serde_json::to_vec_pretty(&loaded) {
-                        let _ = write_atomic_private(&path, &bytes);
+                for item in migrated {
+                    if seen_ids.insert(item.id.clone()) {
+                        loaded.hosts.push(item);
+                        merged_any = true;
+                    } else if let Some(existing) = loaded.hosts.iter_mut().find(|h| h.id == item.id) {
+                        if existing.install_method.is_none() && item.install_method.is_some() {
+                            existing.install_method = item.install_method;
+                            backfilled_meta = true;
+                        }
+                        if existing.remote_mode.is_none() && item.remote_mode.is_some() {
+                            existing.remote_mode = item.remote_mode;
+                            backfilled_meta = true;
+                        }
                     }
-                    break;
+                }
+            }
+            if merged_any || backfilled_meta || file_existed {
+                loaded.legacy_migrated = true;
+                if let Ok(bytes) = serde_json::to_vec_pretty(&loaded) {
+                    let _ = write_atomic_private(&path, &bytes);
                 }
             }
         }
@@ -1276,6 +2113,7 @@ impl SshManager {
         Arc::new(Self {
             path,
             host_channel,
+            on_credentials_refreshed: Mutex::new(None),
             inner: Mutex::new(SshInner {
                 hosts: loaded.hosts,
                 statuses,
@@ -1286,9 +2124,29 @@ impl SshManager {
         })
     }
 
+    pub fn set_credentials_refreshed_handler(&self, handler: CredentialsRefreshCallback) {
+        let mut guard = self
+            .on_credentials_refreshed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(handler);
+    }
+
+    fn notify_credentials_refreshed(&self, cfg: &SshHostConfig, local_url: &str, token: &str) {
+        let handler = self
+            .on_credentials_refreshed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = handler {
+            cb(cfg, local_url, token);
+        }
+    }
+
     fn persist_hosts(&self, hosts: &[SshHostConfig]) -> Result<(), String> {
         let file = SshHostsFile {
             hosts: hosts.to_vec(),
+            legacy_migrated: true,
         };
         let bytes =
             serde_json::to_vec_pretty(&file).map_err(|e| format!("serialize_failed: {e}"))?;
@@ -1407,6 +2265,30 @@ impl SshManager {
         st.local_url.clone().or_else(|| Some(tunnel.local_url.clone()))
     }
 
+    /// Checks whether `id` has an active SSH tunnel whose local forwarded `/health`
+    /// endpoint currently responds HTTP 200, returning `(host_config, status, local_url)`.
+    pub async fn healthy_active_tunnel(
+        self: &Arc<Self>,
+        id: &str,
+    ) -> Option<(SshHostConfig, SshHostStatus, String)> {
+        let local_url = self.active_connected_url(id)?;
+        let cfg = self.get_host(id)?;
+        let probe_url = format!("{}/health", local_url.trim_end_matches('/'));
+        let ok = tokio::task::spawn_blocking(move || {
+            matches!(http_get_json(&probe_url, "", 2), Ok((200, _)))
+        })
+        .await
+        .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+        let status = self.status(Some(id)).remove(id)?;
+        if status.phase != SshConnectionPhase::Connected {
+            return None;
+        }
+        Some((cfg, status, local_url))
+    }
+
     pub fn save_from_value(
         &self,
         raw: &Value,
@@ -1512,6 +2394,8 @@ impl SshManager {
             remote_port: remote_port.or(Some(DEFAULT_REMOTE_PORT)),
             ssh_config_alias,
             auto_upgrade: auto_upgrade.or_else(|| existing.as_ref().and_then(|e| e.auto_upgrade)),
+            install_method: existing.as_ref().and_then(|e| e.install_method.clone()),
+            remote_mode: existing.as_ref().and_then(|e| e.remote_mode.clone()),
             created_at,
             updated_at: now,
         };
@@ -1603,7 +2487,7 @@ impl SshManager {
         self: &Arc<Self>,
         id: &str,
         password: Option<&str>,
-        existing_token: Option<&str>,
+        candidate_tokens: &[String],
     ) -> Result<(SshHostConfig, String, String, Option<String>), String> {
         let cfg = self
             .get_host(id)
@@ -1620,15 +2504,79 @@ impl SshManager {
             st.local_url = None;
         });
 
-        let effective_remote_port = if let Some(configured) = cfg.remote_port {
-            configured
+        let is_external = cfg.remote_mode.as_deref() == Some("external");
+        let mut bootstrap_password: Option<String> = None;
+        let effective_remote_port = if is_external {
+            cfg.remote_port.unwrap_or(DEFAULT_REMOTE_PORT)
         } else {
             let probe_cfg = cfg.clone();
-            tokio::task::spawn_blocking(move || detect_live_remote_yuri_port(&probe_cfg))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(DEFAULT_REMOTE_PORT)
+            let preferred_port = cfg.remote_port;
+            let detected = tokio::task::spawn_blocking(move || {
+                detect_live_remote_yuri_port(&probe_cfg, preferred_port)
+            })
+            .await
+            .map_err(|e| format!("ssh_probe_join: {e}"))
+            .and_then(|r| r);
+
+            match detected {
+                Ok(Some(live_port)) => {
+                    self.append_log(
+                        id,
+                        &format!("Detected running remote Yuri server on 127.0.0.1:{live_port}"),
+                    );
+                    live_port
+                }
+                Ok(None) => {
+                    self.update_status(id, |st| {
+                        st.phase = SshConnectionPhase::Bootstrapping;
+                    });
+                    self.append_log(
+                        id,
+                        "No live remote Yuri daemon found; initializing managed Yuri over SSH",
+                    );
+                    let script = build_ssh_bootstrap_start_script(
+                        cfg.remote_port,
+                        cfg.install_method.as_deref(),
+                    );
+                    let ephemeral_pass = format!(
+                        "{}{}",
+                        random_uuid().replace('-', ""),
+                        random_uuid().replace('-', "")
+                    );
+                    let boot_cfg = cfg.clone();
+                    let pass_for_stdin = ephemeral_pass.clone();
+                    let boot_res = tokio::task::spawn_blocking(move || {
+                        run_ssh_exec_script_with_stdin(&boot_cfg, &script, Some(&pass_for_stdin))
+                    })
+                    .await
+                    .map_err(|e| format!("ssh_bootstrap_join: {e}"))
+                    .and_then(|r| r);
+
+                    match boot_res {
+                        Ok(stdout) => {
+                            let started_port = parse_bootstrap_started_port(&stdout)
+                                .or(cfg.remote_port)
+                                .unwrap_or(DEFAULT_REMOTE_PORT);
+                            self.append_log(
+                                id,
+                                &format!("Remote managed Yuri started on 127.0.0.1:{started_port}"),
+                            );
+                            bootstrap_password = Some(ephemeral_pass);
+                            started_port
+                        }
+                        Err(err) => {
+                            self.append_log(id, &format!("Remote Yuri bootstrap failed: {err}"));
+                            self.set_error_status(id, &err);
+                            return Err(err);
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.append_log(id, &format!("SSH connection probe failed: {err}"));
+                    self.set_error_status(id, &err);
+                    return Err(err);
+                }
+            }
         };
 
         let local_port = allocate_loopback_port().inspect_err(|e| {
@@ -1666,6 +2614,7 @@ impl SshManager {
                 ActiveTunnel {
                     run_id: run_id.clone(),
                     local_port,
+                    remote_port: effective_remote_port,
                     local_url: local_url.clone(),
                     child: Arc::clone(&child_arc),
                     intentional_stop: Arc::clone(&intentional_stop),
@@ -1776,85 +2725,136 @@ impl SshManager {
         // Probe /health and optional login over the local forwarded port.
         let probe_url = local_url.clone();
         let password_owned = password.map(str::to_owned);
-        let existing_token_owned = existing_token.map(str::to_owned);
+        let candidate_tokens_owned = candidate_tokens.to_vec();
+        let managed_pwd_cfg = cfg.clone();
         let probe_res = tokio::task::spawn_blocking(move || {
-            let deadline = Instant::now() + Duration::from_secs(8);
-            let mut health_body: Option<Value> = None;
-            let mut last_err = "ssh_health_probe_failed".to_owned();
-            while Instant::now() < deadline {
-                match http_get_json(&format!("{probe_url}/health"), "", 3) {
-                    Ok((200, body)) => {
-                        health_body = body;
-                        break;
-                    }
-                    Ok((status, _)) => {
-                        last_err = format!("health_http_{status}");
-                    }
-                    Err(e) => {
-                        last_err = e;
-                    }
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            if health_body.is_none() {
-                return Err(last_err);
-            }
-            let remote_version = health_body
-                .as_ref()
-                .and_then(|b| b.get("version").and_then(Value::as_str))
-                .map(str::to_owned);
-
-            let mut token = existing_token_owned.unwrap_or_default();
-            if let Some(pwd) = password_owned.as_deref().filter(|p| !p.is_empty()) {
-                let login_payload = json!({
-                    "password": pwd,
-                    "issueClientToken": true,
-                    "trustDevice": true,
-                    "clientKind": "desktop",
-                    "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
-                    "devicePlatform": crate::os::platform_name(),
-                    "dedupeKey": format!("yuri-nsh-desktop-{}", crate::os::platform_name()),
-                    "appVersion": env!("CARGO_PKG_VERSION"),
-                });
-                let mut authed = false;
-                for auth_path in ["/auth/session", "/auth/login"] {
-                    match http_post_json(&format!("{probe_url}{auth_path}"), "", &login_payload, 10)
-                    {
-                        Ok((200, Some(body))) => {
-                            if let Some(cred) = body
-                                .get("clientToken")
-                                .or_else(|| body.get("token"))
-                                .and_then(Value::as_str)
-                            {
-                                token = cred.to_owned();
-                                authed = true;
-                                break;
-                            }
-                        }
-                        Ok((404, _)) => continue,
-                        Ok((401 | 403, _)) => return Err("unlock_failed".to_owned()),
-                        _ => {}
-                    }
-                }
-                if !authed {
-                    return Err("unlock_failed".to_owned());
-                }
-            }
-
-            // Verify authenticated settings endpoint.
-            match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
-                Ok((200, _)) => Ok((token, remote_version)),
-                Ok((401 | 403, _)) => Err("auth_required".to_owned()),
-                Ok((status, _)) => Err(format!("probe_http_{status}")),
-                Err(e) => Err(e),
-            }
+            probe_and_authenticate_tunnel(
+                &probe_url,
+                password_owned.as_deref(),
+                &candidate_tokens_owned,
+                || {
+                    read_remote_managed_ui_password(&managed_pwd_cfg, effective_remote_port)
+                        .or(bootstrap_password)
+                },
+            )
         })
         .await
         .map_err(|e| format!("ssh_probe_join: {e}"))
         .and_then(|r| r);
 
         match probe_res {
-            Ok((token, remote_version)) => {
+            Ok((mut token, mut remote_version)) => {
+                if !is_external {
+                    let check_url = local_url.clone();
+                    let check_token = token.clone();
+                    let check_cfg = cfg.clone();
+                    let needs_promote = tokio::task::spawn_blocking(move || {
+                        let relay_status = http_get_json(
+                            &format!("{check_url}/api/yuri/relay/status"),
+                            &check_token,
+                            4,
+                        )
+                        .ok()
+                        .and_then(|(status, body)| if status == 200 { body } else { None });
+                        if relay_status
+                            .as_ref()
+                            .and_then(|v| v.get("hostAllowed"))
+                            .and_then(Value::as_bool)
+                            != Some(false)
+                        {
+                            return false;
+                        }
+                        let sys_info = http_get_json(
+                            &format!("{check_url}/api/system/info"),
+                            &check_token,
+                            4,
+                        )
+                        .ok()
+                        .and_then(|(status, body)| if status == 200 { body } else { None });
+                        let launch_mode =
+                            read_remote_managed_launch_mode(&check_cfg, effective_remote_port);
+                        should_promote_managed_remote_for_relay(
+                            false,
+                            relay_status.as_ref(),
+                            sys_info.as_ref(),
+                            launch_mode.as_deref(),
+                        )
+                    })
+                    .await
+                    .unwrap_or(false);
+
+                    if needs_promote {
+                        self.append_log(
+                            id,
+                            "Managed remote Yuri is running in web runtime without relay support; restarting as ssh-remote",
+                        );
+                        if let Ok(restart_script) = build_ssh_restart_script(effective_remote_port) {
+                            let restart_cfg = cfg.clone();
+                            let restart_res = tokio::task::spawn_blocking(move || {
+                                run_ssh_exec_script(&restart_cfg, &restart_script)
+                            })
+                            .await
+                            .map_err(|e| format!("ssh_restart_join: {e}"))
+                            .and_then(|r| r);
+
+                            match restart_res {
+                                Ok(_) => {
+                                    let reprobe_url = local_url.clone();
+                                    let reprobe_pwd = password.map(str::to_owned);
+                                    let mut reprobe_tokens = vec![token.clone()];
+                                    for tok in candidate_tokens {
+                                        if !reprobe_tokens.contains(tok) {
+                                            reprobe_tokens.push(tok.clone());
+                                        }
+                                    }
+                                    let reprobe_cfg = cfg.clone();
+                                    let reprobe_res = tokio::task::spawn_blocking(move || {
+                                        probe_and_authenticate_tunnel(
+                                            &reprobe_url,
+                                            reprobe_pwd.as_deref(),
+                                            &reprobe_tokens,
+                                            || {
+                                                read_remote_managed_ui_password(
+                                                    &reprobe_cfg,
+                                                    effective_remote_port,
+                                                )
+                                            },
+                                        )
+                                    })
+                                    .await
+                                    .map_err(|e| format!("ssh_reprobe_join: {e}"))
+                                    .and_then(|r| r);
+
+                                    match reprobe_res {
+                                        Ok((new_token, new_ver)) => {
+                                            token = new_token;
+                                            if new_ver.is_some() {
+                                                remote_version = new_ver;
+                                            }
+                                            self.append_log(
+                                                id,
+                                                "Promoted managed remote Yuri to ssh-remote runtime (relay host enabled)",
+                                            );
+                                        }
+                                        Err(err) => {
+                                            let _ = self.stop_tunnel_internal(id, false);
+                                            self.set_error_status(id, &err);
+                                            return Err(err);
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    self.append_log(
+                                        id,
+                                        &format!(
+                                            "Could not promote managed remote Yuri to ssh-remote runtime: {err}"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 self.append_log(
                     id,
                     &format!(
@@ -1903,12 +2903,39 @@ impl SshManager {
         })
     }
 
-    fn active_local_url_and_run(&self, id: &str) -> Option<(String, String)> {
+    fn active_tunnel_info(&self, id: &str) -> Option<(String, String, u16)> {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .tunnels
             .get(id)
-            .map(|t| (t.local_url.clone(), t.run_id.clone()))
+            .map(|t| (t.local_url.clone(), t.run_id.clone(), t.remote_port))
+    }
+
+    fn verify_or_refresh_remote_auth(
+        local_url: &str,
+        current_token: &str,
+        cfg: &SshHostConfig,
+        remote_port: u16,
+    ) -> Result<(String, bool), String> {
+        let base = local_url.trim_end_matches('/');
+        match http_get_json(&format!("{base}/api/config/settings"), current_token, 6) {
+            Ok((200, _)) => Ok((current_token.to_owned(), false)),
+            Ok((401 | 403, _)) => {
+                let Some(pwd) = read_remote_managed_ui_password(cfg, remote_port)
+                    .filter(|p| !p.is_empty())
+                else {
+                    return Err("auth_required".to_owned());
+                };
+                let minted = exchange_password_for_token(base, &pwd)?;
+                match http_get_json(&format!("{base}/api/config/settings"), &minted, 6) {
+                    Ok((200, _)) => Ok((minted, true)),
+                    Ok((status, _)) => Err(format!("post_upgrade_auth_http_{status}")),
+                    Err(e) => Err(e),
+                }
+            }
+            Ok((status, _)) => Err(format!("post_upgrade_probe_http_{status}")),
+            Err(e) => Err(e),
+        }
     }
 
     pub async fn check_update(
@@ -1917,9 +2944,21 @@ impl SshManager {
         channel: Option<String>,
         token: String,
     ) -> Result<SshUpdateCheckOutcome, String> {
-        let (local_url, _) = self
-            .active_local_url_and_run(id)
+        self.check_update_with(id, channel, token, read_host_release_metadata)
+            .await
+    }
+
+    async fn check_update_with(
+        self: &Arc<Self>,
+        id: &str,
+        channel: Option<String>,
+        token: String,
+        read_metadata: impl Fn(&str) -> Result<Value, String> + Send + 'static,
+    ) -> Result<SshUpdateCheckOutcome, String> {
+        let (local_url, _, _) = self
+            .active_tunnel_info(id)
             .ok_or_else(|| "ssh_not_connected".to_owned())?;
+        let cfg = self.get_host(id);
         let preferred_endpoint = {
             let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             guard
@@ -1940,12 +2979,46 @@ impl SshManager {
         .await
         .map_err(|e| format!("check_update_join: {e}"))??;
 
-        let parsed = parse_host_update_check(
+        let mut parsed = parse_host_update_check(
             health_body.as_ref(),
             update_body.as_ref(),
             endpoint.as_deref(),
-            None,
         );
+
+        // When the remote HTTP host-update API is unavailable (e.g. CLI/bun/npm/portable managed
+        // over SSH without a server-side update adapter), fall back to SSH-managed seamless upgrade
+        // unless the host is explicitly marked as an externally managed server.
+        let is_external = cfg
+            .as_ref()
+            .and_then(|c| c.remote_mode.as_deref())
+            == Some("external");
+        if !parsed.supported && !is_external {
+            let cfg = cfg.ok_or_else(|| "ssh_host_not_found".to_owned())?;
+            let remote = parsed
+                .remote_version
+                .as_deref()
+                .filter(|version| parse_semver(version).is_some())
+                .ok_or_else(|| "ssh_host_version_unavailable".to_owned())?;
+            let release_channel = match channel.as_deref().or(parsed.channel.as_deref()) {
+                Some("beta") => "beta",
+                _ => "stable",
+            };
+            let (method, latest) = tokio::task::spawn_blocking(move || {
+                discover_ssh_host_release(&cfg, release_channel, read_metadata)
+            })
+            .await
+            .map_err(|e| format!("check_update_join: {e}"))??;
+            parsed.target_version = latest.filter(|version| {
+                compare_semver(version, remote) == Some(std::cmp::Ordering::Greater)
+            });
+            parsed.update_available = parsed.target_version.is_some();
+            parsed.channel = Some(release_channel.to_owned());
+            parsed.supported = true;
+            parsed.reason = None;
+            parsed.endpoint = None;
+            parsed.plan_id = None;
+            parsed.method = method.to_owned();
+        }
 
         {
             let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2029,8 +3102,8 @@ impl SshManager {
         token: String,
         rt: Handle,
     ) -> Result<SshHostStatus, String> {
-        let (local_url, run_id) = self
-            .active_local_url_and_run(id)
+        let (local_url, run_id, remote_port) = self
+            .active_tunnel_info(id)
             .ok_or_else(|| "ssh_not_connected".to_owned())?;
         let cfg = self
             .get_host(id)
@@ -2073,6 +3146,7 @@ impl SshManager {
                 cfg,
                 local_url,
                 run_id,
+                remote_port,
                 target_version,
                 channel,
                 token,
@@ -2115,6 +3189,7 @@ impl SshManager {
         cfg: SshHostConfig,
         local_url: String,
         run_id: String,
+        remote_port: u16,
         requested_target: Option<String>,
         requested_channel: Option<String>,
         token: String,
@@ -2153,105 +3228,202 @@ impl SshManager {
             return;
         }
 
-        let Some(endpoint) = check.endpoint.clone().filter(|_| check.supported) else {
-            // Older remote without host-update API: probe CLI over direct SSH without disturbing the tunnel.
-            let cfg_clone = cfg.clone();
-            let probe = tokio::task::spawn_blocking(move || probe_remote_cli_over_ssh(&cfg_clone))
-                .await
-                .unwrap_or_else(|e| Err(format!("ssh_probe_join: {e}")));
-            let reason = check
-                .reason
-                .unwrap_or_else(|| "host_update_unsupported".to_owned());
-            match probe {
-                Ok(cli_ver) if !cli_ver.is_empty() => {
-                    self.append_log(
-                        &id,
-                        &format!("Remote CLI detected over SSH ({cli_ver}), host-update API unavailable: {reason}"),
-                    );
-                }
-                Ok(_) => {
-                    self.append_log(
-                        &id,
-                        &format!("Remote host-update API unavailable: {reason}"),
-                    );
-                }
-                Err(e) => {
-                    self.append_log(&id, &format!("Remote CLI probe failed: {e}"));
-                }
-            }
-            self.set_bg_failed(&id, from_ver, target_ver, method_opt, &reason);
-            return;
-        };
-
-        self.update_status(&id, |st| {
-            st.background_update = Some(SshBackgroundUpdate {
-                state: SshBackgroundUpdateState::Running,
-                from: from_ver.clone(),
-                to: target_ver.clone(),
-                method: method_opt.clone(),
-                progress: Some(0.0),
-                error: None,
-            });
-        });
-
-        let mut post_body = serde_json::Map::new();
-        if let Some(ref v) = target_ver {
-            post_body.insert("version".into(), json!(v));
-        }
         let eff_channel = requested_channel
             .or_else(|| check.channel.clone())
             .unwrap_or_else(|| "stable".to_owned());
-        post_body.insert("channel".into(), json!(eff_channel));
-        if let Some(ref pid) = check.plan_id {
-            post_body.insert("planId".into(), json!(pid));
-        }
 
-        let post_url = format!("{}{}", local_url.trim_end_matches('/'), endpoint);
-        let post_token = token.clone();
-        let post_payload = Value::Object(post_body);
-        let post_res = tokio::task::spawn_blocking(move || {
-            http_post_json(&post_url, &post_token, &post_payload, 15)
-        })
-        .await
-        .map_err(|e| format!("upgrade_post_join: {e}"))
-        .and_then(|r| r);
+        let http_endpoint = check.endpoint.clone().filter(|_| check.supported);
+        let mut saw_restart = false;
 
-        match post_res {
-            Ok((200 | 202, _)) => {
-                self.append_log(&id, &format!("Triggered remote upgrade via {endpoint}"));
+        if let Some(ref endpoint) = http_endpoint {
+            self.update_status(&id, |st| {
+                st.background_update = Some(SshBackgroundUpdate {
+                    state: SshBackgroundUpdateState::Running,
+                    from: from_ver.clone(),
+                    to: target_ver.clone(),
+                    method: method_opt.clone(),
+                    progress: Some(0.0),
+                    error: None,
+                });
+            });
+
+            let mut post_body = serde_json::Map::new();
+            if let Some(ref v) = target_ver {
+                post_body.insert("version".into(), json!(v));
             }
-            Ok((status, body)) => {
-                let code = body
-                    .as_ref()
-                    .and_then(|b| b.get("error").and_then(Value::as_str))
-                    .map(sanitize_log_line)
-                    .unwrap_or_else(|| format!("upgrade_http_{status}"));
-                self.append_log(&id, &format!("Remote upgrade rejected: {code}"));
-                self.set_bg_failed(&id, from_ver, target_ver, method_opt, &code);
+            post_body.insert("channel".into(), json!(eff_channel));
+            if let Some(ref pid) = check.plan_id {
+                post_body.insert("planId".into(), json!(pid));
+            }
+
+            let post_url = format!("{}{}", local_url.trim_end_matches('/'), endpoint);
+            let post_token = token.clone();
+            let post_payload = Value::Object(post_body);
+            let post_res = tokio::task::spawn_blocking(move || {
+                http_post_json(&post_url, &post_token, &post_payload, 15)
+            })
+            .await
+            .map_err(|e| format!("upgrade_post_join: {e}"))
+            .and_then(|r| r);
+
+            match post_res {
+                Ok((200 | 202, _)) => {
+                    self.append_log(&id, &format!("Triggered remote upgrade via {endpoint}"));
+                }
+                Ok((status, body)) => {
+                    let code = body
+                        .as_ref()
+                        .and_then(|b| b.get("error").and_then(Value::as_str))
+                        .map(sanitize_log_line)
+                        .unwrap_or_else(|| format!("upgrade_http_{status}"));
+                    self.append_log(&id, &format!("Remote upgrade rejected: {code}"));
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &code);
+                    return;
+                }
+                Err(err) => {
+                    self.append_log(&id, &format!("Remote upgrade request failed: {err}"));
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                    return;
+                }
+            }
+        } else {
+            // Managed SSH seamless upgrade: install while old daemon keeps serving, then restart
+            // on the exact same port preserving YURI_DATA_DIR, YURI_RUNTIME, and uiPassword.
+            if cfg.remote_mode.as_deref() == Some("external") {
+                let reason = check
+                    .reason
+                    .unwrap_or_else(|| "host_update_unsupported".to_owned());
+                self.append_log(&id, &format!("External SSH host does not support auto-upgrade: {reason}"));
+                self.set_bg_failed(&id, from_ver, target_ver, method_opt, &reason);
                 return;
             }
-            Err(err) => {
-                self.append_log(&id, &format!("Remote upgrade request failed: {err}"));
+
+            if !check.update_available || target_ver != check.target_version {
+                self.set_bg_failed(
+                    &id,
+                    from_ver,
+                    target_ver,
+                    method_opt,
+                    "ssh_host_update_target_changed",
+                );
+                return;
+            }
+
+            let installer = match (check.method.as_str(), cfg.install_method.as_deref()) {
+                ("portable", _) => "portable",
+                (_, Some("npm")) => "npm",
+                _ => "bun",
+            };
+            let install_script = match build_ssh_install_script(
+                target_ver.as_deref(),
+                Some(installer),
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                    return;
+                }
+            };
+            let restart_script = match build_ssh_restart_script(remote_port) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                    return;
+                }
+            };
+
+            self.update_status(&id, |st| {
+                st.background_update = Some(SshBackgroundUpdate {
+                    state: SshBackgroundUpdateState::Running,
+                    from: from_ver.clone(),
+                    to: target_ver.clone(),
+                    method: method_opt.clone(),
+                    progress: Some(15.0),
+                    error: None,
+                });
+            });
+            self.append_log(
+                &id,
+                &format!(
+                    "Installing Yuri {} over SSH while existing daemon stays online",
+                    target_ver.as_deref().unwrap_or("latest")
+                ),
+            );
+
+            let cfg_install = cfg.clone();
+            let install_res = tokio::task::spawn_blocking(move || {
+                run_ssh_exec_script(&cfg_install, &install_script)
+            })
+            .await
+            .map_err(|e| format!("ssh_install_join: {e}"))
+            .and_then(|r| r);
+
+            match install_res {
+                Ok(installed_ver) => {
+                    self.append_log(
+                        &id,
+                        &format!("Installed remote Yuri ({installed_ver}); restarting daemon on port {remote_port}"),
+                    );
+                }
+                Err(err) => {
+                    self.append_log(&id, &format!("Remote SSH install failed (old daemon kept running): {err}"));
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                    return;
+                }
+            }
+
+            if self.active_tunnel_info(&id).map(|(_, r, _)| r) != Some(run_id.clone()) {
+                return;
+            }
+
+            saw_restart = true;
+            self.update_status(&id, |st| {
+                st.background_update = Some(SshBackgroundUpdate {
+                    state: SshBackgroundUpdateState::Restarting,
+                    from: from_ver.clone(),
+                    to: target_ver.clone(),
+                    method: method_opt.clone(),
+                    progress: Some(70.0),
+                    error: None,
+                });
+            });
+
+            let cfg_restart = cfg.clone();
+            let restart_res = tokio::task::spawn_blocking(move || {
+                run_ssh_exec_script(&cfg_restart, &restart_script)
+            })
+            .await
+            .map_err(|e| format!("ssh_restart_join: {e}"))
+            .and_then(|r| r);
+
+            if let Err(err) = restart_res {
+                self.append_log(&id, &format!("Remote daemon restart reported error: {err}"));
                 self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
                 return;
             }
         }
 
-        // Poll GET endpoint and /health until restart completes and version reaches target.
+        // Poll /health + auth (and optional host-update endpoint) until restart completes and
+        // credentials are confirmed valid (silently re-minting token via managed password if needed).
         let deadline = Instant::now() + Duration::from_secs(180);
-        let mut saw_restart = false;
+        let mut active_token = token;
         while Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(1500)).await;
-            if self.active_local_url_and_run(&id).map(|(_, r)| r) != Some(run_id.clone()) {
+            if self.active_tunnel_info(&id).map(|(_, r, _)| r) != Some(run_id.clone()) {
                 return;
             }
 
             let poll_url = local_url.clone();
-            let poll_tok = token.clone();
-            let poll_ep = endpoint.clone();
+            let poll_tok = active_token.clone();
+            let poll_ep = http_endpoint.clone();
             let poll_ch = eff_channel.clone();
             let poll_res = tokio::task::spawn_blocking(move || {
-                fetch_remote_health_and_update(&poll_url, &poll_tok, Some(&poll_ch), Some(&poll_ep))
+                fetch_remote_health_and_update(
+                    &poll_url,
+                    &poll_tok,
+                    Some(&poll_ch),
+                    poll_ep.as_deref(),
+                )
             })
             .await;
 
@@ -2261,7 +3433,6 @@ impl SshManager {
                         health_body.as_ref(),
                         update_body.as_ref(),
                         ep.as_deref(),
-                        None,
                     );
                     let current_ver = parsed.remote_version.clone();
                     let reached_target = match (current_ver.as_deref(), target_ver.as_deref()) {
@@ -2273,9 +3444,23 @@ impl SshManager {
                         _ => false,
                     };
 
-                    if let Some(op) = parsed.remote_operation {
+                    if let Some(op) = parsed.remote_operation
+                        && http_endpoint.is_some()
+                    {
                         match op.state {
                             SshBackgroundUpdateState::Succeeded => {
+                                let auth_url = local_url.clone();
+                                let auth_tok = active_token.clone();
+                                let auth_cfg = cfg.clone();
+                                if let Ok(Ok((next_tok, changed))) = tokio::task::spawn_blocking(move || {
+                                    Self::verify_or_refresh_remote_auth(&auth_url, &auth_tok, &auth_cfg, remote_port)
+                                })
+                                .await
+                                    && changed
+                                {
+                                    active_token = next_tok;
+                                    self.notify_credentials_refreshed(&cfg, &local_url, &active_token);
+                                }
                                 self.update_status(&id, |st| {
                                     if current_ver.is_some() {
                                         st.remote_version = current_ver.clone();
@@ -2329,11 +3514,36 @@ impl SshManager {
                             }
                         }
                     } else if reached_target || (saw_restart && current_ver.is_some()) {
+                        let auth_url = local_url.clone();
+                        let auth_tok = active_token.clone();
+                        let auth_cfg = cfg.clone();
+                        let auth_res = tokio::task::spawn_blocking(move || {
+                            Self::verify_or_refresh_remote_auth(&auth_url, &auth_tok, &auth_cfg, remote_port)
+                        })
+                        .await;
+                        match auth_res {
+                            Ok(Ok((next_tok, changed))) => {
+                                if changed {
+                                    active_token = next_tok;
+                                    self.notify_credentials_refreshed(&cfg, &local_url, &active_token);
+                                }
+                            }
+                            Ok(Err(err)) if err == "auth_required" => {
+                                self.append_log(&id, "Remote upgraded, re-authentication required");
+                                self.set_bg_failed(&id, from_ver, target_ver, method_opt, "auth_required");
+                                return;
+                            }
+                            _ => {
+                                // Remote is still finishing startup; retry on next poll tick.
+                                continue;
+                            }
+                        }
+
                         self.update_status(&id, |st| {
                             if current_ver.is_some() {
                                 st.remote_version = current_ver.clone();
                             }
-                            st.update_available = Some(!reached_target);
+                            st.update_available = Some(if target_ver.is_some() { !reached_target } else { false });
                             st.background_update = Some(SshBackgroundUpdate {
                                 state: SshBackgroundUpdateState::Succeeded,
                                 from: from_ver.clone(),
@@ -2405,6 +3615,8 @@ mod tests {
             remote_port: Some(3456),
             ssh_config_alias: Some("prod".to_owned()),
             auto_upgrade: Some(true),
+            install_method: None,
+            remote_mode: None,
             created_at: 1.0,
             updated_at: 1.0,
         }
@@ -2563,6 +3775,41 @@ Host devbox
     }
 
     #[test]
+    fn portable_discovery_skips_ota_releases_and_requires_both_assets_for_the_host_architecture() {
+        let release = |version: &str, arch: &str, checksum: bool| {
+            let filename = format!("yuri-{version}-linux-{arch}.tar.gz");
+            let mut assets = vec![json!({ "name": filename, "state": "uploaded" })];
+            if checksum {
+                assets.push(json!({ "name": format!("{filename}.sha256"), "state": "uploaded" }));
+            }
+            json!({ "tag_name": format!("v{version}"), "draft": false, "assets": assets })
+        };
+        let read = |url: &str| {
+            if url.ends_with("&page=1") {
+                return Ok(json!(vec![
+                    json!({ "tag_name": "nsh-ota-1200", "draft": false });
+                    100
+                ]));
+            }
+            assert!(url.ends_with("&page=2"));
+            Ok(json!([
+                release("0.5.0", "x64", true),
+                release("0.4.2", "arm64", false),
+                release("0.4.1-beta.2", "arm64", true),
+                release("0.4.0", "arm64", true),
+            ]))
+        };
+        assert_eq!(
+            discover_portable_host_release("arm64", "beta", read).unwrap().as_deref(),
+            Some("0.4.1-beta.2")
+        );
+        assert_eq!(
+            discover_portable_host_release("arm64", "stable", read).unwrap().as_deref(),
+            Some("0.4.0")
+        );
+    }
+
+    #[test]
     fn parses_portable_container_and_npm_host_update_responses() {
         let health = json!({ "status": "ok", "version": "1.18.0" });
 
@@ -2583,7 +3830,6 @@ Host devbox
             Some(&health),
             Some(&portable_resp),
             Some("/api/yuri/host-update"),
-            None,
         );
         assert_eq!(p.remote_version.as_deref(), Some("1.18.0"));
         assert_eq!(p.target_version.as_deref(), Some("1.19.0"));
@@ -2608,7 +3854,6 @@ Host devbox
             Some(&health),
             Some(&npm_resp),
             Some("/api/system/update"),
-            None,
         );
         assert!(n.update_available);
         assert!(n.supported);
@@ -2622,9 +3867,26 @@ Host devbox
             "method": "portable",
             "update": { "version": "1.19.0" }
         });
-        let u = parse_host_update_check(Some(&health), Some(&up_to_date), None, None);
+        let u = parse_host_update_check(Some(&health), Some(&up_to_date), None);
         assert!(!u.update_available);
         assert!(u.supported);
+
+        // 3b. Placeholder 0.0.0 currentVersion from older remote gateways falls back to /health yuriVersion.
+        let health_yuri = json!({ "status": "ok", "yuriVersion": "0.4.0-beta.41" });
+        let placeholder_update = json!({
+            "currentVersion": "0.0.0",
+            "supported": false,
+            "available": false,
+            "reason": "host_update_unsupported"
+        });
+        let fb = parse_host_update_check(
+            Some(&health_yuri),
+            Some(&placeholder_update),
+            Some("/api/system/update"),
+        );
+        assert_eq!(fb.remote_version.as_deref(), Some("0.4.0-beta.41"));
+        assert_eq!(fb.target_version, None);
+        assert!(!fb.update_available);
 
         // 4. Operation state mapping (downloading -> running, restarting -> restarting).
         let active_resp = json!({
@@ -2637,7 +3899,7 @@ Host devbox
                 "progress": 42.5
             }
         });
-        let a = parse_host_update_check(Some(&health), Some(&active_resp), None, None);
+        let a = parse_host_update_check(Some(&health), Some(&active_resp), None);
         let op = a.remote_operation.expect("parsed operation");
         assert_eq!(op.state, SshBackgroundUpdateState::Running);
         assert_eq!(op.progress, Some(42.5));
@@ -2764,7 +4026,7 @@ Host devbox
         server.join().expect("server thread");
 
         assert_eq!(ep.as_deref(), Some("/api/system/update"));
-        let parsed = parse_host_update_check(health.as_ref(), update.as_ref(), ep.as_deref(), None);
+        let parsed = parse_host_update_check(health.as_ref(), update.as_ref(), ep.as_deref());
         assert_eq!(parsed.remote_version.as_deref(), Some("1.18.0"));
         assert_eq!(parsed.target_version.as_deref(), Some("1.19.1"));
         assert!(parsed.update_available);
@@ -2838,6 +4100,497 @@ Host devbox
         );
         assert!(mgr2.list().0.is_empty());
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lookup_legacy_ssh_tokens_prefers_newer_settings_and_returns_all_unique_candidates() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-tokens-order-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let older = dir.join("old-settings.json");
+        let newer = dir.join("new-settings.json");
+        std::fs::write(
+            &older,
+            serde_json::to_vec(&json!({
+                "desktopHosts": [{ "id": "ssh-1", "clientToken": "stale-token" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        // Ensure a strictly newer mtime on the second file.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(
+            &newer,
+            serde_json::to_vec(&json!({
+                "desktopHosts": [{ "id": "ssh-1", "clientToken": "fresh-token" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let tokens = lookup_legacy_ssh_tokens_from_paths("ssh-1", &[older, newer]);
+        assert_eq!(tokens, vec!["fresh-token".to_owned(), "stale-token".to_owned()]);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_managed_ui_password_json_extracts_non_empty_password() {
+        assert_eq!(
+            parse_managed_ui_password_json(br#"{"port":48250,"uiPassword":"  ephemeral-pw  "}"#)
+                .as_deref(),
+            Some("ephemeral-pw")
+        );
+        assert_eq!(
+            parse_managed_ui_password_json(br#"{"port":48250,"uiPassword":"   "}"#),
+            None
+        );
+        assert_eq!(parse_managed_ui_password_json(b"not-json"), None);
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_falls_back_to_second_valid_candidate_token() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","yuriVersion":"0.4.0-beta.25"}"#)
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    if req.contains("Bearer fresh-token") {
+                        ("200 OK", r#"{"ok":true}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                    }
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (token, version) = probe_and_authenticate_tunnel(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            &["stale-token".to_owned(), "fresh-token".to_owned()],
+            || panic!("managed password fallback should not run when a candidate token succeeds"),
+        )
+        .expect("should authenticate with second token");
+        server.join().expect("server thread");
+
+        assert_eq!(token, "fresh-token");
+        assert_eq!(version.as_deref(), Some("0.4.0-beta.25"));
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_mints_token_via_managed_password_when_tokens_are_stale() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","yuriVersion":"0.4.0-beta.25"}"#)
+                } else if first_line.starts_with("POST /auth/session") {
+                    if req.contains("\"password\":\"managed-secret-32\"") {
+                        ("200 OK", r#"{"authenticated":true,"clientToken":"minted-client-token"}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"invalid"}"#)
+                    }
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    if req.contains("Bearer minted-client-token") {
+                        ("200 OK", r#"{"ok":true}"#)
+                    } else {
+                        ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                    }
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let (token, version) = probe_and_authenticate_tunnel(
+            &format!("http://127.0.0.1:{port}"),
+            None,
+            &["stale-token".to_owned()],
+            || Some("managed-secret-32".to_owned()),
+        )
+        .expect("should mint token using managed password");
+        server.join().expect("server thread");
+
+        assert_eq!(token, "minted-client-token");
+        assert_eq!(version.as_deref(), Some("0.4.0-beta.25"));
+    }
+
+    #[test]
+    fn probe_and_authenticate_tunnel_returns_auth_required_without_managed_password_and_unlock_failed_on_bad_password() {
+        use std::io::{Read, Write};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","version":"0.5.0"}"#)
+                } else if first_line.starts_with("POST /auth/session") {
+                    ("401 Unauthorized", r#"{"error":"bad_password"}"#)
+                } else if first_line.starts_with("GET /api/config/settings") {
+                    ("401 Unauthorized", r#"{"error":"UI authentication required","locked":true}"#)
+                } else {
+                    ("404 Not Found", "{}")
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let url = format!("http://127.0.0.1:{port}");
+        let err1 = probe_and_authenticate_tunnel(&url, None, &[], || None).unwrap_err();
+        assert_eq!(err1, "auth_required");
+
+        let err2 = probe_and_authenticate_tunnel(&url, Some("wrong-pw"), &[], || {
+            panic!("explicit password failure must not fall back to managed password")
+        })
+        .unwrap_err();
+        assert_eq!(err2, "unlock_failed");
+
+        server.join().expect("server thread");
+    }
+
+    #[test]
+    fn build_ssh_install_and_restart_scripts_validate_inputs_and_preserve_runtime_data() {
+        assert!(is_valid_release_version("0.4.0-beta.42"));
+        assert!(is_valid_release_version("1.2.3"));
+        assert!(!is_valid_release_version(""));
+        assert!(!is_valid_release_version("0.4.0; id"));
+        assert!(!is_valid_release_version("-oProxyCommand=id"));
+
+        assert_eq!(
+            build_ssh_install_script(Some("0.4.0; rm -rf /"), Some("bun")).unwrap_err(),
+            "invalid_target_version"
+        );
+        let bun_script = build_ssh_install_script(Some("v0.4.0-beta.42"), Some("bun"))
+            .expect("valid bun script");
+        assert!(bun_script.contains("TARGET_VERSION='0.4.0-beta.42'"));
+        assert!(bun_script.contains("PREF='bun'"));
+        assert!(bun_script.contains("@yuriai/web@0.4.0-beta.42"));
+        assert!(bun_script.contains("bun add -g \"$PKG_SPEC\" --trust"));
+
+        let portable_script =
+            build_ssh_install_script(Some("0.4.0-beta.42"), Some("download_release"))
+                .expect("valid portable script");
+        assert!(portable_script.contains("PREF='portable'"));
+        assert!(portable_script.contains("install.sh"));
+
+        assert_eq!(build_ssh_restart_script(0).unwrap_err(), "invalid_remote_port");
+        let restart_script = build_ssh_restart_script(48250).expect("valid restart script");
+        assert!(restart_script.contains("PORT='48250'"));
+        assert!(restart_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
+        assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
+        assert!(restart_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(restart_script.contains("current/runtime/node"));
+        assert!(!restart_script.contains("echo \"$UI_PASS\""));
+        assert!(restart_script.contains("setopt nonomatch nullglob"));
+        assert!(restart_script.contains("/codev/opt/nodejs"));
+        assert!(restart_script.contains("$HOME/.npm/node_modules/bin"));
+
+        let boot_script = build_ssh_bootstrap_start_script(Some(48250), Some("bun"));
+        assert!(boot_script.contains("PKG_SPEC='@yuriai/web@latest'"));
+        assert!(boot_script.contains("IFS= read -r BOOTSTRAP_PASS || true"));
+        assert!(boot_script.contains("PREFERRED_PORT='48250'"));
+        assert!(boot_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
+        assert!(boot_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
+        assert!(boot_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(boot_script.contains("current/runtime/node"));
+        assert!(boot_script.contains("\"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
+
+        // Managed SSH promotes an already-running web daemon lacking relay support,
+        // while leaving external hosts, already-allowed hosts, and foreground services untouched.
+        let relay_disallowed = json!({ "hostAllowed": false, "state": "unavailable" });
+        let relay_allowed = json!({ "hostAllowed": true, "state": "disabled" });
+        let web_info = json!({ "runtime": "web" });
+        let ssh_info = json!({ "runtime": "ssh-remote" });
+        assert!(should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            None,
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            true,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_allowed),
+            Some(&web_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&ssh_info),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_for_relay(
+            false,
+            Some(&relay_disallowed),
+            Some(&web_info),
+            Some("foreground"),
+        ));
+        assert!(boot_script.contains("setopt nonomatch nullglob"));
+        assert!(boot_script.contains("/codev/opt/nodejs"));
+        assert!(boot_script.contains("npm prefix -g"));
+        assert!(!boot_script.contains("echo \"$UI_PASS\""));
+
+        assert_eq!(
+            extract_ssh_error_detail(
+                "Warning: Permanently added '[host]:36000' (ED25519) to the list of known hosts.\nnpm warn using --force Recommended protections disabled.\nnpm error code ETARGET\nnpm error notarget No matching version found for @yuriai/web@0.4.0-beta.45.\n",
+                "",
+                Some(1),
+            ),
+            "npm error code ETARGET | npm error notarget No matching version found for @yuriai/web@0.4.0-beta.45."
+        );
+
+        assert_eq!(parse_bootstrap_started_port("started:48250"), Some(48250));
+        assert_eq!(parse_bootstrap_started_port("noise\nstarted:3456\n"), Some(3456));
+        assert_eq!(parse_bootstrap_started_port("invalid"), None);
+    }
+
+    #[test]
+    fn legacy_import_merges_multiple_sources_and_preserves_install_method_and_mode() {
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-merge-legacy-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let electron_settings = dir.join("electron-settings.json");
+        let cli_settings = dir.join("cli-settings.json");
+        let ssh_hosts_path = dir.join("ssh-hosts.json");
+
+        std::fs::write(
+            &electron_settings,
+            serde_json::to_vec_pretty(&json!({
+                "desktopSshInstances": [{
+                    "id": "ssh-electron-1",
+                    "nickname": "Electron Box",
+                    "sshParsed": { "destination": "alice@10.0.0.10", "args": ["-p", "2222"] },
+                    "remoteYuri": { "mode": "managed", "installMethod": "bun", "preferredPort": 4123 }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &cli_settings,
+            serde_json::to_vec_pretty(&json!({
+                "desktopSshInstances": [{
+                    "id": "ssh-cli-2",
+                    "nickname": "CLI Box",
+                    "sshParsed": { "destination": "bob@10.0.0.11", "args": [] },
+                    "remoteYuri": { "mode": "external", "preferredPort": 3456 }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let mgr = SshManager::new_with_legacy_import(
+            None,
+            ssh_hosts_path.clone(),
+            &[electron_settings.clone(), cli_settings.clone()],
+        );
+        let (hosts, _) = mgr.list();
+        assert_eq!(hosts.len(), 2);
+        let h1 = hosts.iter().find(|h| h.id == "ssh-electron-1").unwrap();
+        assert_eq!(h1.install_method.as_deref(), Some("bun"));
+        assert_eq!(h1.remote_mode.as_deref(), Some("managed"));
+        assert_eq!(h1.remote_port, Some(4123));
+
+        let h2 = hosts.iter().find(|h| h.id == "ssh-cli-2").unwrap();
+        assert_eq!(h2.remote_mode.as_deref(), Some("external"));
+        assert_eq!(h2.remote_port, Some(3456));
+
+        // Removing h1 must persist legacy_migrated=true and never resurrect h1 on reload.
+        mgr.remove_host("ssh-electron-1").unwrap();
+        let mgr2 = SshManager::new_with_legacy_import(
+            None,
+            ssh_hosts_path,
+            &[electron_settings, cli_settings],
+        );
+        assert_eq!(mgr2.list().0.len(), 1);
+        assert_eq!(mgr2.list().0[0].id, "ssh-cli-2");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn check_update_discovers_a_published_release_only_for_managed_hosts() {
+        use std::io::{Read, Write};
+
+        let dir = std::env::temp_dir().join(format!("yuri-ssh-check-fallback-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let ssh_hosts_path = dir.join("ssh-hosts.json");
+        let legacy_settings = dir.join("settings.json");
+        std::fs::write(
+            &legacy_settings,
+            serde_json::to_vec_pretty(&json!({
+                "desktopSshInstances": [
+                    {
+                        "id": "managed-1",
+                        "nickname": "Managed",
+                        "sshParsed": { "destination": "alice@10.0.0.10", "args": [] },
+                        "remoteYuri": { "mode": "managed", "installMethod": "bun" }
+                    },
+                    {
+                        "id": "external-1",
+                        "nickname": "External",
+                        "sshParsed": { "destination": "bob@10.0.0.11", "args": [] },
+                        "remoteYuri": { "mode": "external" }
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..9 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (status, body) = if first_line.starts_with("GET /health") {
+                    ("200 OK", r#"{"status":"ok","version":"0.4.0-beta.20"}"#)
+                } else if first_line.starts_with("GET /api/system/update") {
+                    (
+                        "200 OK",
+                        r#"{"currentVersion":"0.4.0-beta.20","supported":false,"reason":"host_update_unsupported"}"#,
+                    )
+                } else {
+                    ("404 Not Found", r#"{"error":"not_found"}"#)
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let mgr = SshManager::new_with_legacy_import(
+            None,
+            ssh_hosts_path,
+            std::slice::from_ref(&legacy_settings),
+        );
+        let dummy_child = || {
+            #[cfg(target_os = "windows")]
+            {
+                Command::new("cmd").args(["/C", "exit", "0"]).spawn().unwrap()
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                Command::new("true").spawn().unwrap()
+            }
+        };
+        {
+            let mut guard = mgr.inner.lock().unwrap();
+            for host_id in ["managed-1", "external-1"] {
+                guard.tunnels.insert(
+                    host_id.to_owned(),
+                    ActiveTunnel {
+                        run_id: random_uuid(),
+                        local_port: port,
+                        remote_port: 3456,
+                        local_url: format!("http://127.0.0.1:{port}"),
+                        child: Arc::new(Mutex::new(dummy_child())),
+                        intentional_stop: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    },
+                );
+            }
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let managed = rt
+            .block_on(mgr.check_update_with(
+                "managed-1",
+                None,
+                "tok".to_owned(),
+                |url| {
+                    assert!(url.starts_with("https://registry.npmjs.org/"));
+                    Ok(json!({ "latest": "0.3.11", "beta": "0.4.0-beta.38" }))
+                },
+            ))
+            .expect("managed check");
+        assert!(managed.check.supported);
+        assert!(managed.check.update_available);
+        assert_eq!(managed.check.target_version.as_deref(), Some("0.4.0-beta.38"));
+        assert_eq!(managed.check.method, "npm");
+        assert_eq!(managed.check.endpoint, None);
+
+        let stable = rt
+            .block_on(mgr.check_update_with(
+                "managed-1",
+                Some("stable".to_owned()),
+                "tok".to_owned(),
+                |_| Ok(json!({ "latest": "0.3.11", "beta": "0.4.0-beta.38" })),
+            ))
+            .expect("stable check");
+        assert!(!stable.check.update_available);
+        assert_eq!(stable.check.target_version, None);
+
+        let external = rt
+            .block_on(mgr.check_update("external-1", None, "tok".to_owned()))
+            .expect("external check");
+        assert!(!external.check.supported);
+        assert!(!external.check.update_available);
+        assert_eq!(external.check.target_version, None);
+
+        server.join().expect("server thread");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

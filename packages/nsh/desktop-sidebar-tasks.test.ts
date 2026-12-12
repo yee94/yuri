@@ -30,6 +30,7 @@ const env = vi.hoisted(() => {
 });
 
 vi.mock('nsh', () => env.nsh);
+vi.mock('./glass-surface', () => ({ hasMacGlass: () => false }));
 vi.mock('./appearance', () => ({
   nativeAgentPaletteTokens: () => ({}),
   nativeAppearance: { current: () => null },
@@ -42,6 +43,7 @@ import {
   readSessionWorktreeMetadata,
   type SessionCheckout,
 } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import { formatWorktreeDirectorySubtitle, type DesktopSidebarSessionSubtitle } from './desktop-sidebar-model';
 import { desktopGlassTaskCardHoverBg, desktopGlassTaskCardStyle } from './desktop-theme';
 import { projectOrderFrom, record, text, type Project, type ProjectSortOrder, type Session } from './model';
 
@@ -200,19 +202,51 @@ describe('project ordering and worktree footer labels', () => {
     orderProjectsById,
     sortProjectEntries,
   });
+  const resolveDesktopProjectSessionSubtitle = loadSidebarFunction<
+    (input: {
+      session: Session;
+      projectPath?: string | null;
+      projectPaths?: readonly string[] | null;
+      projectLabel?: string | null;
+      ownerKind?: 'project' | 'worktree';
+      indexedCheckout?: SessionCheckout;
+      liveBranch?: string | null;
+    }) => DesktopSidebarSessionSubtitle | null
+  >('resolveDesktopProjectSessionSubtitle', {
+    formatDesktopTaskBranchLabel,
+    formatWorktreeDirectorySubtitle,
+    readSessionWorktreeMetadata,
+    normalizePath,
+    readSessionBranch,
+  });
+  const resolveDesktopTaskSessionSubtitle = loadSidebarFunction<
+    (input: {
+      session: Session;
+      projectPath?: string | null;
+      projectPaths?: readonly string[] | null;
+      projectLabel?: string | null;
+      ownerKind?: 'project' | 'worktree';
+      indexedCheckout?: SessionCheckout;
+      liveBranch?: string | null;
+    }) => DesktopSidebarSessionSubtitle | null
+  >('resolveDesktopTaskSessionSubtitle', {
+    formatDesktopTaskBranchLabel,
+    formatWorktreeDirectorySubtitle,
+    resolveDesktopProjectSessionSubtitle,
+    readSessionBranch,
+  });
   const resolveDesktopProjectSessionWorktreeLabel = loadSidebarFunction<
     (input: {
       session: Session;
       projectPath?: string | null;
+      projectPaths?: readonly string[] | null;
       projectLabel?: string | null;
+      ownerKind?: 'project' | 'worktree';
       indexedCheckout?: SessionCheckout;
       liveBranch?: string | null;
     }) => string
   >('resolveDesktopProjectSessionWorktreeLabel', {
-    formatDesktopTaskBranchLabel,
-    readSessionWorktreeMetadata,
-    normalizePath,
-    readSessionBranch,
+    resolveDesktopProjectSessionSubtitle,
   });
 
   it('extracts hubProjectLayout.order and projectSortOrder from settings payload', () => {
@@ -248,11 +282,23 @@ describe('project ordering and worktree footer labels', () => {
     ).toEqual(['p_nsh', 'p_yuri', 'p_wxa']);
   });
 
-  it('shows only the branch name for linked worktrees (aligned with tasks) and omits redundant label on main checkout', () => {
+  it('shows branch for branched worktrees, special worktree directory subtitle for branchless worktrees, and omits subtitle on main checkout', () => {
     const wtSession: Session = {
       id: 'ses_wt',
       title: '合并 NSH 后端',
       directory: '/worktrees/s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e',
+      updated: 1,
+    };
+    const detachedWtSession: Session = {
+      id: 'ses_detached_wt',
+      title: '微信样式案例',
+      directory: '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports',
+      updated: 1,
+    };
+    const detachedSubdirWtSession: Session = {
+      id: 'ses_detached_wt_subdir',
+      title: '子目录工作树',
+      directory: '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports/packages/api',
       updated: 1,
     };
     const wtWithMetaSession: Session = {
@@ -272,15 +318,37 @@ describe('project ordering and worktree footer labels', () => {
         },
       },
     };
+    const wtWithDetachedMetaSession: Session = {
+      id: 'ses_wt_meta_detached',
+      title: '无分支 Worktree 元数据',
+      directory: '/repos/yuri/.worktrees/kf-reports',
+      updated: 1,
+      metadata: {
+        yuri: {
+          worktree: {
+            projectDirectory: '/repos/yuri',
+            worktreeRoot: '/repos/yuri/.worktrees/kf-reports',
+            path: '/repos/yuri/.worktrees/kf-reports',
+            name: 'kf-reports',
+          },
+        },
+      },
+    };
     const mainSession: Session = {
       id: 'ses_main',
       title: '密钥泄露排查',
       directory: '/repos/yuri',
       updated: 1,
     };
+    const subdirSession: Session = {
+      id: 'ses_subdir',
+      title: '子目录普通会话',
+      directory: '/repos/yuri/packages/nsh',
+      updated: 1,
+    };
 
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
         session: wtSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
@@ -290,7 +358,34 @@ describe('project ordering and worktree footer labels', () => {
           branch: 'feat/nsh-desktop',
         },
       }),
-    ).toBe('feat/nsh-desktop');
+    ).toEqual({ kind: 'branch', label: 'feat/nsh-desktop' });
+
+    // Detached HEAD linked worktree shows distinct worktree directory subtitle.
+    expect(
+      resolveDesktopProjectSessionSubtitle({
+        session: detachedWtSession,
+        projectPath: '/repos/wxaaiagentnodelogicsvr',
+        projectLabel: 'wxaaiagentnodelogicsvr',
+        indexedCheckout: {
+          path: '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports',
+          linked: true,
+          branch: null,
+        },
+      }),
+    ).toEqual({ kind: 'worktree', label: 'kf-reports' });
+
+    expect(
+      resolveDesktopProjectSessionSubtitle({
+        session: detachedSubdirWtSession,
+        projectPath: '/repos/wxaaiagentnodelogicsvr',
+        projectLabel: 'wxaaiagentnodelogicsvr',
+        indexedCheckout: {
+          path: '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports',
+          linked: true,
+          branch: null,
+        },
+      }),
+    ).toEqual({ kind: 'worktree', label: 'kf-reports/packages/api' });
 
     expect(
       resolveDesktopProjectSessionWorktreeLabel({
@@ -303,10 +398,11 @@ describe('project ordering and worktree footer labels', () => {
           branch: null,
         },
       }),
-    ).toBe('');
+    ).toBe('s_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e');
 
+    // Main repository checkout stays single-line even when detached.
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
         session: mainSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
@@ -316,49 +412,125 @@ describe('project ordering and worktree footer labels', () => {
           branch: 'main',
         },
       }),
-    ).toBe('');
-
+    ).toBeNull();
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
+        session: mainSession,
+        projectPath: '/repos/yuri',
+        projectLabel: 'yuri',
+        indexedCheckout: {
+          path: '/repos/yuri',
+          linked: false,
+          branch: null,
+        },
+      }),
+    ).toBeNull();
+
+    // Multi-path workspace member roots and plain subdirectories are not treated as branchless worktrees.
+    expect(
+      resolveDesktopProjectSessionSubtitle({
+        session: { id: 'ses_member', title: 'Member', directory: '/repos/member-b', updated: 1 },
+        projectPath: '/repos/yuri',
+        projectPaths: ['/repos/yuri', '/repos/member-b'],
+        projectLabel: 'combo',
+      }),
+    ).toBeNull();
+    expect(
+      resolveDesktopProjectSessionSubtitle({
+        session: subdirSession,
+        projectPath: '/repos/yuri',
+        projectLabel: 'yuri',
+        ownerKind: 'project',
+      }),
+    ).toBeNull();
+
+    // External worktree directory before indexedCheckout arrives still renders worktree subtitle.
+    expect(
+      resolveDesktopProjectSessionSubtitle({
         session: wtSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
         liveBranch: 'feat/nsh-desktop',
       }),
-    ).toBe('feat/nsh-desktop');
-
+    ).toEqual({ kind: 'branch', label: 'feat/nsh-desktop' });
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
         session: wtSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
       }),
-    ).toBe('');
+    ).toEqual({ kind: 'worktree', label: 's_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e' });
 
+    // Worktree metadata with and without branch.
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
         session: wtWithMetaSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
       }),
-    ).toBe('feat/nsh-desktop');
-
+    ).toEqual({ kind: 'branch', label: 'feat/nsh-desktop' });
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
         session: wtWithMetaSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
         liveBranch: 'feat/live-override',
       }),
-    ).toBe('feat/live-override');
-
+    ).toEqual({ kind: 'branch', label: 'feat/live-override' });
     expect(
-      resolveDesktopProjectSessionWorktreeLabel({
+      resolveDesktopProjectSessionSubtitle({
+        session: wtWithDetachedMetaSession,
+        projectPath: '/repos/yuri',
+        projectLabel: 'yuri',
+      }),
+    ).toEqual({ kind: 'worktree', label: 'kf-reports' });
+
+    // If branch matches projectLabel on a linked worktree, still fall back to worktree directory so it remains recognizable.
+    expect(
+      resolveDesktopProjectSessionSubtitle({
         session: wtSession,
         projectPath: '/repos/yuri',
         projectLabel: 'yuri',
         liveBranch: 'yuri',
       }),
-    ).toBe('');
+    ).toEqual({ kind: 'worktree', label: 's_rpmi64k3_01m97y6nkm6j4k0wn0fcwm694e' });
+
+    // Tasks sidebar: branchless linked worktree shows worktree subtitle; detached main repo returns null (falls back to shortPath).
+    expect(
+      resolveDesktopTaskSessionSubtitle({
+        session: detachedWtSession,
+        projectPath: '/repos/wxaaiagentnodelogicsvr',
+        projectLabel: 'wxaaiagentnodelogicsvr',
+        indexedCheckout: {
+          path: '/Users/dev/.local/share/opencode/worktree/f0a194/kf-reports',
+          linked: true,
+          branch: null,
+        },
+      }),
+    ).toEqual({ kind: 'worktree', label: 'kf-reports' });
+    expect(
+      resolveDesktopTaskSessionSubtitle({
+        session: mainSession,
+        projectPath: '/repos/yuri',
+        projectLabel: 'yuri',
+        indexedCheckout: {
+          path: '/repos/yuri',
+          linked: false,
+          branch: null,
+        },
+      }),
+    ).toBeNull();
+    expect(
+      resolveDesktopTaskSessionSubtitle({
+        session: mainSession,
+        projectPath: '/repos/yuri',
+        projectLabel: 'yuri',
+        indexedCheckout: {
+          path: '/repos/yuri',
+          linked: false,
+          branch: 'main',
+        },
+      }),
+    ).toEqual({ kind: 'branch', label: 'main' });
   });
 });

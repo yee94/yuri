@@ -2,8 +2,8 @@
   "files": [],
   "references": [
     { "path": "./packages/ui/tsconfig.json" },
-    { "path": "./packages/web/tsconfig.json" },
-    { "path": "./packages/electron/tsconfig.json" }
+    { "path": "./packages/gateway/tsconfig.json" },
+    { "path": "./packages/nsh/tsconfig.json" }
   ],
   "compilerOptions": {
     "baseUrl": ".",
@@ -13,8 +13,7 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "paths": {
-      "@yuriai/ui/*": ["./packages/ui/src/*"],
-      "@yuriai/web/*": ["./packages/web/src/*"]
+      "@yuriai/ui/*": ["./packages/ui/src/*"]
     }
   }
 }

@@ -3,7 +3,10 @@
  * so `yuri serve`, `yuri serve --relay-host`, `yuri connect-url`, `yuri update`, and
  * `yuri startup` run cleanly without any legacy Node.js Express server code.
  */
+import { errorMessage } from './core/values.ts';
+import { probeOpenCodeVersionOutput, versionOutput } from './runtime/drivers/opencode-probe.ts';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,22 +223,21 @@ function installedOpenCode2BinaryCandidates(
 
 export function readOpenCode2BinaryVersion(
   binaryPath: string,
-  options: { spawnSync?: typeof spawnSync } = {},
+  options: { spawnSync?: typeof spawnSync; probeTimeoutMs?: number } = {},
 ): string {
   if (typeof binaryPath !== 'string' || !binaryPath.trim()) return '';
-  const run = typeof options.spawnSync === 'function' ? options.spawnSync : spawnSync;
   try {
-    const result = run(binaryPath, ['--version'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 8_000,
-      windowsHide: true,
-    });
-    if (result.status !== 0) return '';
-    return parseOpenCode2VersionOutput(`${result.stdout || ''}\n${result.stderr || ''}`);
+    return parseOpenCode2VersionOutput(versionOutput(binaryPath, options));
   } catch {
     return '';
   }
+}
+
+export async function probeOpenCode2BinaryVersion(
+  binaryPath: string,
+  options: Parameters<typeof probeOpenCodeVersionOutput>[1] = {},
+): Promise<string> {
+  return parseOpenCode2VersionOutput(await probeOpenCodeVersionOutput(binaryPath, options));
 }
 
 export function createOpenCodeUpdateDiscovery(
@@ -327,6 +329,87 @@ function findBinaryRecursive(root: string, binaryName: string): string | null {
   return null;
 }
 
+type InstallStage = 'download' | 'integrity' | 'extract' | 'write' | 'probe';
+type DownloadProgress = (received: number, total?: number) => void;
+
+async function downloadVerifiedArchive(
+  fetchImpl: typeof fetch, url: string, archive: string, integrity: string | undefined,
+  idleMs: number, onStage?: (stage: InstallStage) => void, onDownload?: DownloadProgress,
+) {
+  const partial = `${archive}.part`;
+  const verify = async (file: string) => {
+    onStage?.('integrity');
+    const hash = createHash('sha512');
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
+    return integrity === `sha512-${hash.digest('base64')}`;
+  };
+  if (fs.existsSync(archive)) {
+    if (await verify(archive)) return;
+    fs.unlinkSync(archive);
+  }
+  onStage?.('write');
+  fs.mkdirSync(path.dirname(archive), { recursive: true });
+  const offset = fs.existsSync(partial) ? fs.statSync(partial).size : 0;
+  const controller = new AbortController();
+  // A slow connection is fine while it continues to deliver data.
+  const timer = setTimeout(() => controller.abort(new DOMException('Download stalled', 'TimeoutError')), idleMs);
+  const request = (start: number) => fetchImpl(url, {
+    signal: controller.signal, redirect: 'error',
+    headers: { 'Accept-Encoding': 'identity', ...(start ? { Range: `bytes=${start}-` } : {}) },
+  });
+  try {
+    onStage?.('download');
+    let response = await request(offset);
+    if (offset && response.status === 416) {
+      await response.body?.cancel();
+      response = await request(0);
+    }
+    const resume = response.status === 206 && offset > 0 &&
+      response.headers.get('content-range')?.startsWith(`bytes ${offset}-`);
+    if ((!resume && response.status !== 200) || !response.body) {
+      await response.body?.cancel();
+      throw new Error(`OpenCode download failed (HTTP ${response.status})`);
+    }
+    const reader = response.body.getReader();
+    const size = Number(resume ? response.headers.get('content-range')?.split('/')[1] : response.headers.get('content-length'));
+    const total = Number.isSafeInteger(size) && size > 0 ? size : undefined;
+    let received = resume ? offset : 0;
+    let lastProgress = Date.now();
+    onStage?.('write');
+    const fd = fs.openSync(partial, resume ? 'a' : 'w', 0o600);
+    try {
+      onStage?.('download');
+      onDownload?.(received, total);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        timer.refresh();
+        fs.writeFileSync(fd, value);
+        received += value.byteLength;
+        if (onDownload && Date.now() - lastProgress >= 250) {
+          lastProgress = Date.now();
+          onDownload(received, total);
+        }
+      }
+      onDownload?.(received, total);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    controller.abort();
+    if ((error as NodeJS.ErrnoException)?.syscall === 'write') onStage?.('write');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!await verify(partial)) {
+    fs.unlinkSync(partial);
+    throw new Error('OpenCode package integrity check failed');
+  }
+  onStage?.('write');
+  fs.renameSync(partial, archive);
+}
+
 export async function installPinnedOpenCode2Cli(
   options: {
     version?: string;
@@ -341,6 +424,12 @@ export async function installPinnedOpenCode2Cli(
     fetch?: typeof fetch;
     timeoutMs?: number;
     extractDir?: string;
+    officialRegistryOnly?: boolean;
+    probeTimeoutMs?: number;
+    verifiedArchivePath?: string;
+    onStage?: (stage: InstallStage) => void;
+    onDownload?: DownloadProgress;
+    onProbeRetry?: (attempt: number) => void;
     extract?: (archivePath: string, extractDir: string) => Promise<void> | void;
   } = {},
 ): Promise<string> {
@@ -358,35 +447,45 @@ export async function installPinnedOpenCode2Cli(
   const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : INSTALL_FETCH_TIMEOUT_MS;
 
   const cacheDir = path.join(dataDir, 'opencode-cli', '.cache', version, `${platform}-${arch}`);
-  const archivePath = path.join(cacheDir, 'opencode2-cli.tgz');
+  const archivePath = (options.officialRegistryOnly && options.verifiedArchivePath) || path.join(cacheDir, 'opencode2-cli.tgz');
   const packageName = npmPackageForOpenCode2(platform, arch);
 
-  if (!fs.existsSync(archivePath)) {
-    const registry = resolveNpmRegistry(options);
-    const metadataResponse = await fetchImpl(`${registry}/${encodeURIComponent(packageName)}/${version}`, {
+  if (options.officialRegistryOnly || !fs.existsSync(archivePath)) {
+    options.onStage?.('download');
+    const registry = options.officialRegistryOnly ? 'https://registry.npmjs.org' : resolveNpmRegistry(options);
+    const requestOptions = (): RequestInit => ({
       signal: AbortSignal.timeout(timeoutMs),
+      ...(options.officialRegistryOnly ? { redirect: 'error' } : {}),
     });
+    const metadataResponse = await fetchImpl(`${registry}/${encodeURIComponent(packageName)}/${version}`, requestOptions());
     if (!metadataResponse.ok) {
       throw new Error(
         `Failed to resolve ${packageName}@${version} on ${registry}: ${metadataResponse.status} ${metadataResponse.statusText}`,
       );
     }
-    const metadata = (await metadataResponse.json()) as { dist?: { tarball?: string } };
+    const metadata = (await metadataResponse.json()) as { dist?: { tarball?: string; integrity?: string } };
     const tarball = metadata?.dist?.tarball;
     if (typeof tarball !== 'string' || !/^https?:\/\//.test(tarball)) {
       throw new Error(`No tarball found for ${packageName}@${version} on ${registry}`);
     }
-    const tarResp = await fetchImpl(tarball, { signal: AbortSignal.timeout(timeoutMs) });
-    if (!tarResp.ok) {
-      throw new Error(`Failed to download ${tarball}: ${tarResp.status} ${tarResp.statusText}`);
+    if (options.officialRegistryOnly && new URL(tarball).origin !== registry) {
+      throw new Error('Unexpected OpenCode download source');
     }
-    const bytes = Buffer.from(await tarResp.arrayBuffer());
-    fs.mkdirSync(path.dirname(archivePath), { recursive: true });
-    const temp = `${archivePath}.tmp`;
-    fs.writeFileSync(temp, bytes);
-    fs.renameSync(temp, archivePath);
+    if (options.officialRegistryOnly) {
+      await downloadVerifiedArchive(fetchImpl, tarball, archivePath, metadata.dist?.integrity, timeoutMs, options.onStage, options.onDownload);
+    } else {
+      const tarResp = await fetchImpl(tarball, requestOptions());
+      if (!tarResp.ok) throw new Error(`Failed to download ${tarball}: ${tarResp.status} ${tarResp.statusText}`);
+      const bytes = Buffer.from(await tarResp.arrayBuffer());
+      options.onStage?.('write');
+      fs.mkdirSync(path.dirname(archivePath), { recursive: true });
+      const temp = `${archivePath}.tmp`;
+      fs.writeFileSync(temp, bytes);
+      fs.renameSync(temp, archivePath);
+    }
   }
 
+  options.onStage?.('extract');
   const extractDir = options.extractDir || path.join(cacheDir, 'extract');
   if (typeof options.extract === 'function') {
     await options.extract(archivePath, extractDir);
@@ -407,13 +506,15 @@ export async function installPinnedOpenCode2Cli(
   if (!extractedBinary) {
     throw new Error(`Archive ${archivePath} did not contain ${binaryName}`);
   }
+  options.onStage?.('write');
   fs.mkdirSync(path.dirname(outputBinary), { recursive: true });
   fs.copyFileSync(extractedBinary, outputBinary);
   if (platform !== 'win32') {
     fs.chmodSync(outputBinary, 0o755);
   }
 
-  const preparedVersion = readOpenCode2BinaryVersion(outputBinary, options);
+  options.onStage?.('probe');
+  const preparedVersion = await probeOpenCode2BinaryVersion(outputBinary, options);
   if (preparedVersion !== version) {
     throw new Error(`Installed opencode2 version mismatch: expected ${version}, got ${preparedVersion || 'unknown'}`);
   }
@@ -536,7 +637,7 @@ export async function checkForUpdates(currentVersion?: string): Promise<{
     return {
       available: false,
       currentVersion: current,
-      error: err instanceof Error ? err.message : String(err),
+      error: errorMessage(err),
     };
   }
 }
@@ -558,7 +659,7 @@ export function executeUpdate(
     });
     return { success: true };
   } catch (err) {
-    return { success: false, error: err instanceof Error ? err.message : String(err) };
+    return { success: false, error: errorMessage(err) };
   }
 }
 

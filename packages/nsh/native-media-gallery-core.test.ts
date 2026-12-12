@@ -42,37 +42,40 @@ function makeRow(messages: Message[], isLastTurn = false): NativeBodyRow {
 }
 
 describe('extractMarkdownMediaFromText', () => {
-  it('extracts images and video links in order while ignoring code fences and non-video links', () => {
+  it('extracts images, video links, and audio links in order while ignoring code fences and non-media links', () => {
     const md = [
       'Here is a screenshot ![First](https://cdn.example/one.png "tip") and a doc [README](./README.md).',
       '```markdown',
       '![IgnoredInFence](https://cdn.example/ignored.png)',
       '[IgnoredVideo](https://cdn.example/ignored.mp4)',
+      '[IgnoredAudio](https://cdn.example/ignored.mp3)',
       '```',
       'Inline `![IgnoredInline](https://cdn.example/inline.png)` should not count.',
-      'And a demo [Screen Recording](https://cdn.example/demo.mp4?v=2) followed by ![Second](/workspace/repo/two.jpg).',
+      'And a demo [Screen Recording](https://cdn.example/demo.mp4?v=2), [Voice Note](https://cdn.example/voice.mp3), followed by ![Second](/workspace/repo/two.jpg).',
     ].join('\n');
 
     expect(extractMarkdownMediaFromText(md)).toEqual([
       { kind: 'image', url: 'https://cdn.example/one.png', alt: 'First' },
       { kind: 'video', url: 'https://cdn.example/demo.mp4?v=2', alt: 'Screen Recording' },
+      { kind: 'audio', url: 'https://cdn.example/voice.mp3', alt: 'Voice Note' },
       { kind: 'image', url: '/workspace/repo/two.jpg', alt: 'Second' },
     ]);
   });
 });
 
 describe('collectSessionMediaEntries', () => {
-  it('collects images and videos across multiple messages in chronological order', () => {
+  it('collects images, videos, and audio across multiple messages in chronological order', () => {
     const fileImg1 = { id: 'p_img1', type: 'file', filename: 'a.png', mime: 'image/png', url: '/workspace/repo/a.png' };
     const fileVid1 = { id: 'p_vid1', type: 'file', filename: 'clip.mp4', mime: 'video/mp4', url: 'https://cdn.example/clip.mp4' };
+    const fileAud1 = { id: 'p_aud1', type: 'file', filename: 'song.mp3', mime: 'audio/mpeg', url: '/workspace/repo/song.mp3' };
     const fileDoc = { id: 'p_txt1', type: 'file', filename: 'notes.txt', mime: 'text/plain', url: '/workspace/repo/notes.txt' };
 
-    const m1 = makeMessage('m1', 'user', [fileImg1, fileDoc, fileVid1]);
+    const m1 = makeMessage('m1', 'user', [fileImg1, fileDoc, fileVid1, fileAud1]);
     const m2 = makeMessage('m2', 'assistant', [
       {
         id: 'p_text2',
         type: 'text',
-        text: 'Rendered ![Chart](https://cdn.example/chart.png) and [Walkthrough](/workspace/repo/walk.mov).',
+        text: 'Rendered ![Chart](https://cdn.example/chart.png) and [Walkthrough](/workspace/repo/walk.mov) and [Podcast](https://cdn.example/pod.mp3).',
       },
       {
         id: 'p_read2',
@@ -87,8 +90,10 @@ describe('collectSessionMediaEntries', () => {
     expect(entries.map(e => ({ kind: e.kind, label: e.label, messageID: e.messageID }))).toEqual([
       { kind: 'image', label: 'a.png', messageID: 'm1' },
       { kind: 'video', label: 'clip.mp4', messageID: 'm1' },
+      { kind: 'audio', label: 'song.mp3', messageID: 'm1' },
       { kind: 'image', label: 'Chart', messageID: 'm2' },
       { kind: 'video', label: 'Walkthrough', messageID: 'm2' },
+      { kind: 'audio', label: 'Podcast', messageID: 'm2' },
       { kind: 'image', label: 'snap.webp', messageID: 'm2' },
     ]);
 
@@ -100,16 +105,20 @@ describe('collectSessionMediaEntries', () => {
     // Direct URLs are populated for direct/public media while host files stay lease-backed.
     expect(entries[0]!.directSrc).toBeUndefined();
     expect(entries[1]!.directSrc).toBe('https://cdn.example/clip.mp4');
-    expect(entries[2]!.directSrc).toBe('https://cdn.example/chart.png');
-    expect(entries[3]!.source).toEqual({ kind: 'file', path: '/workspace/repo/walk.mov' });
-    expect(entries[4]!.filePath).toBe('/workspace/repo/snap.webp');
+    expect(entries[2]!.directSrc).toBeUndefined();
+    expect(entries[3]!.directSrc).toBe('https://cdn.example/chart.png');
+    expect(entries[4]!.source).toEqual({ kind: 'file', path: '/workspace/repo/walk.mov' });
+    expect(entries[5]!.directSrc).toBe('https://cdn.example/pod.mp3');
+    expect(entries[6]!.filePath).toBe('/workspace/repo/snap.webp');
 
     // Lookup works by key, file reference, file path, and raw URL.
     expect(findSessionMediaIndex(entries, { key: sessionAttachmentMediaKey('m1:p_img1') })).toBe(0);
     expect(findSessionMediaIndex(entries, { file: fileVid1 })).toBe(1);
-    expect(findSessionMediaIndex(entries, { rawUrl: 'https://cdn.example/chart.png' })).toBe(2);
-    expect(findSessionMediaIndex(entries, { filePath: '/workspace/repo/walk.mov' })).toBe(3);
-    expect(findSessionMediaIndex(entries, { filePath: '/workspace/repo/snap.webp' })).toBe(4);
+    expect(findSessionMediaIndex(entries, { file: fileAud1 })).toBe(2);
+    expect(findSessionMediaIndex(entries, { rawUrl: 'https://cdn.example/chart.png' })).toBe(3);
+    expect(findSessionMediaIndex(entries, { filePath: '/workspace/repo/walk.mov' })).toBe(4);
+    expect(findSessionMediaIndex(entries, { rawUrl: 'https://cdn.example/pod.mp3' })).toBe(5);
+    expect(findSessionMediaIndex(entries, { filePath: '/workspace/repo/snap.webp' })).toBe(6);
   });
 });
 

@@ -122,17 +122,23 @@ function NativeReplyOrb(props: { current?: () => boolean; size?: number; color?:
 }
 /** The active page owns one presentation, even when the latest List cell changes. */
 export function createNativeReplyStatusPresentation(read: () => NativeReplyStatus | null, current: () => boolean) {
-  const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), motion = createMotion({ initial: { opacity: 1 } }), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
+  const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
+  let motion: ReturnType<typeof createMotion> | null = null;
+  const ensureMotion = () => {
+    if (!motion) motion = createMotion({ initial: { opacity: 1 } });
+    return motion;
+  };
   let generation = 0, fading = false, shownAt = 0;
-  const resetFade = (label: string) => { generation++; fading = false; motion.reset(); paintedLabel.set(label); };
+  const resetFade = (label: string) => { generation++; fading = false; motion?.reset(); paintedLabel.set(label); };
   const fadeToLatest = () => {
     const label = () => displayed()?.label ?? ''; if (fading || paintedLabel() === label()) return;
     fading = true; const id = ++generation;
-    void motion.play({ keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: STATUS_FADE_OUT_MS, easing: 'easeIn' }).then(res => {
+    const activeMotion = ensureMotion();
+    void activeMotion.play({ keyframes: [{ opacity: 1 }, { opacity: 0 }], duration: STATUS_FADE_OUT_MS, easing: 'easeIn' }).then(res => {
       if (id !== generation || !res.finished) return;
       paintedLabel.set(label());
       // Commit the replacement while the persistent label and clock are hidden.
-      return motion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(r2 => { if (id === generation && r2.finished) { fading = false; fadeToLatest(); } });
+      return activeMotion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(r2 => { if (id === generation && r2.finished) { fading = false; fadeToLatest(); } });
     });
   };
   const show = (next: NativeReplyStatus, immediate = false) => {
@@ -165,8 +171,8 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
       if (remaining <= 0) show(next); else timer.schedule(() => show(next), remaining);
     }));
   });
-  cleanup(() => { generation++; motion.stop(); });
-  return { displayed, paintedLabel, opacity: motion.opacity };
+  cleanup(() => { generation++; motion?.stop(); });
+  return { displayed, paintedLabel, get opacity() { return ensureMotion().opacity; } };
 }
 export function NativeSessionReplyStatus(props: {
   presentation: ReturnType<typeof createNativeReplyStatusPresentation>;
@@ -180,21 +186,14 @@ export function NativeSessionReplyStatus(props: {
   const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
   const retryLabel = computed(() => { const r = status()?.retry; return r ? formatAssistantRetryLabel(r, r.next === undefined ? 0 : Math.max(0, Math.ceil((r.next - now()) / 1000)), currentLocale(), t) : ''; });
   const muted = () => palette()?.mutedForeground ?? token('muted-foreground');
-  const lineBoxHeight = () => {
-    const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
-    return Math.max(rowHeight, Math.ceil(base.fontSize));
-  };
+  const bodyStyle = () => nativeChatTextStyle('markdown');
+  const lineBoxHeight = () => Math.max(rowHeight, Math.ceil(bodyStyle().fontSize));
+  const statusStyle = () => ({ ...bodyStyle(), lineHeight: lineBoxHeight(), color: muted() });
   const labelStyle = () => {
-    const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
-    const h = lineBoxHeight();
     const multiline = !!retryLabel();
-    return { ...base, lineHeight: h, ...(multiline ? {} : { height: h }), color: muted(), numberOfLines: multiline ? undefined : 1 };
+    return { ...statusStyle(), ...(multiline ? {} : { height: lineBoxHeight() }), numberOfLines: multiline ? undefined : 1 };
   };
-  const elapsedStyle = () => {
-    const base = nativeChatTextStyle('meta');
-    const h = lineBoxHeight();
-    return { ...base, lineHeight: h, height: h, color: muted(), opacity: .7, fontWeight: '300' as const, fontVariant: ['tabular-nums' as const], flexShrink: 0 };
-  };
+  const elapsedStyle = () => ({ ...statusStyle(), height: lineBoxHeight(), opacity: .7, fontVariant: ['tabular-nums' as const], flexShrink: 0 });
   // With the preceding block's 4pt, the 20pt mobile status and 24pt footer both occupy 38pt; desktop matches Web's 24px (h-6) row with 14px (w-3.5) orb slot.
   return (
     <>
@@ -219,7 +218,7 @@ export function NativeSessionReplyStatus(props: {
                 text={t('chat.statusRow.abortPrompt')}
                 shimmerBaseColor={palette()?.mutedForeground}
                 highlightColor={palette()?.foreground}
-                style={{ ...nativeChatTextStyle(desktop ? 'uiHeader' : 'meta'), lineHeight: lineBoxHeight(), height: lineBoxHeight(), color: muted(), numberOfLines: 1 }}
+                style={{ ...statusStyle(), height: lineBoxHeight(), numberOfLines: 1 }}
                 current={props.current}
               />
             </View>

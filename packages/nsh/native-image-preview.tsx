@@ -25,12 +25,27 @@ import {
   type ViewStyle,
   type WheelEvent,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
+import { windowsCaption } from './windows-caption';
 import { createStore } from './kit/store';
+import {
+  forgetDesktopImageLoaded,
+  getDesktopLoadedImageSize,
+  hasDesktopLoadedImage,
+  markDesktopImageLoaded,
+} from './desktop-image-cache';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
+import {
+  MOBILE_MEDIA_CIRCLE_BG,
+  MOBILE_MEDIA_CIRCLE_SIZE,
+  MOBILE_MEDIA_HIT_SIZE,
+  NativeMediaSaveButton,
+} from './native-media-save';
+import type { NativeMediaSaveHandler } from './native-media-save-core';
 import {
   createNativeImagePreviewWheelState,
   NATIVE_IMAGE_PREVIEW_FADE_DURATION_MS,
@@ -82,19 +97,25 @@ export type NativePreviewVideoControlsState = {
   openNative?: () => void;
 };
 
-/** One media item in the fullscreen gallery: image (URL/lease slot) or video (inline `<Video>` or custom slot). */
+/** One media item in the fullscreen gallery: image (URL/lease slot), video, or audio (inline `<Video>` or custom slot). */
 export type NativeImagePreviewItem = {
   src: string;
   fullSrc?: string;
   label?: string;
   intrinsicSize?: NativeImagePreviewSize;
-  renderImage?: (fullscreen: boolean) => JSX.Element;
-  kind?: 'image' | 'video';
+  renderImage?: (fullscreen: boolean, reportSize: (size: NativeImagePreviewSize) => void) => JSX.Element;
+  kind?: 'image' | 'video' | 'audio';
   videoSrc?: string;
+  audioSrc?: string;
   posterSrc?: string;
   thumbSrc?: string;
   renderVideo?: (active: boolean, reportControls: (next: NativePreviewVideoControlsState | null) => void) => JSX.Element;
+  renderAudio?: (active: boolean, reportControls: (next: NativePreviewVideoControlsState | null) => void) => JSX.Element;
   onOpenExternal?: () => void;
+  /** Optional download/save action rendered in the viewer toolbar with circular progress feedback. */
+  save?: NativeMediaSaveHandler;
+  /** Stable identity key for save state isolation across gallery slides. */
+  saveKey?: string;
 };
 
 export type NativeGallerySnapshot = {
@@ -140,6 +161,7 @@ export type NativeContentImageProps = {
   height?: number;
   intrinsicSize?: NativeImagePreviewSize;
   frameWidth?: number;
+  maxFrameWidth?: number;
   frameHeight?: number;
   compact?: boolean;
   gallery?: readonly NativeImagePreviewItem[];
@@ -157,6 +179,8 @@ export type NativeContentImageProps = {
   frameClass?: string;
   thumbnailPosition?: 'left' | 'center';
   testID?: string;
+  save?: NativeMediaSaveHandler;
+  saveKey?: string;
   onOpenChange?: (open: boolean) => void;
   onClosed?: () => void;
   retirementOwner?: (retirement: { close: () => Promise<void> }) => void;
@@ -211,7 +235,7 @@ const morphPatch = (t?: { x: number; y: number; scale: number; cropX: number; cr
  * frosted dark glass on Windows/Linux, and static blur-free elevated surfaces on Android.
  */
 function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 'regular'): ViewStyle {
-  const isApple = platform.os === 'macos' || platform.os === 'ios';
+  const isApple = hasMacGlass() || platform.os === 'ios';
   return platform.os !== 'android'
     ? isApple
       ? {
@@ -248,7 +272,7 @@ function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 
 }
 
 function mediaViewerGlassHoverStyle(): ViewStyle {
-  const isApple = platform.os === 'macos' || platform.os === 'ios';
+  const isApple = hasMacGlass() || platform.os === 'ios';
   return isApple
     ? {
         glassTintColor: 'rgba(255, 255, 255, 0.22)',
@@ -450,7 +474,138 @@ function DirectGalleryVideoSlide(props: {
   );
 }
 
-/** Fullscreen native media gallery (images + videos) with Liquid Glass HUD, desktop wheel/keyboard/pinch, and mobile touch gestures. */
+/** Built-in inline audio player slide (mp3/m4a/wav/...) backed by `<Video>` audio playback. */
+function DirectGalleryAudioSlide(props: {
+  src: string;
+  label?: string;
+  active: () => boolean;
+  onOpenExternal?: () => void;
+  reportControls: (next: NativePreviewVideoControlsState | null) => void;
+}) {
+  let audioRef: VideoRef | null = null;
+  const [st, setSt] = createStore({
+    paused: false,
+    muted: false,
+    buffering: true,
+    ready: false,
+    failed: false,
+    currentTime: 0,
+    duration: 0,
+  });
+
+  const togglePlay = () => {
+    if (st.failed()) return;
+    if (st.duration() > 0 && st.currentTime() >= st.duration() - 0.15 && st.paused()) {
+      audioRef?.seek(0);
+      setSt({ currentTime: 0, paused: false });
+      return;
+    }
+    setSt('paused', prev => !prev);
+  };
+  const seek = (seconds: number) => {
+    const clamped = Math.max(0, st.duration() > 0 ? Math.min(st.duration(), seconds) : seconds);
+    audioRef?.seek(clamped);
+    setSt('currentTime', clamped);
+  };
+  const toggleMute = () => setSt('muted', prev => !prev);
+
+  effect(() => {
+    if (!props.active()) {
+      untracked(() => {
+        if (!st.paused()) setSt('paused', true);
+      });
+      return;
+    }
+    props.reportControls({
+      playable: !st.failed(),
+      playing: !st.paused(),
+      muted: st.muted(),
+      buffering: st.buffering(),
+      currentTime: st.currentTime(),
+      duration: st.duration(),
+      togglePlay,
+      seek,
+      toggleMute,
+      openNative: props.onOpenExternal,
+    });
+  });
+
+  cleanup(() => {
+    if (props.active()) props.reportControls(null);
+  });
+
+  return (
+    <View
+      testID="media-preview-audio-stage"
+      style={{
+        ...FILL,
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 16,
+        padding: 24,
+      }}
+    >
+      <If when={!st.failed()}>
+        <Video
+          ref={node => { audioRef = node; }}
+          src={props.src}
+          paused={!props.active() || st.paused()}
+          muted={st.muted()}
+          controls={false}
+          progressUpdateInterval={200}
+          style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }}
+          onLoad={e => {
+            setSt({ ready: true, buffering: false, failed: false, duration: Number.isFinite(e.duration) ? e.duration : 0 });
+          }}
+          onProgress={e => {
+            setSt({
+              currentTime: Number.isFinite(e.currentTime) ? e.currentTime : 0,
+              ...(Number.isFinite(e.duration) && e.duration > 0 ? { duration: e.duration } : {}),
+              buffering: false,
+            });
+          }}
+          onBuffer={e => setSt('buffering', e.isBuffering)}
+          onEnd={() => setSt('paused', true)}
+          onError={() => setSt({ failed: true, buffering: false, paused: true })}
+        />
+      </If>
+
+      <Button
+        testID="media-preview-audio-center-play"
+        accessibilityLabel={st.paused() ? t('mobile.files.media.playAria') : t('chat.goal.action.pause')}
+        disabled={st.failed() && !props.onOpenExternal}
+        style={{
+          width: 72,
+          height: 72,
+          borderRadius: 36,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: 'rgba(255, 255, 255, 0.14)',
+          ...mediaViewerGlassTransition,
+        }}
+        activeStyle={{ transform: [{ scale: 0.94 }], opacity: 0.88 }}
+        onPress={() => {
+          if (st.failed()) props.onOpenExternal?.();
+          else togglePlay();
+        }}
+      >
+        <Icon name={st.failed() ? 'file-music' : st.paused() ? 'play' : 'pause'} size={28} color={WHITE} />
+      </Button>
+
+      <Text style={{ color: WHITE, fontSize: 15, fontWeight: '600', textAlign: 'center', numberOfLines: 2 }}>
+        {props.label || t('mobile.files.media.playAria')}
+      </Text>
+
+      <If when={!st.failed() && st.duration() > 0}>
+        <Text style={{ color: WHITE_MUTED, fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'] }}>
+          {`${nativeImagePreviewFormatTime(st.currentTime())} / ${nativeImagePreviewFormatTime(st.duration())}`}
+        </Text>
+      </If>
+    </View>
+  );
+}
+
+/** Fullscreen native media gallery (images, videos, audio) with dedicated desktop Liquid Glass HUD and compact mobile WebView-parity controls. */
 export function NativeImagePreview(props: NativeImagePreviewProps) {
   // NSH's native Dialog reacts to open prop updates even when the derived value stays true.
   // Only publish a presentation change after the return animation finishes.
@@ -517,17 +672,39 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const pageH = () => Math.max(1, state.viewport().height);
   const desktop = () => platform.desktop === true;
   const wideLayout = () => pageW() >= 640;
-  const showFilmstrip = () => props.items.length > 1 && pageH() >= 420;
+  const showFilmstrip = () => desktop() && props.items.length > 1 && pageH() >= 420;
   const stillCurrent = () => props.active !== false && (props.current?.() ?? true);
   const sourceOf = (item: NativeImagePreviewItem | null) => (item ? item.fullSrc || item.src || '' : '');
   const isVideoItem = (item: NativeImagePreviewItem | null) => item?.kind === 'video';
+  const isAudioItem = (item: NativeImagePreviewItem | null) => item?.kind === 'audio';
+  const isMediaItem = (item: NativeImagePreviewItem | null) => isVideoItem(item) || isAudioItem(item);
   const clamped = (at = state.index()) => nativeImagePreviewClampIndex(at, props.items.length);
   const currentItem = computed(() => props.items[clamped()] ?? null);
-  const naturalOf = (item: NativeImagePreviewItem | null) => (!item ? null : validSize(item.intrinsicSize) ?? state.loaded()[sourceOf(item)] ?? null);
+  // Lazy gallery slides share an empty src until their resource is read.
+  const sizeKey = (item: NativeImagePreviewItem) => sourceOf(item) || item.saveKey;
+  const naturalOf = (item: NativeImagePreviewItem | null) => {
+    if (!item) return null;
+    const key = sizeKey(item);
+    return validSize(item.intrinsicSize) ?? (key ? state.loaded()[key] : null) ?? null;
+  };
+  const reportSize = (item: NativeImagePreviewItem, size: NativeImagePreviewSize) => {
+    const key = sizeKey(item);
+    if (!key || !validSize(size) || validSize(item.intrinsicSize)) return;
+    setState('loaded', prev => prev[key]?.width === size.width && prev[key]?.height === size.height
+      ? prev : { ...prev, [key]: { width: size.width, height: size.height } });
+  };
   const frameOf = (item: NativeImagePreviewItem | null) => {
+    if (isAudioItem(item)) {
+      const horizPad = wideLayout() ? 156 : 32;
+      const box = {
+        width: Math.min(460, Math.max(240, pageW() - horizPad)),
+        height: Math.min(280, Math.max(180, pageH() - 200)),
+      };
+      return nativeImagePreviewFitFrame(box, box);
+    }
     if (isVideoItem(item)) {
       const horizPad = wideLayout() ? 156 : 24;
-      const vertPad = showFilmstrip() ? 220 : 176;
+      const vertPad = showFilmstrip() ? 220 : desktop() ? 176 : 148;
       const box = {
         width: Math.max(220, pageW() - horizPad),
         height: Math.max(180, pageH() - vertPad),
@@ -618,7 +795,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     selectIndex(next);
   };
   const zoomByStep = (direction: 'in' | 'out') => {
-    if (state.phase() !== 'open' || isVideoItem(currentItem())) return;
+    if (state.phase() !== 'open' || isMediaItem(currentItem())) return;
     const nextScale = nativeImagePreviewZoomStep(transform.scale, direction, 1, IMAGE_VIEWER_MAX_SCALE);
     writeTransform(zoomImageViewerAtPoint(transform, nextScale, center(), center(), geometry()), true);
   };
@@ -637,7 +814,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   const closeImmediately = (notify: boolean) => { epoch += 1; if (state.phase() !== 'closed') finishClose(notify); };
   const transitionFor = (at: number, rect?: NativeImagePreviewRect | null) => {
     const item = props.items[at] ?? null;
-    if (isVideoItem(item)) return null;
+    if (isMediaItem(item)) return null;
     return rect ? nativeImagePreviewTransition(naturalOf(item), state.viewport(), rect) : null;
   };
 
@@ -721,19 +898,19 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     const delta = { x: point.x - activeDrag.start.x, y: point.y - activeDrag.start.y };
     activeDrag.moved ||= Math.hypot(delta.x, delta.y) > IMAGE_VIEWER_TAP_MOVE_THRESHOLD;
     suppressPress ||= activeDrag.moved;
-    if (activeDrag.suppressTap && !isVideoItem(currentItem())) {
+    if (activeDrag.suppressTap && !isMediaItem(currentItem())) {
       writeTransform(panImageViewer(activeDrag.transform, delta, geometry()));
       return null;
     }
     const frame = dragImageViewer(
-      isVideoItem(currentItem()) ? fitted : activeDrag.transform,
+      isMediaItem(currentItem()) ? fitted : activeDrag.transform,
       delta,
       geometry(),
       activeDrag.axis,
       props.items.length > 1,
     );
     activeDrag.axis = frame.axis;
-    if (!isVideoItem(currentItem())) writeTransform(frame.transform);
+    if (!isMediaItem(currentItem())) writeTransform(frame.transform);
     writeDrag(frame);
     return frame;
   };
@@ -755,14 +932,14 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       tapTimer.clear();
       if (settling) { settle++; settling = false; selectIndex(pendingIndex); writeDrag(); }
       if (e.touches.length === 1) { suppressPress = false; startDrag(e.touches[0]); }
-      else if (e.touches.length === 2 && !isVideoItem(currentItem())) {
+      else if (e.touches.length === 2 && !isMediaItem(currentItem())) {
         gesture = lastTap = null;
         suppressPress = true;
         writeDrag();
         pinch = { ...touchPair(e.touches), transform };
       }
     } else if (kind === 'move') {
-      if (pinch && e.touches.length >= 2 && !isVideoItem(currentItem())) {
+      if (pinch && e.touches.length >= 2 && !isMediaItem(currentItem())) {
         const next = touchPair(e.touches);
         writeTransform(pinchImageViewer(pinch.transform, pinch.midpoint, next.midpoint, pinch.transform.scale * next.distance / pinch.distance, center(), geometry()));
       } else if (gesture) {
@@ -803,7 +980,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       requestClose('return');
       return;
     }
-    if (isVideoItem(currentItem())) {
+    if (isMediaItem(currentItem())) {
       state.videoControls()?.togglePlay?.();
       return;
     }
@@ -840,7 +1017,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
         now: Date.now(),
         scale: transform.scale,
         hasGallery: props.items.length > 1,
-        isVideo: isVideoItem(currentItem()),
+        isVideo: isMediaItem(currentItem()),
       },
       wheelState,
     );
@@ -854,7 +1031,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   };
 
   const onPinch = (e: PinchEvent) => {
-    if (state.phase() !== 'open' || isVideoItem(currentItem())) return;
+    if (state.phase() !== 'open' || isMediaItem(currentItem())) return;
     if (e.phase === 'move' && Number.isFinite(e.delta)) {
       const nextScale = transform.scale * (1 + e.delta);
       writeTransform(zoomImageViewerAtPoint(transform, nextScale, e.pagePosition, center(), geometry()));
@@ -869,8 +1046,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
     if (key === 'ArrowRight' || key === 'd' || key === 'D') { stepGallery(1); return; }
     if (key === '+' || key === '=') { zoomByStep('in'); return; }
     if (key === '-' || key === '_') { zoomByStep('out'); return; }
-    if (key === '0') { if (!isVideoItem(currentItem())) writeTransform(fitted, true); return; }
-    if (key === ' ' && isVideoItem(currentItem())) { state.videoControls()?.togglePlay?.(); }
+    if (key === '0') { if (!isMediaItem(currentItem())) writeTransform(fitted, true); return; }
+    if (key === ' ' && isMediaItem(currentItem())) { state.videoControls()?.togglePlay?.(); }
   };
 
   // Register desktop global keymap while the fullscreen gallery is open so ArrowLeft/Right, +/-, 0, Space, Esc always work without manual focus.
@@ -882,8 +1059,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
       escape: () => requestClose('return'),
       plus: () => zoomByStep('in'),
       minus: () => zoomByStep('out'),
-      '0': () => { if (!isVideoItem(currentItem())) writeTransform(fitted, true); },
-      space: () => { if (isVideoItem(currentItem())) state.videoControls()?.togglePlay?.(); },
+      '0': () => { if (!isMediaItem(currentItem())) writeTransform(fitted, true); },
+      space: () => { if (isMediaItem(currentItem())) state.videoControls()?.togglePlay?.(); },
     });
     if (typeof remove === 'function') cleanup(remove);
   });
@@ -913,15 +1090,26 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
   cleanup(() => { epoch += 1; settleToken += 1; });
   if (props.open !== true) { dismissalPending = true; settleWhenGone(); }
 
-  const topInset = () => safeArea().top + (desktop() ? 16 : 10);
-  const sideInset = () => desktop() ? 22 : 14;
-  const bottomInset = () => safeArea().bottom + (desktop() ? 22 : 16);
-  const closeOrbSize = () => (desktop() ? 44 : 42);
+  const topInset = () => {
+    const inset = safeArea().top + (desktop() ? 16 : 8);
+    // The full-screen dialog uses window points, outside the workspace zoom viewport.
+    return platform.os === 'windows' ? Math.max(inset, windowsCaption().height + 8) : inset;
+  };
+  const sideInset = () => (desktop() ? 22 : 12);
+  const bottomInset = () => safeArea().bottom + (desktop() ? 22 : 12);
+  const closeOrbSize = () => (desktop() ? 44 : 40);
   const navOrbSize = () => 48;
-  const dockHeight = () => (desktop() ? 46 : 42);
-  const dockBtnSize = () => (desktop() ? 34 : 32);
+  const dockHeight = () => 46;
+  const dockBtnSize = () => 34;
   const currentIsVideo = () => isVideoItem(currentItem());
+  const currentIsAudio = () => isAudioItem(currentItem());
+  const currentIsMedia = () => isMediaItem(currentItem());
+  const currentKind = (): 'image' | 'video' | 'audio' => (currentIsAudio() ? 'audio' : currentIsVideo() ? 'video' : 'image');
   const currentLabel = () => (currentItem()?.label || '').trim();
+  const currentSaveKey = () => {
+    const item = currentItem();
+    return `${props.identity ?? ''}\n${state.index()}\n${item?.saveKey || sourceOf(item) || item?.videoSrc || item?.audioSrc || item?.label || ''}`;
+  };
   const zoomedIn = () => state.scale() > 1.01;
   const atMaxZoom = () => state.scale() >= IMAGE_VIEWER_MAX_SCALE - 0.05;
   const backdropStyle = (): ViewStyle => {
@@ -1018,6 +1206,8 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
               const src = () => sourceOf(item());
               const thumb = () => (isCurrent() && item().src && !item().src.startsWith('resource:') ? item().src : '');
               const video = () => isVideoItem(item());
+              const audio = () => isAudioItem(item());
+              const media = () => video() || audio();
               return (
                 <View
                   style={{
@@ -1033,7 +1223,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                   <View
                     testID={isCurrent() ? 'image-preview-image' : undefined}
                     accessibilityLabel={isCurrent() ? (item().label || t('filesView.editor.imageAltFallback')) : undefined}
-                    role={video() ? 'region' : 'image'}
+                    role={media() ? 'region' : 'image'}
                     style={{
                       width: frameOf(item()).size.width,
                       height: frameOf(item()).size.height,
@@ -1049,12 +1239,12 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                               : {}),
                           }
                         : {}),
-                      translate: isCurrent() && !video() ? [a.imageX, a.imageY] : [0, 0],
-                      scale: isCurrent() && !video() ? clipScale : 1,
+                      translate: isCurrent() && !media() ? [a.imageX, a.imageY] : [0, 0],
+                      scale: isCurrent() && !media() ? clipScale : 1,
                     }}
                   >
                     <If
-                      when={video()}
+                      when={media()}
                       else={
                         <View style={{ ...FILL, scale: isCurrent() ? pictureScale : 1 }}>
                           <If
@@ -1073,11 +1263,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                                   src={src()}
                                   style={{ ...FILL, objectFit: 'contain' }}
                                   fadeDuration={0}
-                                  onLoad={e => {
-                                    if (e.size.width > 0 && e.size.height > 0) {
-                                      setState('loaded', prev => ({ ...prev, [src()]: { width: e.size.width, height: e.size.height } }));
-                                    }
-                                  }}
+                                  onLoad={e => reportSize(item(), e.size)}
                                   onError={() => setState('failed', prev => ({ ...prev, [src()]: true }))}
                                 />
                               </If>
@@ -1094,7 +1280,7 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                                   />
                                 </If>
                                 <If when={!(isCurrent() && state.transitioning()) || !thumb()}>
-                                  <View style={ABS_FILL}>{render()(isCurrent())}</View>
+                                  <View style={ABS_FILL}>{render()(isCurrent(), size => reportSize(item(), size))}</View>
                                 </If>
                               </View>
                             )}
@@ -1103,65 +1289,105 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                       }
                     >
                       <If
-                        when={item().renderVideo}
+                        when={audio()}
                         else={
                           <If
-                            when={!!item().videoSrc}
+                            when={item().renderVideo}
                             else={
-                              <View
-                                style={{
-                                  ...FILL,
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: 14,
-                                  padding: 24,
-                                  backgroundColor: 'rgba(14, 16, 22, 0.90)',
-                                  borderRadius: 16,
-                                  borderWidth: 0.5,
-                                  borderColor: 'rgba(255, 255, 255, 0.14)',
-                                }}
-                              >
-                                <Icon name="file-video" size={34} color={WHITE} />
-                                <Text style={{ color: WHITE, fontSize: 14, fontWeight: '500', textAlign: 'center' }}>
-                                  {item().label || t('mobile.files.media.playAria')}
-                                </Text>
-                                <If when={!!item().onOpenExternal}>
-                                  <Button
-                                    testID="media-preview-video-external"
+                              <If
+                                when={!!item().videoSrc}
+                                else={
+                                  <View
                                     style={{
-                                      height: 40,
-                                      paddingHorizontal: 18,
-                                      flexDirection: 'row',
+                                      ...FILL,
                                       alignItems: 'center',
-                                      gap: 8,
-                                      ...mediaViewerGlassSurface(20, 'regular'),
-                                      ...mediaViewerGlassTransition,
+                                      justifyContent: 'center',
+                                      gap: 14,
+                                      padding: 24,
+                                      backgroundColor: 'rgba(14, 16, 22, 0.90)',
+                                      borderRadius: 16,
+                                      borderWidth: 0.5,
+                                      borderColor: 'rgba(255, 255, 255, 0.14)',
                                     }}
-                                    hoverStyle={mediaViewerGlassHoverStyle()}
-                                    activeStyle={mediaViewerOrbActive}
-                                    onPress={() => item().onOpenExternal?.()}
                                   >
-                                    <Icon name="play" size={16} color={WHITE} />
-                                    <Text style={{ color: WHITE, fontSize: 13, fontWeight: '600' }}>
-                                      {t('mobile.files.media.playAria')}
+                                    <Icon name="file-video" size={34} color={WHITE} />
+                                    <Text style={{ color: WHITE, fontSize: 14, fontWeight: '500', textAlign: 'center' }}>
+                                      {item().label || t('mobile.files.media.playAria')}
                                     </Text>
-                                  </Button>
-                                </If>
-                              </View>
+                                    <If when={!!item().onOpenExternal}>
+                                      <Button
+                                        testID="media-preview-video-external"
+                                        style={{
+                                          height: 40,
+                                          paddingHorizontal: 18,
+                                          flexDirection: 'row',
+                                          alignItems: 'center',
+                                          gap: 8,
+                                          ...mediaViewerGlassSurface(20, 'regular'),
+                                          ...mediaViewerGlassTransition,
+                                        }}
+                                        hoverStyle={mediaViewerGlassHoverStyle()}
+                                        activeStyle={mediaViewerOrbActive}
+                                        onPress={() => item().onOpenExternal?.()}
+                                      >
+                                        <Icon name="play" size={16} color={WHITE} />
+                                        <Text style={{ color: WHITE, fontSize: 13, fontWeight: '600' }}>
+                                          {t('mobile.files.media.playAria')}
+                                        </Text>
+                                      </Button>
+                                    </If>
+                                  </View>
+                                }
+                              >
+                                <DirectGalleryVideoSlide
+                                  src={item().videoSrc!}
+                                  poster={item().posterSrc}
+                                  label={item().label}
+                                  active={isCurrent}
+                                  onOpenExternal={item().onOpenExternal}
+                                  reportControls={next => { if (isCurrent()) setState('videoControls', next); }}
+                                />
+                              </If>
                             }
                           >
-                            <DirectGalleryVideoSlide
-                              src={item().videoSrc!}
-                              poster={item().posterSrc}
-                              label={item().label}
-                              active={isCurrent}
-                              onOpenExternal={item().onOpenExternal}
-                              reportControls={next => { if (isCurrent()) setState('videoControls', next); }}
-                            />
+                            {renderVideo => renderVideo()(isCurrent(), next => { if (isCurrent()) setState('videoControls', next); })}
                           </If>
                         }
                       >
-                        {renderVideo => renderVideo()(isCurrent(), next => { if (isCurrent()) setState('videoControls', next); })}
+                        <If
+                          when={item().renderAudio}
+                          else={
+                            <If
+                              when={!!(item().audioSrc || item().videoSrc)}
+                              else={
+                                <View
+                                  style={{
+                                    ...FILL,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: 14,
+                                    padding: 24,
+                                  }}
+                                >
+                                  <Icon name="file-music" size={34} color={WHITE} />
+                                  <Text style={{ color: WHITE, fontSize: 14, fontWeight: '500', textAlign: 'center' }}>
+                                    {item().label || t('mobile.files.media.playAria')}
+                                  </Text>
+                                </View>
+                              }
+                            >
+                              <DirectGalleryAudioSlide
+                                src={(item().audioSrc || item().videoSrc)!}
+                                label={item().label}
+                                active={isCurrent}
+                                onOpenExternal={item().onOpenExternal}
+                                reportControls={next => { if (isCurrent()) setState('videoControls', next); }}
+                              />
+                            </If>
+                          }
+                        >
+                          {renderAudio => renderAudio()(isCurrent(), next => { if (isCurrent()) setState('videoControls', next); })}
+                        </If>
                       </If>
                     </If>
                   </View>
@@ -1172,448 +1398,786 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
         </View>
       </View>
 
-      {/* Atmospheric Liquid Glass HUD Overlay */}
+      {/* HUD Overlay: Separate Mobile (compact WebView-parity bottom-right controls) vs Desktop (Liquid Glass dock) */}
       <View class="absolute inset-0" style={{ pointerEvents: 'box-none', opacity: a.backdrop }}>
-        {/* Top Floating Bar: Centered Title Pill + Right Generous Liquid Glass Close Orb */}
-        <View
-          style={{
-            position: 'absolute',
-            top: topInset(),
-            left: safeArea().left + sideInset(),
-            right: safeArea().right + sideInset(),
-            height: closeOrbSize(),
-            alignItems: 'center',
-            justifyContent: 'center',
-            pointerEvents: 'box-none',
-          }}
-        >
-          <If when={!!currentLabel()}>
-            <View
-              testID="image-preview-title"
-              onPress={() => {}}
-              style={{
-                maxWidth: Math.max(120, pageW() - (platform.os === 'macos' ? 210 : 140)),
-                height: desktop() ? 38 : 34,
-                paddingHorizontal: 14,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 7,
-                ...mediaViewerGlassSurface(999, 'clear'),
-              }}
-            >
-              <Icon name={currentIsVideo() ? 'file-video' : 'file-image'} size={14} color={WHITE_MUTED} />
-              <Text
-                style={{
-                  color: WHITE,
-                  fontSize: desktop() ? 13 : 12,
-                  fontWeight: '500',
-                  flexShrink: 1,
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis',
-                }}
-              >
-                {currentLabel()}
-              </Text>
-            </View>
-          </If>
-
-          <Button
-            testID="image-preview-close"
-            accessibilityLabel={t('dialog.common.actions.close')}
-            class="absolute items-center justify-center"
-            style={{
-              right: 0,
-              top: 0,
-              width: closeOrbSize(),
-              height: closeOrbSize(),
-              ...mediaViewerGlassSurface(closeOrbSize() / 2, 'regular'),
-              ...mediaViewerGlassTransition,
-            }}
-            hoverStyle={mediaViewerGlassHoverStyle()}
-            activeStyle={mediaViewerOrbActive}
-            onPress={() => requestClose('return')}
-          >
-            <Icon name="close" size={20} color={WHITE} />
-          </Button>
-        </View>
-
-        {/* Left & Right Floating Liquid Glass Gallery Navigation Orbs (Desktop / Wide screens) */}
-        <If when={props.items.length > 1 && wideLayout()}>
-          <Button
-            testID="image-preview-prev"
-            accessibilityLabel={t('chat.toolOutputDialog.image.previousAria')}
-            class="absolute items-center justify-center"
-            style={{
-              left: safeArea().left + 24,
-              top: (pageH() - navOrbSize()) / 2,
-              width: navOrbSize(),
-              height: navOrbSize(),
-              ...mediaViewerGlassSurface(navOrbSize() / 2, 'regular'),
-              ...mediaViewerGlassTransition,
-            }}
-            hoverStyle={mediaViewerGlassHoverStyle()}
-            activeStyle={mediaViewerOrbActive}
-            onPress={() => stepGallery(-1)}
-          >
-            <Icon name="arrow-left-s" size={24} color={WHITE} />
-          </Button>
-          <Button
-            testID="image-preview-next"
-            accessibilityLabel={t('chat.toolOutputDialog.image.nextAria')}
-            class="absolute items-center justify-center"
-            style={{
-              right: safeArea().right + 24,
-              top: (pageH() - navOrbSize()) / 2,
-              width: navOrbSize(),
-              height: navOrbSize(),
-              ...mediaViewerGlassSurface(navOrbSize() / 2, 'regular'),
-              ...mediaViewerGlassTransition,
-            }}
-            hoverStyle={mediaViewerGlassHoverStyle()}
-            activeStyle={mediaViewerOrbActive}
-            onPress={() => stepGallery(1)}
-          >
-            <Icon name="arrow-right-s" size={24} color={WHITE} />
-          </Button>
-        </If>
-
-        {/* Bottom Floating Liquid Glass Dock: Filmstrip + Control Island */}
-        <View
-          style={{
-            position: 'absolute',
-            bottom: bottomInset(),
-            left: safeArea().left + 14,
-            right: safeArea().right + 14,
-            alignItems: 'center',
-            gap: 10,
-            pointerEvents: 'box-none',
-          }}
-        >
-          {/* Gallery Filmstrip Strip */}
-          <If when={showFilmstrip()}>
-            <View
-              testID="image-preview-filmstrip"
-              onPress={() => {}}
-              style={{
-                maxWidth: Math.min(pageW() - 32, 560),
-                padding: 5,
-                ...mediaViewerGlassSurface(16, 'clear'),
-              }}
-            >
-              <Scroll
-                horizontal
-                scrollbar={false}
-                contentStyle={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 2 }}
-              >
-                <Each of={props.items} key={(_, i) => i}>{(entry, idx) => {
-                  const activeTile = () => idx() === state.index();
-                  const tileVideo = () => isVideoItem(entry());
-                  const thumbUrl = () => {
-                    const candidate = entry().thumbSrc || entry().posterSrc || entry().src || '';
-                    return candidate && !candidate.startsWith('resource:') ? candidate : '';
-                  };
-                  const tileW = () => (desktop() ? 48 : 40);
-                  const tileH = () => (desktop() ? 34 : 30);
-                  return (
-                    <Button
-                      testID={`image-preview-thumb-${idx()}`}
-                      accessibilityLabel={entry().label || `${idx() + 1} / ${props.items.length}`}
-                      style={{
-                        width: tileW(),
-                        height: tileH(),
-                        borderRadius: 8,
-                        ...(platform.os !== 'android' ? { borderCurve: 'continuous' as const } : {}),
-                        overflow: 'hidden',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: 'rgba(255, 255, 255, 0.09)',
-                        borderWidth: activeTile() ? 2 : 1,
-                        borderColor: activeTile() ? WHITE : 'rgba(255, 255, 255, 0.14)',
-                        opacity: activeTile() ? 1 : 0.62,
-                        ...mediaViewerGlassTransition,
-                      }}
-                      hoverStyle={activeTile() ? undefined : { opacity: 0.94, borderColor: 'rgba(255, 255, 255, 0.42)' }}
-                      activeStyle={{ transform: [{ scale: 0.94 }] }}
-                      onPress={() => jumpToIndex(idx())}
-                    >
-                      <If
-                        when={!!thumbUrl()}
-                        else={
-                          <Icon
-                            name={tileVideo() ? 'file-video' : 'file-image'}
-                            size={15}
-                            color={activeTile() ? WHITE : WHITE_MUTED}
-                          />
-                        }
-                      >
-                        <Image src={thumbUrl()} fadeDuration={0} style={{ ...FILL, objectFit: 'cover' }} />
-                      </If>
-                      <If when={tileVideo()}>
-                        <View
-                          style={{
-                            position: 'absolute',
-                            width: 18,
-                            height: 18,
-                            borderRadius: 9,
-                            backgroundColor: 'rgba(0, 0, 0, 0.58)',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Icon name="play" size={10} color={WHITE} />
-                        </View>
-                      </If>
-                    </Button>
-                  );
-                }}</Each>
-              </Scroll>
-            </View>
-          </If>
-
-          {/* Main Liquid Glass Control Capsule */}
-          <View
-            testID="image-preview-controls"
-            onPress={() => {}}
-            class="flex-row items-center"
-            style={{
-              height: dockHeight(),
-              paddingHorizontal: 8,
-              gap: 4,
-              maxWidth: pageW() - 28,
-              ...mediaViewerGlassSurface(dockHeight() / 2, 'regular'),
-            }}
-          >
-            {/* Multi-item Counter + Compact Mobile Prev/Next */}
-            <If when={props.items.length > 1}>
-              <If when={!wideLayout()}>
-                <Button
-                  testID="image-preview-prev"
-                  accessibilityLabel={t('chat.toolOutputDialog.image.previousAria')}
-                  class="items-center justify-center"
-                  style={{ width: dockBtnSize(), height: dockBtnSize(), borderRadius: dockBtnSize() / 2, ...mediaViewerGlassTransition }}
-                  hoverStyle={mediaViewerPillItemHover}
-                  activeStyle={mediaViewerPillItemActive}
-                  onPress={() => stepGallery(-1)}
-                >
-                  <Icon name="arrow-left-s" size={18} color={WHITE} />
-                </Button>
-              </If>
-              <View style={{ paddingHorizontal: wideLayout() ? 10 : 6, alignItems: 'center', justifyContent: 'center' }}>
-                <Text
-                  testID="image-preview-counter"
-                  style={{ color: WHITE, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] }}
-                >
-                  {`${state.index() + 1} / ${props.items.length}`}
-                </Text>
-              </View>
-              <If when={!wideLayout()}>
-                <Button
-                  testID="image-preview-next"
-                  accessibilityLabel={t('chat.toolOutputDialog.image.nextAria')}
-                  class="items-center justify-center"
-                  style={{ width: dockBtnSize(), height: dockBtnSize(), borderRadius: dockBtnSize() / 2, ...mediaViewerGlassTransition }}
-                  hoverStyle={mediaViewerPillItemHover}
-                  activeStyle={mediaViewerPillItemActive}
-                  onPress={() => stepGallery(1)}
-                >
-                  <Icon name="arrow-right-s" size={18} color={WHITE} />
-                </Button>
-              </If>
-              <View style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.18)', marginHorizontal: 2 }} />
-            </If>
-
-            {/* Image Zoom Controls: (−) [↺ 100%] (+) */}
-            <If when={!currentIsVideo()}>
+        <If
+          when={desktop()}
+          else={
+            <>
+              {/* Mobile Top-Right Close Button only (no desktop title pill) */}
               <Button
-                testID="image-preview-zoom-out"
-                accessibilityLabel={t('chat.toolOutputDialog.image.zoomOutAria')}
-                disabled={!zoomedIn()}
-                class="items-center justify-center"
+                testID="image-preview-close"
+                accessibilityLabel={t('dialog.common.actions.close')}
+                class="absolute items-center justify-center"
                 style={{
-                  width: dockBtnSize(),
-                  height: dockBtnSize(),
-                  borderRadius: dockBtnSize() / 2,
-                  opacity: zoomedIn() ? 1 : 0.36,
+                  top: topInset(),
+                  right: safeArea().right + sideInset(),
+                  width: closeOrbSize(),
+                  height: closeOrbSize(),
+                  borderRadius: closeOrbSize() / 2,
+                  backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
                   ...mediaViewerGlassTransition,
                 }}
-                hoverStyle={zoomedIn() ? mediaViewerPillItemHover : undefined}
-                activeStyle={zoomedIn() ? mediaViewerPillItemActive : undefined}
-                onPress={() => zoomByStep('out')}
+                activeStyle={mediaViewerOrbActive}
+                onPress={() => requestClose('return')}
               >
-                <Icon name="subtract" size={16} color={WHITE} />
+                <Icon name="close" size={19} color={WHITE} />
               </Button>
 
-              <Button
-                testID="image-preview-zoom-reset"
-                accessibilityLabel={t('chat.toolOutputDialog.image.resetZoomAria')}
-                class="flex-row items-center justify-center gap-1.5"
-                style={{
-                  minWidth: desktop() ? 78 : 72,
-                  height: dockBtnSize(),
-                  paddingHorizontal: 10,
-                  borderRadius: dockBtnSize() / 2,
-                  backgroundColor: zoomedIn() ? 'rgba(255, 255, 255, 0.16)' : 'transparent',
-                  borderWidth: zoomedIn() ? 0.5 : 0,
-                  borderColor: zoomedIn() ? 'rgba(255, 255, 255, 0.24)' : 'transparent',
-                  ...mediaViewerGlassTransition,
-                }}
-                hoverStyle={mediaViewerPillItemHover}
-                activeStyle={mediaViewerPillItemActive}
-                onPress={() => writeTransform(fitted, true)}
-              >
-                <Icon name="restart" size={14} color={WHITE} />
-                <Text
-                  testID="image-preview-zoom-label"
-                  style={{ color: WHITE, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] }}
-                >
-                  {`${Math.round(state.scale() * 100)}%`}
-                </Text>
-              </Button>
-
-              <Button
-                testID="image-preview-zoom-in"
-                accessibilityLabel={t('chat.toolOutputDialog.image.zoomInAria')}
-                disabled={atMaxZoom()}
-                class="items-center justify-center"
-                style={{
-                  width: dockBtnSize(),
-                  height: dockBtnSize(),
-                  borderRadius: dockBtnSize() / 2,
-                  opacity: atMaxZoom() ? 0.36 : 1,
-                  ...mediaViewerGlassTransition,
-                }}
-                hoverStyle={!atMaxZoom() ? mediaViewerPillItemHover : undefined}
-                activeStyle={!atMaxZoom() ? mediaViewerPillItemActive : undefined}
-                onPress={() => zoomByStep('in')}
-              >
-                <Icon name="add" size={16} color={WHITE} />
-              </Button>
-            </If>
-
-            {/* Video Transport Controls: Play/Pause, Time, Scrub Rail, Mute, External */}
-            <If when={currentIsVideo()}>
-              <If
-                when={!!state.videoControls()?.playable && !!state.videoControls()?.togglePlay}
-                else={
-                  <If when={!!(state.videoControls()?.openNative || currentItem()?.onOpenExternal)}>
-                    <Button
-                      testID="media-preview-video-native-open"
-                      class="flex-row items-center justify-center gap-1.5"
-                      style={{
-                        height: dockBtnSize(),
-                        paddingHorizontal: 12,
-                        borderRadius: dockBtnSize() / 2,
-                        ...mediaViewerGlassTransition,
-                      }}
-                      hoverStyle={mediaViewerPillItemHover}
-                      activeStyle={mediaViewerPillItemActive}
-                      onPress={() => (state.videoControls()?.openNative ?? currentItem()?.onOpenExternal)?.()}
-                    >
-                      <Icon name="play" size={14} color={WHITE} />
-                      <Text style={{ color: WHITE, fontSize: 13, fontWeight: '500' }}>
-                        {t('mobile.files.media.playAria')}
-                      </Text>
-                    </Button>
-                  </If>
-                }
-              >
-                <Button
-                  testID="media-preview-video-toggle"
-                  accessibilityLabel={state.videoControls()?.playing ? t('chat.goal.action.pause') : t('mobile.files.media.playAria')}
-                  class="items-center justify-center"
-                  style={{
-                    width: dockBtnSize(),
-                    height: dockBtnSize(),
-                    borderRadius: dockBtnSize() / 2,
-                    ...mediaViewerGlassTransition,
-                  }}
-                  hoverStyle={mediaViewerPillItemHover}
-                  activeStyle={mediaViewerPillItemActive}
-                  onPress={() => state.videoControls()?.togglePlay?.()}
-                >
-                  <Icon name={state.videoControls()?.playing ? 'pause' : 'play'} size={15} color={WHITE} />
-                </Button>
-
-                <Text
-                  testID="media-preview-video-time"
-                  style={{ color: WHITE, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'], paddingHorizontal: 4 }}
-                >
-                  {`${nativeImagePreviewFormatTime(state.videoControls()?.currentTime ?? 0)} / ${nativeImagePreviewFormatTime(state.videoControls()?.duration ?? 0)}`}
-                </Text>
-
+              {/* Mobile Bottom-Right Compact Toolbar (Images) */}
+              <If when={!currentIsMedia()}>
                 <View
-                  testID="media-preview-video-scrub"
+                  testID="image-preview-controls"
+                  onPress={() => {}}
+                  class="flex-row items-center"
                   style={{
-                    width: wideLayout() ? 160 : 96,
-                    height: dockBtnSize(),
-                    justifyContent: 'center',
-                    paddingHorizontal: 4,
-                  }}
-                  onLayout={e => {
-                    if (e.bounds.size.width > 12) setState('scrubWidth', e.bounds.size.width - 8);
-                  }}
-                  onPress={e => {
-                    const dur = state.videoControls()?.duration ?? 0;
-                    if (dur > 0 && state.scrubWidth() > 0) {
-                      const ratio = Math.min(1, Math.max(0, (e.position.x - 4) / state.scrubWidth()));
-                      state.videoControls()?.seek?.(ratio * dur);
-                    }
+                    position: 'absolute',
+                    bottom: bottomInset(),
+                    right: safeArea().right + sideInset(),
+                    gap: 2,
                   }}
                 >
-                  <View style={{ width: '100%', height: 4, borderRadius: 2, backgroundColor: 'rgba(255, 255, 255, 0.24)', overflow: 'hidden' }}>
+                  <If when={props.items.length > 1}>
                     <View
                       style={{
-                        height: '100%',
-                        width: `${Math.min(100, Math.max(0, (state.videoControls()?.duration ?? 0) > 0 ? ((state.videoControls()?.currentTime ?? 0) / (state.videoControls()?.duration ?? 1)) * 100 : 0))}%`,
-                        borderRadius: 2,
-                        backgroundColor: WHITE,
+                        height: MOBILE_MEDIA_CIRCLE_SIZE,
+                        minWidth: 40,
+                        paddingHorizontal: 10,
+                        marginRight: 2,
+                        borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                        backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                        alignItems: 'center',
+                        justifyContent: 'center',
                       }}
+                    >
+                      <Text
+                        testID="image-preview-counter"
+                        style={{ color: WHITE, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'] }}
+                      >
+                        {`${state.index() + 1} / ${props.items.length}`}
+                      </Text>
+                    </View>
+                  </If>
+
+                  <Button
+                    testID="image-preview-zoom-out"
+                    accessibilityLabel={t('chat.toolOutputDialog.image.zoomOutAria')}
+                    disabled={!zoomedIn()}
+                    class="items-center justify-center"
+                    style={{
+                      width: MOBILE_MEDIA_HIT_SIZE,
+                      height: MOBILE_MEDIA_HIT_SIZE,
+                      borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
+                      backgroundColor: 'transparent',
+                      opacity: zoomedIn() ? 1 : 0.45,
+                      ...mediaViewerGlassTransition,
+                    }}
+                    activeStyle={zoomedIn() ? { transform: [{ scale: 0.94 }] } : undefined}
+                    onPress={() => zoomByStep('out')}
+                  >
+                    <View
+                      style={{
+                        width: MOBILE_MEDIA_CIRCLE_SIZE,
+                        height: MOBILE_MEDIA_CIRCLE_SIZE,
+                        borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                        backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Icon name="subtract" size={15} color={WHITE} />
+                    </View>
+                  </Button>
+
+                  <Button
+                    testID="image-preview-zoom-reset"
+                    accessibilityLabel={t('chat.toolOutputDialog.image.resetZoomAria')}
+                    class="items-center justify-center"
+                    style={{
+                      height: MOBILE_MEDIA_HIT_SIZE,
+                      paddingHorizontal: 2,
+                      borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
+                      backgroundColor: 'transparent',
+                      ...mediaViewerGlassTransition,
+                    }}
+                    activeStyle={{ transform: [{ scale: 0.96 }] }}
+                    onPress={() => writeTransform(fitted, true)}
+                  >
+                    <View
+                      class="flex-row items-center justify-center"
+                      style={{
+                        height: MOBILE_MEDIA_CIRCLE_SIZE,
+                        minWidth: 52,
+                        paddingHorizontal: 10,
+                        gap: 4,
+                        borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                        backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                      }}
+                    >
+                      <Icon name="restart" size={13} color={WHITE} />
+                      <Text
+                        testID="image-preview-zoom-label"
+                        style={{ color: WHITE, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'] }}
+                      >
+                        {`${Math.round(state.scale() * 100)}%`}
+                      </Text>
+                    </View>
+                  </Button>
+
+                  <Button
+                    testID="image-preview-zoom-in"
+                    accessibilityLabel={t('chat.toolOutputDialog.image.zoomInAria')}
+                    disabled={atMaxZoom()}
+                    class="items-center justify-center"
+                    style={{
+                      width: MOBILE_MEDIA_HIT_SIZE,
+                      height: MOBILE_MEDIA_HIT_SIZE,
+                      borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
+                      backgroundColor: 'transparent',
+                      opacity: atMaxZoom() ? 0.45 : 1,
+                      ...mediaViewerGlassTransition,
+                    }}
+                    activeStyle={!atMaxZoom() ? { transform: [{ scale: 0.94 }] } : undefined}
+                    onPress={() => zoomByStep('in')}
+                  >
+                    <View
+                      style={{
+                        width: MOBILE_MEDIA_CIRCLE_SIZE,
+                        height: MOBILE_MEDIA_CIRCLE_SIZE,
+                        borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                        backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Icon name="add" size={15} color={WHITE} />
+                    </View>
+                  </Button>
+
+                  <If when={!!currentItem()?.save}>
+                    <NativeMediaSaveButton
+                      testID="image-preview-save"
+                      variant="mobile"
+                      mediaKey={currentSaveKey()}
+                      kind="image"
+                      save={currentItem()!.save!}
                     />
+                  </If>
+                </View>
+              </If>
+
+              {/* Mobile Bottom Toolbar (Video & Audio): Compact Flat Playback Bar + Bottom-Right Download Circle */}
+              <If when={currentIsMedia()}>
+                <View
+                  testID="image-preview-controls"
+                  onPress={() => {}}
+                  class="flex-row items-center"
+                  style={{
+                    position: 'absolute',
+                    bottom: bottomInset(),
+                    left: safeArea().left + sideInset(),
+                    right: safeArea().right + sideInset(),
+                    justifyContent: 'flex-end',
+                    gap: 6,
+                    pointerEvents: 'box-none',
+                  }}
+                >
+                  <If when={!!state.videoControls()?.playable && !!state.videoControls()?.togglePlay}>
+                    <View
+                      class="flex-1 flex-row items-center"
+                      style={{
+                        height: MOBILE_MEDIA_CIRCLE_SIZE,
+                        paddingHorizontal: 6,
+                        gap: 6,
+                        borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                        backgroundColor: 'rgba(28, 30, 38, 0.86)',
+                      }}
+                    >
+                      <Button
+                        testID="media-preview-video-toggle"
+                        accessibilityLabel={state.videoControls()?.playing ? t('chat.goal.action.pause') : t('mobile.files.media.playAria')}
+                        class="items-center justify-center"
+                        style={{ width: 28, height: 28, borderRadius: 14 }}
+                        activeStyle={{ transform: [{ scale: 0.92 }] }}
+                        onPress={() => state.videoControls()?.togglePlay?.()}
+                      >
+                        <Icon name={state.videoControls()?.playing ? 'pause' : 'play'} size={14} color={WHITE} />
+                      </Button>
+
+                      <Text
+                        testID="media-preview-video-time"
+                        style={{ color: WHITE, fontSize: 11, fontWeight: '500', fontVariant: ['tabular-nums'] }}
+                      >
+                        {`${nativeImagePreviewFormatTime(state.videoControls()?.currentTime ?? 0)} / ${nativeImagePreviewFormatTime(state.videoControls()?.duration ?? 0)}`}
+                      </Text>
+
+                      <View
+                        testID="media-preview-video-scrub"
+                        class="flex-1 justify-center"
+                        style={{ height: MOBILE_MEDIA_CIRCLE_SIZE, paddingHorizontal: 4 }}
+                        onLayout={e => {
+                          if (e.bounds.size.width > 12) setState('scrubWidth', e.bounds.size.width - 8);
+                        }}
+                        onPress={e => {
+                          const dur = state.videoControls()?.duration ?? 0;
+                          if (dur > 0 && state.scrubWidth() > 0) {
+                            const ratio = Math.min(1, Math.max(0, (e.position.x - 4) / state.scrubWidth()));
+                            state.videoControls()?.seek?.(ratio * dur);
+                          }
+                        }}
+                      >
+                        <View style={{ width: '100%', height: 3, borderRadius: 1.5, backgroundColor: 'rgba(255, 255, 255, 0.25)', overflow: 'hidden' }}>
+                          <View
+                            style={{
+                              height: '100%',
+                              width: `${Math.min(100, Math.max(0, (state.videoControls()?.duration ?? 0) > 0 ? ((state.videoControls()?.currentTime ?? 0) / (state.videoControls()?.duration ?? 1)) * 100 : 0))}%`,
+                              borderRadius: 1.5,
+                              backgroundColor: WHITE,
+                            }}
+                          />
+                        </View>
+                      </View>
+
+                      <Button
+                        testID="media-preview-video-mute"
+                        accessibilityLabel={t('mobile.files.media.playAria')}
+                        class="items-center justify-center"
+                        style={{ width: 28, height: 28, borderRadius: 14, opacity: state.videoControls()?.muted ? 0.45 : 1 }}
+                        activeStyle={{ transform: [{ scale: 0.92 }] }}
+                        onPress={() => state.videoControls()?.toggleMute?.()}
+                      >
+                        <Icon name="volume-up" size={14} color={WHITE} />
+                      </Button>
+                    </View>
+                  </If>
+
+                  <View class="flex-row items-center" style={{ gap: 4 }}>
+                    <If when={props.items.length > 1}>
+                      <View
+                        style={{
+                          height: MOBILE_MEDIA_CIRCLE_SIZE,
+                          minWidth: 40,
+                          paddingHorizontal: 10,
+                          borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                          backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        <Text
+                          testID="image-preview-counter"
+                          style={{ color: WHITE, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'] }}
+                        >
+                          {`${state.index() + 1} / ${props.items.length}`}
+                        </Text>
+                      </View>
+                    </If>
+
+                    <If
+                      when={!!currentItem()?.save}
+                      else={
+                        <If when={!!currentItem()?.onOpenExternal}>
+                          <Button
+                            testID="image-preview-external"
+                            accessibilityLabel={t('filesView.binary.openSystemApp')}
+                            class="items-center justify-center"
+                            style={{
+                              width: MOBILE_MEDIA_HIT_SIZE,
+                              height: MOBILE_MEDIA_HIT_SIZE,
+                              borderRadius: MOBILE_MEDIA_HIT_SIZE / 2,
+                              backgroundColor: 'transparent',
+                            }}
+                            activeStyle={{ transform: [{ scale: 0.94 }] }}
+                            onPress={() => currentItem()?.onOpenExternal?.()}
+                          >
+                            <View
+                              style={{
+                                width: MOBILE_MEDIA_CIRCLE_SIZE,
+                                height: MOBILE_MEDIA_CIRCLE_SIZE,
+                                borderRadius: MOBILE_MEDIA_CIRCLE_SIZE / 2,
+                                backgroundColor: MOBILE_MEDIA_CIRCLE_BG,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Icon name="external-link" size={15} color={WHITE} />
+                            </View>
+                          </Button>
+                        </If>
+                      }
+                    >
+                      <NativeMediaSaveButton
+                        testID="image-preview-save"
+                        variant="mobile"
+                        mediaKey={currentSaveKey()}
+                        kind={currentKind()}
+                        save={currentItem()!.save!}
+                      />
+                    </If>
                   </View>
                 </View>
+              </If>
+            </>
+          }
+        >
+          {/* Desktop Atmospheric Liquid Glass HUD */}
+          {/* Top Floating Bar: Centered Title Pill + Right Generous Liquid Glass Close Orb */}
+          <View
+            style={{
+              position: 'absolute',
+              top: topInset(),
+              left: safeArea().left + sideInset(),
+              right: safeArea().right + sideInset(),
+              height: closeOrbSize(),
+              alignItems: 'center',
+              justifyContent: 'center',
+              pointerEvents: 'box-none',
+            }}
+          >
+            <If when={!!currentLabel()}>
+              <View
+                testID="image-preview-title"
+                onPress={() => {}}
+                style={{
+                  maxWidth: Math.max(120, pageW() - (platform.os === 'macos' ? 210 : 140)),
+                  height: 38,
+                  paddingHorizontal: 14,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 7,
+                  ...mediaViewerGlassSurface(999, 'clear'),
+                }}
+              >
+                <Icon name={currentIsAudio() ? 'file-music' : currentIsVideo() ? 'file-video' : 'file-image'} size={14} color={WHITE_MUTED} />
+                <Text
+                  style={{
+                    color: WHITE,
+                    fontSize: 13,
+                    fontWeight: '500',
+                    flexShrink: 1,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {currentLabel()}
+                </Text>
+              </View>
+            </If>
 
+            <Button
+              testID="image-preview-close"
+              accessibilityLabel={t('dialog.common.actions.close')}
+              class="absolute items-center justify-center"
+              style={{
+                right: 0,
+                top: 0,
+                width: closeOrbSize(),
+                height: closeOrbSize(),
+                ...mediaViewerGlassSurface(closeOrbSize() / 2, 'regular'),
+                ...mediaViewerGlassTransition,
+              }}
+              hoverStyle={mediaViewerGlassHoverStyle()}
+              activeStyle={mediaViewerOrbActive}
+              onPress={() => requestClose('return')}
+            >
+              <Icon name="close" size={20} color={WHITE} />
+            </Button>
+          </View>
+
+          {/* Left & Right Floating Liquid Glass Gallery Navigation Orbs (Desktop / Wide screens) */}
+          <If when={props.items.length > 1 && wideLayout()}>
+            <Button
+              testID="image-preview-prev"
+              accessibilityLabel={t('chat.toolOutputDialog.image.previousAria')}
+              class="absolute items-center justify-center"
+              style={{
+                left: safeArea().left + 24,
+                top: (pageH() - navOrbSize()) / 2,
+                width: navOrbSize(),
+                height: navOrbSize(),
+                ...mediaViewerGlassSurface(navOrbSize() / 2, 'regular'),
+                ...mediaViewerGlassTransition,
+              }}
+              hoverStyle={mediaViewerGlassHoverStyle()}
+              activeStyle={mediaViewerOrbActive}
+              onPress={() => stepGallery(-1)}
+            >
+              <Icon name="arrow-left-s" size={24} color={WHITE} />
+            </Button>
+            <Button
+              testID="image-preview-next"
+              accessibilityLabel={t('chat.toolOutputDialog.image.nextAria')}
+              class="absolute items-center justify-center"
+              style={{
+                right: safeArea().right + 24,
+                top: (pageH() - navOrbSize()) / 2,
+                width: navOrbSize(),
+                height: navOrbSize(),
+                ...mediaViewerGlassSurface(navOrbSize() / 2, 'regular'),
+                ...mediaViewerGlassTransition,
+              }}
+              hoverStyle={mediaViewerGlassHoverStyle()}
+              activeStyle={mediaViewerOrbActive}
+              onPress={() => stepGallery(1)}
+            >
+              <Icon name="arrow-right-s" size={24} color={WHITE} />
+            </Button>
+          </If>
+
+          {/* Bottom Floating Liquid Glass Dock: Filmstrip + Control Island (Desktop only) */}
+          <View
+            style={{
+              position: 'absolute',
+              bottom: bottomInset(),
+              left: safeArea().left + 14,
+              right: safeArea().right + 14,
+              alignItems: 'center',
+              gap: 10,
+              pointerEvents: 'box-none',
+            }}
+          >
+            {/* Gallery Filmstrip Strip */}
+            <If when={showFilmstrip()}>
+              <View
+                testID="image-preview-filmstrip"
+                onPress={() => {}}
+                style={{
+                  maxWidth: Math.min(pageW() - 32, 560),
+                  padding: 5,
+                  ...mediaViewerGlassSurface(16, 'clear'),
+                }}
+              >
+                <Scroll
+                  horizontal
+                  scrollbar={false}
+                  contentStyle={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 2 }}
+                >
+                  <Each of={props.items} key={(_, i) => i}>{(entry, idx) => {
+                    const activeTile = () => idx() === state.index();
+                    const tileVideo = () => isVideoItem(entry());
+                    const tileAudio = () => isAudioItem(entry());
+                    const thumbUrl = () => {
+                      const candidate = entry().thumbSrc || entry().posterSrc || entry().src || '';
+                      return candidate && !candidate.startsWith('resource:') ? candidate : '';
+                    };
+                    const tileW = () => 48;
+                    const tileH = () => 34;
+                    return (
+                      <Button
+                        testID={`image-preview-thumb-${idx()}`}
+                        accessibilityLabel={entry().label || `${idx() + 1} / ${props.items.length}`}
+                        style={{
+                          width: tileW(),
+                          height: tileH(),
+                          borderRadius: 8,
+                          ...(platform.os !== 'android' ? { borderCurve: 'continuous' as const } : {}),
+                          overflow: 'hidden',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: 'rgba(255, 255, 255, 0.09)',
+                          borderWidth: activeTile() ? 2 : 1,
+                          borderColor: activeTile() ? WHITE : 'rgba(255, 255, 255, 0.14)',
+                          opacity: activeTile() ? 1 : 0.62,
+                          ...mediaViewerGlassTransition,
+                        }}
+                        hoverStyle={activeTile() ? undefined : { opacity: 0.94, borderColor: 'rgba(255, 255, 255, 0.42)' }}
+                        activeStyle={{ transform: [{ scale: 0.94 }] }}
+                        onPress={() => jumpToIndex(idx())}
+                      >
+                        <If
+                          when={!!thumbUrl() && !tileAudio()}
+                          else={
+                            <Icon
+                              name={tileAudio() ? 'file-music' : tileVideo() ? 'file-video' : 'file-image'}
+                              size={15}
+                              color={activeTile() ? WHITE : WHITE_MUTED}
+                            />
+                          }
+                        >
+                          <Image src={thumbUrl()} fadeDuration={0} style={{ ...FILL, objectFit: 'cover' }} />
+                        </If>
+                        <If when={tileVideo()}>
+                          <View
+                            style={{
+                              position: 'absolute',
+                              width: 18,
+                              height: 18,
+                              borderRadius: 9,
+                              backgroundColor: 'rgba(0, 0, 0, 0.58)',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Icon name="play" size={10} color={WHITE} />
+                          </View>
+                        </If>
+                      </Button>
+                    );
+                  }}</Each>
+                </Scroll>
+              </View>
+            </If>
+
+            {/* Main Liquid Glass Control Capsule */}
+            <View
+              testID="image-preview-controls"
+              onPress={() => {}}
+              class="flex-row items-center"
+              style={{
+                height: dockHeight(),
+                paddingHorizontal: 8,
+                gap: 4,
+                maxWidth: pageW() - 28,
+                ...mediaViewerGlassSurface(dockHeight() / 2, 'regular'),
+              }}
+            >
+              {/* Multi-item Counter + Compact Prev/Next when narrow */}
+              <If when={props.items.length > 1}>
+                <If when={!wideLayout()}>
+                  <Button
+                    testID="image-preview-prev"
+                    accessibilityLabel={t('chat.toolOutputDialog.image.previousAria')}
+                    class="items-center justify-center"
+                    style={{ width: dockBtnSize(), height: dockBtnSize(), borderRadius: dockBtnSize() / 2, ...mediaViewerGlassTransition }}
+                    hoverStyle={mediaViewerPillItemHover}
+                    activeStyle={mediaViewerPillItemActive}
+                    onPress={() => stepGallery(-1)}
+                  >
+                    <Icon name="arrow-left-s" size={18} color={WHITE} />
+                  </Button>
+                </If>
+                <View style={{ paddingHorizontal: wideLayout() ? 10 : 6, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text
+                    testID="image-preview-counter"
+                    style={{ color: WHITE, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] }}
+                  >
+                    {`${state.index() + 1} / ${props.items.length}`}
+                  </Text>
+                </View>
+                <If when={!wideLayout()}>
+                  <Button
+                    testID="image-preview-next"
+                    accessibilityLabel={t('chat.toolOutputDialog.image.nextAria')}
+                    class="items-center justify-center"
+                    style={{ width: dockBtnSize(), height: dockBtnSize(), borderRadius: dockBtnSize() / 2, ...mediaViewerGlassTransition }}
+                    hoverStyle={mediaViewerPillItemHover}
+                    activeStyle={mediaViewerPillItemActive}
+                    onPress={() => stepGallery(1)}
+                  >
+                    <Icon name="arrow-right-s" size={18} color={WHITE} />
+                  </Button>
+                </If>
+                <View style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.18)', marginHorizontal: 2 }} />
+              </If>
+
+              {/* Image Zoom Controls: (−) [↺ 100%] (+) */}
+              <If when={!currentIsMedia()}>
                 <Button
-                  testID="media-preview-video-mute"
-                  accessibilityLabel={t('mobile.files.media.playAria')}
+                  testID="image-preview-zoom-out"
+                  accessibilityLabel={t('chat.toolOutputDialog.image.zoomOutAria')}
+                  disabled={!zoomedIn()}
                   class="items-center justify-center"
                   style={{
                     width: dockBtnSize(),
                     height: dockBtnSize(),
                     borderRadius: dockBtnSize() / 2,
-                    opacity: state.videoControls()?.muted ? 0.45 : 1,
+                    opacity: zoomedIn() ? 1 : 0.36,
+                    ...mediaViewerGlassTransition,
+                  }}
+                  hoverStyle={zoomedIn() ? mediaViewerPillItemHover : undefined}
+                  activeStyle={zoomedIn() ? mediaViewerPillItemActive : undefined}
+                  onPress={() => zoomByStep('out')}
+                >
+                  <Icon name="subtract" size={16} color={WHITE} />
+                </Button>
+
+                <Button
+                  testID="image-preview-zoom-reset"
+                  accessibilityLabel={t('chat.toolOutputDialog.image.resetZoomAria')}
+                  class="flex-row items-center justify-center gap-1.5"
+                  style={{
+                    minWidth: 78,
+                    height: dockBtnSize(),
+                    paddingHorizontal: 10,
+                    borderRadius: dockBtnSize() / 2,
+                    backgroundColor: zoomedIn() ? 'rgba(255, 255, 255, 0.16)' : 'transparent',
+                    borderWidth: zoomedIn() ? 0.5 : 0,
+                    borderColor: zoomedIn() ? 'rgba(255, 255, 255, 0.24)' : 'transparent',
                     ...mediaViewerGlassTransition,
                   }}
                   hoverStyle={mediaViewerPillItemHover}
                   activeStyle={mediaViewerPillItemActive}
-                  onPress={() => state.videoControls()?.toggleMute?.()}
+                  onPress={() => writeTransform(fitted, true)}
                 >
-                  <Icon name="volume-up" size={15} color={WHITE} />
+                  <Icon name="restart" size={14} color={WHITE} />
+                  <Text
+                    testID="image-preview-zoom-label"
+                    style={{ color: WHITE, fontSize: 13, fontWeight: '600', fontVariant: ['tabular-nums'] }}
+                  >
+                    {`${Math.round(state.scale() * 100)}%`}
+                  </Text>
+                </Button>
+
+                <Button
+                  testID="image-preview-zoom-in"
+                  accessibilityLabel={t('chat.toolOutputDialog.image.zoomInAria')}
+                  disabled={atMaxZoom()}
+                  class="items-center justify-center"
+                  style={{
+                    width: dockBtnSize(),
+                    height: dockBtnSize(),
+                    borderRadius: dockBtnSize() / 2,
+                    opacity: atMaxZoom() ? 0.36 : 1,
+                    ...mediaViewerGlassTransition,
+                  }}
+                  hoverStyle={!atMaxZoom() ? mediaViewerPillItemHover : undefined}
+                  activeStyle={!atMaxZoom() ? mediaViewerPillItemActive : undefined}
+                  onPress={() => zoomByStep('in')}
+                >
+                  <Icon name="add" size={16} color={WHITE} />
                 </Button>
               </If>
-            </If>
 
-            {/* Optional Open-External / Native Action inside Dock */}
-            <If when={!!currentItem()?.onOpenExternal && (!currentIsVideo() || !!state.videoControls()?.playable)}>
-              <View style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.18)', marginHorizontal: 2 }} />
-              <Button
-                testID="image-preview-external"
-                accessibilityLabel={t('filesView.binary.openSystemApp')}
-                class="items-center justify-center"
-                style={{
-                  width: dockBtnSize(),
-                  height: dockBtnSize(),
-                  borderRadius: dockBtnSize() / 2,
-                  ...mediaViewerGlassTransition,
-                }}
-                hoverStyle={mediaViewerPillItemHover}
-                activeStyle={mediaViewerPillItemActive}
-                onPress={() => currentItem()?.onOpenExternal?.()}
-              >
-                <Icon name="external-link" size={15} color={WHITE} />
-              </Button>
-            </If>
+              {/* Video / Audio Transport Controls: Play/Pause, Time, Scrub Rail, Mute, External */}
+              <If when={currentIsMedia()}>
+                <If
+                  when={!!state.videoControls()?.playable && !!state.videoControls()?.togglePlay}
+                  else={
+                    <If when={!!(state.videoControls()?.openNative || currentItem()?.onOpenExternal)}>
+                      <Button
+                        testID="media-preview-video-native-open"
+                        class="flex-row items-center justify-center gap-1.5"
+                        style={{
+                          height: dockBtnSize(),
+                          paddingHorizontal: 12,
+                          borderRadius: dockBtnSize() / 2,
+                          ...mediaViewerGlassTransition,
+                        }}
+                        hoverStyle={mediaViewerPillItemHover}
+                        activeStyle={mediaViewerPillItemActive}
+                        onPress={() => (state.videoControls()?.openNative ?? currentItem()?.onOpenExternal)?.()}
+                      >
+                        <Icon name="play" size={14} color={WHITE} />
+                        <Text style={{ color: WHITE, fontSize: 13, fontWeight: '500' }}>
+                          {t('mobile.files.media.playAria')}
+                        </Text>
+                      </Button>
+                    </If>
+                  }
+                >
+                  <Button
+                    testID="media-preview-video-toggle"
+                    accessibilityLabel={state.videoControls()?.playing ? t('chat.goal.action.pause') : t('mobile.files.media.playAria')}
+                    class="items-center justify-center"
+                    style={{
+                      width: dockBtnSize(),
+                      height: dockBtnSize(),
+                      borderRadius: dockBtnSize() / 2,
+                      ...mediaViewerGlassTransition,
+                    }}
+                    hoverStyle={mediaViewerPillItemHover}
+                    activeStyle={mediaViewerPillItemActive}
+                    onPress={() => state.videoControls()?.togglePlay?.()}
+                  >
+                    <Icon name={state.videoControls()?.playing ? 'pause' : 'play'} size={15} color={WHITE} />
+                  </Button>
+
+                  <Text
+                    testID="media-preview-video-time"
+                    style={{ color: WHITE, fontSize: 12, fontWeight: '500', fontVariant: ['tabular-nums'], paddingHorizontal: 4 }}
+                  >
+                    {`${nativeImagePreviewFormatTime(state.videoControls()?.currentTime ?? 0)} / ${nativeImagePreviewFormatTime(state.videoControls()?.duration ?? 0)}`}
+                  </Text>
+
+                  <View
+                    testID="media-preview-video-scrub"
+                    style={{
+                      width: wideLayout() ? 160 : 96,
+                      height: dockBtnSize(),
+                      justifyContent: 'center',
+                      paddingHorizontal: 4,
+                    }}
+                    onLayout={e => {
+                      if (e.bounds.size.width > 12) setState('scrubWidth', e.bounds.size.width - 8);
+                    }}
+                    onPress={e => {
+                      const dur = state.videoControls()?.duration ?? 0;
+                      if (dur > 0 && state.scrubWidth() > 0) {
+                        const ratio = Math.min(1, Math.max(0, (e.position.x - 4) / state.scrubWidth()));
+                        state.videoControls()?.seek?.(ratio * dur);
+                      }
+                    }}
+                  >
+                    <View style={{ width: '100%', height: 4, borderRadius: 2, backgroundColor: 'rgba(255, 255, 255, 0.24)', overflow: 'hidden' }}>
+                      <View
+                        style={{
+                          height: '100%',
+                          width: `${Math.min(100, Math.max(0, (state.videoControls()?.duration ?? 0) > 0 ? ((state.videoControls()?.currentTime ?? 0) / (state.videoControls()?.duration ?? 1)) * 100 : 0))}%`,
+                          borderRadius: 2,
+                          backgroundColor: WHITE,
+                        }}
+                      />
+                    </View>
+                  </View>
+
+                  <Button
+                    testID="media-preview-video-mute"
+                    accessibilityLabel={t('mobile.files.media.playAria')}
+                    class="items-center justify-center"
+                    style={{
+                      width: dockBtnSize(),
+                      height: dockBtnSize(),
+                      borderRadius: dockBtnSize() / 2,
+                      opacity: state.videoControls()?.muted ? 0.45 : 1,
+                      ...mediaViewerGlassTransition,
+                    }}
+                    hoverStyle={mediaViewerPillItemHover}
+                    activeStyle={mediaViewerPillItemActive}
+                    onPress={() => state.videoControls()?.toggleMute?.()}
+                  >
+                    <Icon name="volume-up" size={15} color={WHITE} />
+                  </Button>
+                </If>
+              </If>
+
+              {/* Desktop Download / Save Action inside Dock */}
+              <If when={!!currentItem()?.save}>
+                <View style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.18)', marginHorizontal: 2 }} />
+                <NativeMediaSaveButton
+                  testID="image-preview-save"
+                  variant="desktop"
+                  size={dockBtnSize()}
+                  mediaKey={currentSaveKey()}
+                  kind={currentKind()}
+                  save={currentItem()!.save!}
+                  hoverStyle={mediaViewerPillItemHover}
+                  activeStyle={mediaViewerPillItemActive}
+                />
+              </If>
+
+              {/* Optional Open-External / Native Action inside Dock */}
+              <If when={!!currentItem()?.onOpenExternal && (!currentIsMedia() || !!state.videoControls()?.playable)}>
+                <View style={{ width: 1, height: 18, backgroundColor: 'rgba(255, 255, 255, 0.18)', marginHorizontal: 2 }} />
+                <Button
+                  testID="image-preview-external"
+                  accessibilityLabel={t('filesView.binary.openSystemApp')}
+                  class="items-center justify-center"
+                  style={{
+                    width: dockBtnSize(),
+                    height: dockBtnSize(),
+                    borderRadius: dockBtnSize() / 2,
+                    ...mediaViewerGlassTransition,
+                  }}
+                  hoverStyle={mediaViewerPillItemHover}
+                  activeStyle={mediaViewerPillItemActive}
+                  onPress={() => currentItem()?.onOpenExternal?.()}
+                >
+                  <Icon name="external-link" size={15} color={WHITE} />
+                </Button>
+              </If>
+            </View>
           </View>
-        </View>
+        </If>
       </View>
     </View>
   </Dialog>;
@@ -1626,13 +2190,16 @@ export function NativeContentImage(props: NativeContentImageProps) {
   let openToken = 0;
   const closeWaiters: (() => void)[] = [];
   const alive = makeAlive();
+  const isDesktop = platform?.desktop === true;
+  const initialSrc = props.src;
+  const initiallyLoaded = isDesktop && !!initialSrc && hasDesktopLoadedImage(initialSrc);
   const [state, setState] = createStore({
     viewer: false,
     closeRequested: false,
     origin: null as NativeImagePreviewRect | null,
     failed: false,
-    loadedSrc: '',
-    loadedSize: null as NativeImagePreviewSize | null,
+    loadedSrc: initiallyLoaded ? initialSrc : '',
+    loadedSize: (initiallyLoaded ? getDesktopLoadedImageSize(initialSrc) : null) as NativeImagePreviewSize | null,
     gallerySources: [] as readonly NativeGallerySource[],
     gallerySnapshot: null as NativeGallerySnapshot | null,
     galleryStart: 0,
@@ -1643,9 +2210,10 @@ export function NativeContentImage(props: NativeContentImageProps) {
   const intrinsicSize = (): NativeImagePreviewSize | undefined =>
     validSize(props.intrinsicSize) ?? (props.width && props.width > 0 && props.height && props.height > 0 ? { width: props.width, height: props.height } : loadedSize() ?? undefined);
   const frameW = () => Math.max(1, props.frameWidth ?? (compact() ? 64 : 240));
+  const maxFrameW = () => (props.maxFrameWidth !== undefined ? Math.max(1, props.maxFrameWidth) : frameW());
   const frameH = () => Math.max(1, props.frameHeight ?? (compact() ? 64 : 160));
   const fittedSize = () => (props.thumbnailPosition === 'left' && !compact() && !state.failed() ? loadedSize() ?? intrinsicSize() : undefined);
-  const displayW = () => { const s = fittedSize(); return s ? Math.max(1, Math.min(frameW(), frameH() * s.width / s.height)) : frameW(); };
+  const displayW = () => { const s = fittedSize(); return s ? Math.max(1, Math.min(maxFrameW(), frameH() * s.width / s.height)) : Math.min(frameW(), maxFrameW()); };
   const renderable = () => Boolean(props.src || props.renderImage);
   const stillActive = () => props.active !== false && (props.current?.() ?? true);
   const customThumb = () => !!props.renderImage && props.renderImageInThumbnail !== false;
@@ -1656,6 +2224,8 @@ export function NativeContentImage(props: NativeContentImageProps) {
     label: props.label,
     intrinsicSize: intrinsicSize(),
     renderImage: props.renderImage,
+    save: props.save,
+    saveKey: props.saveKey,
   });
   const previewItems = () =>
     state.gallerySnapshot()?.items.length
@@ -1751,7 +2321,15 @@ export function NativeContentImage(props: NativeContentImageProps) {
     untracked(() => {
       if (nextSrc !== lastSrc) {
         lastSrc = nextSrc;
-        setState({ failed: false, ...(state.loadedSrc() !== nextSrc ? { loadedSrc: '', loadedSize: null } : {}) });
+        const cachedLoaded = isDesktop && !!nextSrc && hasDesktopLoadedImage(nextSrc);
+        setState({
+          failed: false,
+          ...(state.loadedSrc() !== nextSrc
+            ? cachedLoaded
+              ? { loadedSrc: nextSrc, loadedSize: getDesktopLoadedImageSize(nextSrc) }
+              : { loadedSrc: '', loadedSize: null }
+            : {}),
+        });
       }
       if (key !== lastIdentity) {
         lastIdentity = key;
@@ -1780,13 +2358,18 @@ export function NativeContentImage(props: NativeContentImageProps) {
         style={{ ...FILL, objectFit: compact() ? 'cover' : 'contain', objectPosition: props.thumbnailPosition === 'left' ? 'left center' : 'center' }}
         onLoad={e => {
           if (props.src) {
+            const loadedSize = e?.size?.width > 0 && e?.size?.height > 0 ? { width: e.size.width, height: e.size.height } : null;
+            if (isDesktop) markDesktopImageLoaded(props.src, loadedSize);
             setState({
               loadedSrc: props.src,
-              ...(e?.size?.width > 0 && e?.size?.height > 0 ? { loadedSize: { width: e.size.width, height: e.size.height } } : {}),
+              ...(loadedSize ? { loadedSize } : {}),
             });
           }
         }}
-        onError={() => setState({ failed: true, loadedSrc: '', loadedSize: null })}
+        onError={() => {
+          if (isDesktop && props.src) forgetDesktopImageLoaded(props.src);
+          setState({ failed: true, loadedSrc: '', loadedSize: null });
+        }}
       />
     </If>
     <If when={!customThumb() && (state.failed() || (!props.src && !props.hidePendingIcon && !showLoading()))}>

@@ -112,7 +112,7 @@ export function registerAssistantsAndAutomationRoutes(
 
 function registerAssistantRoutes(
   router: GatewayRouter,
-  { assistants, channels, weixin }: AssistantsAndAutomationServices,
+  { assistants, channels, weixin, scheduledTasks }: AssistantsAndAutomationServices,
 ) {
   const base = '/api/yuri/assistants';
   const one = `${base}/:assistantID`;
@@ -252,7 +252,66 @@ function registerAssistantRoutes(
     }),
   );
 
-  router.get(`${one}/scheduled-tasks`, route((ctx) => json({ tasks: assistants.listScheduledTaskLinks(id(ctx)) })));
+  router.get(
+    `${one}/scheduled-tasks`,
+    route((ctx) => {
+      const links = assistants.listScheduledTaskLinks(id(ctx));
+      const enriched = links.map((link) => {
+        let task = null;
+        try {
+          task = scheduledTasks.get(link.taskID, link.projectID).task;
+        } catch {
+          task = null;
+        }
+        return { ...link, task };
+      });
+      return json({ tasks: enriched, complete: enriched.every((entry) => entry.task !== null) });
+    }),
+  );
+
+  // Assistant Code Mode Triggers (`/api/yuri/assistants/:assistantID/triggers*`)
+  const triggersBase = `${one}/triggers`;
+  const triggerId = (ctx: RouteContext) => ctx.params.triggerId!;
+  router.get(
+    triggersBase,
+    route((ctx) => json({ triggers: assistants.listTriggers(id(ctx)), kinds: assistants.listTriggerKinds() })),
+  );
+  router.post(
+    triggersBase,
+    route(async (ctx) => json({ trigger: assistants.createTrigger(id(ctx), await body(ctx)) }, 201)),
+  );
+  router.get(
+    `${triggersBase}/:triggerId`,
+    route((ctx) => json({ trigger: assistants.getTrigger(id(ctx), triggerId(ctx)) })),
+  );
+  router.patch(
+    `${triggersBase}/:triggerId`,
+    route(async (ctx) => json({ trigger: assistants.updateTrigger(id(ctx), triggerId(ctx), await body(ctx)) })),
+  );
+  router.delete(
+    `${triggersBase}/:triggerId`,
+    route((ctx) => json(assistants.removeTrigger(id(ctx), triggerId(ctx)))),
+  );
+  router.post(
+    `${triggersBase}/:triggerId/test`,
+    route(async (ctx) => {
+      const input: Record<string, unknown> = await readObject(ctx.request).catch(() => ({}));
+      const waitParam = ctx.query.get('wait');
+      const wait = waitParam === '1' || waitParam === 'true' || input.wait === true;
+      const event = isPlainObject(input.event) ? (input.event as Record<string, unknown>) : undefined;
+      return json(await assistants.testTrigger(id(ctx), triggerId(ctx), { ...(event ? { event } : {}), wait }));
+    }),
+  );
+  router.get(
+    `${triggersBase}/:triggerId/runs`,
+    route((ctx) => {
+      const limitRaw = ctx.query.get('limit');
+      const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+      const before = ctx.query.get('before');
+      const detail = ctx.query.get('detail') === '1' || ctx.query.get('detail') === 'true';
+      return json(assistants.listTriggerRuns(id(ctx), triggerId(ctx), { limit, before, detail }));
+    }),
+  );
 }
 
 function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: AssistantsAndAutomationServices) {
@@ -333,7 +392,11 @@ function registerScheduledTaskRoutes(router: GatewayRouter, tasks: ScheduledTask
     base,
     route(async (ctx) => {
       const input = await body(ctx);
-      const result = await tasks.upsert(requireText(input.projectId, 'projectId'), taskInput(input));
+      const project =
+        input.projectId === undefined || input.projectId === null || input.projectId === ''
+          ? ''
+          : requireText(input.projectId, 'projectId');
+      const result = await tasks.upsert(project, taskInput(input));
       return json(result, result.created ? 201 : 200);
     }),
   );
@@ -356,6 +419,7 @@ function registerScheduledTaskRoutes(router: GatewayRouter, tasks: ScheduledTask
   router.get('/api/yuri/scheduled-task-runs/pending', route((ctx) => json(tasks.listPendingResults(runQuery(ctx)))));
 
   const project = '/api/projects/:projectId/scheduled-tasks';
+  const projectOne = `${project}/:taskId`;
   router.get(project, route(async (ctx) => json({ tasks: await tasks.listForProject(ctx.params.projectId!) })));
   router.post(
     project,
@@ -363,6 +427,46 @@ function registerScheduledTaskRoutes(router: GatewayRouter, tasks: ScheduledTask
       const result = await tasks.upsert(ctx.params.projectId!, taskInput(await body(ctx)));
       return json(result, result.created ? 201 : 200);
     }),
+  );
+  router.put(
+    project,
+    route(async (ctx) => {
+      const result = await tasks.upsert(ctx.params.projectId!, taskInput(await body(ctx)));
+      return json(result, result.created ? 201 : 200);
+    }),
+  );
+  router.patch(
+    project,
+    route(async (ctx) => {
+      const input = taskInput(await body(ctx));
+      const id = requireText(input.id, 'id');
+      return json(await tasks.patch(id, input, ctx.params.projectId!));
+    }),
+  );
+  router.get(projectOne, route((ctx) => json(tasks.get(ctx.params.taskId!, ctx.params.projectId!))));
+  router.put(
+    projectOne,
+    route(async (ctx) => {
+      const result = await tasks.upsert(ctx.params.projectId!, { ...taskInput(await body(ctx)), id: ctx.params.taskId! });
+      return json(result, result.created ? 201 : 200);
+    }),
+  );
+  router.patch(
+    projectOne,
+    route(async (ctx) => json(await tasks.patch(ctx.params.taskId!, taskInput(await body(ctx)), ctx.params.projectId!))),
+  );
+  router.delete(projectOne, route(async (ctx) => json(await tasks.remove(ctx.params.taskId!, ctx.params.projectId!))));
+  router.post(
+    `${projectOne}/run`,
+    route(async (ctx) => json(await tasks.runNow(ctx.params.taskId!, ctx.params.projectId!))),
+  );
+  router.post(
+    `${projectOne}/pause`,
+    route(async (ctx) => json(await tasks.setEnabled(ctx.params.taskId!, false, ctx.params.projectId!))),
+  );
+  router.post(
+    `${projectOne}/resume`,
+    route(async (ctx) => json(await tasks.setEnabled(ctx.params.taskId!, true, ctx.params.projectId!))),
   );
 
   router.post(
@@ -396,6 +500,20 @@ function registerPolicyRoutes(router: GatewayRouter, { permission, question }: A
     route(async (ctx) => json(await question.setEnabled((await body(ctx)).enabled))),
   );
   router.get('/api/question-auto-delegate/requests', route(() => json({ requests: question.snapshot().requests })));
+  router.post(
+    '/api/question-auto-delegate/requests/:requestID/pause',
+    route(async (ctx) => {
+      const input = await body(ctx);
+      return json(
+        question.pause({
+          requestID: ctx.params.requestID!,
+          sessionID: typeof input.sessionID === 'string' ? input.sessionID : undefined,
+          directory: questionDirectory(ctx, input) || undefined,
+          reason: input.reason,
+        }),
+      );
+    }),
+  );
 
   for (const kind of ['reply', 'reject'] as const) {
     router.post(

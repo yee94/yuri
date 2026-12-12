@@ -70,7 +70,7 @@ import {
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { desktopState, type DesktopContextTab } from './desktop-state';
+import { type DesktopContextTab, useDesktopWindowActions } from './desktop-state';
 import {
   desktopColorWithAlpha,
   desktopGlassDividerColor,
@@ -916,11 +916,11 @@ function DesktopContextWindowCard(props: {
       <View
         style={{
           flexDirection: narrow() ? 'column' : 'row',
-          gap: narrow() ? 12 : 24,
+          gap: narrow() ? 16 : 24,
         }}
       >
         {/* Used tokens stat */}
-        <View style={{ flex: 1.35, minWidth: 0, gap: 4 }}>
+        <View style={{ flex: narrow() ? undefined : 1.35, minWidth: 0, gap: 4 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Text
               style={{
@@ -983,7 +983,7 @@ function DesktopContextWindowCard(props: {
 
         {/* Prompt cache stat */}
         <If when={props.cache() !== null}>
-          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+          <View style={{ flex: narrow() ? undefined : 1, minWidth: 0, gap: 4 }}>
             <Text
               style={{
                 fontSize: 10.5,
@@ -1598,6 +1598,7 @@ export function DesktopContextUsagePane(props: {
   tab: Extract<DesktopContextTab, { kind: 'context' }>;
   active?: () => boolean;
 }) {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({ requireLifecycleActive: false });
   const isActive = () => (props.active ? props.active() : true);

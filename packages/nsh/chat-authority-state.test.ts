@@ -6,12 +6,13 @@ const h = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   listeners: new Map<string, Set<(value: unknown) => void>>(), observers: [] as Array<() => void>, depth: 0, pending: false, lifecycle: 'active',
 }));
+vi.mock('./confirm-dialog', () => ({ showNativeConfirm: vi.fn() }));
 vi.mock('nsh', () => {
   const notify = () => { if (h.depth) { h.pending = true; return; } h.observers.forEach(observer => observer()); };
   return {
     signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { if (!Object.is(value, next)) { value = next; notify(); } } }),
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { if (!--h.depth && h.pending) { h.pending = false; notify(); } } },
-    untracked: <T>(work: () => T) => work(), lifecycle: () => h.lifecycle,
+    computed: <T>(read: () => T) => read, untracked: <T>(work: () => T) => work(), lifecycle: () => h.lifecycle,
     cleanup: (work: () => void) => h.cleanups.push(work),
     effect: (work: () => void | (() => void)) => { h.effects.push(work); const stop = work(); if (stop) h.disposers.push(stop); },
     Storage: {
@@ -50,6 +51,61 @@ async function open(assistant = false) {
   const chat = state.createChat(assistant ? { ...target, kind: 'assistant', id: 'bot' } : target); await flush(); return { state, chat };
 }
 function changes<T>(reader: () => T) { let previous = reader(); const values: T[] = []; h.observers.push(() => { const next = reader(); if (!Object.is(previous, next)) { values.push(next); previous = next; } }); return values; }
+
+it('retains one prediction per live turn through editing and rejects replay, busy and stale results', async () => {
+  const { chat } = await open();
+  const { createNextPrompt } = await import('./chat-next-prompt');
+  let available = true;
+  const suggestion = createNextPrompt(chat, target, () => available);
+  const success = (id: string) => {
+    for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({ id, type: 'session.execution.succeeded', data: { sessionID: target.id } }) });
+  };
+  const normal = read, generate = vi.fn(async () => ({ data: { text: '跑一下回归测试' } }));
+  read = path => path.endsWith('/generate') ? generate() : normal(path);
+  success('replay');
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), type: 'reconnected' });
+  emit('session.execution.failed'); emit('session.idle');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(generate).not.toHaveBeenCalled();
+  for (let i = 0; i < 100; i++) success('live');
+  await vi.advanceTimersByTimeAsync(200);
+  expect(generate).toHaveBeenCalledTimes(1);
+  expect(chat.draft()).toBe('');
+  expect(suggestion.text()).toBe('跑一下回归测试');
+  available = false;
+  expect(suggestion.text()).toBe('');
+  available = true;
+  expect(suggestion.text()).toBe('跑一下回归测试');
+  chat.setDraftText('mine'); success('draft'); await vi.advanceTimersByTimeAsync(200);
+  chat.setDraftText(''); success('busy'); emit('session.execution.started'); await vi.advanceTimersByTimeAsync(200);
+  expect(generate).toHaveBeenCalledTimes(1);
+  const late = deferred<{ data: { text: string } }>();
+  generate.mockReturnValueOnce(late.promise);
+  success('late'); await vi.advanceTimersByTimeAsync(200);
+  chat.setDraftText('typed');
+  late.resolve({ data: { text: 'Follow up' } }); await flush();
+  expect(suggestion.text()).toBe('');
+  chat.setDraftText('');
+  expect(suggestion.text()).toBe('Follow up');
+  expect(generate).toHaveBeenCalledTimes(2);
+  for (const text of ['<NONE>', '/undo', 'one\ntwo', '继续']) {
+    generate.mockResolvedValueOnce({ data: { text } }); success(text); await vi.advanceTimersByTimeAsync(200);
+    expect(suggestion.text()).toBe('');
+  }
+  expect(generate).toHaveBeenCalledTimes(6);
+  generate.mockRejectedValueOnce(new Error('unavailable'));
+  success('failed'); await vi.advanceTimersByTimeAsync(200);
+  expect(suggestion.text()).toBe('');
+  expect(chat.error()).toBe('');
+  const slow = deferred<{ data: { text: string } }>();
+  generate.mockReturnValueOnce(slow.promise);
+  success('slow'); await vi.advanceTimersByTimeAsync(200);
+  success('newer'); await vi.advanceTimersByTimeAsync(200);
+  slow.resolve({ data: { text: 'old' } }); await flush();
+  expect(suggestion.text()).toBe('跑一下回归测试');
+  chat.active.set(false);
+  expect(suggestion.text()).toBe('');
+});
 
 it('adopts live and recovered titles without reloading history for title events', async () => {
   const normal = read, detail = deferred<unknown>();

@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { computed, lifecycle, locale, reduceMotion, signal, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
@@ -30,7 +31,7 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
       <Icon name="timer" size={17} color={token('muted-foreground')} />
       <Text role="header" class="flex-1 text-sm text-muted-foreground">{t('mobile.header.metadata.usage')}</Text>
       <If when={groups().length > 0}><Text class="text-xs text-muted-foreground">{t(snapshot().displayMode === 'remaining' ? 'header.services.remaining' : 'header.services.used')}</Text></If>
-      <Button testID="chat-quota-refresh" class="size-11 items-center justify-center rounded-full active:bg-accent" disabled={!props.active || snapshot().loading} accessibilityLabel={t('chat.workStatus.usage.refresh')} onPress={() => { manualRefresh.set(true); void props.onRefresh().finally(() => manualRefresh.set(false)); }}><View class={showProgress() && animate() ? 'animate-spin' : undefined}><Icon name={showProgress() ? 'loader-4' : 'refresh'} size={16} color={token('muted-foreground')} /></View></Button>
+      <Button testID="chat-quota-refresh" class={`size-11 items-center justify-center rounded-full ${mobilePressClass('icon')}`} disabled={!props.active || snapshot().loading} accessibilityLabel={t('chat.workStatus.usage.refresh')} onPress={() => { manualRefresh.set(true); void props.onRefresh().finally(() => manualRefresh.set(false)); }}><View class={showProgress() && animate() ? 'animate-spin' : undefined}><Icon name={showProgress() ? 'loader-4' : 'refresh'} size={16} color={token('muted-foreground')} /></View></Button>
     </View>
     <If when={snapshot().loaded && !groups().length}><Text class="pb-2 text-xs text-muted-foreground">{t(failed() ? 'settings.providers.quota.loadFailed' : 'header.services.noRateLimits')}</Text></If>
     <Each of={groups()} key={g => g.id}>{group => {
@@ -41,7 +42,7 @@ export function ChatSessionUsage(props: { snapshot: HeaderQuotaSnapshot; active:
           <HeaderProviderLogo providerID={group().id} />
           <Text class="flex-1 min-w-0 text-sm font-medium text-foreground" style={{ numberOfLines: 1 }}>{group().name}</Text>
           <If when={!group().rows.length}><Text class="text-xs text-muted-foreground" style={{ maxWidth: '60%' }}>{t('header.services.noRateLimitsReported')}</Text></If>
-          <If when={!!cardKey()}><Button testID={`chat-quota-refresh-${group().id}`} class="items-center justify-center rounded-full active:bg-accent disabled:opacity-45" style={{ width: 28, height: 28, flexShrink: 0 }} disabled={!props.active || busy()} accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: group().name })} onPress={() => { const k = cardKey(); if (k) void props.onRefreshMagpieItem?.(k); }}><View class={busy() && animate() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} /></View></Button></If>
+          <If when={!!cardKey()}><Button testID={`chat-quota-refresh-${group().id}`} class={`items-center justify-center rounded-full disabled:opacity-45 ${mobilePressClass('icon')}`} style={{ width: 28, height: 28, flexShrink: 0 }} disabled={!props.active || busy()} accessibilityLabel={t('usageInsights.actions.refreshProvider', { provider: group().name })} onPress={() => { const k = cardKey(); if (k) void props.onRefreshMagpieItem?.(k); }}><View class={busy() && animate() ? 'animate-spin' : undefined}><Icon name={busy() ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} /></View></Button></If>
         </View>
         <If when={group().rows.length > 0}>
           <UsageRingGrid layout="chat-header" testIDPrefix={`chat-quota-${group().id}`} displayMode={snapshot().displayMode} active={props.active}

@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestNshRuntime } from './kit/test-signals';
 
@@ -127,12 +129,12 @@ function makeAnalytics(costUsd = 14.25): UsageAnalyticsResponse {
 }
 
 describe('NSH usage-insights core & Settings entry', () => {
-  it('places usage-insights directly below instances (切换实例) in SETTINGS_ENTRIES', () => {
+  it('keeps usage visibility under general in SETTINGS_ENTRIES without duplicating usage-insights', () => {
     const source = readFileSync(path.join(root, 'settings-entries.ts'), 'utf8');
     const entriesBlock = source.match(/(?:const ENTRY_SPECS|export const SETTINGS_ENTRIES)[\s\S]*?\];/)?.[0] ?? '';
     const pages = [...entriesBlock.matchAll(/(?:page:\s*|\[)'([^']+)'/g)].map((m) => m[1]);
-    expect(pages[0]).toBe('instances');
-    expect(pages[1]).toBe('usage-insights');
+    expect(pages).toContain('usage');
+    expect(pages).not.toContain('usage-insights');
   });
 
   it('uses the saved header order and preserves account boundaries and low quota indicators', () => {
@@ -402,11 +404,149 @@ describe('NSH usage-insights core & Settings entry', () => {
     controller.dispose();
   });
 
-  it('summarizes 24h spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
+  it('opens mobile Today from the dock, shares live totals and discards yesterday at midnight', async () => {
+    vi.useFakeTimers();
+    const midnight = new Date(2026, 11, 12).getTime(), id = 'today-page';
+    vi.setSystemTime(midnight - 1000);
+    const response = (cost: number) => {
+      const data = makeAnalytics(cost);
+      data.meta = { ...data.meta, range: 'today', startTs: new Date().setHours(0, 0, 0, 0), generatedAt: Date.now(), bucketGranularity: 'hour' };
+      return data;
+    };
+    let cached = response(12);
+    publishUsageHeroSummary(summarizeUsageHero(id, cached)!);
+    const reads: string[] = [];
+    const controller = createUsageInsightsController({
+      identityKey: id, initialRange: 'today', current: () => true,
+      send: async path => {
+        if (!path.startsWith('/api/usage/analytics')) return {};
+        reads.push(path);
+        return response(Date.now() < midnight ? 18 : 0);
+      },
+      cache: { readAnalytics: key => key.includes('range=today') ? cached : null, writeAnalytics: (_, data) => { cached = data; }, readQuota: () => null, writeQuota: () => {} },
+    });
+    try {
+      controller.setActive(true);
+      expect(controller.state().range).toBe('today');
+      expect(controller.state().analytics?.summary.costUsd).toBe(12);
+      expect(reads).toHaveLength(0);
+      cached = response(15);
+      publishUsageHeroSummary(summarizeUsageHero(id, cached)!);
+      expect(controller.state().analytics?.summary.costUsd).toBe(15);
+      await controller.fetchAnalytics(true);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(18);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reads).toHaveLength(2);
+      expect(reads.every(path => path.includes('range=today'))).toBe(true);
+      expect(controller.state().analytics?.summary.costUsd).toBe(0);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(0);
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it('keeps the local-day orb amount when refreshing rolling 24h details', async () => {
+    const identityKey = 'rolling-test', today = makeAnalytics(12), rolling = makeAnalytics(240);
+    today.meta.range = 'today';
+    today.meta.startTs = new Date().setHours(0, 0, 0, 0);
+    rolling.meta.range = '24h';
+    publishUsageHeroSummary(summarizeUsageHero(identityKey, today)!);
+    const controller = createUsageInsightsController({ identityKey, current: () => true, send: async () => rolling });
+    controller.setRange('24h');
+    await controller.fetchAnalytics(true);
+    expect(controller.state().analytics?.summary.costUsd).toBe(240);
+    expect(readCachedUsageHeroSummary(identityKey)?.costUsd).toBe(12);
+    controller.dispose();
+  });
+
+  it('updates the orb from midnight through the current hour only on unfiltered live detail reads', async () => {
+    vi.useFakeTimers();
+    const id = 'detail-day', midnight = new Date(2026, 11, 12).getTime(), hour = 3_600_000;
+    vi.setSystemTime(midnight + 3 * hour + 19 * 60_000);
+    const data = makeAnalytics(422);
+    data.meta = { ...data.meta, range: '24h', bucketGranularity: 'hour', startTs: midnight - 20 * hour, endTs: midnight + 4 * hour, generatedAt: Date.now() };
+    data.buckets = Array.from({ length: 24 }, (_, i) => ({ ...data.buckets[0], ts: data.meta.startTs + i * hour, totalCostUsd: i < 20 ? 18.65 : [9, 12, 24, 4][i - 20], totalTokens: 100 }));
+    const controller = createUsageInsightsController({ identityKey: id, current: () => true, send: async () => data });
+    try {
+      controller.setRange('24h');
+      await controller.fetchAnalytics(true);
+      expect(readCachedUsageHeroSummary(id)).toMatchObject({ costUsd: 49, totalTokens: 400 });
+      controller.setProvider('filtered');
+      data.buckets[23].totalCostUsd = 0;
+      await controller.fetchAnalytics(true);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(49);
+    } finally { controller.dispose(); vi.useRealTimers(); }
+  });
+
+  it('rejects yesterday’s persisted today response and retires a fresh summary at midnight', () => {
+    vi.useFakeTimers();
+    try {
+      const midnight = new Date(2026, 11, 12).getTime(), yesterday = makeAnalytics(240);
+      vi.setSystemTime(midnight - 1000);
+      yesterday.meta.range = 'today';
+      yesterday.meta.startTs = new Date().setHours(0, 0, 0, 0);
+      publishUsageHeroSummary(summarizeUsageHero('overnight', yesterday)!);
+      vi.setSystemTime(midnight);
+      expect(readCachedUsageHeroSummary('overnight')).toBeNull();
+      expect(summarizeUsageHero('overnight', yesterday, 0)).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('reloads the visible orb at midnight even with an outstanding request from yesterday', async () => {
+    const core = await import('./usage-insights-core'), kit = await import('./kit');
+    const midnight = new Date(2026, 11, 12).getTime(), id = 'midnight-flight';
+    const yesterday = makeAnalytics(240), today = makeAnalytics(0);
+    yesterday.meta.range = today.meta.range = 'today';
+    yesterday.meta.startTs = new Date(2026, 11, 11).getTime();
+    today.meta.startTs = midnight;
+    let finish!: (value: UsageAnalyticsResponse) => void;
+    const pending = new Promise<UsageAnalyticsResponse>(resolve => { finish = resolve; });
+    const request = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(today), write = vi.fn();
+    const cleanups: Array<() => void> = [];
+    const modules: Record<string, unknown> = {
+      nsh: { nativeComponent: () => 'Glass', platform: { os: 'ios', version: '26' }, reduceMotion: () => true, colorScheme: () => 'dark',
+        cleanup: (fn: () => void) => cleanups.push(fn), computed: (fn: unknown) => fn, effect: (fn: () => void) => fn(), untracked: (fn: () => unknown) => fn(), token: () => '' },
+      './kit': { ...kit, createActive: (fn: unknown) => fn }, './usage-insights-core': core,
+      './state': { app: { connection: () => id, online: () => true, runtimeScope: () => 1 }, epoch: () => 1, captureHostOperation: () => ({ current: () => true, request }) },
+      './usage-insights-cache': { usageHostCacheKey: () => id, loadUsageInsightsCache: async () => {}, readCachedUsageAnalytics: () => yesterday, writeCachedUsageAnalytics: write },
+      './usage-currency': { loadUsageCurrencyPreference: () => {}, usageDisplayCurrency: () => 'USD' }, './i18n': { t: () => '' },
+    };
+    const exports = {} as typeof import('./usage-dock-bar');
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(midnight - 1000);
+      vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, 'usage-dock-bar.tsx'), 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+      }).outputText, { exports, Date, jsx: () => null, If: 'If', Each: 'Each', require: (key: string) => modules[key] ?? {} });
+      exports.UsageDockBar({ active: true, selected: false, onSelect: () => {} });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(240);
+      expect(request).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(301);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(request.mock.calls[1][0]).toContain('range=today');
+      finish(yesterday);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(0);
+      expect(write).toHaveBeenCalledTimes(1);
+      const later = makeAnalytics(9);
+      later.meta = { ...today.meta, generatedAt: Date.now() + 60_000 };
+      request.mockResolvedValue(later);
+      await vi.advanceTimersByTimeAsync(60_300);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(9);
+      publishUsageHeroSummary(summarizeUsageHero(id, today)!);
+      expect(readCachedUsageHeroSummary(id)?.costUsd).toBe(9);
+    } finally { cleanups.forEach(fn => fn()); vi.useRealTimers(); }
+  });
+
+  it('summarizes today’s spend for the circular Usage Tab orb and isolates cache by Host identity', () => {
     const analytics = makeAnalytics(440);
+    analytics.meta.range = 'today';
+    analytics.meta.startTs = new Date().setHours(0, 0, 0, 0);
     const summary = summarizeUsageHero('host-a', analytics, 1_000);
     expect(summary).toEqual({
       identityKey: 'host-a',
+      startTs: analytics.meta.startTs,
+      generatedAt: analytics.meta.generatedAt,
       fetchedAt: 1_000,
       hasAnalytics: true,
       costUsd: 440,
@@ -490,6 +630,7 @@ describe('NSH usage-insights core & Settings entry', () => {
 
     let releaseRefresh!: () => void;
     let failNext = false;
+    let agyListResult = agyInitial;
     const send = vi.fn(async (reqPath: string, method = 'GET', body?: unknown) => {
       if (reqPath.startsWith('/api/usage/analytics')) return makeAnalytics();
       if (reqPath === '/api/config/settings') return {};
@@ -515,7 +656,7 @@ describe('NSH usage-insights core & Settings entry', () => {
         };
       }
       if (reqPath.startsWith('/api/quota/magpie')) {
-        return { sources: [{ id: 'gw', identified: true, results: [agyInitial, codexInitial] }] };
+        return { sources: [{ id: 'gw', identified: true, results: [agyListResult, codexInitial] }] };
       }
       return usageResult({ providerId: reqPath.split('/').at(-1) as ProviderResult['providerId'], configured: false });
     });
@@ -543,6 +684,19 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(agyCard?.rows[0].windows[0][1].remainingPercent).toBe(82);
     expect(agyCard?.rows[1].windows[0][1].remainingPercent).toBe(70);
     expect(controller.state().quotaCards.some((card) => card.id === 'magpie:gw:codex')).toBe(true);
+
+    const refreshed = agyCard!.result;
+    const [alice, bob] = refreshed.usage!.accounts!;
+    agyListResult = {
+      ...refreshed,
+      usage: { ...refreshed.usage!, accounts: [{ ...alice, manualRefresh: undefined, readAt: 300 }, bob] },
+    };
+    await controller.refreshQuota();
+    const reloaded = controller.state().quotaCards.find((card) => card.id === refreshed.providerId)!.result;
+    const [reloadedAlice, reloadedBob] = reloaded.usage!.accounts!;
+    expect(reloadedAlice.readAt).toBe(300);
+    expect(resolveMagpieRefreshTarget(reloaded, reloadedAlice)).toEqual(aliceTarget);
+    expect(resolveMagpieRefreshTarget(reloaded, reloadedBob)).toBeNull();
 
     // Failed single-item refresh preserves existing card and account data.
     failNext = true;

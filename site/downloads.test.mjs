@@ -65,9 +65,42 @@ describe('release selection', () => {
     expect(result.targets.mac).toBeNull();
     expect(result.targets.android).toBe(asset('1.0.0', 'app-release.apk').browser_download_url);
   });
+  it('resolves NSH portable Linux CLI and YuriNative Android assets while preserving legacy fallback', () => {
+    const nativeAsset = (version, name) => ({
+      name,
+      browser_download_url: `https://github.com/yee94/yuri/releases/download/v${version}/${name}`,
+    });
+    const result = resolveRelease([release('0.4.0', false, [
+      nativeAsset('0.4.0', 'Yuri-0.4.0-mac-arm64.dmg'),
+      nativeAsset('0.4.0', 'Yuri-0.4.0-win-x64.exe'),
+      nativeAsset('0.4.0', 'yuri-0.4.0-linux-x64.tar.gz'),
+      nativeAsset('0.4.0', 'yuri-0.4.0-linux-arm64.tar.gz'),
+      nativeAsset('0.4.0', 'YuriNative-0.4.0-android.apk'),
+    ])]);
+    expect(result.targets.mac).toBe(nativeAsset('0.4.0', 'Yuri-0.4.0-mac-arm64.dmg').browser_download_url);
+    expect(result.targets.windows).toBe(nativeAsset('0.4.0', 'Yuri-0.4.0-win-x64.exe').browser_download_url);
+    expect(result.targets.linux).toBe(nativeAsset('0.4.0', 'yuri-0.4.0-linux-x64.tar.gz').browser_download_url);
+    expect(result.targets.linuxArm).toBe(nativeAsset('0.4.0', 'yuri-0.4.0-linux-arm64.tar.gz').browser_download_url);
+    expect(result.targets.android).toBe(nativeAsset('0.4.0', 'YuriNative-0.4.0-android.apk').browser_download_url);
+  });
 });
 
 describe('safe platform detection', () => {
+  it('uses the matching Android APK for both download links independently of asset order', async () => {
+    const assets = ['arm32', 'x86_64', 'arm64'].map(abi => {
+      const name = `YuriNative-1.0.0-android-${abi}.apk`;
+      return { name, browser_download_url: `https://github.com/yee94/yuri/releases/download/v1.0.0/${name}` };
+    });
+    for (const [platform, abi] of [['Linux armv7l', 'arm32'], ['Linux x86_64', 'x86_64'], ['Linux aarch64', 'arm64']]) {
+      const doc = page();
+      await initializeDownloads(doc, { userAgent: 'Android', platform }, async () => ({
+        ok: true, json: async () => [release('1.0.0', false, assets)],
+      }));
+      for (const link of doc.querySelectorAll('[data-download-primary], [data-platform="android"]')) {
+        expect(link.href).toMatch(new RegExp(`-android-${abi}\\.apk$`));
+      }
+    }
+  });
   it('prioritizes mobile including desktop-mode iPadOS', () => {
     expect(detectPlatform({ userAgent: 'Macintosh; Intel Mac OS X', platform: 'MacIntel', maxTouchPoints: 5 })).toBe('ios');
     expect(detectPlatform({ userAgent: 'iPhone; CPU iPhone OS 18' })).toBe('ios');

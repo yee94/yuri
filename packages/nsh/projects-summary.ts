@@ -3,7 +3,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 
 type Project = { id: string; path: string; paths?: string[] };
-type Session = { id: string; directory: string; updated: number };
+type Session = { id: string; directory: string; updated: number; activity?: number };
 export type ProjectHomeSummary = { count: number; latest: number; partial: boolean };
 
 /** Visible root catalog only; paging completeness stays with each directory's original owner. */
@@ -15,7 +15,10 @@ export function nativeProjectHomeSummaries(projects: readonly Project[], session
   const incomplete = new Set([...(issues?.failedDirectories ?? []), ...(issues?.pendingDirectories ?? [])].map(normalizePath));
   return new Map(projects.map(project => {
     const rows = ownership.sessionsByProject.get(project.id) ?? [];
-    const latest = rows.reduce((max, r) => Number.isFinite(r.updated) && r.updated > max ? r.updated : max, 0);
+    const latest = rows.reduce((max, r) => {
+      const stamp = typeof r.activity === 'number' && Number.isFinite(r.activity) && r.activity > 0 ? r.activity : r.updated;
+      return Number.isFinite(stamp) && stamp > max ? stamp : max;
+    }, 0);
     const paths = [...getWorkspacePaths(project), ...(pathsByRoot.get(normalizePath(project.path)) ?? []), ...rows.map(r => r.directory)];
     return [project.id, { count: rows.length, latest, partial: paths.some(p => pages.get(normalizePath(p))?.hasMore === true || incomplete.has(normalizePath(p))) }];
   }));

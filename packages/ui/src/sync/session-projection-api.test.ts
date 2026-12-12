@@ -568,6 +568,43 @@ describe("fetchSessionProjectionPage", () => {
     // Must not invent a successful empty assistant from the idle control row.
     expect(page.records).toHaveLength(2)
   })
+
+  test("preserves slim markers on relay-slimmed tool and bodyless reasoning parts", async () => {
+    const { normalizeSessionProjectionPage } = await import("./session-projection-api")
+    const page = normalizeSessionProjectionPage({
+      data: [
+        {
+          id: "msg_slim_relay",
+          type: "assistant",
+          finish: "stop",
+          time: { created: 10, completed: 20 },
+          content: [
+            { type: "reasoning", slim: true, time: { start: 10, end: 11 } },
+            {
+              type: "tool",
+              id: "call_read_slim",
+              name: "read",
+              slim: true,
+              state: { status: "completed", input: { filePath: "src/app.ts" } },
+            },
+            { type: "text", text: "Summary." },
+          ],
+        },
+      ],
+      cursor: { next: null },
+    }, SESSION, "desc")
+
+    const parts = page.records[0]?.parts ?? []
+    expect(parts).toHaveLength(3)
+    expect(parts[0]).toMatchObject({ type: "reasoning", slim: true, text: "" })
+    expect(parts[1]).toMatchObject({
+      type: "tool",
+      tool: "read",
+      slim: true,
+      state: { status: "completed", input: { filePath: "src/app.ts" } },
+    })
+    expect(parts[2]).toMatchObject({ type: "text", text: "Summary." })
+  })
 })
 
 describe("reconcileFetched", () => {

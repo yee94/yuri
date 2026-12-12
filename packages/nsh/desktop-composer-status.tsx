@@ -10,7 +10,7 @@ import { summarizeTasks, type NativeTask } from './chat-tasks-model';
 import { createDesktopComposerChanges } from './desktop-composer-status-model';
 import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE, desktopFloatingPillHoverStyle } from './desktop-motion';
-import { desktopOpenFileDiff, desktopOpenRightSidebar, desktopState, useDesktopWindowState } from './desktop-state';
+import { useDesktopWindowState, useDesktopWindowActions } from './desktop-state';
 import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { Icon } from './Icon';
@@ -117,6 +117,7 @@ function ChangeStats(props: { insertions: number; deletions: number }) {
 }
 
 function DesktopComposerStatusScope(context: { options: Props; directory: string; directories: readonly string[] }) {
+  const { desktopOpenFileDiff, desktopOpenRightSidebar, desktopState } = useDesktopWindowActions();
   const props = context.options;
   const p = () => desktopPalette();
   const popovers = props.popovers;
@@ -131,6 +132,7 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
     expanded: changesOpen,
     busy: () => props.liveWorking,
     writeRevision: () => desktopState.gitStatusRevision(),
+    revalidateRevision: () => desktopState.gitRevalidateRevision(),
   });
   const tasks = computed(() => summarizeTasks(props.todos, props.liveWorking));
   const activeTask = () => tasks().visible[tasks().activeIndex]?.content ?? '';

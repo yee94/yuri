@@ -19,7 +19,7 @@ import { buildModelProviderIndex, resolveUsageSeriesSwatch, type UsageSeriesColo
 import type { UsageAnalyticsBucket, UsageAnalyticsCurrency, UsageAnalyticsHeatmapCell, UsageAnalyticsRange } from '../ui/src/types/usageAnalytics';
 import type { UsageWindow } from '../ui/src/types/quota';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsErrorToast, SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
+import { SettingsPageActions, SettingsSheetLoading, settingsPageContent } from './settings-controls';
 import { createUsageQuotaHelpers } from './settings-usage-quota';
 import { usageValueLabel } from './settings-usage-core';
 import {
@@ -202,7 +202,23 @@ function SpendBarPlot(props: { buckets: () => UsageAnalyticsBucket[]; series: ()
   const visibleBuckets = computed(() => { const all = props.buckets(); return all.length > 30 ? all.slice(all.length - 30) : all; });
   const [plot, setPlot] = createStore({ width: 0 }), maxVal = computed(() => visibleBuckets().reduce((m, b) => Math.max(m, b.totalCostUsd), 0));
   const barGap = computed(() => (visibleBuckets().length > 16 ? 3 : visibleBuckets().length > 10 ? 5 : 10)), barWidth = computed(() => (visibleBuckets().length <= 8 ? 22 : 12));
-  const ticks = computed(() => { const b = visibleBuckets(), every = b.length <= 8 ? 1 : b.length <= 24 ? 4 : 6; return b.filter((_, i) => i % every === 0 || i === b.length - 1); });
+  const ticks = computed(() => {
+    const buckets = visibleBuckets(), width = plot.width(), gap = barGap();
+    if (!width || !buckets.length) return [];
+    const step = (width + gap) / buckets.length, last = buckets.length - 1;
+    const every = buckets.length <= 8 ? 1 : buckets.length <= 24 ? 4 : 6;
+    const marks: Array<{ ts: number; label: string; center: number }> = [];
+    for (let i = 0; i <= last; i++) {
+      if (i !== last && i % every !== 0) continue;
+      const center = Math.max(16, (i + 0.5) * step - gap / 2);
+      if (marks.length && center - marks[marks.length - 1].center < 36) {
+        if (i !== last || marks[marks.length - 1].label === '00:00') continue;
+        marks.pop();
+      }
+      marks.push({ ts: buckets[i].ts, label: buckets[i].label, center });
+    }
+    return marks;
+  });
   const pan = createChartScrubPan({ enabled: () => visibleBuckets().length > 0, onPoint: (x, _y, toggle) => { const b = visibleBuckets(), i = resolveScrubSlotIndex(x, plot.width(), b.length, barGap()); if (i !== null && b[i]) applySelection(props.selectedTs(), b[i].ts, toggle, props.onSelect); } });
 
   return <If when={visibleBuckets().length > 0 && maxVal() > 0} else={<NoticeBox kind="dashed" height={SPEND_PLOT_HEIGHT} text={t('usageInsights.empty.noRangeData')} />}>
@@ -228,7 +244,7 @@ function SpendBarPlot(props: { buckets: () => UsageAnalyticsBucket[]; series: ()
           <Each of={[props.formatAxis(maxVal()), props.formatAxis(maxVal() / 2), '0']} key={(_, i) => i}>{(lbl) => <Text style={txt(10.5, u().l3, { ...TABULAR, ...ONE_LINE })}>{lbl()}</Text>}</Each>
         </View>
       </View>
-      <View class="flex-row justify-between" style={{ marginTop: 6, marginRight: SPEND_AXIS_WIDTH }}><Each of={ticks()} key={b => b.ts}>{(b) => <Text style={txt(11, u().l3, { ...TABULAR, ...ONE_LINE })}>{b().label}</Text>}</Each></View>
+      <View style={{ marginTop: 6, height: 15, position: 'relative' }}><Each of={ticks()} key={b => b.ts}>{(b) => <Text style={txt(11, u().l3, { ...TABULAR, ...ONE_LINE, position: 'absolute', left: b().center - 18, width: 36, textAlign: 'center' })}>{b().label}</Text>}</Each></View>
     </View>
   </If>;
 }
@@ -389,8 +405,8 @@ function QuotaLimitCard(props: {
   </View>;
 }
 
-const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], LIMIT_MODES = ['remaining', 'usage'] as const, RANGES = ['24h', '7d', '30d', '90d'] as const, BREAKDOWN_KEYS = ['provider', 'model', 'project'] as const;
-const RANGE_KEYS = { '24h': 'usageInsights.range.24h', '7d': 'usageInsights.range.7d', '30d': 'usageInsights.range.30d', '90d': 'usageInsights.range.90d' } as const;
+const SEGMENTS: readonly UsageInsightsSegment[] = ['overview', 'limits'], LIMIT_MODES = ['remaining', 'usage'] as const, RANGES = ['today', '7d', '30d', '90d'] as const, BREAKDOWN_KEYS = ['provider', 'model', 'project'] as const;
+const RANGE_KEYS = { today: 'usageInsights.range.today', '7d': 'usageInsights.range.7d', '30d': 'usageInsights.range.30d', '90d': 'usageInsights.range.90d' } as const;
 const GROUP_KEYS = { total: 'usageInsights.groupBy.total', provider: 'usageInsights.groupBy.provider', model: 'usageInsights.groupBy.model', project: 'usageInsights.groupBy.project' } as const;
 const rangeLabel = (r: UsageAnalyticsRange) => t(RANGE_KEYS[r as keyof typeof RANGE_KEYS] ?? 'usageInsights.range.90d');
 
@@ -402,7 +418,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   void loadUsageCurrencyPreference();
   const owner = createUsageInsightsController({
     send: initialOp?.request ?? (async () => { throw new Error('Runtime changed'); }), current: initialOp?.current ?? (() => false),
-    directory: props.directory, identityKey: hostKey ?? undefined, defaultCurrency: untracked(usageDisplayCurrency),
+    directory: props.directory, identityKey: hostKey ?? undefined, defaultCurrency: untracked(usageDisplayCurrency), initialRange: 'today',
     cache: { readAnalytics: (k) => readCachedUsageAnalytics(hostKey, k), writeAnalytics: (k, d) => writeCachedUsageAnalytics(hostKey, k, d), readQuota: () => readCachedUsageQuota(hostKey), writeQuota: (q) => writeCachedUsageQuota(hostKey, q), quota: quotaCache },
   });
   const s = owner.store, expandedProviders = createKeySet<string>();
@@ -410,7 +426,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
   const initialWindowWidth = typeof windowSize === 'function' ? windowSize().width : 0, initialSeg = owner.state().segment;
-  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false, quotaRefreshFailed: false });
+  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
   const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
   let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;
 
@@ -482,11 +498,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   async function refreshQuota() {
     const op = lane.lane();
     if (!op?.current() || !pageActive() || refreshDisabled()) return;
-    setUi('quotaRefreshFailed', false); await owner.refreshQuota();
-    if (op !== lane.lane() || !lane.current() || !pageActive()) return;
-    const { usage: curUsage, quotaCards: curCards } = owner.state();
-    // 只统计刷新请求本身的失败；缓存读数（stale）与单账号读取错误已在卡片内逐行展示，不应让整次刷新报错。
-    setUi('quotaRefreshFailed', curUsage.settingsFailed || !!curUsage.errors.magpie || curCards.some(({ id, result }) => curUsage.errors[id] || (result.sourceId && curUsage.errors[result.sourceId])));
+    await owner.refreshQuota();
   }
   const isMagpieBusy = (target: MagpieRefreshTarget | null): boolean => {
     if (!target) return false;
@@ -496,9 +508,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   async function refreshMagpieItem(target: MagpieRefreshTarget) {
     const op = lane.lane();
     if (!op?.current() || !lane.current() || !pageActive() || isMagpieBusy(target)) return;
-    setUi('quotaRefreshFailed', false);
-    const ok = await owner.refreshMagpieItem(target);
-    if (op === lane.lane() && lane.current() && pageActive() && !ok) setUi('quotaRefreshFailed', true);
+    await owner.refreshMagpieItem(target);
   }
 
   const openUsageSettings = () => props.onOpen({ page: 'usage', directory: props.directory }), navActionClass = () => isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent' : navigationIconActionClass(props.registerHeader ? 'navigation' : 'sheet');
@@ -658,6 +668,5 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
         </>)}
       </View>
     </Scroll>
-    <SettingsErrorToast testID="usage-insights-refresh-failed" title={ui.quotaRefreshFailed() && t('settings.usage.page.state.refreshFailedTitle')} />
   </View>;
 }

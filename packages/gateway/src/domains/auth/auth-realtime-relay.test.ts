@@ -200,6 +200,20 @@ describe('ui auth', () => {
     expect(appended.at(-1)).toBe(429);
   });
 
+  it('includes the mint time when a Relay client requests a URL token through the in-process router', async () => {
+    const h = await harness({ config: { uiPassword: 'pw' } });
+    const client = await h.auth.clients.createClient({ authMethod: 'pairing', pairingId: 'gui-preview', usesRelay: true });
+    const response = await h.call('/auth/url-token', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${client.token}`, 'x-yuri-relay-connection': 'fixture' },
+    });
+    expect(response.status).toBe(200);
+    const { expiresAt } = await response.json() as { expiresAt: number };
+    const date = response.headers.get('date');
+    expect(date).toBe(new Date(expiresAt - 60_000).toUTCString());
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('limits URL tokens to allowlisted upgrades, event streams and preview paths, once', async () => {
     const h = await harness({ config: { uiPassword: 'pw' } });
     const issue = () => h.auth.issueUrlToken('session').token;
@@ -342,6 +356,21 @@ describe('realtime event streams', () => {
     expect(stored.properties.parts).toHaveLength(2);
     const replay = await Effect.runPromise(h.bus.replaySince(0));
     expect((replay[0]!.properties.parts as unknown[]).length).toBe(2);
+  });
+
+  it('keeps text deltas for a live-only stream that connects mid-part', async () => {
+    const h = await harness();
+    await h.publish({ type: 'message.part.updated', properties: { part } });
+    await h.publish({ type: 'message.part.updated', properties: { part: { id: 'p2', messageID: 'm1', type: 'text', text: '' } } });
+
+    const next = sseReader(await h.call('/api/global/event?includeReasoning=false'));
+    expect((await next()).type).toBe('ready');
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p1', field: 'text', delta: 'hidden' } });
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p2', field: 'text', delta: 'visible' } });
+    await h.publish({ type: 'message.part.delta', properties: { messageID: 'm1', partID: 'p9', field: 'text', delta: 'unknown' } });
+    await h.publish({ type: 'session.updated', properties: { n: 1 } });
+    const delivered = [await next(), await next()];
+    expect(delivered.map((frame) => frame.payload.properties.delta ?? frame.payload.type)).toEqual(['visible', 'session.updated']);
   });
 
   it('ships L1 diff summaries without patch bodies', async () => {
@@ -557,9 +586,86 @@ describe('notifications', () => {
     expect(onUnread.properties.revision).toBeGreaterThan(onRead.properties.revision);
   });
 
+  it('projects plugin.updated and config.updated into yuri:plugins-changed on /api/yuri/events without leaking raw properties', async () => {
+    const h = await harness();
+    const yuriNext = sseReader(await h.call('/api/yuri/events'));
+    const globalNext = sseReader(await h.call('/api/global/event'));
+    expect((await yuriNext()).type).toBe('ready');
+    expect((await globalNext()).type).toBe('ready');
+
+    await h.publish({ type: 'plugin.updated', properties: { secret: 'do-not-leak', id: 'demo' } });
+    const yuriPlugin = await yuriNext();
+    expect(yuriPlugin.type).toBe('yuri:plugins-changed');
+    expect(yuriPlugin.properties).toEqual({
+      source: 'plugin.updated',
+      occurredAt: expect.any(Number),
+    });
+    const globalPlugin = await globalNext();
+    expect(globalPlugin.payload.type).toBe('plugin.updated');
+
+    await h.publish({ type: 'config.updated', properties: { token: 'do-not-leak' } });
+    const yuriConfig = await yuriNext();
+    expect(yuriConfig.type).toBe('yuri:plugins-changed');
+    expect(yuriConfig.properties).toEqual({
+      source: 'config.updated',
+      occurredAt: expect.any(Number),
+    });
+    const globalConfig = await globalNext();
+    expect(globalConfig.payload.type).toBe('config.updated');
+  });
+
+  it.each([true, false])('routes task completions independently of notifyOnCompletion=%s', async (notifyOnCompletion) => {
+    const dataDir = tempDir();
+    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+      nativeNotificationsEnabled: true, notifyOnCompletion, notifyOnScheduledTasks: !notifyOnCompletion,
+    }));
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload.sessionId) },
+      notifications: { loadSession: async (id) => id === 'task'
+        ? { title: 'Nightly', metadata: { yuri: { scheduledTask: { taskID: 't1', runId: 'r1', projectId: '' } } } }
+        : loadSession(id) },
+    });
+    for (const sessionID of notifyOnCompletion ? ['task', 'root'] : ['root', 'task']) {
+      await h.publish({ type: 'session.execution.succeeded', properties: { sessionID } });
+    }
+    await vi.waitFor(() => expect(delivered).toEqual([notifyOnCompletion ? 'root' : 'task']));
+  });
+
+  it('filters legacy scheduled failures but still asks for permission', async () => {
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { onDesktopNotification: (payload) => delivered.push(payload.kind) },
+      notifications: { loadSession: async () => ({ title: '[Scheduled] Daily report 2026-03-15 00:05' }) },
+    });
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: false, notifyOnError: true }));
+    for (const type of ['session.execution.failed', 'permission.asked']) {
+      await h.publish({ type, properties: { sessionID: 'legacy', id: 'request' } });
+    }
+    await vi.waitFor(() => expect(delivered).toEqual(['permission']));
+  });
+
+  it('applies the scheduled switch to assistant task results and the master switch to both', async () => {
+    const delivered: unknown[] = [];
+    const h = await harness({ config: { onDesktopNotification: (payload) => delivered.push(payload.turnID) } });
+    const send = async () => {
+      for (const turnID of ['scheduled_bot_run_1', 'ordinary']) {
+        await h.notifications.notifyContactTurn({ assistantID: 'bot', name: 'Bot', turnID, status: 'complete', body: 'done' });
+      }
+    };
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: false, notifyOnAssistants: true }));
+    await send();
+    expect(delivered).toEqual(['ordinary']);
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: true, notifyOnAssistants: false }));
+    await send();
+    expect(delivered).toEqual(['ordinary', 'scheduled_bot_run_1']);
+    await h.auth.settings.update((current) => ({ ...current, nativeNotificationsEnabled: false, notifyOnAssistants: true }));
+    await send();
+    expect(delivered).toHaveLength(2);
+  });
+
   it('suppresses child completion and holds the root until its family is idle', async () => {
     const dataDir = tempDir();
-    settings(dataDir);
     const delivered: any[] = [];
     const h = await harness({
       config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload) },
@@ -633,6 +739,129 @@ describe('notifications', () => {
     expect(ok.headers.get('set-cookie')).toContain('yuri_ui_session=');
     expect(fs.readFileSync(path.join(h.dataDir, 'push-subscriptions.json'), 'utf8')).toContain('push.example.com');
     expect((await h.call('/api/push/apns-token', { method: 'POST', body: { token: 'abc' } })).status).toBe(200);
+  });
+
+  it('sends signed APNs alerts and updates and ends a registered Live Activity from Host events alone', async () => {
+    const requests: Array<{ path: string; body: Record<string, any> }> = [];
+    const activityToken = 'a'.repeat(64);
+    const deviceToken = 'b'.repeat(64);
+    const routeBinding = 'c'.repeat(64);
+    let failEnd = true;
+    const relay = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push({ path: req.url!, body });
+      const failed = body.event === 'end' && failEnd;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(body.tokens ? { results: body.tokens.map((token: string) => ({ token, ok: !failed })) } : { ok: true }));
+    });
+    await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
+    const address = relay.address();
+    if (typeof address !== 'object' || !address) throw new Error('Missing test relay listener');
+    vi.stubEnv('YURI_PUSH_RELAY_URL', `http://127.0.0.1:${address.port}`);
+    vi.stubEnv('YURI_PUSH_APNS_ENV', 'production');
+    cleanups.push(() => vi.unstubAllEnvs());
+
+    const h = await harness({ notifications: { loadSession } });
+    const bundleId = 'com.example.native';
+    const register = (path: string, body: Record<string, unknown>) => h.call(`/api/push/${path}`, {
+      method: 'POST', body: { ...body, bundleId },
+    }).then((response) => response.json());
+    expect(await register('apns-token', { token: deviceToken, routeBinding })).toEqual({ ok: true, routeBinding, deliveryConfigured: true });
+
+    const startedAt = Math.floor(Date.now() / 1000) - 65;
+    const eventVersion = Date.now() + 10;
+    expect(await register('live-activity-token', {
+      token: activityToken, activityId: 'card', sessionId: 'live', eventVersion,
+      items: [{ sessionId: 'root', title: 'Root', status: 'working', startedAt }],
+    })).toEqual({ ok: true, deliveryConfigured: true });
+
+    await h.publish({ type: 'permission.asked', properties: { sessionID: 'root', id: 'p1' } });
+    const updatePath = '/v1/push/live-activity';
+    const cards = () => requests.filter((entry) => entry.path === updatePath).map((entry) => entry.body);
+    await vi.waitFor(() => expect(cards()[0]?.contentState).toMatchObject({ status: 'permission', workingCount: 1 }), { timeout: 2_000 });
+    expect(cards()[0]?.contentState.eventVersion).toBeGreaterThan(eventVersion);
+    await vi.waitFor(() => expect(requests.find((entry) => entry.path === '/v1/push/send')?.body).toMatchObject({
+      tokens: [deviceToken], env: 'production', title: 'Needs permission', data: { sessionId: 'root', routeBinding },
+    }));
+
+    await h.publish({ type: 'permission.replied', properties: { sessionID: 'root', requestID: 'p1' } });
+    await h.publish({ type: 'session.execution.succeeded', properties: { sessionID: 'root' } });
+    await h.notifications.liveActivity.flush();
+    expect(cards().at(-1)).toMatchObject({
+      event: 'end', env: 'production',
+      contentState: { status: 'complete', workingCount: 0, items: [{ sessionID: 'root', status: 'complete', startedAt }] },
+    });
+    expect(await h.notifications.push.liveActivityTokens()).toHaveLength(1);
+    failEnd = false;
+    await h.notifications.liveActivity.flush();
+    expect(await h.notifications.push.liveActivityTokens()).toEqual([]);
+    await vi.waitFor(() => expect(requests.some(({ body }) => body.title === 'Task completed')).toBe(true));
+
+    for (const { path, body } of requests) {
+      const { ts, sig, publicKeyJwk, token, tokens, contentState: state } = body;
+      let message = `${ts}.${token}.ios${body.kind ? `.${body.kind}` : ''}.${bundleId}`;
+      if (path === '/v1/push/send') message = `${ts}.${tokens.join(',')}.${body.title}`;
+      if (path === updatePath) {
+        const items = state.items.map(({ sessionID, title, status, startedAt, endedAt }: Record<string, unknown>) =>
+          ({ sessionID, title, status, startedAt, endedAt }));
+        message = [ts, activityToken, body.event, state.status, state.eventVersion, state.updatedAt,
+          state.endedAt, body.dismissalDate, body.staleDate, state.title, state.workingCount, JSON.stringify(items)].join('.');
+      }
+      expect(Object.keys(publicKeyJwk).sort()).toEqual(['crv', 'kty', 'x', 'y']);
+      const key = crypto.createPublicKey({ key: publicKeyJwk, format: 'jwk' });
+      expect(crypto.verify('sha256', Buffer.from(message), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url'))).toBe(true);
+    }
+  });
+
+  it('derives the Push Relay from paired privateRelay settings and refreshes card titles on session.updated', async () => {
+    const requests: Array<{ path: string; body: Record<string, any> }> = [];
+    const activityToken = 'd'.repeat(64);
+    const relay = http.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      requests.push({ path: req.url!, body });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(body.tokens ? { results: body.tokens.map((token: string) => ({ token, ok: true })) } : { ok: true }));
+    });
+    await new Promise<void>((resolve) => relay.listen(0, '127.0.0.1', resolve));
+    cleanups.push(() => new Promise<void>((resolve) => relay.close(() => resolve())));
+    const address = relay.address();
+    if (typeof address !== 'object' || !address) throw new Error('Missing test relay listener');
+    vi.stubEnv('YURI_PUSH_RELAY_URL', '');
+    cleanups.push(() => vi.unstubAllEnvs());
+
+    const h = await harness({ notifications: { loadSession } });
+    await h.auth.settings.update((current) => ({
+      ...current,
+      privateRelay: { enabled: true, relayUrl: `ws://127.0.0.1:${address.port}/ws` },
+    }));
+
+    const startedAt = Math.floor(Date.now() / 1000) - 10;
+    const reg = await h.call('/api/push/live-activity-token', {
+      method: 'POST',
+      body: {
+        token: activityToken, activityId: 'card2', sessionId: 'live', eventVersion: Date.now(),
+        bundleId: 'com.example.native',
+        items: [{ sessionId: 'root', title: '', status: 'working', startedAt }],
+      },
+    });
+    expect(await reg.json()).toEqual({ ok: true, deliveryConfigured: true });
+
+    await h.publish({ type: 'session.updated', properties: { info: { id: 'root', title: 'Auto generated title' } } });
+    await h.notifications.liveActivity.flush();
+    const update = requests.find((entry) => entry.path === '/v1/push/live-activity')?.body;
+    expect(update).toMatchObject({
+      event: 'update',
+      contentState: {
+        status: 'working',
+        title: 'Auto generated title',
+        items: [{ sessionID: 'root', title: 'Auto generated title', status: 'working', startedAt }],
+      },
+    });
   });
 
   it('serves /api/sessions/:id/delivery with upstream inbox items and tracked compactionRunning phase', async () => {
@@ -828,6 +1057,8 @@ describe('relay tunnel', () => {
       expect(isTunnelHttpPathAllowed(bad)).toBe(false);
     }
     expect(isTunnelWsPathAllowed('/api/terminal/ws')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/gui-network/ws')).toBe(true);
+    expect(isTunnelWsPathAllowed('/api/hosts/remote-1/api/gui-network/ws')).toBe(true);
     expect(isTunnelWsPathAllowed('/api/preview/proxy/abc/hmr')).toBe(true);
     expect(isTunnelWsPathAllowed('/api/yuri/realtime-proxy/ws')).toBe(false);
     expect(isTunnelWsPathAllowed('/api/other/ws')).toBe(false);
@@ -1018,14 +1249,20 @@ describe('relay tunnel', () => {
     expect(fs.existsSync(path.join(h.dataDir, 'relay-host.lock'))).toBe(false);
   });
 
-  it('hosts only on desktop and ssh-remote, and gates endpoint management to the owner', async () => {
+  it('hosts on desktop, web, and ssh-remote outside dev/test mode, and gates endpoint management to the owner', async () => {
     expect(isRelayHostRuntime({ runtime: 'desktop', devMode: false })).toBe(true);
+    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(true);
     expect(isRelayHostRuntime({ runtime: 'ssh-remote', devMode: false })).toBe(true);
     expect(isRelayHostRuntime({ runtime: 'desktop', devMode: true })).toBe(false);
-    expect(isRelayHostRuntime({ runtime: 'web', devMode: false })).toBe(false);
+    expect(isRelayHostRuntime({ runtime: 'web', devMode: true })).toBe(false);
+    expect(isRelayHostRuntime({ runtime: 'test', devMode: false })).toBe(false);
 
-    const web = await harness({ config: { runtime: 'web' } });
-    expect((await web.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
+    const webDev = await harness({ config: { runtime: 'web', devMode: true } });
+    expect((await webDev.call('/api/yuri/relay/enable', { method: 'POST' })).status).toBe(403);
+
+    const webProd = await harness({ config: { runtime: 'web', devMode: false } });
+    const webTransports = (await (await webProd.call('/api/client-auth/pairing/transports')).json()) as any;
+    expect(webTransports.relayAvailable).toBe(true);
 
     const h = await harness({ config: { runtime: 'ssh-remote' } });
     const paired = await h.auth.clients.createClient({ clientKind: 'mobile' });
@@ -1035,5 +1272,21 @@ describe('relay tunnel', () => {
       headers: { authorization: `Bearer ${paired.token}` },
     });
     expect(response.status).toBe(403);
+
+    const pairedDesktop = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'pairing' });
+    const pairedDesktopRes = await h.call('/api/yuri/relay/endpoints', {
+      method: 'POST',
+      body: { relayUrls: [] },
+      headers: { authorization: `Bearer ${pairedDesktop.token}` },
+    });
+    expect(pairedDesktopRes.status).toBe(403);
+
+    const sshDesktopOwner = await h.auth.clients.createClient({ clientKind: 'desktop', authMethod: 'password' });
+    const sshDesktopRes = await h.call('/api/yuri/relay/endpoints', {
+      method: 'POST',
+      body: { relayUrls: [] },
+      headers: { authorization: `Bearer ${sshDesktopOwner.token}` },
+    });
+    expect(sshDesktopRes.status).toBe(200);
   });
 });

@@ -1,3 +1,4 @@
+import { errorMessage } from '../../core/values.ts';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -485,7 +486,7 @@ class DictationStreamManager {
     } catch (error) {
       if (this.pendingStarts.get(dictationId) !== generation) return;
       this.pendingStarts.delete(dictationId);
-      this.failStream(dictationId, error instanceof Error ? error.message : String(error), true);
+      this.failStream(dictationId, errorMessage(error), true);
       return;
     }
     if (this.pendingStarts.get(dictationId) !== generation) {
@@ -578,7 +579,7 @@ class DictationStreamManager {
         try {
           this.maybeAutoCommitSegment(state);
         } catch (error) {
-          this.failAndCleanupStream(dictationId, error instanceof Error ? error.message : String(error), true);
+          this.failAndCleanupStream(dictationId, errorMessage(error), true);
           return;
         }
       }
@@ -689,7 +690,7 @@ class DictationStreamManager {
         try {
           state.stt.commit();
         } catch (error) {
-          this.failAndCleanupStream(dictationId, error instanceof Error ? error.message : String(error), true);
+          this.failAndCleanupStream(dictationId, errorMessage(error), true);
           return;
         }
       }
@@ -751,7 +752,7 @@ export function createDictationWsHandler(deps: DictationWsDeps): WsHandler {
         return { session };
       } catch (error) {
         session.close();
-        return { error: error instanceof Error ? error.message : String(error), retryable: false, reasonCode: 'stt_not_configured' };
+        return { error: errorMessage(error), retryable: false, reasonCode: 'stt_not_configured' };
       }
     }
     if (saved.sttProvider === 'openai-compatible') {
@@ -771,7 +772,7 @@ export function createDictationWsHandler(deps: DictationWsDeps): WsHandler {
         return { session };
       } catch (error) {
         session.close();
-        return { error: error instanceof Error ? error.message : String(error), retryable: false, reasonCode: 'stt_not_configured' };
+        return { error: errorMessage(error), retryable: false, reasonCode: 'stt_not_configured' };
       }
     }
     return {

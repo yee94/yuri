@@ -10,7 +10,7 @@ export const snapshot = /* release-snapshot:start */ Object.freeze({
     "linux": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-x86_64.AppImage",
     "linuxArm": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-arm64.AppImage",
     "android": "https://github.com/yee94/yuri/releases/download/v0.3.1/app-release.apk",
-    "ios": "https://testflight.apple.com/join/pN5SSHeg"
+    "ios": "https://testflight.apple.com/join/rT1dvHjm"
   }
 }) /* release-snapshot:end */;
 
@@ -31,25 +31,30 @@ export function resolveRelease(releases) {
 
   const version = release.tag_name.replace(/^v/, '');
   const names = {
-    mac: `Yuri-${version}-mac-arm64.dmg`,
-    windows: `Yuri-${version}-win-x64.exe`,
-    linux: `Yuri-${version}-linux-x86_64.AppImage`,
-    linuxArm: `Yuri-${version}-linux-arm64.AppImage`,
-    android: 'app-release.apk',
+    mac: [`Yuri-${version}-mac-arm64.dmg`],
+    windows: [`Yuri-${version}-win-x64.exe`],
+    linux: [`yuri-${version}-linux-x64.tar.gz`, `Yuri-${version}-linux-x86_64.AppImage`],
+    linuxArm: [`yuri-${version}-linux-arm64.tar.gz`, `Yuri-${version}-linux-arm64.AppImage`],
+    android: [`YuriNative-${version}-android-arm64.apk`, `YuriNative-${version}-android.apk`, 'app-release.apk'],
+    androidArm32: [`YuriNative-${version}-android-arm32.apk`],
+    androidX64: [`YuriNative-${version}-android-x86_64.apk`],
   };
   const targets = { mac: null, windows: null, linux: null, linuxArm: null, android: null, ios: snapshot.targets.ios };
-  for (const [platform, name] of Object.entries(names)) {
-    const asset = release.assets.find((item) => item?.name === name);
-    if (typeof asset?.browser_download_url !== 'string') continue;
-    try {
-      const url = new URL(asset.browser_download_url);
-      const expectedPath = `/yee94/yuri/releases/download/${release.tag_name}/${name}`;
-      if (url.origin === 'https://github.com' && !url.username && !url.password
-        && decodeURIComponent(url.pathname) === expectedPath && !url.search && !url.hash) {
-        targets[platform] = asset.browser_download_url;
+  for (const [platform, candidates] of Object.entries(names)) {
+    for (const name of candidates) {
+      const asset = release.assets.find((item) => item?.name === name);
+      if (typeof asset?.browser_download_url !== 'string') continue;
+      try {
+        const url = new URL(asset.browser_download_url);
+        const expectedPath = `/yee94/yuri/releases/download/${release.tag_name}/${name}`;
+        if (url.origin === 'https://github.com' && !url.username && !url.password
+          && decodeURIComponent(url.pathname) === expectedPath && !url.search && !url.hash) {
+          targets[platform] = asset.browser_download_url;
+          break;
+        }
+      } catch {
+        // Malformed asset metadata is unavailable, not a reason to synthesize a URL.
       }
-    } catch {
-      // Malformed asset metadata is unavailable, not a reason to synthesize a URL.
     }
   }
   return { version, prerelease: false, targets };
@@ -63,10 +68,14 @@ export function detectPlatform(navigatorLike = {}, hints = {}) {
   const os = String(hints.platform || data.platform || platform);
   if (/iPhone|iPad|iPod/i.test(ua) || /iOS/i.test(os)
     || (platform === 'MacIntel' && Number(navigatorLike.maxTouchPoints) > 1)) return 'ios';
-  if (/Android/i.test(`${ua} ${os}`)) return 'android';
-
   const architecture = String(hints.architecture || data.architecture || '').toLowerCase();
   const bitness = String(hints.bitness || data.bitness || '');
+  if (/Android/i.test(`${ua} ${os}`)) {
+    const evidence = architecture || `${ua} ${platform}`;
+    if (/\b(x86_64|x64|amd64)\b/i.test(evidence) || (architecture === 'x86' && bitness === '64')) return 'androidX64';
+    if (/\barmv7\w*\b/i.test(evidence) || (architecture === 'arm' && bitness === '32')) return 'androidArm32';
+    return 'android';
+  }
   let cpu = null;
   if (architecture) {
     if ((architecture === 'arm' && bitness === '64') || /^(arm64|aarch64)$/.test(architecture)) cpu = 'arm64';
@@ -91,6 +100,8 @@ const platformLabels = {
   linux: 'Linux · x64',
   linuxArm: 'Linux · ARM64',
   android: 'Android APK',
+  androidArm32: 'Android · ARM32',
+  androidX64: 'Android · x86_64',
   ios: 'iOS · TestFlight',
 };
 const platformIcons = { mac: 'apple', windows: 'windows', linux: 'linux', linuxArm: 'linux', android: 'android', ios: 'apple' };
@@ -104,7 +115,10 @@ export async function initializeDownloads(doc, nav, fetchRelease) {
   const primaryButtons = [...doc.querySelectorAll('a[data-download-primary]')];
   const originalIcons = primaryButtons.map((button) => button.querySelector('[data-download-icon]')?.getAttribute('href'));
   const updatePrimary = () => {
-    const href = platform && current.targets[platform];
+    const android = platform?.startsWith('android');
+    const href = platform && (current.targets[platform] || (android && current.targets.android));
+    const androidLink = section.querySelector('a[data-platform="android"]');
+    if (androidLink && android && href) androidLink.setAttribute('href', href);
     for (const [index, button] of primaryButtons.entries()) {
       button.setAttribute('href', href || '#downloads');
       const label = button.querySelector('[data-download-label]');
@@ -112,7 +126,7 @@ export async function initializeDownloads(doc, nav, fetchRelease) {
         ? `${section.dataset.downloadLabel} ${platformLabels[platform]}`
         : section.dataset.chooseLabel;
       const icon = button.querySelector('[data-download-icon]');
-      const iconHref = href ? `#icon-${platformIcons[platform]}` : originalIcons[index];
+      const iconHref = href ? `#icon-${android ? 'android' : platformIcons[platform]}` : originalIcons[index];
       if (icon && iconHref) icon.setAttribute('href', iconHref);
     }
   };

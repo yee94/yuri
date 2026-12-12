@@ -6,7 +6,7 @@ import { constants, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
-import { stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
+import { archiveMobileSources, stageNativeApplication, validateNativeApplicationBundle } from './stage-native-application.mjs';
 import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 
@@ -68,6 +68,7 @@ const output = process.env.NSH_IOS_BUILD_OUTPUT ? path.resolve(process.env.NSH_I
 const app = path.join(output, dev ? 'YuriNative-Dev.app' : 'YuriNative.app');
 const staging = path.join(output, `YuriNative-${device ? 'device' : dev ? 'dev' : 'simulator'}-${randomUUID()}.staging.app`);
 const bundle = path.join(staging, 'nsh');
+const symbols = path.join(output, 'symbols-ios');
 await mkdir(output, { recursive: true });
 await mkdir(staging, { recursive: true });
 process.once('exit', () => rmSync(staging, { recursive: true, force: true }));
@@ -82,6 +83,7 @@ if (!dev) {
   try {
     run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], false, sourceStage.cwd);
     const assetEvidence = await validateNativeApplicationBundle(bundle, sourceStage.manifest);
+    if (device) await archiveMobileSources(bundle, symbols);
     await writeFile(path.join(output, 'native-application-evidence.json'), JSON.stringify({
       ...sourceStage.manifest,
       bundleSHA256: createHash('sha256').update(await readFile(path.join(bundle, 'bundle.nshc'))).digest('hex'),
@@ -114,17 +116,16 @@ run('xcrun', ['actool', brandCatalog, '--compile', staging, '--platform', sdkNam
 await rm(brandCatalog, { recursive: true });
 run('xcrun', ['ibtool', '--compile', path.join(staging, 'LaunchScreen.storyboardc'), path.join(packageRoot, 'ios/LaunchScreen.storyboard'), '--minimum-deployment-target', '15.0', '--target-device', 'iphone', '--target-device', 'ipad', '--module', 'YuriNative', '--errors', '--warnings', '--notices']);
 const sources = (await readdir(path.join(packageRoot, 'ios'))).filter(name => name.endsWith('.swift')).sort().map(name => path.join(packageRoot, 'ios', name));
-sources.push(path.join(workspaceRoot, 'packages/mobile/ios/App/App/YuriViewExportRenderer.swift'));
-const sharedIOS = path.join(workspaceRoot, 'packages/mobile/ios/App');
-const activityAttributes = path.join(sharedIOS, 'YuriWidget/YuriActivityAttributes.swift');
-sources.push(activityAttributes, path.join(sharedIOS, 'App/YuriLiveActivityManager.swift'));
+const widgetIOS = path.join(packageRoot, 'ios/LiveActivityWidget');
+const activityAttributes = path.join(widgetIOS, 'YuriActivityAttributes.swift');
+sources.push(activityAttributes);
 const widgetBundleID = 'com.yee94.yuri.nsh.LiveActivity';
 const widget = path.join(staging, 'PlugIns', 'YuriLiveActivity.appex');
 await mkdir(widget, { recursive: true });
 run('xcrun', ['--sdk', sdkName, 'swiftc', '-parse-as-library', '-application-extension', '-O', '-sdk', sdk,
   '-target', `arm64-apple-ios17.0${device ? '' : '-simulator'}`, '-module-name', 'YuriLiveActivityWidget', '-D', 'YURI_NSH_ACTIVITY_WIDGET',
   '-Xlinker', '-e', '-Xlinker', '_NSExtensionMain',
-  activityAttributes, path.join(sharedIOS, 'YuriWidget/YuriLiveActivity.swift'), path.join(packageRoot, 'ios/LiveActivityWidget/Widget.swift'),
+  activityAttributes, path.join(widgetIOS, 'YuriLiveActivity.swift'), path.join(widgetIOS, 'Widget.swift'),
   '-o', path.join(widget, 'YuriLiveActivity')]);
 const widgetInfo = path.join(widget, 'Info.plist');
 await writeFile(widgetInfo, JSON.stringify({
@@ -156,6 +157,11 @@ try {
   run('xcrun', ['--sdk', sdkName, 'swiftc', '-swift-version', '5', '-O', '-sdk', sdk, '-target', `arm64-apple-ios15.0${device ? '' : '-simulator'}`, '-F', frameworkDir, '-framework', 'NativeShell', ...(dev ? ['-D', 'YURI_NSH_DEV'] : []), ...frameworks.flatMap(name => ['-framework', name]), '-lc++', '-lz', '-lsqlite3', '-Xlinker', '-ObjC', ...simulatorLinkFlags, ...swiftSources, '-o', path.join(staging, 'YuriNative')]);
 } finally {
   await rm(swiftStage, { recursive: true, force: true });
+}
+if (device) {
+  const binary = path.join(staging, 'YuriNative');
+  await cp(binary, path.join(symbols, 'YuriNative'));
+  run('xcrun', ['strip', '-x', binary]);
 }
 const photoUsage = JSON.parse(await readFile(path.join(packageRoot, 'ios/PhotoLibraryUsage.json'), 'utf8'));
 const { schemes } = JSON.parse(await readFile(path.join(packageRoot, 'nsh.json'), 'utf8'));

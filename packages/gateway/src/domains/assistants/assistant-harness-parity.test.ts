@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CanonicalEvent } from '../../core/types.ts';
 import { startGatewayServer, type GatewayServerController } from '../../server.ts';
 import type { CleanLlmCompletionInput, CleanLlmCompletionResponse } from './harness-types.ts';
+import type { YuriToolContext } from '../../plugins/plugin-host.ts';
 
 const tempDirs: string[] = [];
 const controllers: GatewayServerController[] = [];
@@ -86,6 +87,214 @@ async function bootHarnessGateway(
 }
 
 describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
+  it('lists and changes only the current assistant’s result subscriptions without editing tasks', async () => {
+    const seen: string[] = [];
+    const actions = [
+      ['load_tools', { domain: 'yuri.tasks' }], ['list_scheduled_tasks', {}],
+      ['update_scheduled_task', { projectID: '', taskID: 'shared', reportToMe: true }],
+      ['list_scheduled_tasks', {}],
+      ['update_scheduled_task', { projectID: '', taskID: 'shared', reportToMe: false }],
+      ['list_scheduled_tasks', { reportsToMe: false }],
+    ] as const;
+    const { gw, req, workspaceDir, calls } = await bootHarnessGateway((input, index) => {
+      if (index > 1) seen.push(String(input.messages.filter(m => m.role === 'tool').at(-1)?.content));
+      const step = actions[index - 1];
+      if (!step) return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+      return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+        { id: `sub_${index}`, type: 'function', function: { name: step[0], arguments: JSON.stringify(step[1]) } },
+      ] } }] };
+    });
+    await req('PUT', '/api/config/settings', { projects: [{ id: 'p', path: workspaceDir }] });
+    const bot = async (name: string) => (await req('POST', '/api/yuri/assistants', { name, providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    const me = await bot('Reviewer'), other = await bot('Other');
+    const task = { id: 'shared', name: 'Probe', schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { kind: 'script', source: 'return 42' } };
+    const tasks = gw.assistants.scheduledTasks;
+    const initial = await tasks.upsert('', { ...task, assistantID: other });
+    await tasks.upsert('p', { ...task, assistantID: me });
+    await req('POST', `/api/yuri/assistants/${me}/messages`, { messageID: 'm_sub', text: '让没关联你的定时任务完成后向你汇报，你汇总一下，有变化再告诉我。' });
+    await gw.assistants.assistants.whenSettled(me);
+    const firstPrompt = String(calls[0]!.messages.find(m => m.role === 'system')?.content);
+    expect(firstPrompt).toContain('reportToMe');
+    expect(firstPrompt).toContain('polling');
+    expect(calls[0]!.tools).toContainEqual(expect.objectContaining({
+      function: expect.objectContaining({ name: 'load_tools', description: expect.stringContaining('completion subscriptions') }),
+    }));
+    const listed = (i: number) => JSON.parse(JSON.parse(seen[i]!).content).tasks;
+    expect(listed(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectID: 'p', reportsToMe: true }), expect.objectContaining({ projectID: '', reportsToMe: false }),
+    ]));
+    expect(listed(3)).toContainEqual(expect.objectContaining({ projectID: '', reportsToMe: true }));
+    expect(listed(5)).toEqual([expect.objectContaining({ projectID: '', reportsToMe: false })]);
+    expect(tasks.get('shared', '').task).toEqual(initial.task);
+    expect(gw.assistants.assistants.listScheduledTaskLinks(other)).toHaveLength(1);
+    expect(gw.assistants.assistants.listScheduledTaskLinks(me)).toEqual([expect.objectContaining({ projectID: 'p' })]);
+  });
+  it('wakes only the scheduling assistant with actionable tools and allows silence without a second review', async () => {
+    const assistantPrompt = '检查新 issue，按需派发。保留原文 ` ${value} "\n下一行';
+    const { gw, req, calls } = await bootHarnessGateway((_input, index) => {
+      const step = [
+        ['load_tools', { domain: 'yuri.tasks' }],
+        ['schedule_task', { name: 'Daily check', script: `await yuri.assistants.send(${JSON.stringify(id)}, ${JSON.stringify(assistantPrompt)});`, kind: 'daily', time: '09:00', timezone: 'UTC' }],
+        null,
+        ['stay_silent', {}],
+      ] as const;
+      const tool = step[index - 1];
+      if (!tool) return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+      return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+        { id: `wake_${index}`, type: 'function', function: { name: tool[0], arguments: JSON.stringify(tool[1]) } },
+      ] } }] };
+    });
+    const id = (await req('POST', '/api/yuri/assistants', { name: 'Daily', providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    await req('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'wake_me', text: '每天九点你检查一下新 issue，有需要再开会话' });
+    const { assistants, scheduledTasks } = gw.assistants;
+    await assistants.whenSettled(id);
+    const links = assistants.listScheduledTaskLinks(id);
+    expect(links).toHaveLength(1);
+    const before = assistants.contactMessages(id, {}).messages;
+    const { run } = await scheduledTasks.runNow(String(links[0]!.taskID), '');
+    await vi.waitFor(() => expect(scheduledTasks.getRun(run!.id)).toMatchObject({ status: 'success', sessionId: null }));
+    await assistants.whenSettled(id);
+    expect(calls).toHaveLength(4);
+    expect(assistants.contactMessages(id, {}).messages).toEqual(before);
+    expect(calls[3]!.messages.filter(m => m.role === 'user').at(-1)?.content).toContain(assistantPrompt);
+    for (const name of ['assign_session', 'stay_silent']) {
+      expect(calls[3]!.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name }) }));
+    }
+  });
+
+  it('reviews current and previous script results and allows a silent completion', async () => {
+    const { gw, req, calls } = await bootHarnessGateway(() => ({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+      { id: 'quiet', type: 'function', function: { name: 'stay_silent', arguments: '{}' } },
+    ] } }] }));
+    const id = (await req('POST', '/api/yuri/assistants', { name: 'Reviewer', providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    const tasks = gw.assistants.scheduledTasks;
+    const { task } = await tasks.upsert('', { name: 'Probe', assistantID: id, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+      execution: { kind: 'script', source: 'run.state.count = (run.state.count || 0) + 1; return { count: run.state.count }' } });
+    for (const n of [1, 2]) {
+      await tasks.runNow(task.id, '');
+      await vi.waitFor(() => expect(calls).toHaveLength(n));
+      await gw.assistants.assistants.whenSettled(id);
+    }
+    const review = String(calls[1]!.messages.filter(m => m.role === 'user').at(-1)?.content);
+    expect(review).toContain('{"count":2}');
+    expect(review).toContain('{"count":1}');
+    expect(review).toContain('stay_silent');
+    expect(calls[1]!.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'assign_session' }) }));
+    expect((await req('GET', `/api/yuri/assistants/${id}/contact/messages`)).body.messages).toEqual([]);
+  });
+
+  it('runs Host plugin tools through the script API and projects live task dependencies', async () => {
+    let listed: string | undefined;
+    const { gw, req } = await bootHarnessGateway((input, index) => {
+      if (index < 3) {
+        const name = index === 1 ? 'load_tools' : 'list_scheduled_tasks';
+        const args = index === 1 ? { domain: 'yuri.tasks' } : {};
+        return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+          { id: `list_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) } },
+        ] } }] };
+      }
+      listed = String(input.messages.find((message) => message.role === 'tool' && message.name === 'list_scheduled_tasks')?.content);
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+    });
+    const manifest = { id: 'demo.tools', name: 'Demo tools', version: '1.0.0', kind: 'yuri-native' as const };
+    const calls: YuriToolContext[] = [];
+    const read = {
+      name: 'read-item', description: 'Read an item.', inputSchema: { type: 'object' }, sensitive: true as const,
+      execute: (_input: Record<string, unknown>, ctx?: YuriToolContext) => {
+        calls.push(ctx!);
+        return Effect.succeed({ label: 'sample payload' });
+      },
+    };
+    const register = (tools: typeof read[]) => gw.pluginHost.register({ manifest, effect: Effect, tools });
+    await expect(Effect.runPromise(Effect.flip(register([read, read])))).resolves.toMatchObject({ code: 'PLUGIN_TOOL_DUPLICATE' });
+    await expect(Effect.runPromise(Effect.flip(register([{ ...read, name: '__proto__' }])))).resolves.toMatchObject({ code: 'PLUGIN_TOOL_NAME_INVALID' });
+    const run = async (source: string) => (await req('POST', '/api/yuri/scripts/run?wait=1', { source })).body.run;
+    const source = 'const res = await yuri.plugins["demo.tools"]["read-item"]({}); return Object.keys(res);';
+    expect(await run(source)).toMatchObject({ status: 'error', errorCode: 'plugin_unavailable' });
+    await Effect.runPromise(register([read]));
+    const result = await run(source);
+    expect(result).toMatchObject({ status: 'success', result: ['label'], trace: [{ name: 'plugins["demo.tools"]["read-item"]', result: '[redacted]' }] });
+    expect(JSON.stringify(result)).not.toContain('sample payload');
+    expect(calls[0]).toMatchObject({ caller: { kind: 'user' }, runId: result.id, task: null, surface: 'script', signal: expect.any(AbortSignal) });
+    const methods = (await req('GET', '/api/yuri/scripts/api?prefix=plugins')).body.methods;
+    expect(methods).toEqual([expect.objectContaining({ name: 'yuri.plugins["demo.tools"]["read-item"]', description: 'Read an item.', inputSchema: { type: 'object' }, source: 'plugin', remote: false })]);
+    expect((await run('return await yuri.api.describe("plugins");')).result).toEqual(methods);
+    const builtin = (await req('GET', '/api/yuri/scripts/api')).body.methods.filter((method: { source: string }) => method.source === 'builtin');
+    const accessible = (await run(`
+      const walk = (root, name) => Object.entries(root).flatMap(([key, value]) => {
+        if (key === 'plugins') return [];
+        const member = name + '.' + key;
+        return typeof value === 'function' ? [member] : walk(value, member);
+      });
+      return walk(yuri, 'yuri').sort();
+    `)).result;
+    expect(builtin.map((method: { name: string }) => method.name).sort()).toEqual(accessible);
+    expect(await run('return await yuri.plugins["demo.tools"]["read-item"]({target:{}});')).toMatchObject({ status: 'error', errorCode: 'remote_unsupported' });
+    expect(calls).toHaveLength(1);
+    const saved = await req('POST', '/api/yuri/scheduled-tasks', { task: {
+      name: 'Uses a plugin', schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: {
+        kind: 'script', source: `${source}\nawait yuri.mcp.call('unknown', 'read', {}, {});`,
+      },
+    } });
+    expect(saved.status).toBe(201);
+    const id = saved.body.task.id;
+    expect(saved.body.task).not.toHaveProperty('missingDependencies');
+    expect(gw.pluginHost.setToolsEnabled(manifest.id, false)).toBe(true);
+    const missing = [{ kind: 'plugin', pluginId: 'demo.tools', tool: 'read-item' }];
+    expect((await req('GET', `/api/yuri/scheduled-tasks/${id}`)).body.task.missingDependencies).toEqual(missing);
+    expect((await req('GET', '/api/yuri/scheduled-tasks')).body.tasks[0].task.missingDependencies).toEqual(missing);
+    expect((await run(`return (await yuri.tasks.get(${JSON.stringify(id)})).task.missingDependencies;`)).result).toEqual(missing);
+    expect((await run('return (await yuri.tasks.list()).items[0].task.missingDependencies;')).result).toEqual(missing);
+    const assistant = await req('POST', '/api/yuri/assistants', { name: 'Task tester', providerID: 'openai', modelID: 'gpt-5' });
+    const assistantID = assistant.body.assistant?.id ?? assistant.body.id;
+    expect((await req('POST', `/api/yuri/assistants/${assistantID}/messages`, { parts: [{ type: 'text', text: 'List tasks.' }] })).status).toBe(202);
+    await vi.waitFor(() => {
+      expect(listed).toBeDefined();
+      const output = JSON.parse(JSON.parse(listed!).content);
+      expect(output.tasks[0].missingDependencies).toEqual(missing);
+    });
+    expect(await run(source)).toMatchObject({ status: 'error', errorCode: 'plugin_unavailable' });
+    expect((await req('GET', '/api/yuri/scripts/api?prefix=plugins')).body.methods).toEqual([]);
+    expect(gw.pluginHost.setToolsEnabled(manifest.id, true)).toBe(true);
+    expect((await req('GET', `/api/yuri/scheduled-tasks/${id}`)).body.task).not.toHaveProperty('missingDependencies');
+    expect(gw.pluginHost.unregisterTools(manifest.id)).toBe(true);
+    expect(await run(source)).toMatchObject({ status: 'error', errorCode: 'plugin_unavailable' });
+  });
+
+  it('passes assistant identity and signal to a real Host plugin and cancels an in-flight script plugin', async () => {
+    let assistantContext: YuriToolContext | undefined;
+    let scriptContext: YuriToolContext | undefined;
+    const { gw, req } = await bootHarnessGateway((input, index) => {
+      if (index === 1) {
+        expect(input.tools?.some((tool) => (tool.function as { name?: string }).name === 'demo_read')).toBe(true);
+        return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+          { id: 'plugin_call_1', type: 'function', function: { name: 'demo_read', arguments: '{}' } },
+        ] } }] };
+      }
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+    });
+    await Effect.runPromise(gw.pluginHost.register({ manifest: { id: 'demo', name: 'Demo tools', version: '1.0.0', kind: 'yuri-native' }, effect: Effect, tools: [
+      { name: 'demo_read', description: 'Read a record.', execute: (_input, ctx) => {
+        assistantContext = ctx;
+        return Effect.succeed({ done: true });
+      } },
+      { name: 'wait', description: 'Wait until cancelled.', execute: (_input, ctx) => {
+        scriptContext = ctx;
+        return Effect.never;
+      } },
+    ] }));
+    const created = await req('POST', '/api/yuri/assistants', { name: 'Plugin tester', providerID: 'openai', modelID: 'gpt-5' });
+    const assistantID = created.body.assistant?.id ?? created.body.id;
+    expect((await req('POST', `/api/yuri/assistants/${assistantID}/messages`, { parts: [{ type: 'text', text: 'Use the tool.' }] })).status).toBe(202);
+    await vi.waitFor(() => expect(assistantContext).toMatchObject({ caller: { kind: 'assistant', assistantID }, surface: 'assistant', signal: expect.any(AbortSignal) }));
+    const started = await req('POST', '/api/yuri/scripts/run', { source: 'await yuri.plugins.demo.wait({});' });
+    const runId = started.body.run.id;
+    await vi.waitFor(() => expect(scriptContext?.runId).toBe(runId));
+    expect((await req('POST', `/api/yuri/scripts/runs/${runId}/cancel`)).body.cancelled).toBe(true);
+    await vi.waitFor(async () => expect((await req('GET', `/api/yuri/scripts/runs/${runId}`)).body.run.status).toBe('cancelled'));
+    expect(scriptContext?.signal.aborted).toBe(true);
+  });
+
   it('emits yuri:contact-turn-start / bubble-delta / contact-turn-end, supports notify_user + multi-bubble, and never creates OpenCode sessions', async () => {
     const { gw, req } = await bootHarnessGateway(async (input, callIndex) => {
       if (callIndex === 1) {
@@ -312,7 +521,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     ).toBe(true);
   });
 
-  it('triggers read-only background continuation with stay_silent support when a watched worker session settles', async () => {
+  it('keeps normal tools and stay_silent when a watched worker session settles', async () => {
     let reviewToolsSawBash = false;
     const { gw, req } = await bootHarnessGateway(async (input) => {
       const toolNames = (input.tools ?? []).map((t: any) => t?.function?.name);
@@ -374,8 +583,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     );
     await Effect.runPromise(Fiber.interrupt(subFiber));
 
-    // Read-only continuation must strip coding tools and stay silent without writing extra bubbles
-    expect(reviewToolsSawBash).toBe(false);
+    expect(reviewToolsSawBash).toBe(true);
     const msgs = await req('GET', `/api/yuri/assistants/${id}/contact/messages`);
     expect((msgs.body.messages as Array<{ role: string }>).length).toBe(1); // Only the original card
   });
@@ -780,10 +988,14 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(listRes.body.assistants).toHaveLength(1);
     expect(listRes.body.assistants[0]).toMatchObject({
       name: 'Yuri',
+      pinnedAt: expect.any(Number),
+      avatarSeed: expect.stringMatching(/^yuri-avatar:v1:round:capsule:[a-z]+:neutral:1:/),
       providerID: 'openai',
       modelID: 'gpt-5',
     });
     const yuriId = listRes.body.assistants[0].id as string;
+    const snapshot = await req('GET', '/api/yuri/assistants/snapshot');
+    expect(snapshot.body.assistants[0].avatarSeed).toBe(listRes.body.assistants[0].avatarSeed);
 
     // Capability exposes serverInstanceID and archiveMetadataAvailable
     const capRes = await req('GET', '/api/yuri/assistants/capability');
@@ -1114,12 +1326,12 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(listedTasksRaw).toContain(createdTaskID);
     const updatedInner = JSON.parse((JSON.parse(updatedTaskRaw) as { content?: string }).content ?? '{}') as {
       updated?: boolean;
-      task?: { enabled?: boolean; promptPreview?: string; schedule?: { kind?: string; times?: string[] } };
+      task?: { enabled?: boolean; kind?: string; sourcePreview?: string; schedule?: { kind?: string; times?: string[] } };
     };
     expect(updatedInner.updated).toBe(true);
     expect(updatedInner.task?.enabled).toBe(false);
     expect(updatedInner.task?.schedule).toMatchObject({ kind: 'daily', times: ['10:30'] });
-    expect(updatedInner.task?.promptPreview).toContain('Check CI status v2');
+    expect(updatedInner.task).toMatchObject({ kind: 'script', sourcePreview: expect.stringContaining('const model') });
 
     const msgs = await req('GET', `/api/yuri/assistants/${id}/contact/messages`);
     const cards = (msgs.body.messages as Array<{ parts: Array<Record<string, unknown>> }>).flatMap((m) =>
@@ -1128,6 +1340,139 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]!.taskID).toBe(createdTaskID);
     expect(cards[0]!.projectID).toBe('prj_sched');
+  });
+
+  it('schedule_task script form -> list_scheduled_tasks / update_scheduled_task show kind=script with a source preview', async () => {
+    const toolCall = (id: string, name: string, args: unknown): CleanLlmCompletionResponse => ({
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }],
+    });
+    const toolText = (input: CleanLlmCompletionInput, name: string) => {
+      const msg = input.messages.find((m) => m.role === 'tool' && m.name === name);
+      const outer = JSON.parse(String(msg?.content ?? '{}')) as { content?: string };
+      return String(outer.content ?? '');
+    };
+    let taskID = '';
+    let created = '';
+    let listed = '';
+    let updated = '';
+    const { gw, workspaceDir, req } = await bootHarnessGateway(async (input, callIndex) => {
+      if (callIndex === 1) return toolCall('c1', 'load_tools', { domain: 'yuri.tasks' });
+      if (callIndex === 2) {
+        return toolCall('c2', 'schedule_task', {
+          name: 'Script Digest', script: '// nightly check\nreturn { ok: true };', kind: 'daily', time: '09:00', timezone: 'Asia/Shanghai', projectPath: workspaceDir,
+        });
+      }
+      if (callIndex === 3) {
+        created = toolText(input, 'schedule_task');
+        taskID = (JSON.parse(created) as { reference?: { taskID?: string } }).reference?.taskID ?? '';
+        return toolCall('c3', 'list_scheduled_tasks', { query: 'nightly' });
+      }
+      if (callIndex === 4) {
+        listed = toolText(input, 'list_scheduled_tasks');
+        return toolCall('c4', 'update_scheduled_task', { projectID: 'prj_sched', taskID, script: 'return 2;' });
+      }
+      if (callIndex === 5) {
+        updated = toolText(input, 'update_scheduled_task');
+        return toolCall('c5', 'run_script', { source: 'return 1' });
+      }
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '完成。' } }] };
+    });
+    await req('PUT', '/api/config/settings', { projects: [{ id: 'prj_sched', path: workspaceDir, label: 'Sched Repo' }] });
+    const bot = await req('POST', '/api/yuri/assistants', { name: 'Script Bot', providerID: 'openai', modelID: 'gpt-5' });
+    const id = bot.body.id as string;
+    await req('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'm_script_1', text: '建一个脚本定时任务' });
+    await gw.assistants.assistants.whenSettled(id);
+
+    expect(taskID).toBeTruthy();
+    expect(JSON.parse(created).task).toMatchObject({ kind: 'script', sourcePreview: '// nightly check…' });
+    const listedTask = (JSON.parse(listed) as { tasks: Array<Record<string, unknown>> }).tasks.find((t) => t.id === taskID);
+    expect(listedTask).toMatchObject({ kind: 'script', sourcePreview: '// nightly check…' });
+    expect(listedTask).not.toHaveProperty('promptPreview');
+    expect(JSON.parse(updated).task).toMatchObject({ kind: 'script', sourcePreview: 'return 2;' });
+  });
+
+  it('schedule_task script without a project creates a global task owned by the assistant: list, scope, update and result report all work', async () => {
+    const toolCall = (id: string, name: string, args: unknown): CleanLlmCompletionResponse => ({
+      choices: [{ index: 0, finish_reason: 'tool_calls', message: { role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] } }],
+    });
+    const lastToolText = (input: CleanLlmCompletionInput, name: string) => {
+      const msgs = input.messages.filter((m) => m.role === 'tool' && m.name === name);
+      const outer = JSON.parse(String(msgs[msgs.length - 1]?.content ?? '{}')) as { content?: string };
+      return String(outer.content ?? '');
+    };
+    let taskID = '';
+    const seen: Record<string, string> = {};
+    const { gw, workspaceDir, req } = await bootHarnessGateway(async (input, callIndex) => {
+      if (callIndex === 1) return toolCall('c1', 'load_tools', { domain: 'yuri.tasks' });
+      if (callIndex === 2) return toolCall('c2', 'schedule_task', { name: 'Global Probe', script: '// global\nreturn 1;', kind: 'daily', time: '08:00', timezone: 'UTC' });
+      if (callIndex === 3) {
+        seen.created = lastToolText(input, 'schedule_task');
+        taskID = (JSON.parse(seen.created) as { task?: { id?: string } }).task?.id ?? '';
+        return toolCall('c3', 'list_scheduled_tasks', {});
+      }
+      if (callIndex === 4) {
+        seen.listedAll = lastToolText(input, 'list_scheduled_tasks');
+        return toolCall('c4', 'list_scheduled_tasks', { projectPath: workspaceDir });
+      }
+      if (callIndex === 5) {
+        seen.listedScoped = lastToolText(input, 'list_scheduled_tasks');
+        return toolCall('c5', 'update_scheduled_task', { projectID: '', taskID, script: 'return 2;' });
+      }
+      if (callIndex === 6) {
+        seen.updated = lastToolText(input, 'update_scheduled_task');
+        return toolCall('c6', 'reference_resource', { cardType: 'schedule', taskID, projectID: '' });
+      }
+      if (callIndex === 7) {
+        seen.referenced = lastToolText(input, 'reference_resource');
+        return toolCall('c7', 'schedule_task', { name: 'Needs project', prompt: 'do it', projectPath: '/nonexistent/project' });
+      }
+      return { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '完成。' } }] };
+    });
+    await req('PUT', '/api/config/settings', { projects: [{ id: 'prj_sched', path: workspaceDir, label: 'Sched Repo' }] });
+    const bot = await req('POST', '/api/yuri/assistants', { name: 'Global Bot', providerID: 'openai', modelID: 'gpt-5' });
+    const id = bot.body.id as string;
+    await req('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'm_global_1', text: '建一个全局脚本任务' });
+    await gw.assistants.assistants.whenSettled(id);
+
+    expect(taskID).toBeTruthy();
+    const created = JSON.parse(seen.created) as Record<string, any>;
+    expect(created.task).toMatchObject({ projectID: '', scope: 'global', kind: 'script' });
+    expect(created.reference).toEqual({ cardType: 'schedule', taskID, projectID: '' });
+    expect(created.guidance).toContain('projectID ""');
+
+    const listedAll = (JSON.parse(seen.listedAll) as { tasks: Array<Record<string, unknown>> }).tasks;
+    expect(listedAll.find((t) => t.id === taskID)).toMatchObject({ projectID: '', scope: 'global', kind: 'script' });
+    const listedScoped = (JSON.parse(seen.listedScoped) as { tasks: Array<Record<string, unknown>> }).tasks;
+    expect(listedScoped.some((t) => t.id === taskID)).toBe(false);
+
+    expect(JSON.parse(seen.updated).task).toMatchObject({ id: taskID, projectID: '', sourcePreview: 'return 2;' });
+
+    const links = gw.assistants.assistants.listScheduledTaskLinks(id);
+    expect(links).toEqual([expect.objectContaining({ projectID: '', taskID })]);
+    const reported = await gw.assistants.assistants.reportScheduledTaskResult({
+      id: 'run_global_1', projectId: '', taskId: taskID, taskName: 'Global Probe', status: 'success', error: null, prompt: null,
+    });
+    expect(reported).toBe(true);
+    await gw.assistants.assistants.whenSettled(id);
+
+    const route = await req('GET', `/api/yuri/assistants/${id}/scheduled-tasks`);
+    expect(route.body.tasks[0]).toMatchObject({ projectID: '', taskID, task: { id: taskID } });
+
+    const msgs = await req('GET', `/api/yuri/assistants/${id}/contact/messages`);
+    const cards = (msgs.body.messages as Array<{ parts: Array<Record<string, unknown>> }>).flatMap((m) =>
+      m.parts.filter((p) => p.type === 'card' && p.cardType === 'schedule'),
+    );
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ taskID, projectID: '', name: 'Global Probe' });
+
+    const deleted = await req('DELETE', `/api/yuri/scheduled-tasks/${taskID}`);
+    expect(deleted.status).toBe(200);
+    expect(gw.assistants.assistants.listScheduledTaskLinks(id)).toEqual([]);
+    expect(
+      await gw.assistants.assistants.reportScheduledTaskResult({
+        id: 'run_global_2', projectId: '', taskId: taskID, taskName: 'Global Probe', status: 'success', error: null, prompt: null,
+      }),
+    ).toBe(false);
   });
 
   it('Round 2 P1-1: remote yuri:host-event with target triple settles remote session watch and updates card status', async () => {
@@ -1264,7 +1609,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     expect(titleCall).toBeDefined();
   });
 
-  it('P0-1 full-stack: listening gateway injects bound projects.mjs helper into assistant system prompt and serves /api/yuri/session-skills/projects', async () => {
+  it('P0-1 full-stack: assistant loads the shared Yuri skill and executes the bound project helper from its tool result', async () => {
     const { exec } = await import('node:child_process');
     const { promisify } = await import('node:util');
     const execAsync = promisify(exec);
@@ -1273,7 +1618,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     const e2eWorkspace = path.join(e2eRoot, 'workspace');
     fs.mkdirSync(e2eWorkspace, { recursive: true });
 
-    let capturedSystemPrompt = '';
+    let skillOutput = '';
     const gw = await startGatewayServer({
       listen: true,
       port: 0,
@@ -1298,8 +1643,15 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
           choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
         }),
         createChatCompletion: async (input) => {
-          const sys = input.messages.find((m) => m.role === 'system');
-          capturedSystemPrompt = typeof sys?.content === 'string' ? sys.content : '';
+          const loaded = input.messages.find((m) => m.role === 'tool' && m.name === 'skill');
+          if (!loaded) {
+            expect(input.tools?.find((tool) => (tool.function as { name: string }).name === 'skill')).toBeDefined();
+            expect(String(input.messages.find((m) => m.role === 'system')?.content)).not.toContain('projects.mjs');
+            return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+              { id: 'call_yuri_skill', type: 'function', function: { name: 'skill', arguments: '{"id":"yuri"}' } },
+            ] } }] };
+          }
+          skillOutput = (JSON.parse(String(loaded.content)) as { content: string }).content;
           return {
             choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'bound-ok' } }],
           };
@@ -1330,12 +1682,12 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
       expect(sendRes.status).toBe(202);
 
       await vi.waitFor(() => {
-        expect(capturedSystemPrompt).toContain('projects.mjs');
+        expect(skillOutput).toContain('<skill_content name="yuri">');
       }, { timeout: 5_000 });
 
-      expect(capturedSystemPrompt).not.toContain('This contact has no bound project helper');
-      // Extract the exact bound describe command injected into the assistant's system prompt
-      const match = capturedSystemPrompt.match(/ELECTRON_RUN_AS_NODE=1 [^\n]+projects\.mjs' '[^']+' 'describe'/);
+      expect(skillOutput).toContain('references/scheduled-tasks.md');
+      // Extract the exact bound describe command returned by the skill tool.
+      const match = skillOutput.match(/ELECTRON_RUN_AS_NODE=1 [^\n]+projects\.mjs' '[^']+' 'describe'/);
       expect(match?.[0]).toBeTruthy();
 
       const { stdout } = await execAsync(match![0], { timeout: 10_000 });

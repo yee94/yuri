@@ -370,4 +370,72 @@ describe('reply footprint for a reader away from the latest end', () => {
     expect(desktopChat).toContain('replyMotion.dragStart()');
     expect(desktopChat).toContain('replyMotion.dragEnd()');
   });
+
+  it('keeps bindings warm under retainBindings and skips zeroing rows that never moved', () => {
+    let retainBindings = true;
+    const positions = new Map([['reply', 0]]);
+    const created: Array<() => unknown> = [];
+    let listener: (() => void) | undefined;
+    const signal = <T,>(initial: T) => {
+      let value = initial;
+      const subscribers = new Set<() => void>();
+      const read = () => { if (listener) subscribers.add(listener); return value; };
+      created.push(read);
+      return Object.assign(read, {
+        set(next: T) { if (Object.is(value, next)) return; value = next; for (const run of [...subscribers]) run(); },
+      });
+    };
+    const untracked = <T,>(read: () => T) => { const saved = listener; listener = undefined; try { return read(); } finally { listener = saved; } };
+    const effect = (apply: () => void) => {
+      const run = () => { const saved = listener; listener = run; try { apply(); } finally { listener = saved; } };
+      run();
+    };
+    const localExports: Partial<typeof import('./session-reply-motion')> = {};
+    const setSpy = vi.fn();
+    const setOffsetSpy = vi.fn();
+    runInNewContext(compiled, {
+      exports: localExports,
+      requestAnimationFrame: (callback: FrameRequestCallback) => requestAnimationFrame(callback),
+      cancelAnimationFrame: (id: number) => cancelAnimationFrame(id),
+      require(id: string) {
+        if (id === 'nsh') return {
+          ...native,
+          signal,
+          untracked,
+          effect,
+          createAnimatedValue: () => ({
+            getValue: async () => 0,
+            set: setSpy,
+            setOffset: setOffsetSpy,
+            spring: vi.fn(async () => {}),
+            stop: async () => {},
+          }),
+        };
+        if (id === './send-flight-plan') return { bottomScrollDelta };
+        throw new Error(`Unexpected import ${id}`);
+      },
+    });
+
+    const active = signal(true);
+    const motion = localExports.createSessionReplyMotion!(
+      () => active(),
+      key => positions.get(key),
+      undefined,
+      undefined,
+      () => retainBindings,
+    );
+    motion.register('reply');
+    expect(motion.bindable()).toBe(true);
+
+    // Going inactive while retainBindings stays true keeps bindable() true and triggers cancel(),
+    // which skips setOffset(0)/set(0) for rows that never moved.
+    active.set(false);
+    expect(motion.active()).toBe(false);
+    expect(motion.bindable()).toBe(true);
+    expect(setOffsetSpy).not.toHaveBeenCalled();
+    expect(setSpy).not.toHaveBeenCalled();
+
+    retainBindings = false;
+    expect(motion.bindable()).toBe(false);
+  });
 });

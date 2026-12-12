@@ -1,3 +1,4 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   cleanup,
   Clipboard,
@@ -27,8 +28,10 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeConversationMessageText, NativeMessageText } from './message-text';
 import type { ChatTarget } from './model';
+import { parseLoopbackHttpUrl } from './desktop-browser-url';
+import { useDesktopWindowActions } from './desktop-state';
 import { app } from './state';
-import { nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
+import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { formatAbsoluteMessageTimestamp } from './transcript-time-core';
 import { NativeTurnMetrics } from './transcript-tools-turn';
 import {
@@ -126,7 +129,7 @@ function DesktopBtwTurnRow(props: {
             selectable
             links={props.onOpenLink ? 'report' : 'open'}
             onLinkPress={e => props.onOpenLink?.(e.url)}
-            style={nativeChatTextStyle('markdown')}
+            style={nativeAssistantMarkdownTextStyle()}
             styles={nativeTranscriptMarkdownStyles('assistant')}
             codeBlockActions={[{ id: 'copy' }]}
           />
@@ -210,6 +213,7 @@ export function DesktopBtwTabContent(props: {
   active: () => boolean;
   onOpenFile?: (path: string, directory: string) => void;
 }) {
+  const { desktopOpenBrowserTab, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const win = useDesktopWindowState();
   let scrollRef: ScrollRef | undefined;
@@ -275,6 +279,7 @@ export function DesktopBtwTabContent(props: {
 
   effect(() => {
     if (!props.active() || !inputFocused() || pending()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     cleanup(
       keymap.bind(
         'mod+enter',
@@ -301,11 +306,23 @@ export function DesktopBtwTabContent(props: {
   const handleOpenLink = (href: string) => {
     const scope = untracked(app.runtimeScope);
     if (!scope) return;
+    const activeRemote = untracked(desktopState.activeChat)?.remote;
+    const loopback = parseLoopbackHttpUrl(href);
+    if (loopback) {
+      desktopOpenBrowserTab(
+        props.tab.directory,
+        t('contextPanel.mode.browser'),
+        loopback.href,
+        activeRemote,
+      );
+      return;
+    }
     const target: ChatTarget = {
       kind: 'session',
       id: props.tab.sessionId,
       title: props.tab.title,
       directory: props.tab.directory,
+      ...(activeRemote ? { remote: activeRemote } : {}),
     };
     const link = nativeMarkdownLink(href, target, scope.hostID, app.connection()?.url);
     if (link?.kind === 'external') void openUrl(link.href).catch(() => {});

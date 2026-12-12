@@ -1,4 +1,5 @@
-import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { cleanup, computed, effect, keymap, platform, Scroll, signal, Text, untracked, View, type InputRef, type ScrollRef, type ViewRef } from 'nsh';
 import { Button, Input, Tab, Tabs } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -8,19 +9,22 @@ import { SETTINGS_ENTRIES } from './settings-entries';
 import { settingsSearchItems } from './settings-search-core';
 import { app, loadConnections, refresh, sessionIndexCheckouts } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
-import { openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
 import { list, nameOf, record, text, unwrap, type Project, type Session } from './model';
 import { createProjectDirectoryController, projectDirectoryLocation } from './projects-directory';
 import { createRemoteProjectsList } from './projects-remote-list';
 import {
   mergeSearchConversations,
+  mergeUniqueSearchMessages,
+  mergeUniqueSearchSessions,
   searchFilesFrom,
   searchMessagesFrom,
-  searchSessionsFrom,
+  searchSessionsPageFrom,
   type SearchFile,
   type SearchMessage,
   type SearchSession,
 } from './projects-search-core';
+import { recentSearches } from './search-recents';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import {
   rankCommandPaletteResults,
@@ -35,21 +39,8 @@ import {
 } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import type { RemoteHost } from '../ui/src/lib/remote-projects/types';
 import {
-  desktopOpenContextTab,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenRightSidebar,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopOpenSetupTour,
-  desktopOpenShortcutsHelp,
-  desktopResetZoom,
-  desktopState,
-  desktopToggleBottomTerminal,
-  desktopToggleContextPanel,
-  desktopToggleSidebar,
-  desktopZoomIn,
-  desktopZoomOut,
+  resolveDesktopPluginIcon,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -85,6 +76,7 @@ import {
   desktopShortcutOverrides,
   formatDesktopShortcutDisplay,
   getEffectiveDesktopShortcutCombo,
+  guiPluginShortcutToDesktopAction,
 } from './desktop-shortcut-registry';
 
 type PaletteCategory = 'all' | 'sessions' | 'files' | 'projects' | 'commands' | 'settings';
@@ -416,7 +408,24 @@ const desktopCommandPaletteConnectionKey = () => {
   return conn ? `${conn.id}:${conn.url}:${conn.authorizationID ?? ''}` : '';
 };
 
+/** The last query, filter and settled results of the palette, restored on reopen for the same connection. */
+type RetainedPaletteSearch = {
+  connectionKey: string;
+  queryText: string;
+  category: PaletteCategory;
+  settledTerm: string;
+  serverSessions: SearchSession[];
+  contentMessages: SearchMessage[];
+  fileHits: SearchFile[];
+  remoteHits: Awaited<ReturnType<ReturnType<typeof createRemoteProjectsList>['search']>>;
+  globalSessionsCursor: string | null;
+  focusSessionsCursor: string | null;
+  focusSessionsDir: string | null;
+};
+let retainedPaletteSearch: RetainedPaletteSearch | null = null;
+
 export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void }) {
+  const { desktopState } = useDesktopWindowActions();
   return (
     <DesktopModalOverlay
       testID="desktop-command-palette"
@@ -436,6 +445,24 @@ export function DesktopCommandPalette(props?: { onOpenDraftMiniChat?: () => void
 }
 
 function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) {
+  const {
+    desktopOpenContextTab,
+    desktopOpenMainTab,
+    desktopOpenNewSession,
+    desktopOpenPluginPage,
+    desktopOpenRightSidebar,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopOpenSetupTour,
+    desktopOpenShortcutsHelp,
+    desktopResetZoom,
+    desktopState,
+    desktopToggleBottomTerminal,
+    desktopToggleContextPanel,
+    desktopToggleSidebar,
+    desktopZoomIn,
+    desktopZoomOut,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({
     active: () => desktopState.commandPaletteOpen(),
@@ -460,6 +487,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   const remotePending = signal(false);
   const domainErrors = signal<Partial<Record<SearchDomain, string>>>({});
   const expandedGroups = signal<PaletteGroup[]>([]);
+  const globalSessionsCursor = signal<string | null>(null);
+  const focusSessionsCursor = signal<string | null>(null);
+  const focusSessionsDir = signal<string | null>(null);
+  const loadingMoreSessions = signal(false);
   const canonicalRoots = signal<ReadonlyMap<string, string>>(new Map());
   let canonicalFetched = false;
   let canonicalInFlight = false;
@@ -468,6 +499,9 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let searchRev = 0;
   let remoteRev = 0;
+  let revalidateRetained = false;
+  let paletteInput: InputRef | undefined;
+  let selectRetainedQuery = 0;
 
   const focusDirectory = computed(() =>
     resolveDesktopCommandPaletteFocusDirectory({
@@ -499,6 +533,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     remotePending.set(false);
     domainErrors.set({});
     expandedGroups.set([]);
+    globalSessionsCursor.set(null);
+    focusSessionsCursor.set(null);
+    focusSessionsDir.set(null);
+    loadingMoreSessions.set(false);
   }
 
   async function runBackendSearch(rawQuery: string) {
@@ -515,6 +553,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       pendingDomains.set([]);
       remotePending.set(false);
       domainErrors.set({});
+      globalSessionsCursor.set(null);
+      focusSessionsCursor.set(null);
+      focusSessionsDir.set(null);
+      loadingMoreSessions.set(false);
       return;
     }
     const op = lane.capture();
@@ -527,6 +569,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       fileHits.set([]);
       remoteHits.set([]);
     }
+    globalSessionsCursor.set(null);
+    focusSessionsCursor.set(null);
+    focusSessionsDir.set(dir ?? null);
+    loadingMoreSessions.set(false);
     settledTerm.set(query);
     domainErrors.set({});
     const domains: SearchDomain[] = dir ? ['sessions', 'messages', 'files'] : ['sessions', 'messages'];
@@ -564,16 +610,57 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 
     await Promise.all([
       settleDomain('sessions', async () => {
-        const res = searchSessionsFrom(
+        // Global title search intentionally includes archived sessions (only excludes system/scheduled tasks).
+        const page = searchSessionsPageFrom(
           await op.request(`/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`),
+          30,
         );
-        if (isValid()) serverSessions.set(res);
+        if (!isValid()) return;
+        let combined = page.sessions;
+        let nextFocusCursor: string | null = null;
+        // Only issue a focused directory lookup when the global top-30 was truncated so older
+        // sessions in the active worktree cannot be crowded out by newer global matches.
+        if (dir && page.hasMore) {
+          try {
+            const focusPage = searchSessionsPageFrom(
+              await op.request(
+                `/api/session?directory=${encodeURIComponent(dir)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}`,
+              ),
+              30,
+            );
+            if (!isValid()) return;
+            combined = mergeUniqueSearchSessions(combined, focusPage.sessions);
+            nextFocusCursor = focusPage.nextCursor;
+          } catch {
+            // Preserve authoritative global results if the focused supplement fails.
+          }
+        }
+        if (isValid()) {
+          serverSessions.set(combined);
+          globalSessionsCursor.set(page.nextCursor);
+          focusSessionsCursor.set(nextFocusCursor);
+        }
       }),
       settleDomain('messages', async () => {
-        const res = searchMessagesFrom(
+        const hits = searchMessagesFrom(
           await op.request(`/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30`),
         );
-        if (isValid()) contentMessages.set(res);
+        if (!isValid()) return;
+        let combined = hits;
+        if (dir && hits.length >= 30) {
+          try {
+            const focusHits = searchMessagesFrom(
+              await op.request(
+                `/api/yuri/content-search?q=${encodeURIComponent(query)}&limit=30&directory=${encodeURIComponent(dir)}`,
+              ),
+            );
+            if (!isValid()) return;
+            combined = mergeUniqueSearchMessages(combined, focusHits);
+          } catch {
+            // Preserve authoritative global hits if the focused supplement fails.
+          }
+        }
+        if (isValid()) contentMessages.set(combined);
       }),
       dir
         ? settleDomain('files', async () => {
@@ -588,6 +675,37 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         : Promise.resolve(),
       remoteTask,
     ]);
+  }
+
+  async function loadMoreServerSessions() {
+    if (untracked(loadingMoreSessions)) return;
+    const query = untracked(settledTerm);
+    if (!query || !desktopState.commandPaletteOpen() || !lane.current()) return;
+    const focusCur = untracked(focusSessionsCursor);
+    const globalCur = untracked(globalSessionsCursor);
+    const dir = untracked(focusSessionsDir);
+    if (!focusCur && !globalCur) return;
+    const op = lane.capture();
+    const seq = searchRev;
+    const isValid = () => desktopState.commandPaletteOpen() && op.current() && seq === searchRev;
+    loadingMoreSessions.set(true);
+    try {
+      const useFocus = Boolean(focusCur && dir);
+      const cursor = useFocus ? focusCur! : globalCur!;
+      const path = useFocus
+        ? `/api/session?directory=${encodeURIComponent(dir!)}&parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`
+        : `/api/session?parentID=null&limit=30&order=desc&search=${encodeURIComponent(query)}&cursor=${encodeURIComponent(cursor)}`;
+      const page = searchSessionsPageFrom(await op.request(path), 30);
+      if (!isValid()) return;
+      const nextCursor = page.nextCursor && page.nextCursor !== cursor ? page.nextCursor : null;
+      serverSessions.set(mergeUniqueSearchSessions(untracked(serverSessions), page.sessions));
+      if (useFocus) focusSessionsCursor.set(nextCursor);
+      else globalSessionsCursor.set(nextCursor);
+    } catch {
+      // Keep existing results and cursors intact so the user can retry.
+    } finally {
+      if (seq === searchRev) loadingMoreSessions.set(false);
+    }
   }
 
   function scheduleBackendSearch(value: string) {
@@ -649,7 +767,8 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
           });
       }
       const q = palette.queryText().trim();
-      if (q && settledTerm() !== q && searchTimer === undefined) {
+      if (q && (settledTerm() !== q || revalidateRetained) && searchTimer === undefined) {
+        revalidateRetained = false;
         void runBackendSearch(q);
       }
     });
@@ -790,6 +909,15 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         run: () => desktopOpenMainTab('usage'),
       },
       {
+        id: 'cmd:open-archived-sessions',
+        category: 'commands',
+        title: t('settings.yuri.archivedSessions.actions.view'),
+        subtitle: t('settings.page.commands.title'),
+        keywords: 'archived archive sessions history restore unarchive 查看已归档 归档 已归档会话 历史 恢复 取消归档',
+        icon: 'archive',
+        run: () => desktopOpenSettings({ page: 'archived-sessions' }),
+      },
+      {
         id: 'cmd:toggle-theme',
         category: 'commands',
         title: t('helpDialog.item.cycleTheme'),
@@ -840,6 +968,27 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       },
     ];
 
+    const pluginShortcuts = desktopState.guiPluginShortcuts();
+    const shortcutByPageKey = new Map<string, string>();
+    for (const shortcut of pluginShortcuts) {
+      if (!shortcut.pageKey || shortcutByPageKey.has(shortcut.pageKey)) continue;
+      const combo = getEffectiveDesktopShortcutCombo(guiPluginShortcutToDesktopAction(shortcut), overrides);
+      const display = formatDesktopShortcutDisplay(combo);
+      if (display) shortcutByPageKey.set(shortcut.pageKey, display);
+    }
+    for (const page of desktopState.guiPluginPages()) {
+      commands.push({
+        id: `cmd:plugin-page:${page.key}`,
+        category: 'commands',
+        title: page.title,
+        subtitle: t('settings.page.plugins.title'),
+        keywords: `${page.pluginId} ${page.title} plugin 插件`,
+        shortcut: shortcutByPageKey.get(page.key),
+        icon: resolveDesktopPluginIcon(page.icon),
+        run: () => desktopOpenPluginPage(page.key),
+      });
+    }
+
     const pageKeywords = new Map<string, string[]>();
     const pageMeta = new Map<string, { title: string; icon: Parameters<typeof Icon>[0]['name'] }>();
     for (const item of settingsSearchItems) {
@@ -851,14 +1000,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     const settings: PaletteItem[] = [];
     const seenSettingTitles = new Set<string>();
     for (const entry of SETTINGS_ENTRIES) {
-      if (
-        entry.page === 'usage-insights' ||
-        entry.page === 'instances' ||
-        entry.group === 'connection'
-      ) {
-        continue;
-      }
-      const title = t(entry.title);
+      const title = t(entry.page === 'instances' ? 'settings.page.remoteInstances.title' : entry.title);
       seenSettingTitles.add(title.toLowerCase());
       pageMeta.set(entry.page, { title, icon: entry.icon });
       const extraKeywords = pageKeywords.get(entry.page)?.join(' ') ?? '';
@@ -867,11 +1009,11 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         category: 'settings',
         title,
         subtitle: t('settings.view.home.title'),
-        keywords: `${entry.page} ${extraKeywords}`.trim(),
+        keywords: `${entry.page} ${entry.page === 'instances' ? 'remote instances hosts ssh server connection 远程 实例 主机 服务器 连接' : ''} ${extraKeywords}`.trim(),
         icon: entry.icon,
         run: () => desktopOpenSettings({ page: entry.page }),
       });
-      if (entry.page === 'summary-ai') {
+      if (entry.page === 'general') {
         const shortcutsTitle = t('settings.page.shortcuts.title');
         seenSettingTitles.add(shortcutsTitle.toLowerCase());
         settings.push({
@@ -883,19 +1025,6 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
           shortcut: shortcutLabelFor('open_help'),
           icon: 'keyboard',
           run: () => desktopOpenShortcutsHelp(true),
-        });
-      }
-      if (entry.page === 'git') {
-        const remoteTitle = t('settings.page.remoteInstances.title');
-        seenSettingTitles.add(remoteTitle.toLowerCase());
-        settings.push({
-          id: 'settings:instances',
-          category: 'settings',
-          title: remoteTitle,
-          subtitle: t('settings.view.home.title'),
-          keywords: 'remote instances hosts ssh server connection 远程 实例 主机 服务器 连接',
-          icon: 'server',
-          run: () => desktopOpenSettings({ page: 'instances' }),
         });
       }
     }
@@ -1200,6 +1329,10 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
       result.push(item);
     }
 
+    const hasMoreServerSessions =
+      settledTerm() === palette.queryText().trim() &&
+      Boolean(focusSessionsCursor() || globalSessionsCursor());
+
     if (cat === 'all') {
       const labels = categoryLabels();
       for (const [group, total] of totalByGroup.entries()) {
@@ -1220,8 +1353,34 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
               }
             },
           });
+        } else if (group === 'sessions' && hasMoreServerSessions) {
+          result.push({
+            id: 'more:sessions-server',
+            category: 'sessions',
+            title: loadingMoreSessions() ? t('common.loading') : t('sessions.sidebar.group.showMore'),
+            subtitle: labels.sessions,
+            icon: 'arrow-down',
+            isMore: true,
+            keepOpen: true,
+            run: () => {
+              void loadMoreServerSessions();
+            },
+          });
         }
       }
+    } else if (cat === 'sessions' && hasMoreServerSessions) {
+      result.push({
+        id: 'more:sessions-server',
+        category: 'sessions',
+        title: loadingMoreSessions() ? t('common.loading') : t('sessions.sidebar.group.showMore'),
+        subtitle: categoryLabels().sessions,
+        icon: 'arrow-down',
+        isMore: true,
+        keepOpen: true,
+        run: () => {
+          void loadMoreServerSessions();
+        },
+      });
     }
     return result;
   });
@@ -1253,20 +1412,65 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
   effect(() => {
     if (desktopState.commandPaletteOpen()) {
       untracked(() => {
+        const retained =
+          retainedPaletteSearch?.connectionKey === desktopCommandPaletteConnectionKey() ? retainedPaletteSearch : null;
         resetRemoteSearchState();
+        if (retained) {
+          // Show the previous results at once, then revalidate them once the scope lane is ready.
+          settledTerm.set(retained.settledTerm);
+          serverSessions.set(retained.serverSessions);
+          contentMessages.set(retained.contentMessages);
+          fileHits.set(retained.fileHits);
+          remoteHits.set(retained.remoteHits);
+          globalSessionsCursor.set(retained.globalSessionsCursor);
+          focusSessionsCursor.set(retained.focusSessionsCursor);
+          focusSessionsDir.set(retained.focusSessionsDir);
+        }
         setPalette({
-          queryText: '',
-          category: 'all',
+          queryText: retained?.queryText ?? '',
+          category: retained?.category ?? 'all',
           selectedIndex: 0,
         });
         listScrollY = 0;
         listScrollRef?.scrollTo({ y: 0, animated: false });
+        const q = retained?.queryText.trim() ?? '';
+        revalidateRetained = Boolean(q);
+        // Typing after reopening replaces the restored query, as in Spotlight.
+        selectRetainedQuery = retained?.queryText.length ?? 0;
+        if (selectRetainedQuery && paletteInput) {
+          paletteInput.setSelection(0, selectRetainedQuery);
+          selectRetainedQuery = 0;
+        }
+        if (q && lane.current()) {
+          revalidateRetained = false;
+          void runBackendSearch(q);
+        }
+        void recentSearches.refresh();
       });
     } else {
       untracked(() => {
         resetRemoteSearchState();
       });
     }
+  });
+
+  // Only an open palette updates the snapshot; closing retires the lane and clears live state afterwards.
+  effect(() => {
+    if (!desktopState.commandPaletteOpen()) return;
+    const snapshot: RetainedPaletteSearch = {
+      connectionKey: desktopCommandPaletteConnectionKey(),
+      queryText: palette.queryText(),
+      category: palette.category(),
+      settledTerm: settledTerm(),
+      serverSessions: serverSessions(),
+      contentMessages: contentMessages(),
+      fileHits: fileHits(),
+      remoteHits: remoteHits(),
+      globalSessionsCursor: globalSessionsCursor(),
+      focusSessionsCursor: focusSessionsCursor(),
+      focusSessionsDir: focusSessionsDir(),
+    };
+    retainedPaletteSearch = snapshot;
   });
 
   effect(() => {
@@ -1303,8 +1507,16 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     }
   });
 
+  function applyRecentSearch(query: string) {
+    if (!desktopState.commandPaletteOpen()) return;
+    setPalette('queryText', query);
+    void runBackendSearch(query);
+    paletteInput?.focus();
+  }
+
   function execute(item: PaletteItem | undefined) {
     if (!item || !desktopState.commandPaletteOpen()) return;
+    if (!item.isMore && palette.queryText().trim()) void recentSearches.record(palette.queryText());
     if (!item.keepOpen) {
       desktopState.commandPaletteOpen.set(false);
     }
@@ -1315,6 +1527,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 
   effect(() => {
     if (!desktopState.commandPaletteOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
     const unbinds = [
       keymap.bind(
         {
@@ -1405,6 +1618,13 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
             <Icon name="search" size={16} color={p().mutedForeground} />
             <Input
               testID="desktop-command-palette-input"
+              ref={node => {
+                paletteInput = node ?? undefined;
+                if (node && selectRetainedQuery) {
+                  node.setSelection(0, selectRetainedQuery);
+                  selectRetainedQuery = 0;
+                }
+              }}
               autoFocus
               value={palette.queryText()}
               onChange={e => {
@@ -1495,6 +1715,69 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
             </Text>
           </View>
         </View>
+
+        <If when={!palette.queryText().trim() && recentSearches.items().length > 0}>
+          <View
+            testID="desktop-palette-recents"
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 8,
+              borderBottomWidth: 0.5,
+              borderBottomColor: desktopGlassDividerColor(),
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              gap: 8,
+            }}
+          >
+            <Text style={{ fontSize: 11, lineHeight: 24, color: p().mutedForeground }}>
+              {t('commandPalette.recent.title')}
+            </Text>
+            <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+              <Each of={recentSearches.items()} key={q => q}>
+                {q => (
+                  <View
+                    style={{
+                      height: 24,
+                      maxWidth: 220,
+                      borderRadius: 8,
+                      backgroundColor: desktopGlassInsetFill(),
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <Button
+                      testID={`desktop-palette-recent-${q()}`}
+                      style={{ height: 24, minWidth: 0, flexShrink: 1, paddingLeft: 9, paddingRight: 4, borderRadius: 8, justifyContent: 'center' }}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      onPress={() => applyRecentSearch(q())}
+                    >
+                      <Text style={{ fontSize: 12, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                        {q()}
+                      </Text>
+                    </Button>
+                    <Button
+                      testID={`desktop-palette-recent-remove-${q()}`}
+                      accessibilityLabel={t('commandPalette.recent.removeAria', { query: q() })}
+                      style={{ width: 20, height: 24, borderRadius: 8, alignItems: 'center', justifyContent: 'center' }}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                      onPress={() => void recentSearches.remove(q())}
+                    >
+                      <Icon name="close" size={10} color={p().mutedForeground} />
+                    </Button>
+                  </View>
+                )}
+              </Each>
+            </View>
+            <Button
+              testID="desktop-palette-recents-clear"
+              style={{ height: 24, paddingHorizontal: 8, borderRadius: 6, alignItems: 'center', justifyContent: 'center' }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => void recentSearches.clear()}
+            >
+              <Text style={{ fontSize: 11, color: p().mutedForeground }}>{t('commandPalette.recent.clear')}</Text>
+            </Button>
+          </View>
+        </If>
 
         <If when={visibleErrors().length > 0}>
           <View
@@ -1745,6 +2028,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
 }
 
 export function DesktopShortcutsHelpDialog() {
+  const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isMac = platform?.os === 'macos';
   const modSymbol = isMac ? '⌘' : 'Ctrl';
@@ -2035,6 +2319,23 @@ export function DesktopShortcutsHelpDialog() {
           },
         ],
       },
+      ...(() => {
+        const pagesByKey = new Map(desktopState.guiPluginPages().map(page => [page.key, page]));
+        const pluginRows: ShortcutHelpRow[] = [];
+        for (const shortcut of desktopState.guiPluginShortcuts()) {
+          const combos = desktopShortcutDisplayCombos(guiPluginShortcutToDesktopAction(shortcut), overrides);
+          if (combos.length === 0) continue;
+          const page = shortcut.pageKey ? pagesByKey.get(shortcut.pageKey) : undefined;
+          pluginRows.push({
+            icon: resolveDesktopPluginIcon(page?.icon),
+            label: shortcut.label,
+            combos,
+          });
+        }
+        return pluginRows.length > 0
+          ? [{ title: t('settings.page.plugins.title'), rows: pluginRows }]
+          : [];
+      })(),
     ];
   };
 
@@ -2364,10 +2665,31 @@ export function mapAddProjectError(
   }
 }
 
+export function shouldShowAddProjectRemoteSettingsAction(params: {
+  visibleError: string;
+  dialogErrorContext: DesktopAddProjectErrorContext | null;
+  hasRemoteTarget: boolean;
+}): boolean {
+  const error = params.visibleError.trim();
+  if (!error) return false;
+  if (params.dialogErrorContext === 'machine') return true;
+  if (error === t('remoteProjects.host-unavailable')) return true;
+  if (
+    params.hasRemoteTarget &&
+    error !== t('workspace.create.nameRequired') &&
+    error !== t('directoryExplorerDialog.toast.selectValidDirectoryPath') &&
+    error !== t('directoryExplorerDialog.toast.cloneUrlRequired')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const ADD_PROJECT_CAPTURE_KEYS = ['up', 'down', 'enter', 'escape', 'mod+enter'];
 const ADD_PROJECT_AUX_CAPTURE_KEYS = ['escape', 'mod+enter'];
 
 export function DesktopAddProjectDialog() {
+  const { desktopOpenNewSession, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isMac = platform?.os === 'macos';
   const lane = createScopeLane({ requireLifecycleActive: false });
@@ -2381,6 +2703,7 @@ export function DesktopAddProjectDialog() {
     machineMenuOpen: false,
     identityMenuOpen: false,
     dialogError: '',
+    dialogErrorContext: null as DesktopAddProjectErrorContext | null,
   });
 
   let recentRev = 0;
@@ -2432,6 +2755,7 @@ export function DesktopAddProjectDialog() {
           machineMenuOpen: false,
           identityMenuOpen: false,
           dialogError: '',
+          dialogErrorContext: null,
         });
         lastRecentClick = null;
 
@@ -2547,7 +2871,13 @@ export function DesktopAddProjectDialog() {
     if (c.error()) {
       return mapAddProjectError(
         c.error(),
-        c.workspace() ? 'workspace' : c.clone() ? 'clone' : 'add',
+        c.remoteTarget() && !c.home()
+          ? 'machine'
+          : c.workspace()
+            ? 'workspace'
+            : c.clone()
+              ? 'clone'
+              : 'add',
       );
     }
     if (c.browseError() && !c.missingPath()) {
@@ -2555,6 +2885,21 @@ export function DesktopAddProjectDialog() {
     }
     return '';
   });
+
+  const showRemoteSettingsAction = computed(() =>
+    shouldShowAddProjectRemoteSettingsAction({
+      visibleError: visibleError(),
+      dialogErrorContext: state.dialogError() ? state.dialogErrorContext() : null,
+      hasRemoteTarget: !!ctrl()?.remoteTarget(),
+    }),
+  );
+
+  function setDialogError(message: string, context: DesktopAddProjectErrorContext | null = null) {
+    setState({
+      dialogError: message,
+      dialogErrorContext: message ? context : null,
+    });
+  }
 
   const canSubmitPrimary = computed(() => {
     const c = ctrl();
@@ -2590,7 +2935,7 @@ export function DesktopAddProjectDialog() {
     desktopState.addProjectDialogOpen.set(false);
   }
 
-  function openAddSshInstance() {
+  function openRemoteInstanceSettings() {
     if (isBusy()) return;
     setState({
       machineMenuOpen: false,
@@ -2617,9 +2962,9 @@ export function DesktopAddProjectDialog() {
   async function submitWorkspace() {
     const c = ctrl();
     if (!c || isBusy()) return;
-    setState('dialogError', '');
+    setDialogError('');
     if (!c.workspaceName().trim()) {
-      setState('dialogError', t('workspace.create.nameRequired'));
+      setDialogError(t('workspace.create.nameRequired'));
       return;
     }
     const target = c.remoteTarget();
@@ -2628,7 +2973,7 @@ export function DesktopAddProjectDialog() {
       if (added && c.current()) {
         await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
       } else if (c.current() && c.error()) {
-        setState('dialogError', mapAddProjectError(c.error(), 'workspace'));
+        setDialogError(mapAddProjectError(c.error(), 'workspace'), 'workspace');
       }
       return;
     }
@@ -2636,21 +2981,21 @@ export function DesktopAddProjectDialog() {
     if (added && c.current()) {
       await finalizeAddedProject(added);
     } else if (c.current() && c.error()) {
-      setState('dialogError', mapAddProjectError(c.error(), 'workspace'));
+      setDialogError(mapAddProjectError(c.error(), 'workspace'), 'workspace');
     }
   }
 
   async function submitTarget(targetPath: string, options: { quick?: boolean } = {}) {
     const c = ctrl();
     if (!c || isBusy()) return;
-    setState('dialogError', '');
+    setDialogError('');
     if (c.workspace() && !options.quick) {
       await submitWorkspace();
       return;
     }
     const normalized = normalizePath(targetPath) ?? '';
     if (!normalized) {
-      setState('dialogError', t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
+      setDialogError(t('directoryExplorerDialog.toast.selectValidDirectoryPath'));
       return;
     }
     if (!c.remoteTarget() && singleProjectPaths().has(normalized)) return;
@@ -2665,14 +3010,14 @@ export function DesktopAddProjectDialog() {
           await finalizeAddedProject({ id: added.id, path: added.path, remote: true });
         }
       } else if (c.current() && c.error()) {
-        setState('dialogError', mapAddProjectError(c.error(), 'add'));
+        setDialogError(mapAddProjectError(c.error(), 'add'), 'add');
       }
       return;
     }
 
     const isClone = !options.quick && c.clone();
     if (isClone && !c.remote().trim()) {
-      setState('dialogError', t('directoryExplorerDialog.toast.cloneUrlRequired'));
+      setDialogError(t('directoryExplorerDialog.toast.cloneUrlRequired'));
       return;
     }
     const added = await c.add(normalized, { clone: isClone, quick: !!options.quick });
@@ -2683,14 +3028,15 @@ export function DesktopAddProjectDialog() {
         await finalizeAddedProject(added);
       }
     } else if (c.current() && c.error()) {
-      setState('dialogError', mapAddProjectError(c.error(), isClone ? 'clone' : 'add'));
+      const ctx = isClone ? 'clone' : 'add';
+      setDialogError(mapAddProjectError(c.error(), ctx), ctx);
     }
   }
 
   async function handleOpenInFinder() {
     const c = ctrl();
     if (!c || isBusy() || c.clone() || c.remoteTarget()) return;
-    setState({ dialogError: '', openingFinder: true });
+    setState({ dialogError: '', dialogErrorContext: null, openingFinder: true });
     try {
       const res = await native<{ path?: string | null }>('desktop.pickDirectory');
       if (!c.current()) return;
@@ -2711,7 +3057,7 @@ export function DesktopAddProjectDialog() {
       }
     } catch {
       if (c.current()) {
-        setState('dialogError', mapAddProjectError('', 'picker'));
+        setDialogError(mapAddProjectError('', 'picker'), 'picker');
       }
     } finally {
       setState('openingFinder', false);
@@ -2726,6 +3072,7 @@ export function DesktopAddProjectDialog() {
     if (nextId === currentId) return;
     setState({
       dialogError: '',
+      dialogErrorContext: null,
       selectedRecentPath: '',
       recentRepos: [],
       showFolders: false,
@@ -2739,7 +3086,8 @@ export function DesktopAddProjectDialog() {
       const rawErr = c.error();
       c.chooseMachine('');
       await c.enterMachine();
-      setState('dialogError', mapAddProjectError(rawErr, 'machine'));
+      if (!c.current()) return;
+      setDialogError(mapAddProjectError(rawErr, 'machine'), 'machine');
       return;
     }
     if (!c.remoteTarget()) {
@@ -3148,7 +3496,7 @@ export function DesktopAddProjectDialog() {
                 ...DESKTOP_BTN_TRANSITION,
               }}
               hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={openAddSshInstance}
+              onPress={openRemoteInstanceSettings}
             >
               <Icon name="add" size={13} color={p().mutedForeground} />
               <Text style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, flexShrink: 1 }}>
@@ -3513,6 +3861,33 @@ export function DesktopAddProjectDialog() {
               <Text style={{ fontSize: 11, color: p().error, flex: 1 }}>
                 {visibleError()}
               </Text>
+              <If when={showRemoteSettingsAction()}>
+                <Button
+                  testID="desktop-add-project-open-settings"
+                  disabled={isBusy()}
+                  accessibilityLabel={t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                  style={{
+                    height: 24,
+                    paddingHorizontal: 8,
+                    borderRadius: 6,
+                    backgroundColor: desktopGlassInsetFill(),
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 4,
+                    flexShrink: 0,
+                    opacity: isBusy() ? 0.5 : 1,
+                    ...DESKTOP_BTN_TRANSITION,
+                  }}
+                  hoverStyle={desktopGlassPillHoverStyle()}
+                  activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+                  onPress={openRemoteInstanceSettings}
+                >
+                  <Icon name="settings-3" size={12} color={p().foreground} />
+                  <Text style={{ fontSize: 11, fontWeight: '500', color: p().foreground }}>
+                    {t('desktopHostSwitcher.sshError.openRemoteSettings')}
+                  </Text>
+                </Button>
+              </If>
             </View>
           </If>
         </View>
@@ -4036,6 +4411,7 @@ export function DesktopAddProjectDialog() {
 }
 
 export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => boolean; embedded?: boolean; onClose?: () => void }) {
+  const { desktopState, owner } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [form, setForm] = createStore({
@@ -4065,7 +4441,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
       const snap = await syncHostPoolFromNative();
       const targetId = snap?.selected ?? untracked(app.connection)?.id;
       if (targetId) {
-        await switchDesktopWindowConnection(targetId).catch(() => {});
+        await switchDesktopWindowConnection(targetId, owner).catch(() => {});
       }
       void refresh();
       if (alive()) props.onClose?.();
@@ -4131,12 +4507,12 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
         </If>
       </View>
 
-      <If when={!props.modal && app.connections().length > 0}>
+      <If when={!props.modal}>
         <View style={{ gap: 6 }}>
           <Text style={{ fontSize: 11, fontWeight: '600', color: p().mutedForeground }}>
             {t('mobile.connect.saved.title')}
           </Text>
-          <Each of={app.connections()} key={c => c.id}>
+          <Each of={desktopInstanceChoices()} key={c => c.id}>
             {c => {
               const isActive = () => app.connection()?.id === c().id;
               return (
@@ -4154,14 +4530,18 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                   }}
                   hoverStyle={{ backgroundColor: isActive() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
                   onPress={() => {
-                    void switchDesktopWindowConnection(c().id).catch(err => {
+                    void switchDesktopWindowConnection(c().id, owner).catch(err => {
                       if (alive()) setForm('error', err instanceof Error ? err.message : String(err));
                     });
                   }}
                 >
                   <View>
-                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>{c().label}</Text>
-                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>{c().url}</Text>
+                    <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
+                      {c().id === 'local' ? t('desktopHostSwitcher.instance.local') : c().label}
+                    </Text>
+                    <If when={!!c().url}>
+                      <Text style={{ fontSize: 11, color: p().mutedForeground }}>{c().url}</Text>
+                    </If>
                   </View>
                   <Icon name="arrow-right-s" size={16} color={p().mutedForeground} />
                 </Button>
@@ -4251,7 +4631,7 @@ export function DesktopConnectionSurface(props: { modal?: boolean; open?: () => 
                 if (openInNewWindow) {
                   openNewDesktopWindow({ connectionId });
                 } else {
-                  void switchDesktopWindowConnection(connectionId);
+                  void switchDesktopWindowConnection(connectionId, owner);
                 }
                 if (alive()) props.onClose?.();
               });

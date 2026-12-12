@@ -16,7 +16,11 @@ Build dependencies/native compilation belong to CI, not installation. The packag
 contains Node's license, dependency licenses, GCC runtime libraries/copyright and
 the prebuilt front end/LLM bridge. Speech model downloads remain on demand.
 
-Build natively for x64 or arm64 through `Dockerfile` (Node 24 on Debian 12):
+Build natively for x64 or arm64 through `Dockerfile` (Node 24 on Debian 12).
+The dependency layer copies the workspace manifests, lockfile, patches and install
+scripts before the source. When adding a workspace, include its manifest here.
+Release CI passes `RELEASE_RUN` to refresh OpenCode discovery and packaging per
+attempt while allowing earlier layers to be reused on the same builder.
 
 ```sh
 docker build -f packages/web/scripts/portable/Dockerfile \
@@ -29,11 +33,17 @@ is the reproducible build/verification boundary. No dependencies are added to th
 repository. glibc 2.36+ and a supported Linux kernel are required; Alpine/musl is
 explicitly unsupported. Other OS/CPU combinations retain npm installation.
 
-Artifacts are `yuri-<version>-linux-{x64,arm64}.tar.gz` and per-file SHA-256 sums.
+Each architecture has a full `yuri-<version>-linux-{x64,arm64}.tar.gz` and a
+`-slim.tar.gz` variant with individual SHA-256 sums. Both omit type declarations
+and JS source maps. The installer, managed SSH and Host updates use the full archive.
+For manual installation, extract the slim archive and run `./yuri/yuri serve`.
+Its `portable.json` sets `opencodeVersion` to `null`. The CLI reuses a compatible
+OpenCode or downloads one on first use when automatic installation is enabled.
+CI tests slim with an external executable on PATH and automatic installation disabled.
 The final build stage runs in a slim Linux image without system Node, npm,
 Python or a compiler: SQLite read, real PTY execution, speech addon loading,
-CLI/OpenCode versions, assets, daemon start/status/stop, HTTP health, browser
-entrypoint and upstream OpenCode readiness must pass before export.
+CLI/OpenCode versions, assets, daemon start/status/stop, HTTP health, API-only
+root and upstream OpenCode readiness must pass before export.
 
 `bin/install-portable.sh` downloads and verifies the exact release, runs its
 preflight, then atomically switches `<install-dir>/current`. Old version
@@ -56,6 +66,7 @@ only for installer-managed layouts (`versions/<release>` plus `current`): the
 host-update helper runs this same `install.sh --no-link` for the exact planned
 release (archive checksum bound at plan time), then restarts through
 `current/yuri`. Manual extractions report unsupported; stop the Host and run the
-installer, or reconnect from the updated desktop to align the SSH Host. There is
+installer. Managed SSH checks for a published Linux archive for the remote
+architecture independently of the desktop client version. There is
 no second download protocol and no automatic rollback of database/state changes.
 Existing global npm updates are unchanged.

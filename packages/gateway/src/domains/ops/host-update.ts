@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { clamp } from 'radashi';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter, RouteContext } from '../../core/router.ts';
 import { readJsonObject, writeFileAtomic } from '../config/settings-store.ts';
@@ -13,6 +14,7 @@ const isChannel = (value: unknown): value is Channel => value === 'stable' || va
 interface Release {
   readonly version: string;
   readonly kind?: string;
+  readonly build?: number;
   readonly rollback?: boolean;
   readonly integrity?: unknown;
   readonly artifact?: unknown;
@@ -47,6 +49,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
   const adapter = config.hostUpdateAdapter;
   let state: { channel: Channel | null; operation: Body | null } = { channel: null, operation: null };
   let initialized: Promise<void> | undefined;
+  let recovering = false;
   let queue: Promise<unknown> = Promise.resolve();
   const plans = new Map<Channel, { id: string; key: string; release: Release; expiresAt: number }>();
 
@@ -57,6 +60,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
   };
   const persist = () => writeFileAtomic(config.hostUpdateStateFile, JSON.stringify(state), 0o600);
   const busy = () => Boolean(state.operation && ACTIVE.has(String(state.operation.status)));
+  const versionFor = (kind?: unknown) => adapter?.currentVersion?.(typeof kind === 'string' ? kind : undefined) ?? currentVersion;
 
   const initialize = () =>
     (initialized ??= (async () => {
@@ -65,30 +69,38 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
         channel: isChannel(saved.channel) ? saved.channel : null,
         operation: (saved.operation as Body | undefined) ?? null,
       };
-      if (!busy()) return;
-      // Only a restarting operation can be verified by the newly running host.
-      const verified = state.operation!.status === 'restarting' && state.operation!.version === currentVersion;
-      state.operation = {
-        ...state.operation,
-        status: verified ? 'succeeded' : 'failed',
-        error: verified ? null : 'update_interrupted',
-        updatedAt: now(),
-      };
-      await persist();
+      recovering = busy();
     })());
 
+  const reconcileRestart = async () => {
+    const operation = state.operation;
+    if (!recovering || !operation) return;
+    // Only a restarting operation can be verified by the newly running host.
+    const matched = operation.status === 'restarting' && operation.version === versionFor(operation.kind);
+    const status = matched ? adapter?.verifyRestart?.(operation) ?? 'succeeded' : 'failed';
+    if (status === 'pending') return;
+    state.operation = { ...operation, status, error: status === 'succeeded' ? null : 'update_interrupted', updatedAt: now() };
+    try {
+      await persist();
+      recovering = false;
+    } catch (error) {
+      state.operation = operation;
+      throw error;
+    }
+  };
+
   const effectiveChannel = (): Channel =>
-    adapter?.channel?.() ?? state.channel ?? (currentVersion.includes('-') ? 'beta' : 'stable');
+    adapter?.channel?.() ?? state.channel ?? (versionFor().includes('-') ? 'beta' : 'stable');
 
   const fingerprint = (release: Release, channel: Channel, serverId: string) =>
     createHash('sha256')
-      .update(JSON.stringify([release.version, release.kind, release.rollback, release.integrity, release.artifact, channel, serverId, currentVersion]))
+      .update(JSON.stringify([release.version, release.kind, release.build, release.rollback, release.integrity, release.artifact, channel, serverId, versionFor(release.kind)]))
       .digest('hex');
 
   const snapshot = async (channel: Channel, update: Body | null = null, checkError: string | null = null) => ({
     serverId: await deps.serverId(),
     host: adapter?.host ?? 'cli',
-    currentVersion,
+    currentVersion: versionFor(update?.kind ?? state.operation?.kind),
     channel,
     supported: Boolean(adapter?.supported),
     reason: adapter?.reason ?? (adapter ? null : 'host_update_unsupported'),
@@ -101,6 +113,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
   const get = (requested?: string | null) =>
     serial(async () => {
       await initialize();
+      await reconcileRestart();
       const channel = requested ?? effectiveChannel();
       if (!isChannel(channel)) throw fail(400, 'invalid_update_channel');
       if (busy() || !adapter?.supported || !adapter.inspect) return snapshot(channel);
@@ -127,6 +140,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
   const start = (request: Body) =>
     serial(async () => {
       await initialize();
+      await reconcileRestart();
       const { version, channel, planId } = request;
       if (typeof version !== 'string' || !VERSION.test(version) || !isChannel(channel) || typeof planId !== 'string') {
         throw fail(400, 'invalid_update_request');
@@ -142,8 +156,9 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
       const release = (await adapter.inspect(channel)) as Release | null;
       const serverId = await deps.serverId();
       if (!release || fingerprint(release, channel, serverId) !== plan.key) throw fail(409, 'update_plan_changed');
-      const rollbackAllowed = release.rollback && channel === 'stable' && currentVersion.includes('-') && request.allowDowngrade === true;
-      if (compareVersions(release.version, currentVersion) < 0 && !rollbackAllowed) {
+      const installedVersion = versionFor(release.kind);
+      const rollbackAllowed = release.rollback && channel === 'stable' && installedVersion.includes('-') && request.allowDowngrade === true;
+      if (compareVersions(release.version, installedVersion) < 0 && !rollbackAllowed) {
         throw fail(409, 'update_downgrade_requires_confirmation');
       }
       await adapter.assertReady?.();
@@ -152,6 +167,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
         channel,
         operation: {
           id: randomUUID(), planId, serverId, version, channel, kind: release.kind,
+          ...(release.build === undefined ? {} : { build: release.build }),
           status: 'checking', progress: null, error: null, updatedAt: now(),
         },
       };
@@ -169,7 +185,7 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
       // The accepted response flushes before the host starts shutting down.
       setTimeout(() => {
         void Promise.resolve()
-          .then(() => adapter.execute!({ release, channel, stateFile: config.hostUpdateStateFile, state: structuredClone(state), report }))
+          .then(() => adapter.execute!({ release, channel, stateFile: config.hostUpdateStateFile, state: structuredClone(state), report, progress }))
           .catch(() => report({ status: 'failed', error: 'update_execution_failed' }))
           .catch(() => {});
       }, 500).unref?.();
@@ -178,9 +194,8 @@ export function createHostUpdateService(deps: HostUpdateDeps) {
 
   const progress = (percent: number) => {
     if (!busy() || !Number.isFinite(percent)) return;
-    Object.assign(state.operation!, { progress: Math.max(0, Math.min(100, percent)), updatedAt: now() });
-    // Progress is advisory; the next status report persists it again.
-    void persist().catch(() => {});
+    Object.assign(state.operation!, { progress: clamp(percent, 0, 100), updatedAt: now() });
+    // Progress is advisory; the next status report persists it.
   };
 
   /** Unauthenticated loopback and URL tokens never authorize self-update; Relay loopback is not trusted. */

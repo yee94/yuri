@@ -1,5 +1,6 @@
 import { normalize } from 'pathe';
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { isRecord } from './value-helpers';
 import { captureFileResourceWriter } from '@/lib/runtime-file-resource';
 import type { HostRuntimeEntry } from '@/lib/remote-projects/registry';
 import { captureProjectScope } from '@/lib/api/project-scope';
@@ -63,9 +64,6 @@ const digestHex = async (value: Blob): Promise<string> => {
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', await value.arrayBuffer()));
   return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 };
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const parseUploadResult = async (response: Response): Promise<PromptAttachmentUploadResult> => {
   let payload: unknown;

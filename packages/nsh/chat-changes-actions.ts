@@ -1,5 +1,6 @@
+import { unique } from 'radashi';
 import { changeGroups, changesSnapshot, nextChangesAuthorityRevision, type ChangesReader } from './chat-changes-model';
-import { record } from './model';
+import { errMsg, record } from './model';
 
 type Call = (path: string, method?: string, body?: unknown) => Promise<unknown>;
 type ActionState = { pending: boolean; error: string; failedPaths: string[]; success: boolean; committed: boolean; unknown: boolean };
@@ -68,7 +69,7 @@ export function createChangesActions(reader: ChangesReader, call: Call, current:
     journal.pending = true; publishJournal(journal);
     update({ pending: true, error: '', failedPaths: [], success: false, committed: false });
     try { await work(valid); if (!valid()) return false; update({ success: true }); return true; }
-    catch (cause) { if (valid()) update({ error: cause instanceof Error ? cause.message : String(cause) }); return false; }
+    catch (cause) { if (valid()) update({ error: errMsg(cause) }); return false; }
     finally { if (valid()) await reader.refresh(); journal.pending = false; publishJournal(journal); if (valid()) update({ pending: false, unknown: journal.unknown }); }
   }
   const allowed = (paths: string[], staged?: boolean) => {
@@ -95,13 +96,13 @@ export function createChangesActions(reader: ChangesReader, call: Call, current:
   }
   return {
     state: () => ({ ...state, unknown: journal.unknown, needsRefresh: needsRefresh(), pending: state.pending || journal.pending || journal.ready === false }),
-    move: (paths: string[], staged: boolean) => !ready() || !allowed(paths, staged) ? Promise.resolve(false) : run(async valid => { await write(staged ? 'unstage' : 'stage', { paths: [...new Set(paths)] }, valid); }),
+    move: (paths: string[], staged: boolean) => !ready() || !allowed(paths, staged) ? Promise.resolve(false) : run(async valid => { await write(staged ? 'unstage' : 'stage', { paths: unique(paths) }, valid); }),
     revert: (paths: string[], confirmed: boolean) => !confirmed || !ready() || !allowed(paths) ? Promise.resolve(false) : run(async valid => {
       const failed: string[] = [], errors: string[] = [];
       // Bound write fanout and stop dispatching when the owner/Host goes away.
       for (const path of new Set(paths)) {
         if (!valid()) return;
-        try { await write('revert', { path }, valid); } catch (cause) { if (journal.unknown) throw cause; failed.push(path); errors.push(`${path}: ${cause instanceof Error ? cause.message : String(cause)}`); }
+        try { await write('revert', { path }, valid); } catch (cause) { if (journal.unknown) throw cause; failed.push(path); errors.push(`${path}: ${errMsg(cause)}`); }
       }
       if (valid() && failed.length) { update({ failedPaths: failed }); throw new Error(errors.join('\n')); }
     }),

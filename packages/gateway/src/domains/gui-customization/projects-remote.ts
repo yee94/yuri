@@ -271,21 +271,34 @@ export async function runRemoteProjectOperation(
   if (!catalog.supported) fail('remote_unavailable');
 
   if (operation === 'remote-hosts') {
-    const hosts: Array<{ name: string; source?: string; target: RemoteTarget }> = [];
-    const failed: Array<{ hostId: string; code: string }> = [];
-    for (const host of catalog.hosts) {
+    const probe = async (host: RemoteHostEntry) => {
       let lease: RemoteTaskLeaseLike | undefined;
       try {
         if (host.available === false) fail('remote_unavailable');
         lease = await gateway!.acquireTask!(host.id, { signal });
-        hosts.push({ name: host.name, ...(host.source !== undefined ? { source: host.source } : {}), target: lease.target });
-      } catch {
+        return { name: host.name, ...(host.source !== undefined ? { source: host.source } : {}), target: lease.target };
+      } catch (error) {
         signal?.throwIfAborted();
-        failed.push({ hostId: host.id, code: 'remote_unavailable' });
+        const reason = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        const code = typeof reason === 'string' && ['remote_authorization_required', 'remote_incompatible', 'remote_instance_mismatch', 'relay_unavailable', 'stale_host'].includes(reason) ? reason : 'remote_unavailable';
+        return { hostId: host.id, code, ...(host.source === 'relay' ? { name: host.name, source: host.source } : {}) };
       } finally {
         lease?.release();
       }
-    }
+    };
+    // Bound simultaneous tunnel setup and retain catalog order regardless of latency.
+    let next = 0;
+    const rows: Awaited<ReturnType<typeof probe>>[] = [];
+    await Promise.all(Array.from({ length: Math.min(4, catalog.hosts.length) }, async () => {
+      while (next < catalog.hosts.length) {
+        signal?.throwIfAborted();
+        const index = next++;
+        rows[index] = await probe(catalog.hosts[index]!);
+      }
+    }));
+    signal?.throwIfAborted();
+    const hosts = rows.filter(row => 'target' in row);
+    const failed = rows.filter(row => !('target' in row));
     return { hosts, failed, complete: failed.length === 0 };
   }
 

@@ -6,6 +6,14 @@ import { expect, test } from 'vitest';
 const directory = path.dirname(fileURLToPath(import.meta.url));
 const entry = 'native-image-preview.fixture.tsx';
 
+test('Windows media controls stay below the native caption', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'native-image-preview-engine.test.tsx'], {
+    cwd: directory, encoding: 'utf8', timeout: 30_000,
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 35_000);
+
 function run(steps: string[], options: { ios?: boolean; androidDevice?: string } = {}) {
   const ios = options.ios === true;
   const target = ios ? ['--target', 'ios'] : options.androidDevice ? ['--target', 'android', '--device', options.androidDevice] : [];

@@ -23,6 +23,51 @@ function runWithHost(host: string, steps: string[]) {
   }
 }
 
+test('next prompt fills the compact mobile composer without sending', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-accept-suggestion");',
+    'const text = app.layout("id:compact-suggestion-text"), tag = app.layout("id:compact-accept-suggestion");',
+    'expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);',
+    'await app.press("id:compact-accept-suggestion");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
+    'expect(app.shows("text:Message accepted by native transport")).toBe(false);',
+  ]);
+}, 60_000);
+
+test('next prompt leaves a normal tap editable and only the check accepts in the expanded composer', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-accept-suggestion");',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'const text = app.layout("id:composer-suggestion-text"), tag = app.layout("id:composer-accept-suggestion");',
+    'expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);',
+    'expect(tag.width).toBeLessThan(32);',
+    'expect(app.value("id:composer")).toBe("");',
+    'await app.press("id:composer-accept-suggestion");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
+  ]);
+}, 60_000);
+
+test('next prompt hides on typing, returns on clearing and accepts Tab while focused', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-edit");',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'await app.type("id:composer", "my own message");',
+    'expect(app.shows("id:composer-accept-suggestion")).toBe(false);',
+    'await app.clear("id:composer");',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'await app.keyboard.press("tab");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
+  ]);
+}, 60_000);
+
 test('the open chat title updates when the Host publishes a delayed summary', () => {
   runWithHost('tests/session-title-host.js', [
     'await app.waitFor("text:Native conversation");',
@@ -235,7 +280,7 @@ test('Bot chat grows its composer and preserves the draft through attachment and
     'await app.waitUntil(() => app.layout("id:composer").height === input.height);',
     'await app.keyboard.press("x");',
     'expect(app.value("id:composer")).toBe("x");',
-  ]);
+  ], {}, { platform: 'android', width: 402, height: 874 });
   try {
     const result = spawnSync(cli, ['test', fixture.testFile, '--web-host', fixture.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 45_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -329,23 +374,27 @@ test("native engine opens a real TSX chat and sends through the native boundary"
     'await app.waitFor("id:compact-dictation");',
     'expect(app.shows("id:compact-send")).toBe(false);',
     'expect(app.shows("id:compact-send-ghost")).toBe(false);',
-    'await app.press("id:compact-edit");',
+    'await app.drag("id:compact-voice-hold", { x: 0, y: 0 }, { hold: 80 });',
     'await app.waitFor("text:Native test model");',
     'await app.waitFor("id:composer-dictation");',
     'const card = app.layout("id:composer-glass"), attach = app.layout("id:composer-attach");',
-    'const mic = app.layout("id:composer-dictation");',
+    'const mic = app.layout("id:composer-dictation"), send = app.layout("id:send");',
     'const agent = app.layout("id:chat-agent-selection"), model = app.layout("id:chat-selection");',
-    'for (const control of [attach, agent, model]) expect(Math.abs(control.height - 47) <= 1).toBe(true);',
-    'expect(Math.round(mic.height)).toBe(44);',
+    'for (const control of [attach, mic, agent, model]) expect(Math.abs(control.height - 47) <= 1).toBe(true);',
+    'expect(Math.round(send.height)).toBe(44);',
     'expect(Math.round(attach.x - card.x)).toBe(10);',
-    'expect(Math.round(card.x + card.width - mic.x - mic.width)).toBe(10);',
-    'for (const gap of [model.x - agent.x - agent.width, mic.x - model.x - model.width]) expect(gap >= 6 && gap <= 7).toBe(true);',
-    'expect(app.shows("id:send")).toBe(false);',
+    'expect(Math.round(card.x + card.width - send.x - send.width)).toBe(10);',
+    'for (const gap of [mic.x - attach.x - attach.width, model.x - agent.x - agent.width, send.x - model.x - model.width]) expect(gap >= 6 && gap <= 7).toBe(true);',
+    'expect(app.enabled("id:send")).toBe(false);',
+    'expect(app.shows("id:send-disc")).toBe(true);',
+    'expect(app.shows("id:send-arrow")).toBe(true);',
     'expect(app.shows("id:send-ghost")).toBe(false);',
     'expect(app.texts()).not.toContain("Yuri");',
     'await app.type("id:composer", "Hello native Yuri with fifty characters of input now");',
-    'expect(app.shows("id:composer-dictation")).toBe(false);',
-    'expect(app.layout("id:send")).toEqual(mic);',
+    'expect(app.shows("id:composer-dictation")).toBe(true);',
+    'expect(app.enabled("id:composer-dictation")).toBe(true);',
+    'expect(app.layout("id:send")).toEqual(send);',
+    'expect(app.enabled("id:send")).toBe(true);',
     'expect(Math.round(app.layout("id:send-disc").width)).toBe(26);',
     'expect(app.shows("id:send-disc")).toBe(true);',
     'expect(app.shows("id:send-arrow")).toBe(true);',
@@ -367,26 +416,30 @@ test('Android session composer enlarges the shared toolbar geometry at 320dp', (
   const fixture = prepareInteractionEngineDriver(directory, 'App.tsx', 'tests/composer-spacing-host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
-    'await app.press("id:compact-edit");',
+    'await app.drag("id:compact-voice-hold", { x: 0, y: 0 }, { hold: 80 });',
     'await app.waitFor("id:composer-dictation");',
     'await app.waitFor("text:Native test model");',
     'const size = id => { const { width, height } = app.layout(`id:${id}`); return [Math.round(width), Math.round(height)]; };',
     'const [attachWidth, attachHeight] = size("composer-attach");',
     'expect(attachWidth >= 25 && attachWidth <= 26 && attachHeight >= 38 && attachHeight <= 39).toBe(true);',
+    'const [micWidth, micHeight] = size("composer-dictation");',
+    'expect(micWidth >= 25 && micWidth <= 26 && micHeight >= 38 && micHeight <= 39).toBe(true);',
+    'expect(app.layout("id:composer-dictation").x > app.layout("id:composer-attach").x).toBe(true);',
     'expect(size("chat-agent-selection")[0] >= 25).toBe(true);',
     'for (const id of ["chat-agent-selection", "chat-selection"]) expect(Math.abs(size(id)[1] - 28) <= 1).toBe(true);',
     'await app.press("id:composer-attach");',
     'await app.waitFor("id:composer-attach-options");',
     'await app.back();',
     'await app.waitFor("id:composer-attach-options", { state: "gone" });',
-    'const mic = app.layout("id:composer-dictation");',
-    'for (const side of size("composer-dictation")) expect(Math.abs(side - 34) <= 1).toBe(true);',
-    'expect(app.shows("id:send")).toBe(false);',
+    'const send = app.layout("id:send");',
+    'for (const side of size("send")) expect(Math.abs(side - 34) <= 1).toBe(true);',
+    'expect(app.enabled("id:send")).toBe(false);',
     'await app.type("id:composer", "Android draft");',
-    'expect(app.shows("id:composer-dictation")).toBe(false);',
-    'expect(app.layout("id:send")).toEqual(mic);',
+    'expect(app.shows("id:composer-dictation")).toBe(true);',
+    'expect(app.layout("id:send")).toEqual(send);',
+    'expect(app.enabled("id:send")).toBe(true);',
     'for (const side of size("send-disc")) expect(Math.abs(side - 25) <= 1).toBe(true);',
-    'expect(mic.x + mic.width <= 320).toBe(true);',
+    'expect(send.x + send.width <= 320).toBe(true);',
     'await app.press("id:send");',
     'await app.waitFor("text:Message accepted by native transport");',
   ], {}, { platform: 'android', width: 320, height: 720 });

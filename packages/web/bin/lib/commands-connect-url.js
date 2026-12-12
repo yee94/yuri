@@ -11,6 +11,7 @@ import {
   formatHostForUrl,
 } from './cli-network.js';
 import { discoverRunningInstances } from './cli-lifecycle.js';
+import { requestJson } from './cli-http.js';
 import { getInstanceFilePath, readInstanceOptions } from './cli-process.js';
 import {
   createRemoteClientAuthRuntime,
@@ -239,9 +240,32 @@ function createConnectUrlCommand({ serveCommand }) {
     // Direct candidate for the reachable server URL, plus the relay transport as
     // a fallback candidate — one link that works both on the LAN and off-network.
     // Candidate priorities make the client prefer the direct route and try the
-    // relay last, mirroring the UI's "Anywhere" pairing. `--relay` opts in even
-    // when the host relay is not up yet (the demand-driven lifecycle starts it);
-    // otherwise the relay rides along only when it is already enabled.
+    // relay last, mirroring the UI's "Anywhere" pairing. When `--relay` is passed,
+    // immediately enable the private relay on the live instance so the host socket
+    // is online before the user scans the link.
+    let relayEnableError = null;
+    if (options.relay) {
+      const storedOptions = readInstanceOptions(await getInstanceFilePath(options.port));
+      const requestHost = typeof options.host === 'string' && options.host.trim()
+        ? options.host.trim()
+        : (typeof storedOptions?.host === 'string' && storedOptions.host.trim() ? storedOptions.host.trim() : undefined);
+      try {
+        const { response, body } = await requestJson(options.port, '/api/yuri/relay/enable', {
+          method: 'POST',
+          body: JSON.stringify({}),
+          uiPassword: options.uiPassword,
+          host: requestHost,
+        });
+        if (!response.ok) {
+          relayEnableError = typeof body?.error === 'string' && body.error.trim()
+            ? body.error.trim()
+            : `HTTP ${response.status}`;
+        }
+      } catch (error) {
+        relayEnableError = error instanceof Error ? error.message : String(error);
+      }
+    }
+
     const candidates = [{ type: serverUrl.startsWith('https://') ? 'tunnel' : 'lan', url: serverUrl, priority: 10 }];
     const relay = await buildRelayPairingCandidate();
     if (options.relay || relay.enabled) candidates.push(relay.candidate);
@@ -280,8 +304,14 @@ function createConnectUrlCommand({ serveCommand }) {
     if (options.relay || relay.enabled) {
       clackLog.info(`Relay fallback: ${relay.relayUrl}`);
     }
-    if (options.relay && !relay.enabled) {
-      logStatus('info', '[RELAY_STARTING]', 'Relay is not up yet. A running instance starts it within a minute; a stopped instance starts it on next launch.');
+    if (options.relay && (!relay.enabled || relayEnableError)) {
+      logStatus(
+        'warn',
+        '[RELAY_UNAVAILABLE]',
+        relayEnableError
+          ? `Could not start the private relay on the running instance (${relayEnableError}). Devices may not be able to connect via relay until the host enables it.`
+          : 'Relay is not enabled on the running instance yet. Restart with `yuri serve --relay-host` to bring the relay online.',
+      );
     }
     if (pairing.fingerprint) {
       clackLog.info(`Fingerprint: ${pairing.fingerprint}`);

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import net from 'node:net';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -18,32 +19,6 @@ function emitEvent(payload) {
   } catch {
     // Ignore broken pipe during shutdown.
   }
-}
-
-function isPortFree(port, host) {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', () => resolve(false));
-    server.once('listening', () => {
-      server.close(() => resolve(true));
-    });
-    server.listen(port, host);
-  });
-}
-
-function pickUnusedPort(host) {
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.unref();
-    server.once('error', reject);
-    server.once('listening', () => {
-      const addr = server.address();
-      const port = typeof addr === 'object' && addr ? addr.port : 0;
-      server.close(() => resolve(port));
-    });
-    server.listen(0, host);
-  });
 }
 
 function resolveAppDataDir() {
@@ -84,6 +59,73 @@ function writeLocalState(statePath, next) {
   } catch (err) {
     process.stderr.write(`[local-server] failed to persist local state: ${err?.message || err}\n`);
   }
+}
+
+// Runs in a short-lived child so downloading and extracting never block the desktop Gateway.
+async function installDesktopOpenCode(onStage, progress) {
+  const dist = path.dirname(resolveGatewayEntry());
+  const { installPinnedOpenCode2Cli, isOpenCode2VersionAtLeast, openCodeBinaryName, probeOpenCode2BinaryVersion } =
+    await import(pathToFileURL(path.join(dist, 'cli-support.mjs')).href);
+  const { version } = readJsonSafe(path.join(dist, '../node_modules/@opencode/client/package.json')) ?? {};
+  if (!/^2\.\d+\.\d+$/.test(version) || !isOpenCode2VersionAtLeast(version)) throw new Error('Invalid OpenCode version');
+  const dir = path.join(resolveGatewayDataDir(resolveAppDataDir()), 'opencode-cli', version);
+  const name = openCodeBinaryName();
+  const binary = path.join(dir, name);
+  const probeTimeoutMs = process.platform === 'win32' ? 30_000 : 8_000;
+  const verifiedArchivePath = path.join(dir, `${process.platform}-${process.arch}.tgz`);
+  const onProbeRetry = attempt => progress({ stage: 'retry', attempt });
+  const probe = async () => {
+    onStage('probe');
+    return await probeOpenCode2BinaryVersion(binary, { probeTimeoutMs, onProbeRetry }) === version;
+  };
+  const finish = () => {
+    try { fs.rmSync(verifiedArchivePath, { force: true }); } catch { /* Best effort. */ }
+    return binary;
+  };
+  if (fs.existsSync(binary)) {
+    try {
+      if (await probe()) return finish();
+    } catch (error) {
+      // A denied launch is not evidence that the existing file needs replacing.
+      if (['EPERM', 'EACCES', 'EBUSY', 'ETIMEDOUT'].includes(error?.code)) throw error;
+    }
+  }
+  onStage('write');
+  fs.mkdirSync(dir, { recursive: true });
+  const staging = fs.mkdtempSync(path.join(dir, '.install-'));
+  try {
+    const verified = await installPinnedOpenCode2Cli({
+      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true, verifiedArchivePath, probeTimeoutMs, onStage,
+      onProbeRetry,
+      onDownload: (received, total) => progress({ stage: 'download', received, total }),
+      extractDir: path.join(staging, 'unpack'),
+      // The packaged runtime can unpack the verified npm tarball without a system tar on PATH.
+      extract: IS_BUN ? async (archivePath, destination) => {
+        const archive = new Bun.Archive(await Bun.file(archivePath).bytes());
+        await archive.extract(destination, { glob: `package/bin/${name}` });
+      } : undefined,
+    });
+    onStage('write');
+    fs.renameSync(verified, binary);
+    // Windows may check a new path again before allowing the shared service to start.
+    if (process.platform === 'win32' && !await probe()) throw new Error('Installed OpenCode version mismatch');
+    return finish();
+  } finally {
+    // A transient Windows file lock during cleanup must not invalidate an installed CLI.
+    try { fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Best effort. */ }
+  }
+}
+
+function hasTerminalBackend(gatewayEntry) {
+  if (process.platform !== 'win32') return true;
+  const require = createRequire(gatewayEntry);
+  if (IS_BUN) {
+    try {
+      const src = path.dirname(require.resolve('bun-pty'));
+      if (fs.existsSync(path.join(src, '../rust-pty/target/release/rust_pty.dll'))) return true;
+    } catch { /* Optional in development. */ }
+  }
+  try { return Boolean(require.resolve('node-pty')); } catch { return false; }
 }
 
 function resolveGatewayEntry() {
@@ -176,6 +218,10 @@ function createHostRpcChannel() {
       }
       return;
     }
+    if (msg.type === 'rpcProgress' && typeof msg.id === 'string') {
+      pending.get(msg.id)?.onProgress?.(msg.progress);
+      return;
+    }
     if (msg.type === 'rpcResponse' && typeof msg.id === 'string') {
       const entry = pending.get(msg.id);
       if (!entry) return;
@@ -191,14 +237,14 @@ function createHostRpcChannel() {
     }
   };
 
-  const call = (method, payload, timeoutMs = 30_000) =>
+  const call = (method, payload, timeoutMs = 30_000, onProgress) =>
     new Promise((resolve, reject) => {
       const id = `rpc-${++seq}-${Date.now()}`;
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? null : setTimeout(() => {
         pending.delete(id);
         reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
       }, timeoutMs);
-      pending.set(id, { resolve, reject, timer });
+      pending.set(id, { resolve, reject, timer, onProgress });
       emitEvent({ type: 'rpc', id, method, ...payload });
     });
 
@@ -416,7 +462,7 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
   };
 }
 
-function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
+export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
   const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
   const connectionsPath = path.join(appDataDir, 'connections.json');
 
@@ -425,7 +471,7 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
     return Array.isArray(data?.hosts) ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim()) : [];
   };
 
-  const readDirectConnections = () => {
+  const readConnections = () => {
     const data = readJsonSafe(connectionsPath);
     const list = Array.isArray(data?.connections) ? data.connections : [];
     const selfPort = getSelfPort();
@@ -434,7 +480,7 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
       const id = typeof conn.id === 'string' ? conn.id.trim() : '';
       if (!id || id === 'local') return false;
       if (typeof conn.sshHostId === 'string' && conn.sshHostId.trim()) return false;
-      if (conn.relay && typeof conn.relay === 'object') return false;
+      if (conn.relay != null) return typeof conn.relay === 'object';
       const url = typeof conn.url === 'string' ? conn.url.trim() : '';
       if (!/^https?:\/\//i.test(url)) return false;
       if (isSelfLoopbackUrl(url, selfPort)) return false;
@@ -463,10 +509,15 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
           ...(typeof ssh.proxyJump === 'string' && ssh.proxyJump ? { proxyJump: ssh.proxyJump } : {}),
         });
       }
-      for (const conn of readDirectConnections()) {
+      for (const conn of readConnections()) {
         const id = conn.id.trim();
         if (seen.has(id)) continue;
         seen.add(id);
+        if (conn.relay) {
+          hosts.push({ id, name: (typeof conn.label === 'string' && conn.label.trim()) || id, source: 'relay',
+            revision: JSON.stringify([conn.relay.serverId, conn.transportId, conn.authorizationId]) });
+          continue;
+        }
         hosts.push({
           id,
           name: (typeof conn.label === 'string' && conn.label.trim()) || conn.url.trim(),
@@ -490,7 +541,27 @@ function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
         const token = typeof result?.token === 'string' ? result.token.trim() : '';
         return { baseUrl, ...(token ? { token } : {}) };
       }
-      const direct = readDirectConnections().find((entry) => entry.id.trim() === id);
+      const direct = readConnections().find((entry) => entry.id.trim() === id);
+      if (direct?.relay) {
+        // The virtual origin is never dialled. Rust resolves the saved pairing on every request.
+        const baseUrl = 'https://relay.invalid';
+        const { transportId, authorizationId, relay: { serverId } } = direct;
+        return { baseUrl, dial() { throw new Error('relay_task_http_only'); }, async fetch(target, init) {
+          const request = new Request(target, init);
+          const url = new URL(request.url);
+          if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
+          const body = request.body ? Buffer.from(await request.arrayBuffer()).toString('base64') : null;
+          request.signal.throwIfAborted();
+          const result = await rpc.call('relayRequest', {
+            hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search,
+            verb: request.method, contentType: request.headers.get('content-type'), body,
+          }, request.method === 'GET' ? 15_000 : 300_000);
+          request.signal.throwIfAborted();
+          return new Response(result.body ? Buffer.from(result.body, 'base64') : null, {
+            status: result.status, headers: { 'content-type': result.contentType || 'application/json' },
+          });
+        } };
+      }
       if (direct) {
         const token = typeof direct.token === 'string' ? direct.token.trim() : '';
         return { baseUrl: direct.url.trim(), ...(token ? { token } : {}) };
@@ -620,8 +691,55 @@ export function createNshDesktopRemoteConnectionsAdapter({
             throw Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 });
           }
           job.phase = 'ready';
-          job.sync = 'not_started';
-          job.warnings.push('config_sync_unsupported');
+          const localHost = typeof getLocalHost === 'function' ? getLocalHost() : null;
+          if (!localHost?.apiUrl || !localHost?.clientToken) {
+            job.sync = 'not_started';
+            job.warnings.push('config_sync_local_unavailable');
+            return;
+          }
+          try {
+            const inspected = await requestHost(
+              localHost,
+              `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/inspect`,
+              { direction: 'push', instanceId: `ssh:${id}` },
+            );
+            const inv = inspected?.sourceInventory && typeof inspected.sourceInventory === 'object'
+              ? inspected.sourceInventory
+              : {};
+            const files = Array.isArray(inv.files)
+              ? inv.files.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
+              : [];
+            const directories = Array.isArray(inv.directories)
+              ? inv.directories.map((item) => (typeof item?.path === 'string' ? item.path : '')).filter(Boolean)
+              : [];
+            const agentsRoot = Boolean(inv.agentsRoot);
+            const hasMagpie = Boolean(inv.magpie);
+            const hasCreds = Boolean(inv.providerCredentials);
+            if (files.length === 0 && directories.length === 0 && !agentsRoot && !hasMagpie && !hasCreds) {
+              job.sync = 'skipped';
+            } else {
+              await requestHost(
+                localHost,
+                `/api/yuri/config-sync/remote/${encodeURIComponent(id)}/apply`,
+                {
+                  direction: 'push',
+                  instanceId: `ssh:${id}`,
+                  selections: {
+                    files,
+                    directories,
+                    agentsRoot,
+                    providerCredentials: !hasMagpie && hasCreds,
+                    magpie: hasMagpie,
+                  },
+                },
+              );
+              job.sync = 'complete';
+            }
+          } catch (syncErr) {
+            job.sync = 'failed';
+            const syncCode = typeof syncErr?.code === 'string' && syncErr.code ? syncErr.code : 'config_sync_failed';
+            job.warnings.push(syncCode);
+          }
         } catch (err) {
           job.phase = 'error';
           job.error = 'ssh_connection_failed';
@@ -688,6 +806,54 @@ export function createNshDesktopRemoteConnectionsAdapter({
   };
 }
 
+function createDesktopHostUpdateAdapter(rpc) {
+  const unsupported = { host: 'nsh', supported: false, reason: 'desktop_updater_unconfigured' };
+  let updater;
+  try {
+    updater = JSON.parse(process.env.YURI_NSH_DESKTOP_UPDATER || 'null');
+  } catch {
+    return unsupported;
+  }
+  if (!updater?.shellVersion || !updater.runningVersion) return unsupported;
+
+  const startup = Date.now();
+  const statOptions = { throwIfNoEntry: false, bigint: true };
+  const trial = updater.trialPath ? fs.statSync(updater.trialPath, statOptions) : null;
+  const call = (method, payload, timeout, onProgress) =>
+    rpc.call(method, { ...payload, dispatchBy: Date.now() + Math.min(timeout ?? 30_000, 30_000) }, timeout, onProgress);
+  return {
+    host: 'nsh',
+    supported: true,
+    currentVersion: kind => kind === 'ota' ? updater.runningVersion : updater.shellVersion,
+    verifyRestart(operation) {
+      if (operation.kind !== 'ota') return 'succeeded';
+      if (String(operation.build) !== updater.runningBuild) return 'failed';
+      if (!updater.trialPath) return 'succeeded';
+      const accepted = fs.statSync(updater.currentPath, statOptions);
+      // NSH accepts the trial by renaming its archive into the current slot.
+      if (accepted && (!trial || accepted.dev === trial.dev && accepted.ino === trial.ino)) return 'succeeded';
+      return Date.now() - startup < 30_000 && fs.existsSync(updater.trialPath) ? 'pending' : 'failed';
+    },
+    async inspect(channel) {
+      const { release } = await call('desktopUpdateInspect', { channel }, 7_000);
+      return release;
+    },
+    async execute({ release, channel, state, report, progress }) {
+      const operationId = state.operation.id;
+      try {
+        await report({ status: 'downloading' });
+        await call('desktopUpdateDownload', { release, channel, operationId }, null, progress);
+        await report({ status: 'restarting', progress: 100 });
+        await call('desktopUpdateRestart', { operationId }, 120_000);
+        throw new Error('desktop_update_did_not_restart');
+      } catch (error) {
+        void call('desktopUpdateCancel', { operationId }, 5_000).catch(() => {});
+        throw error;
+      }
+    },
+  };
+}
+
 async function main() {
   // The host owns these pipes. Once it is gone, an unhandled EPIPE would reach the
   // server's uncaughtException logger, which writes again and spins forever.
@@ -695,6 +861,7 @@ async function main() {
   process.stderr.on('error', () => {});
 
   const rpc = createHostRpcChannel();
+  const hostUpdateAdapter = createDesktopHostUpdateAdapter(rpc);
   let boundPort = 0;
 
   let stdinBuffer = '';
@@ -723,7 +890,7 @@ async function main() {
 
   const localStatePath = path.join(appDataDir, 'local-server.json');
   const saved = readLocalState(localStatePath);
-  const storedPort = Number.isInteger(saved.desktopLocalPort) && saved.desktopLocalPort > 0
+  const storedPort = Number.isInteger(saved.desktopLocalPort) && saved.desktopLocalPort > 0 && saved.desktopLocalPort <= 65535
     ? saved.desktopLocalPort
     : null;
   const existingToken = typeof saved.desktopLocalClientToken === 'string'
@@ -742,18 +909,7 @@ async function main() {
   process.env.no_proxy = process.env.no_proxy || 'localhost,127.0.0.1';
 
   const gatewayEntry = resolveGatewayEntry();
-  const resolvePort = async () => {
-    for (const candidate of [storedPort, DEFAULT_DESKTOP_PORT]) {
-      if (candidate && await isPortFree(candidate, LOOPBACK_HOST)) {
-        return candidate;
-      }
-    }
-    return pickUnusedPort(LOOPBACK_HOST);
-  };
-  const [chosenPort, mod] = await Promise.all([
-    resolvePort(),
-    import(pathToFileURL(gatewayEntry).href),
-  ]);
+  const mod = await import(pathToFileURL(gatewayEntry).href);
   const startServer = typeof mod.startWebUiServer === 'function'
     ? mod.startWebUiServer
     : mod.startGatewayServer;
@@ -763,7 +919,7 @@ async function main() {
 
   const remoteHostsAdapter = createNshDesktopRemoteHostsAdapter({
     appDataDir,
-    getSelfPort: () => boundPort || chosenPort,
+    getSelfPort: () => boundPort,
     rpc,
   });
 
@@ -771,7 +927,7 @@ async function main() {
   const remoteConnectionsAdapter = createNshDesktopRemoteConnectionsAdapter({
     appDataDir,
     getLocalHost: () => {
-      const port = boundPort || chosenPort;
+      const port = boundPort;
       if (!port || !localClientToken) return null;
       return {
         apiUrl: `http://${LOOPBACK_HOST}:${port}`,
@@ -788,7 +944,8 @@ async function main() {
     process.env.NODE_ENV === 'development';
 
   const handle = await startServer({
-    port: chosenPort,
+    port: storedPort ?? DEFAULT_DESKTOP_PORT,
+    fallbackPorts: [DEFAULT_DESKTOP_PORT, 0],
     host: LOOPBACK_HOST,
     dataDir: gatewayDataDir,
     devMode,
@@ -804,11 +961,7 @@ async function main() {
     sessionIndexDbPath: path.join(gatewayDataDir, 'session-index.sqlite'),
     messageQueueDbPath: path.join(gatewayDataDir, 'message-queue.sqlite'),
     transcriptCacheDbPath: path.join(gatewayDataDir, 'transcript-cache.sqlite'),
-    hostUpdateAdapter: {
-      host: 'nsh',
-      supported: false,
-      reason: 'Updates for Yuri Native are managed by the native desktop shell.',
-    },
+    hostUpdateAdapter,
   });
 
   const port = handle.getPort();
@@ -864,6 +1017,7 @@ async function main() {
 
   emitEvent({
     type: 'ready',
+    terminalAvailable: hasTerminalBackend(gatewayEntry),
     url,
     port,
     clientToken: clientToken || '',
@@ -927,7 +1081,24 @@ function isMainEntry() {
   }
 }
 
-if (isMainEntry()) {
+if (isMainEntry() && process.argv[2] === '--install-opencode') {
+  let stage = 'prepare';
+  const progress = payload => {
+    if (process.argv[3] === '--progress') process.stderr.write(`${EVENT_PREFIX}${JSON.stringify(payload)}\n`);
+  };
+  const onStage = next => {
+    // Directory preparation and opening the partial download aren't installation steps.
+    const visible = next !== 'write' || stage === 'extract' || stage === 'probe';
+    if (next !== stage && visible) progress({ stage: next });
+    stage = next;
+  };
+  installDesktopOpenCode(onStage, progress).then(binary => process.stdout.write(JSON.stringify(binary))).catch(error => {
+    const code = error?.name === 'TimeoutError' ? 'ETIMEDOUT' : error?.code;
+    const safeCode = ['EPERM', 'EACCES', 'EBUSY', 'ETIMEDOUT', 'ENOENT', 'ENOSPC'].includes(code) ? code : undefined;
+    process.stdout.write(JSON.stringify({ stage, code: safeCode, attempts: error?.attempts }));
+    process.exitCode = 1;
+  });
+} else if (isMainEntry()) {
   main().catch((err) => {
     const message = err instanceof Error ? err.stack || err.message : String(err);
     emitEvent({ type: 'error', message });

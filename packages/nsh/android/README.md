@@ -100,7 +100,7 @@ Host 换代仅停止失效的语音录音，退后台停止当前录音。语音
 
 资源预览注册 `yuri.resource.html` / `yuri.resource.presentation` /
 `yuri.resource.svgImage`，并转发 `ResourceBridge.SaveRequest`、`ResourceBridge.ShareRequest` 与
-`GuiPluginDeviceBridge.DocumentTarget` 的活动结果。GUI 插件原生支持 HTML 保存、A4／Letter 分页 PDF 和 2 倍分辨率的 PNG 长图。HTML 与 PDF 通过系统文件选择器保存。PNG 在 Android 10 及以上保存到相册，Android 9 使用系统文件选择器。PDF 和 PNG 仅渲染插件提交的静态 HTML 快照，保留原生进度、取消与临时文件清理。GUI 浏览器 bundle 由构建脚本
+`GuiPluginDeviceBridge.DocumentTarget` 的活动结果。资源预览中的图片和视频在 Android 10 及以上直接通过 `MediaStore`（`Pictures/Yuri` / `Movies/Yuri`，`IS_PENDING` 原子提交）保存到系统相册，音频、SVG、文档及 Android 9 继续使用系统文件选择器。GUI 插件原生支持 HTML 保存、A4／Letter 分页 PDF 和 2 倍分辨率的 PNG 长图。HTML 与 PDF 通过系统文件选择器保存。PNG 在 Android 10 及以上保存到相册，Android 9 使用系统文件选择器。PDF 和 PNG 仅渲染插件提交的静态 HTML 快照，保留原生进度、取消与临时文件清理。GUI 浏览器 bundle 由构建脚本
 staging 到 APK `assets/gui-plugin-preview`，首次使用复制到 `files/gui-plugin-preview`。
 Apps 目录关闭后，原生桥在页面挂载成功时请求 `NativeSheet` 呈现 WebView。
 匹配插件的文件预览共用该入口，库存和目录探测仍离屏执行。

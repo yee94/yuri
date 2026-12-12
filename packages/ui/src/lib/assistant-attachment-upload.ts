@@ -7,6 +7,7 @@
  * Response must be a complete server JSON descriptor — empty/HTML/204/partial bodies fail closed.
  */
 import { runtimeFetch } from '@/lib/runtime-fetch';
+import { isRecord } from './value-helpers';
 
 /**
  * Frozen structural descriptor stored in the assistant contact DB after upload.
@@ -36,9 +37,6 @@ export class AssistantAttachmentUploadError extends Error {
     this.code = code;
   }
 }
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
 
 const hexFromBuffer = (buffer: ArrayBuffer): string =>
   [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, '0')).join('');

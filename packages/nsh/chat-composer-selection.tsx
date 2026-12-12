@@ -1,3 +1,4 @@
+import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, computed, effect, lifecycle, platform, reduceMotion, Text, token, untracked, View, type JSX } from 'nsh';
 import { Button } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
@@ -10,7 +11,7 @@ import { LONG_PRESS_MOVE_PX, LONG_PRESS_MS } from '../ui/src/lib/touch-gestures/
 import { ChatModels } from './chat-models';
 import { compactVariantLabel, variantHostID, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { createModelPickerSheet } from './model-picker-presentation';
-import { NativeAgentAvatar, NativeModelLogo, nativeAgentAccent } from './chat-identity';
+import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
 import { t } from './i18n';
 import { createRuntimeEvent, createScopeLane, createStore, createTimeout } from './kit';
 import { query, sessionPath } from './runtime';
@@ -37,12 +38,12 @@ export function NativeComposerSelectionControls(props: {
   effect(() => { if (props.agentDisabled) press.cancel(); }); cleanup(press.cancel);
   return <View class="flex-row items-center android:min-h-9" style={{ flexShrink: 1, minWidth: 0, gap: nativeDensity().chat.actions.gap }}>
     <View class="android:min-h-9 android:justify-center" focusable={false} onTouchStartCapture={e => { origin = { x: e.pageX, y: e.pageY }; }} onTouchMoveCapture={e => { if (e.touches.length > 1 || (origin && Math.hypot(e.pageX - origin.x, e.pageY - origin.y) > LONG_PRESS_MOVE_PX)) press.cancel(); }} onTouchCancel={press.cancel} onMouseLeave={press.cancel}>
-      <Button testID={props.agentID} class="flex-row items-center rounded-lg active:bg-accent disabled:opacity-40" style={{ height: controlH }} hitSlop={android ? vSlop : { left: 9, right: 3 }} disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
+      <Button testID={props.agentID} class={`flex-row items-center rounded-lg ${mobilePressClass('control')} disabled:opacity-40`} style={{ height: controlH }} hitSlop={android ? vSlop : { left: 9, right: 3 }} disabled={props.agentDisabled} accessibilityLabel={props.agentAccessibilityLabel} onPressDown={press.down} onPressUp={press.up} onPress={press.press}>
         <View class="items-center justify-center" style={{ width: agentW, height: controlH }}><If when={props.agent} else={<Icon name="user" size={logo} />}><NativeAgentAvatar name={props.agent} size={logo * nativeControlScale} /></If></View>
-        <View testID={props.agentLabelVisible ? props.labelID : undefined} accessibilityElementsHidden={!props.agentLabelVisible} style={{ maxWidth: props.agentLabelVisible ? 160 : 0, opacity: props.agentLabelVisible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.agentLabel}</Text></View>
+        <NativeAgentCycleLabel testID={props.labelID} agent={props.agent} label={props.agentLabel} visible={props.agentLabelVisible} />
       </Button>
     </View>
-    <Button testID={props.modelID} class="flex-row items-center gap-1 rounded-lg" style={{ height: controlH, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? vSlop : { left: 3, right: 3 }} disabled={props.modelDisabled} accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
+    <Button testID={props.modelID} class={`flex-row items-center gap-1 rounded-lg ${mobilePressClass('control')}`} style={{ height: controlH, maxWidth: 192, flexShrink: 1, minWidth: 0 }} hitSlop={android ? vSlop : { left: 3, right: 3 }} disabled={props.modelDisabled} accessibilityLabel={props.modelLoading ? t('common.loading') : `${props.modelLabel}${effort() ? ` ${effort()}` : ''}`} onPress={() => props.onOpen('model')}>
       <If when={props.modelLoading} else={<NativeModelLogo modelID={props.model.modelID} providerID={props.model.providerID} size={logo * nativeControlScale} />}><View class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" color={token('muted-foreground')} size={16} /></View></If>
       <Text class={props.modelLoading ? 'text-muted-foreground' : 'text-foreground'} style={{ fontSize: android ? 11 : 12, lineHeight: 16, fontWeight: '500', maxWidth: 144, minWidth: 0, flexShrink: 1, numberOfLines: 1 }}>{props.modelLabel}</Text>
       <If when={!!effort() && !props.modelLoading}><Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontWeight: '300' }}>{effort()}</Text></If>
@@ -85,7 +86,7 @@ export function NativeComposerSelection(props: {
     clearLabel(); setState('labelVisible', true);
     const ticket = page;
     // Same hold and symmetric expand/collapse duration as Web AgentCycleLabel.
-    labelTimer.schedule(() => { if (current(ticket)) setState('labelVisible', false); }, 1000);
+    labelTimer.schedule(() => { if (current(ticket)) setState('labelVisible', false); }, AGENT_CYCLE_LABEL_HOLD_MS);
   }
 
   async function load(preserveError = false): Promise<boolean> {

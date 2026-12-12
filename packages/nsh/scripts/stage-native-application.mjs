@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -167,6 +167,17 @@ export async function stageNativeApplication({ root, workspaceRoot = repository,
   }
 }
 
+// Both mobile hosts load the trusted entry bytecode. Keep lazy chunks and assets in place.
+export async function archiveMobileSources(bundle, symbols) {
+  await access(path.join(bundle, 'bundle.nshc'));
+  await mkdir(symbols, { recursive: true });
+  for (const name of await readdir(bundle)) {
+    if (name === 'bundle.js' || name.endsWith('.js.map')) {
+      await rename(path.join(bundle, name), path.join(symbols, name));
+    }
+  }
+}
+
 /** Reject dangling URLs, modified/missing originals and machine paths after NSH build. */
 export async function validateNativeApplicationBundle(bundle, manifest) {
   const packaged = await files(bundle), references = [], hashes = new Set();
@@ -183,8 +194,9 @@ export async function validateNativeApplicationBundle(bundle, manifest) {
     }
     // Source-map source text includes neutral path examples/comments. Executable
     // literals are checked in bundle.js; map filenames/URLs must still be neutral.
-    // A split release build can emit an empty map for the generated runtime chunk.
-    if (file === 'rolldown-runtime.js.map' && bytes.length === 0) continue;
+    // A split release build can emit 0-byte maps for generated runtime or empty
+    // split chunks (e.g. rolldown-runtime.js.map, subview-navigation.js.map).
+    if (file !== 'bundle.js.map' && file.endsWith('.js.map') && bytes.length === 0) continue;
     const metadata = file.endsWith('.map') ? (() => { const { sourcesContent, ...rest } = JSON.parse(text); return JSON.stringify(rest); })() : text;
     if (machinePath.test(metadata)) throw new Error(`Non-neutral machine path in native bundle ${file}`);
   }

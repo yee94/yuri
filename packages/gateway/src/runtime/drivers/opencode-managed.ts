@@ -1,4 +1,6 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { sleep } from 'radashi';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { probeOpenCodeVersionOutput } from './opencode-probe.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -6,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Effect, Scope } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
+import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import type { BuiltinServerHandler } from './opencode-builtin.ts';
 import { stripHopByHopHeaders } from './shared.ts';
 
@@ -34,9 +37,6 @@ const HIGH_FREQ_DELTA_TYPES = new Set([
   'message.part.delta',
 ]);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
 
@@ -45,7 +45,7 @@ const baseEventType = (type: string): string => type.replace(/\.\d+$/, '');
 const normalizeDir = (value: unknown): string | undefined => {
   const raw = str(value);
   if (!raw || raw === 'global') return undefined;
-  return raw.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+  return trimTrailingSlashes(raw);
 };
 
 export function parseOpenCodeMajorVersion(output: string): { version: string; major: number } | null {
@@ -77,9 +77,9 @@ export interface DiscoveredOpenCodeBinary {
  * Discovers a local OpenCode v2 binary (fail-closed against v1 binaries).
  * Searches explicit env vars first, then app resources, standard install locations, and PATH.
  */
-export function discoverOpenCodeBinary(
+export async function discoverOpenCodeBinary(
   env: NodeJS.ProcessEnv = process.env,
-): DiscoveredOpenCodeBinary | null {
+): Promise<DiscoveredOpenCodeBinary | null> {
   const binName = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
   const home = os.homedir();
   const candidates: string[] = [];
@@ -113,13 +113,7 @@ export function discoverOpenCodeBinary(
   for (const candidate of candidates) {
     if (!isExecutableFile(candidate)) continue;
     try {
-      const probe = spawnSync(candidate, ['--version'], {
-        encoding: 'utf8',
-        timeout: 5_000,
-        windowsHide: true,
-      });
-      if (probe.status !== 0) continue;
-      const parsed = parseOpenCodeMajorVersion(`${probe.stdout ?? ''}\n${probe.stderr ?? ''}`);
+      const parsed = parseOpenCodeMajorVersion(await probeOpenCodeVersionOutput(candidate, { probeTimeoutMs: 5_000 }));
       if (parsed && parsed.major >= 2) {
         return { path: candidate, version: parsed.version };
       }
@@ -259,7 +253,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   } else {
     const discovered = options.binaryPath
       ? { path: options.binaryPath, version: '2.x' }
-      : discoverOpenCodeBinary();
+      : await discoverOpenCodeBinary();
     if (!discovered) {
       throw new Error(
         'OpenCode v2 binary not found. Install @opencode/cli (>= 2.0.0) or set YURI_OPENCODE_BINARY / YURI_OPENCODE_URL.',
@@ -312,7 +306,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
       } catch {
         // Still booting
       }
-      await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+      await sleep(HEALTH_POLL_INTERVAL_MS);
     }
     throw new Error(`Managed OpenCode server did not become ready within ${STARTUP_TIMEOUT_MS}ms at ${baseUrl}`);
   };
@@ -381,6 +375,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     await Effect.runPromise(
       options.bus.publish({
         type,
+        ...(type === 'session.compaction.started' && str(parsed.id) ? { id: str(parsed.id) } : {}),
         instanceId: options.instanceId,
         ...(directory ? { directory } : {}),
         ...(sessionId ? { sessionId } : {}),
@@ -427,7 +422,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
         if (sseController === ac) sseController = null;
       }
       if (closed) break;
-      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      await sleep(backoffMs);
       backoffMs = Math.min(SSE_RECONNECT_MAX_MS, backoffMs * 2);
     }
   };

@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { id } from './model';
 import { NativeImagePreview, type NativeImagePreviewItem } from './native-image-preview';
+import { createNativeMediaSaver } from './native-media-save';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import type { ResourceRetirementOwner } from './resource-retirement';
 import { directResourcePreviewKind, resourceCanPreview, resourceName, resourcePath, type DirectResourcePreviewKind, type ResourceContent } from './resources-model';
@@ -85,7 +86,7 @@ export function DirectResourcePreview(props: DirectResourcePreviewProps) {
     });
     const previewItem = computed<NativeImagePreviewItem>(() => {
       const v = state.content();
-      if (v?.kind === 'image') return { src: v.thumbnail ?? '', label: name, intrinsicSize: v.width && v.height ? { width: v.width, height: v.height } : undefined, renderImage: fs => fs ? <ResourceRasterPresentation thumbnail={v.thumbnail} config={{ lease: v.lease, expectedHost: scope, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail ?? ''} /> };
+      if (v?.kind === 'image') return { src: v.thumbnail ?? '', label: name, intrinsicSize: v.width && v.height ? { width: v.width, height: v.height } : undefined, save: createNativeMediaSaver({ getLease: () => state.content()?.lease, label: name, kind: 'image', getScope: () => scope }), saveKey: `${sourceKey}\n${v.lease}`, renderImage: fs => fs ? <ResourceRasterPresentation thumbnail={v.thumbnail} config={{ lease: v.lease, expectedHost: scope, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail ?? ''} /> };
       return state.failed() ? { src: '', label: name } : { src: '', label: name, renderImage: () => <View testID="direct-image-loading" class="flex-1 items-center justify-center"><View class={active() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={24} color="#ffffff" /></View></View> };
     });
     return <NativeImagePreview open={state.viewerOpen()} items={[previewItem()]} active={active()} current={active} identity={sourceKey} onOpenChange={open => { if (!open) setState('viewerOpen', false); }} onClosed={() => { viewerClosed = true; resolveWaiters(); void retire().catch(() => {}).finally(() => finish(props.onClose)); }} />;

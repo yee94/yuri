@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Parsed in full before capture or an asynchronous presentation can begin.
 struct ResourceWebPreviewRequest {
@@ -245,8 +246,23 @@ struct ResourceWebPreviewScope {
     let proxyBase: String?
     let entryPath: String
     static let scheme = "yuri-resource"
+    /// Fixed non-secret URL host for static HTML previews so WebKit's origin-partitioned HTTP
+    /// disk cache hits across opens and app restarts (loopback proxies still use a per-open UUID).
+    static let htmlDocumentOwner = "html-preview"
     static let responseLimit = 8 * 1024 * 1024
     static let totalLimit = 32 * 1024 * 1024
+
+    /// Deterministic non-zero RFC 4122 UUID for per-Host persistent HTML HTTP cache isolation.
+    static func htmlCacheIdentifier(for hostID: String) -> UUID {
+        let digest = Array(SHA256.hash(data: Data(("yuri.resource.html.cache.v1:" + hostID).utf8)))
+        var bytes: uuid_t = (
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], (digest[6] & 0x0f) | 0x50, digest[7],
+            (digest[8] & 0x3f) | 0x80, digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]
+        )
+        return UUID(uuid: bytes)
+    }
     static let policy = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     static let proxiedPolicy = "default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: http: https:; style-src 'self' 'unsafe-inline' http: https:; img-src 'self' data: blob: http: https:; font-src 'self' data: http: https:; media-src 'self' blob: http: https:; connect-src 'self' http: https: ws: wss:; frame-src 'self' blob: http: https:; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     // WebKit content-blocker regexes do not support disjunctions (|).
@@ -678,8 +694,15 @@ import NativeShell
     var remoteLoopback: ((RuntimeHostScope, [String: Any]) async throws -> ResourceWebPreviewTransport)?
     private var cachedBlockRules: WKContentRuleList?
     private var cachedProxyRules: WKContentRuleList?
-    private var sharedDataStore: WKWebsiteDataStore?
-    private var sharedDataStoreScope: (hostID: String, lease: UUID)?
+    private var persistentHTMLDataStores: [String: WKWebsiteDataStore] = [:]
+    private var fallbackDataStore: WKWebsiteDataStore?
+    private var fallbackDataStoreScope: (hostID: String, lease: UUID)?
+    private static let cacheStoreIDsKey = "yuri.nsh.resourceHtmlCacheStoreIDs"
+    private static let nonCacheWebsiteDataTypes: Set<String> = WKWebsiteDataStore.allWebsiteDataTypes().subtracting([
+        WKWebsiteDataTypeDiskCache,
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeFetchCache,
+    ])
     private var operation: Task<Any?, Error>?
     private var completion: CheckedContinuation<Any?, Error>?
     private let diagnostic: ((ResourceWebPreviewDiagnostic) -> Void)?
@@ -722,21 +745,83 @@ import NativeShell
             throw ResourceWebPreviewFailure.response
         }
     }
-    private func resolveDataStore(for scope: RuntimeHostScope) -> WKWebsiteDataStore {
-        if let existing = sharedDataStore, let bound = sharedDataStoreScope,
+    private func resolveDataStore(for scope: RuntimeHostScope, html: Bool) -> WKWebsiteDataStore {
+        guard html else { return WKWebsiteDataStore.nonPersistent() }
+        if #available(iOS 17.0, *) {
+            if let existing = persistentHTMLDataStores[scope.hostID] { return existing }
+            let identifier = ResourceWebPreviewScope.htmlCacheIdentifier(for: scope.hostID)
+            let created = WKWebsiteDataStore(forIdentifier: identifier)
+            persistentHTMLDataStores[scope.hostID] = created
+            recordPersistentStoreID(identifier)
+            return created
+        }
+        if let existing = fallbackDataStore, let bound = fallbackDataStoreScope,
            bound.hostID == scope.hostID, bound.lease == scope.lease {
             return existing
         }
         let created = WKWebsiteDataStore.nonPersistent()
-        sharedDataStore = created
-        sharedDataStoreScope = (scope.hostID, scope.lease)
+        fallbackDataStore = created
+        fallbackDataStoreScope = (scope.hostID, scope.lease)
         return created
+    }
+    private func recordPersistentStoreID(_ id: UUID) {
+        let defaults = UserDefaults.standard
+        var stored = Set(defaults.stringArray(forKey: Self.cacheStoreIDsKey) ?? [])
+        if stored.insert(id.uuidString).inserted {
+            defaults.set(Array(stored), forKey: Self.cacheStoreIDsKey)
+        }
+    }
+    private func removePersistentStoreID(_ id: UUID) {
+        let defaults = UserDefaults.standard
+        var stored = Set(defaults.stringArray(forKey: Self.cacheStoreIDsKey) ?? [])
+        if stored.remove(id.uuidString) != nil {
+            defaults.set(Array(stored), forKey: Self.cacheStoreIDsKey)
+        }
+    }
+    private func scrubNonCacheData(for hostID: String) {
+        guard #available(iOS 17.0, *), let store = persistentHTMLDataStores[hostID] else { return }
+        store.removeData(ofTypes: Self.nonCacheWebsiteDataTypes, modifiedSince: .distantPast) {}
+    }
+    /// Removes the persistent HTML preview disk cache for one retired/deleted Host.
+    func retireHost(_ hostID: String) async {
+        if let active = ownership.active, active.request.expectedHost.hostID == hostID {
+            terminate(active, result: .failure(CancellationError()), animated: false)
+        }
+        let store = persistentHTMLDataStores.removeValue(forKey: hostID)
+        if fallbackDataStoreScope?.hostID == hostID { fallbackDataStore = nil; fallbackDataStoreScope = nil }
+        guard #available(iOS 17.0, *) else { return }
+        let identifier = ResourceWebPreviewScope.htmlCacheIdentifier(for: hostID)
+        let target = store ?? WKWebsiteDataStore(forIdentifier: identifier)
+        await target.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        try? await WKWebsiteDataStore.remove(forIdentifier: identifier)
+        removePersistentStoreID(identifier)
+    }
+    /// Clears all persisted HTML preview HTTP disk caches (wired to Settings Clear Cache).
+    func clearCache() async {
+        if let active = ownership.active {
+            terminate(active, result: .failure(CancellationError()), animated: false)
+        }
+        let activeStores = persistentHTMLDataStores
+        persistentHTMLDataStores.removeAll()
+        fallbackDataStore = nil
+        fallbackDataStoreScope = nil
+        guard #available(iOS 17.0, *) else { return }
+        var identifiers = Set(activeStores.keys.map(ResourceWebPreviewScope.htmlCacheIdentifier(for:)))
+        for raw in UserDefaults.standard.stringArray(forKey: Self.cacheStoreIDsKey) ?? [] {
+            if let uuid = UUID(uuidString: raw) { identifiers.insert(uuid) }
+        }
+        for id in identifiers {
+            let store = WKWebsiteDataStore(forIdentifier: id)
+            await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+            try? await WKWebsiteDataStore.remove(forIdentifier: id)
+        }
+        UserDefaults.standard.removeObject(forKey: Self.cacheStoreIDsKey)
     }
     /// Chain into RuntimeBridge.onInvalidate, app background, and native teardown.
     func invalidate() {
         enter(.invalidated)
-        sharedDataStore = nil
-        sharedDataStoreScope = nil
+        fallbackDataStore = nil
+        fallbackDataStoreScope = nil
         if let ticket = ownership.active { terminate(ticket, result: .failure(CancellationError()), animated: false) }
         ownership.invalidateClosedOwners()
     }
@@ -748,40 +833,48 @@ import NativeShell
     }
     /// The component reserves the very same native gate as modal/loopback HTML.
     func mount(_ input: Any?, in host: ResourceWebPreviewMountView) throws {
-        guard let args = input as? [String: Any], Set(args.keys) == ["owner", "expectedHost", "directory", "path", "lease"],
-              let lease = args["lease"] as? String, let path = args["path"] as? String,
-              let initialFile, UIApplication.shared.applicationState == .active else { throw ResourceWebPreviewFailure.invalid }
-        var intent = args; intent.removeValue(forKey: "lease"); intent["kind"] = "html"
-        let ticket = try ownership.begin(intent, capture: capture)
-        do {
-            let initial = try initialFile(lease, path, ticket.request.expectedHost)
-            embedded = host
-            let work = Task<Any?, Error> { [weak self, weak host] in
-                guard let self, let host else { throw CancellationError() }
-                do {
-                    let prepared = try await self.prepare(ticket, initial: initial)
-                    try Task.checkCancellation()
-                    guard self.ownership.matches(ticket), prepared.current(), host.window != nil else { throw CancellationError() }
-                    let content = ResourceHTMLContentView(prepared)
-                    content.onFailure = { [weak self, weak host] in
-                        host?.failed(ticket.request.owner)
-                        self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: false)
-                    }
-                    host.adopt(content, owner: ticket.request.owner)
-                    return nil
-                } catch {
-                    if self.ownership.matches(ticket) {
-                        host.failed(ticket.request.owner)
-                        self.terminate(ticket, result: .failure(error), animated: false)
-                    }
-                    throw error
-                }
+        guard let args = input as? [String: Any], UIApplication.shared.applicationState == .active else { throw ResourceWebPreviewFailure.invalid }
+        let ticket: ResourceWebPreviewOwnership.Ticket
+        let initial: ResourceWebPreviewResponse?
+        if args["kind"] as? String == "loopback" {
+            ticket = try ownership.begin(args, capture: capture)
+            initial = nil
+        } else {
+            guard Set(args.keys) == ["owner", "expectedHost", "directory", "path", "lease"],
+                  let lease = args["lease"] as? String, let path = args["path"] as? String,
+                  let initialFile else { throw ResourceWebPreviewFailure.invalid }
+            var intent = args; intent.removeValue(forKey: "lease"); intent["kind"] = "html"
+            ticket = try ownership.begin(intent, capture: capture)
+            do {
+                initial = try initialFile(lease, path, ticket.request.expectedHost)
+            } catch {
+                terminate(ticket, result: .failure(error), animated: false); throw error
             }
-            operation = work
-            Task { _ = try? await work.value }
-        } catch {
-            terminate(ticket, result: .failure(error), animated: false); throw error
         }
+        embedded = host
+        let work = Task<Any?, Error> { [weak self, weak host] in
+            guard let self, let host else { throw CancellationError() }
+            do {
+                let prepared = try await self.prepare(ticket, initial: initial)
+                try Task.checkCancellation()
+                guard self.ownership.matches(ticket), prepared.current(), host.window != nil else { throw CancellationError() }
+                let content = ResourceHTMLContentView(prepared)
+                content.onFailure = { [weak self, weak host] in
+                    host?.failed(ticket.request.owner)
+                    self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: false)
+                }
+                host.adopt(content, owner: ticket.request.owner)
+                return nil
+            } catch {
+                if self.ownership.matches(ticket) {
+                    host.failed(ticket.request.owner)
+                    self.terminate(ticket, result: .failure(error), animated: false)
+                }
+                throw error
+            }
+        }
+        operation = work
+        Task { _ = try? await work.value }
     }
     func detach(owner: String) {
         guard let ticket = ownership.active, ticket.request.owner == owner else { return }
@@ -838,7 +931,8 @@ import NativeShell
             try Task.checkCancellation(); guard admittedCurrent() else { throw CancellationError() }
             scope = try .proxy(basePath: proxy.basePath, target: target); read = proxy.read; expiresAt = proxy.expiresAt
         } else { throw ResourceWebPreviewFailure.invalid }
-        let owner = UUID().uuidString.lowercased()
+        let isHTML = request.scope != nil
+        let owner = isHTML ? ResourceWebPreviewScope.htmlDocumentOwner : UUID().uuidString.lowercased()
         enter(.entryURL)
         guard let entry = URL(string: ResourceWebPreviewScope.scheme + "://" + owner + scope.entryPath) else { throw ResourceWebPreviewFailure.invalid }
         let current = { admittedCurrent() && (expiresAt.map { $0 > Date() } ?? true) }
@@ -875,7 +969,7 @@ import NativeShell
         }
         let network = proxiedRules == nil ? nil : try await ownership.acquireNetwork(for: ticket, current: current, using: acquireNetwork)
         try Task.checkCancellation(); guard current() else { throw CancellationError() }
-        let dataStore = request.remote == nil ? resolveDataStore(for: request.expectedHost) : WKWebsiteDataStore.nonPersistent()
+        let dataStore = resolveDataStore(for: request.expectedHost, html: isHTML)
         return ResourceHTMLPrepared(scope: scope, owner: owner, entry: entry, initial: initial, rules: rules, proxiedRules: proxiedRules, network: network, dataStore: dataStore, loopbackOrigin: loopbackOrigin, webSocketAliasPort: webSocketAliasPort, current: current, read: read,
             diagnostic: { [weak self] event in if self?.ownership.matches(ticket) == true { self?.report(event) } })
     }
@@ -892,7 +986,7 @@ import NativeShell
         guard preview == nil, completion == nil, let controller, presenter(from: controller) != nil else { throw ResourceWebPreviewFailure.busy }
         let prepared = try await prepare(ticket)
         try Task.checkCancellation(); guard prepared.current(), let host = presenter(from: controller) else { throw CancellationError() }
-        let surface = ResourceWebPreviewSurface(content: ResourceHTMLContentView(prepared))
+        let surface = ResourceWebPreviewSurface(content: ResourceHTMLContentView(prepared), displayURL: ticket.request.url)
         surface.onClose = { [weak self] in self?.terminate(ticket, result: .success(["closed": true]), animated: true) }
         surface.onFailure = { [weak self] in self?.terminate(ticket, result: .failure(ResourceWebPreviewFailure.response), animated: true) }
         enter(.modalPresent)
@@ -902,6 +996,11 @@ import NativeShell
                 preview = surface
                 completion = continuation
                 let navigation = UINavigationController(rootViewController: surface)
+                if let sheet = navigation.sheetPresentationController {
+                    sheet.detents = [.medium(), .large()]
+                    sheet.selectedDetentIdentifier = .large
+                    sheet.prefersGrabberVisible = true
+                }
                 self.navigation = navigation
                 host.present(navigation, animated: true)
                 navigation.presentationController?.delegate = self
@@ -916,6 +1015,7 @@ import NativeShell
         let embedded = embedded; self.embedded = nil
         let navigation = navigation; self.navigation = nil
         surface?.stop(); embedded?.stop(owner: ticket.request.owner); navigation?.presentationController?.delegate = nil
+        if ticket.request.scope != nil { scrubNonCacheData(for: ticket.request.expectedHost.hostID) }
         work?.cancel()
         let settled = { [self] in
             guard ownership.retire(ticket) else { return }
@@ -932,17 +1032,34 @@ import NativeShell
 
 @MainActor private final class ResourceWebPreviewSurface: UIViewController {
     private let content: ResourceHTMLContentView
+    private let displayURL: String?
+    private var copyButton: UIBarButtonItem?
     var onClose: (() -> Void)?
     var onFailure: (() -> Void)? { didSet { content.onFailure = onFailure } }
-    init(content: ResourceHTMLContentView) {
+    init(content: ResourceHTMLContentView, displayURL: String? = nil) {
         self.content = content
+        self.displayURL = displayURL
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) unavailable") }
     override func loadView() {
         edgesForExtendedLayout = [.bottom]
         view = content
-        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        let done = UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
+        if let displayURL {
+            navigationItem.title = displayURL
+            let copy = UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"), primaryAction: UIAction { [weak self] _ in
+                UIPasteboard.general.string = displayURL
+                self?.copyButton?.image = UIImage(systemName: "checkmark")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    self?.copyButton?.image = UIImage(systemName: "doc.on.doc")
+                }
+            })
+            copyButton = copy
+            navigationItem.rightBarButtonItems = [done, copy]
+        } else {
+            navigationItem.rightBarButtonItem = done
+        }
     }
     func stop() {
         content.stop()

@@ -42,7 +42,7 @@ export { desktopComposerPopupSurfaceStyle, desktopComposerShellAccentStyle };
 const DEFAULT_POPUP_MAX_HEIGHT = 280;
 
 function queryAccentColor(): string {
-  const dark = colorScheme() === 'dark';
+  const dark = (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()) === 'dark';
   const appearance = nativeAppearance.current();
   return referenceHighlightColor(
     appearance?.cssVars[dark ? 'dark' : 'light'],

@@ -22,6 +22,7 @@ import {
   printJson,
   logStatus,
 } from '../cli-output.js';
+import { sleep } from 'radashi';
 
 async function stopCommand(options) {
     const showOutput = shouldRenderHumanOutput(options);
@@ -344,7 +345,7 @@ async function restartCommand(options, serveCommand) {
           continue;
         }
 
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        await sleep(500);
 
         const restartedPort = await runServe({
           port: restartPort,

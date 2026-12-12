@@ -1,5 +1,4 @@
 import { projectsFixtureAuthority } from './projects-fixture-authority.js';
-import { sessionWorkEvent } from '../../web/server/lib/event-stream/session-work-events.js';
 
 /** Projects-only native engine fixture; never loaded by the production app. */
 export function createHost(player) {
@@ -105,8 +104,8 @@ export function createHost(player) {
     }
     else if (path === '/fixture/projects-task-complete-product') {
       taskCompleted = true;
-      for (const [type, seq] of [['session.execution.succeeded.1', 2], ['session.execution.started.1', 1]]) {
-        const properties = sessionWorkEvent({ directory: '/repo', payload: { type, durable: { seq }, data: { sessionID: 'projects_session' } } });
+      for (const [type, sequence] of [['session.execution.succeeded', 2], ['session.execution.started', 1]]) {
+        const properties = { type, sequence, directory: '/repo', properties: { sessionID: 'projects_session' } };
         player.hostEvent('runtime.event', { key: 'global', expectedHost: input.expectedHost, data: JSON.stringify({ type: 'yuri:session-work', properties }) });
       }
       body = true;

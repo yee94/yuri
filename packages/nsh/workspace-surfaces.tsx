@@ -7,6 +7,7 @@ import { NativeConnectionEditor } from './connection-editor';
 import { t } from './i18n';
 import { createScopeLane } from './kit/scope';
 import { list, nameOf, record, text, type Row } from './model';
+import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import { NavPage } from './navigation-page';
 import type { PageOperation } from './page-operations';
 import { query } from './runtime';
@@ -41,9 +42,9 @@ export function ResourceCard(props: { card: Row; contact?: boolean; branches?: R
         if (!bot) throw new Error(t('common.unavailable'));
         openChat({ kind: 'assistant', id: text(bot.id), title: text(bot.name), directory: text(bot.effectiveWorkspacePath) });
       } else if (card.cardType === 'schedule') {
-        const task = !app.tasks().some(e => e.projectId === card.projectID && record(e.task).id === card.taskID)
-          ? list(record(await request(`/api/projects/${encodeURIComponent(text(card.projectID))}/scheduled-tasks`)).tasks).find(t => t.id === card.taskID) : undefined;
-        const item = app.tasks().find(e => e.projectId === card.projectID && record(e.task).id === card.taskID) ?? (task ? { projectId: card.projectID, task } : undefined);
+        if (typeof card.projectID !== 'string' || !text(card.taskID)) throw new Error(t('common.unavailable'));
+        const identity = { projectId: card.projectID, taskId: text(card.taskID) };
+        const item = findScheduledTask(identity) ?? await fetchScheduledTask(request, identity);
         if (!valid()) return;
         if (!item) throw new Error(t('common.unavailable'));
         nav.push({ kind: 'task', item });

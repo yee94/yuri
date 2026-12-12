@@ -17,6 +17,7 @@ export { customProviderProtocols, resolveCustomProviderURL };
 export type RuntimeRequestFn = (path: string, init?: RequestInit) => Promise<Response>;
 
 export interface ConfigServiceDeps {
+  readonly hubId?: string;
   readonly config: GatewayConfigData;
   readonly settings: SettingsStore;
   readonly runtimeRequest?: RuntimeRequestFn;
@@ -26,6 +27,7 @@ export interface ConfigServiceDeps {
   readonly version?: string;
   readonly onShutdown?: () => void | Promise<void>;
   readonly onRetryOpenCode?: () => Promise<boolean>;
+  readonly onSettingsUpdated?: (changes: Settings) => void | Promise<void>;
 }
 
 /**
@@ -44,7 +46,7 @@ const WRITABLE_SETTINGS: ReadonlySet<string> = new Set(`
   nativeNotificationsEnabled notificationMode notificationTemplates notifyOnAssistants notifyOnCompletion notifyOnError
   notifyOnGoals notifyOnPermission notifyOnQuestion notifyOnScheduledTasks notifyOnSubtasks openCodeUpdateToastDismissedVersion
   openInAppId opencodeBinary padding permissionAutoAccept pinnedDirectories projectSortOrder promptNavigatorEnabled
-  providerOrder pwaAppName pwaOrientation questionAutoDelegateEnabled recentAgents recentEfforts recentModels reportUsage
+  providerOrder pwaAppName pwaOrientation questionAutoDelegateEnabled recentAgents recentEfforts recentModels recentSearches reportUsage
   responseStyleCustomInstructions responseStyleEnabled responseStylePreset securityScopedBookmarks sessionGoalEnabled
   sessionRetentionAction sessionTitleRefreshEnabled shortcutOverrides showAssistantTps showDeletionDialog
   showExpandedBashTools showOpenCodeUpdateNotifications showReasoningTraces showSplitAssistantMessageActions
@@ -94,16 +96,27 @@ function sanitizeProjectsUpdate(value: unknown): Settings[] | null {
   return sanitized;
 }
 
+// Old layouts have no activity baseline. Preserve their order through the first refresh.
+const projectOrderStart = Date.now();
+
+function projectActivity(settings: Settings) {
+  const saved = settings.projectOrderActivity;
+  return isRecord(saved) && typeof saved.since === 'number' && isRecord(saved.byId)
+    ? { since: saved.since, byId: saved.byId }
+    : { since: projectOrderStart, byId: {} as Settings };
+}
+
 /** Response projection: an explicit allowlist, plus sanitized `projects` and secret presence flags. */
 export function formatSettingsResponse(settings: Settings): Settings {
   const result = pick(settings, WRITABLE_SETTINGS);
+  if (settings.projectOrderActivity) result.projectOrderActivity = projectActivity(settings);
   for (const key of SECRET_SETTINGS) {
     delete result[key];
     if (Object.hasOwn(settings, key)) result[`has${key[0]!.toUpperCase()}${key.slice(1)}`] = Boolean(settings[key]);
   }
-  if (Array.isArray(settings.projects)) {
-    result.projects = settings.projects.filter(isRecord).map((project) => pick(project, PROJECT_FIELDS));
-  }
+  result.projects = Array.isArray(settings.projects)
+    ? settings.projects.filter(isRecord).map((project) => pick(project, PROJECT_FIELDS))
+    : [];
   return result;
 }
 
@@ -114,6 +127,53 @@ export function sanitizeSettingsUpdate(changes: Body): Settings {
     if (projects !== null) result.projects = projects;
   }
   return result;
+}
+
+/**
+ * `hubProjectLayout` writes are patches for the same Hub: an empty `order` keeps the stored order and
+ * `collapsed` entries merge per project. A different `hubId` replaces the layout (cross-Hub isolation).
+ */
+export function mergeHubProjectLayout(current: Settings, changes: Settings): Settings {
+  const incoming = changes.hubProjectLayout;
+  const stored = current.hubProjectLayout;
+  if (isRecord(incoming) && ((Array.isArray(incoming.order) && incoming.order.length) || (isRecord(stored) && incoming.hubId !== stored.hubId))) {
+    changes = { ...changes, projectOrderActivity: { since: Date.now(), byId: {} } };
+  }
+  if (!isRecord(incoming) || !isRecord(stored) || incoming.hubId !== stored.hubId) return changes;
+  const order = Array.isArray(incoming.order) && incoming.order.length > 0 ? incoming.order : stored.order;
+  const storedCollapsed = isRecord(stored.collapsed) ? stored.collapsed : {};
+  const incomingCollapsed = isRecord(incoming.collapsed) ? incoming.collapsed : {};
+  return { ...changes, hubProjectLayout: { ...incoming, order: Array.isArray(order) ? order : [], collapsed: { ...storedCollapsed, ...incomingCollapsed } } };
+}
+
+// Apply only the affected IDs under the settings lock. A late snapshot must not undo a newer drag.
+function promoteProjects(current: Settings, input: unknown, hubId?: string): Settings {
+  if (!hubId || !isRecord(input) || !isRecord(input.activity)) throw fail(400, 'INVALID_PROJECT_ACTIVITY');
+  const layout = isRecord(current.hubProjectLayout) ? current.hubProjectLayout : undefined;
+  if (layout && layout.hubId !== hubId) throw fail(409, 'PROJECT_HUB_CHANGED');
+  if (current.projectSortOrder && current.projectSortOrder !== 'manual' && current.projectSortOrder !== 'recent') return {};
+  const { since, byId } = projectActivity(current);
+  const order = new Set<string>(Array.isArray(layout?.order) ? layout.order : []);
+  const rank = new Map<string, number>();
+  for (const id of order) {
+    const previous = byId[id];
+    if (typeof previous === 'number' && previous > since) rank.set(id, previous);
+  }
+  const now = Date.now();
+  let changed = false;
+  for (const [id, stamp] of Object.entries(input.activity)) {
+    if (!id.trim() || typeof stamp !== 'number' || !Number.isFinite(stamp)) throw fail(400, 'INVALID_PROJECT_ACTIVITY');
+    const at = Math.min(stamp, now);
+    if (at <= (rank.get(id) ?? since)) continue;
+    rank.set(id, at);
+    order.add(id);
+    changed = true;
+  }
+  if (!changed) return {};
+  return {
+    projectOrderActivity: { since, byId: Object.fromEntries(rank) },
+    hubProjectLayout: { collapsed: {}, ...layout, hubId, order: [...order].sort((a, b) => (rank.get(b) ?? 0) - (rank.get(a) ?? 0)) },
+  };
 }
 
 const BOOTSTRAP_KEYS = [
@@ -279,7 +339,10 @@ export function createConfigService(deps: ConfigServiceDeps) {
   };
 
   const register = (router: GatewayRouter) => {
-    const readSettings = async () => formatSettingsResponse(await settings.read());
+    const readSettings = async (): Promise<Settings> => {
+      const current = await settings.read();
+      return { ...formatSettingsResponse(current), projectOrderActivity: projectActivity(current) };
+    };
     const bootstrap = async () => {
       const all = await readSettings();
       return {
@@ -290,8 +353,12 @@ export function createConfigService(deps: ConfigServiceDeps) {
     router.get('/api/config/settings', route(async (ctx) => json(ctx.query.get('bootstrap') === 'true' ? await bootstrap() : await readSettings())));
     router.get('/api/config/settings/bootstrap', route(async () => json(await bootstrap())));
     router.put('/api/config/settings', route(async (ctx) => {
-      const changes = sanitizeSettingsUpdate(await body(ctx, 10 * 1024 * 1024));
-      return json(formatSettingsResponse(await settings.persist(changes)));
+      const input = await body(ctx, 10 * 1024 * 1024);
+      let changes = sanitizeSettingsUpdate(input);
+      const updated = await settings.persist((current) => (changes = input.promoteProjects === undefined
+        ? mergeHubProjectLayout(current, changes) : promoteProjects(current, input.promoteProjects, deps.hubId)));
+      await deps.onSettingsUpdated?.(changes);
+      return json(formatSettingsResponse(updated));
     }));
 
     const globalTarget = async (target: string) => {
@@ -501,6 +568,8 @@ export function createConfigService(deps: ConfigServiceDeps) {
 
     const saved = { success: true, requiresReload: false, application: 'watch' };
     const scopeOf = (value: unknown): entities.Scope => (value === 'project' ? 'project' : 'user');
+    /** `scope` routes the write; `native` carries OpenCode fields. Neither is a stored field. */
+    const entityFields = ({ scope: _scope, native, ...rest }: Body): Body => (isRecord(native) ? { ...rest, ...native } : rest);
     const emptySources = () => ({
       md: { exists: false, path: null, scope: null, fields: [] as string[] },
       json: { exists: false, path: null, scope: null, fields: [] as string[] },
@@ -553,12 +622,12 @@ export function createConfigService(deps: ConfigServiceDeps) {
       router.get(`${base}/:name`, route(async (ctx) => json(await entities.describeEntity(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
       router.get(`${base}/:name/config`, route(async (ctx) => json(await entities.entityConfig(kind, entities.entityName(ctx.params.name), await roots(ctx)))));
       router.post(`${base}/:name`, route(async (ctx) => {
-        const { scope, ...input } = await body(ctx);
-        await entities.createEntity(kind, entities.entityName(ctx.params.name), input, await roots(ctx), scopeOf(scope));
+        const input = await body(ctx);
+        await entities.createEntity(kind, entities.entityName(ctx.params.name), entityFields(input), await roots(ctx), scopeOf(input.scope));
         return json(saved);
       }));
       router.patch(`${base}/:name`, route(async (ctx) => {
-        await entities.updateEntity(kind, entities.entityName(ctx.params.name), await body(ctx), await roots(ctx));
+        await entities.updateEntity(kind, entities.entityName(ctx.params.name), entityFields(await body(ctx)), await roots(ctx));
         return json(saved);
       }));
       router.delete(`${base}/:name`, route(async (ctx) => {

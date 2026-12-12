@@ -418,7 +418,6 @@ export function createDesktopScrollController(deps: DesktopScrollControllerDeps)
       if (interruptedEndByWheelUp) {
         s.programmaticTarget = null;
       } else {
-        if (s.programmaticTarget === 'end' && dist <= BOTTOM_ENGAGE_THRESHOLD) s.programmaticTarget = null;
         if (s.programmaticTarget === 'restore' && s.interaction === 0 && s.anchorKey !== undefined) {
           s.anchorCapturedAtY = y;
         }

@@ -84,6 +84,8 @@ export type MentionPathRowSource = {
   extension?: string | null;
 };
 
+const CATALOG_RELEVANCE_BOOST = 2;
+
 export const buildMentionRows = ({
   skills = [],
   agents,
@@ -134,6 +136,7 @@ export const buildMentionRows = ({
     });
   }
   const query = searchQuery.trim();
+  const stem = /^[a-z]{5,}$/i.test(query) ? query.toLowerCase().slice(0, -1) : '';
   const sourceOrder = new Map(rows.map((row, index) => [row.id, index]));
   // Titles share relevance tiers; skill descriptions and session IDs are fallback recall.
   const rankCandidates = (candidates: readonly ComposerAutocompleteListRow[], limit: number) => fuzzysort.go(query, candidates, {
@@ -142,20 +145,32 @@ export const buildMentionRows = ({
     threshold: 0.5,
     limit,
     scoreFn: (result) => {
-      const name = result[0];
+      const { id, title } = result.obj;
+      const fuzzyScore = result[0]?.score ?? 0;
+      const titleScore = scoreMentionTitle(query, title, fuzzyScore);
+      const stemScore = titleScore < 2 && stem && id.startsWith('skill:')
+        && title.toLowerCase().split(/[^a-z0-9]+/).some(word => word.startsWith(stem))
+        ? 2 + fuzzyScore : 0;
       return Math.max(
-        scoreMentionTitle(query, result.obj.title, name?.score ?? 0),
+        titleScore,
+        stemScore,
         result[1]?.score ?? 0,
-        result.obj.id.startsWith('session:') ? scoreSessionMentionId(query, result.obj.id.slice('session:'.length)) : 0,
+        id.startsWith('session:') ? scoreSessionMentionId(query, id.slice('session:'.length)) : 0,
       );
     },
   });
   const matches = query ? [
     ...rankCandidates(rows.filter((row) => !row.id.startsWith('session:')), 10),
     ...rankCandidates(rows.filter((row) => row.id.startsWith('session:')), Infinity),
-  ].sort((a, b) => b.score - a.score
+  ].map(({ obj, score }) => {
+    const isCatalog = !obj.id.startsWith('session:');
+    const relevanceTier = score > 1 ? Math.floor(score) : 0;
+    return { obj, score, tier: relevanceTier + (isCatalog ? CATALOG_RELEVANCE_BOOST : 0), isCatalog };
+  }).sort((a, b) => b.tier - a.tier
+    || Number(b.isCatalog) - Number(a.isCatalog)
+    || b.score - a.score
     || (sourceOrder.get(a.obj.id) ?? 0) - (sourceOrder.get(b.obj.id) ?? 0))
-    .map((result) => result.obj) : rows.slice();
+    .map(({ obj }) => obj) : rows.slice();
   rows.length = 0;
   for (const file of recentFiles) {
     rows.push({

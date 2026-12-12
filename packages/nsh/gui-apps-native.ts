@@ -1,7 +1,9 @@
 import { cleanup, colorScheme, effect, lifecycle, locale, resource, signal, Storage, untracked } from 'nsh';
 import { nativeAppearance } from './appearance';
+import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
 import { createGuiAppsOwner } from './gui-plugin-native-context-factory';
 import { readGuiAppCatalog } from './gui-plugin-preview';
+import { setProviderIcons } from './provider-icon-catalog';
 import { primeGuiFileWhitelist, seedGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
 import type { GuiApp, GuiAppsSource } from './gui-apps';
 import { language, t } from './i18n';
@@ -11,7 +13,7 @@ import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { app, captureHostOperation, epoch } from './state';
 
 type DurableApps = { host: string; url: string; count?: number; catalog?: { variant: string; apps: readonly GuiApp[] }; fileExtensions?: readonly string[] };
-type CatalogResult = { apps: readonly GuiApp[]; enabledPluginCount: number; fileExtensions?: readonly string[] };
+type CatalogResult = ReturnType<typeof readGuiAppCatalog>;
 const durableKey = (host: string) => `gui-apps-v1:${host}`;
 
 function readDurableApps(raw: string | null, host: string, url: string): DurableApps {
@@ -67,10 +69,30 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
   }
 
   const confirmed = signal<{ scope: RuntimeScope; count: number; catalogLoaded: boolean } | null>(null), durable = signal<DurableApps | null>(null);
+  const liveRefresh = signal<{ scope: RuntimeScope; token: number } | null>(null);
+  let alive = true, refreshSeq = 0, appliedRefreshToken = 0;
+  cleanup(() => { alive = false; });
+  observeGuiPluginLiveRefresh({
+    scope,
+    active: () => alive,
+    onRefresh: target => {
+      const token = ++refreshSeq;
+      void native('plugins.preview.refresh', { expectedHost: target }).catch(() => {}).finally(() => {
+        if (!alive || !sameRuntimeScope(target, untracked(scope))) return;
+        liveRefresh.set({ scope: target, token });
+      });
+    },
+  });
   const durableCurrent = () => { const v = durable(), c = app.connection(); return v && c && v.host === c.id && v.url === c.url ? v : null; };
   const updateDurable = (change: (v: DurableApps) => DurableApps) => { const v = untracked(durableCurrent); if (!v) return; const next = change(v); durable.set(next); const { host: _, ...persisted } = next; void Storage.setItem(durableKey(next.host), JSON.stringify(persisted)).catch(() => {}); };
   const knownCount = (expected: RuntimeScope, stored?: DurableApps | null) => { const l = untracked(confirmed); return l && sameRuntimeScope(l.scope, expected) ? l.count : stored?.count; };
-  const commitCatalog = (expected: RuntimeScope, variant: string, catalog: CatalogResult) => { const extensions = catalog.fileExtensions ?? []; confirmed.set({ scope: expected, count: catalog.enabledPluginCount, catalogLoaded: true }); setGuiFileWhitelist(expected.hostID, extensions); updateDurable(({ host, url }) => ({ host, url, count: catalog.enabledPluginCount, fileExtensions: extensions, ...(catalog.enabledPluginCount > 0 ? { catalog: { variant, apps: catalog.apps } } : {}) })); };
+  const commitCatalog = (expected: RuntimeScope, variant: string, catalog: CatalogResult) => {
+    const extensions = catalog.fileExtensions ?? [];
+    confirmed.set({ scope: expected, count: catalog.enabledPluginCount, catalogLoaded: true });
+    setGuiFileWhitelist(expected.hostID, extensions);
+    setProviderIcons(expected, app.runtimeScope, catalog.providerIcons);
+    updateDurable(({ host, url }) => ({ host, url, count: catalog.enabledPluginCount, fileExtensions: extensions, ...(catalog.enabledPluginCount > 0 ? { catalog: { variant, apps: catalog.apps } } : {}) }));
+  };
   resource(() => { const c = app.connection(); return c ? JSON.stringify([c.id, c.url]) : null; }, async key => {
     const [host, url] = JSON.parse(key) as [string, string]; void primeGuiFileWhitelist(host);
     const raw = await Storage.getItem(durableKey(host)).catch(() => null), c = app.connection();
@@ -79,21 +101,26 @@ export function createNativeGuiAppsSource(scope: () => RuntimeScope | null, acti
   resource(() => {
     const expected = scope(), c = app.connection(), src = nativeAppearance.current()?.sourceHost;
     if (!expected || !c || !matchesConn(src, c) || src!.generation !== epoch()) return null;
-    const latest = untracked(confirmed);
-    return (!latest || !sameRuntimeScope(latest.scope, expected) || (latest.count !== 0 && !latest.catalogLoaded)) && durableCurrent() && active() ? JSON.stringify([expected.hostID, expected.lease]) : null;
-  }, async (_key, { signal: abortSignal }) => {
+    const latest = untracked(confirmed), pending = liveRefresh();
+    const needsInitial = !latest || !sameRuntimeScope(latest.scope, expected) || (latest.count !== 0 && !latest.catalogLoaded);
+    const liveToken = pending && sameRuntimeScope(pending.scope, expected) && pending.token > appliedRefreshToken ? pending.token : 0;
+    return (needsInitial || liveToken > 0) && durableCurrent() && active() ? JSON.stringify([expected.hostID, expected.lease, liveToken]) : null;
+  }, async (key, { signal: abortSignal }) => {
+    const [, , liveToken] = JSON.parse(key) as [string, string, number];
     const expected = scope(), stored = untracked(durableCurrent); if (!expected || !active() || abortSignal.aborted || !stored) return;
+    const isHotRefresh = liveToken > 0;
+    if (isHotRefresh) appliedRefreshToken = Math.max(appliedRefreshToken, liveToken);
     try {
-      let count = knownCount(expected, stored);
+      let count = isHotRefresh ? undefined : knownCount(expected, stored);
       if (count === undefined || count === 0) {
         const op = captureHostOperation(), conn = app.connection(); if (!conn) throw new Error('runtime_host_scope_stale');
         count = await makeOwner(expected, op, conn).listEnabledPlugins(abortSignal); if (abortSignal.aborted) return;
         confirmed.set({ scope: expected, count, catalogLoaded: count === 0 });
-        if (count === 0) { setGuiFileWhitelist(expected.hostID, []); updateDurable(({ host, url }) => ({ host, url, count: 0, fileExtensions: [] })); return; }
+        if (count === 0) { commitCatalog(expected, '', { apps: [], enabledPluginCount: 0 }); return; }
         updateDurable(v => ({ ...v, count }));
       }
       const variant = untracked(catalogLocale), result = await listCatalog(expected, variant, abortSignal); if (!abortSignal.aborted) commitCatalog(expected, variant, result);
-    } catch { if (!abortSignal.aborted) { const fallbackCount = knownCount(expected, stored); if (fallbackCount !== undefined) confirmed.set({ scope: expected, count: fallbackCount, catalogLoaded: true }); } }
+    } catch { if (!abortSignal.aborted && !isHotRefresh) { const fallbackCount = knownCount(expected, stored); if (fallbackCount !== undefined) confirmed.set({ scope: expected, count: fallbackCount, catalogLoaded: true }); } }
   });
   return {
     catalogVariant: catalogLocale, remember: commitCatalog,

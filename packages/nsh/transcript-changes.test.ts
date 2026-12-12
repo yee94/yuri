@@ -216,6 +216,15 @@ describe('NativeTurnChangesCard surface palette and contrast', () => {
     const expandBtn = all.find(node => node.props.testID === 'turn-changes-expand');
     const expandIcon = collectNodes(expandBtn).find(node => node.type === 'Icon');
     expect(expandIcon?.props.color).toBe('#686663');
+
+    const fileBtn = all.find(node => node.props.testID === 'turn-change-file-packages/nsh/a.ts');
+    expect(String(fileBtn?.props.class ?? '')).not.toContain('bg-accent');
+    expect(fileBtn?.props.hoverStyle).toEqual({
+      backgroundColor: 'color-mix(in srgb, #212121 6%, #fffdf4)',
+    });
+    expect(fileBtn?.props.activeStyle).toEqual({
+      backgroundColor: 'color-mix(in srgb, #212121 10%, #fffdf4)',
+    });
   });
 
   it('keeps touch active feedback without desktop hoverStyle on mobile', () => {
@@ -242,6 +251,11 @@ describe('NativeTurnChangesCard surface palette and contrast', () => {
     expect(viewBtn?.props.hoverStyle).toBeUndefined();
     expect(viewBtn?.props.activeStyle).toEqual({
       backgroundColor: 'color-mix(in srgb, #212121 20%, #fffdf4)',
+    });
+    const fileBtn = all.find(node => node.props.testID === 'turn-change-file-packages/nsh/a.ts');
+    expect(fileBtn?.props.hoverStyle).toBeUndefined();
+    expect(fileBtn?.props.activeStyle).toEqual({
+      backgroundColor: 'color-mix(in srgb, #212121 10%, #fffdf4)',
     });
   });
 });

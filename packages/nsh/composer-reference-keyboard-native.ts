@@ -1,16 +1,20 @@
 import { cleanup, computed, effect, keymap, untracked, type InputRef } from 'nsh';
 import { createStore } from './kit';
-import { normalizeNativeReferenceDeletion, sameReferenceScope, type NativeReference, type ReferenceCandidate, type ReferenceScope } from './composer-references';
+import { attachmentCitationRanges } from './composer-attachments';
+import type { Attachment } from './model';
+import { normalizeNativeReferenceDeletion, sameReferenceScope, snapSelectionToChips, type NativeReference, type ReferenceCandidate, type ReferenceScope } from './composer-references';
 import { createAutocompleteKeyboard, createReferenceKeyboard, type ReferenceKeyboardContext, type ReferenceKeyboardState } from './composer-reference-keyboard';
 import { resolveComposerAutocompleteTrigger } from '../ui/src/lib/composer-autocomplete/trigger';
 import { shouldSubmitCommandOnSelection, type NativeCommandRow, type NativeSlashCommand, type NativeComposerAction } from './composer-commands-model';
 
 /** Native Input + keymap adapter shared by production Chat and the isolated headless fixture. */
 export function createNativeReferenceKeyboard(options: {
-  active: () => boolean; scope: () => ReferenceScope; text: () => string; references?: () => readonly NativeReference[];
+  active: () => boolean; scope: () => ReferenceScope; text: () => string; references?: () => readonly NativeReference[]; attachments?: () => readonly Attachment[];
   editAttachmentCitations?: (text: string, options?: { expandDeletion?: boolean }) => { text: string; caret: number } | null; insert: (candidate: ReferenceCandidate, start: number, end: number) => boolean;
   chooseCommand?: (command: NativeSlashCommand, submit: boolean, context: ReferenceKeyboardContext) => boolean | void;
   commandActions?: () => readonly NativeComposerAction[]; commandOwner?: () => object | null;
+  /** A draft that Return sends instead of breaking the line; a highlighted candidate still wins. */
+  returnSubmits?: { active: () => boolean; submit: () => void };
 }) {
   const [ui, setUi] = createStore({ caret: null as { start: number; end: number } | null, composing: false, focused: false, dismissed: null as string | null, selectedRange: undefined as { start: number } | undefined, state: { rows: [], index: 0 } as ReferenceKeyboardState, commandState: { rows: [], index: 0 } as { rows: readonly NativeCommandRow[]; index: number; id?: string } });
   let input: InputRef | undefined, unbind: (() => void) | undefined, previousScope: ReferenceScope | undefined, previousCommandOwner: object | null | undefined;
@@ -55,8 +59,13 @@ export function createNativeReferenceKeyboard(options: {
     trigger, state: ui.state, commandTrigger, commandState: ui.commandState, commandCore, selectedRange: ui.selectedRange, core, refresh, dismiss, composing: ui.composing,
     selection: () => ui.caret() ?? undefined, restoreSelection, focus: () => input?.focus(), ref: (node: InputRef) => { input = node; }, beforeChange,
     onFocus: () => { setUi('focused', true); refresh(); }, onBlur: () => { setUi({ focused: false, composing: false }); refresh(); },
-    onCompositionChange: (e: { composing: boolean }) => { setUi('composing', e.composing); refresh(); }, onSelectionChange: (range: { start: number; end: number }) => { setUi({ selectedRange: undefined, caret: range }); refresh(); },
-    onSubmit: () => { currentCore().key('enter'); refresh(); }, submitBehavior: () => editing() ? 'submit' as const : 'newline' as const,
+    onCompositionChange: (e: { composing: boolean }) => { setUi('composing', e.composing); refresh(); }, onSelectionChange: (range: { start: number; end: number }) => {
+      const chips = ui.composing() ? [] : [...options.references?.() ?? [], ...attachmentCitationRanges(options.text(), options.attachments?.() ?? [])];
+      const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(ui.caret)) : null;
+      if (snapped) input?.setSelection(snapped.start, snapped.end);
+      setUi({ selectedRange: undefined, caret: snapped ?? range }); refresh();
+    },
+    onSubmit: () => { if (!currentCore().state().id && options.returnSubmits?.active()) options.returnSubmits.submit(); else currentCore().key('enter'); refresh(); }, submitBehavior: () => editing() || options.returnSubmits?.active() ? 'submit' as const : 'newline' as const,
     choose: (id: string) => { const ok = core.choose(id); refresh(); return ok; }, chooseCommand: (id: string, submit = true) => { const ok = commandCore.choose(id, submit); refresh(); return ok; },
   };
 }

@@ -4,10 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
   classifyDesktopFilePreviewKind,
+  desktopDownloadFilename,
   isDesktopLocalMachineConnection,
   isDesktopSystemOpenPath,
   isNotAFileStatError,
   loadDesktopFileContent,
+  saveDesktopFileDownload,
 } from './desktop-file-preview';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -150,6 +152,62 @@ describe('desktop native bridge parity checks', () => {
     expect(workbench).toContain("native('desktop.revealInFolder', { path: props.tab.path })");
     expect(workbench).toContain("native('desktop.openInApp', { path: props.tab.path })");
     expect(workbench).not.toContain("native('desktop.openInApp', { directory:");
+    expect(workbench).toContain('testID="desktop-file-download-button"');
+    expect(workbench).toContain('saveDesktopFileDownload(native, target)');
     expect(filesTree).toContain("native('desktop.revealInFolder', { path: targetPath })");
+  });
+});
+
+describe('desktop-file-preview download helpers', () => {
+  it('extracts clean filenames from POSIX, Windows, UTF-8, and query-suffixed paths', () => {
+    expect(
+      desktopDownloadFilename('/private/var/folders/tmp/Yuri-Native-Relay-迁移与性能说明.md'),
+    ).toBe('Yuri-Native-Relay-迁移与性能说明.md');
+    expect(desktopDownloadFilename('C:\\Users\\dev\\docs\\guide.markdown')).toBe('guide.markdown');
+    expect(desktopDownloadFilename('/tmp/readme.md?raw=1#section')).toBe('readme.md');
+    expect(desktopDownloadFilename('/tmp/dir/')).toBe('dir');
+    expect(desktopDownloadFilename('   ')).toBe('file.md');
+  });
+
+  it('saves text files via desktop.saveFile with timeout: 0 and handles saved/cancelled/errors', async () => {
+    const call = vi.fn(async () => ({ saved: true, path: '/Users/dev/Downloads/notes.md' }));
+    await expect(
+      saveDesktopFileDownload(call, {
+        kind: 'text',
+        filePath: '/tmp/opencode/Yuri-Native-Relay-迁移与性能说明.md',
+        content: '# Title\n\nBody',
+      }),
+    ).resolves.toBe('saved');
+    expect(call).toHaveBeenCalledWith(
+      'desktop.saveFile',
+      {
+        filename: 'Yuri-Native-Relay-迁移与性能说明.md',
+        content: '# Title\n\nBody',
+      },
+      { timeout: 0 },
+    );
+
+    call.mockResolvedValueOnce({ saved: false, cancelled: true });
+    await expect(
+      saveDesktopFileDownload(call, { kind: 'text', filePath: '/tmp/a.md', content: 'hi' }),
+    ).resolves.toBe('cancelled');
+
+    call.mockRejectedValueOnce(new Error('save_write_failed'));
+    await expect(
+      saveDesktopFileDownload(call, { kind: 'text', filePath: '/tmp/a.md', content: 'hi' }),
+    ).rejects.toThrow('save_write_failed');
+  });
+
+  it('saves leased media via resources.present action save with timeout: 0', async () => {
+    const call = vi.fn(async () => ({ completed: true }));
+    await expect(saveDesktopFileDownload(call, { kind: 'lease', lease: 'lease-1' })).resolves.toBe('saved');
+    expect(call).toHaveBeenCalledWith(
+      'resources.present',
+      { lease: 'lease-1', action: 'save' },
+      { timeout: 0 },
+    );
+
+    call.mockResolvedValueOnce({ completed: false });
+    await expect(saveDesktopFileDownload(call, { kind: 'lease', lease: 'lease-1' })).resolves.toBe('cancelled');
   });
 });

@@ -3,20 +3,23 @@ import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { record, text, type Row } from './model';
-import { confirmSettingsAction, createStore, createTimeout, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsPageLifetime, type SettingsOperation } from './settings-controls';
-import { integrationPayload, integrationSettingsPath, settingsAuthorizationCode, settingsRows } from './settings-protocol';
+import { confirmSettingsAction, createStore, createTimeout, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsTextInput, SettingsValue, settingsPageLifetime, settingsPalette, type SettingsOperation } from './settings-controls';
+import { integrationPayload, integrationSettingsPath, providerStartupErrorKey, settingsAuthorizationCode, settingsRows } from './settings-protocol';
 import { integrationForm, type IntegrationFormDraft, type IntegrationFormValue } from './settings-integration-form';
 import { SettingsIntegrationFields } from './settings-integration-fields';
 import { DESKTOP_BUTTON_ACTIVE_STYLE, desktopGlassDividerColor, desktopGlassInsetFill, desktopIconButtonHoverStyle, desktopIconButtonStyle, desktopPalette } from './desktop-theme';
 
 /** Official integration transport. OAuth URLs and user-entered secrets live only in this page. */
-export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; onSaved?: () => void }) {
+export function SettingsIntegration(props: { integrationID: string; directory?: string; disabled?: boolean; hideEmptyAuthNotice?: boolean; setupMode?: 'key' | 'oauth'; onSetupOpenCode?: () => void; onSaved?: () => void }) {
   const state = settingsPageLifetime(), pollTimer = createTimeout(), expiryTimer = createTimeout();
   const [s, setS] = createStore({ info: {} as Row, key: '', showKey: false, attempt: null as Row | null, code: '', answers: {} as Record<string, IntegrationFormDraft>, showErrors: {} as Record<string, boolean> });
   let polling: SettingsOperation | null = null, attemptOp: SettingsOperation | null = null;
 
   const path = (suffix = '') => integrationSettingsPath(props.integrationID, suffix, props.directory);
-  const methods = () => Array.isArray(s.info().methods) ? settingsRows(s.info().methods) : [];
+  const methods = () => {
+    const rows = Array.isArray(s.info().methods) ? settingsRows(s.info().methods) : [];
+    return props.setupMode ? rows.filter(m => m.type !== 'env') : rows;
+  };
   const keyMethod = () => methods().find(m => m.type === 'key' || m.type === 'api');
   const methodID = (m: Row) => text(m.id) || text(m.type);
   const fields = (m: Row) => m.form === undefined ? [] : settingsRows(m.form);
@@ -24,7 +27,14 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
   const attemptPath = (v: Row, suffix = '') => path(`/connect/${v.kind === 'command' ? 'command' : 'oauth'}/${encodeURIComponent(text(v.attemptID))}${suffix}`);
   const clearTimers = () => { pollTimer.clear(); expiryTimer.clear(); };
   const snapshot = async (op: SettingsOperation | null = state.operation()) => { if (!op?.current()) return; const val = integrationPayload(await op.request(path())); if (op.current()) { setS('info', val); state.ready.set(true); } };
-  const reload = (op: SettingsOperation | null = state.operation()) => op?.current() ? state.perform(snapshot, op) : Promise.resolve();
+  const reload = (op: SettingsOperation | null = state.operation()) => op?.current() ? state.perform(async current => {
+    try { await snapshot(current); }
+    catch (error) {
+      const startupError = providerStartupErrorKey(error);
+      if (!props.setupMode && !startupError) throw error;
+      throw new Error(t(startupError ?? 'settings.providers.page.toast.authMethodsLoadFailed'));
+    }
+  }, op) : Promise.resolve();
 
   const formAnswer = (m: Row) => { const id = methodID(m), val = integrationForm(fields(m), s.answers()[id] || {}); setS('showErrors', { ...s.showErrors(), [id]: true }); if (val.invalid.length) throw new Error(t('chat.questionCard.inputNeeded')); return val.answer; };
   const formFields = (m: Row) => { const id = methodID(m); return <SettingsIntegrationFields fields={fields(m)} draft={s.answers()[id] || {}} disabled={disabled()} showErrors={s.showErrors()[id] === true} onChange={(name: string, val: IntegrationFormValue) => setS('answers', { ...s.answers(), [id]: { ...s.answers()[id], [name]: val } })} onError={() => state.error.set(t('settings.providers.page.toast.oauthStartFailed'))} />; };
@@ -99,7 +109,22 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
   if (isDesktop()) {
     const p = () => desktopPalette();
     return <>
-      <SettingsFeedback state={state} />
+      <If when={!!props.setupMode} else={<SettingsFeedback state={state} />}>
+        <If when={!state.ready() && state.busy()}>
+          <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('common.loading')}</Text>
+        </If>
+        <If when={!!state.error() || !state.operation()}>
+          <View role="alert" style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <Text style={{ flex: 1, fontSize: 12, color: p().error }}>{state.error() || t('chat.emptyState.opencodeUnreachable')}</Text>
+            <If when={!state.ready() && !!props.onSetupOpenCode}>
+              <SettingsActionButton compact label={t('onboarding.localSetup.title')} onPress={() => props.onSetupOpenCode?.()} />
+            </If>
+            <If when={!state.ready() && !!state.operation()}>
+              <SettingsActionButton compact testID="integration-retry" label={t('settings.providers.quota.retry')} disabled={state.busy()} onPress={() => { void reload(); }} />
+            </If>
+          </View>
+        </If>
+      </If>
       <If when={state.ready() && !methods().length}>
         <Text style={{ fontSize: 12.5, color: p().mutedForeground, paddingHorizontal: 4 }}>{t('settings.providers.auth.noMethods')}</Text>
       </If>
@@ -108,7 +133,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
           <Each of={envMethods()}>{(m, i) => <SettingsRow label={t('settings.providers.auth.environment')} description={Array.isArray(m().names) ? (m().names as string[]).join(', ') : undefined} separated={i() > 0} />}</Each>
         </SettingsGroup>
       </If>
-      <If when={!!keyMethod()}>
+      <If when={!!keyMethod() || (props.setupMode === 'key' && !state.ready())}>
         <SettingsGroup>
           <SettingsRow layout="stacked">
             <Text style={{ fontSize: 12, color: p().mutedForeground, marginBottom: 6 }}>{t('settings.providers.page.auth.apiKeyLabel')}</Text>
@@ -122,7 +147,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
                   masked={!s.showKey()}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  disabled={disabled()}
+                  disabled={state.ready() ? disabled() : !!props.disabled}
                   onChange={e => setS('key', e.value)}
                   style={{ flex: 1, fontSize: 12.5, color: p().foreground }}
                 />
@@ -137,7 +162,7 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
                   <Icon name={s.showKey() ? 'eye-off' : 'eye'} size={14} color={p().mutedForeground} />
                 </Button>
               </View>
-              <SettingsActionButton compact testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />
+              <SettingsActionButton compact testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={!keyMethod() || !state.operation() || disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />
             </View>
           </SettingsRow>
           {formFields(keyMethod() || {})}
@@ -173,13 +198,25 @@ export function SettingsIntegration(props: { integrationID: string; directory?: 
 
   return <>
     <SettingsFeedback state={state} />
-    <If when={state.ready() && (!methods().length || envMethods().length > 0)}><SettingsGroup label={t('settings.providers.page.auth.title')}>
-      <If when={!methods().length}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
+    <If when={state.ready() && ((!methods().length && !props.hideEmptyAuthNotice) || envMethods().length > 0)}><SettingsGroup label={t('settings.providers.page.auth.title')}>
+      <If when={!methods().length && !props.hideEmptyAuthNotice}><SettingsRow description={t('settings.providers.auth.noMethods')} /></If>
       <Each of={envMethods()}>{(m, i) => <SettingsRow label={t('settings.providers.auth.environment')} description={Array.isArray(m().names) ? (m().names as string[]).join('\n') : undefined} separated={i() > 0} />}</Each>
     </SettingsGroup></If>
-    <If when={!!keyMethod()}><SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')} actions={<SettingsActionButton testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />}>
-      <SettingsRow layout="stacked" footer={<SettingsActionButton label={t('settings.providers.custom.toggleKey')} disabled={disabled()} onPress={() => setS('showKey', !s.showKey())} />}>
-        <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} value={s.key()} masked={!s.showKey()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={n => setS('key', n)} />
+    <If when={!!keyMethod()}><SettingsGroup label={t('settings.providers.page.auth.apiKeyLabel')} actions={<SettingsActionButton compact testID="integration-save-key" label={t('settings.providers.page.actions.saveKey')} disabled={disabled() || !s.key().trim()} onPress={() => { void saveKey(); }} />}>
+      <SettingsRow layout="inline">
+        <View class="flex-1 flex-row items-center min-w-0" style={{ gap: 6 }}>
+          <View class="flex-1 min-w-0">
+            <SettingsTextInput testID="integration-api-key" accessibilityLabel={t('settings.voice.page.field.apiKey')} placeholder={t('settings.providers.page.auth.apiKeyPlaceholder')} value={s.key()} masked={!s.showKey()} fullWidth inputStyle={{ textAlign: 'left' }} autoCapitalize="none" autoCorrect={false} disabled={disabled()} onChange={n => setS('key', n)} />
+          </View>
+          <Button
+            class="size-9 shrink-0 items-center justify-center rounded-full active:bg-accent disabled:opacity-40"
+            accessibilityLabel={t('settings.providers.custom.toggleKey')}
+            disabled={disabled()}
+            onPress={() => setS('showKey', !s.showKey())}
+          >
+            <Icon name={s.showKey() ? 'eye-off' : 'eye'} size={18} color={settingsPalette().secondaryLabel} />
+          </Button>
+        </View>
       </SettingsRow>
       {formFields(keyMethod() || {})}
     </SettingsGroup></If>

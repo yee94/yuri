@@ -29,6 +29,8 @@ import * as retentionPolicy from '../ui/src/lib/session-retention-policy';
 import * as readSWR from './read-swr';
 import * as runtimeScope from './runtime-scope';
 import * as sessionCatalog from './session-catalog';
+import * as sessionIndexRead from './session-index-read';
+import * as sessionTitleActions from './session-title-actions';
 import * as textMotionModel from './text-motion-model';
 import { emptySessionWork } from './session-work';
 
@@ -42,7 +44,8 @@ let handle: (path: string, method?: string, body?: unknown) => unknown;
 let request: ReturnType<typeof vi.fn>;
 const invalidateSessionHistoryValidation = vi.fn();
 let module: typeof import('./projects');
-let app: { sessions: ReturnType<typeof signal<model.Session[]>>; projects: ReturnType<typeof signal<model.Project[]>>; connection: ReturnType<typeof signal<{ id: string }>> };
+let app: { sessions: ReturnType<typeof signal<model.Session[]>>; projects: ReturnType<typeof signal<model.Project[]>>; connection: ReturnType<typeof signal<{ id: string }>>; online: ReturnType<typeof signal<boolean>> };
+let sessionIndexSnapshot: ReturnType<typeof signal<{ seq: number; hostID: string; generation: number; payload: unknown } | null>>;
 let dispose: Array<() => void>;
 let emit: (payload: unknown) => void;
 let attentionStore: ReturnType<typeof attention.createProjectsAttention>;
@@ -52,7 +55,8 @@ const deferred = () => { let resolve!: (value: unknown) => void; const promise =
 beforeEach(() => {
   vi.useFakeTimers();
   invalidateSessionHistoryValidation.mockClear();
-  generation = 1; effects = []; dispose = []; work = emptySessionWork; app = { sessions: signal([]), projects: signal([]), connection: signal({ id: 'fixture-host' }) };
+  generation = 1; effects = []; dispose = []; work = emptySessionWork; app = { sessions: signal([]), projects: signal([]), connection: signal({ id: 'fixture-host' }), online: signal(true) };
+  sessionIndexSnapshot = signal(null);
   handle = path => path === '/api/session/active' ? {} : path === '/api/session-folders/order' ? { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } : { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true }] };
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   attentionStore = attention.createProjectsAttention(); attentionStore.activate(JSON.stringify([generation, app.connection().id]));
@@ -66,7 +70,7 @@ beforeEach(() => {
     './read-swr': readSWR,
     './runtime-scope': runtimeScope,
     './projects-remote-list': {},
-     './state': { app: { ...app, runtimeScope: () => null, hostDisplayRevision: () => 0 }, epoch: () => generation, sessionWork: () => work,
+     './state': { app: { ...app, runtimeScope: () => null, hostDisplayRevision: () => 0 }, epoch: () => generation, sessionWork: () => work, sessionIndexSnapshot,
        invalidateSessionHistoryValidation,
        captureHostRequest: () => request,
        captureHostOperation: () => { const captured = generation, id = app.connection().id; return { current: () => captured === generation && id === app.connection().id, request: async (path: string, method?: string, body?: unknown) => { if (captured !== generation || id !== app.connection().id) throw new Error('host_operation_stale'); return body !== undefined ? request(path, method, body) : method !== undefined ? request(path, method) : request(path); } }; },
@@ -75,6 +79,7 @@ beforeEach(() => {
       './projects-order-touch': orderTouch,
        './projects-presentation': presentation,
         './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
+        './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
         './session-list-motion': { createSessionListMotion: () => ({ entries: () => [], recordHeight: () => {}, bindRow: () => () => {}, suppressNext: () => {}, reset: () => {}, exitMode: 'layout' }), SessionListAnimatedRow: () => null },
         './projects-summary': homeSummary,
         './settings-protocol': archiveProtocol,
@@ -97,11 +102,14 @@ beforeEach(() => {
         './projects-icon': {},
         './navigation-actions': {},
         './session-catalog': sessionCatalog,
+        './session-index-read': sessionIndexRead,
         './session-title-generation': { createSessionTitleGeneratingSignal: () => () => false },
+        './session-title-actions': sessionTitleActions,
         './text-motion': { NativeShimmerText: 'NativeShimmerText' },
         './text-motion-model': textMotionModel,
        './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) },
        './confirm-dialog': { showNativeConfirm: vi.fn(async () => ({ action: 'confirm' })) },
+       './native-action-menu': { showNativeActionSheet: vi.fn(async () => ({ action: null })) },
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
   };
@@ -320,6 +328,35 @@ describe('native projects authority', () => {
     app.connection.set({ id: 'another-host' }); advanceGeneration(); controller.showMore('/repo'); controller.showFewer('/repo');
     expect(controller.visibleCount('/repo')).toBe(10);
   });
+  it('reuses persisted session-index nextCursor on first loadDirectory and auto-advances once when index cursor is absent', async () => {
+    const controller = module.createProjectsController();
+    const base = handle;
+    handle = path => path === '/api/yuri/session-index'
+      ? { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true, nextCursor: 'cur_page_2' }] }
+      : path.startsWith('/api/session?')
+        ? { data: [row('older-from-page-2')], cursor: {} }
+        : base(path);
+    await controller.refresh();
+    expect(controller.buckets()['/repo']?.cursor).toBe('cur_page_2');
+    await controller.loadDirectory('/repo');
+    const sessionCalls = request.mock.calls.map(([p]) => String(p)).filter(p => p.startsWith('/api/session?'));
+    expect(sessionCalls).toEqual(['/api/session?directory=%2Frepo&parentID=null&limit=20&order=desc&cursor=cur_page_2']);
+    expect(controller.sessions().map(r => r.id)).toEqual(['head', 'older-from-page-2']);
+
+    // Without nextCursor, first loadDirectory that repeats known rows follows one page automatically.
+    const fallback = module.createProjectsController();
+    request.mockClear();
+    handle = path => path === '/api/yuri/session-index'
+      ? { available: true, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions: [row('head')], hasMore: true, nextCursor: null }] }
+      : path.startsWith('/api/session?') && !path.includes('cursor=')
+        ? { data: [row('head')], cursor: { next: 'cur_auto_2' } }
+        : path.startsWith('/api/session?') && path.includes('cursor=cur_auto_2')
+          ? { data: [row('auto-older')], cursor: {} }
+          : base(path);
+    await fallback.refresh();
+    await fallback.loadDirectory('/repo');
+    expect(fallback.sessions().map(r => r.id)).toEqual(['head', 'auto-older']);
+  });
   it('enumerates the complete subtree, masks every surface without DELETE, and restores after snapshot eviction on Undo', async () => {
     vi.useFakeTimers();
     const controller = module.createProjectsController(); await controller.refresh(); const root = controller.sessions()[0]!;
@@ -502,6 +539,10 @@ describe('native projects authority', () => {
     handle = () => null; await controller.mutate(session, 'pin');
     expect(request).toHaveBeenCalledWith('/api/yuri/session-index/session/head/pin', 'POST');
     expect(controller.pins()).toEqual(['head']);
+    handle = () => { throw Object.assign(new Error('not found'), { status: 404 }); }; await controller.mutate(session, 'pin');
+    expect(request).toHaveBeenLastCalledWith('/api/yuri/session-index/session/head/pin', 'DELETE');
+    expect(controller.pins()).toEqual([]);
+    expect(controller.error()).toBe('');
     handle = () => { throw new Error('offline'); }; await controller.mutate(session, 'archive');
     expect(controller.sessions()).toHaveLength(1);
     handle = path => path.startsWith('/api/session?') ? { data: [], cursor: {} } : { session: { ...row('head'), time: { updated: 10, archived: 1 } } }; await controller.mutate(session, 'archive');
@@ -557,6 +598,24 @@ describe('native projects authority', () => {
     expect(controller.order()?.sessionOrderByScope['/other']).toEqual(['untouched']);
     app.sessions.set([{ id: 'a', title: 'a', directory: '/repo', updated: 30 }, { id: 'b', title: 'b', directory: '/repo', updated: 20 }]);
     expect(controller.byDirectory().get('/repo')?.map(row => row.id)).toEqual(['a', 'b']);
+  });
+  it('promotes the owning project only after a successful session reorder, including task rows', async () => {
+    const controller = module.createProjectsController();
+    app.projects.set([{ id: 'owner', name: 'Project', path: '/repo' }]);
+    app.sessions.set([{ id: 'a', title: 'a', directory: '/repo', updated: 10 }, { id: 'b', title: 'b', directory: '/repo', updated: 20 }]);
+    const promotions: unknown[] = [];
+    let fail = true;
+    handle = (path, method, body) => {
+      if (path === '/api/config/settings') { promotions.push(body); return {}; }
+      if (method === 'POST' && fail) throw new Error('offline');
+      return { revision: 1, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+    };
+    await controller.reorder('/repo', 'b', 'a', undefined, 'owner');
+    expect(promotions).toEqual([]);
+    fail = false;
+    await controller.reorder('/repo', 'b', 'a', undefined, 'owner');
+    await controller.reorder('__tasks__', 'b', 'a');
+    expect(promotions).toEqual(Array(2).fill({ promoteProjects: { activity: { owner: expect.any(Number) } } }));
   });
   it('keeps confirmed order on failed writes and ignores prior generation responses during same-Host recovery', async () => {
     const controller = module.createProjectsController();
@@ -997,5 +1056,247 @@ describe('native projects authority', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(controller.order()?.revision).toBe(3);
     expect(module.orderedProjectSessions(controller.sessions(), '__tasks__', controller.order(), []).map(r => r.id)).toEqual(['t2', 't3', 't1']);
+  });
+
+  it('adopts new PC sessions and activity order on healthy worktree directories when an unrelated directory failed during sync', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    const sync = { active: false, completed: 1, total: 2, completedDirectories: ['/repo'], pendingDirectories: [], failedDirectories: ['/deleted-project'] };
+    let snapshot: unknown = {
+      available: true,
+      partial: true,
+      sync,
+      directories: [
+        { directory: '/repo/wt-a', partial: false, sessions: [{ ...row('old', '/repo/wt-a'), time: { updated: 100 } }] },
+        { directory: '/deleted-project', partial: true, sessions: [row('keep-broken', '/deleted-project')] },
+      ],
+    };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo/wt-a')?.map(r => r.id)).toEqual(['old']);
+
+    snapshot = {
+      available: true,
+      partial: true,
+      sync,
+      directories: [
+        {
+          directory: '/repo/wt-a',
+          partial: false,
+          sessions: [
+            { ...row('pc-new-1', '/repo/wt-a'), time: { updated: 300 } },
+            { ...row('old', '/repo/wt-a'), time: { updated: 100 }, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 400 } } } },
+          ],
+        },
+        { directory: '/deleted-project', partial: true, sessions: [row('unlisted-broken', '/deleted-project')] },
+      ],
+    };
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo/wt-a')?.map(r => r.id)).toEqual(['old', 'pc-new-1']);
+    expect(controller.buckets()['/repo/wt-a']?.indexed?.has('pc-new-1')).toBe(true);
+    expect(controller.byDirectory().get('/deleted-project')?.map(r => r.id)).toEqual(['keep-broken']);
+  });
+
+  it('updates ProjectSession.activity on live session.updated and metadata events so ordering reflects PC updates immediately', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    handle = path => path === '/api/yuri/session-index'
+      ? {
+          available: true,
+          directories: [{
+            directory: '/repo',
+            sessions: [
+              { ...row('newer', '/repo'), time: { updated: 200 } },
+              { ...row('older', '/repo'), time: { updated: 100 } },
+            ],
+          }],
+        }
+      : normal(path);
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['newer', 'older']);
+
+    emit({
+      key: 'global',
+      data: JSON.stringify({
+        type: 'yuri:session-metadata',
+        properties: { sessionID: 'older', metadata: { yuri: { titleRefresh: { activityUpdatedAt: 500 } } } },
+      }),
+    });
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['older', 'newer']);
+
+    emit({
+      key: 'global',
+      data: JSON.stringify({
+        type: 'session.updated',
+        properties: { info: { id: 'newer', title: 'Newer updated', time: { updated: 700 } } },
+      }),
+    });
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['newer', 'older']);
+    expect(controller.sessions().find(r => r.id === 'newer')?.activity).toBe(700);
+  });
+
+  it('adopts activity-only bumps on pending/failed directories in refreshRows without dropping prior membership', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    let snapshot: unknown = {
+      available: true,
+      directories: [{
+        directory: '/repo',
+        sessions: [
+          { ...row('s1', '/repo'), time: { updated: 200 } },
+          { ...row('s2', '/repo'), time: { updated: 100 } },
+        ],
+      }],
+    };
+    handle = path => path === '/api/yuri/session-index' ? snapshot : normal(path);
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['s1', 's2']);
+
+    snapshot = {
+      available: true,
+      sync: { active: true, pendingDirectories: ['/repo'] },
+      directories: [{
+        directory: '/repo',
+        sessions: [
+          { ...row('s2', '/repo'), time: { updated: 100 }, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 500 } } } },
+          { ...row('s1', '/repo'), time: { updated: 200 } },
+        ],
+      }],
+    };
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['s2', 's1']);
+  });
+
+  it('does not let stale buckets overwrite fresher app.sessions() and adopts authoritative root sessionIndexSnapshot into buckets/indexed', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    handle = path => path === '/api/yuri/session-index'
+      ? {
+          available: true,
+          directories: [{
+            directory: '/repo',
+            sessions: [
+              { ...row('s1', '/repo'), time: { updated: 200 } },
+              { ...row('s2', '/repo'), time: { updated: 100 } },
+            ],
+          }],
+        }
+      : normal(path);
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['s1', 's2']);
+
+    // Even before controller.refresh runs again, fresher app.sessions() must win over stale bucket rows.
+    app.sessions.set([
+      { id: 's2', title: 's2 bumped', directory: '/repo', updated: 100, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 600 } } } },
+      { id: 's1', title: 's1', directory: '/repo', updated: 200 },
+    ]);
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['s2', 's1']);
+
+    // When state.ts publishes a fresh authoritative /api/yuri/session-index snapshot, controller adopts it into buckets & indexed without needing manual pull-to-refresh.
+    sessionIndexSnapshot.set({
+      seq: 1,
+      hostID: 'fixture-host',
+      generation,
+      payload: {
+        available: true,
+        pinnedSessionIds: ['pc-pinned'],
+        directories: [{
+          directory: '/repo',
+          partial: false,
+          sessions: [
+            { ...row('pc-new', '/repo'), time: { updated: 700 } },
+            { ...row('pc-pinned', '/repo'), time: { updated: 650 } },
+            { ...row('s2', '/repo'), time: { updated: 100 }, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 600 } } } },
+            { ...row('s1', '/repo'), time: { updated: 200 } },
+          ],
+        }],
+      },
+    });
+    effects.forEach(work => work());
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['pc-pinned', 'pc-new', 's2', 's1']);
+    expect(controller.buckets()['/repo']?.indexed?.has('pc-new')).toBe(true);
+    expect(controller.pins()).toEqual(['pc-pinned']);
+  });
+
+  it('evicts moved sessions from old loaded buckets and uses activity as head/tail boundary', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    handle = path => {
+      if (path.startsWith('/api/session?')) {
+        return {
+          data: [
+            { ...row('s-top', '/repo-a'), time: { updated: 300 } },
+            { ...row('s-moved', '/repo-a'), time: { updated: 250 } },
+            { ...row('s-old-bumped', '/repo-a'), time: { updated: 50 } },
+            { ...row('s-tail', '/repo-a'), time: { updated: 150 } },
+          ],
+          cursor: { next: 'page-2' },
+        };
+      }
+      if (path === '/api/yuri/session-index') {
+        return {
+          available: true,
+          directories: [
+            {
+              directory: '/repo-a',
+              hasMore: true,
+              sessions: [
+                { ...row('s-old-bumped', '/repo-a'), time: { updated: 50 }, metadata: { yuri: { titleRefresh: { activityUpdatedAt: 500 } } } },
+                { ...row('s-top', '/repo-a'), time: { updated: 300 } },
+              ],
+            },
+            {
+              directory: '/repo-b',
+              hasMore: false,
+              sessions: [{ ...row('s-moved', '/repo-b'), time: { updated: 400 } }],
+            },
+          ],
+        };
+      }
+      return normal(path);
+    };
+    await controller.loadDirectory('/repo-a', true);
+    expect(controller.byDirectory().get('/repo-a')?.map(r => r.id)).toContain('s-moved');
+
+    await controller.refresh();
+    expect(controller.byDirectory().get('/repo-a')?.map(r => r.id)).toEqual(['s-old-bumped', 's-top', 's-tail']);
+    expect(controller.byDirectory().get('/repo-b')?.map(r => r.id)).toEqual(['s-moved']);
+  });
+
+  it('invalidates and refreshes on yuri:event-stream-ready, yuri:session-work-ready, and wrapped session.created/moved/deleted events', async () => {
+    const controller = module.createProjectsController(() => true, true);
+    const countIndexReads = () => request.mock.calls.filter(([path]) => path === '/api/yuri/session-index').length;
+    await controller.refresh(false);
+    expect(countIndexReads()).toBe(1);
+
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-work', properties: { type: 'session.created', directory: '/repo', properties: { info: { id: 'created-on-pc' } } } }) });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(countIndexReads()).toBe(2);
+
+    emit({ key: 'global', data: JSON.stringify({ type: 'yuri:session-work-ready', properties: {} }) });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(countIndexReads()).toBe(3);
+  });
+
+  it('automatically recovers after a transient foreground refresh failure once online returns', async () => {
+    app.online.set(false);
+    const controller = module.createProjectsController(() => true, true);
+    const normal = handle;
+    let offline = true;
+    handle = path => {
+      if (offline) throw new Error('relay reconnecting');
+      if (path === '/api/yuri/session-index') {
+        return { available: true, directories: [{ directory: '/repo', sessions: [{ ...row('recovered', '/repo'), time: { updated: 500 } }] }] };
+      }
+      return normal(path);
+    };
+    await controller.refresh(false);
+    expect(controller.sessions()).toEqual([]);
+
+    offline = false;
+    app.online.set(true);
+    effects.forEach(work => work());
+    await vi.advanceTimersByTimeAsync(50);
+    expect(controller.byDirectory().get('/repo')?.map(r => r.id)).toEqual(['recovered']);
   });
 });

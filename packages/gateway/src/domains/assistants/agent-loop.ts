@@ -1,5 +1,6 @@
 // Minimal sequential agent loop for contact turns: stream one assistant message,
 // run its tool calls in order, refresh tools and system prompt, repeat.
+import { errorMessage } from '../../core/values.ts';
 import type { ContactToolDefinition, ContactToolResult } from './harness-types.ts';
 
 export interface AgentContentPart {
@@ -199,7 +200,7 @@ export function validateToolArguments(
 
 const errorResult = (message: string): ContactToolResult => ({ content: [{ type: 'text', text: message }], details: {} });
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const messageOf = (error: unknown) => (errorMessage(error));
 
 export class Agent {
   readonly state: AgentState;

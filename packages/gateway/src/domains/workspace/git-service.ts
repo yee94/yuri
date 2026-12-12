@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { clamp } from 'radashi';
 import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -61,12 +62,19 @@ interface GitRun {
   stderr: string;
 }
 
-export function runGit(cwd: string, args: string[], input?: string): Promise<GitRun> {
+const GLOBAL_CONFIG_ACCESS_ERR = /unable to access ['"].+['"]:\s*(?:Operation not permitted|Permission denied)/i;
+const GLOBAL_CONFIG_FATAL_ERR = /(?:unknown error occurred while reading the configuration files|unable to read config file)/i;
+
+export function isUnreadableGlobalGitConfigError(stderr: string): boolean {
+  return GLOBAL_CONFIG_ACCESS_ERR.test(stderr) && GLOBAL_CONFIG_FATAL_ERR.test(stderr);
+}
+
+function execGit(cwd: string, args: string[], env: NodeJS.ProcessEnv, input?: string): Promise<GitRun> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
       ['-c', 'core.quotepath=false', ...args],
-      { cwd, maxBuffer: MAX_OUTPUT, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' } },
+      { cwd, maxBuffer: MAX_OUTPUT, windowsHide: true, env },
       (error, stdout, stderr) => {
         if (error && typeof error.code !== 'number') reject(error);
         else resolve({ code: error ? Number(error.code) : 0, stdout, stderr });
@@ -74,6 +82,15 @@ export function runGit(cwd: string, args: string[], input?: string): Promise<Git
     );
     if (input !== undefined) child.stdin?.end(input);
   });
+}
+
+export async function runGit(cwd: string, args: string[], input?: string): Promise<GitRun> {
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' };
+  const result = await execGit(cwd, args, baseEnv, input);
+  if (result.code !== 0 && baseEnv.GIT_CONFIG_GLOBAL !== os.devNull && isUnreadableGlobalGitConfigError(result.stderr)) {
+    return execGit(cwd, args, { ...baseEnv, GIT_CONFIG_GLOBAL: os.devNull }, input);
+  }
+  return result;
 }
 
 export async function git(cwd: string, args: string[], input?: string): Promise<string> {
@@ -165,6 +182,8 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
   };
 
   const status = async (directory: string, light = false) => {
+    const dirStat = await fsp.stat(directory).catch(() => null);
+    if (!dirStat?.isDirectory()) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
     const fast = await Effect.runPromise(native.gitStatusFast(directory));
     if (!fast.isGitRepository) return { isGitRepository: false as const, files: [], branch: null, ahead: 0, behind: 0 };
     const root = await canonicalize(await repoRoot(directory));
@@ -300,11 +319,24 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     return untracked.stdout;
   };
 
-  const blob = (cwd: string, spec: string): Promise<Buffer> =>
+  const execGitBuffer = (cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ error: Error | null; stdout: Buffer; stderr: string }> =>
     new Promise((resolve) => {
-      execFile('git', ['show', spec], { cwd, encoding: 'buffer', maxBuffer: MAX_OUTPUT }, (error, stdout) =>
-        resolve(error ? Buffer.alloc(0) : stdout));
+      execFile('git', args, { cwd, encoding: 'buffer', maxBuffer: MAX_OUTPUT, windowsHide: true, env }, (error, stdout, stderr) =>
+        resolve({
+          error,
+          stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.alloc(0),
+          stderr: Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? ''),
+        }));
     });
+
+  const blob = async (cwd: string, spec: string): Promise<Buffer> => {
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', LC_ALL: 'C' };
+    let result = await execGitBuffer(cwd, ['show', spec], baseEnv);
+    if (result.error && baseEnv.GIT_CONFIG_GLOBAL !== os.devNull && isUnreadableGlobalGitConfigError(result.stderr)) {
+      result = await execGitBuffer(cwd, ['show', spec], { ...baseEnv, GIT_CONFIG_GLOBAL: os.devNull });
+    }
+    return result.error ? Buffer.alloc(0) : result.stdout;
+  };
 
   const present = (filePath: string, original: Buffer, modified: Buffer) => {
     const image = mimeFor(filePath).startsWith('image/');
@@ -445,9 +477,11 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     router.get('/api/git/global-identity', route(async () => json(await globalIdentity())));
     router.get('/api/git/discover-credentials', route(async () => json(await discoverCredentials())));
 
-    get('check', async (directory) => ({
-      isGitRepository: (await Effect.runPromise(native.gitStatusFast(directory))).isGitRepository,
-    }));
+    get('check', async (directory) => {
+      const dirStat = await fsp.stat(directory).catch(() => null);
+      if (!dirStat?.isDirectory()) return { isGitRepository: false };
+      return { isGitRepository: (await Effect.runPromise(native.gitStatusFast(directory))).isGitRepository };
+    });
     get('remote-url', async (directory, ctx) => ({
       url: await configValue(directory, ['--get', `remote.${ref(ctx.query.get('remote') || 'origin', 'remote')}.url`]),
     }));
@@ -666,7 +700,12 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
 
     const branches = async (directory: string) => {
       const result = await runGit(directory, ['for-each-ref', '--format=%(refname)%09%(objectname:short)%09%(committerdate:unix)%09%(contents:subject)', 'refs/heads', 'refs/remotes']);
-      if (result.code !== 0) return { all: [] as string[], current: '', branches: {} as Record<string, unknown> };
+      if (result.code !== 0) {
+        if (/not a git repository/i.test(result.stderr)) {
+          return { all: [] as string[], current: '', branches: {} as Record<string, unknown> };
+        }
+        throw fail(500, 'git_failed', result.stderr.trim() || result.stdout.trim() || 'git failed');
+      }
       const current = (await runGit(directory, ['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
       const all: string[] = [];
       const details: Record<string, unknown> = {};
@@ -763,7 +802,7 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     remove('worktrees', removeWorktree);
 
     get('log', async (directory, ctx) => {
-      const maxCount = Math.min(1000, Math.max(1, Number.parseInt(ctx.query.get('maxCount') ?? '', 10) || 50));
+      const maxCount = clamp(Number.parseInt(ctx.query.get('maxCount') ?? '', 10) || 50, 1, 1000);
       const args = ['log', `--max-count=${maxCount}`, '--date=iso', '--pretty=format:%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%D', '--shortstat'];
       if (ctx.query.get('all') === 'true') args.push('--all', '--topo-order');
       const from = text(ctx.query.get('from'));
@@ -806,5 +845,7 @@ export function createGitService({ config, native, queue, onTopologyChanged }: G
     });
   };
 
-  return { status, worktrees, primaryRoot, createWorktree, resolveIdentity, register };
+  const diffSummary = (directory: string, staged: boolean) => Effect.runPromise(native.gitDiffSummary(directory, staged));
+
+  return { status, diff, diffSummary, worktrees, primaryRoot, createWorktree, resolveIdentity, register };
 }

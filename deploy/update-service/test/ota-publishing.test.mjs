@@ -69,6 +69,42 @@ test('NSH OTA-only derives the installer version separately from the active pack
   }
 });
 
+test.each(['mobile', 'desktop'])('NSH waits for both builds and blocks publication on %s failure', async failing => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-parallel-'));
+  try {
+    await assert.rejects(exec('bash', ['-c', `
+      git() { if [[ "$1" == show ]]; then echo 1119; fi; }
+      gh() { [[ "$1" == api ]]; }
+      node() {
+        local target=mobile other=desktop
+        if [[ "$3" == */nsh-desktop-* ]]; then target=desktop; other=mobile; fi
+        if [[ "$3" == *installers ]]; then return 0; fi
+        touch "$RUNNER_TEMP/$target"
+        for i in {1..100}; do
+          if [[ -f "$RUNNER_TEMP/$other" ]]; then break; fi
+          sleep 0.01
+        done
+        [[ -f "$RUNNER_TEMP/$other" ]] || return 2
+        if [[ "$target" == "$FAILING" ]]; then return 3; fi
+        sleep 0.1
+        [[ -s "$YURI_NSH_OTA_RELEASE_SECRET_FILE" ]] && echo "$target" > "$RUNNER_TEMP/completed"
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, FAILING: failing, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '10', DESKTOP_OTA_EPOCH: '3',
+      NSH_OTA_TARGETS: 'both', OTA_ONLY: '0', OTA_ORIGIN: 'https://example.com', RELEASE_TAG: 'v0.4.0-beta.21',
+      GITHUB_REPOSITORY: 'org/repo', YURI_NSH_OTA_NATIVE_ONLY: '0', YURI_NSH_RELEASE_BUILD: '1120',
+      YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: 'fixture',
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } }), { code: 1 });
+    assert.equal((await readFile(path.join(directory, 'completed'), 'utf8')).trim(), failing === 'desktop' ? 'mobile' : 'desktop');
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatible feeds', async (mode) => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
   const publish = workflow.jobs.release.steps.find(step => step.name === 'Publish signed channel and verify EdgeOne').run;
@@ -117,7 +153,7 @@ test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatibl
       assert.equal(await readFile(path.join(feeds, feed, 'latest.json.sig'), 'utf8'), signature, feed);
     }
     const checked = (await readFile(verified, 'utf8')).trim().split('\n').sort();
-    const expected = (otaOnly ? ['10'] : ['10', '8', '9']).map(epoch => `https://example.com/nsh-ota/${epoch}/beta`);
+    const expected = (otaOnly ? ['10'] : ['1', '10', '2', '3', '4', '5', '6', '7', '8', '9']).map(epoch => `https://example.com/nsh-ota/${epoch}/beta`);
     assert.deepEqual(checked, expected);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -125,79 +161,53 @@ test.each(['full', 'native-only', 'ota-only'])('NSH %s release updates compatibl
 });
 
 test('every OTA publication requires complete local EdgeOne downloads, including same-version distribution repair', async () => {
-  for (const [name, job] of [['release.yml', 'mobile-native-targets'], ['mobile-beta-ota.yml', 'deploy'], ['mobile-beta-rollout.yml', 'rollout']]) {
-    const workflow = parseYaml(await readFile(path.join(root, '.github/workflows', name), 'utf8'));
-    const steps = workflow.jobs[job].steps;
-    const triggerIndex = steps.findIndex((step) => step.run?.includes('commit-edgeone-manifests.sh'));
-    const verifyIndex = steps.findIndex((step) => step.run?.includes('verify-distribution.mjs'));
-    assert.ok(triggerIndex >= 0 && verifyIndex > triggerIndex, `${name} must wait for complete EdgeOne distribution`);
-    const uploadIndex = steps.findIndex((step) => step.run?.includes('publish-bundle-release.sh'));
-    assert.ok(uploadIndex >= 0 && uploadIndex < triggerIndex, `${name} must publish ZIPs before deploying EdgeOne`);
-    const deployIndex = steps.findIndex((step) => step.run?.includes('deploy --prebuilt --prod'));
-    const deployStep = steps[deployIndex];
-    assert.ok(deployIndex > verifyIndex, `${name} must verify EdgeOne before attempting Vercel`);
-    assert.match(deployStep.if, /vars\.YURI_OTA_WRITE_VERCEL == 'true'/);
-    assert.equal(deployStep['continue-on-error'], true);
-    assert.doesNotMatch(deployStep.run, /ota\/\.\s/, `${name} must not deploy bundles to Vercel`);
-    assert.match(steps[uploadIndex].env.GH_TOKEN, /GITHUB_TOKEN/);
-    assert.match(workflow.jobs[job].env?.OTA_BASE_URL ?? workflow.env?.OTA_BASE_URL, /vars\.YURI_OTA_MIRROR_URL/);
-    const verify = steps[verifyIndex].run;
-    assert.doesNotMatch(verify, /VERCEL/);
-    assert.match(verify, /--base "\$OTA_MIRROR_URL" --require-local/);
-    if (name === 'release.yml') {
-      const originProbe = workflow.jobs['ota-origin-check']?.steps?.find((step) => step.id === 'probe');
-      assert.match(originProbe?.env?.OTA_BASE_URL ?? '', /vars\.YURI_OTA_MIRROR_URL/);
-      const vercelDetect = steps.find((step) => step.name === 'Verify Vercel client update detectability');
-      assert.ok(vercelDetect, 'release.yml must keep optional Vercel detectability verification');
-      assert.match(vercelDetect.if ?? '', /vars\.YURI_OTA_WRITE_VERCEL == 'true'/);
-      assert.equal(vercelDetect['continue-on-error'], true);
-    }
-    if (name === 'mobile-beta-rollout.yml') {
-      assert.ok(workflow.on.workflow_dispatch.inputs.action.options.includes('refresh-distribution'));
-      assert.match(steps[triggerIndex].env.EDGEONE_FORCE_DEPLOY, /refresh-distribution/);
-      assert.ok(steps.some((step) => /--action snapshot --channel "\$CHANNEL"/.test(step.run ?? '')));
-    }
-  }
+  const updateService = parseYaml(await readFile(path.join(root, '.github/workflows/update-service.yml'), 'utf8'));
+  const steps = updateService.jobs.deploy.steps;
+  const triggerIndex = steps.findIndex((step) => step.run?.includes('commit-edgeone-manifests.sh'));
+  const verifyIndex = steps.findIndex((step) => step.run?.includes('verify-distribution.mjs'));
+  assert.ok(triggerIndex >= 0 && verifyIndex > triggerIndex, 'update-service.yml must wait for complete EdgeOne distribution');
+  const uploadIndex = steps.findIndex((step) => step.run?.includes('publish-bundle-release.sh'));
+  assert.ok(uploadIndex >= 0 && uploadIndex < triggerIndex, 'update-service.yml must publish ZIPs before deploying EdgeOne');
+  assert.match(updateService.jobs.deploy.env.GH_TOKEN, /GITHUB_TOKEN/);
+  assert.match(updateService.jobs.deploy.env.OTA_BASE_URL, /vars\.YURI_OTA_MIRROR_URL/);
+  const verify = steps[verifyIndex].run;
+  assert.doesNotMatch(verify, /VERCEL/);
+  assert.match(verify, /--base "\$OTA_MIRROR_URL" --require-local/);
+  assert.match(verify, /--require-current-code/);
+  assert.equal(steps[triggerIndex].env.EDGEONE_FORCE_DEPLOY, '1');
 });
 
-test('a full release builds shared OTA alongside installers and publishes it after finalization', async () => {
+test('a full release builds native installers in parallel and publishes NSH OTA after finalization', async () => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
-  const build = workflow.jobs['build-shared-ota'];
-  const publish = workflow.jobs['mobile-native-targets'];
-  assert.equal(build.needs, 'create-release');
-  assert.match(build.if, /!inputs\.dry_run && !inputs\.skip_ota/);
-  assert.equal(build.permissions.contents, 'read');
-  assert.ok(build.steps.some(step => step.run?.includes('desktop-ota-assets.mjs')));
-  assert.ok(build.steps.some(step => step.run?.includes('bundle zip')));
-  assert.doesNotMatch(JSON.stringify(build.steps), /CAPGO_PRIVATE_KEY_V2|commit-edgeone-manifests/);
+  const nshOta = workflow.jobs['nsh-ota'];
+  assert.deepEqual(nshOta.needs, ['create-release', 'finalize-release']);
+  assert.match(nshOta.if, /needs\.finalize-release\.result == 'success'/);
+  assert.match(nshOta.if, /!inputs\.dry_run && !inputs\.skip_ota/);
+  assert.equal(nshOta.uses, './.github/workflows/nsh-ota.yml');
+  assert.equal(nshOta.secrets, 'inherit');
 
-  const upload = build.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
-  const restore = publish.steps.findIndex(step => step.uses?.startsWith('actions/download-artifact@'));
-  const prepare = publish.steps.findIndex(step => step.id === 'prepare');
-  assert.ok(restore >= 0 && restore < prepare);
-  assert.equal(publish.steps[restore].with.name, upload.with.name);
-  for (const job of ['build-shared-ota', 'finalize-release', 'ota-origin-check']) {
-    assert.ok(publish.needs.includes(job));
+  const nshNative = workflow.jobs['nsh-native-beta'];
+  assert.deepEqual(nshNative.needs, ['create-release', 'prepare-nsh-cli']);
+  assert.deepEqual(workflow.jobs['build-desktop-native-macos'].needs, nshNative.needs);
+  assert.equal(workflow.jobs['build-desktop-native-windows'].needs, 'create-release');
+  assert.match(workflow.jobs['prepare-nsh-cli'].if, /cli_refresh != 'false'/);
+  for (const job of [nshNative, workflow.jobs['build-desktop-native-macos']]) {
+    assert.match(job.if, /!cancelled\(\).*needs\.prepare-nsh-cli\.result != 'failure'/);
   }
-  assert.match(publish.if, /needs\.build-shared-ota\.result == 'success'/);
-  assert.match(publish.if, /needs\.finalize-release\.result == 'success'/);
-  assert.equal(publish.concurrency.group, 'mobile-ota-production');
+  assert.equal(nshNative.uses, './.github/workflows/nsh-native-beta.yml');
+  assert.ok(workflow.jobs['finalize-release'].needs.includes('nsh-native-beta'));
 });
 
-test('service changes automatically refresh both origins without publishing a new App or recursively deploying manifests', async () => {
+test('service changes automatically refresh EdgeOne without publishing a new App or recursively deploying manifests', async () => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/update-service.yml'), 'utf8'));
   assert.deepEqual(workflow.on.push.branches, ['main']);
   assert.ok(workflow.on.push.paths.includes('deploy/update-service/**'));
   assert.ok(workflow.on.push.paths.includes('!deploy/update-service/ota/channels/**'));
+  assert.ok(workflow.on.push.paths.includes('!deploy/update-service/nsh-ota/**'));
   assert.ok(workflow.on.push.paths.includes('!deploy/update-service/release-manifest.json'));
   assert.equal(workflow.jobs.deploy.needs, 'verify');
-  assert.equal(workflow.jobs.deploy.uses, './.github/workflows/mobile-beta-rollout.yml');
-  assert.equal(workflow.jobs.deploy.with.action, 'refresh-distribution');
-  assert.equal(workflow.jobs.deploy.with.verify_current_code, true);
-  const rollout = parseYaml(await readFile(path.join(root, '.github/workflows/mobile-beta-rollout.yml'), 'utf8'));
-  assert.equal(rollout.on.workflow_call.inputs.action.type, 'string');
-  assert.equal(rollout.concurrency.group, 'mobile-ota-production');
-  assert.equal(rollout.concurrency['cancel-in-progress'], false);
+  assert.equal(workflow.jobs.deploy.concurrency.group, 'mobile-ota-production');
+  assert.equal(workflow.jobs.deploy.concurrency['cancel-in-progress'], false);
 });
 
 test('stable release service deployment preserves live OTA before replacing static output', async () => {
@@ -209,8 +219,6 @@ test('stable release service deployment preserves live OTA before replacing stat
   assert.match(deploy, /cp -R "\$SNAPSHOT_DIR\/ota\/channels\/\." "\$STATIC_DIR\/ota\/channels\/"/);
   assert.ok(deploy.indexOf('--action snapshot') < deploy.indexOf('publish-bundle-release.sh'));
   assert.ok(deploy.indexOf('publish-bundle-release.sh') < deploy.indexOf('deploy --prebuilt --prod'));
-  const ota = workflow.slice(workflow.indexOf('  mobile-native-targets:'), workflow.indexOf('  build-gateway-native-npm:'));
-  assert.match(ota, /git show FETCH_HEAD:deploy\/update-service\/release-manifest\.json > deploy\/update-service\/release-manifest\.json/);
 });
 
 test('Release workflow decouples Relay and routes both beta and stable NSH OTA-only tags without native builds', async () => {
@@ -375,8 +383,7 @@ test('publishing and rollout retain both majors, channels and referenced bundles
     }), /shell\/backend changed/);
     const one = await publish('1.20.0-beta.1');
     assert.equal(one.activeBundle.applicationId, 'com.yee94.yuri');
-    const capacitorConfig = await readFile(path.join(root, 'packages/mobile/capacitor.config.ts'), 'utf8');
-    assert.equal(one.activeBundle.minShellApiVersion, Number(capacitorConfig.match(/shellApiVersion\s*:\s*(\d+)/)[1]));
+    assert.equal(one.activeBundle.minShellApiVersion, 2);
     assert.equal(one.activeBundle.desktop.applicationId, 'dev.yuri.desktop');
     assert.equal(one.activeBundle.desktop.minShellApiVersion, 2);
     const two = await publish('2.0.0-beta.24');

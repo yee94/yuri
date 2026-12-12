@@ -244,6 +244,7 @@ function createFilesTreeFixture(options: {
       desktopSpringTransition: () => ({}),
     },
     './desktop-state': {
+      useDesktopWindowActions: () => imports['./desktop-state'],
       desktopBumpGitStatus: () => { gitBumps += 1; },
       desktopCloseContextTab: (id: string) => { closedTabs.push(id); },
       desktopOpenContextTab: (tab: Record<string, unknown>) => { openedTabs.push(tab); },

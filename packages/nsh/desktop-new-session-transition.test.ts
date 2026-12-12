@@ -9,13 +9,17 @@ import {
   DESKTOP_CHAT_FIRST_TURN_HEADER_GAP,
   DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
   DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING,
+  DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS,
+  DESKTOP_NEW_SESSION_GLIDE_DURATION_MS,
   DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+  DESKTOP_NEW_SESSION_TRANSITION_EASING,
   measurementToTransitionRect,
   planChatComposerEntryGlide,
   planNewSessionComposerGlide,
   planShellPreviewGlide,
   stageDesktopComposerGlideOrigin,
 } from './desktop-new-session-transition';
+import { sendFlightDuration, sendFlightEase } from './send-flight-plan';
 
 const nshDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -137,8 +141,14 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(newSessionSrc).toContain('paddingTop: DESKTOP_CHAT_TRANSCRIPT_TOP_PADDING');
     expect(newSessionSrc).toContain('marginTop: DESKTOP_CHAT_FIRST_TURN_HEADER_GAP');
     expect(newSessionSrc).toContain('duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS');
-    expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBeGreaterThan(230);
-    expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBeGreaterThan(230);
+    expect(newSessionSrc).toContain('containerWidth={previewColumnWidth}');
+    expect(newSessionSrc).toContain("overflow: 'hidden'");
+    expect(sendFlightDuration).toBe(440);
+    expect(DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_GLIDE_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_CHAT_ENTRY_GLIDE_DURATION_MS).toBe(sendFlightDuration);
+    expect(DESKTOP_NEW_SESSION_TRANSITION_EASING).toEqual(sendFlightEase);
     expect(newSessionSrc).toContain('<NativeSendFlightRow');
     expect(newSessionSrc).toContain('sendFlight={previewFlight}');
     // Never leave transform attached on idle composer ancestors (prevents macOS `set_raised` NSTextView misalignment).
@@ -154,10 +164,10 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(chatSrc).toContain('duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS');
     expect(chatSrc).toContain('gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}');
     expect(chatSrc).not.toContain('paddingTop: 24, opacity: sendFlight.pending()');
-    expect(chatSrc).toContain('...(composerEntryAnimating() ? composerEntryMotion.style : {})');
+    expect(chatSrc).toContain('...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {})');
     expect(chatSrc).not.toContain('...composerEntryMotion.style');
     const trayIdx = chatSrc.indexOf('<DesktopTraySlide open={composerTrayOpen}>');
-    const entryStyleIdx = chatSrc.indexOf('...(composerEntryAnimating() ? composerEntryMotion.style : {})');
+    const entryStyleIdx = chatSrc.indexOf('...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {})');
     expect(trayIdx).toBeGreaterThan(-1);
     expect(entryStyleIdx).toBeGreaterThan(trayIdx);
     expect(chatSrc).not.toMatch(/composerEntryMotion[\s\S]{0,240}scale/);

@@ -25,14 +25,15 @@ function AboutFixture() {
   return <View class="flex-1 bg-background">
     <View class="gap-2 p-3">
       <Button testID="about-fixture-fail-info" onPress={() => { void changeVersionScenario('fail-info'); }}><Text>Fixture: fail Host info</Text></Button>
-      <Button testID="about-fixture-missing" onPress={() => { void changeVersionScenario('missing'); }}><Text>Fixture: missing versions</Text></Button>
       <Button testID="about-fixture-export-failed" onPress={() => { void native('about.fixture.scenario', { mode: 'failed' }); }}><Text>Fixture: share failure</Text></Button>
       <Button testID="about-fixture-export-cancelled" onPress={() => { void native('about.fixture.scenario', { mode: 'cancelled' }); }}><Text>Fixture: share cancel</Text></Button>
       <Button testID="about-fixture-export-shared" onPress={() => { void native('about.fixture.scenario', { mode: 'shared' }); }}><Text>Fixture: share success</Text></Button>
       <Button testID="about-fixture-audit" onPress={() => { void native('about.fixture.audit').then(value => audit.set(JSON.stringify(value))); }}><Text>Fixture: audit</Text></Button>
       <Button testID="about-fixture-event" onPress={() => { const captured = scope(); if (captured) diagnostics.onEvent({ key: 'global', type: 'session.status', directory: '/private-fixture-path', body: { sessionID: 'private-session', text: 'private-do-not-record' } }, captured); }}><Text>Fixture: runtime status</Text></Button>
+      <Button testID="about-fixture-downloading" onPress={() => { void native('about.fixture.scenario', { mode: 'downloading' }); }}><Text>Fixture: downloading</Text></Button>
       <Button testID="about-fixture-update-failed" onPress={() => { void native('about.fixture.scenario', { mode: 'update-failed' }); }}><Text>Fixture: update failure</Text></Button>
       <Button testID="about-fixture-update-succeeded" onPress={() => { void native('about.fixture.scenario', { mode: 'succeeded' }); }}><Text>Fixture: update success</Text></Button>
+      <Button testID="about-fixture-missing" onPress={() => { void changeVersionScenario('missing'); }}><Text>Fixture: missing versions</Text></Button>
       <Text testID="about-fixture-audit-result">{audit()}</Text>
       <If when={!!failure()}><Text testID="about-fixture-admission-error">{failure()}</Text></If>
     </View>

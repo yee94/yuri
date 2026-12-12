@@ -1,0 +1,2586 @@
+import { signal, computed, component, batch } from 'eficy';
+import * as ui from 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.js';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  Watch,
+  Mic,
+  Pause,
+  Play,
+  Square,
+  Bookmark,
+  Check,
+  X,
+  Sparkles,
+  Radio,
+  NotebookPen,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
+  BatteryCharging,
+  Headphones,
+  Bell,
+  ShieldAlert,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  RotateCcw,
+  FileText,
+  ExternalLink,
+  CheckSquare,
+  ListTodo,
+  Send,
+  Layers,
+  Lock,
+  Clock,
+  FastForward,
+  SlidersHorizontal,
+  AudioLines,
+  Users,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+import {
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as ChartTooltip,
+  Cell,
+} from 'https://esm.sh/recharts@2.15.4?external=react,react-dom';
+
+const {
+  Card,
+  CardHeader,
+  CardTitle,
+  CardDescription,
+  CardContent,
+  Button,
+  Badge,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  TabsContent,
+  Table,
+  TableHeader,
+  TableBody,
+  TableRow,
+  TableHead,
+  TableCell,
+  ChartContainer,
+  ChartTooltipContent,
+} = ui;
+
+// ============================================================================
+// Signals & State
+// ============================================================================
+
+type WatchScreen = 'face' | 'memo' | 'assistant' | 'walkie';
+type RightView = 'canvas' | 'protocol';
+type NetMode = 'cellular_no_phone' | 'watch_wifi' | 'iphone_proxy' | 'offline_queue' | 'relay_wss_only';
+type WatchPower = 'foreground' | 'wrist_down' | 'charging';
+type AudioRoute = 'builtin_speaker' | 'bluetooth' | 'legacy_no_speaker';
+type DollFabric = 'oat' | 'mist' | 'blush';
+type DollState =
+  | 'idle'
+  | 'happy'
+  | 'listening'
+  | 'paused'
+  | 'thinking'
+  | 'speaking'
+  | 'approval'
+  | 'sleeping'
+  | 'blocked';
+
+interface MemoMarker {
+  id: string;
+  atSec: number;
+  label: string;
+}
+
+interface LongMemoNote {
+  id: string;
+  title: string;
+  durationSec: number;
+  createdAt: string;
+  segmentsCount: number;
+  sizeLabel: string;
+  syncState: 'synced' | 'offline_queued';
+  markers: MemoMarker[];
+  summary: string;
+  todos: Array<{ id: string; text: string; done: boolean }>;
+  dispatched?: boolean;
+}
+
+interface AssistantItem {
+  id: string;
+  role: 'user' | 'assistant' | 'approval' | 'system';
+  title: string;
+  body: string;
+  meta: string;
+  status?: 'pending' | 'approved' | 'rejected' | 'done';
+}
+
+interface ProtocolStep {
+  id: string;
+  label: string;
+  detail: string;
+  tag: 'host_ready' | 'new_work' | 'system_limit';
+  status: 'idle' | 'active' | 'done' | 'error' | 'warn';
+  simMs?: string;
+}
+
+const watchScreen = signal<WatchScreen>('face');
+const rightView = signal<RightView>('canvas');
+const netMode = signal<NetMode>('cellular_no_phone');
+const watchPower = signal<WatchPower>('foreground');
+const audioRoute = signal<AudioRoute>('builtin_speaker');
+const dollFabric = signal<DollFabric>('oat');
+const walkieAutoPlay = signal<boolean>(true);
+
+const dollState = signal<DollState>('idle');
+const waveTick = signal<number>(0);
+const statusHint = signal<string>('');
+
+// Long-form Memo Recorder State (continuous recording, pause/resume, markers, segmented AAC)
+const memoRecStatus = signal<'idle' | 'recording' | 'paused' | 'transcribing'>('idle');
+const memoElapsedSec = signal<number>(0);
+const memoLiveMarkers = signal<MemoMarker[]>([]);
+
+// Assistant / Walkie State
+const assistantPhase = signal<'idle' | 'recording' | 'processing' | 'speaking' | 'approval' | 'blocked'>('idle');
+const walkiePhase = signal<'idle' | 'recording' | 'sending' | 'speaking' | 'incoming_alert' | 'blocked'>('idle');
+const shortRecSec = signal<number>(0);
+
+const pendingApproval = signal<{
+  id: string;
+  target: string;
+  action: string;
+  detail: string;
+} | null>(null);
+
+const memoArchive = signal<LongMemoNote[]>([
+  {
+    id: 'memo-seed',
+    title: '早会纪要 · Watch 端方向对齐',
+    durationSec: 868, // 14:28
+    createdAt: '09:42',
+    segmentsCount: 15,
+    sizeLabel: '3.5 MB (32kbps AAC)',
+    syncState: 'synced',
+    markers: [
+      { id: 'mk-1', atSec: 192, label: '确定独立 SwiftUI 路线' },
+      { id: 'mk-2', atSec: 585, label: '长录音分片落盘防丢' },
+    ],
+    summary: '明确手表端先做长时间录音 ASR 记事本与轻助理交互，采用 60 秒 AAC 切片边录边落盘，弱网不丢前段音频。',
+    todos: [
+      { id: 'td-1', text: '实测 iPhone 关机下蜂窝直连 Host 上传切片', done: false },
+      { id: 'td-2', text: '将会议纪要中两项待办转派 Yuri 助理跟进', done: false },
+    ],
+  },
+]);
+
+const assistantStream = signal<AssistantItem[]>([
+  {
+    id: 'as-seed',
+    role: 'assistant',
+    title: '主会话 #main 已就绪',
+    body: '手表端按住口述即发；所有内部工具输出均过滤，仅朗读最终公开回复。',
+    meta: 'POST /api/yuri/assistants/:id/messages · 202 幂等',
+    status: 'done',
+  },
+]);
+
+const protocolSteps = signal<ProtocolStep[]>(buildSteps('memo'));
+
+let tickIntervalId: number | null = null;
+let waveIntervalId: number | null = null;
+let timeouts: number[] = [];
+
+function clearTimers() {
+  if (tickIntervalId !== null) {
+    window.clearInterval(tickIntervalId);
+    tickIntervalId = null;
+  }
+  if (waveIntervalId !== null) {
+    window.clearInterval(waveIntervalId);
+    waveIntervalId = null;
+  }
+  for (const id of timeouts) window.clearTimeout(id);
+  timeouts = [];
+}
+
+function later(fn: () => void, ms: number) {
+  timeouts.push(window.setTimeout(fn, ms));
+}
+
+function fmtMMSS(totalSec: number): string {
+  const m = Math.floor(totalSec / 60);
+  const s = Math.floor(totalSec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+function buildSteps(kind: 'memo' | 'assistant' | 'walkie'): ProtocolStep[] {
+  if (kind === 'memo') {
+    return [
+      {
+        id: 'seg',
+        label: '1. 长时录音分片（AVAudioRecorder）',
+        detail: '按 60s 切分 16 kHz AAC 落盘本地队列，断电/切网不丢前序音频',
+        tag: 'new_work',
+        status: 'idle',
+      },
+      {
+        id: 'stt',
+        label: '2. 分段上传转写 POST /api/stt/transcribe',
+        detail: 'Apple Speech 未开放 watchOS，经 URLSession HTTPS 交 Host ASR',
+        tag: 'host_ready',
+        status: 'idle',
+      },
+      {
+        id: 'note',
+        label: '3. 合并时间戳标记 + 提炼待办',
+        detail: '保留录音中的书签节点，生成结构化记事本并可一键转派助理',
+        tag: 'new_work',
+        status: 'idle',
+      },
+    ];
+  }
+  if (kind === 'assistant') {
+    return [
+      {
+        id: 'cap',
+        label: '1. 表端短录音（AVAudioRecorder）',
+        detail: '按住说话、松手止录（16 kHz AAC）',
+        tag: 'new_work',
+        status: 'idle',
+      },
+      {
+        id: 'stt',
+        label: '2. Host 转写 POST /api/stt/transcribe',
+        detail: '支持 iPhone 关机蜂窝直连受信 HTTPS',
+        tag: 'host_ready',
+        status: 'idle',
+      },
+      {
+        id: 'msg',
+        label: '3. 幂等入队 POST /api/yuri/assistants/:id/messages',
+        detail: 'HTTP 202 持久确认，同 messageID 可安全重试',
+        tag: 'host_ready',
+        status: 'idle',
+      },
+      {
+        id: 'tts',
+        label: '4. 公开回复 + POST /api/tts/speak',
+        detail: '屏蔽工具调用噪音；内置扬声器受机型与充电限制',
+        tag: 'host_ready',
+        status: 'idle',
+      },
+    ];
+  }
+  return [
+    {
+      id: 'cap',
+      label: '1. 短语音录音',
+      detail: '松手发送，取消立即释放麦克风',
+      tag: 'new_work',
+      status: 'idle',
+    },
+    {
+      id: 'up',
+      label: '2. HTTPS 投递（非 Relay WSS）',
+      detail: 'TN3135 禁止普通前台直接建 WebSocket',
+      tag: 'new_work',
+      status: 'idle',
+    },
+    {
+      id: 'apns',
+      label: '3. Watch APNs 通知 / 点按收听',
+      detail: '放腕状态无免操作自动播报保证，须点按通知收听',
+      tag: 'system_limit',
+      status: 'idle',
+    },
+  ];
+}
+
+function setStep(id: string, status: ProtocolStep['status'], simMs?: string, detail?: string) {
+  protocolSteps.value = protocolSteps.value.map((s) =>
+    s.id === id ? { ...s, status, simMs: simMs ?? s.simMs, detail: detail ?? s.detail } : s
+  );
+}
+
+function openScreen(next: WatchScreen) {
+  clearTimers();
+  batch(() => {
+    watchScreen.value = next;
+    memoRecStatus.value = 'idle';
+    memoElapsedSec.value = 0;
+    memoLiveMarkers.value = [];
+    assistantPhase.value = 'idle';
+    walkiePhase.value = 'idle';
+    pendingApproval.value = null;
+    dollState.value = watchPower.value === 'wrist_down' ? 'sleeping' : 'idle';
+    statusHint.value = '';
+    if (next !== 'face') {
+      protocolSteps.value = buildSteps(next);
+    }
+  });
+}
+
+function tapDoll() {
+  if (watchPower.value === 'wrist_down') {
+    batch(() => {
+      watchPower.value = 'foreground';
+      dollState.value = 'happy';
+      statusHint.value = '已唤醒表盘';
+    });
+  } else {
+    dollState.value = 'happy';
+  }
+  later(() => {
+    if (memoRecStatus.value === 'recording') dollState.value = 'listening';
+    else if (memoRecStatus.value === 'paused') dollState.value = 'paused';
+    else if (assistantPhase.value === 'approval') dollState.value = 'approval';
+    else if (watchPower.value === 'wrist_down') dollState.value = 'sleeping';
+    else dollState.value = 'idle';
+  }, 900);
+}
+
+// ============================================================================
+// Long-Form Memo Recorder Actions
+// ============================================================================
+
+function toggleLongMemoRecord() {
+  const cur = memoRecStatus.value;
+  if (cur === 'idle') {
+    clearTimers();
+    batch(() => {
+      watchScreen.value = 'memo';
+      watchPower.value = 'foreground';
+      memoRecStatus.value = 'recording';
+      memoElapsedSec.value = 0;
+      memoLiveMarkers.value = [];
+      dollState.value = 'listening';
+      statusHint.value = '长时录音已开启 · 支持暂停、打标与切分落盘';
+      protocolSteps.value = buildSteps('memo');
+      setStep('seg', 'active', '切片 #1 录制中');
+    });
+    tickIntervalId = window.setInterval(() => {
+      memoElapsedSec.value += 1;
+      const segs = Math.floor(memoElapsedSec.value / 60) + 1;
+      setStep('seg', 'active', `切片 #${segs} · ${fmtMMSS(memoElapsedSec.value)}`);
+    }, 1000);
+    waveIntervalId = window.setInterval(() => {
+      waveTick.value += 1;
+    }, 110);
+  } else if (cur === 'recording') {
+    clearTimers();
+    batch(() => {
+      memoRecStatus.value = 'paused';
+      dollState.value = 'paused';
+      statusHint.value = `录音已暂停（${fmtMMSS(memoElapsedSec.value)}），已录分片安全保存在本地`;
+    });
+  } else if (cur === 'paused') {
+    batch(() => {
+      memoRecStatus.value = 'recording';
+      dollState.value = 'listening';
+      statusHint.value = '继续长时录音...';
+    });
+    tickIntervalId = window.setInterval(() => {
+      memoElapsedSec.value += 1;
+      const segs = Math.floor(memoElapsedSec.value / 60) + 1;
+      setStep('seg', 'active', `切片 #${segs} · ${fmtMMSS(memoElapsedSec.value)}`);
+    }, 1000);
+    waveIntervalId = window.setInterval(() => {
+      waveTick.value += 1;
+    }, 110);
+  }
+}
+
+function addLongMemoMarker() {
+  if (memoRecStatus.value !== 'recording' && memoRecStatus.value !== 'paused') return;
+  const sec = memoElapsedSec.value;
+  const idx = memoLiveMarkers.value.length + 1;
+  batch(() => {
+    memoLiveMarkers.value = [
+      ...memoLiveMarkers.value,
+      { id: `lm-${Date.now()}`, atSec: sec, label: `重点标记 #${idx}` },
+    ];
+    dollState.value = 'happy';
+    statusHint.value = `已在 ${fmtMMSS(sec)} 打上重点书签`;
+  });
+  later(() => {
+    if (memoRecStatus.value === 'recording') dollState.value = 'listening';
+    else if (memoRecStatus.value === 'paused') dollState.value = 'paused';
+  }, 600);
+}
+
+function fastForwardMemo(addSec: number) {
+  if (memoRecStatus.value === 'idle') {
+    toggleLongMemoRecord();
+  }
+  memoElapsedSec.value += addSec;
+  const segs = Math.floor(memoElapsedSec.value / 60) + 1;
+  setStep('seg', 'active', `已切 ${segs} 段 · ${fmtMMSS(memoElapsedSec.value)}`);
+  statusHint.value = `模拟长录音已持续 ${fmtMMSS(memoElapsedSec.value)}（约 ${((memoElapsedSec.value * 4) / 1024).toFixed(1)} MB AAC）`;
+}
+
+function stopAndSaveLongMemo() {
+  if (memoRecStatus.value !== 'recording' && memoRecStatus.value !== 'paused') return;
+  const dur = Math.max(12, memoElapsedSec.value);
+  const segs = Math.max(1, Math.ceil(dur / 60));
+  const mb = ((dur * 4) / 1024).toFixed(2);
+  const marks = memoLiveMarkers.value.length
+    ? memoLiveMarkers.value
+    : [{ id: `mk-auto-${Date.now()}`, atSec: Math.floor(dur * 0.4), label: '自动提取核心结论' }];
+  clearTimers();
+
+  if (netMode.value === 'relay_wss_only') {
+    batch(() => {
+      memoRecStatus.value = 'idle';
+      dollState.value = 'blocked';
+      statusHint.value = 'TN3135 受阻：本地 AAC 分片已保全，但无法经 Relay WSS 直传转写';
+      setStep('seg', 'done', `${segs} 段已落盘 (${mb} MB)`);
+      setStep('stt', 'error', 'WSS 被拦', '普通 Watch 前台禁 WebSocket，需受信 HTTPS 入口');
+    });
+    return;
+  }
+
+  if (netMode.value === 'offline_queue') {
+    batch(() => {
+      memoRecStatus.value = 'idle';
+      dollState.value = 'idle';
+      statusHint.value = `离线已落盘 ${fmtMMSS(dur)}（${segs} 段 AAC），恢复网络自动补传转写`;
+      setStep('seg', 'done', `${segs} 段本地加密保存`);
+      setStep('stt', 'warn', '等待联网', '恢复 Wi-Fi/蜂窝后自动分段转写');
+      memoArchive.value = [
+        {
+          id: `memo-${Date.now()}`,
+          title: `离线长录音（${fmtMMSS(dur)}）`,
+          durationSec: dur,
+          createdAt: '刚刚',
+          segmentsCount: segs,
+          sizeLabel: `${mb} MB (本地待传)`,
+          syncState: 'offline_queued',
+          markers: marks,
+          summary: '离线模式下已安全保存全部分片，联网后将自动调用 Host /api/stt/transcribe 完成逐段转译。',
+          todos: [],
+        },
+        ...memoArchive.value,
+      ];
+    });
+    return;
+  }
+
+  batch(() => {
+    memoRecStatus.value = 'transcribing';
+    dollState.value = 'thinking';
+    statusHint.value = `正在合并 ${segs} 段切片并交由 Host ASR 转译...`;
+    setStep('seg', 'done', `${segs} 段 (${mb} MB)`);
+    setStep('stt', 'active', 'Host 分段转译中...');
+  });
+
+  later(() => {
+    batch(() => {
+      setStep('stt', 'done', '模拟分段转译完成');
+      setStep('note', 'done', `保留 ${marks.length} 个书签`);
+      memoRecStatus.value = 'idle';
+      memoElapsedSec.value = 0;
+      memoLiveMarkers.value = [];
+      dollState.value = 'happy';
+      statusHint.value = `长录音 ${fmtMMSS(dur)} 已转译入库，可点击右侧派给助理`;
+      memoArchive.value = [
+        {
+          id: `memo-${Date.now()}`,
+          title: dur >= 300 ? `深度复盘录音（${fmtMMSS(dur)}）` : `随手长录音笔记（${fmtMMSS(dur)}）`,
+          durationSec: dur,
+          createdAt: '刚刚',
+          segmentsCount: segs,
+          sizeLabel: `${mb} MB (32kbps AAC)`,
+          syncState: 'synced',
+          markers: marks,
+          summary: `共完成 ${segs} 个 AAC 切片合并转写：表盘以极简 3D 布娃娃与纯图标液态玻璃呈现，录音记事本主打长时防丢切片，重点书签已自动锚定到段落。`,
+          todos: [
+            { id: `nt-${Date.now()}-1`, text: '按 60s 切片落盘并校验断网续传去重', done: false },
+            { id: `nt-${Date.now()}-2`, text: '将标记片段自动提炼为 Yuri 待办并可一键执行', done: false },
+          ],
+        },
+        ...memoArchive.value,
+      ];
+    });
+    later(() => {
+      if (dollState.value === 'happy') dollState.value = 'idle';
+    }, 1000);
+  }, 1100);
+}
+
+function syncOfflineMemo(id: string) {
+  batch(() => {
+    if (netMode.value === 'offline_queue') netMode.value = 'watch_wifi';
+    memoArchive.value = memoArchive.value.map((m) =>
+      m.id === id
+        ? {
+            ...m,
+            title: `补传完成 · 长录音笔记（${fmtMMSS(m.durationSec)}）`,
+            syncState: 'synced',
+            sizeLabel: m.sizeLabel.replace('本地待传', '已同步'),
+            summary: '恢复 Wi-Fi 后已完成分片补传与 Host ASR 转译，书签位置与原文全部对齐。',
+            todos: [
+              { id: `sy-${Date.now()}-1`, text: '复核补传后的时间戳摘要', done: false },
+              { id: `sy-${Date.now()}-2`, text: '派发高优动作给 Yuri 主会话', done: false },
+            ],
+          }
+        : m
+    );
+    statusHint.value = '离线切片已补传并完成 Host ASR 转译';
+  });
+}
+
+function toggleMemoTodo(noteId: string, todoId: string) {
+  memoArchive.value = memoArchive.value.map((n) =>
+    n.id === noteId
+      ? { ...n, todos: n.todos.map((t) => (t.id === todoId ? { ...t, done: !t.done } : t)) }
+      : n
+  );
+}
+
+function dispatchMemoToAssistant(note: LongMemoNote) {
+  clearTimers();
+  batch(() => {
+    memoArchive.value = memoArchive.value.map((n) => (n.id === note.id ? { ...n, dispatched: true } : n));
+    watchScreen.value = 'assistant';
+    rightView.value = 'canvas';
+    if (netMode.value === 'offline_queue' || netMode.value === 'relay_wss_only') {
+      netMode.value = 'cellular_no_phone';
+    }
+  });
+  runAssistantTurn(`整理并跟进长录音「${note.title}」中的 ${Math.max(1, note.todos.length)} 条待办`);
+}
+
+// ============================================================================
+// Assistant Voice & Approval Actions
+// ============================================================================
+
+function startShortHold(target: 'assistant' | 'walkie') {
+  clearTimers();
+  batch(() => {
+    watchPower.value = 'foreground';
+    shortRecSec.value = 0;
+    dollState.value = 'listening';
+    if (target === 'assistant') {
+      assistantPhase.value = 'recording';
+      protocolSteps.value = buildSteps('assistant');
+      setStep('cap', 'active', '采集中...');
+    } else {
+      walkiePhase.value = 'recording';
+      protocolSteps.value = buildSteps('walkie');
+      setStep('cap', 'active', '采集中...');
+    }
+  });
+  tickIntervalId = window.setInterval(() => {
+    shortRecSec.value += 0.1;
+  }, 100);
+  waveIntervalId = window.setInterval(() => {
+    waveTick.value += 1;
+  }, 95);
+}
+
+function stopShortHold(target: 'assistant' | 'walkie') {
+  if (target === 'assistant' && assistantPhase.value !== 'recording') return;
+  if (target === 'walkie' && walkiePhase.value !== 'recording') return;
+  clearTimers();
+  if (target === 'assistant') {
+    runAssistantTurn('帮我确认今天 0.4.0 beta OTA 发布状态，汇总一句话念给我');
+  } else {
+    runWalkieSend();
+  }
+}
+
+function runAssistantTurn(promptText: string) {
+  clearTimers();
+  batch(() => {
+    watchScreen.value = 'assistant';
+    protocolSteps.value = buildSteps('assistant');
+  });
+
+  if (netMode.value === 'relay_wss_only') {
+    batch(() => {
+      assistantPhase.value = 'blocked';
+      dollState.value = 'blocked';
+      statusHint.value = 'TN3135 拦截：缺少表端可达的受信 HTTPS Host';
+      setStep('cap', 'done', '3.2s (~13 kB)');
+      setStep('stt', 'error', 'WSS 受限', '仅 Relay WSS 无法被手表普通前台直接访问');
+      assistantStream.value = [
+        {
+          id: `sys-${Date.now()}`,
+          role: 'system',
+          title: '连接受限（TN3135）',
+          body: '当前为仅 Relay WSS 环境，手表需受信 HTTPS 入口（YURI_PUBLIC_ORIGIN 或专用接入层）。',
+          meta: '系统边界演示',
+        },
+        ...assistantStream.value.slice(0, 4),
+      ];
+    });
+    return;
+  }
+
+  batch(() => {
+    assistantPhase.value = 'processing';
+    dollState.value = 'thinking';
+    statusHint.value = 'Host 转写 → HTTP 202 入队 #main → 等待公开回复...';
+    setStep('cap', 'done', '3.2s (~13 kB)');
+    setStep('stt', 'done', '模拟 380 ms');
+    setStep('msg', 'active', 'POST 202...');
+    assistantStream.value = [
+      {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        title: '腕端口述',
+        body: promptText,
+        meta: 'HTTPS 直连 · 幂等 messageID',
+      },
+      ...assistantStream.value.slice(0, 4),
+    ];
+  });
+
+  later(() => {
+    const chargingBlocked = watchPower.value === 'charging' && audioRoute.value === 'builtin_speaker';
+    const legacyBlocked = audioRoute.value === 'legacy_no_speaker';
+
+    batch(() => {
+      setStep('msg', 'done', 'HTTP 202 已入队');
+      assistantStream.value = [
+        {
+          id: `r-${Date.now()}`,
+          role: 'assistant',
+          title: 'Yuri 公开回复',
+          body: '0.4.0-beta.26 已在 EdgeOne 生效，无异常告警；详细记录已写入主会话 #main。',
+          meta: '已过滤内部工具文本 · POST /api/tts/speak',
+          status: 'done',
+        },
+        ...assistantStream.value.slice(0, 4),
+      ];
+
+      if (chargingBlocked || legacyBlocked) {
+        assistantPhase.value = 'blocked';
+        dollState.value = 'blocked';
+        statusHint.value = chargingBlocked ? '充电时禁止内置扬声器播长音频' : '旧机型无内置媒体扬声器，需连蓝牙耳机';
+        setStep('tts', 'warn', chargingBlocked ? '充电受限' : '需蓝牙');
+      } else {
+        assistantPhase.value = 'speaking';
+        dollState.value = 'speaking';
+        statusHint.value = '正在语音播报公开回复...';
+        setStep('tts', 'active', 'TTS 播报中');
+        waveIntervalId = window.setInterval(() => {
+          waveTick.value += 1;
+        }, 105);
+      }
+    });
+
+    if (!chargingBlocked && !legacyBlocked) {
+      later(() => {
+        clearTimers();
+        batch(() => {
+          assistantPhase.value = 'idle';
+          dollState.value = 'idle';
+          statusHint.value = '播报完成';
+          setStep('tts', 'done', '模拟首音 360 ms');
+        });
+      }, 1600);
+    }
+  }, 1150);
+}
+
+function triggerApproval() {
+  clearTimers();
+  const id = `apv-${Date.now()}`;
+  batch(() => {
+    watchScreen.value = 'assistant';
+    watchPower.value = 'foreground';
+    assistantPhase.value = 'approval';
+    dollState.value = 'approval';
+    pendingApproval.value = {
+      id,
+      target: 'EdgeOne OTA',
+      action: '发布 0.4.0-beta.27',
+      detail: '仅更新前端包，不触发原生构建',
+    };
+    statusHint.value = '请在表盘轻点 ✓ 或 ✕ 完成腕上确认';
+    assistantStream.value = [
+      {
+        id,
+        role: 'approval',
+        title: '待腕上审批：发布 EdgeOne 仅 OTA',
+        body: '版本 0.4.0-beta.27 · 表盘纯图标 ✓ / ✕ 一键决断',
+        meta: '等待腕端确认...',
+        status: 'pending',
+      },
+      ...assistantStream.value.slice(0, 4),
+    ];
+  });
+}
+
+function resolveApproval(ok: boolean) {
+  const cur = pendingApproval.value;
+  if (!cur) return;
+  batch(() => {
+    pendingApproval.value = null;
+    assistantPhase.value = 'idle';
+    dollState.value = ok ? 'happy' : 'idle';
+    statusHint.value = ok ? '已批准：Host 开始推送 OTA' : '已拒绝：操作已安全拦截';
+    assistantStream.value = assistantStream.value.map((it) =>
+      it.id === cur.id
+        ? {
+            ...it,
+            status: ok ? 'approved' : 'rejected',
+            meta: ok ? '腕端已批准' : '腕端已拒绝',
+          }
+        : it
+    );
+  });
+  if (ok) {
+    later(() => {
+      if (dollState.value === 'happy') dollState.value = 'idle';
+    }, 900);
+  }
+}
+
+function runWalkieSend() {
+  if (netMode.value === 'relay_wss_only') {
+    batch(() => {
+      walkiePhase.value = 'blocked';
+      dollState.value = 'blocked';
+      statusHint.value = 'TN3135 拦截：请走受信 HTTPS 投递服务';
+      setStep('up', 'error', 'WSS 被拦');
+    });
+    return;
+  }
+  batch(() => {
+    walkiePhase.value = 'sending';
+    dollState.value = 'thinking';
+    setStep('cap', 'done', '2.6s AAC');
+    setStep('up', 'active', 'HTTPS 上传...');
+  });
+  later(() => {
+    batch(() => {
+      walkiePhase.value = 'idle';
+      dollState.value = 'happy';
+      statusHint.value = '短语音已送达服务端（等待对方收听）';
+      setStep('up', 'done', '模拟 320 ms');
+      setStep('apns', 'done', '前台可播 / 放腕走 APNs');
+    });
+    later(() => {
+      if (dollState.value === 'happy') dollState.value = 'idle';
+    }, 800);
+  }, 750);
+}
+
+function triggerWristNotification() {
+  clearTimers();
+  batch(() => {
+    watchScreen.value = 'walkie';
+    watchPower.value = 'wrist_down';
+    walkiePhase.value = 'incoming_alert';
+    dollState.value = 'sleeping';
+    rightView.value = 'protocol';
+    protocolSteps.value = buildSteps('walkie');
+    setStep('cap', 'done', '对端 2.8s');
+    setStep('up', 'done', '已落库授权');
+    setStep('apns', 'warn', '需点按收听', '放腕无免操作自动播放保证，需轻点播放图标');
+    statusHint.value = '放腕收到 Watch APNs：需点按播放图标才出声';
+  });
+}
+
+function acceptIncomingAudio() {
+  batch(() => {
+    watchPower.value = 'foreground';
+    walkiePhase.value = 'speaking';
+    dollState.value = 'speaking';
+    setStep('apns', 'active', '前台播报中');
+    statusHint.value = '已点按收听来话...';
+  });
+  waveIntervalId = window.setInterval(() => {
+    waveTick.value += 1;
+  }, 100);
+  later(() => {
+    clearTimers();
+    batch(() => {
+      walkiePhase.value = 'idle';
+      dollState.value = 'idle';
+      setStep('apns', 'done', '已标记「已听到」');
+      statusHint.value = '已听完，不会重复播报';
+    });
+  }, 1400);
+}
+
+// ============================================================================
+// Minimalist 3D Plush Ragdoll Component (Warm, Tactile, Zero-Tech Aesthetic)
+// ============================================================================
+
+const PLUSH_PALETTES: Record<
+  DollFabric,
+  {
+    clothHi: string;
+    clothMid: string;
+    clothLo: string;
+    earInner: string;
+    scarfHi: string;
+    scarfLo: string;
+    blush: string;
+    ambient: string;
+  }
+> = {
+  oat: {
+    clothHi: '#fbf7f0',
+    clothMid: '#e8dfd1',
+    clothLo: '#bfb29e',
+    earInner: '#d8c7b4',
+    scarfHi: '#c89f7b',
+    scarfLo: '#9c7250',
+    blush: '#f1a7a0',
+    ambient: 'rgba(245, 232, 212, 0.24)',
+  },
+  mist: {
+    clothHi: '#f4f6f9',
+    clothMid: '#d5dde8',
+    clothLo: '#99a6ba',
+    earInner: '#bac6d6',
+    scarfHi: '#7b95b7',
+    scarfLo: '#536c8c',
+    blush: '#e9adb5',
+    ambient: 'rgba(205, 220, 242, 0.24)',
+  },
+  blush: {
+    clothHi: '#fdf5f4',
+    clothMid: '#ebd6d4',
+    clothLo: '#c4a4a1',
+    earInner: '#d9b8b5',
+    scarfHi: '#b98287',
+    scarfLo: '#8c5a60',
+    blush: '#ef9494',
+    ambient: 'rgba(244, 205, 205, 0.24)',
+  },
+};
+
+const PlushDoll3D = component((props: { size?: 'hero' | 'compact'; onTap?: () => void }) => {
+  const size = props.size ?? 'hero';
+  const state = dollState.value;
+  const fab = dollFabric.value;
+  const tick = waveTick.value;
+  const pal = PLUSH_PALETTES[fab];
+
+  const isSleep = state === 'sleeping' || state === 'paused';
+  const isListen = state === 'listening';
+  const isThink = state === 'thinking';
+  const isSpeak = state === 'speaking';
+  const isHappy = state === 'happy';
+  const isBlocked = state === 'blocked';
+  const isApproval = state === 'approval';
+
+  const dim = size === 'hero' ? 148 : 74;
+  const uid = `plush-${size}-${fab}`;
+  const speakOpen = isSpeak ? 2.5 + Math.abs(Math.sin(tick * 1.15)) * 3.8 : 0;
+
+  return (
+    <button
+      type="button"
+      onClick={props.onTap}
+      aria-label="极简布娃娃"
+      className="group relative flex items-center justify-center focus:outline-none"
+      style={{ width: dim, height: dim }}
+    >
+      {/* Subtle Velvet Halo when Listening or Speaking */}
+      {(isListen || isSpeak) && (
+        <span
+          className="pointer-events-none absolute rounded-full plush-ripple"
+          style={{
+            width: size === 'hero' ? 112 : 58,
+            height: size === 'hero' ? 112 : 58,
+            border: isListen ? '1.5px solid rgba(255, 118, 108, 0.55)' : '1.5px solid rgba(255, 255, 255, 0.45)',
+          }}
+        />
+      )}
+
+      <svg
+        viewBox="0 0 200 210"
+        width={dim}
+        height={dim}
+        className={`overflow-visible transition-transform duration-500 ${
+          isSleep
+            ? 'plush-breathe-slow'
+            : isListen
+            ? 'plush-tilt-listen'
+            : isThink
+            ? 'plush-sway-think'
+            : 'plush-breathe'
+        } ${isHappy ? 'scale-105' : 'group-hover:scale-[1.03]'}`}
+      >
+        <defs>
+          {/* Soft Matte Cotton / Felt 3D Spherical Shading */}
+          <radialGradient id={`${uid}-cloth`} cx="36%" cy="26%" r="72%">
+            <stop offset="0%" stopColor={pal.clothHi} />
+            <stop offset="56%" stopColor={pal.clothMid} />
+            <stop offset="94%" stopColor={pal.clothLo} />
+            <stop offset="100%" stopColor={pal.clothHi} stopOpacity="0.65" />
+          </radialGradient>
+
+          <radialGradient id={`${uid}-torso`} cx="38%" cy="22%" r="76%">
+            <stop offset="0%" stopColor={pal.clothHi} />
+            <stop offset="60%" stopColor={pal.clothMid} />
+            <stop offset="100%" stopColor={pal.clothLo} />
+          </radialGradient>
+
+          <linearGradient id={`${uid}-scarf`} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor={pal.scarfHi} />
+            <stop offset="100%" stopColor={pal.scarfLo} />
+          </linearGradient>
+
+          <radialGradient id={`${uid}-blush`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor={pal.blush} stopOpacity="0.58" />
+            <stop offset="100%" stopColor={pal.blush} stopOpacity="0" />
+          </radialGradient>
+
+          <radialGradient id={`${uid}-shadow`} cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stopColor="#000000" stopOpacity="0.62" />
+            <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        {/* Soft Ground Contact Shadow */}
+        <ellipse cx="100" cy="194" rx="44" ry="9" fill={`url(#${uid}-shadow)`} />
+
+        {/* Little Plush Rounded Ears */}
+        <g>
+          <circle cx="52" cy="52" r="20" fill={`url(#${uid}-cloth)`} />
+          <circle cx="52" cy="53" r="10.5" fill={pal.earInner} opacity="0.72" />
+          <circle cx="148" cy="52" r="20" fill={`url(#${uid}-cloth)`} />
+          <circle cx="148" cy="53" r="10.5" fill={pal.earInner} opacity="0.72" />
+        </g>
+
+        {/* Soft Rounded Ragdoll Torso + Little Stubby Arms */}
+        <g>
+          {/* Left Stubby Plush Arm */}
+          <g className={isHappy || isSpeak ? 'plush-arm-l' : ''}>
+            <ellipse
+              cx="56"
+              cy="152"
+              rx="13"
+              ry="20"
+              transform="rotate(26 56 152)"
+              fill={`url(#${uid}-torso)`}
+            />
+          </g>
+          {/* Right Stubby Plush Arm */}
+          <g className={isHappy || isSpeak || isApproval ? 'plush-arm-r' : ''}>
+            <ellipse
+              cx="144"
+              cy="152"
+              rx="13"
+              ry="20"
+              transform="rotate(-26 144 152)"
+              fill={`url(#${uid}-torso)`}
+            />
+          </g>
+
+          {/* Chubby Soft Body */}
+          <ellipse cx="100" cy="158" rx="37" ry="34" fill={`url(#${uid}-torso)`} />
+
+          {/* Tiny Hand-Stitched Belly Seam Detail */}
+          <path
+            d="M100 144 L100 176"
+            stroke={pal.clothLo}
+            strokeWidth="1.2"
+            strokeDasharray="3 4"
+            strokeLinecap="round"
+            opacity="0.45"
+          />
+
+          {/* Little Seated Feet */}
+          <ellipse cx="78" cy="184" rx="13" ry="8.5" fill={`url(#${uid}-torso)`} />
+          <ellipse cx="122" cy="184" rx="13" ry="8.5" fill={`url(#${uid}-torso)`} />
+        </g>
+
+        {/* Minimal Knit Scarf Around Neck */}
+        <g>
+          <path
+            d="M66 130 Q100 145 134 130 Q138 140 128 145 Q100 156 72 145 Q62 140 66 130 Z"
+            fill={`url(#${uid}-scarf)`}
+          />
+          {/* Draped Scarf Tail */}
+          <path
+            d="M114 140 L125 140 L129 162 Q122 167 115 162 Z"
+            fill={`url(#${uid}-scarf)`}
+          />
+          {/* Subtle Stitch Marks on Scarf */}
+          <line x1="118" y1="158" x2="118" y2="162" stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" strokeLinecap="round" />
+          <line x1="124" y1="158" x2="124" y2="162" stroke="rgba(255,255,255,0.35)" strokeWidth="1.2" strokeLinecap="round" />
+        </g>
+
+        {/* Minimalist Sculpted Plush Head (Slightly Oval, Ultra-Clean) */}
+        <g>
+          <ellipse cx="100" cy="88" rx="60" ry="53" fill={`url(#${uid}-cloth)`} />
+
+          {/* Soft Cheek Blush */}
+          <ellipse cx="67" cy="100" rx="13" ry="8.5" fill={`url(#${uid}-blush)`} opacity={isSleep ? 0.45 : 0.9} />
+          <ellipse cx="133" cy="100" rx="13" ry="8.5" fill={`url(#${uid}-blush)`} opacity={isSleep ? 0.45 : 0.9} />
+
+          {/* Minimal Embroidered Face: Warm Dark-Cocoa Button Eyes & Tiny Stitched Smile */}
+          {isSleep ? (
+            <g>
+              <path d="M71 91 Q78 96 85 91" stroke="#362f2d" strokeWidth="2.8" fill="none" strokeLinecap="round" />
+              <path d="M115 91 Q122 96 129 91" stroke="#362f2d" strokeWidth="2.8" fill="none" strokeLinecap="round" />
+              <circle cx="100" cy="103" r="2.2" fill="#5c514d" opacity="0.65" />
+            </g>
+          ) : isBlocked ? (
+            <g>
+              <path d="M72 86 L82 93 L72 98" stroke="#362f2d" strokeWidth="2.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M128 86 L118 93 L128 98" stroke="#362f2d" strokeWidth="2.8" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M95 106 Q100 102 105 106" stroke="#362f2d" strokeWidth="2.4" fill="none" strokeLinecap="round" />
+            </g>
+          ) : isHappy || isSpeak ? (
+            <g>
+              <path d="M70 92 Q78 83 86 92" stroke="#2c2624" strokeWidth="3.2" fill="none" strokeLinecap="round" />
+              <path d="M114 92 Q122 83 130 92" stroke="#2c2624" strokeWidth="3.2" fill="none" strokeLinecap="round" />
+              {isSpeak ? (
+                <ellipse cx="100" cy="104" rx="4.5" ry={speakOpen} fill="#3a302d" />
+              ) : (
+                <path d="M93 103 Q100 109 107 103" stroke="#2c2624" strokeWidth="2.6" fill="none" strokeLinecap="round" />
+              )}
+            </g>
+          ) : (
+            <g className="plush-blink">
+              {/* Warm Matte Button Eyes */}
+              <circle cx="78" cy="89" r={isListen ? 6.8 : 6} fill="#262120" />
+              <circle cx="122" cy="89" r={isListen ? 6.8 : 6} fill="#262120" />
+              {/* Tiny Soft Specular Pinpoint */}
+              <circle cx="76" cy="86.8" r="1.9" fill="#ffffff" opacity="0.88" />
+              <circle cx="120" cy="86.8" r="1.9" fill="#ffffff" opacity="0.88" />
+              {/* Minimal Stitched Mouth */}
+              {isListen ? (
+                <circle cx="100" cy="103" r="3.2" fill="#3a302d" />
+              ) : isThink ? (
+                <line x1="95" y1="104" x2="105" y2="103" stroke="#2c2624" strokeWidth="2.5" strokeLinecap="round" />
+              ) : (
+                <path d="M94 102 Q100 107 106 102" stroke="#2c2624" strokeWidth="2.5" fill="none" strokeLinecap="round" />
+              )}
+            </g>
+          )}
+        </g>
+      </svg>
+    </button>
+  );
+});
+
+// ============================================================================
+// Watch Hardware (Apple Liquid Glass · Icon-First · Minimal Text)
+// ============================================================================
+
+const WatchHardware = component(() => {
+  const screen = watchScreen.value;
+  const net = netMode.value;
+  const power = watchPower.value;
+  const route = audioRoute.value;
+  const mStatus = memoRecStatus.value;
+  const mSec = memoElapsedSec.value;
+  const aPhase = assistantPhase.value;
+  const wPhase = walkiePhase.value;
+  const tick = waveTick.value;
+  const approval = pendingApproval.value;
+
+  const isWave =
+    mStatus === 'recording' ||
+    aPhase === 'recording' ||
+    aPhase === 'speaking' ||
+    wPhase === 'recording' ||
+    wPhase === 'speaking';
+
+  const waveBars = Array.from({ length: 16 }, (_, i) => {
+    if (!isWave) return 3;
+    const v = Math.abs(Math.sin(tick * 0.78 + i * 0.62));
+    const arch = 1 - Math.abs(i - 7.5) / 9;
+    return Math.round(4 + v * (15 + arch * 12));
+  });
+
+  const netDotColor =
+    net === 'relay_wss_only'
+      ? 'bg-rose-400'
+      : net === 'offline_queue'
+      ? 'bg-amber-400'
+      : 'bg-emerald-400';
+
+  return (
+    <div className="flex flex-col items-center gap-4">
+      {/* Icon-First Screen Switcher */}
+      <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] p-1 backdrop-blur-xl">
+        {(
+          [
+            ['face', Watch, '表盘'],
+            ['memo', NotebookPen, '长录音'],
+            ['assistant', Sparkles, '助理'],
+            ['walkie', Radio, '对讲'],
+          ] as const
+        ).map(([k, Icon, tip]) => (
+          <button
+            key={k}
+            type="button"
+            title={tip}
+            onClick={() => openScreen(k)}
+            className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs transition-all ${
+              screen === k
+                ? 'bg-white text-zinc-950 font-medium shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            <Icon className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{tip}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* Minimalist Fabric Swatch Dots (Icon-Only Color Picker) */}
+      <div className="flex items-center gap-2.5">
+        {(
+          [
+            ['oat', '#e8dfd1', '燕麦米布偶'],
+            ['mist', '#d5dde8', '柔雾灰布偶'],
+            ['blush', '#ebd6d4', '暖陶粉布偶'],
+          ] as const
+        ).map(([k, hex, tip]) => (
+          <button
+            key={k}
+            type="button"
+            title={tip}
+            aria-label={tip}
+            onClick={() => {
+              dollFabric.value = k;
+            }}
+            className={`h-5 w-5 rounded-full transition-all ${
+              dollFabric.value === k ? 'ring-2 ring-white ring-offset-2 ring-offset-[#08090d] scale-110' : 'opacity-65 hover:opacity-100'
+            }`}
+            style={{ backgroundColor: hex }}
+          />
+        ))}
+      </div>
+
+      {/* Apple Watch Sculpted Case */}
+      <div className="relative flex items-center justify-center py-4 select-none">
+        {/* Warm Soft Ambient Glow */}
+        <div
+          className="pointer-events-none absolute inset-6 rounded-full blur-3xl transition-all duration-700"
+          style={{
+            background:
+              mStatus === 'recording' || aPhase === 'recording' || wPhase === 'recording'
+                ? 'rgba(244, 100, 95, 0.22)'
+                : PLUSH_PALETTES[dollFabric.value].ambient,
+          }}
+        />
+
+        {/* Fluoroelastomer Matte Straps */}
+        <div className="absolute top-0 h-8 w-32 rounded-t-2xl border border-b-0 border-white/[0.06] bg-zinc-900/90" />
+        <div className="absolute bottom-0 h-8 w-32 rounded-b-2xl border border-t-0 border-white/[0.06] bg-zinc-900/90" />
+
+        {/* Brushed Titanium Watch Chassis */}
+        <div className="relative z-10 h-[364px] w-[296px] rounded-[62px] p-[5px] apple-case shadow-[0_28px_70px_-18px_rgba(0,0,0,0.88)]">
+          {/* Digital Crown */}
+          <div className="absolute -right-[10px] top-[76px] h-16 w-[7px] rounded-r-md border border-l-0 border-white/20 bg-gradient-to-b from-zinc-400 via-zinc-700 to-zinc-500" />
+          {/* Side Button */}
+          <div className="absolute -right-[6px] top-[160px] h-16 w-[3.5px] rounded-r bg-zinc-600" />
+          {/* Action Button (Left) - Quick Long Memo Trigger */}
+          <button
+            type="button"
+            title="操作按钮：快捷指令一键开始/暂停长录音"
+            onClick={() => {
+              if (screen !== 'memo') openScreen('memo');
+              toggleLongMemoRecord();
+            }}
+            className="absolute -left-[8px] top-[122px] h-14 w-[5px] rounded-l-md bg-gradient-to-b from-orange-400 to-orange-600 opacity-90 hover:opacity-100 transition-opacity"
+          />
+
+          {/* Pure Black Curved OLED Screen */}
+          <div
+            className={`relative flex h-full w-full flex-col overflow-hidden rounded-[56px] border border-white/[0.08] bg-[#040507] p-4 transition-opacity duration-500 ${
+              power === 'wrist_down' && wPhase !== 'incoming_alert' ? 'opacity-55' : 'opacity-100'
+            }`}
+          >
+            {/* Subtle Liquid Glass Top Specular Arch */}
+            <div className="pointer-events-none absolute inset-x-6 top-0 h-16 rounded-b-full bg-gradient-to-b from-white/[0.09] to-transparent" />
+
+            {/* Minimal Icon-Only Status Bar (Zero Words) */}
+            <div className="relative z-10 flex items-center justify-between px-1.5">
+              <div className="flex items-center gap-1.5">
+                <span className={`h-1.5 w-1.5 rounded-full ${netDotColor}`} />
+                {net === 'offline_queue' && <WifiOff className="h-3 w-3 text-amber-300" />}
+                {power === 'charging' && <BatteryCharging className="h-3 w-3 text-emerald-400" />}
+                {route === 'bluetooth' && <Headphones className="h-3 w-3 text-zinc-300" />}
+              </div>
+              {screen !== 'face' && (
+                <span className="font-mono text-[11px] font-medium text-zinc-400">23:59</span>
+              )}
+              {screen === 'face' && <span className="h-1.5 w-1.5" />}
+            </div>
+
+            {/* ============================================================
+                SCREEN 1: ICON-ONLY 3D PLUSH DOLL WATCH FACE
+               ============================================================ */}
+            {screen === 'face' && (
+              <div className="relative z-10 flex flex-1 flex-col items-center justify-between pt-0.5 pb-1">
+                {/* Clean Typography Clock Only */}
+                <div className="font-mono text-[38px] font-light leading-none tracking-tight text-white/95">
+                  23:59
+                </div>
+
+                {/* Hero Minimalist 3D Plush Ragdoll */}
+                <div className="-my-2">
+                  <PlushDoll3D size="hero" onTap={tapDoll} />
+                </div>
+
+                {/* 3 Liquid Glass Pure-Icon Orb Buttons (Zero Text) */}
+                <div className="flex w-full items-center justify-center gap-3.5">
+                  <button
+                    type="button"
+                    aria-label="长时间录音记事本"
+                    title="长时间录音记事本"
+                    onClick={() => openScreen('memo')}
+                    className="liquid-glass-orb flex h-12 w-12 items-center justify-center rounded-full text-white/90 hover:scale-105 active:scale-95 transition-transform"
+                  >
+                    <NotebookPen className="h-5 w-5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Yuri 语音助理"
+                    title="Yuri 语音助理"
+                    onClick={() => openScreen('assistant')}
+                    className="liquid-glass-orb-accent flex h-14 w-14 items-center justify-center rounded-full text-white hover:scale-105 active:scale-95 transition-transform"
+                  >
+                    <Sparkles className="h-6 w-6" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="短语音对讲"
+                    title="短语音对讲"
+                    onClick={() => openScreen('walkie')}
+                    className="liquid-glass-orb flex h-12 w-12 items-center justify-center rounded-full text-white/90 hover:scale-105 active:scale-95 transition-transform"
+                  >
+                    <Radio className="h-5 w-5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ============================================================
+                SCREEN 2: LONG-FORM VOICE MEMO RECORDER (ICON-FIRST)
+               ============================================================ */}
+            {screen === 'memo' && (
+              <div className="relative z-10 flex flex-1 flex-col items-center justify-between pt-1 pb-1">
+                {/* Compact Listening Plush Doll */}
+                <div className="relative flex flex-col items-center">
+                  <PlushDoll3D size="compact" onTap={tapDoll} />
+                  {/* Bookmark Counter Dot Only */}
+                  {memoLiveMarkers.value.length > 0 && (
+                    <div className="absolute -right-7 top-2 liquid-glass-pill flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-mono text-amber-200">
+                      <Bookmark className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                      {memoLiveMarkers.value.length}
+                    </div>
+                  )}
+                </div>
+
+                {/* Pure Timer + Silk Audio Wave (Zero Labels) */}
+                <div className="flex flex-col items-center gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        mStatus === 'recording'
+                          ? 'bg-rose-500 animate-pulse'
+                          : mStatus === 'paused'
+                          ? 'bg-amber-400'
+                          : mStatus === 'transcribing'
+                          ? 'bg-sky-400 animate-pulse'
+                          : 'bg-zinc-600'
+                      }`}
+                    />
+                    <span className="font-mono text-3xl font-light tracking-tight text-white">
+                      {fmtMMSS(mSec)}
+                    </span>
+                  </div>
+
+                  {/* Minimal Soft Waveform */}
+                  <div className="flex h-6 items-center justify-center gap-[3px]">
+                    {waveBars.map((h, idx) => (
+                      <span
+                        key={idx}
+                        style={{ height: `${h}px` }}
+                        className={`w-[2.5px] rounded-full transition-all duration-150 ${
+                          mStatus === 'recording'
+                            ? 'bg-white/85'
+                            : mStatus === 'paused'
+                            ? 'bg-amber-300/50'
+                            : 'bg-white/20'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                </div>
+
+                {/* Liquid Glass Pure-Icon Controls: Pause/Rec · Bookmark · Stop */}
+                {mStatus === 'idle' ? (
+                  <button
+                    type="button"
+                    aria-label="开始长时间录音"
+                    title="开始长时间录音"
+                    onClick={toggleLongMemoRecord}
+                    className="liquid-glass-rec flex h-16 w-16 items-center justify-center rounded-full text-white hover:scale-105 active:scale-95 transition-transform"
+                  >
+                    <Mic className="h-7 w-7" />
+                  </button>
+                ) : mStatus === 'transcribing' ? (
+                  <div className="liquid-glass-pill flex h-14 w-14 items-center justify-center rounded-full">
+                    <AudioLines className="h-6 w-6 animate-pulse text-white/80" />
+                  </div>
+                ) : (
+                  <div className="flex w-full items-center justify-center gap-3">
+                    {/* Pause / Resume */}
+                    <button
+                      type="button"
+                      aria-label={mStatus === 'recording' ? '暂停' : '继续'}
+                      title={mStatus === 'recording' ? '暂停' : '继续'}
+                      onClick={toggleLongMemoRecord}
+                      className="liquid-glass-orb flex h-12 w-12 items-center justify-center rounded-full text-white hover:scale-105 active:scale-95 transition-transform"
+                    >
+                      {mStatus === 'recording' ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5 ml-0.5" />}
+                    </button>
+
+                    {/* Add Timestamp Bookmark */}
+                    <button
+                      type="button"
+                      aria-label="标记重点时间点"
+                      title="标记重点时间点"
+                      onClick={addLongMemoMarker}
+                      className="liquid-glass-orb flex h-12 w-12 items-center justify-center rounded-full text-amber-200 hover:scale-105 active:scale-95 transition-transform"
+                    >
+                      <Bookmark className="h-5 w-5" />
+                    </button>
+
+                    {/* Stop & Transcribe */}
+                    <button
+                      type="button"
+                      aria-label="结束并转写"
+                      title="结束并转写"
+                      onClick={stopAndSaveLongMemo}
+                      className="liquid-glass-rec flex h-12 w-12 items-center justify-center rounded-full text-white hover:scale-105 active:scale-95 transition-transform"
+                    >
+                      <Square className="h-4 w-4 fill-white" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================
+                SCREEN 3: YURI ASSISTANT (VOICE + MINIMAL APPROVAL)
+               ============================================================ */}
+            {screen === 'assistant' && (
+              <div className="relative z-10 flex flex-1 flex-col items-center justify-between pt-1 pb-1">
+                {aPhase === 'approval' && approval ? (
+                  <>
+                    <PlushDoll3D size="compact" onTap={tapDoll} />
+                    {/* Compact Liquid Glass Card - Only Essential Action */}
+                    <div className="liquid-glass-panel w-full rounded-[26px] px-3.5 py-3 text-center">
+                      <div className="text-[11px] font-medium text-zinc-400">{approval.target}</div>
+                      <div className="mt-0.5 text-sm font-semibold text-white">{approval.action}</div>
+                    </div>
+                    {/* Pure Icon Check / Cross Orbs */}
+                    <div className="flex w-full items-center justify-center gap-6">
+                      <button
+                        type="button"
+                        aria-label="拒绝"
+                        title="拒绝"
+                        onClick={() => resolveApproval(false)}
+                        className="liquid-glass-orb flex h-14 w-14 items-center justify-center rounded-full text-zinc-200 hover:scale-105 active:scale-95 transition-transform"
+                      >
+                        <X className="h-6 w-6" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="批准"
+                        title="批准"
+                        onClick={() => resolveApproval(true)}
+                        className="liquid-glass-approve flex h-14 w-14 items-center justify-center rounded-full text-white hover:scale-105 active:scale-95 transition-transform"
+                      >
+                        <Check className="h-6 w-6" />
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="pt-1">
+                      <PlushDoll3D size="hero" onTap={tapDoll} />
+                    </div>
+
+                    {/* Minimal Waveform Only */}
+                    <div className="flex h-5 items-center justify-center gap-[3px]">
+                      {waveBars.slice(0, 12).map((h, idx) => (
+                        <span
+                          key={idx}
+                          style={{ height: `${h}px` }}
+                          className={`w-[2.5px] rounded-full transition-all duration-150 ${
+                            aPhase === 'recording'
+                              ? 'bg-rose-400'
+                              : aPhase === 'speaking'
+                              ? 'bg-white/90'
+                              : 'bg-white/20'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    {/* Single Sculpted Liquid Glass Voice Orb */}
+                    <button
+                      type="button"
+                      aria-label="按住对助理说话"
+                      title="按住说话，松手发送"
+                      disabled={aPhase === 'processing'}
+                      onPointerDown={() => startShortHold('assistant')}
+                      onPointerUp={() => stopShortHold('assistant')}
+                      className={`flex h-16 w-16 items-center justify-center rounded-full text-white transition-transform active:scale-95 ${
+                        aPhase === 'recording'
+                          ? 'liquid-glass-rec scale-110'
+                          : aPhase === 'speaking'
+                          ? 'liquid-glass-orb-accent'
+                          : 'liquid-glass-orb hover:scale-105'
+                      }`}
+                    >
+                      {aPhase === 'speaking' ? (
+                        <Volume2 className="h-7 w-7" />
+                      ) : aPhase === 'processing' ? (
+                        <Sparkles className="h-6 w-6 animate-pulse" />
+                      ) : (
+                        <Mic className="h-7 w-7" />
+                      )}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* ============================================================
+                SCREEN 4: SHORT-VOICE WALKIE (ICON-FIRST)
+               ============================================================ */}
+            {screen === 'walkie' && (
+              <div className="relative z-10 flex flex-1 flex-col items-center justify-between pt-1 pb-1">
+                {wPhase === 'incoming_alert' ? (
+                  <>
+                    <PlushDoll3D size="compact" onTap={tapDoll} />
+                    <div className="liquid-glass-panel flex items-center gap-2 rounded-full px-3.5 py-2 text-xs text-amber-200">
+                      <Bell className="h-4 w-4" />
+                      <span className="font-mono">00:03</span>
+                    </div>
+                    <div className="flex items-center gap-5">
+                      <button
+                        type="button"
+                        aria-label="稍后"
+                        onClick={() => {
+                          walkiePhase.value = 'idle';
+                          statusHint.value = '已保留至未读';
+                        }}
+                        className="liquid-glass-orb flex h-13 w-13 items-center justify-center rounded-full text-zinc-300"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="点按收听"
+                        onClick={acceptIncomingAudio}
+                        className="liquid-glass-orb-accent flex h-14 w-14 items-center justify-center rounded-full text-white"
+                      >
+                        <Play className="h-6 w-6 ml-0.5" />
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex w-full justify-end px-1">
+                      <button
+                        type="button"
+                        aria-label="静音切换"
+                        onClick={() => {
+                          walkieAutoPlay.value = !walkieAutoPlay.value;
+                        }}
+                        className="liquid-glass-orb flex h-8 w-8 items-center justify-center rounded-full text-zinc-200"
+                      >
+                        {walkieAutoPlay.value ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5 text-zinc-500" />}
+                      </button>
+                    </div>
+                    <PlushDoll3D size="hero" onTap={tapDoll} />
+                    <button
+                      type="button"
+                      aria-label="按住发短语音"
+                      onPointerDown={() => startShortHold('walkie')}
+                      onPointerUp={() => stopShortHold('walkie')}
+                      className={`flex h-16 w-16 items-center justify-center rounded-full text-white transition-transform active:scale-95 ${
+                        wPhase === 'recording' ? 'liquid-glass-rec scale-110' : 'liquid-glass-orb hover:scale-105'
+                      }`}
+                    >
+                      <Radio className="h-7 w-7" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Subtle External Status Caption (Outside Watch) */}
+      <div className="min-h-[24px] text-center text-xs text-zinc-400">
+        {statusHint.value || '表盘保持零文字干扰 · 轻点布娃娃或玻璃圆钮体验'}
+      </div>
+    </div>
+  );
+});
+
+// ============================================================================
+// Right Companion Workspace (Long Memo Archive + Assistant Feed + Protocol)
+// ============================================================================
+
+const RightWorkspace = component(() => {
+  const view = rightView.value;
+  const screen = watchScreen.value;
+  const notes = memoArchive.value;
+  const feed = assistantStream.value;
+  const steps = protocolSteps.value;
+  const net = netMode.value;
+  const power = watchPower.value;
+  const route = audioRoute.value;
+  const mStatus = memoRecStatus.value;
+
+  return (
+    <div className="lg:col-span-7 liquid-surface rounded-2xl p-5 flex flex-col gap-4">
+      {/* Header + View Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+        <div className="flex items-center gap-2.5">
+          <div className="liquid-glass-orb flex h-8 w-8 items-center justify-center rounded-xl text-white">
+            {screen === 'assistant' ? <Sparkles className="h-4 w-4" /> : <NotebookPen className="h-4 w-4" />}
+          </div>
+          <div>
+            <div className="text-sm font-semibold text-white">
+              {view === 'protocol'
+                ? '协议栈与系统边界'
+                : screen === 'assistant'
+                ? 'Yuri 助理 · 权威会话 #main'
+                : '长录音 ASR 记事本'}
+            </div>
+            <div className="text-[11px] text-zinc-400">
+              {view === 'protocol'
+                ? '切网 / 离线 / 充电 / WSS 限制模拟'
+                : screen === 'assistant'
+                ? '202 幂等入队 · 过滤工具输出 · 腕上确认'
+                : '60s AAC 分片落盘 · 时间戳书签 · 一键转派助理'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] p-1">
+          <button
+            type="button"
+            onClick={() => {
+              rightView.value = 'canvas';
+            }}
+            className={`rounded-full px-3 py-1 text-xs transition-colors ${
+              view === 'canvas' ? 'bg-white text-zinc-950 font-medium' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            实时产物
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              rightView.value = 'protocol';
+            }}
+            className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs transition-colors ${
+              view === 'protocol' ? 'bg-white text-zinc-950 font-medium' : 'text-zinc-400 hover:text-zinc-200'
+            }`}
+          >
+            <SlidersHorizontal className="h-3 w-3" />
+            边界透视
+          </button>
+        </div>
+      </div>
+
+      {/* Quick Scenario Triggers */}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7 rounded-full text-xs bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10"
+          onClick={() => {
+            rightView.value = 'canvas';
+            if (watchScreen.value !== 'memo') openScreen('memo');
+            fastForwardMemo(315); // +5m15s
+          }}
+        >
+          <FastForward className="mr-1.5 h-3.5 w-3.5 text-amber-300" />
+          长录音 +5 分钟
+        </Button>
+
+        {mStatus === 'recording' || mStatus === 'paused' ? (
+          <Button
+            size="sm"
+            className="h-7 rounded-full text-xs bg-rose-500/90 hover:bg-rose-500 text-white"
+            onClick={stopAndSaveLongMemo}
+          >
+            <Square className="mr-1.5 h-3 w-3 fill-white" />
+            结束并转写
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="h-7 rounded-full text-xs bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10"
+            onClick={() => {
+              rightView.value = 'canvas';
+              netMode.value = 'offline_queue';
+              openScreen('memo');
+              fastForwardMemo(185);
+              stopAndSaveLongMemo();
+            }}
+          >
+            <WifiOff className="mr-1.5 h-3.5 w-3.5 text-amber-300" />
+            离线长录防丢
+          </Button>
+        )}
+
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7 rounded-full text-xs bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10"
+          onClick={() => {
+            rightView.value = 'canvas';
+            netMode.value = 'cellular_no_phone';
+            runAssistantTurn('查一下今天 0.4.0 beta OTA 发布状态');
+          }}
+        >
+          <Sparkles className="mr-1.5 h-3.5 w-3.5 text-sky-300" />
+          蜂窝口述问助理
+        </Button>
+
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-7 rounded-full text-xs bg-white/[0.08] hover:bg-white/[0.14] text-zinc-100 border border-white/10"
+          onClick={() => {
+            rightView.value = 'canvas';
+            triggerApproval();
+          }}
+        >
+          <Check className="mr-1.5 h-3.5 w-3.5 text-emerald-300" />
+          腕上审批
+        </Button>
+
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 rounded-full text-xs border-white/10 bg-transparent text-zinc-300 hover:bg-white/[0.06]"
+          onClick={triggerWristNotification}
+        >
+          <Bell className="mr-1.5 h-3.5 w-3.5 text-amber-300" />
+          放腕通知
+        </Button>
+
+        <Button
+          size="sm"
+          variant="outline"
+          className="h-7 rounded-full text-xs border-white/10 bg-transparent text-zinc-300 hover:bg-white/[0.06]"
+          onClick={() => {
+            rightView.value = 'protocol';
+            netMode.value = 'relay_wss_only';
+            runAssistantTurn('测试 WSS 拦截');
+          }}
+        >
+          <ShieldAlert className="mr-1.5 h-3.5 w-3.5 text-rose-300" />
+          WSS 受阻
+        </Button>
+      </div>
+
+      {/* Body */}
+      {view === 'canvas' ? (
+        screen === 'assistant' ? (
+          <div className="space-y-2.5 max-h-[385px] overflow-y-auto pr-1">
+            {feed.map((ev) => (
+              <div
+                key={ev.id}
+                className={`rounded-2xl border p-3.5 text-xs ${
+                  ev.role === 'approval'
+                    ? 'border-white/20 bg-white/[0.07]'
+                    : ev.role === 'system'
+                    ? 'border-rose-500/35 bg-rose-500/[0.08]'
+                    : 'border-white/[0.08] bg-white/[0.03]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-white">{ev.title}</span>
+                  <Badge
+                    variant="outline"
+                    className={`rounded-full text-[10px] border-white/15 ${
+                      ev.status === 'approved'
+                        ? 'text-emerald-300'
+                        : ev.status === 'rejected'
+                        ? 'text-rose-300'
+                        : ev.status === 'pending'
+                        ? 'text-amber-300'
+                        : 'text-zinc-400'
+                    }`}
+                  >
+                    {ev.status === 'approved'
+                      ? '已批准'
+                      : ev.status === 'rejected'
+                      ? '已拒绝'
+                      : ev.status === 'pending'
+                      ? '待表盘确认'
+                      : ev.role === 'user'
+                      ? '202 已入队'
+                      : '公开回复'}
+                  </Badge>
+                </div>
+                <p className="mt-1.5 leading-relaxed text-zinc-300">{ev.body}</p>
+                <div className="mt-2 text-[11px] text-zinc-500">{ev.meta}</div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-3 max-h-[385px] overflow-y-auto pr-1">
+            {notes.map((note) => (
+              <div
+                key={note.id}
+                className={`rounded-2xl border p-4 transition-colors ${
+                  note.syncState === 'offline_queued'
+                    ? 'border-amber-400/35 bg-amber-400/[0.05]'
+                    : 'border-white/[0.09] bg-white/[0.03]'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white">{note.title}</span>
+                      <span className="rounded-full bg-white/[0.08] px-2 py-0.5 font-mono text-[10px] text-zinc-200">
+                        {fmtMMSS(note.durationSec)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-zinc-400">
+                      <span>{note.createdAt}</span>
+                      <span>·</span>
+                      <span>{note.segmentsCount} 个 AAC 切片</span>
+                      <span>·</span>
+                      <span>{note.sizeLabel}</span>
+                    </div>
+                  </div>
+
+                  {note.syncState === 'offline_queued' ? (
+                    <Button
+                      size="sm"
+                      className="h-7 rounded-full text-xs bg-white text-zinc-950 hover:bg-zinc-200"
+                      onClick={() => syncOfflineMemo(note.id)}
+                    >
+                      <Wifi className="mr-1 h-3 w-3" />
+                      补传转写
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant={note.dispatched ? 'outline' : 'default'}
+                      className={`h-7 rounded-full text-xs ${
+                        note.dispatched
+                          ? 'border-white/15 text-zinc-300'
+                          : 'bg-white text-zinc-950 hover:bg-zinc-200'
+                      }`}
+                      onClick={() => dispatchMemoToAssistant(note)}
+                    >
+                      <Send className="mr-1 h-3 w-3" />
+                      {note.dispatched ? '已派给助理' : '派给助理'}
+                    </Button>
+                  )}
+                </div>
+
+                {/* Bookmarks Timeline */}
+                {note.markers.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {note.markers.map((mk) => (
+                      <span
+                        key={mk.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-amber-300/25 bg-amber-300/10 px-2.5 py-0.5 text-[10px] text-amber-200"
+                      >
+                        <Bookmark className="h-2.5 w-2.5 fill-amber-300 text-amber-300" />
+                        <span className="font-mono">{fmtMMSS(mk.atSec)}</span>
+                        <span>{mk.label}</span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                <p className="mt-2.5 rounded-xl bg-black/40 px-3 py-2 text-xs leading-relaxed text-zinc-300">
+                  {note.summary}
+                </p>
+
+                {note.todos.length > 0 && (
+                  <div className="mt-2.5 space-y-1">
+                    {note.todos.map((td) => (
+                      <button
+                        key={td.id}
+                        type="button"
+                        onClick={() => toggleMemoTodo(note.id, td.id)}
+                        className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left text-xs hover:bg-white/[0.04]"
+                      >
+                        <span
+                          className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                            td.done ? 'border-emerald-400 bg-emerald-400 text-zinc-950' : 'border-zinc-500'
+                          }`}
+                        >
+                          {td.done && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                        <span className={td.done ? 'line-through text-zinc-500' : 'text-zinc-200'}>{td.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        /* Protocol & System Boundary Simulator */
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 rounded-2xl border border-white/[0.08] bg-black/35 p-3 sm:grid-cols-3">
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">网络拓扑</div>
+              {(
+                [
+                  ['cellular_no_phone', '蜂窝（iPhone 关机）'],
+                  ['watch_wifi', '手表直连 Wi-Fi'],
+                  ['iphone_proxy', '系统经 iPhone 代理'],
+                  ['offline_queue', '离线（本地分片队列）'],
+                  ['relay_wss_only', '仅 Relay WSS（反例）'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    netMode.value = k;
+                  }}
+                  className={`block w-full rounded-lg px-2 py-1 text-left text-[11px] transition-colors ${
+                    net === k
+                      ? k === 'relay_wss_only'
+                        ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
+                        : 'bg-white/15 text-white border border-white/20'
+                      : 'text-zinc-400 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">手表状态</div>
+              {(
+                [
+                  ['foreground', '前台活跃'],
+                  ['wrist_down', '放腕（布娃娃打盹）'],
+                  ['charging', '充电中'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    watchPower.value = k;
+                    dollState.value = k === 'wrist_down' ? 'sleeping' : 'idle';
+                  }}
+                  className={`block w-full rounded-lg px-2 py-1 text-left text-[11px] transition-colors ${
+                    power === k ? 'bg-white/15 text-white border border-white/20' : 'text-zinc-400 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">音频输出</div>
+              {(
+                [
+                  ['builtin_speaker', '内置媒体扬声器 (S10+)'],
+                  ['bluetooth', '蓝牙耳机'],
+                  ['legacy_no_speaker', '旧机型无媒体扬声器'],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    audioRoute.value = k;
+                  }}
+                  className={`block w-full rounded-lg px-2 py-1 text-left text-[11px] transition-colors ${
+                    route === k ? 'bg-white/15 text-white border border-white/20' : 'text-zinc-400 hover:bg-white/[0.05]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {steps.map((s) => (
+              <div
+                key={s.id}
+                className={`flex items-start justify-between gap-3 rounded-xl border px-3 py-2 text-xs ${
+                  s.status === 'active'
+                    ? 'border-white/30 bg-white/[0.08]'
+                    : s.status === 'done'
+                    ? 'border-emerald-400/30 bg-emerald-400/[0.06]'
+                    : s.status === 'error'
+                    ? 'border-rose-400/40 bg-rose-400/[0.08]'
+                    : s.status === 'warn'
+                    ? 'border-amber-400/40 bg-amber-400/[0.08]'
+                    : 'border-white/[0.07] bg-black/25'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium text-zinc-100">{s.label}</span>
+                    <span
+                      className={`rounded-full border px-1.5 py-0 text-[10px] ${
+                        s.tag === 'host_ready'
+                          ? 'border-emerald-400/40 text-emerald-300'
+                          : s.tag === 'new_work'
+                          ? 'border-sky-400/40 text-sky-300'
+                          : 'border-amber-400/40 text-amber-300'
+                      }`}
+                    >
+                      {s.tag === 'host_ready' ? 'Host 已有' : s.tag === 'new_work' ? '需新建' : '系统门槛'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-zinc-400">{s.detail}</p>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] text-zinc-400">{s.simMs ?? '待触发'}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// ============================================================================
+// Grounded Research Data (2026-12-06)
+// ============================================================================
+
+const activeTab = signal<string>('architecture');
+const sampleFilter = signal<'all' | 'memo' | 'assistant' | 'human' | 'oss_mit'>('all');
+
+const SAMPLES = [
+  {
+    name: 'VivaDicta',
+    track: 'memo',
+    kind: 'oss',
+    meta: 'MIT（含 LICENSE）',
+    phoneDep: '腕端独立录 AAC，支持手机回退',
+    value: '长录音记事本首选开源参考：AAC 文件切片 + 本地队列 + transferFile 回退',
+  },
+  {
+    name: 'Claw Bridge',
+    track: 'assistant',
+    kind: 'oss',
+    meta: 'MIT（含 LICENSE）',
+    phoneDep: '表端 HTTPS 直传优先，失败回退手机',
+    value: '腕上助理短回合蓝图：录音 → 上传 → 轮询回复 → 播报状态机',
+  },
+  {
+    name: 'OpenClaw WatchApp',
+    track: 'assistant',
+    kind: 'oss',
+    meta: 'MIT（含 LICENSE）',
+    phoneDep: '手机首配，表端持独立凭据直连',
+    value: '参考表端独立凭据持久化与 HTTPS 直连架构',
+  },
+  {
+    name: 'BotBus',
+    track: 'assistant',
+    kind: 'product',
+    meta: '中国大陆在架 · watchOS 26+',
+    phoneDep: 'iPhone 扫码配对后手表自己联网',
+    value: '最接近 Yuri 助理的中国区样本：口述回复、审批、中断与建任务',
+  },
+  {
+    name: 'Claude for Watch',
+    track: 'assistant',
+    kind: 'product',
+    meta: '无中国大陆 · 商业',
+    phoneDep: '手机首登并约 14 天续验，日常表端联网',
+    value: '验证「手机首登续验 + 手表日常直连」的凭据分工',
+  },
+  {
+    name: 'Hermes Conduit',
+    track: 'assistant',
+    kind: 'oss',
+    meta: 'MIT（含 LICENSE）',
+    phoneDep: '表端直连活跃音频会话',
+    value: '后续若做连续语音插话或 PushKit 来电的源码对照',
+  },
+  {
+    name: 'Hollr / AppliChatWatch',
+    track: 'human',
+    kind: 'product',
+    meta: '中国大陆在架',
+    phoneDep: '支持独立手表分发与联网',
+    value: '真人短语音可交付范式：松手发片段、前台自动播或静音回听',
+  },
+  {
+    name: 'Holler At Me',
+    track: 'human',
+    kind: 'oss',
+    meta: 'README 声明 MIT（无独立 LICENSE）',
+    phoneDep: '配套 iOS，含直连回退与房间中继',
+    value: '真人短语音最完整开源参考；商业复用前须核对许可正文',
+  },
+];
+
+const filteredSamples = computed(() => {
+  const f = sampleFilter.value;
+  if (f === 'all') return SAMPLES;
+  if (f === 'oss_mit') return SAMPLES.filter((s) => s.kind === 'oss' && s.meta.startsWith('MIT'));
+  return SAMPLES.filter((s) => s.track === f);
+});
+
+// Theoretical arithmetic reference: 15-minute long memo (900s)
+// 16kHz 16-bit mono PCM = 32 kB/s => 28.8 MB; 32 kbps AAC = 4 kB/s => 3.6 MB (excluding container overhead)
+const LONG_PAYLOAD_DATA = [
+  { name: '15 分钟原始 PCM\n(16kHz 单声道)', mb: 28.8, fill: '#71717a' },
+  { name: '15 分钟 32kbps AAC\n(60s 分片上传)', mb: 3.6, fill: '#e4e4e7' },
+];
+
+const LONG_PAYLOAD_CONFIG = {
+  mb: { label: '理论数据量 (MB)', color: '#e4e4e7' },
+};
+
+const CHECKLIST = [
+  {
+    id: 'v1',
+    group: '长录音记事本',
+    title: '15–30 分钟连续录音的后台保活、60s 切片落盘与断网补传',
+    gate: '放腕不中断采集，弱网/杀进程不丢已切分段，联网后分段转写无重复',
+  },
+  {
+    id: 'v2',
+    group: '独立联网',
+    title: 'iPhone 关机 + 蜂窝直连（未装 Yuri iOS App）',
+    gate: '手表独立完成录音上传、POST /api/stt/transcribe 与返回音频播报',
+  },
+  {
+    id: 'v3',
+    group: 'Yuri 助理',
+    title: '202 幂等入队 + 公开回复过滤 + 腕上纯图标确认',
+    gate: '重试仅入队一次，工具输出不进 TTS；退后台重开可从权威历史恢复',
+  },
+  {
+    id: 'v4',
+    group: '极简布偶耗电',
+    title: '3D 布偶微动效帧率与电量预算',
+    gate: '对比轻量 3D 预渲染序列帧与实时渲染，息屏切静态低帧，不拖垮长录音续航',
+  },
+  {
+    id: 'v5',
+    group: '硬件与推送',
+    title: '新旧双机（watchOS 27 + 26）扬声器/充电边界与 Watch APNs',
+    gate: '覆盖 S10+/Ultra2+ 扬声器、蓝牙切换、充电禁外放与手机关机通知送达',
+  },
+];
+
+const checkedMap = signal<Record<string, boolean>>({});
+const checkedTotal = computed(() => Object.values(checkedMap.value).filter(Boolean).length);
+
+function toggleVerify(id: string) {
+  checkedMap.value = { ...checkedMap.value, [id]: !checkedMap.value[id] };
+}
+
+// ============================================================================
+// Evidence Tabs
+// ============================================================================
+
+const ArchitectureTab = component(() => (
+  <div className="space-y-4">
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div className="liquid-surface rounded-2xl p-4 space-y-2 text-xs text-zinc-300 leading-relaxed">
+        <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+          架构选型：独立 SwiftUI + 复用 Yuri Host
+        </div>
+        <p>• 表端独立 SwiftUI：原生承接 watchOS 液态玻璃、3D 布偶轻动效、长录音 AAC 切片队列与表盘入口。</p>
+        <p>• 复用 Host 能力：<code className="text-zinc-100">/api/stt/transcribe</code>、<code className="text-zinc-100">/api/yuri/assistants/:id/messages</code>（202 幂等）、<code className="text-zinc-100">/api/tts/speak</code>。</p>
+      </div>
+
+      <div className="liquid-surface rounded-2xl p-4 space-y-2 text-xs text-zinc-300 leading-relaxed">
+        <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <XCircle className="h-4 w-4 text-rose-400" />
+          不移植 NSH 渲染层
+        </div>
+        <p>• NSH 锁定版本（`2e42bb9`）无 watchOS 后端，iOS 壳依赖 UIKit <code className="text-zinc-100">UIView</code>。</p>
+        <p>• 强迁需重编 Rust + QuickJS/C 并重写渲染与签名；iPhone 17 Pro 120 FPS / 37–43 MB 不可外推至 Watch。</p>
+      </div>
+    </div>
+
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="lg:col-span-7 liquid-surface rounded-2xl p-4">
+        <div className="mb-3 text-sm font-semibold text-white">watchOS 平台红绿灯</div>
+        <div className="overflow-x-auto">
+          <Table>
+            <TableHeader>
+              <TableRow className="border-white/10">
+                <TableHead className="w-[125px]">能力</TableHead>
+                <TableHead className="w-[88px]">结论</TableHead>
+                <TableHead>实操边界</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody className="text-xs">
+              <TableRow className="border-white/[0.06]">
+                <TableCell className="font-medium text-zinc-100">长录音 + 切片</TableCell>
+                <TableCell><Badge className="bg-emerald-500/15 text-emerald-300 border-emerald-500/30">可行</Badge></TableCell>
+                <TableCell className="text-zinc-400">AVAudioRecorder 录 AAC 分片落盘，弱网/断电不丢前段；须实测放腕续航。</TableCell>
+              </TableRow>
+              <TableRow className="border-white/[0.06]">
+                <TableCell className="font-medium text-zinc-100">HTTPS 直连</TableCell>
+                <TableCell><Badge className="bg-emerald-500/15 text-emerald-300 border-emerald-500/30">完整支持</Badge></TableCell>
+                <TableCell className="text-zinc-400">自动经系统代理 / Wi-Fi / 蜂窝上网，无需装 Yuri iOS App。</TableCell>
+              </TableRow>
+              <TableRow className="border-white/[0.06]">
+                <TableCell className="font-medium text-zinc-100">WebSocket / Relay</TableCell>
+                <TableCell><Badge className="bg-amber-500/15 text-amber-300 border-amber-500/30">TN3135 限</Badge></TableCell>
+                <TableCell className="text-zinc-400">普通前台禁低层网络；仅 Relay WSS 用户需另建受信 HTTPS 入口。</TableCell>
+              </TableRow>
+              <TableRow className="border-white/[0.06]">
+                <TableCell className="font-medium text-zinc-100">后台通知收听</TableCell>
+                <TableCell><Badge className="bg-amber-500/15 text-amber-300 border-amber-500/30">点按收听</Badge></TableCell>
+                <TableCell className="text-zinc-400">独立 Watch APNs 可达，但放腕无免操作自动播报保证。</TableCell>
+              </TableRow>
+              <TableRow className="border-white/[0.06]">
+                <TableCell className="font-medium text-zinc-100">PushToTalk / Speech</TableCell>
+                <TableCell><Badge className="bg-rose-500/15 text-rose-300 border-rose-500/30">无 watchOS</Badge></TableCell>
+                <TableCell className="text-zinc-400">两框架均未开放给 watchOS；原生对讲机已在 watchOS 27 停用。</TableCell>
+              </TableRow>
+            </TableBody>
+          </Table>
+        </div>
+      </div>
+
+      <div className="lg:col-span-5 liquid-surface rounded-2xl p-4 flex flex-col justify-between">
+        <div>
+          <div className="text-sm font-semibold text-white">15 分钟长录音载荷对照</div>
+          <div className="text-[11px] text-zinc-400 mt-0.5">理论算术量级（不含容器与协议开销；10s 为 320 kB vs 40 kB）</div>
+        </div>
+        <div className="mt-3">
+          <ChartContainer config={LONG_PAYLOAD_CONFIG} style={{ height: 175, width: '100%', minWidth: 0 }}>
+            <BarChart data={LONG_PAYLOAD_DATA} margin={{ top: 8, right: 12, left: 0, bottom: 4 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.08)" vertical={false} />
+              <XAxis dataKey="name" tick={{ fill: '#a1a1aa', fontSize: 11 }} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fill: '#a1a1aa', fontSize: 11 }} axisLine={false} tickLine={false} unit=" MB" />
+              <ChartTooltip content={<ChartTooltipContent />} />
+              <Bar dataKey="mb" radius={[8, 8, 0, 0]} maxBarSize={56}>
+                {LONG_PAYLOAD_DATA.map((entry) => (
+                  <Cell key={entry.name} fill={entry.fill} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ChartContainer>
+        </div>
+        <p className="mt-2 border-t border-white/[0.08] pt-2 text-[11px] text-zinc-400">
+          32 kbps AAC 按 60s 切分每段仅约 240 kB，适合蜂窝弱网断点续传；真机须核对 Host 转写质量与编码耗电。
+        </p>
+      </div>
+    </div>
+  </div>
+));
+
+const SamplesTab = component(() => {
+  const f = sampleFilter.value;
+  const rows = filteredSamples.value;
+  return (
+    <div className="liquid-surface rounded-2xl p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-sm font-semibold text-white">可复用开源与竞品（{rows.length}）</div>
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ['all', '全部'],
+              ['memo', '长录音'],
+              ['assistant', '助理'],
+              ['human', '对讲'],
+              ['oss_mit', 'MIT 开源'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              onClick={() => {
+                sampleFilter.value = k;
+              }}
+              className={`rounded-full px-3 py-1 text-xs transition-colors ${
+                f === k ? 'bg-white text-zinc-950 font-medium' : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <Table>
+          <TableHeader>
+            <TableRow className="border-white/10">
+              <TableHead className="w-[145px]">项目</TableHead>
+              <TableHead className="w-[165px]">许可 / 中国区</TableHead>
+              <TableHead className="w-[185px]">手机依赖</TableHead>
+              <TableHead>复用价值</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody className="text-xs">
+            {rows.map((r) => (
+              <TableRow key={r.name} className="border-white/[0.06]">
+                <TableCell className="font-medium text-white">{r.name}</TableCell>
+                <TableCell className="text-zinc-400">{r.meta}</TableCell>
+                <TableCell className="text-zinc-400">{r.phoneDep}</TableCell>
+                <TableCell className="text-zinc-200">{r.value}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </div>
+  );
+});
+
+const VerifyTab = component(() => {
+  const map = checkedMap.value;
+  return (
+    <div className="liquid-surface rounded-2xl p-4 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm font-semibold text-white">真机首轮验收门槛（5 项）</div>
+          <div className="text-xs text-zinc-400">
+            S10+/Ultra2+ 蜂窝（watchOS 27.2.1）+ 旧机型（watchOS 26.5/26.6）
+          </div>
+        </div>
+        <span className="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 font-mono text-xs text-zinc-200">
+          {checkedTotal.value} / {CHECKLIST.length}
+        </span>
+      </div>
+      <div className="space-y-2">
+        {CHECKLIST.map((item) => {
+          const done = Boolean(map[item.id]);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => toggleVerify(item.id)}
+              className={`flex w-full items-start gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                done ? 'border-emerald-400/35 bg-emerald-400/[0.07]' : 'border-white/[0.08] bg-black/25 hover:bg-white/[0.04]'
+              }`}
+            >
+              <span
+                className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                  done ? 'border-emerald-400 bg-emerald-400 text-zinc-950' : 'border-zinc-500'
+                }`}
+              >
+                {done && <Check className="h-3 w-3" />}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full bg-white/[0.08] px-2 py-0.5 text-[10px] text-zinc-300">
+                    {item.group}
+                  </span>
+                  <span className={`text-xs font-medium ${done ? 'line-through text-zinc-500' : 'text-white'}`}>
+                    {item.title}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-zinc-400">{item.gate}</p>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+// ============================================================================
+// Main Page (Apple Liquid Glass Aesthetic)
+// ============================================================================
+
+const App = component(() => (
+  <main className="min-h-screen w-full bg-[#08090d] text-zinc-100">
+    <style>{`
+      .apple-ambient {
+        background:
+          radial-gradient(680px circle at 20% -5%, rgba(235, 224, 208, 0.08), transparent 60%),
+          radial-gradient(560px circle at 82% 8%, rgba(190, 210, 238, 0.08), transparent 55%),
+          #08090d;
+      }
+      .apple-case {
+        background: linear-gradient(145deg, #62636b 0%, #2b2c31 35%, #17181c 70%, #44454d 100%);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+      }
+      .liquid-surface {
+        background: linear-gradient(155deg, rgba(255, 255, 255, 0.065) 0%, rgba(255, 255, 255, 0.02) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.11);
+        box-shadow:
+          inset 0 1px 0 rgba(255, 255, 255, 0.14),
+          0 20px 50px -24px rgba(0, 0, 0, 0.8);
+        backdrop-filter: blur(24px) saturate(160%);
+      }
+      .liquid-glass-panel {
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.05) 100%);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 10px 24px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(20px) saturate(180%);
+      }
+      .liquid-glass-pill {
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
+        backdrop-filter: blur(16px);
+      }
+      .liquid-glass-orb {
+        background: radial-gradient(circle at 30% 24%, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.07) 68%, rgba(255, 255, 255, 0.03));
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        box-shadow:
+          inset 0 1.5px 1px rgba(255, 255, 255, 0.38),
+          inset 0 -2px 6px rgba(0, 0, 0, 0.35),
+          0 8px 20px rgba(0, 0, 0, 0.45);
+        backdrop-filter: blur(18px) saturate(180%);
+      }
+      .liquid-glass-orb-accent {
+        background: radial-gradient(circle at 30% 22%, rgba(255, 255, 255, 0.36), rgba(214, 224, 240, 0.18) 60%, rgba(160, 178, 210, 0.1));
+        border: 1px solid rgba(255, 255, 255, 0.34);
+        box-shadow:
+          inset 0 1.5px 1.5px rgba(255, 255, 255, 0.52),
+          inset 0 -2px 8px rgba(0, 0, 0, 0.3),
+          0 10px 26px rgba(0, 0, 0, 0.5);
+        backdrop-filter: blur(20px) saturate(200%);
+      }
+      .liquid-glass-rec {
+        background: radial-gradient(circle at 32% 24%, rgba(255, 130, 120, 0.85), rgba(225, 58, 58, 0.72) 68%, rgba(165, 28, 36, 0.82));
+        border: 1px solid rgba(255, 185, 180, 0.48);
+        box-shadow:
+          inset 0 1.5px 1.5px rgba(255, 255, 255, 0.45),
+          0 10px 26px rgba(225, 58, 58, 0.4);
+        backdrop-filter: blur(18px);
+      }
+      .liquid-glass-approve {
+        background: radial-gradient(circle at 32% 24%, rgba(120, 235, 180, 0.85), rgba(34, 175, 118, 0.75) 68%, rgba(16, 120, 80, 0.85));
+        border: 1px solid rgba(180, 255, 215, 0.45);
+        box-shadow:
+          inset 0 1.5px 1.5px rgba(255, 255, 255, 0.42),
+          0 10px 24px rgba(34, 175, 118, 0.35);
+      }
+
+      /* Gentle Organic Plush Ragdoll Motions */
+      @keyframes plushBreathe {
+        0%, 100% { transform: translateY(0px) scale(1); }
+        50% { transform: translateY(-4px) scale(1.015); }
+      }
+      .plush-breathe { animation: plushBreathe 3.8s ease-in-out infinite; }
+      .plush-breathe-slow { animation: plushBreathe 5.4s ease-in-out infinite; }
+
+      @keyframes plushListen {
+        0%, 100% { transform: rotate(-3deg) translateY(0px); }
+        50% { transform: rotate(-6deg) translateY(-3px); }
+      }
+      .plush-tilt-listen { animation: plushListen 2.2s ease-in-out infinite; }
+
+      @keyframes plushThink {
+        0%, 100% { transform: rotate(-3deg); }
+        50% { transform: rotate(3deg); }
+      }
+      .plush-sway-think { animation: plushThink 1.8s ease-in-out infinite; }
+
+      @keyframes plushBlink {
+        0%, 92%, 100% { transform: scaleY(1); }
+        96% { transform: scaleY(0.1); }
+      }
+      .plush-blink {
+        transform-box: fill-box;
+        transform-origin: center;
+        animation: plushBlink 4.6s ease-in-out infinite;
+      }
+
+      @keyframes plushArmL {
+        0%, 100% { transform: rotate(0deg); }
+        50% { transform: rotate(-14deg); }
+      }
+      @keyframes plushArmR {
+        0%, 100% { transform: rotate(0deg); }
+        50% { transform: rotate(16deg); }
+      }
+      .plush-arm-l {
+        transform-box: fill-box;
+        transform-origin: top right;
+        animation: plushArmL 0.75s ease-in-out infinite;
+      }
+      .plush-arm-r {
+        transform-box: fill-box;
+        transform-origin: top left;
+        animation: plushArmR 0.75s ease-in-out infinite;
+      }
+
+      @keyframes plushRipple {
+        0% { transform: scale(0.9); opacity: 0.7; }
+        100% { transform: scale(1.32); opacity: 0; }
+      }
+      .plush-ripple { animation: plushRipple 1.6s ease-out infinite; }
+    `}</style>
+
+    <div className="apple-ambient">
+      <div className="mx-auto max-w-6xl space-y-6 px-4 py-7 sm:px-6 lg:px-8">
+        {/* Minimalist Header */}
+        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <span className="rounded-full border border-white/15 bg-white/[0.06] px-2.5 py-0.5 text-zinc-200">
+                watchOS · Liquid Glass
+              </span>
+              <span className="rounded-full border border-white/10 px-2.5 py-0.5 text-zinc-400">
+                2026-12-06 资料核查
+              </span>
+              <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 text-amber-200">
+                交互演示 · 未真机实测
+              </span>
+            </div>
+            <h1 className="text-2xl font-semibold tracking-tight text-white sm:text-3xl">
+              Yuri Watch · 极简布偶表盘与长录音助理
+            </h1>
+            <p className="max-w-2xl text-sm text-zinc-400">
+              独立 SwiftUI 表端 + 液态玻璃纯图标交互，聚焦「长时间录音 ASR 记事本」与「腕上 Yuri 助理」。
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 font-mono text-xs text-zinc-500">
+            <Clock className="h-3.5 w-3.5" />
+            <span>feat/watch-walkie-talkie</span>
+          </div>
+        </header>
+
+        {/* 3 Crisp Verdict Pills */}
+        <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="liquid-surface rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <Layers className="h-4 w-4 text-zinc-300" />
+              独立 SwiftUI，不迁 NSH
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              NSH 无 watchOS 渲染后端（iOS 绑 UIKit）。表端直接写原生 SwiftUI + Liquid Glass，复用 Host 语音与会话 API。
+            </p>
+          </div>
+
+          <div className="liquid-surface rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <NotebookPen className="h-4 w-4 text-zinc-300" />
+              长录音切片 + 轻助理
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              记事本按 60s 切片 AAC 本地落盘，支持暂停、打标与离线补传转写；助理走 202 幂等入队与纯图标审批。
+            </p>
+          </div>
+
+          <div className="liquid-surface rounded-2xl p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <Lock className="h-4 w-4 text-zinc-300" />
+              红线：无后台免操作自动播报
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">
+              watchOS 27 原生对讲已停用，PushToTalk/Speech 未开放。首轮原型只卡「iPhone 关机下蜂窝直连闭环」。
+            </p>
+          </div>
+        </section>
+
+        {/* Hero Interactive Workbench */}
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-5 liquid-surface rounded-2xl p-5 flex flex-col justify-between">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-semibold text-white">Apple Watch 液态玻璃原型</span>
+              <span className="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-0.5 text-[10px] text-zinc-300">
+                纯图标 · 极简布偶
+              </span>
+            </div>
+            <div className="my-2">
+              <WatchHardware />
+            </div>
+          </div>
+
+          <RightWorkspace />
+        </section>
+
+        {/* Concise Evidence Tabs */}
+        <section>
+          <Tabs
+            value={activeTab.value}
+            onValueChange={(v: string) => {
+              activeTab.value = v;
+            }}
+          >
+            <TabsList className="grid w-full grid-cols-3 sm:w-auto sm:inline-grid rounded-full border border-white/10 bg-white/[0.04] p-1">
+              <TabsTrigger value="architecture" className="rounded-full">架构与边界</TabsTrigger>
+              <TabsTrigger value="samples" className="rounded-full">竞品与开源</TabsTrigger>
+              <TabsTrigger value="verify" className="rounded-full">
+                <CheckSquare className="mr-1.5 h-3.5 w-3.5" />
+                真机门槛 ({checkedTotal.value}/{CHECKLIST.length})
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="architecture" className="mt-4">
+              <ArchitectureTab />
+            </TabsContent>
+            <TabsContent value="samples" className="mt-4">
+              <SamplesTab />
+            </TabsContent>
+            <TabsContent value="verify" className="mt-4">
+              <VerifyTab />
+            </TabsContent>
+          </Tabs>
+        </section>
+
+        {/* Minimal Footer */}
+        <footer className="liquid-surface rounded-2xl p-4 text-xs text-zinc-400">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <p>
+              <span className="font-medium text-zinc-200">口径：</span>
+              基于 2026-12-06 公开文档与源码核查；长录音切片耗时与转译为演示模拟，尚未真机实测。
+            </p>
+            <div className="flex flex-wrap shrink-0 gap-2">
+              <a
+                href="./Apple%20Watch%20%E5%AF%B9%E8%AE%B2%E4%B8%8E%20NSH%20%E5%8F%AF%E8%A1%8C%E6%80%A7.md"
+                className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 text-zinc-200 hover:bg-white/[0.1]"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                文字主报告
+                <ExternalLink className="h-3 w-3 opacity-60" />
+              </a>
+              <a
+                href="../research_notes/Apple%20Watch%20%E5%AF%B9%E8%AE%B2%E4%B8%8E%20NSH%20%E5%8F%AF%E8%A1%8C%E6%80%A7/watchos.md"
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-zinc-300 hover:bg-white/[0.08]"
+              >
+                watchOS 底稿
+              </a>
+              <a
+                href="../research_notes/Apple%20Watch%20%E5%AF%B9%E8%AE%B2%E4%B8%8E%20NSH%20%E5%8F%AF%E8%A1%8C%E6%80%A7/nsh.md"
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] px-3 py-1 text-zinc-300 hover:bg-white/[0.08]"
+              >
+                NSH 底稿
+              </a>
+            </div>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </main>
+));
+
+export default App;

@@ -134,6 +134,22 @@ describe('session-order (Electron parity)', () => {
     // New unseen session promotes above stable rows while folded saved rows stay unbumped.
     const withNew = [...base, { id: 's5', updated: 400 }];
     expect(orderScopedSessions(withNew, '/repo', snapshot).map(s => s.id)).toEqual(['s5', 's3', 's1', 's2', 's4']);
+
+    // Older unseen sessions loaded asynchronously (e.g. remote SSH sessions from days ago)
+    // must NOT jump ahead of newer saved rows; they merge by activity while keeping saved order.
+    const withOlderRemote = [
+      ...base,
+      { id: 'remote-mid', updated: 150 },
+      { id: 'remote-old', updated: 20 },
+    ];
+    expect(orderScopedSessions(withOlderRemote, '/repo', snapshot).map(s => s.id)).toEqual([
+      's3',
+      's1',
+      's2',
+      'remote-mid',
+      's4',
+      'remote-old',
+    ]);
   });
 
   it('builds visible-subset reorder payloads preserving hidden ranks and empty activity for __pinned__', () => {
@@ -166,9 +182,22 @@ describe('session-order (Electron parity)', () => {
       activeId: 'a',
       overId: 'e',
     });
-    expect(projectMutation?.order).toEqual(['b', 'e', 'a', 'c', 'd']);
+    expect(projectMutation?.order).toEqual(['b', 'e', 'c', 'd', 'a']);
     expect(projectMutation?.activity).toEqual({ a: 5, b: 4, c: 3, d: 2, e: 1 });
-    expect(projectMutation?.optimistic.sessionOrderByScope['/repo']).toEqual(['b', 'e', 'a', 'c', 'd']);
+    expect(projectMutation?.optimistic.sessionOrderByScope['/repo']).toEqual(projectMutation?.order);
+  });
+
+  it('preserves local slots and baselines when only remote tasks are loaded during a move', () => {
+    const scopeKey = TASK_SESSION_ORDER_SCOPE;
+    const saved = ['local-a', 'remote-a', 'local-b', 'remote-b', 'local-c'];
+    const activity = Object.fromEntries(saved.map((id, index) => [id, 100 - index]));
+    const mutation = buildSessionReorderMutation({
+      snapshot: { revision: 3, sessionOrderByScope: { [scopeKey]: saved }, sessionOrderActivityByScope: { [scopeKey]: activity } },
+      scopeKey, visibleIds: ['remote-a', 'remote-b'], allScopeIds: ['remote-a', 'remote-b'],
+      activityById: { 'remote-a': 99, 'remote-b': 97 }, activeId: 'remote-b', overId: 'remote-a',
+    })!;
+    expect(mutation.order).toEqual(['local-a', 'remote-b', 'local-b', 'remote-a', 'local-c']);
+    expect(mutation.activity).toEqual(activity);
   });
 
   it('persists __tasks__ order while preserving attention-first natural fallback and bumping newer activity', () => {
@@ -240,10 +269,46 @@ describe('session-order (Electron parity)', () => {
     });
     expect(mutation?.order).toEqual(['s1', 's3', 's2', 's4']);
   });
+
+  it('orders large already-sorted and unsorted scopes accurately via O(N) map reconstruction and handles duplicate IDs', () => {
+    const sessions = Array.from({ length: 120 }, (_, i) => ({
+      id: `s${i + 1}`,
+      updated: 10000 - i * 10,
+    }));
+    const savedOrder = ['s50', 's1', 's99', 's50']; // duplicate in savedOrder should be ignored
+    const snapshot = {
+      revision: 3,
+      sessionOrderByScope: { '/big': savedOrder },
+      sessionOrderActivityByScope: {
+        '/big': Object.fromEntries(sessions.map(s => [s.id, s.updated])),
+      },
+    };
+    const ordered = orderScopedSessions(sessions, '/big', snapshot);
+    expect(ordered.slice(0, 5).map(s => s.id)).toEqual(['s50', 's1', 's99', 's2', 's3']);
+    expect(ordered).toHaveLength(120);
+
+    // Unsorted input still orders remaining items by descending activity
+    const reversed = [...sessions].reverse();
+    const orderedFromUnsorted = orderScopedSessions(reversed, '/big', snapshot);
+    expect(orderedFromUnsorted.map(s => s.id)).toEqual(ordered.map(s => s.id));
+
+    // Duplicate session IDs fall back cleanly to rank sort without dropping entries
+    const withDupes = [
+      { id: 'a', updated: 10 },
+      { id: 'b', updated: 20 },
+      { id: 'a', updated: 5 },
+    ];
+    const dupeSnap = {
+      revision: 1,
+      sessionOrderByScope: { '/dup': ['a', 'b'] },
+      sessionOrderActivityByScope: { '/dup': { a: 10, b: 20 } },
+    };
+    expect(orderScopedSessions(withDupes, '/dup', dupeSnap).map(s => s.id)).toEqual(['a', 'a', 'b']);
+  });
 });
 
 describe('createDesktopSidebarDrag', () => {
-  function setupDrag() {
+  function setupDrag(zoom = 1) {
     let gen = 1;
     let open = true;
     const commits: Array<{ scope: string; active: string; over: string; visible: readonly string[] }> = [];
@@ -255,6 +320,7 @@ describe('createDesktopSidebarDrag', () => {
     };
 
     const drag = createDesktopSidebarDrag({
+      zoom: () => zoom,
       current: () => open,
       generation: () => gen,
       onBeforeCommit: beforeCommit,
@@ -326,6 +392,57 @@ describe('createDesktopSidebarDrag', () => {
     ]);
     expect(f.drag.consumeClick('ses:a')).toBe(true);
     expect(f.drag.consumeClick('ses:a')).toBe(false);
+    f.drag.dispose();
+  });
+
+  it('matches zoomed page positions to local row sizes and scroll offsets', async () => {
+    const f = setupDrag(0.8);
+    f.bindFrame('ses:a', 100, 35);
+    f.bindFrame('ses:b', 128, 35);
+    f.bindFrame('ses:c', 156, 35);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(114));
+    h.onTouchMoveCapture(makeMouseEvent(142));
+    await settle();
+    expect(f.drag.overlay()).toMatchObject({ y: 128, width: 192, height: 28, over: 'ses:b' });
+    expect(f.drag.shifts().get('ses:b')).toBe(-35);
+    f.drag.onScroll({ offset: { x: 0, y: 15 }, contentSize: { width: 260, height: 950 }, size: { width: 260, height: 600 }, zoomScale: 1 });
+    h.onResponderRelease(makeMouseEvent(142, 24, 0));
+    expect(f.commits[0]?.over).toBe('ses:b');
+    f.drag.dispose();
+  });
+
+  it('keeps a quick mouse drop when the release arrives before row measurement', async () => {
+    const f = setupDrag();
+    f.bindFrame('ses:a', 100, 32);
+    f.bindFrame('ses:b', 135, 32);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(116));
+    h.onTouchMoveCapture(makeMouseEvent(126));
+    h.onTouchEndCapture(makeMouseEvent(151, 24, 0));
+    h.onResponderRelease(makeMouseEvent(151, 24, 0));
+    await settle();
+    expect(f.commits).toHaveLength(1);
+    expect(f.commits[0]).toMatchObject({ active: 'ses:a', over: 'ses:b' });
+    expect(f.drag.dragging()).toBe(false);
+    f.drag.dispose();
+  });
+
+  it.each(['cancel', 'retire', 'replace', 'reorder'] as const)('discards a pending mouse drop on %s', async reason => {
+    const f = setupDrag();
+    f.bindFrame('ses:a', 100, 32);
+    f.bindFrame('ses:b', 135, 32);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(116));
+    h.onTouchMoveCapture(makeMouseEvent(150));
+    h.onResponderRelease(makeMouseEvent(151, 24, 0));
+    if (reason === 'cancel') f.drag.cancel();
+    if (reason === 'retire') f.retire();
+    if (reason === 'replace') h.onTouchStartCapture(makeMouseEvent(116));
+    if (reason === 'reorder') f.scopes['project:proj1']!.ids.reverse();
+    await settle();
+    expect(f.commits).toHaveLength(0);
+    expect(f.drag.dragging()).toBe(false);
     f.drag.dispose();
   });
 

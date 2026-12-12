@@ -376,7 +376,7 @@ describe('desktop selection & btw alignment', () => {
     expect(desktopAddConversationQuote('Second quote', target)).toBe(true);
 
     expect(desktopState.activeMainTab()).toBe('chat');
-    expect(emitDesktopShortcutCommand).toHaveBeenCalledWith('focus-input');
+    expect(emitDesktopShortcutCommand).toHaveBeenCalledWith('focus-input', 'main');
     expect(desktopConversationQuotes(key)).toEqual(['First quote', 'Second quote']);
 
     // Simulate quote added while first batch is in flight

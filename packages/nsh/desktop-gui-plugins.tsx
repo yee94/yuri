@@ -24,9 +24,13 @@ import {
 } from './gui-plugin-native-context';
 import {
   readGuiPluginInventory,
+  type GuiPluginCommandShortcut,
   type GuiPreviewActionWire,
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
+import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
+import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
+import { setProviderIcons } from './provider-icon-catalog';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
@@ -49,6 +53,7 @@ import {
   desktopCurrentDirectory,
   desktopDismissToast,
   desktopOpenContextTab,
+  desktopOpenMainTab,
   desktopOpenPluginPage,
   desktopOpenSession,
   desktopShowToast,
@@ -59,6 +64,7 @@ import {
   type DesktopGuiPluginBridgeIntent,
   type DesktopGuiPluginPhase,
   type DesktopGuiWireResponse,
+  useDesktopWindowActions,
 } from './desktop-state';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
@@ -70,7 +76,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { desktopLeftControlsClearance, DesktopWindowsWindowControls } from './desktop-titlebar';
+import { desktopLeftControlsClearance, titleBarRightInset } from './desktop-titlebar';
 
 export {
   createDesktopGuiPluginBridgeHandler,
@@ -151,7 +157,7 @@ function desktopGuiThemeContext(localeOverride?: string): {
   mode: 'light' | 'dark';
   themeCSS: string;
 } {
-  const mode: 'light' | 'dark' = colorScheme() === 'dark' ? 'dark' : 'light';
+  const mode: 'light' | 'dark' = (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()) === 'dark' ? 'dark' : 'light';
   return {
     locale: localeOverride ?? currentLocaleTag(),
     mode,
@@ -207,11 +213,91 @@ const [guiServer, setGuiServer] = createStore<{
 });
 
 export const desktopGuiPluginPages = desktopState.guiPluginPages;
+export const desktopGuiPluginShortcuts = desktopState.guiPluginShortcuts;
 export const desktopGuiPluginsEnabledCount = desktopState.guiPluginsEnabledCount;
 export const desktopGuiPluginsLoading = desktopState.guiPluginsLoading;
 export const desktopGuiPluginsAvailable = () => desktopGuiPluginsEnabledCount() > 0 && guiServer.serverInfo()?.ready === true;
 
+type MountedPageCommandDispatcher = (pluginId: string, commandId: string) => boolean;
+const mountedPageCommandDispatchers = new Map<string, MountedPageCommandDispatcher>();
+
+function mountedPageDispatcherKey(windowId: string, pageKey: string): string {
+  return JSON.stringify([windowId, pageKey]);
+}
+
+function registerMountedPageCommandDispatcher(
+  windowId: string,
+  pageKey: string,
+  dispatch: MountedPageCommandDispatcher,
+): () => void {
+  const key = mountedPageDispatcherKey(windowId, pageKey);
+  mountedPageCommandDispatchers.set(key, dispatch);
+  return () => {
+    if (mountedPageCommandDispatchers.get(key) === dispatch) {
+      mountedPageCommandDispatchers.delete(key);
+    }
+  };
+}
+
+/**
+ * Executes a global GUI plugin shortcut natively in NSH without spawning any hidden WebView.
+ * - Page-targeted shortcuts navigate immediately via `desktopOpenPluginPage` (and declarative
+ *   shortcuts toggle back to the chat workspace when already viewing that page).
+ * - Legacy commands targeting an already-mounted foreground plugin page forward the command
+ *   directly to that live page surface.
+ */
+export function executeDesktopGuiPluginShortcut(
+  shortcut: GuiPluginCommandShortcut,
+  windowId?: string,
+): boolean {
+  const pages = untracked(desktopGuiPluginPages);
+  const activeTab = untracked(desktopState.activeMainTab);
+  const activePageKey = untracked(desktopState.activePluginPageKey);
+  const resolvedWindowId = windowId ?? useDesktopWindowState().windowId;
+
+  if (shortcut.pageKey && pages.some(page => page.key === shortcut.pageKey)) {
+    const viewingTarget = activeTab === 'plugin' && activePageKey === shortcut.pageKey;
+    if (!viewingTarget) {
+      desktopOpenPluginPage(shortcut.pageKey);
+      return true;
+    }
+    if (shortcut.declarative === true) {
+      desktopOpenMainTab('chat');
+      return true;
+    }
+    const dispatch = mountedPageCommandDispatchers.get(
+      mountedPageDispatcherKey(resolvedWindowId, shortcut.pageKey),
+    );
+    return dispatch ? dispatch(shortcut.pluginId, shortcut.commandId) : false;
+  }
+
+  if (activeTab === 'plugin' && activePageKey) {
+    const activePage = pages.find(page => page.key === activePageKey);
+    if (activePage && activePage.pluginId === shortcut.pluginId) {
+      const dispatch = mountedPageCommandDispatchers.get(
+        mountedPageDispatcherKey(resolvedWindowId, activePageKey),
+      );
+      return dispatch ? dispatch(shortcut.pluginId, shortcut.commandId) : false;
+    }
+  }
+  return false;
+}
+
 let serverInfoFlight: Promise<DesktopGuiServerInfo> | null = null;
+
+function releaseGuiNetwork(owner: string | undefined) {
+  if (owner) void native('plugins.gui.network', { release: owner }).catch(() => {});
+}
+
+async function acquireGuiNetwork(scope: RuntimeScope) {
+  const result = record(await native('plugins.gui.network', { expectedHost: scope }));
+  if (result.direct === true) return { suffix: '', owner: undefined };
+  const { owner, port } = result;
+  if (typeof owner !== 'string' || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('gui_network_unavailable');
+  }
+  return { suffix: `&yuriSocks=${port}`, owner };
+}
 
 async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
   const existing = untracked(guiServer.serverInfo);
@@ -400,6 +486,56 @@ async function handleDesktopGuiDevice(
   throw new Error('GUI_PLUGIN_UNSUPPORTED');
 }
 
+export function serializeDesktopGuiSurfaceBridgeKey(
+  scope: RuntimeScope,
+  intent: DesktopGuiPluginBridgeIntent,
+  reloadRev: number,
+  entryUrl: string,
+): string {
+  if (intent.kind === 'page') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'page',
+      intent.pageKey,
+      intent.directory ?? '',
+    ]);
+  }
+  if (intent.kind === 'file') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'file',
+      intent.directory,
+      intent.path,
+      intent.sessionId ?? '',
+    ]);
+  }
+  if (intent.kind === 'work-status') {
+    return JSON.stringify([
+      entryUrl,
+      scope.hostID,
+      scope.lease,
+      reloadRev,
+      'work-status',
+      intent.directory ?? '',
+      intent.pluginIds ?? [],
+    ]);
+  }
+  return JSON.stringify([
+    entryUrl,
+    scope.hostID,
+    scope.lease,
+    reloadRev,
+    'catalog',
+    intent.directory ?? '',
+  ]);
+}
+
 function normalizeSurfaceIntent(
   intent: DesktopGuiPluginSurfaceIntent,
 ): DesktopGuiPluginBridgeIntent {
@@ -408,12 +544,12 @@ function normalizeSurfaceIntent(
     return {
       kind: 'page',
       pageKey: intent.pageKey,
-      directory: intent.directory ?? (desktopCurrentDirectory(app.projects()) || undefined),
+      directory: intent.directory ?? (untracked(() => desktopCurrentDirectory(app.projects())) || undefined),
     };
   }
   const fallbackDir =
     intent.directory ||
-    desktopCurrentDirectory(app.projects()) ||
+    untracked(() => desktopCurrentDirectory(app.projects())) ||
     (intent.path.includes('/') ? intent.path.slice(0, intent.path.lastIndexOf('/')) || '/' : '/');
   return {
     kind: 'file',
@@ -467,6 +603,7 @@ export function DesktopGuiPluginSurface(props: {
   visible?: () => boolean;
   revalidateToken?: () => number;
 }) {
+  const { desktopOpenPluginPage } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const isWorkStatus = props.intent.kind === 'work-status';
   const windowState = useDesktopWindowState();
@@ -491,6 +628,7 @@ export function DesktopGuiPluginSurface(props: {
   const [st, setSt] = createStore<{
     phase: DesktopGuiPluginPhase;
     serverInfo: DesktopGuiServerInfo | null;
+    activeUrl: string;
     localReload: number;
     height: number;
     measured: boolean;
@@ -499,6 +637,7 @@ export function DesktopGuiPluginSurface(props: {
   }>({
     phase: 'loading',
     serverInfo: untracked(guiServer.serverInfo),
+    activeUrl: '',
     localReload: 0,
     height: 0,
     measured: false,
@@ -509,15 +648,63 @@ export function DesktopGuiPluginSurface(props: {
   const surfaceId = `desktop_gui_${++surfaceCounter}`;
   let webViewRef: WebViewRef | undefined;
   let currentHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
+  let activeBridgeKey = '';
+  let loadGeneration = 0;
+  let networkOwner: string | undefined;
   let lastWorkStatus = '';
   let lastWorkStatusAppearance: readonly unknown[] | undefined;
+  let pendingPluginRefresh = false;
 
   const setPhase = (next: DesktopGuiPluginPhase) => {
     setSt('phase', next);
     props.onPhaseChange?.(next);
   };
 
+  const dispatchPluginRefresh = () => {
+    if (!alive() || !webViewRef) {
+      pendingPluginRefresh = true;
+      return;
+    }
+    const phase = untracked(st.phase);
+    if (phase === 'loading') {
+      pendingPluginRefresh = true;
+      return;
+    }
+    if (isWorkStatus && props.visible && !untracked(props.visible)) {
+      pendingPluginRefresh = true;
+      return;
+    }
+    pendingPluginRefresh = false;
+    webViewRef.postMessage('{"__yuriGuiRefresh":1}');
+  };
+
+  observeGuiPluginLiveRefresh({
+    scope: readScope,
+    active: alive,
+    onRefresh: scope => {
+      desktopGuiWireCache.invalidateFreshness(scope);
+      dispatchPluginRefresh();
+    },
+  });
+
   const isFilePreview = props.intent.kind !== 'page' && props.intent.kind !== 'work-status';
+
+  if (props.intent.kind === 'page') {
+    const targetPageKey = props.intent.pageKey;
+    cleanup(
+      registerMountedPageCommandDispatcher(
+        windowState.windowId,
+        targetPageKey,
+        (pluginId, commandId) => {
+          if (!alive() || !webViewRef || untracked(st.phase) !== 'mounted') return false;
+          webViewRef.postMessage(
+            JSON.stringify({ __yuriGuiRunCommand: 1, pluginId, commandId }),
+          );
+          return true;
+        },
+      ),
+    );
+  }
 
   if (!isWorkStatus) {
     const offProgress = host.on('desktop.viewExport.progress', event => {
@@ -530,6 +717,8 @@ export function DesktopGuiPluginSurface(props: {
   }
 
   cleanup(() => {
+    activeBridgeKey = '';
+    releaseGuiNetwork(networkOwner);
     currentHandler?.dispose();
     currentHandler = undefined;
   });
@@ -550,32 +739,48 @@ export function DesktopGuiPluginSurface(props: {
     });
   });
 
-  const srcUrl = computed(() => {
-    const info = st.serverInfo();
-    if (!info?.ready || !info.entryUrl) return '';
-    const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
-    const modeParam = isWorkStatus ? '&mode=work-status' : '';
-    return `${info.entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${rev}${modeParam}`;
-  });
-
-  // Rebuild bridge handler whenever connection scope, intent, or reload changes
+  // Rebuild bridge handler and reload WebView in lockstep whenever connection scope, intent, or reload changes
   effect(() => {
     const scope = readScope();
-    const url = srcUrl();
+    const info = st.serverInfo();
+    const entryUrl = info?.ready && info.entryUrl ? info.entryUrl : '';
+    const rev = st.localReload() + (props.reloadTrigger ? props.reloadTrigger() : 0);
     const bridgeIntent = normalizeSurfaceIntent(props.intent);
+    const nextKey =
+      scope && entryUrl
+        ? serializeDesktopGuiSurfaceBridgeKey(scope, bridgeIntent, rev, entryUrl)
+        : '';
+    if (nextKey === activeBridgeKey) return;
+    activeBridgeKey = nextKey;
     untracked(() => {
       currentHandler?.dispose();
       currentHandler = undefined;
-      if (!scope || !url) return;
+      const nextGen = ++loadGeneration;
+      if (host.params?.guiSocks === true) {
+        setSt('activeUrl', '');
+        releaseGuiNetwork(networkOwner);
+        networkOwner = undefined;
+      }
+      if (!scope || !entryUrl) {
+        if (untracked(st.activeUrl)) setSt('activeUrl', '');
+        return;
+      }
+      const modeParam = isWorkStatus ? '&mode=work-status' : '';
+      const nextUrl = `${entryUrl}?surface=${encodeURIComponent(surfaceId)}&r=${nextGen}${modeParam}`;
+      let handlerBootstrapped = false;
       setPhase('loading');
       setSt({ measured: false, reservedHeight: readReservedWorkStatusHeight(scope), previewActions: [] });
       lastWorkStatus = '';
       lastWorkStatusAppearance = undefined;
+      pendingPluginRefresh = false;
       currentHandler = createDesktopGuiPluginBridgeHandler({
         scope,
         owner: surfaceId,
         intent: bridgeIntent,
         isCurrent: () => alive() && sameRuntimeScope(scope, readScope()),
+        onBootstrap: () => {
+          handlerBootstrapped = true;
+        },
         getThemeContext: () => {
           const theme = desktopGuiThemeContext();
           if (isWorkStatus) lastWorkStatusAppearance = [theme.mode, theme.locale, nativeAppearance.current()];
@@ -589,15 +794,18 @@ export function DesktopGuiPluginSurface(props: {
         }),
         sendRequest: sendGuiWireRequest,
         onState: next => {
-          if (alive()) setPhase(next);
+          if (alive() && handlerBootstrapped) setPhase(next);
         },
         nativePreviewControls: isFilePreview,
         onPreviewActions: actions => {
-          if (alive()) setSt('previewActions', actions);
+          if (alive() && handlerBootstrapped) setSt('previewActions', actions);
         },
         onResize: height => {
-          if (!alive()) return;
+          if (!alive() || !handlerBootstrapped) return;
           if (isWorkStatus) {
+            // A hidden (display: none) panel collapses the WebView viewport and the plugin reflows to a
+            // bogus tall height; keep the last visible measurement so reopening never flashes it.
+            if (props.visible && !props.visible() && untracked(st.measured)) return;
             desktopGuiWorkStatusHeightCache.write(scope, readWorkStatusHeightKey(), height);
           }
           if (height !== untracked(st.height) || !untracked(st.measured)) {
@@ -621,6 +829,17 @@ export function DesktopGuiPluginSurface(props: {
           }
           return handleDesktopGuiDevice(method, input, surfaceId);
         })),
+      });
+      if (host.params?.guiSocks !== true) setSt('activeUrl', nextUrl);
+      else void acquireGuiNetwork(scope).then(network => {
+        if (!alive() || nextGen !== loadGeneration || !sameRuntimeScope(scope, readScope())) {
+          releaseGuiNetwork(network.owner);
+          return;
+        }
+        networkOwner = network.owner;
+        setSt('activeUrl', nextUrl + network.suffix);
+      }, () => {
+        if (alive() && nextGen === loadGeneration) setPhase('error');
       });
     });
   });
@@ -685,9 +904,22 @@ export function DesktopGuiPluginSurface(props: {
     return 0;
   };
 
+  // Flush any plugin update that arrived while the surface was loading or hidden.
+  effect(() => {
+    const phase = st.phase();
+    const vis = isWorkStatus && props.visible ? props.visible() : true;
+    if (!pendingPluginRefresh || phase === 'loading' || !vis) return;
+    untracked(() => {
+      if (webViewRef && alive()) {
+        pendingPluginRefresh = false;
+        webViewRef.postMessage('{"__yuriGuiRefresh":1}');
+      }
+    });
+  });
+
   // Live theme / appearance sync to mounted WebView without reloading plugin state
   effect(() => {
-    const mode = colorScheme() === 'dark' ? 'dark' : 'light';
+    const mode = (nativeAppearance.desktop?.()?.scheme() ?? colorScheme()) === 'dark' ? 'dark' : 'light';
     const appearance = nativeAppearance.current();
     const loc = currentLocaleTag();
     const currentPhase = st.phase();
@@ -751,12 +983,12 @@ export function DesktopGuiPluginSurface(props: {
           }
         : { flex: 1, position: 'relative', backgroundColor: p().background }}
     >
-      <If when={!!srcUrl() && !!readScope()}>
+      <If when={!!st.activeUrl() && !!readScope()}>
         <WebView
           ref={node => {
             webViewRef = node;
           }}
-          src={srcUrl()}
+          src={st.activeUrl()}
           allowOrigin={st.serverInfo()?.origin}
           scrollable={isWorkStatus ? st.height() >= 600 : true}
           style={isWorkStatus
@@ -900,7 +1132,15 @@ export function DesktopGuiPluginSurface(props: {
             onRetry={() => {
               const scope = untracked(readScope);
               if (scope) desktopGuiWireCache.invalidateFreshness(scope);
-              setPhase('loading');
+              if (!untracked(st.serverInfo)?.ready) {
+                setPhase('loading');
+                void ensureDesktopGuiServerInfo().then(resolved => {
+                  if (!alive()) return;
+                  setSt('serverInfo', resolved);
+                  if (!resolved.ready) setPhase('error');
+                });
+                return;
+              }
               setSt('localReload', v => v + 1);
             }}
             secondaryLabel={
@@ -923,6 +1163,7 @@ export function DesktopGuiWorkStatus(props: {
   visible?: () => boolean;
   revalidateToken?: () => number;
 }) {
+  const { desktopState } = useDesktopWindowActions();
   const ticket = computed(() => {
     const scope = app.runtimeScope();
     if (!scope || !sameRuntimeScope(scope, desktopState.guiWorkStatusScope())) return '';
@@ -961,17 +1202,25 @@ type CatalogProbeTicket = {
 };
 
 function DesktopGuiPluginCatalogProbeHost() {
+  const { desktopCurrentDirectory } = useDesktopWindowActions();
   const { setState } = useDesktopWindowState();
-  const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null }>({ ticket: null });
+  const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null; refreshTick: number }>({
+    ticket: null,
+    refreshTick: 0,
+  });
   const alive = createActive(undefined, false);
   const lane = createScopeLane({ requireLifecycleActive: false });
   const probeTimer = createTimeout();
   let probeWebViewRef: WebViewRef | undefined;
   let probeHandler: ReturnType<typeof createDesktopGuiPluginBridgeHandler> | undefined;
+  let activeBaseKey = '';
   let activeDiscoveryKey = '';
+  let probeNetworkOwner: string | undefined;
 
   const stopProbe = () => {
     probeTimer.clear();
+    releaseGuiNetwork(probeNetworkOwner);
+    probeNetworkOwner = undefined;
     probeHandler?.dispose();
     probeHandler = undefined;
     probeWebViewRef = undefined;
@@ -985,33 +1234,50 @@ function DesktopGuiPluginCatalogProbeHost() {
 
   cleanup(stopProbe);
 
+  observeGuiPluginLiveRefresh({
+    scope: () => lane.lane()?.scope ?? null,
+    active: alive,
+    onRefresh: scope => {
+      desktopGuiWireCache.invalidateFreshness(scope);
+      setProbe('refreshTick', v => v + 1);
+    },
+  });
+
   effect(() => {
     const activeLane = lane.lane();
     const loc = currentLocaleTag();
+    const refreshTick = probe.refreshTick();
 
     if (!activeLane || !activeLane.scope) {
       untracked(() => {
-        const prevHostId = activeDiscoveryKey.split(':', 1)[0];
+        const prevHostId = activeBaseKey.split(':', 1)[0];
         if (prevHostId) {
           desktopGuiWireCache.purgeHost(prevHostId);
           desktopGuiSwrCache.purgeHost(prevHostId);
           desktopGuiWorkStatusHeightCache.purgeHost(prevHostId);
         }
+        activeBaseKey = '';
         activeDiscoveryKey = '';
         stopProbe();
-        setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+        setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
       });
       return;
     }
 
     const scope = activeLane.scope;
-    const key = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
+    const baseKey = `${scope.hostID}:${scope.lease}:${activeLane.generation}:${loc}`;
+    const key = `${baseKey}#${refreshTick}`;
     if (key === activeDiscoveryKey) return;
+    const isHotRefresh = baseKey === activeBaseKey;
+    activeBaseKey = baseKey;
     activeDiscoveryKey = key;
 
     untracked(() => {
       stopProbe();
-      setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+      void primeGuiFileWhitelist(scope.hostID);
+      if (!isHotRefresh) {
+        setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: true, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] });
+      }
 
       const isCurrent = () => alive() && activeLane.current() && activeDiscoveryKey === key;
       void (async () => {
@@ -1027,12 +1293,21 @@ function DesktopGuiPluginCatalogProbeHost() {
           const activeGui = inventory.filter(
             item => item.features.gui && item.state.status === 'active',
           );
-          setState('guiPluginsEnabledCount', activeGui.length);
           if (activeGui.length === 0) {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
-            setState('guiPluginsLoading', false);
+            setGuiFileWhitelist(scope.hostID, []);
+            setProviderIcons(scope, app.runtimeScope);
+            setState({
+              guiPluginPages: [],
+              guiPluginShortcuts: [],
+              guiPluginsEnabledCount: 0,
+              guiPluginsLoading: false,
+              guiWorkStatusScope: null,
+              guiWorkStatusPluginIds: [],
+            });
             return;
           }
+          setState('guiPluginsEnabledCount', activeGui.length);
 
           const info = await ensureDesktopGuiServerInfo();
           if (!isCurrent()) return;
@@ -1042,6 +1317,12 @@ function DesktopGuiPluginCatalogProbeHost() {
           }
 
           const ticketId = `desktop_catalog_${++surfaceCounter}`;
+          const network = host.params?.guiSocks === true ? await acquireGuiNetwork(scope) : undefined;
+          if (!isCurrent()) {
+            releaseGuiNetwork(network?.owner);
+            return;
+          }
+          probeNetworkOwner = network?.owner;
           const directory = desktopCurrentDirectory(app.projects()) || undefined;
           let catalogSettled = false;
           probeHandler = createDesktopGuiPluginBridgeHandler({
@@ -1055,8 +1336,11 @@ function DesktopGuiPluginCatalogProbeHost() {
             onCatalog: catalog => {
               if (!isCurrent()) return;
               catalogSettled = true;
+              setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
+              setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
               setState({
                 guiPluginPages: catalog.apps,
+                guiPluginShortcuts: catalog.commandShortcuts ?? [],
                 guiPluginsEnabledCount: catalog.enabledPluginCount,
                 guiPluginsLoading: false,
                 guiWorkStatusScope: catalog.hasWorkStatus ? scope : null,
@@ -1085,7 +1369,7 @@ function DesktopGuiPluginCatalogProbeHost() {
             id: ticketId,
             key,
             scope,
-            entryUrl: `${info.entryUrl}?probe=${encodeURIComponent(ticketId)}`,
+            entryUrl: `${info.entryUrl}?probe=${encodeURIComponent(ticketId)}${network?.suffix ?? ''}`,
             origin: info.origin,
             directory,
           });
@@ -1145,7 +1429,7 @@ export function DesktopGuiPluginCatalogProbe() {
 
   effect(() => {
     if (!connKey()) {
-      untracked(() => setState({ guiPluginPages: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
+      untracked(() => setState({ guiPluginPages: [], guiPluginShortcuts: [], guiPluginsEnabledCount: 0, guiPluginsLoading: false, guiWorkStatusScope: null, guiWorkStatusPluginIds: [] }));
     }
   });
 
@@ -1162,8 +1446,11 @@ export function DesktopGuiPluginCatalogProbe() {
  * without an extra duplicate native header bar (only showing window controls when needed).
  */
 export function DesktopGuiPluginPageView(props: { pageKey: string }) {
+  const { desktopCurrentDirectory, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
+  const hostRuntime = useHostRuntime();
   const [view, setView] = createStore({ reloadTrigger: 0 });
+  const initialDirectory = untracked(() => desktopCurrentDirectory(app.projects()) || undefined);
   const page = computed(() =>
     desktopGuiPluginPages().find(item => item.key === props.pageKey) ?? null,
   );
@@ -1184,14 +1471,14 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
         paddingLeft: sidebarCollapsed() ? 6 : 4,
       }}
     >
-      {/* Only show a slim drag bar when the sidebar is collapsed so macOS traffic lights stay clear */}
-      <If when={sidebarCollapsed()}>
+      {/* Keep the plugin webview below native caption buttons. */}
+      <If when={sidebarCollapsed() || titleBarRightInset() > 0}>
         <View
           desktop={{ windowDrag: true }}
           style={{
-            height: 36,
-            paddingLeft: desktopLeftControlsClearance(),
-            paddingRight: 8,
+            height: titleBarRightInset() > 0 ? DESKTOP_GEOMETRY.headerHeight : 36,
+            paddingLeft: sidebarCollapsed() ? desktopLeftControlsClearance() : 8,
+            paddingRight: 8 + titleBarRightInset(),
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -1228,11 +1515,14 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
               }}
               hoverStyle={{ backgroundColor: p().hover }}
               activeStyle={{ backgroundColor: p().selection }}
-              onPress={() => setView('reloadTrigger', v => v + 1)}
+              onPress={() => {
+                const scope = untracked(hostRuntime?.runtimeScope ?? app.runtimeScope);
+                if (scope) desktopGuiWireCache.invalidateFreshness(scope);
+                setView('reloadTrigger', v => v + 1);
+              }}
             >
               <Icon name="refresh" size={13} color={p().mutedForeground} />
             </Button>
-            <DesktopWindowsWindowControls />
           </View>
         </View>
       </If>
@@ -1251,17 +1541,12 @@ export function DesktopGuiPluginPageView(props: { pageKey: string }) {
           position: 'relative',
         }}
       >
-        <If when={!sidebarCollapsed()}>
-          <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 25 }}>
-            <DesktopWindowsWindowControls visible />
-          </View>
-        </If>
         <DesktopGuiPluginSurface
           testID={`desktop-plugin-surface-${props.pageKey}`}
           intent={{
             kind: 'page',
             pageKey: props.pageKey,
-            directory: desktopCurrentDirectory(app.projects()) || undefined,
+            directory: initialDirectory,
           }}
           reloadTrigger={view.reloadTrigger}
         />

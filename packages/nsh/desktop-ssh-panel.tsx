@@ -5,7 +5,8 @@ import { createSwipeNotice } from './error-notice';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
 import { createActive, createStore } from './kit';
-import { loadConnections } from './state';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
+import { app, loadConnections } from './state';
 import {
   DESKTOP_BTN_TRANSITION,
   DesktopSpinner,
@@ -31,10 +32,13 @@ import {
   disconnectSshHost,
   discoverSshConfig,
   draftFromDiscoveryEntry,
+  extractSshErrorCode,
+  formatSshErrorMessage,
   formatSshTargetSummary,
   formatSshUpdateSummary,
   formatSshVersion,
   getSshLogs,
+  isSshAuthErrorCode,
   isSshBackgroundUpdateBusy,
   isSshPhaseBusy,
   isSshPhaseConnected,
@@ -56,6 +60,7 @@ import {
 export type DesktopSshPanelProps = {
   compact?: boolean;
   onConnected?: (payload: { connectionId: string; openInNewWindow?: boolean }) => void;
+  onSyncConfig?: (payload: { connectionId: string; label: string; sshHostId: string }) => void;
 };
 
 type FormDraftState = {
@@ -145,6 +150,7 @@ function phaseDotColor(phase: SshConnectionPhase): string {
     case 'connected':
       return p.success;
     case 'connecting':
+    case 'bootstrapping':
     case 'tunneling':
     case 'probing':
       return p.warning;
@@ -156,15 +162,20 @@ function phaseDotColor(phase: SshConnectionPhase): string {
   }
 }
 
-function localForwardDisplay(status: SshHostStatus | undefined): string {
-  if (!status) return '';
-  if (typeof status.localPort === 'number') {
-    return `127.0.0.1:${status.localPort}`;
-  }
-  if (status.localUrl) {
-    return status.localUrl.replace(/^https?:\/\//i, '');
-  }
-  return '';
+function compactSshMetadata(
+  hostConfig: Pick<SshHostConfig, 'host' | 'user' | 'port'>,
+  versionTag: string,
+): string {
+  const hostValue = hostConfig.host.trim();
+  const formattedHost =
+    hostValue.includes(':') && !hostValue.startsWith('[') ? `[${hostValue}]` : hostValue;
+  const userPrefix = hostConfig.user?.trim() ? `${hostConfig.user.trim()}@` : '';
+  const portSuffix =
+    typeof hostConfig.port === 'number' && hostConfig.port !== DEFAULT_SSH_PORT
+      ? `:${hostConfig.port}`
+      : '';
+  const endpoint = `${userPrefix}${formattedHost}${portSuffix}`;
+  return versionTag ? `${endpoint} · ${versionTag}` : endpoint;
 }
 
 function discoveryEntrySummary(entry: SshConfigDiscoveryEntry): string {
@@ -215,7 +226,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     setState({ notice: message, noticeKind: kind });
   };
   const noticeSwipe = createSwipeNotice({
-    directions: ['left'],
+    directions: ['right', 'left'],
     canStart: () => state.notice().length > 0,
     onDismiss: () => setState('notice', ''),
   });
@@ -390,10 +401,19 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
           'success',
         );
       } else if (result.status.phase === 'error') {
-        setNotice(t('settings.remoteInstances.sidebar.toast.connectFailed'), 'error');
+        const errCode = result.status.error ?? '';
+        if (isSshAuthErrorCode(errCode)) {
+          setState({ passwordHostId: host.id, oneTimePassword: '' });
+        }
+        setNotice(formatSshErrorMessage(errCode), 'error');
       }
-    } catch {
-      setNotice(t('settings.remoteInstances.sidebar.toast.connectFailed'), 'error');
+    } catch (err) {
+      if (!alive()) return;
+      const errCode = extractSshErrorCode(err);
+      if (isSshAuthErrorCode(errCode)) {
+        setState({ passwordHostId: host.id, oneTimePassword: '' });
+      }
+      setNotice(formatSshErrorMessage(errCode), 'error');
     } finally {
       if (alive()) setState('busyHostId', null);
     }
@@ -557,10 +577,10 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
       testID="desktop-ssh-panel"
       style={{
         width: '100%',
-        gap: compact() ? 10 : 14,
+        gap: compact() ? 8 : 8,
       }}
     >
-      {/* Header row with direct-tunnel security badge and actions */}
+      {/* Clean section header with import & add actions */}
       <View
         style={{
           flexDirection: 'row',
@@ -570,42 +590,20 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
           flexWrap: 'wrap',
         }}
       >
-        <View style={{ gap: 3, flexShrink: 1, minWidth: 160 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <Text style={{ fontSize: compact() ? 14 : 15, fontWeight: '600', color: p().foreground }}>
-              {t('desktopHostSwitcher.actions.remoteSsh')}
-            </Text>
-            <View
-              testID="desktop-ssh-direct-badge"
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 4,
-                paddingHorizontal: 7,
-                paddingVertical: 2,
-                borderRadius: 999,
-                backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.14 : 0.10),
-              }}
-            >
-              <Icon name="shield-check" size={11} color={p().success} />
-              <Text style={{ fontSize: 10.5, fontWeight: '500', color: p().success }}>
-                {isZh() ? 'SSH 直连隧道 · 不经中继' : 'SSH Direct Tunnel · No Relay'}
-              </Text>
-            </View>
-          </View>
-          <If when={!compact()}>
-            <Text style={{ fontSize: 12, color: p().mutedForeground }}>
-              {isZh()
-                ? '通过本地 127.0.0.1 端口转发直连远端 Yuri 服务，不经过任何中继节点。'
-                : 'Connects directly to remote Yuri via local 127.0.0.1 SSH port forwarding without relay.'}
-            </Text>
-          </If>
-        </View>
+        <Text
+          style={{
+            fontSize: compact() ? 13.5 : 12.5,
+            fontWeight: '600',
+            color: compact() ? p().foreground : p().mutedForeground,
+          }}
+        >
+          {t('desktopHostSwitcher.actions.remoteSsh')}
+        </Text>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
           <Button
             testID="desktop-ssh-discover-toggle"
-            style={desktopButtonStyle(state.discoverOpen() ? 'solid' : 'secondary', controlSize())}
+            style={desktopButtonStyle(state.discoverOpen() ? 'solid' : 'secondary', 'sm')}
             hoverStyle={desktopButtonHoverStyle(state.discoverOpen() ? 'solid' : 'secondary')}
             activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={() => {
@@ -614,7 +612,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               if (nextOpen) void loadDiscovery(false);
             }}
           >
-            <Icon name="download" size={13} color={p().mutedForeground} />
+            <Icon name="download" size={12.5} color={p().mutedForeground} />
             <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
               {t('settings.remoteInstances.page.import.hostsFromSshConfig')}
             </Text>
@@ -622,7 +620,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
 
           <Button
             testID="desktop-ssh-add-button"
-            style={desktopButtonStyle('solid', controlSize())}
+            style={desktopButtonStyle('solid', 'sm')}
             hoverStyle={desktopButtonHoverStyle('solid')}
             activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
             onPress={() => openCreateForm()}
@@ -1094,7 +1092,6 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               const updateBusy = () =>
                 state.updateBusyHostId() === host().id ||
                 isSshBackgroundUpdateBusy(status()?.backgroundUpdate);
-              const localForward = () => localForwardDisplay(status());
               const remoteVersionTag = () => formatSshVersion(status()?.remoteVersion);
               const updateSummary = () => formatSshUpdateSummary(status());
               const bgUpdate = () => status()?.backgroundUpdate;
@@ -1104,15 +1101,114 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                   Boolean(status()?.updateAvailable) ||
                   Boolean(updateSummary() && bgUpdate()?.state !== undefined));
               const connectionId = () => status()?.connectionId ?? `ssh:${host().id}`;
+              const isCurrent = () => app.connection()?.id === connectionId();
               const passwordOpen = () => state.passwordHostId() === host().id;
               const logsOpen = () => state.logsHostId() === host().id;
+              const subtitle = () => compactSshMetadata(host(), connected() ? remoteVersionTag() : '');
+
+              const overflowItems = (): NativeActionMenuItem[] =>
+                connected()
+                  ? [
+                      {
+                        id: 'open-window',
+                        label: t('desktopHostSwitcher.actions.openInNewWindow'),
+                        icon: 'window',
+                      },
+                      {
+                        id: 'check-update',
+                        label: t('settings.yuri.about.actions.checkForUpdates'),
+                        icon: 'refresh',
+                        disabled: updateBusy(),
+                      },
+                      {
+                        id: 'edit',
+                        label: t('desktopHostSwitcher.actions.edit'),
+                        icon: 'pencil',
+                        disabled: actionBusy(),
+                      },
+                      {
+                        id: 'logs',
+                        label: t('settings.remoteInstances.page.actions.logs'),
+                        icon: 'terminal-window',
+                      },
+                      {
+                        id: 'disconnect',
+                        label: t('settings.remoteInstances.sidebar.actions.disconnect'),
+                        icon: 'link-unlink-m',
+                        separated: true,
+                        disabled: actionBusy(),
+                      },
+                      {
+                        id: 'remove',
+                        label: t('desktopHostSwitcher.actions.delete'),
+                        icon: 'delete-bin',
+                        role: 'destructive',
+                        disabled: actionBusy(),
+                      },
+                    ]
+                  : [
+                      {
+                        id: 'connect-window',
+                        label: t('desktopHostSwitcher.actions.openInNewWindow'),
+                        icon: 'window',
+                        disabled: actionBusy(),
+                      },
+                      {
+                        id: 'password',
+                        label: t('settings.remoteInstances.page.field.uiPasswordOptional'),
+                        icon: 'lock',
+                        disabled: actionBusy(),
+                      },
+                      {
+                        id: 'edit',
+                        label: t('desktopHostSwitcher.actions.edit'),
+                        icon: 'pencil',
+                        disabled: actionBusy(),
+                      },
+                      {
+                        id: 'logs',
+                        label: t('settings.remoteInstances.page.actions.logs'),
+                        icon: 'terminal-window',
+                      },
+                      {
+                        id: 'remove',
+                        label: t('desktopHostSwitcher.actions.delete'),
+                        icon: 'delete-bin',
+                        role: 'destructive',
+                        separated: true,
+                        disabled: actionBusy(),
+                      },
+                    ];
+
+              const handleOverflowSelect = (action: string) => {
+                const h = host();
+                if (action === 'open-window') {
+                  props.onConnected?.({ connectionId: connectionId(), openInNewWindow: true });
+                } else if (action === 'connect-window') {
+                  void handleConnect(h, true);
+                } else if (action === 'check-update') {
+                  void handleCheckUpdate(h);
+                } else if (action === 'password') {
+                  if (passwordOpen()) clearOneTimePassword();
+                  else setState({ passwordHostId: h.id, oneTimePassword: '' });
+                } else if (action === 'edit') {
+                  openEditForm(h);
+                } else if (action === 'logs') {
+                  if (logsOpen()) setState({ logsHostId: null, logsLines: [] });
+                  else void refreshLogs(h.id);
+                } else if (action === 'disconnect') {
+                  void handleDisconnect(h);
+                } else if (action === 'remove') {
+                  void handleRemove(h);
+                }
+              };
 
               return (
                 <View
                   testID={`desktop-ssh-host-card-${host().id}`}
                   style={{
                     paddingHorizontal: compact() ? 12 : 14,
-                    paddingVertical: compact() ? 10 : 12,
+                    paddingVertical: compact() ? 10 : 11,
                     borderTopWidth: idx() > 0 ? 0.5 : 0,
                     borderTopColor: desktopGlassDividerColor(),
                     gap: 8,
@@ -1122,18 +1218,19 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                     {/* Leading icon + phase indicator dot */}
                     <View
                       style={{
-                        width: compact() ? 30 : 32,
-                        height: compact() ? 30 : 32,
+                        width: 30,
+                        height: 30,
                         borderRadius: 8,
                         backgroundColor: connected() ? desktopGlassActiveFill() : desktopGlassInsetFill(),
                         alignItems: 'center',
                         justifyContent: 'center',
                         position: 'relative',
+                        flexShrink: 0,
                       }}
                     >
                       <Icon
                         name="connection-ssh"
-                        size={16}
+                        size={15}
                         color={connected() ? p().foreground : p().mutedForeground}
                       />
                       <View
@@ -1151,7 +1248,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                       />
                     </View>
 
-                    {/* Host title, target summary, phase & version metadata */}
+                    {/* Host title & single-line metadata */}
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <Text
@@ -1166,31 +1263,8 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                           {host().label}
                         </Text>
 
-                        <View
-                          style={{
-                            flexDirection: 'row',
-                            alignItems: 'center',
-                            gap: 4,
-                            paddingHorizontal: 6,
-                            paddingVertical: 1,
-                            borderRadius: 5,
-                            backgroundColor: desktopColorWithAlpha(
-                              phaseDotColor(phase()),
-                              p().dark ? 0.16 : 0.12,
-                            ),
-                          }}
-                        >
-                          <If when={phaseBusy()}>
-                            <DesktopSpinner name="refresh" size={10} color={phaseDotColor(phase())} spinning />
-                          </If>
-                          <Text style={{ fontSize: 10, fontWeight: '500', color: phaseDotColor(phase()) }}>
-                            {sshPhaseLabel(phase())}
-                          </Text>
-                        </View>
-
-                        <If when={connected() && remoteVersionTag().length > 0}>
+                        <If when={isCurrent()}>
                           <View
-                            testID={`desktop-ssh-version-${host().id}`}
                             style={{
                               paddingHorizontal: 6,
                               paddingVertical: 1,
@@ -1198,8 +1272,32 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                               backgroundColor: desktopGlassActiveFill(),
                             }}
                           >
-                            <Text style={{ fontSize: 10, fontFamily: 'monospace', color: p().foreground }}>
-                              {remoteVersionTag()}
+                            <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>
+                              {t('desktopHostSwitcher.header.current')}
+                            </Text>
+                          </View>
+                        </If>
+
+                        <If when={phaseBusy() || phase() === 'error'}>
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingHorizontal: 6,
+                              paddingVertical: 1,
+                              borderRadius: 5,
+                              backgroundColor: desktopColorWithAlpha(
+                                phaseDotColor(phase()),
+                                p().dark ? 0.16 : 0.12,
+                              ),
+                            }}
+                          >
+                            <If when={phaseBusy()}>
+                              <DesktopSpinner name="refresh" size={10} color={phaseDotColor(phase())} spinning />
+                            </If>
+                            <Text style={{ fontSize: 10, fontWeight: '500', color: phaseDotColor(phase()) }}>
+                              {sshPhaseLabel(phase())}
                             </Text>
                           </View>
                         </If>
@@ -1207,30 +1305,15 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
 
                       <Text
                         style={{
-                          fontSize: 11,
+                          fontSize: 11.5,
                           fontFamily: 'monospace',
                           color: p().mutedForeground,
                           numberOfLines: 1,
                           textOverflow: 'ellipsis',
                         }}
                       >
-                        {formatSshTargetSummary(host())}
+                        {subtitle()}
                       </Text>
-
-                      <If when={connected() && localForward().length > 0}>
-                        <Text
-                          testID={`desktop-ssh-local-forward-${host().id}`}
-                          style={{
-                            fontSize: 11,
-                            fontFamily: 'monospace',
-                            color: p().success,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
-                          }}
-                        >
-                          {t('settings.remoteInstances.page.status.currentLocalUrl')} {localForward()}
-                        </Text>
-                      </If>
 
                       <If when={phase() === 'error' && Boolean(status()?.error)}>
                         <Text
@@ -1241,230 +1324,102 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {status()?.error ?? ''}
+                          {formatSshErrorMessage(status()?.error)}
                         </Text>
                       </If>
                     </View>
 
-                    {/* Host action buttons */}
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                    {/* Streamlined host actions: 1-2 primary controls + Liquid Glass overflow menu */}
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       <If
                         when={connected()}
                         else={() => (
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Button
+                            testID={`desktop-ssh-connect-${host().id}`}
+                            disabled={actionBusy()}
+                            style={{
+                              ...desktopButtonStyle('solid', 'sm'),
+                              opacity: actionBusy() ? 0.45 : 1,
+                            }}
+                            hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('solid')}
+                            activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                            onPress={() => { void handleConnect(host(), false); }}
+                          >
+                            <If when={actionBusy()}>
+                              <DesktopSpinner name="refresh" size={11} color={p().foreground} spinning />
+                            </If>
+                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                              {t('desktopHostSwitcher.actions.connect')}
+                            </Text>
+                          </Button>
+                        )}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <If when={!isCurrent() || compact()}>
                             <Button
-                              testID={`desktop-ssh-connect-${host().id}`}
-                              disabled={actionBusy()}
-                              style={{
-                                ...desktopButtonStyle('solid', 'sm'),
-                                opacity: actionBusy() ? 0.45 : 1,
-                              }}
-                              hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('solid')}
-                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => { void handleConnect(host(), false); }}
+                              testID={`desktop-ssh-open-${host().id}`}
+                              style={desktopButtonStyle('solid', 'sm')}
+                              hoverStyle={desktopButtonHoverStyle('solid')}
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                              onPress={() =>
+                                props.onConnected?.({
+                                  connectionId: connectionId(),
+                                  openInNewWindow: false,
+                                })
+                              }
                             >
-                              <If when={actionBusy()}>
-                                <DesktopSpinner name="refresh" size={11} color={p().foreground} spinning />
-                              </If>
                               <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                                {t('desktopHostSwitcher.actions.connect')}
+                                {t('settings.remoteInstances.page.actions.open')}
                               </Text>
                             </Button>
+                          </If>
 
+                          <If when={Boolean(props.onSyncConfig)}>
                             <Button
-                              testID={`desktop-ssh-connect-window-${host().id}`}
-                              accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindowAria')}
-                              disabled={actionBusy()}
-                              style={{
-                                ...(compact()
+                              testID={`desktop-ssh-sync-config-${host().id}`}
+                              accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
+                              style={
+                                compact()
                                   ? desktopIconButtonStyle('secondary', 'sm')
-                                  : desktopButtonStyle('secondary', 'sm')),
-                                opacity: actionBusy() ? 0.45 : 1,
-                              }}
-                              hoverStyle={
-                                actionBusy()
-                                  ? undefined
-                                  : compact()
-                                    ? desktopIconButtonHoverStyle('secondary')
-                                    : desktopButtonHoverStyle('secondary')
+                                  : desktopButtonStyle('secondary', 'sm')
                               }
-                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => { void handleConnect(host(), true); }}
+                              hoverStyle={
+                                compact()
+                                  ? desktopIconButtonHoverStyle('secondary')
+                                  : desktopButtonHoverStyle('secondary')
+                              }
+                              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                              onPress={() =>
+                                props.onSyncConfig?.({
+                                  connectionId: connectionId(),
+                                  label: host().label || host().host,
+                                  sshHostId: host().id,
+                                })
+                              }
                             >
-                              <Icon name="window" size={12} color={p().mutedForeground} />
+                              <Icon name="arrow-left-right" size={12} color={p().mutedForeground} />
                               <If when={!compact()}>
                                 <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                                  {t('desktopHostSwitcher.actions.openInNewWindow')}
+                                  {t('settings.remoteInstances.sidebar.actions.syncConfig')}
                                 </Text>
                               </If>
                             </Button>
-
-                            <Button
-                              testID={`desktop-ssh-password-toggle-${host().id}`}
-                              accessibilityLabel={t('settings.remoteInstances.page.field.uiPasswordOptional')}
-                              disabled={actionBusy()}
-                              style={{
-                                ...desktopIconButtonStyle(passwordOpen() ? 'solid' : 'ghost', controlSize()),
-                                opacity: actionBusy() ? 0.45 : 1,
-                              }}
-                              hoverStyle={
-                                actionBusy()
-                                  ? undefined
-                                  : desktopIconButtonHoverStyle(passwordOpen() ? 'solid' : 'ghost')
-                              }
-                              activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => {
-                                if (passwordOpen()) {
-                                  clearOneTimePassword();
-                                } else {
-                                  setState({ passwordHostId: host().id, oneTimePassword: '' });
-                                }
-                              }}
-                            >
-                              <Icon
-                                name="lock"
-                                size={13}
-                                color={passwordOpen() ? p().foreground : p().mutedForeground}
-                              />
-                            </Button>
-                          </View>
-                        )}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                          <Button
-                            testID={`desktop-ssh-open-${host().id}`}
-                            style={desktopButtonStyle('solid', 'sm')}
-                            hoverStyle={desktopButtonHoverStyle('solid')}
-                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                            onPress={() =>
-                              props.onConnected?.({
-                                connectionId: connectionId(),
-                                openInNewWindow: false,
-                              })
-                            }
-                          >
-                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                              {t('settings.remoteInstances.page.actions.open')}
-                            </Text>
-                          </Button>
-
-                          <Button
-                            testID={`desktop-ssh-open-window-${host().id}`}
-                            accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindowAria')}
-                            style={desktopIconButtonStyle('ghost', controlSize())}
-                            hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                            onPress={() =>
-                              props.onConnected?.({
-                                connectionId: connectionId(),
-                                openInNewWindow: true,
-                              })
-                            }
-                          >
-                            <Icon name="window" size={13} color={p().mutedForeground} />
-                          </Button>
-
-                          <Button
-                            testID={`desktop-ssh-check-update-${host().id}`}
-                            accessibilityLabel={isZh() ? '检查更新' : 'Check for updates'}
-                            disabled={updateBusy()}
-                            style={{
-                              ...(compact()
-                                ? desktopIconButtonStyle('secondary', 'sm')
-                                : desktopButtonStyle('secondary', 'sm')),
-                              opacity: updateBusy() ? 0.45 : 1,
-                            }}
-                            hoverStyle={
-                              updateBusy()
-                                ? undefined
-                                : compact()
-                                  ? desktopIconButtonHoverStyle('secondary')
-                                  : desktopButtonHoverStyle('secondary')
-                            }
-                            activeStyle={updateBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                            onPress={() => { void handleCheckUpdate(host()); }}
-                          >
-                            <If
-                              when={updateBusy()}
-                              else={() => <Icon name="refresh" size={12} color={p().mutedForeground} />}
-                            >
-                              <DesktopSpinner name="refresh" size={12} color={p().mutedForeground} spinning />
-                            </If>
-                            <If when={!compact()}>
-                              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                                {isZh() ? '检查更新' : 'Check update'}
-                              </Text>
-                            </If>
-                          </Button>
-
-                          <Button
-                            testID={`desktop-ssh-disconnect-${host().id}`}
-                            disabled={actionBusy()}
-                            style={{
-                              ...desktopButtonStyle('secondary', 'sm'),
-                              opacity: actionBusy() ? 0.45 : 1,
-                            }}
-                            hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('secondary')}
-                            activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                            onPress={() => { void handleDisconnect(host()); }}
-                          >
-                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                              {t('settings.remoteInstances.sidebar.actions.disconnect')}
-                            </Text>
-                          </Button>
+                          </If>
                         </View>
                       </If>
 
-                      <Button
-                        testID={`desktop-ssh-edit-${host().id}`}
-                        accessibilityLabel={t('desktopHostSwitcher.actions.edit')}
-                        disabled={actionBusy()}
-                        style={{
-                          ...desktopIconButtonStyle('ghost', controlSize()),
-                          opacity: actionBusy() ? 0.45 : 1,
-                        }}
-                        hoverStyle={actionBusy() ? undefined : desktopIconButtonHoverStyle('ghost')}
-                        activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => openEditForm(host())}
-                      >
-                        <Icon name="pencil" size={13} color={p().mutedForeground} />
-                      </Button>
-
-                      <Button
-                        testID={`desktop-ssh-logs-${host().id}`}
-                        accessibilityLabel={t('settings.remoteInstances.page.actions.logs')}
-                        style={desktopIconButtonStyle(logsOpen() ? 'solid' : 'ghost', controlSize())}
-                        hoverStyle={desktopIconButtonHoverStyle(logsOpen() ? 'solid' : 'ghost')}
+                      <NativeActionMenuButton
+                        testID={`desktop-ssh-more-${host().id}`}
+                        title={host().label || host().host}
+                        accessibilityLabel={t('desktopHostSwitcher.actions.instanceActionsAria')}
+                        style={desktopIconButtonStyle('ghost', 'sm')}
+                        hoverStyle={desktopIconButtonHoverStyle('ghost')}
                         activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => {
-                          if (logsOpen()) {
-                            setState({ logsHostId: null, logsLines: [] });
-                          } else {
-                            void refreshLogs(host().id);
-                          }
-                        }}
+                        items={overflowItems()}
+                        onSelect={handleOverflowSelect}
                       >
-                        <Icon
-                          name="terminal-window"
-                          size={13}
-                          color={logsOpen() ? p().foreground : p().mutedForeground}
-                        />
-                      </Button>
-
-                      <Button
-                        testID={`desktop-ssh-remove-${host().id}`}
-                        accessibilityLabel={t('desktopHostSwitcher.actions.delete')}
-                        disabled={actionBusy()}
-                        style={{
-                          ...desktopIconButtonStyle('ghost', controlSize()),
-                          opacity: actionBusy() ? 0.45 : 1,
-                        }}
-                        hoverStyle={actionBusy() ? undefined : desktopButtonHoverStyle('destructive')}
-                        activeStyle={actionBusy() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-                        onPress={() => { void handleRemove(host()); }}
-                      >
-                        <Icon name="delete-bin" size={13} color={p().error} />
-                      </Button>
+                        <Icon name="more" size={14} color={p().mutedForeground} />
+                      </NativeActionMenuButton>
                     </View>
                   </View>
 

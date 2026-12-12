@@ -1,3 +1,5 @@
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { shake } from 'radashi';
 import {
   batch,
   cleanup,
@@ -23,6 +25,7 @@ import {
   type PasteEvent,
   type ViewRef,
 } from 'nsh';
+import { hasMacGlass } from './glass-surface';
 import { Button, Input, Popover } from 'nsh/base';
 import {
   clampPasteSelection,
@@ -37,7 +40,7 @@ import {
 } from './desktop-paste';
 import { collectTurnWorkspaceToolChanges } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
 import { isRestartNotice } from '../ui/src/components/chat/message/assistantErrorPresentation';
-import { isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
+import { getAgentDisplayName, isPrimaryMode } from '../ui/src/components/chat/mobileControlsUtils';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import {
   buildSessionWorkspaceMetadataPatch,
@@ -67,6 +70,7 @@ import {
 import { AssistantProcessing, AssistantTranscriptRow } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
 import {
+  nativeAttachmentAudio,
   nativeAttachmentImage,
   nativeAttachmentName,
   nativeAttachmentSource,
@@ -97,12 +101,15 @@ import {
   NativeGoalObjectiveCounter,
   NativeGoalRow,
 } from './chat-goal';
-import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
+import { AGENT_CYCLE_LABEL_HOLD_MS, NativeAgentAvatar, NativeAgentCycleLabel, NativeModelLogo } from './chat-identity';
 import { compactVariantLabel, modelRefs, pickerPreferences, preferenceUpdate, wireModelOf, type ModelRef } from './chat-models-helpers';
 import { NativeChatQueue } from './chat-queue';
 import {
   cacheDesktopCatalog,
+  cachePrimaryAgents,
   cachedCatalogFor,
+  cachedCatalogProvidersFor,
+  cachedPrimaryAgentsFor,
   nextThinkingVariant,
   resolveModelDisplayName,
   type DesktopCatalogModel,
@@ -126,9 +133,10 @@ import {
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { DesktopChatEmptyState } from './desktop-illustrations';
+import { DesktopChatEmptyState, DesktopConnectingState } from './desktop-illustrations';
 import { createDesktopComposerController } from './desktop-composer-controller';
-import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { createNextPrompt } from './chat-next-prompt';
+import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
@@ -152,8 +160,8 @@ import {
 } from './desktop-new-session-transition';
 import {
   consumeDesktopWindowFirstSend,
-  desktopLeaderKey,
-  desktopShortcutCaptureActive,
+  desktopShortcutsForWindow,
+  DesktopKbd,
   DesktopLeaderKeyHint,
   isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
@@ -164,34 +172,27 @@ import {
   hasDesktopEscapeBlocker,
 } from './desktop-abort-escape';
 import { hasNativeConfirmation } from './confirm-dialog';
-import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
+import { EMPTY_COMPOSER_QUOTES, messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { deliverAttachmentCitations } from './composer-attachments';
 import {
   applyComposerPaste,
   stashComposerCopy,
 } from './composer-clipboard';
+import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import {
-  consumeDesktopFirstSendHandoff,
-  desktopClearPendingComposerFocus,
-  desktopClearPendingFocusMessage,
   desktopComposerFocusTargetKey,
-  desktopHasOpenModal,
-  desktopOpenContextTab,
-  desktopOpenFileDiff,
-  desktopOpenMainTab,
-  desktopOpenNewSession,
-  desktopOpenRightSidebar,
-  desktopOpenSession,
-  desktopOpenSettings,
-  desktopOpenSubagentTab,
-  desktopOpenTurnDiff,
-  desktopSetPromptNavigatorPanelOpen,
-  desktopShowToast,
-  desktopState,
-  desktopTogglePromptNavigatorPanel,
+  desktopWorkStatusFits,
   useDesktopWindowState,
   type DesktopContextUsage,
+  useDesktopWindowActions,
 } from './desktop-state';
+import {
+  DESKTOP_ASSISTANT_CHAT_MAX_WIDTH,
+  DESKTOP_CHAT_COLUMN_WIDTH_BUCKET_PX,
+  quantizeDesktopChatContentWidth,
+  resolveDesktopChatColumnLayout,
+  resolveDesktopChatContentWidth,
+} from './desktop-chat-layout';
 import {
   DESKTOP_GEOMETRY,
   desktopColorWithAlpha,
@@ -261,7 +262,7 @@ import {
   type Row,
 } from './model';
 import { createNativeAutoRead } from './native-auto-read';
-import { resourceKind, type ResourceContent } from './resources-model';
+import { resolveResourcePath, resourceKind, type ResourceContent } from './resources-model';
 import {
   isDesktopLocalMachineConnection,
   isDesktopSystemOpenPath,
@@ -276,13 +277,14 @@ import {
   SessionReplyMotionTail,
 } from './session-reply-motion';
 import { deviceChatPreferences } from './settings-preferences-device';
+import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import {
   createNativeSpeech,
   createNativeSpeechFollow,
   NativeSpeechFollowButton,
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
-import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
+import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
@@ -296,7 +298,7 @@ import {
   createNativeRetainedState,
   NativeTranscriptBody,
 } from './transcript-body';
-import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
+import { nativeMessageEntry, nativeMessageRole, type NativeBodyRow } from './transcript-body-model';
 import { NativeTurnChangesCard } from './transcript-changes';
 import {
   needsTurnChangesRead,
@@ -324,9 +326,9 @@ import {
   nativeUserActionsVisible,
 } from './transcript-tools-turn-model';
 
-const ASSISTANT_CHAT_MAX_WIDTH = 728;
+const ASSISTANT_CHAT_MAX_WIDTH = DESKTOP_ASSISTANT_CHAT_MAX_WIDTH;
 const ASSISTANT_CATALOG_CLEARANCE_PX = 300;
-const COLUMN_WIDTH_BUCKET_PX = 24;
+const COLUMN_WIDTH_BUCKET_PX = DESKTOP_CHAT_COLUMN_WIDTH_BUCKET_PX;
 const SKELETON_DELAY_MS = 150;
 const REVEAL_FALLBACK_MS = 60;
 const FOOTER_FADE_KEYFRAMES = [{ opacity: 0 }, { opacity: 1 }];
@@ -360,13 +362,6 @@ type DesktopAssistantPreviewState = {
   lease?: string;
 };
 
-function resolveDesktopPath(filePath: string, directory: string): string {
-  const normalized = filePath.replace(/\\/g, '/');
-  if (normalized.startsWith('/')) return normalized;
-  const base = directory.replace(/\\/g, '/').replace(/\/+$/, '');
-  return base ? `${base}/${normalized}` : normalized;
-}
-
 function resolveDesktopChatErrorNotice(raw: string, executionError: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -393,6 +388,25 @@ function releaseResourceLease(lease: string | undefined) {
     .catch(() => {});
 }
 
+function DesktopEnterMotionActive(props: {
+  keyframes: ReadonlyArray<{ opacity?: number; translateY?: number }>;
+  duration: number;
+  onAnimate?: () => void;
+  children?: JSX.Element;
+}) {
+  untracked(() => props.onAnimate?.());
+  const motion = createMotion({
+    enter: { keyframes: [...props.keyframes] },
+    duration: props.duration,
+    easing: 'easeOut',
+  });
+  effect(() => {
+    if (reduceMotion()) motion.reset();
+  });
+  cleanup(() => motion.stop());
+  return <View style={!reduceMotion() ? motion.style : undefined}>{props.children}</View>;
+}
+
 function DesktopEnterMotion(props: {
   animate: boolean;
   keyframes: ReadonlyArray<{ opacity?: number; translateY?: number }>;
@@ -400,20 +414,29 @@ function DesktopEnterMotion(props: {
   onAnimate?: () => void;
   children?: JSX.Element;
 }) {
-  if (props.animate) untracked(() => props.onAnimate?.());
-  const motion = createMotion(
-    props.animate && !untracked(reduceMotion)
-      ? { enter: { keyframes: [...props.keyframes] }, duration: props.duration, easing: 'easeOut' }
-      : undefined,
+  if (!props.animate || untracked(reduceMotion)) {
+    return <>{props.children}</>;
+  }
+  return (
+    <DesktopEnterMotionActive
+      keyframes={props.keyframes}
+      duration={props.duration}
+      onAnimate={props.onAnimate}
+    >
+      {props.children}
+    </DesktopEnterMotionActive>
   );
-  effect(() => {
-    if (reduceMotion()) motion.reset();
-  });
-  cleanup(() => motion.stop());
-  return <View style={props.animate && !reduceMotion() ? motion.style : undefined}>{props.children}</View>;
 }
 
-function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextPanel?: boolean; miniChat?: boolean; bottomInset?: number }) {
+function DesktopTranscriptSkeleton(props: {
+  assistantSurface?: boolean;
+  contextPanel?: boolean;
+  miniChat?: boolean;
+  bottomInset?: number;
+  maxWidth?: number;
+  paddingInline?: number;
+  rightReserve?: number;
+}) {
   const p = () => desktopPalette();
   const pulse = createMotion();
   effect(() => {
@@ -433,7 +456,7 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextP
       style={{
         flex: 1,
         alignItems: 'center',
-        paddingHorizontal: props.contextPanel ? 16 : 24,
+        paddingRight: props.rightReserve ?? 0,
         paddingTop: props.assistantSurface && !props.miniChat ? 112 : props.contextPanel ? 24 : 64,
         paddingBottom: props.bottomInset ?? 0,
       }}
@@ -442,7 +465,8 @@ function DesktopTranscriptSkeleton(props: { assistantSurface?: boolean; contextP
         style={{
           ...pulse.style,
           width: '100%',
-          maxWidth: props.assistantSurface ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth,
+          maxWidth: props.maxWidth ?? (props.assistantSurface ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth),
+          paddingHorizontal: props.paddingInline ?? (props.contextPanel ? 16 : 24),
           gap: 20,
         }}
       >
@@ -468,6 +492,7 @@ function DesktopContactCard(props: {
   current: () => boolean;
   fallbackDirectory: string;
 }) {
+  const { desktopOpenMainTab, desktopOpenSession, desktopState } = useDesktopWindowActions();
   const pending = signal(false);
 
   async function open() {
@@ -510,15 +535,10 @@ function DesktopContactCard(props: {
           desktopState.selectedAssistantId.set(text(bot.id));
           desktopOpenMainTab('assistant');
         } else if (card.cardType === 'schedule') {
-          let item = app
-            .tasks()
-            .find(entry => entry.projectId === card.projectID && record(entry.task).id === card.taskID);
-          if (!item && text(card.projectID)) {
-            const task = list(
-              record(await req(`/api/projects/${encodeURIComponent(text(card.projectID))}/scheduled-tasks`)).tasks,
-            ).find(entry => entry.id === card.taskID);
-            if (task) item = { projectId: text(card.projectID), task };
-          }
+          const identity = { projectId: typeof card.projectID === 'string' ? card.projectID : '', taskId: text(card.taskID) };
+          const item = typeof card.projectID === 'string' && identity.taskId
+            ? findScheduledTask(identity) ?? await fetchScheduledTask(req, identity)
+            : undefined;
           if (!valid()) return;
           if (!item) throw new Error(t('common.unavailable'));
           desktopState.creatingScheduleTask.set(false);
@@ -619,11 +639,54 @@ export type DesktopChatProps = {
 };
 
 export function DesktopChat(props: DesktopChatProps) {
+  const {
+    consumeDesktopFirstSendHandoff,
+    runInWindow,
+    desktopBumpRemoteCatalogSync,
+    desktopClearPendingComposerFocus,
+    desktopClearPendingFocusMessage,
+    desktopHasOpenModal,
+    desktopOpenBrowserTab,
+    desktopOpenContextTab,
+    desktopOpenFileDiff,
+    desktopOpenNewSession,
+    desktopOpenRightSidebar,
+    desktopOpenSession,
+    desktopOpenSettings,
+    desktopOpenSubagentTab,
+    desktopOpenTurnDiff,
+    desktopSetPromptNavigatorPanelOpen,
+    desktopShowToast,
+    desktopState,
+    desktopTogglePromptNavigatorPanel,
+  } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const session = props.target.kind === 'session';
   const assistantSurface = () => props.assistantSurface === true;
   const contextPanel = () => props.contextPanel === true;
-  const chatMaxWidth = () => (assistantSurface() ? ASSISTANT_CHAT_MAX_WIDTH : DESKTOP_GEOMETRY.chatMaxWidth);
+  const workStatusInline = computed(
+    () =>
+      session &&
+      !assistantSurface() &&
+      !props.miniChat &&
+      !contextPanel() &&
+      desktopWorkStatusFits(windowSize().width) &&
+      desktopState.workStatusPanelEnabled(),
+  );
+  const chatLayout = computed(() =>
+    resolveDesktopChatColumnLayout({
+      windowWidth: windowSize().width,
+      paddingPercent: nativeAppearance.current()?.padding,
+      wideChatLayout: nativeAppearance.current()?.wideChatLayoutEnabled === true,
+      assistantSurface: assistantSurface(),
+      contextPanel: contextPanel(),
+      miniChat: props.miniChat,
+      workStatusInline: workStatusInline(),
+    }),
+  );
+  const chatMaxWidth = () => chatLayout().maxWidth;
+  const chatPaddingInline = () => chatLayout().paddingInline;
+  const workStatusReserve = () => chatLayout().rightReserve;
   // The tall assistant identity header only exists in the main window; MiniChat floats a 48px header.
   const tallHeader = () => assistantSurface() && !props.miniChat;
   const resolvedContactBot = computed<Row>(
@@ -645,6 +708,7 @@ export function DesktopChat(props: DesktopChatProps) {
     : [];
 
   const desktopWindow = useDesktopWindowState();
+  const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(desktopWindow);
   const effectiveWindowId = props.windowId ?? desktopWindow.windowId;
   const initialFirstSend = session
     ? consumeDesktopWindowFirstSend(effectiveWindowId, props.target)
@@ -658,15 +722,20 @@ export function DesktopChat(props: DesktopChatProps) {
   const contactBranches = createContactCardBranches(lane.lane);
 
   const quoteKey = () => desktopConversationQuoteKey(props.target);
-  const conversationQuotes = () => (session ? desktopConversationQuotes(quoteKey()) : []);
+  const conversationQuotes = () => (session ? desktopConversationQuotes(quoteKey(), effectiveWindowId) : EMPTY_COMPOSER_QUOTES);
 
   let beforeOlderHistoryCommitRef: (() => Promise<(() => void) | undefined>) | undefined;
   let animateInboxDeliveryRef: ((item: Row) => void) | undefined;
+  let clearAdmittedDispatchQuotesRef: ((admitted: readonly string[]) => void) | undefined;
   const chat = createChat(props.target, {
     deviceChatPreferences,
     messageStreamTransport: () => nativeAppearance.current()?.messageStreamTransport ?? 'auto',
+    includeReasoning: nativeAppearance.showReasoningTraces,
     followUpBehavior: () => nativeAppearance.current()?.followUpBehavior ?? null,
-    onQuotesAdmitted: admitted => desktopClearAdmittedConversationQuotes(quoteKey(), admitted),
+    onQuotesAdmitted: admitted => {
+      desktopClearAdmittedConversationQuotes(quoteKey(), admitted, effectiveWindowId);
+      clearAdmittedDispatchQuotesRef?.(admitted);
+    },
     onGoalError: () => showActionToast(t('chat.goal.toast.actionFailed'), 'error'),
     onQueueError: kind => {
       if (!current() || !viewActive()) return;
@@ -719,7 +788,7 @@ export function DesktopChat(props: DesktopChatProps) {
     });
   });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
-  const statusCurrent = createActive(() => current() && chat.active() && viewActive());
+  const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
   const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
   const statusPopovers = createNativeChatStatusPopovers();
 
@@ -732,10 +801,8 @@ export function DesktopChat(props: DesktopChatProps) {
       !assistantSurface() && !props.miniChat && untracked(() => desktopState.contextPanelOpen())
         ? untracked(() => desktopState.contextPanelWidth())
         : 0;
-    const available = Math.max(240, winW - sidebarW - assistantW - rightW - (assistantSurface() ? 32 : 48));
-    const maxW = chatMaxWidth();
-    const clamped = Math.min(available, maxW);
-    return clamped >= maxW ? maxW : Math.round(clamped / COLUMN_WIDTH_BUCKET_PX) * COLUMN_WIDTH_BUCKET_PX;
+    const paneW = Math.max(240, winW - sidebarW - assistantW - rightW);
+    return quantizeDesktopChatContentWidth(paneW, untracked(chatLayout), COLUMN_WIDTH_BUCKET_PX);
   }
 
   const hostScope = computed(() => {
@@ -759,11 +826,35 @@ export function DesktopChat(props: DesktopChatProps) {
     historyPrimed: false,
     activityChoices: {} as Record<string, boolean>,
   });
+  const initialCatalogModels = (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[];
+  const initialPrefetchedSession = session && !remote ? peekPrefetchedSessionRecord(props.target) : null;
+  const initialModelInfo: DesktopModelInfo = (() => {
+    if (!initialPrefetchedSession) return { modelLabel: '', agentLabel: 'build' };
+    const model = record(initialPrefetchedSession.model);
+    const agent = text(initialPrefetchedSession.agent);
+    const providerId = text(model.providerID) || text(initialPrefetchedSession.providerID);
+    const modelId = text(model.id) || text(model.modelID) || text(initialPrefetchedSession.modelID);
+    const variant = text(model.variant) || text(initialPrefetchedSession.variant);
+    const usage = record(initialPrefetchedSession.contextUsage ?? initialPrefetchedSession.usage);
+    const catalogMatch = initialCatalogModels.find(m => (!providerId || m.providerID === providerId) && m.id === modelId);
+    const contextLimit =
+      typeof usage.contextLimit === 'number' && usage.contextLimit > 0
+        ? usage.contextLimit
+        : catalogMatch?.contextLimit ?? 200_000;
+    return {
+      modelLabel: resolveModelDisplayName(providerId || undefined, modelId || undefined, initialCatalogModels),
+      agentLabel: agent || 'build',
+      providerId: providerId || undefined,
+      modelId: modelId || undefined,
+      variant: variant || undefined,
+      contextLimit,
+    };
+  })();
   const [meta, setMeta] = createStore({
     primaryAgents: ['build', 'plan'] as string[],
-    catalogModels: (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[],
-    modelInfo: { modelLabel: '', agentLabel: 'build' } as DesktopModelInfo,
-    sessionRow: {} as Row,
+    catalogModels: initialCatalogModels,
+    modelInfo: initialModelInfo,
+    sessionRow: (initialPrefetchedSession ?? {}) as Row,
   });
 
   const toastTimer = createTimeout();
@@ -771,15 +862,23 @@ export function DesktopChat(props: DesktopChatProps) {
   const composerFocusTimer = createTimeout();
   const skeletonTimer = createTimeout();
   const revealFallbackTimer = createTimeout();
+  // Armed only by an explicit cycle, so session meta hydration never reveals the name.
+  const agentLabelTimer = createTimeout();
 
   const contentRevealMotion = createDesktopSessionEntranceMotion({
     animate: props.animateEntrance === true && !initialFirstSend,
     revealed: () => ui.listRevealed(),
     active: viewActive,
     transitionToken: props.transitionToken,
+    durationMs: 120,
+    offsetY: 6,
   });
 
-  const composerEntryMotion = createMotion({ initial: { translateY: 0 } });
+  let composerEntryMotion: ReturnType<typeof createMotion> | null = null;
+  const ensureComposerEntryMotion = () => {
+    if (!composerEntryMotion) composerEntryMotion = createMotion({ initial: { translateY: 0 } });
+    return composerEntryMotion;
+  };
   const composerEntryAnimating = signal(false);
   let composerCardRef: ViewRef | null = null;
   let composerEntryFrame: number | undefined;
@@ -812,9 +911,10 @@ export function DesktopChat(props: DesktopChatProps) {
             viewportHeight: viewport.height,
           });
           if (deltaY >= 0) return;
-          composerEntryMotion.translateY.set(deltaY);
+          const entryMotion = ensureComposerEntryMotion();
+          entryMotion.translateY.set(deltaY);
           composerEntryAnimating.set(true);
-          void composerEntryMotion
+          void entryMotion
             .play(
               {
                 keyframes: [
@@ -830,7 +930,7 @@ export function DesktopChat(props: DesktopChatProps) {
             .catch(() => {})
             .finally(() => {
               if (seq === composerEntrySeq && mounted()) {
-                composerEntryMotion.translateY.set(0);
+                entryMotion.translateY.set(0);
                 composerEntryAnimating.set(false);
               }
             });
@@ -856,8 +956,8 @@ export function DesktopChat(props: DesktopChatProps) {
         composerEntrySeq += 1;
         cancelComposerEntryFrame();
         pendingComposerOrigin = null;
-        composerEntryMotion.stop();
-        composerEntryMotion.translateY.set(0);
+        composerEntryMotion?.stop();
+        composerEntryMotion?.translateY.set(0);
         composerEntryAnimating.set(false);
       });
       return;
@@ -876,7 +976,7 @@ export function DesktopChat(props: DesktopChatProps) {
     composerEntrySeq += 1;
     cancelComposerEntryFrame();
     pendingComposerOrigin = null;
-    composerEntryMotion.stop();
+    composerEntryMotion?.stop();
     composerEntryAnimating.set(false);
     composerCardRef = null;
   });
@@ -955,9 +1055,16 @@ export function DesktopChat(props: DesktopChatProps) {
       ]),
     ),
     onOpenChat: target => {
-      if (current() && chat.active()) desktopOpenSession(scopedChatTarget(target));
+      try {
+        if (current() && chat.active()) desktopOpenSession(scopedChatTarget(target));
+      } finally {
+        setUi('forkStage', null);
+      }
     },
     onForkStage: stage => setUi('forkStage', stage),
+  });
+  effect(() => {
+    if (ui.forkStage() === 'opening' && !viewActive()) setUi('forkStage', null);
   });
   // Row actions offer Fork only when they can open the forked chat; MiniChat does not offer it.
   const rowHistory: typeof history = props.miniChat
@@ -1013,7 +1120,18 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   };
 
-  const turnModelName = createNativeTurnModelNames(() => !remote && current() && chat.active(), props.target.directory);
+  const turnModelName = createNativeTurnModelNames(
+    () => !remote && current() && chat.active(),
+    props.target.directory,
+    cachedCatalogProvidersFor(untracked(hostScope), props.target.directory) ?? [],
+    {
+      peek: () => cachedCatalogProvidersFor(untracked(hostScope), props.target.directory) ?? [],
+      remember: body => {
+        const scopeKey = untracked(hostScope);
+        if (scopeKey) cacheDesktopCatalog(scopeKey, props.target.directory, body);
+      },
+    },
+  );
 
   function turnHeader(row: NativeBodyRow) {
     const info = meta.modelInfo();
@@ -1027,10 +1145,12 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   // Real NSH transcript row grouping + virtualized list projection.
-  // Align local windowing to an authored-user turn boundary so we never slice a turn in half,
-  // and expand automatically via proactive top-lead scroll and short-viewport fill.
-  const INITIAL_TAIL_MESSAGES = 48;
-  const TAIL_WINDOW_STEP = 36;
+  // Align local windowing to an authored-user turn boundary so we never slice a turn in half.
+  // Start with the latest 3 turns (6 messages) so cold opens fill a typical desktop viewport
+  // without triggering post-reveal autofill bursts; short-turn viewports still auto-fill gently.
+  const INITIAL_TAIL_MESSAGES = 6;
+  const VIEWPORT_AUTOFILL_STEP = 6;
+  const TAIL_WINDOW_STEP = 24;
   const MAX_VIEWPORT_AUTOFILL_STEPS = 3;
   const scrollSnapshotKey = JSON.stringify([
     desktopWindow.windowId,
@@ -1060,10 +1180,20 @@ export function DesktopChat(props: DesktopChatProps) {
     session ? props.target.directory : undefined,
   );
   const submittedComposer = signal<{ id?: string; revision: number; text: string } | null>(null);
-  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[] } | null>(null);
+  const sendDispatch = signal<{ message: Message; draftRevision?: number; attachments: readonly Attachment[]; quotes?: readonly string[] } | null>(null);
+  clearAdmittedDispatchQuotesRef = admitted => {
+    const active = untracked(sendDispatch);
+    if (!active?.quotes?.length || admitted.length === 0) return;
+    const admittedSet = new Set(admitted);
+    const remaining = active.quotes.filter(q => !admittedSet.has(q));
+    if (remaining.length !== active.quotes.length) {
+      sendDispatch.set({ ...active, quotes: remaining.length > 0 ? remaining : undefined });
+    }
+  };
   const heldQueueSource = signal<{ item: Row; index: number } | null>(null);
   const queueFlightSources = new Map<string, { view: ViewRef; list: () => ViewRef | null }>();
   let composerAttachmentStrip: ViewRef | null = null;
+  let composerQuoteStrip: ViewRef | null = null;
   let dispatchTimeout: ReturnType<typeof setTimeout> | undefined;
   let listViewportHeight = 0;
 
@@ -1184,6 +1314,17 @@ export function DesktopChat(props: DesktopChatProps) {
     const submitted = chat.pendingInboxAdmission()?.payload.files ?? sendDispatch()?.attachments;
     return submitted?.length ? attachments.filter(f => !submitted.some(s => sameAttachment(s, f))) : attachments;
   });
+  const displayedQuotes = computed(() => {
+    const quotes = conversationQuotes();
+    const submitted = chat.pendingInboxAdmission()?.quotes ?? sendDispatch()?.quotes;
+    if (!submitted?.length || quotes.length === 0) return quotes;
+    if (quotes.length === submitted.length && quotes.every((q, i) => q === submitted[i])) {
+      return EMPTY_COMPOSER_QUOTES;
+    }
+    const submittedSet = new Set(submitted);
+    const remaining = quotes.filter(q => !submittedSet.has(q));
+    return remaining.length === quotes.length ? quotes : remaining;
+  });
   const windowedStartIndex = computed(() =>
     resolveDesktopWindowedStartIndex(rawMessages(), visibleTailCount(), session),
   );
@@ -1288,12 +1429,34 @@ export function DesktopChat(props: DesktopChatProps) {
     }
     return next;
   });
+  // Defer secondary peripheral rails (PromptNavigator + WorkStatus inline body) by one animation frame
+  // after listRevealed so they never contend with Frame 0 of the transcript reveal transition.
+  const postRevealReady = signal(Boolean(initialFirstSend));
+  let postRevealRaf: number | undefined;
+  effect(() => {
+    if (!ui.listRevealed() || untracked(postRevealReady)) return;
+    if (untracked(reduceMotion) || typeof requestAnimationFrame !== 'function') {
+      postRevealReady.set(true);
+      return;
+    }
+    if (postRevealRaf !== undefined) return;
+    postRevealRaf = requestAnimationFrame(() => {
+      postRevealRaf = undefined;
+      if (mounted()) postRevealReady.set(true);
+    });
+  });
+  cleanup(() => {
+    if (postRevealRaf !== undefined) {
+      cancelAnimationFrame(postRevealRaf);
+      postRevealRaf = undefined;
+    }
+  });
   const showPromptNavigator = computed(
     () =>
       promptNavigatorAvailable() &&
       !openingHistory() &&
       !coldHistoryError() &&
-      ui.listRevealed() &&
+      postRevealReady() &&
       promptNavigatorModel().entries.length >= 2,
   );
   const sessionGallery = createSessionMediaGallery({
@@ -1347,6 +1510,25 @@ export function DesktopChat(props: DesktopChatProps) {
       desktopSetPromptNavigatorPanelOpen(false);
     }
   });
+  effect(() => {
+    if (!viewActive()) return;
+    const width = ui.viewportWidth();
+    if (!(width > 0)) return;
+    const layout = chatLayout();
+    const maxContent = Math.max(0, layout.maxWidth - layout.paddingInline * 2);
+    const prev = untracked(ui.columnWidth);
+    if (prev === undefined) {
+      untracked(() => setUi('columnWidth', resolveDesktopChatContentWidth(width, layout)));
+      return;
+    }
+    const quantized = quantizeDesktopChatContentWidth(width, layout, COLUMN_WIDTH_BUCKET_PX);
+    if (Math.abs(quantized - prev) >= COLUMN_WIDTH_BUCKET_PX || (quantized === maxContent && prev !== maxContent)) {
+      untracked(() => {
+        setUi('columnWidth', quantized);
+        if (scroll.following() && ui.listRevealed()) scroll.pinImmediately();
+      });
+    }
+  });
   beforeOlderHistoryCommitRef = async () => {
     const release = await scroll.holdReadingPosition();
     const prevAll = untracked(rawMessages);
@@ -1382,7 +1564,7 @@ export function DesktopChat(props: DesktopChatProps) {
     scroll.dispose();
   });
 
-  async function loadOlderMessages(automatic = false) {
+  async function loadOlderMessages(automatic = false, step = TAIL_WINDOW_STEP) {
     if (untracked(hasLocalPrefix)) {
       if (untracked(expandingLocalPrefix)) return;
       expandingLocalPrefix.set(true);
@@ -1397,7 +1579,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 all,
                 start,
                 untracked(visibleTailCount),
-                TAIL_WINDOW_STEP,
+                step,
                 session,
               ),
             );
@@ -1432,7 +1614,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (viewportAutofillSteps >= MAX_VIEWPORT_AUTOFILL_STEPS) return;
     if (metrics.viewportHeight > 0 && metrics.contentHeight <= metrics.viewportHeight + 80) {
       viewportAutofillSteps += 1;
-      untracked(() => { void loadOlderMessages(true); });
+      untracked(() => { void loadOlderMessages(true, VIEWPORT_AUTOFILL_STEP); });
     }
   });
 
@@ -1754,11 +1936,17 @@ export function DesktopChat(props: DesktopChatProps) {
     () => chat.busy() || chat.sending() || (chat.streamingMessageIDs?.().size ?? 0) > 0,
   );
 
+  // Idle historical sessions never stream or grow rows until the user sends or a live turn starts.
+  // Deferring reply-motion registration until live activity engages avoids 20+ native AnimatedValues
+  // and per-row onLayout subscriptions on every cold historical session switch.
+  const replyMotionEngaged = signal(!session || untracked(isStreaming));
+
   const replyMotion = createSessionReplyMotion(
-    () => scroll.following() && ui.listRevealed() && statusCurrent() && lifecycle() !== 'background',
+    () => replyMotionEngaged() && scroll.following() && ui.listRevealed() && statusCurrent() && lifecycle() !== 'background',
     historyList.indexOf,
     scroll.viewport,
-    session ? () => !scroll.following() && ui.listRevealed() && statusCurrent() : undefined,
+    session ? () => replyMotionEngaged() && !scroll.following() && ui.listRevealed() && statusCurrent() : undefined,
+    () => replyMotionEngaged() && mounted() && ui.listRevealed() && lifecycle() !== 'background',
   );
 
   const readTranscriptMetrics = (): TranscriptViewport | null =>
@@ -1774,6 +1962,12 @@ export function DesktopChat(props: DesktopChatProps) {
     readTranscriptMetrics,
     () => 0,
   );
+
+  effect(() => {
+    if (!untracked(replyMotionEngaged) && (isStreaming() || sendFlight.pending())) {
+      replyMotionEngaged.set(true);
+    }
+  });
   const submittedText = () =>
     sendFlight.composerSnapshot(chat.draft(), displayingSubmittedDraft(), submittedComposer());
   const userSendState = (id: string): 'sending' | 'failed' | undefined =>
@@ -1855,6 +2049,10 @@ export function DesktopChat(props: DesktopChatProps) {
           : undefined,
         onSettled: result => {
           firstSendPending.set(false);
+          // The new remote session is not in the Hub catalog until the first turn lands; refresh the sidebar.
+          if (props.target.remote && (result.kind === 'sent' || result.kind === 'already-cleared')) {
+            desktopBumpRemoteCatalogSync();
+          }
           if (!mounted() || !current()) return;
           if (sendDispatch()?.message.id !== initialFirstSend.messageID) return;
           if (result.kind === 'sent' || result.kind === 'already-cleared') {
@@ -1944,6 +2142,7 @@ export function DesktopChat(props: DesktopChatProps) {
         message,
         draftRevision: draftShown ? chat.draftRevision() : undefined,
         attachments: pending.files,
+        ...(pending.quotes?.length ? { quotes: pending.quotes } : {}),
       });
     });
   });
@@ -2125,6 +2324,7 @@ export function DesktopChat(props: DesktopChatProps) {
     }
   });
 
+  let forceSessionMetaRead = false;
   const sessionMetaQuery = createQuery<DesktopSessionMetaSnapshot>({
     active: () => mounted() && viewActive(),
     remote: props.target.remote,
@@ -2145,20 +2345,30 @@ export function DesktopChat(props: DesktopChatProps) {
           },
         }
       : undefined,
-    queryFn: async ({ request, signal, current: queryCurrent }) => {
+    queryFn: async ({ request, signal, current: queryCurrent, previous }) => {
       const sessionId = props.target.id;
       const dir = props.target.directory;
       const scopeKey = untracked(hostScope);
+      const forceFresh = forceSessionMetaRead;
+      forceSessionMetaRead = false;
       const cachedCatalog = scopeKey ? cachedCatalogFor(scopeKey, dir) : undefined;
-      const cachedHasVariants = Boolean(cachedCatalog?.some(m => m.variants.length > 0));
       if (cachedCatalog && cachedCatalog.length > 0 && untracked(meta.catalogModels).length === 0) {
         setMeta('catalogModels', cachedCatalog);
       }
+      const cachedAgents = scopeKey ? cachedPrimaryAgentsFor(scopeKey, dir) : undefined;
+      if (cachedAgents && cachedAgents.length > 0 && untracked(meta.primaryAgents).length === 0) {
+        setMeta('primaryAgents', cachedAgents);
+      }
 
       const [sessionRes, agentsRes, catalogRes] = await Promise.allSettled([
-        request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
-        request(`/api/agent?${query(dir)}`),
-        cachedCatalog && cachedCatalog.length > 0 && cachedHasVariants
+        // Only the first load may share history's recent record; a refetch must not roll back a newer selection.
+        !forceFresh && !previous && chat.readSessionRecord
+          ? chat.readSessionRecord(5_000).catch(() => request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`))
+          : request(`/api/session/${encodeURIComponent(sessionId)}?${query(dir)}`),
+        cachedAgents && cachedAgents.length > 0
+          ? Promise.resolve(null)
+          : request(`/api/agent?${query(dir)}`),
+        cachedCatalog && cachedCatalog.length > 0
           ? Promise.resolve(null)
           : request(`/api/config/catalog/providers?${query(dir)}`),
       ]);
@@ -2175,8 +2385,8 @@ export function DesktopChat(props: DesktopChatProps) {
           parsedCatalog = nextCatalog;
         }
       }
-      let primaryAgents: string[] | undefined;
-      if (agentsRes.status === 'fulfilled') {
+      let primaryAgents: string[] | undefined = cachedAgents && cachedAgents.length > 0 ? cachedAgents : undefined;
+      if (agentsRes.status === 'fulfilled' && agentsRes.value !== null) {
         const rawAgents = unwrap(agentsRes.value);
         if (Array.isArray(rawAgents)) {
           const names = [
@@ -2192,7 +2402,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 .filter(Boolean),
             ),
           ];
-          if (names.length > 0) primaryAgents = names;
+          if (names.length > 0) primaryAgents = cachePrimaryAgents(scopeKey, dir, names);
         }
       }
       if (sessionRes.status !== 'fulfilled') {
@@ -2245,13 +2455,13 @@ export function DesktopChat(props: DesktopChatProps) {
             }
           : undefined;
 
-      return {
+      return shake({
         session: data,
         modelInfo,
-        ...(primaryAgents ? { primaryAgents } : {}),
+        primaryAgents: primaryAgents || undefined,
         ...(parsedCatalog ? { catalogModels: parsedCatalog } : models.length > 0 ? { catalogModels: models } : {}),
-        ...(contextUsage ? { contextUsage } : {}),
-      };
+        contextUsage: contextUsage || undefined,
+      });
     },
   });
 
@@ -2292,6 +2502,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const refreshSessionMeta = async (): Promise<boolean> => {
+    forceSessionMetaRead = true;
     const result = await sessionMetaQuery.refetch(true);
     return result !== undefined;
   };
@@ -2465,7 +2676,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!next) return;
     const known = untracked(meta.catalogModels).find(m => m.providerID === next.providerID && m.id === next.modelID);
     const variant = next.variant && known?.variants.includes(next.variant) ? next.variant : undefined;
-    const ref = { providerID: next.providerID, modelID: next.modelID, ...(variant ? { variant } : {}) };
+    const ref = shake({ providerID: next.providerID, modelID: next.modelID, variant: variant || undefined });
     await favoriteModelMutation.mutateAsync(ref).then(
       () => activeLane.request('/api/config/settings', 'PUT', preferenceUpdate(preferences, 'recent', ref)),
     ).catch(() => {});
@@ -2479,6 +2690,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const idx = agents.indexOf(currentAgent);
     const nextAgent = agents[((idx >= 0 ? idx : 0) + dir + agents.length) % agents.length];
     if (!nextAgent || nextAgent === currentAgent) return;
+    agentLabelTimer.schedule(() => {}, AGENT_CYCLE_LABEL_HOLD_MS);
     await agentMutation.mutateAsync(nextAgent);
   }
 
@@ -2616,8 +2828,7 @@ export function DesktopChat(props: DesktopChatProps) {
     cleanup(
       subscribeDesktopShortcutCommand((cmd, targetWindowId) => {
         if (!mounted() || !chat.active()) return;
-        // MiniChat only takes commands addressed to it; main-window broadcasts carry no target.
-        if (props.miniChat ? targetWindowId !== effectiveWindowId : targetWindowId && targetWindowId !== effectiveWindowId) return;
+        if (targetWindowId !== effectiveWindowId) return;
         const isAssistant = assistantSurface();
         if (!props.miniChat && desktopState.activeMainTab() !== (isAssistant ? 'assistant' : 'chat')) return;
 
@@ -2654,6 +2865,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let dispatchChatMessageRef: ((sendOpts?: SendOptions) => Promise<boolean>) | null = null;
   const assistantInputFocused = signal(false);
   effect(() => {
+    if (!desktopWindowAcceptsKeys()) return;
     if (
       !assistantSurface() ||
       readOnlyPrompt() ||
@@ -2677,14 +2889,22 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   });
 
+  const hostWindowFocused = () =>
+    props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
+  const nextPrompt = createNextPrompt(chat, props.target, (): boolean =>
+    session && current() && viewActive() && hostWindowFocused() && !readOnlyPrompt() && !displayingSubmittedDraft() && !conversationQuotes().length &&
+    !dictation.active() && !composer.composing() && !composer.isShellMode() && !chat.historyBusy());
   const composer = createDesktopComposerController({
+    nextPrompt,
     enabled: () => !assistantSurface() && !readOnlyPrompt(),
     keymapScope: props.miniChat === true || effectiveWindowId !== 'main' ? 'window' : undefined,
     trackFocus: true,
+    focusedComposerHasSelection: desktopLeaderKey.focusedComposerHasSelection,
     keyboardActive: () =>
       current() &&
       chat.active() &&
       viewActive() &&
+      desktopWindowAcceptsKeys() &&
       (props.miniChat || !desktopHasOpenModal()) &&
       ui.pickerOpen() === null &&
       !ui.goalPanelOpen() &&
@@ -2776,12 +2996,12 @@ export function DesktopChat(props: DesktopChatProps) {
                 showActionToast(t('common.unavailable'), 'error');
                 return false;
               }
-              desktopOpenBtw({
+              runInWindow(() => desktopOpenBtw({
                 sessionId: props.target.id,
                 directory: props.target.directory,
                 ...(intent.argument ? { question: intent.argument } : {}),
                 model: untracked(btwModelBadge),
-              });
+              }));
               return true;
             },
           }
@@ -2801,7 +3021,7 @@ export function DesktopChat(props: DesktopChatProps) {
       !readOnlyPrompt() &&
       (displayedDraft().trim().length > 0 ||
         displayedAttachments().length > 0 ||
-        (!composer.isShellMode() && conversationQuotes().length > 0)) &&
+        (!composer.isShellMode() && displayedQuotes().length > 0)) &&
       !chat.sending(),
   );
 
@@ -2820,8 +3040,6 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   cleanup(() => abortEscape.clear());
 
-  const hostWindowFocused = () =>
-    props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
   const composerHasFocus = () =>
     assistantSurface() ? assistantInputFocused() : composer.inputFocused();
   const escapeOverlayBlocking = computed(() => {
@@ -2873,6 +3091,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
+    if (!desktopWindowAcceptsKeys()) return;
     if (!canHandleEscape()) return;
     const abortable = canAbortRun();
     const focused = composerHasFocus();
@@ -2921,6 +3140,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   const textSelection = createDesktopTextSelectionController({
+    windowId: effectiveWindowId,
     allowed: () =>
       session &&
       !assistantSurface() &&
@@ -2932,16 +3152,16 @@ export function DesktopChat(props: DesktopChatProps) {
     canAddToChat: () => !readOnlyPrompt() && !chat.sending(),
     canAddToSideChat: () => !remote && desktopCanOpenBtw(props.target),
     onAddToChat: markdown => {
-      desktopAddConversationQuote(markdown, props.target, { focusComposer: false });
+      desktopAddConversationQuote(markdown, props.target, { windowId: effectiveWindowId, focusComposer: false });
       focusComposerNow();
     },
     onAddToSideChat: markdown => {
-      desktopOpenBtw({
+      runInWindow(() => desktopOpenBtw({
         sessionId: props.target.id,
         directory: props.target.directory,
         quote: markdown,
         model: untracked(btwModelBadge),
-      });
+      }));
     },
   });
 
@@ -3005,7 +3225,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   function openAssistantFilePreview(filePath: string, directory: string) {
-    const resolved = resolveDesktopPath(filePath, directory);
+    const resolved = resolveResourcePath(filePath, directory);
     const title = nameOf(resolved) || resolved;
     if (isDesktopSystemOpenPath(resolved)) {
       previewAbort?.abort();
@@ -3042,7 +3262,7 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   function openDesktopFile(filePath: string, directory: string) {
-    const resolved = resolveDesktopPath(filePath, directory);
+    const resolved = resolveResourcePath(filePath, directory);
     if (assistantSurface()) {
       openAssistantFilePreview(resolved, directory);
       return;
@@ -3178,13 +3398,23 @@ export function DesktopChat(props: DesktopChatProps) {
   function openDesktopMarkdownLink(href: string) {
     const activeLane = lane.lane();
     if (!activeLane?.scope || !statusCurrent()) return;
+    const loopback = parseLoopbackHttpUrl(href);
+    if (loopback) {
+      desktopOpenBrowserTab(
+        props.target.directory,
+        t('contextPanel.mode.browser'),
+        loopback.href,
+        props.target.remote,
+      );
+      return;
+    }
     const link = nativeMarkdownLink(href, props.target, activeLane.scope.hostID, app.connection()?.url);
     if (!link) return;
     if (link.kind === 'image') {
       if (sessionGallery.openLink(href, 'image')) return;
     } else if (link.kind === 'publicMedia' || link.kind === 'inlineMedia' || link.kind === 'remoteMedia') {
       const kind = resourceKind(link.name, link.kind === 'remoteMedia' ? '' : link.mime);
-      if (kind === 'video' && sessionGallery.openLink(href, 'video')) return;
+      if ((kind === 'video' || kind === 'audio') && sessionGallery.openLink(href, kind)) return;
       if (link.kind === 'publicMedia') void openUrl(link.url).catch(() => {});
       return;
     } else if (link.kind === 'file') {
@@ -3204,7 +3434,7 @@ export function DesktopChat(props: DesktopChatProps) {
       openDesktopFile(source.path, props.target.directory);
       return;
     }
-    if (nativeAttachmentVideo(file) || nativeAttachmentImage(file)) {
+    if (nativeAttachmentVideo(file) || nativeAttachmentAudio(file) || nativeAttachmentImage(file)) {
       if (sessionGallery.openFile(file)) return;
     }
     if (assistantSurface()) {
@@ -3245,7 +3475,19 @@ export function DesktopChat(props: DesktopChatProps) {
     }
 
     if (source.kind === 'file') openDesktopFile(source.path, props.target.directory);
-    else if (source.kind === 'direct' && /^https?:/.test(source.src)) void openUrl(source.src).catch(() => {});
+    else if (source.kind === 'direct' && /^https?:/.test(source.src)) {
+      const loopback = parseLoopbackHttpUrl(source.src);
+      if (loopback) {
+        desktopOpenBrowserTab(
+          props.target.directory,
+          t('contextPanel.mode.browser'),
+          loopback.href,
+          props.target.remote,
+        );
+      } else {
+        void openUrl(source.src).catch(() => {});
+      }
+    }
   }
 
   async function revertTurnChanges(messageID: string, stillVisible: () => boolean) {
@@ -3376,7 +3618,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     selection: composerSelection ?? { start: currentDraft.length, end: currentDraft.length },
                   },
                   plan.textToInsert,
-                  { sessions: remote ? undefined : untracked(app.sessions), includeIconSlot: false },
+                  { sessions: remote ? undefined : untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
                 )
               : null;
           if (pastedChips && chat.applyPastedContent(pastedChips)) {
@@ -3466,8 +3708,9 @@ export function DesktopChat(props: DesktopChatProps) {
     const activeLane = lane.lane();
     if (readOnlyPrompt() || !activeLane?.current()) return false;
     const isShell = sendOpts?.inputMode === 'shell';
-    const quotes = session && !isShell && !displayedDraft().trimStart().startsWith('/')
-      ? untracked(conversationQuotes)
+    const sourceDraft = displayedDraft();
+    const quotes = session && !isShell && !sourceDraft.trimStart().startsWith('/')
+      ? [...untracked(displayedQuotes)]
       : [];
 
     const sourceRevision = chat.draftRevision();
@@ -3475,6 +3718,10 @@ export function DesktopChat(props: DesktopChatProps) {
     const attachmentSource =
       !isShell && sourceAttachments.length
         ? composerAttachmentStrip?.measure().catch(() => null)
+        : undefined;
+    const quoteSource =
+      !isShell && quotes.length > 0 && !sourceDraft.trim() && sourceAttachments.length === 0
+        ? composerQuoteStrip?.measure().catch(() => null)
         : undefined;
     // Measured while the draft still shows: once it is hidden the editor shrinks to one line.
     const editorSource = !isShell ? composerInputRef?.measure().catch(() => null) : undefined;
@@ -3492,23 +3739,29 @@ export function DesktopChat(props: DesktopChatProps) {
       if (!message) return;
       presentedID = messageID;
       clearTimeout(dispatchTimeout);
-      const media = files.length > 0 || quotes.length > 0;
+      const media = files.length > 0;
       const isCurrentDraft = draftRevision === chat.draftRevision();
+      const fallbackSource =
+        editorSource ??
+        (isCurrentDraft ? composerInputRef?.measure().catch(() => null) : undefined);
+      const primarySource = files.length > 0 ? attachmentSource : quoteSource;
       const source =
         draftRevision === sourceRevision
-          ? ((files.length > 0 ? attachmentSource : undefined) ??
-            editorSource ??
-            (isCurrentDraft ? composerInputRef?.measure().catch(() => null) : undefined))
+          ? primarySource && fallbackSource
+            ? primarySource.then(rect => (rect && rect.bounds.size.height > 0 ? rect : fallbackSource))
+            : (primarySource ?? fallbackSource)
           : undefined;
       const wasFollowing = untracked(scroll.following);
-      if (!wasFollowing) scroll.resumeFollowing({ animated: true });
       batch(() => {
+        // Send request fires immediately; when detached in older history, snap straight to the
+        // bottom (animated: false) instead of a slow 300ms+ animated crawl so takeoff happens immediately.
         if (source) {
           sendFlight.begin(messageID, source, {
             sourceInset: media ? 0 : assistantSurface() ? 5 : 0,
-            reserveRow: wasFollowing,
+            reserveRow: true,
             media,
             followToEnd: true,
+            fromDetached: !wasFollowing,
             duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS,
           });
         }
@@ -3522,8 +3775,10 @@ export function DesktopChat(props: DesktopChatProps) {
           message,
           draftRevision,
           attachments: files.length ? sourceAttachments : [],
+          ...(quotes.length > 0 ? { quotes } : {}),
         });
       });
+      if (!wasFollowing) scroll.pinImmediately();
     };
 
     if (isShell) scroll.pinImmediately();
@@ -3543,9 +3798,9 @@ export function DesktopChat(props: DesktopChatProps) {
           )
       : basePrepare;
 
-    const ok = Boolean(await chat.send({
+    const ok = Boolean(await chat.send(shake({
       ...sendOpts,
-      ...(prepare ? { prepare } : {}),
+      prepare: prepare || undefined,
       ...(quotes.length > 0 ? { quotes } : {}),
       onDraftCaptured: (revision, value, queuing) => {
         capturedRevision = revision;
@@ -3561,7 +3816,8 @@ export function DesktopChat(props: DesktopChatProps) {
                 if (i.delivery === 'steer') stage(i.id, i.text, i.draftRevision, i.files);
               },
             }),
-    }));
+    })));
+    if (ok && props.target.remote) desktopBumpRemoteCatalogSync();
     const held = submittedComposer();
     if (held && !held.id && held.revision === capturedRevision) submittedComposer.set(null);
     if (!activeLane.current()) return ok;
@@ -3580,12 +3836,12 @@ export function DesktopChat(props: DesktopChatProps) {
     const activeLane = lane.lane();
     if (readOnlyPrompt() || !activeLane?.current()) return;
     if (failedSend()) {
-      if (!displayedDraft().trim() && !displayedAttachments().length) retryFailedSend();
+      if (!displayedDraft().trim() && !displayedAttachments().length && !displayedQuotes().length) retryFailedSend();
       else showActionToast(t('chat.chatInput.toast.resendFailedFirst'), 'info');
       return;
     }
     const trimmed = displayedDraft().trim();
-    const quotes = session && !composer.isShellMode() ? untracked(conversationQuotes) : [];
+    const quotes = session && !composer.isShellMode() ? untracked(displayedQuotes) : [];
     if (!trimmed && displayedAttachments().length === 0 && quotes.length === 0) return;
     if (assistantSurface()) {
       await dispatchChatMessage();
@@ -3623,7 +3879,6 @@ export function DesktopChat(props: DesktopChatProps) {
     contentTestID: string;
     trigger: JSX.Element;
   }) {
-    let focusSearch: (() => void) | null = null;
     const mountedPicker = signal(false);
     effect(() => {
       if (ui.pickerOpen() === pProps.kind && !untracked(mountedPicker)) {
@@ -3639,9 +3894,6 @@ export function DesktopChat(props: DesktopChatProps) {
         margin={12}
         closeOnEscape
         closeOnPressOutside
-        onOpen={() => {
-          focusSearch?.();
-        }}
         onOpenChange={e => {
           if (e.open) openPicker(pProps.kind);
           else closePicker(e.reason !== 'pressOutside' && e.reason !== 'backdropPress');
@@ -3677,10 +3929,6 @@ export function DesktopChat(props: DesktopChatProps) {
                 loading: () => sessionMetaQuery.isLoading(),
                 reload: refreshSessionMeta,
                 onSaved: applySavedSessionSelection,
-              }}
-              focusSearchRef={fn => {
-                focusSearch = fn;
-                if (fn && untracked(ui.pickerOpen) === pProps.kind) fn();
               }}
               onCycleAgent={dir => cycleAgent(dir)}
               onDone={() => {
@@ -3728,7 +3976,8 @@ export function DesktopChat(props: DesktopChatProps) {
     marginBottom?: number;
   }) {
     const hovered = signal(false);
-    const wake = createMotion();
+    let wake: ReturnType<typeof createMotion> | null = null;
+    const wakeStyle = signal<ReturnType<typeof createMotion>['style'] | undefined>(undefined);
     let wasReady = untracked(canSendNow);
     effect(() => {
       const ready = canSendNow();
@@ -3736,6 +3985,10 @@ export function DesktopChat(props: DesktopChatProps) {
       const woke = ready && !wasReady;
       wasReady = ready;
       if (!woke || reduceMotion()) return;
+      if (!wake) {
+        wake = createMotion();
+        wakeStyle.set(wake.style);
+      }
       void wake.play(
         {
           keyframes: [
@@ -3747,12 +4000,30 @@ export function DesktopChat(props: DesktopChatProps) {
         { duration: 260, easing: 'easeOut' },
       );
     });
-    cleanup(() => wake.stop());
+    cleanup(() => wake?.stop());
+    const playLaunchKick = () => {
+      if (reduceMotion()) return;
+      if (!wake) {
+        wake = createMotion();
+        wakeStyle.set(wake.style);
+      }
+      void wake.play(
+        {
+          keyframes: [
+            { scale: 1, translateY: 0 },
+            { scale: 0.9, translateY: -2.5, offset: 0.35 },
+            { scale: 1.04, translateY: 0.5, offset: 0.72 },
+            { scale: 1, translateY: 0 },
+          ],
+        },
+        { duration: 200, easing: 'easeOut' },
+      );
+    };
     const sendLoading = () => chat.sending() && !sendDispatch() && !chat.pendingInboxAdmission();
     return (
       <View
         style={{
-          ...wake.style,
+          ...(wakeStyle() ?? {}),
           width: bProps.size,
           height: bProps.size,
           flexShrink: 0,
@@ -3777,7 +4048,7 @@ export function DesktopChat(props: DesktopChatProps) {
           }}
           hoverStyle={canSendNow() ? desktopSendButtonHoverStyle() : undefined}
           activeStyle={canSendNow() ? DESKTOP_SEND_ACTIVE_STYLE : undefined}
-          onPress={() => { void handleSubmit(); }}
+          onPress={() => { playLaunchKick(); void handleSubmit(); }}
         >
           <If
             when={sendLoading()}
@@ -3867,27 +4138,38 @@ export function DesktopChat(props: DesktopChatProps) {
           if (height > 0 && Math.abs(height - untracked(ui.viewportHeight)) > 1) {
             setUi('viewportHeight', height);
           }
-          if (!(width > 0)) return;
-          if (Math.abs(width - untracked(ui.viewportWidth)) > 1) {
+          if (width > 0 && Math.abs(width - untracked(ui.viewportWidth)) > 1) {
             setUi('viewportWidth', width);
-          }
-          const maxW = chatMaxWidth();
-          const clamped = Math.min(width, maxW);
-          const prev = untracked(ui.columnWidth);
-          if (prev === undefined) {
-            setUi('columnWidth', clamped);
-            return;
-          }
-          const quantized =
-            clamped >= maxW ? maxW : Math.round(clamped / COLUMN_WIDTH_BUCKET_PX) * COLUMN_WIDTH_BUCKET_PX;
-          if (Math.abs(quantized - prev) >= COLUMN_WIDTH_BUCKET_PX || (quantized === maxW && prev !== maxW)) {
-            setUi('columnWidth', quantized);
-            if (untracked(scroll.following) && untracked(ui.listRevealed)) scroll.pinImmediately();
           }
         }}
       >
         <If when={openingHistory() && ui.skeletonDelayReady()}>
-          <DesktopTranscriptSkeleton assistantSurface={assistantSurface()} contextPanel={contextPanel()} miniChat={props.miniChat} bottomInset={ui.composerHeight()} />
+          <If
+            when={remote && !assistantSurface()}
+            else={() => (
+              <DesktopTranscriptSkeleton
+                assistantSurface={assistantSurface()}
+                contextPanel={contextPanel()}
+                miniChat={props.miniChat}
+                bottomInset={ui.composerHeight()}
+                maxWidth={chatMaxWidth()}
+                paddingInline={chatPaddingInline()}
+                rightReserve={workStatusReserve()}
+              />
+            )}
+          >
+            <DesktopConnectingState
+              overlay
+              testID="desktop-chat-opening-connecting-state"
+              bottomInset={ui.composerHeight()}
+              rightReserve={workStatusReserve()}
+              title={
+                props.target.remoteProject?.hostLabel
+                  ? t('desktopHostSwitcher.startup.connectingTo', { host: props.target.remoteProject.hostLabel })
+                  : t('remoteProjects.state.connecting')
+              }
+            />
+          </If>
         </If>
 
         <If when={coldHistoryError()}>
@@ -3897,7 +4179,8 @@ export function DesktopChat(props: DesktopChatProps) {
               flex: 1,
               alignItems: 'center',
               justifyContent: 'center',
-              paddingHorizontal: contextPanel() ? 16 : 24,
+              paddingLeft: chatPaddingInline(),
+              paddingRight: chatPaddingInline() + workStatusReserve(),
               paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
               paddingBottom: ui.composerHeight(),
               gap: 10,
@@ -4027,21 +4310,28 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                        paddingRight: workStatusReserve(),
                         paddingTop: tallHeader() ? 120 : contextPanel() ? 16 : 64,
                       }}
                     >
-                      <View style={{ width: '100%', maxWidth: chatMaxWidth() }} />
+                      <View style={{ width: '100%', maxWidth: chatMaxWidth(), paddingHorizontal: chatPaddingInline() }} />
                     </View>
                   )}
                   footer={() => (
                     <View
                       style={{
                         alignItems: 'center',
-                        paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                        paddingRight: workStatusReserve(),
                       }}
                     >
-                      <View style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center' }}>
+                      <View
+                        style={{
+                          width: '100%',
+                          maxWidth: chatMaxWidth(),
+                          paddingHorizontal: chatPaddingInline(),
+                          alignSelf: 'center',
+                        }}
+                      >
                         <If when={session}>
                           <SessionReplyMotionTail
                             motion={replyMotion}
@@ -4050,8 +4340,13 @@ export function DesktopChat(props: DesktopChatProps) {
                           >
                             <If when={!!pendingTailHeader() || (statusInListFooter() && statusBelowRows())}>
                               <View
-                                style={{ opacity: sendFlight.pending() ? 0 : undefined }}
-                                accessibilityElementsHidden={!!sendFlight.pending()}
+                                style={{
+                                  opacity: sendFlight.hidesPostFlightChrome() ? 0 : 1,
+                                  ...(sendFlight.hidesPostFlightChrome() || reduceMotion()
+                                    ? {}
+                                    : { transitionProperty: 'opacity', transitionDuration: '180ms' as const, transitionTimingFunction: 'ease-out' }),
+                                }}
+                                accessibilityElementsHidden={sendFlight.hidesPostFlightChrome()}
                               >
                                 <If when={pendingTailHeader()}>
                                   {row => (
@@ -4065,7 +4360,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                 <If when={statusInListFooter()}>
                                   <NativeSessionReplyStatus
                                     presentation={replyStatusPresentation!}
-                                    current={statusCurrent}
+                                    current={() => statusCurrent() && !sendFlight.hidesPostFlightChrome()}
                                     abortPrompt={showTranscriptAbortPrompt}
                                   />
                                 </If>
@@ -4085,7 +4380,18 @@ export function DesktopChat(props: DesktopChatProps) {
                           </SessionReplyMotionTail>
                         </If>
                         <View style={{ paddingTop: 8 }}>
-                          <BlockingRequests chat={chat} />
+                          <BlockingRequests
+                            chat={chat}
+                            delegation={session && !remote}
+                            onNotice={m => {
+                              if (current() && viewActive()) {
+                                showActionToast(
+                                  m.title,
+                                  m.kind === 'error' ? 'error' : m.kind === 'success' ? 'success' : 'info',
+                                );
+                              }
+                            }}
+                          />
                         </View>
                         <View
                           testID="desktop-transcript-composer-inset"
@@ -4161,6 +4467,12 @@ export function DesktopChat(props: DesktopChatProps) {
                           const isUserRow = () => session && nativeUserActionsVisible(row());
                           const tracksRowHover = () => isUserRow() || (session && row().head.role === 'assistant');
                           const rowHovered = signal(false);
+                          const rowHoverArmed = signal(false);
+                          const userActionsMounted = () =>
+                            rowHoverArmed() ||
+                            rowHovered() ||
+                            rowHistory.stagedEdit?.() === item().id ||
+                            rowHistory.committingEdit?.() === item().id;
                           const rowID = () => row().key;
                           const provisionalActions = () =>
                             item().role === 'user' &&
@@ -4229,7 +4541,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   motion={replyMotion}
                                   rowKey={rowID()}
                                   track={trackRow()}
-                                  translationPaused={sendFlight.media(rowID())}
+                                  translationPaused={nativeMessageRole(row().head) === 'compaction' || sendFlight.media(rowID())}
                                   entering={entering()}
                                   gap={gap()}
                                 >
@@ -4238,7 +4550,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                       flexShrink: 0,
                                       minHeight: streaming() && floor() > 0 ? floor() : undefined,
                                       alignItems: 'center',
-                                      paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+                                      paddingRight: workStatusReserve(),
                                     }}
                                     onLayout={
                                       streaming() || sendFlight.reserves(row().head.id)
@@ -4254,7 +4566,14 @@ export function DesktopChat(props: DesktopChatProps) {
                                           }
                                         : undefined
                                     }
-                                    onMouseEnter={tracksRowHover() ? () => rowHovered.set(true) : undefined}
+                                    onMouseEnter={
+                                      tracksRowHover()
+                                        ? () => {
+                                            if (!untracked(rowHoverArmed)) rowHoverArmed.set(true);
+                                            rowHovered.set(true);
+                                          }
+                                        : undefined
+                                    }
                                     onMouseLeave={tracksRowHover() ? () => rowHovered.set(false) : undefined}
                                   >
                                     <View
@@ -4267,7 +4586,13 @@ export function DesktopChat(props: DesktopChatProps) {
                                               ? ''
                                               : 'gap-2'
                                       }
-                                      style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center', minWidth: 0 }}
+                                      style={{
+                                        width: '100%',
+                                        maxWidth: chatMaxWidth(),
+                                        paddingHorizontal: chatPaddingInline(),
+                                        alignSelf: 'center',
+                                        minWidth: 0,
+                                      }}
                                     >
                                       <If when={hasTurnHeader()}>
                                         <NativeTurnHeader
@@ -4277,112 +4602,120 @@ export function DesktopChat(props: DesktopChatProps) {
                                         />
                                       </If>
 
-                                      <AssistantTranscriptRow
-                                        enabled={assistantSurface()}
-                                        outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'}
-                                        bot={sender()}
-                                        active={chat.active()}
-                                        pauseAvatar={!!(assistantSurface() && sendFlight.pending())}
-                                        date={row().contact?.date}
-                                        joinedBefore={row().contact?.joinedBefore}
-                                        joinedAfter={row().contact?.joinedAfter}
-                                        failed={!!row().head.error}
-                                      >
-                                        <NativeTranscriptBody
-                                          row={row()}
-                                          sessionGallery={sessionGallery.gallery}
-                                          rowOrder={historyList.indexOf(row().key) ?? 0}
-                                          sendFlight={sendFlight}
-                                          stagedAttachmentPreview={optimisticMessage()?.id === row().head.id}
-                                          userSendState={userSendState(row().head.id)}
-                                          onRetrySend={retryFailedSend}
-                                          containerWidth={ui.columnWidth}
-                                          sessions={remote ? undefined : () => app.sessions()}
-                                        speech={remote || props.miniChat ? undefined : speech}
-                                        speechFollow={remote || props.miniChat ? undefined : speechFollow}
-                                        autoRead={remote || props.miniChat ? undefined : autoRead}
-                                        autoReadScope={autoReadScope()}
-                                        contactBot={assistantSurface() ? resolvedContactBot() : undefined}
-                                        live={working()}
-                                        streaming={streaming()}
-                                        activityMaterialization={chat.activityMaterialization}
-                                        collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null}
-                                        renderCard={card =>
-                                          remote ? (
-                                            <></>
-                                          ) : (
-                                            <DesktopContactCard
-                                              card={card}
-                                              contact={assistantSurface()}
-                                              branches={contactBranches}
-                                              operation={lane.lane}
-                                              current={statusCurrent}
-                                              fallbackDirectory={props.target.directory}
-                                            />
-                                          )
-                                        }
-                                        target={props.target}
-                                        current={statusCurrent}
-                                        hasTurnHeader={hasTurnHeader()}
-                                        trailingReplyChrome={
-                                          session &&
-                                          row().head.role === 'assistant' &&
-                                          (followedByStatus() || (hasReplyFooter() && !cardTurn()))
-                                        }
-                                        retained={rowDisclosures}
-                                        compactionDisclosure={compactionDisclosure()}
-                                        activityChoice={ui.activityChoices()[row().turn?.turnId ?? row().key]}
-                                        onToggleActivity={(turnID, expanded) => {
-                                          const present = new Set(
-                                            coldOpeningRows().map(entry => entry.turn?.turnId ?? entry.key),
-                                          );
-                                          setUi('activityChoices', prev => ({
-                                            ...Object.fromEntries(Object.entries(prev).filter(([k]) => present.has(k))),
-                                            [turnID]: expanded,
-                                          }));
-                                        }}
-                                        childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
-                                        onOpenChat={target => openSubagentTarget(target)}
-                                        onOpenFile={(filePath, target) => openDesktopFile(filePath, target.directory)}
-                                        onOpenReadImageFile={(filePath, directory) => {
-                                          if (!sessionGallery.openReadImage(filePath)) openDesktopFile(filePath, directory);
-                                        }}
-                                        onOpenDiff={(filePath, target, messageID, files) => {
-                                          if (target.kind !== 'session') {
-                                            openDesktopDiff(filePath, target.directory);
-                                            return;
-                                          }
-                                          const turn = row().turn;
-                                          openDesktopTurnChanges(
-                                            {
-                                              kind: 'turn',
-                                              directory: target.directory,
-                                              sessionID: target.id,
-                                              messageID: turn ? turnChangesMessageID(turn) : messageID,
-                                              files,
-                                              path: filePath,
-                                              ...(props.target.remote ? { remote: props.target.remote } : {}),
-                                            },
-                                            row(),
-                                          );
-                                        }}
-                                        onOpenAttachment={openDesktopAttachment}
-                                        onOpenLink={openDesktopMarkdownLink}
-                                        onQuoteSelection={
-                                          session && !assistantSurface() ? textSelection.onQuoteSelection : undefined
-                                        }
-                                        onOpenSkill={
-                                          remote
-                                            ? undefined
-                                            : name =>
-                                                desktopOpenSettings({
-                                                  page: 'skills.installed',
-                                                  entity: name,
-                                                  directory: props.target.directory,
-                                                })
-                                        }
-                                      />
-                                      </AssistantTranscriptRow>
+                                      {(() => {
+                                        const body = (
+                                          <NativeTranscriptBody
+                                            row={row()}
+                                            sessionGallery={sessionGallery.gallery}
+                                            rowOrder={historyList.indexOf(row().key) ?? 0}
+                                            sendFlight={sendFlight}
+                                            stagedAttachmentPreview={optimisticMessage()?.id === row().head.id}
+                                            userSendState={userSendState(row().head.id)}
+                                            onRetrySend={retryFailedSend}
+                                            containerWidth={ui.columnWidth}
+                                            sessions={remote ? undefined : () => app.sessions()}
+                                            speech={remote || props.miniChat ? undefined : speech}
+                                            speechFollow={remote || props.miniChat ? undefined : speechFollow}
+                                            autoRead={remote || props.miniChat ? undefined : autoRead}
+                                            autoReadScope={autoReadScope()}
+                                            contactBot={assistantSurface() ? resolvedContactBot() : undefined}
+                                            live={working()}
+                                            streaming={streaming()}
+                                            activityMaterialization={chat.activityMaterialization}
+                                            collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null}
+                                            renderCard={card =>
+                                              remote ? (
+                                                <></>
+                                              ) : (
+                                                <DesktopContactCard
+                                                  card={card}
+                                                  contact={assistantSurface()}
+                                                  branches={contactBranches}
+                                                  operation={lane.lane}
+                                                  current={statusCurrent}
+                                                  fallbackDirectory={props.target.directory}
+                                                />
+                                              )
+                                            }
+                                            target={props.target}
+                                            current={statusCurrent}
+                                            hasTurnHeader={hasTurnHeader()}
+                                            trailingReplyChrome={
+                                              session &&
+                                              row().head.role === 'assistant' &&
+                                              (followedByStatus() || (hasReplyFooter() && !cardTurn()))
+                                            }
+                                            retained={rowDisclosures}
+                                            compactionDisclosure={compactionDisclosure()}
+                                            activityChoice={ui.activityChoices()[row().turn?.turnId ?? row().key]}
+                                            onToggleActivity={(turnID, expanded) => {
+                                              const present = new Set(
+                                                coldOpeningRows().map(entry => entry.turn?.turnId ?? entry.key),
+                                              );
+                                              setUi('activityChoices', prev => ({
+                                                ...Object.fromEntries(Object.entries(prev).filter(([k]) => present.has(k))),
+                                                [turnID]: expanded,
+                                              }));
+                                            }}
+                                            childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
+                                            onOpenChat={target => openSubagentTarget(target)}
+                                            onOpenFile={(filePath, target) => openDesktopFile(filePath, target.directory)}
+                                            onOpenReadImageFile={(filePath, directory) => {
+                                              if (!sessionGallery.openReadImage(filePath)) openDesktopFile(filePath, directory);
+                                            }}
+                                            onOpenDiff={(filePath, target, messageID, files) => {
+                                              if (target.kind !== 'session') {
+                                                openDesktopDiff(filePath, target.directory);
+                                                return;
+                                              }
+                                              const turn = row().turn;
+                                              openDesktopTurnChanges(
+                                                {
+                                                  kind: 'turn',
+                                                  directory: target.directory,
+                                                  sessionID: target.id,
+                                                  messageID: turn ? turnChangesMessageID(turn) : messageID,
+                                                  files,
+                                                  path: filePath,
+                                                  ...(props.target.remote ? { remote: props.target.remote } : {}),
+                                                },
+                                                row(),
+                                              );
+                                            }}
+                                            onOpenAttachment={openDesktopAttachment}
+                                            onOpenLink={openDesktopMarkdownLink}
+                                            onQuoteSelection={
+                                              session && !assistantSurface() ? textSelection.onQuoteSelection : undefined
+                                            }
+                                            onOpenSkill={
+                                              remote
+                                                ? undefined
+                                                : name =>
+                                                    desktopOpenSettings({
+                                                      page: 'skills.installed',
+                                                      entity: name,
+                                                      directory: props.target.directory,
+                                                    })
+                                            }
+                                          />
+                                        );
+                                        if (!untracked(assistantSurface)) return body;
+                                        return (
+                                          <AssistantTranscriptRow
+                                            enabled={assistantSurface()}
+                                            outgoing={row().head.role === 'user' && row().head.contextRaw?.role !== 'peer'}
+                                            bot={sender()}
+                                            active={chat.active()}
+                                            pauseAvatar={!!(assistantSurface() && sendFlight.pending())}
+                                            date={row().contact?.date}
+                                            joinedBefore={row().contact?.joinedBefore}
+                                            joinedAfter={row().contact?.joinedAfter}
+                                            failed={!!row().head.error}
+                                          >
+                                            {body}
+                                          </AssistantTranscriptRow>
+                                        );
+                                      })()}
 
                                   <If when={isUserRow() || (assistantSurface() && failedMessageID() === row().head.id)}>
                                     <If
@@ -4390,6 +4723,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                       else={
                                         <View
                                           style={{
+                                            minHeight: 24,
                                             opacity: concealedActions() ? 0 : rowHovered() ? 1 : 0,
                                             pointerEvents: concealedActions() ? 'none' : 'auto',
                                             transitionProperty: 'opacity',
@@ -4397,7 +4731,9 @@ export function DesktopChat(props: DesktopChatProps) {
                                             transitionTimingFunction: 'ease-out',
                                           }}
                                         >
-                                          {renderActions()}
+                                          <If when={userActionsMounted()}>
+                                            {renderActions()}
+                                          </If>
                                         </View>
                                       }
                                     >
@@ -4419,7 +4755,13 @@ export function DesktopChat(props: DesktopChatProps) {
                                     </View>
                                   </If>
 
-                                  <If when={session}>
+                                  <If
+                                    when={
+                                      session &&
+                                      (!!row().tail.error ||
+                                        (row().isLastTurn && chat.active() && !readOnlyPrompt() && !!chat.executionError()))
+                                    }
+                                  >
                                     <NativeTurnInterruption
                                       row={row()}
                                       executionError={
@@ -4573,6 +4915,28 @@ export function DesktopChat(props: DesktopChatProps) {
             when={
               !assistantSurface() &&
               coldOpeningRows().length === 0 &&
+              chat.loading() &&
+              !chat.error()
+            }
+          >
+            <DesktopConnectingState
+              overlay
+              testID="desktop-chat-connecting-state"
+              bottomInset={ui.composerHeight()}
+              rightReserve={workStatusReserve()}
+              title={
+                props.target.remote
+                  ? (props.target.remoteProject?.hostLabel
+                      ? t('desktopHostSwitcher.startup.connectingTo', { host: props.target.remoteProject.hostLabel })
+                      : t('remoteProjects.state.connecting'))
+                  : t('common.loading')
+              }
+            />
+          </If>
+          <If
+            when={
+              !assistantSurface() &&
+              coldOpeningRows().length === 0 &&
               !chat.loading() &&
               !chat.more() &&
               !chat.error() &&
@@ -4580,7 +4944,7 @@ export function DesktopChat(props: DesktopChatProps) {
               !chat.sending()
             }
           >
-            <DesktopChatEmptyState bottomInset={ui.composerHeight()} />
+            <DesktopChatEmptyState bottomInset={ui.composerHeight()} rightReserve={workStatusReserve()} />
           </If>
           </View>
         </If>
@@ -4591,7 +4955,7 @@ export function DesktopChat(props: DesktopChatProps) {
             position: 'absolute',
             top: tallHeader() || contextPanel() ? 12 : 60,
             left: 0,
-            right: 0,
+            right: workStatusReserve(),
             alignItems: 'center',
             gap: 8,
             pointerEvents: 'box-none',
@@ -4647,7 +5011,7 @@ export function DesktopChat(props: DesktopChatProps) {
             position: 'absolute',
             bottom: ui.composerHeight() + 12,
             left: 0,
-            right: 0,
+            right: workStatusReserve(),
             flexDirection: 'row',
             alignItems: 'center',
             justifyContent: 'center',
@@ -4692,6 +5056,7 @@ export function DesktopChat(props: DesktopChatProps) {
             viewportWidth={() => ui.viewportWidth()}
             viewportHeight={() => ui.viewportHeight()}
             maxColumnWidth={chatMaxWidth}
+            workStatusReserve={workStatusReserve}
             topInset={() => DESKTOP_GEOMETRY.headerHeight}
             bottomInset={() => Math.max(0, ui.composerHeight())}
             active={() => viewActive() && chat.active() && showPromptNavigator()}
@@ -4708,7 +5073,7 @@ export function DesktopChat(props: DesktopChatProps) {
           left: 0,
           right: 0,
           bottom: 0,
-          paddingHorizontal: assistantSurface() || contextPanel() ? 16 : 24,
+          paddingRight: workStatusReserve(),
           paddingTop: 6,
           paddingBottom: 16,
           alignItems: 'center',
@@ -4735,7 +5100,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   ? (p().dark ? p().card : p().workspaceSurface)
                   : desktopStageOpaqueColor();
                 const at = (o: number) => `${Math.min(100, (o / total) * 100).toFixed(2)}%`;
-                if (platform.os === 'macos') {
+                if (hasMacGlass()) {
                   if (!p().dark) {
                     return `linear-gradient(to bottom, ${desktopColorWithAlpha(bg, 0)} 0%, ${desktopColorWithAlpha(bg, 0.22)} ${at(18)}, ${desktopColorWithAlpha(bg, 0.62)} 76%, ${desktopColorWithAlpha(bg, 0.96)} 100%)`;
                   }
@@ -4746,12 +5111,21 @@ export function DesktopChat(props: DesktopChatProps) {
             }}
           />
         </If>
-        <View style={{ width: '100%', maxWidth: chatMaxWidth(), alignSelf: 'center', gap: 8, pointerEvents: 'box-none' }}>
+        <View
+          style={{
+            width: '100%',
+            maxWidth: chatMaxWidth(),
+            paddingHorizontal: chatPaddingInline(),
+            alignSelf: 'center',
+            gap: 8,
+            pointerEvents: 'box-none',
+          }}
+        >
           <If when={!assistantSurface()}>
             <history.Indicator />
           </If>
 
-          <If when={session && !assistantSurface() && !remote}>
+          <If when={session && !assistantSurface() && !remote && rawMessages().length > 0}>
             <NativeChatBackgroundWork
               sessionID={props.target.id}
               directory={props.target.directory}
@@ -4764,10 +5138,6 @@ export function DesktopChat(props: DesktopChatProps) {
               }}
               onNotify={(title, kind) => showActionToast(title, kind)}
             />
-          </If>
-
-          <If when={!assistantSurface() && !showReadOnlySubagentBanner()}>
-            <DesktopComposerPopups controller={composer} />
           </If>
 
           <If
@@ -4833,6 +5203,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopTraySlide open={composerTrayOpen}>
                   <NativeChatQueue
                     chat={chat}
+                    zoom={desktopState.zoomFactor}
                     visible={chat.active()}
                     docked
                     sessions={remote ? undefined : () => app.sessions()}
@@ -4860,10 +5231,19 @@ export function DesktopChat(props: DesktopChatProps) {
                     position: 'relative',
                     width: '100%',
                     zIndex: 1,
-                    ...(composerEntryAnimating() ? composerEntryMotion.style : {}),
+                    ...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {}),
                   }}
                 >
-                  <DesktopLeaderKeyHint />
+                  <DesktopLeaderKeyHint
+                    active={() => !props.miniChat && viewActive() && !contextPanel() && !assistantSurface()}
+                    leader={desktopLeaderKey}
+                    inputFocused={composer.inputFocused}
+                    composing={composer.composing}
+                    restoreFocus={focusComposerNow}
+                  />
+                  <View style={{ position: 'absolute', left: 0, right: 0, bottom: '100%', zIndex: 20 }}>
+                    <DesktopComposerPopups controller={composer} />
+                  </View>
                   <View
                     ref={r => {
                       composerCardRef = r;
@@ -4906,7 +5286,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       </Each>
                     </View>
                   </If>
-                  <If when={platform.os !== 'macos'}>
+                  <If when={!desktopUsesInlineChips()}>
                     <DesktopComposerReferenceChips
                       references={chat.references()}
                       disabled={readOnlyPrompt()}
@@ -4915,11 +5295,14 @@ export function DesktopChat(props: DesktopChatProps) {
                   </If>
                   <If when={session && !composer.isShellMode()}>
                     <NativeConversationQuoteChips
-                      quotes={conversationQuotes()}
+                      quotes={displayedQuotes()}
+                      listRef={v => { composerQuoteStrip = v; }}
                       disabled={chat.sending() || readOnlyPrompt()}
                       onRemove={idx => {
                         if (!chat.sending() && !readOnlyPrompt()) {
-                          desktopRemoveConversationQuote(quoteKey(), idx);
+                          const targetQuote = displayedQuotes()[idx];
+                          const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1;
+                          if (realIdx >= 0) desktopRemoveConversationQuote(quoteKey(), realIdx, effectiveWindowId);
                         }
                       }}
                     />
@@ -5015,7 +5398,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         }
                       }}
                       placeholder={
-                        submittedText()
+                        submittedText() || nextPrompt.text()
                           ? ''
                           : composer.isShellMode()
                             ? composer.placeholder()
@@ -5032,6 +5415,17 @@ export function DesktopChat(props: DesktopChatProps) {
                         paddingHorizontal: 2,
                       }}
                     />
+                    <If when={!!nextPrompt.text() && !submittedText()}>
+                      <View style={{ position: 'absolute', left: 2, right: 2, top: 0, flexDirection: 'row', alignItems: 'center', gap: 6, pointerEvents: 'box-none' }}>
+                        <View style={{ minWidth: 0, flexShrink: 1, pointerEvents: 'none' }}>
+                          <Text testID="desktop-next-prompt-text" style={{ fontSize: 14, lineHeight: 22, numberOfLines: 1, color: p().mutedForeground }}>{nextPrompt.text()}</Text>
+                        </View>
+                        <Button testID="desktop-next-prompt-key" accessibilityLabel={nextPrompt.text()} onPress={() => composer.acceptNextPrompt()}
+                          style={{ flexShrink: 0, opacity: 0.65 }} hoverStyle={{ opacity: 0.9 }} activeStyle={{ opacity: 1, transform: [{ scale: 0.94 }] }}>
+                          <DesktopKbd token="Tab" variant="default" style={{ borderRadius: 5, borderWidth: 1, borderBottomWidth: 2 }} />
+                        </Button>
+                      </View>
+                    </If>
                     <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={0} lineHeight={22} />
                   </View>
 
@@ -5083,10 +5477,12 @@ export function DesktopChat(props: DesktopChatProps) {
                               role="button"
                               accessibilityLabel={t('chat.modelControls.selectAgent')}
                               style={{
-                                width: 28,
+                                minWidth: 28,
                                 height: 28,
+                                paddingHorizontal: 4,
                                 borderRadius: 7,
                                 borderWidth: 0,
+                                flexDirection: 'row',
                                 alignItems: 'center',
                                 justifyContent: 'center',
                                 flexShrink: 0,
@@ -5097,6 +5493,12 @@ export function DesktopChat(props: DesktopChatProps) {
                               activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
                             >
                               <NativeAgentAvatar name={meta.modelInfo().agentLabel || 'build'} size={20} />
+                              <NativeAgentCycleLabel
+                                testID="desktop-composer-agent-cycle-label"
+                                agent={meta.modelInfo().agentLabel || 'build'}
+                                label={getAgentDisplayName([], meta.modelInfo().agentLabel || 'build') ?? ''}
+                                visible={agentLabelTimer.active()}
+                              />
                             </View>
                           }
                         />
@@ -5728,7 +6130,7 @@ export function DesktopChat(props: DesktopChatProps) {
       </DesktopModalOverlay>
 
       <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
-        <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} active={viewActive} />
+        <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} active={viewActive} ready={postRevealReady} />
       </If>
 
       <DesktopSelectionActionMenu

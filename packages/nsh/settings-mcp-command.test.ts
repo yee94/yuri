@@ -111,6 +111,7 @@ it('preserves trailing and blank newlines in MCP multiline command input and att
     './settings-plugin-runtime-core': pluginRuntime,
     './settings-mcp-import': { SettingsMcpImport: 'SettingsMcpImport' },
     './confirm-dialog': { showNativeConfirm: async () => ({ action: 'confirm' }) },
+    './native-action-menu': { NativeActionMenuButton: 'NativeActionMenuButton', showNativeActionSheet: async () => ({ action: null }) },
   };
   const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => ({ type, props: props ?? {}, children });
   const evaluate = <T,>(filename: string): T => {

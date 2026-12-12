@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -83,7 +83,11 @@ function loadModule<T>(file: string, imports: Record<string, unknown>): T {
   return exports as T;
 }
 
-function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolean } = {}) {
+function loadDesktopOnboarding(options: {
+  locale?: 'en' | 'zh-CN'; dark?: boolean; os?: 'macos' | 'windows';
+  native?: (name: string) => Promise<unknown>;
+  onProgress?: (name: string, listener: (event: unknown) => void) => () => void;
+} = {}) {
   const locale = options.locale ?? 'zh-CN';
   const palette = options.dark ? DARK_PALETTE : LIGHT_PALETTE;
   const dict = locale === 'zh-CN' ? zhCN : en;
@@ -92,24 +96,47 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     nsh: {
       cleanup: () => {},
       Clipboard: { writeText: async () => {} },
+      createAnimatedValue: (initial: number) => ({ set: () => {}, keyframes: async () => {}, stop: async () => {}, value: initial }),
       effect: () => {},
+      Image: component('Image'),
+      lifecycle: () => 'active',
       openUrl: async () => {},
-      platform: { os: 'macos', desktop: true },
-      reduceMotion: () => false,
+      host: { params: { openCodeInstaller: true }, on: options.onProgress ?? (() => () => {}) },
+      platform: { os: options.os ?? 'macos', desktop: true },
+      reduceMotion: () => !!options.native,
       signal: makeSignal,
       Text: component('Text'),
       View: component('View'),
     },
     'nsh/base': { Button: component('Button'), Input: component('Input'), Tab: component('Tab'), Tabs: component('Tabs') },
     './branding': { YuriMark: component('YuriMark') },
+    './desktop-illustrations': {
+      buildDesktopStartupConnectingRingUri: () => 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E',
+    },
     './Icon': { Icon: component('Icon') },
     './i18n': {
       effectiveLocale: () => locale,
       t: (key: keyof typeof en, params: Record<string, string | number> = {}) =>
         (dict[key] ?? en[key]).replace(/\{(\w+)\}/g, (whole, name: string) => String(params[name] ?? whole)),
     },
-    './runtime': { native: async () => null },
+    './runtime': { native: options.native ?? (async () => null) },
     './state': { loadConnections: async () => {}, refresh: async () => {} },
+    './desktop-ssh-core': {
+      isSshPhaseBusy: (phase: string | null | undefined) =>
+        phase === 'connecting' || phase === 'bootstrapping' || phase === 'tunneling' || phase === 'probing',
+      sshPhaseLabel: (phase: string | null | undefined) => {
+        const keyMap: Record<string, keyof typeof en> = {
+          connecting: 'desktopHostSwitcher.sshPhase.connectingSsh',
+          bootstrapping: 'desktopHostSwitcher.sshPhase.startingServer',
+          tunneling: 'desktopHostSwitcher.sshPhase.forwardingPorts',
+          probing: 'desktopHostSwitcher.sshPhase.probingRemote',
+          connected: 'desktopHostSwitcher.status.connected',
+          error: 'desktopHostSwitcher.sshPhase.error',
+        };
+        const key = (phase && keyMap[phase]) || 'assistants.channels.status.disconnected';
+        return dict[key] ?? en[key];
+      },
+    },
     './desktop-command-palette': { DesktopConnectionSurface: component('DesktopConnectionSurface') },
     './desktop-motion': {
       DESKTOP_BTN_TRANSITION: {},
@@ -123,6 +150,8 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
     },
     './desktop-theme': {
       DESKTOP_GEOMETRY: { headerHeight: 48 },
+      desktopButtonStyle: () => ({}),
+      desktopButtonHoverStyle: () => ({}),
       desktopGlassActiveFill: () => 'rgba(255,255,255,0.1)',
       desktopGlassDividerColor: () => 'rgba(255,255,255,0.06)',
       desktopGlassInsetFill: () => 'rgba(255,255,255,0.06)',
@@ -137,6 +166,7 @@ function loadDesktopOnboarding(options: { locale?: 'en' | 'zh-CN'; dark?: boolea
       DesktopTourRise: component('DesktopTourRise'),
       DesktopTourStageCanvas: component('DesktopTourStageCanvas'),
       desktopTourGlassCardStyle: () => ({}),
+      desktopTourWindowSurfaceStyle: () => ({}),
       desktopTourPalette: () => ({
         dark: Boolean(options.dark),
         fg: palette.foreground,
@@ -196,6 +226,43 @@ function collectText(node: TreeNode | undefined): string {
   return node.children.map(collectText).join('');
 }
 
+test.each(['macos', 'windows'] as const)('one-click installation on %s waits for readiness and allows retry', async os => {
+  const native = vi.fn().mockResolvedValueOnce({ installFailure: 'extract' }).mockResolvedValueOnce({ isOpenCodeReady: true });
+  const onLocalReady = vi.fn();
+  const unsubscribe = vi.fn();
+  let emit!: (event: unknown) => void;
+  const { DesktopOnboardingChooser } = loadDesktopOnboarding({ os, native, onProgress(name, listener) {
+    expect(name).toBe('desktop.localServer.installProgress');
+    emit = listener;
+    return unsubscribe;
+  } });
+  const chooser = DesktopOnboardingChooser({ mode: 'needs-opencode', onLocalReady, onRetryLocalServer: vi.fn() });
+  const tree = resolveTree(chooser);
+  const button = findByTestId(tree, 'desktop-onboarding-install-opencode');
+  expect(collectText(button)).toBe('一键安装 OpenCode');
+  expect(findByTestId(tree, 'desktop-onboarding-copy-cmd')).toBeUndefined();
+  expect(native).not.toHaveBeenCalled();
+  const press = button!.props.onPress as () => void;
+  press();
+  press();
+  expect(native).toHaveBeenCalledExactlyOnceWith('desktop.localServer.installOpenCode', { requestId: 1 }, { timeout: 0 });
+  const label = (id: string) => collectText(findByTestId(resolveTree(chooser), `desktop-onboarding-install-${id}`));
+  expect(label('stage')).toBe('正在准备安装');
+  emit({ requestId: 1, stage: 'download', received: 60_000_000, total: 120_000_000 });
+  expect(label('stage')).toBe('正在下载 OpenCode');
+  expect(label('detail')).toBe('60.0 / 120.0 MB · 50%');
+  emit({ requestId: 1, stage: 'download', received: 70_000_000 });
+  expect(label('detail')).toBe('70.0 MB');
+  emit({ requestId: 1, stage: 'retry', attempt: 2 });
+  emit({ requestId: 999, stage: 'health' });
+  expect(label('stage')).toBe('正在重试版本检查（第 2 次）');
+  await new Promise(resolve => setImmediate(resolve));
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(onLocalReady).not.toHaveBeenCalled();
+  press();
+  await vi.waitFor(() => expect(onLocalReady).toHaveBeenCalledTimes(1));
+});
+
 describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
   test('maps local, OpenCode API, remote, syncing, and remote-error startup phases to Electron status copy', () => {
     const zh = loadDesktopOnboarding({ locale: 'zh-CN' });
@@ -230,6 +297,12 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(
       enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box' }),
     ).toBe('Connecting to Build Box…');
+    expect(
+      enMod.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: 'Build Box', sshPhase: 'bootstrapping' }),
+    ).toBe('Connecting to Build Box · Starting server…');
+    expect(
+      zh.resolveDesktopStartupStatus('connecting-remote', { remoteHostLabel: '开发机', sshPhase: 'connecting' }),
+    ).toBe('正在连接到 开发机 · 连接 SSH 中…');
   });
 
   test('keeps the 120px Yuri portrait mark centered while anchoring single-line status text 24px below it', () => {
@@ -330,37 +403,62 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'remote-failure'])('opens the local workspace in the real NSH engine (%s)', scenario => {
-    const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-startup-'));
+  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+    const testRoot = path.join(nshRoot, '.nsh', 'test');
+    mkdirSync(testRoot, { recursive: true });
+    const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
     const hostPath = path.join(temp, 'remote-host.js');
     writeFileSync(
       hostPath,
       `
-      export const params = { desktop: true, platform: 'macos' };
+      export const params = { desktop: true, platform: ${JSON.stringify(scenario === 'first-run-chat' ? 'windows' : 'macos')} };
       export function createHost() {
         const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
-        const leases = { 'remote-box': { hostID: 'remote-box', lease: 'remote-lease' }, local: { hostID: 'local', lease: 'local-lease' } };
-        let selected = ${JSON.stringify(scenario)} === 'remote-failure' ? remote.id : null;
+        const scenario = ${JSON.stringify(scenario)};
+        const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
+        const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
+        const localScope = { hostID: local.id, lease: 'local-lease' };
+        const cold = scenario === 'cold-local' || scenario === 'first-run-chat';
+        let selected = cold ? null : remote.id;
         let registered = false;
+        let remoteActivated = scenario !== 'remote-delayed-activation';
+        let localStartAttempts = 0;
         const snapshot = () => ({
           selected,
-          runtimeScope: leases[selected] ?? null,
-          leases,
-          connections: registered ? (selected === local.id && ${JSON.stringify(scenario)} === 'cold-local' ? [local] : [remote, local]) : selected ? [remote] : [],
+          runtimeScope: selected === local.id ? localScope : selected === remote.id && remoteActivated ? remoteScope : null,
+          leases: { ...(remoteActivated ? { [remote.id]: remoteScope } : {}), ...(registered ? { [local.id]: localScope } : {}) },
+          connections: registered ? (cold ? [local] : [remote, local]) : selected ? [remote] : [],
         });
         return {
-          call(name, input) {
+          async call(name, input) {
             if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
             if (name === 'authorization.cache.list') return [];
             if (name === 'authorization.cache.retry') return true;
             if (name === 'connection.list') return snapshot();
+            if (name === 'desktop.ssh.list' && scenario === 'ssh-restore-failure') {
+              return { hosts: [{ id: 'devbox', label: 'Dev Box', host: 'devbox.example.test' }] };
+            }
+            if (name === 'desktop.ssh.connect' && scenario === 'ssh-restore-failure') {
+              throw new Error('ssh_connection_refused');
+            }
             if (name === 'connection.activate') {
               const connection = snapshot().connections.find(row => row.id === input.id);
               if (!connection) throw new Error('connection not found');
-              return { connection, runtimeScope: leases[input.id], snapshot: snapshot() };
+              if (input.id === remote.id && !remoteActivated) {
+                await new Promise(resolve => setTimeout(resolve, 750));
+                remoteActivated = true;
+              }
+              return { connection, runtimeScope: snapshot().leases[input.id], snapshot: snapshot() };
             }
             if (name === 'desktop.localServer.ensure') {
+              if (scenario === 'remote-with-local-window' || scenario === 'ssh-restore-failure') {
+                throw new Error('local_connection_unavailable');
+              }
+              if (scenario === 'remote-ready' && ++localStartAttempts === 1) throw new Error('local_server_failed');
+              if ((scenario === 'local-new-window' || scenario === 'default-new-window') && input.select) {
+                throw new Error('local_start_must_preserve_remote_selection');
+              }
               registered = true;
               if (input.select) selected = local.id;
               return { status: { openCodeReady: true } };
@@ -373,10 +471,16 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             if (name !== 'runtime.request') return null;
 
             const p = input.path;
-            if (input.expectedHost?.hostID !== local.id) throw new Error('network_unreachable');
-            if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
-            if (p === '/api/yuri/session-index') {
-              return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
+            if (input.expectedHost?.hostID === remote.id && remoteReady) {
+              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_remote', name: 'Remote Workspace Repo', path: '/workspace/remote' }] } };
+              if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/remote', sessions: [] }] } };
+            } else if (input.expectedHost?.hostID === local.id && registered) {
+              if (scenario === 'first-run-chat' && p === '/api/config/settings') return { status: 200, body: { projects: [] } };
+              if (scenario === 'first-run-chat' && p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [] } };
+              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
+              if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
+            } else {
+              throw new Error('network_unreachable');
             }
             if (p === '/api/session-folders/order') {
               return { status: 200, body: { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } };
@@ -393,6 +497,191 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     );
 
     try {
+      const testPath = path.join(temp, 'startup.test.ts');
+      writeFileSync(testPath, `
+          import { expect, open, test } from 'nsh/test';
+          test('startup', async () => {
+            const app = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+              platform: ${JSON.stringify(scenario === 'first-run-chat' ? 'windows' : 'macos')}, width: 1280, height: 800, network: 'live',
+              storage: ${JSON.stringify({
+                'yuri.nsh.desktop.windowSession.v1': JSON.stringify(
+                  scenario === 'remote-with-local-window'
+                    ? [{ windowId: 'main', connectionId: 'remote-box' }, { windowId: 'main-2', connectionId: 'local' }]
+                    : scenario === 'ssh-restore-failure' ? [{ windowId: 'main', connectionId: 'ssh:devbox' }] : [],
+                ),
+              })},
+            });
+            ${scenario === 'first-run-chat' ? `
+              await app.waitFor('id:desktop-new-session-editor');
+              expect(app.count('id:desktop-setup-tour-shell')).toBe(0);
+              expect(app.count('id:desktop-new-session-editor')).toBe(1);
+              await app.keyboard.press('ctrl+p');
+              await app.waitFor('id:desktop-command-palette-input');
+              await app.type('id:desktop-command-palette-input', 'onboarding');
+              await app.press('id:desktop-palette-item-cmd:open-setup-tour');
+              await app.waitFor('id:desktop-tour-step-tab-4');
+              await app.press('id:desktop-tour-step-tab-4');
+              await app.waitFor('id:desktop-tour-ready-start-chat');
+              await app.press('id:desktop-tour-ready-start-chat');
+              await app.waitUntil(() => !app.windowIds().includes('yuri-setup-tour'));
+              expect(app.count('id:desktop-new-session-editor')).toBe(1);
+              expect(app.windowIds()).toEqual(['main']);
+            ` : ''}
+            ${scenario === 'remote-with-local-window' ? `
+              await app.waitFor("Remote Workspace Repo");
+              await app.waitFor("id:desktop-app-root >> nth=1 >> id:desktop-onboarding-retry-server");
+              expect(app.count("id:desktop-onboarding-retry-server")).toBe(1);
+            ` : ''}
+            ${scenario === 'ssh-restore-failure' ? `
+              await app.waitFor('text:Instance "Dev Box" is unreachable');
+              await app.waitFor('id:desktop-startup-switch-local');
+            ` : ''}
+            ${scenario === 'remote-delayed-activation' ? `
+              await app.waitFor('text:Connecting to Studio Box…');
+              await app.waitUntil(() => {
+                expect(app.count('id:desktop-startup-splash-actions')).toBe(0);
+                return app.shows('text:Remote Workspace Repo');
+              });
+            ` : ''}
+            ${scenario === 'remote-failure' ? `
+              await app.waitFor("id:desktop-startup-switch-local", { timeout: 15000 });
+              await app.press("id:desktop-startup-switch-local");
+            ` : ''}
+            ${scenario === 'remote-ready' || scenario === 'local-new-window' ? `
+              await app.waitFor("Remote Workspace Repo");
+              await app.press("id:desktop-header-host-button");
+              await app.waitFor("id:desktop-services-open-window-remote-box");
+              await app.waitFor("id:desktop-services-open-window-local");
+            ` : ''}
+            ${scenario === 'remote-ready' ? `
+              await app.press("id:desktop-services-popover >> label:Settings");
+              await app.waitFor("id:desktop-settings-open-window-local");
+              await app.press("id:desktop-settings-close");
+              await app.press("id:desktop-header-host-button");
+              await app.press("id:desktop-services-switch-local");
+              await app.waitFor('text:Instance "Local" is unreachable');
+              await app.waitFor("Remote Workspace Repo");
+              await app.press("id:desktop-header-host-button");
+              await app.press("id:desktop-services-switch-local");
+            ` : ''}
+            ${scenario === 'local-new-window' ? `
+              await app.press("id:desktop-services-open-window-local");
+              await app.waitUntil(() => app.windowIds().includes("main-2"));
+              await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
+              await app.window("main-2").pressClose();
+              await app.waitFor("Remote Workspace Repo");
+            ` : ''}
+            ${scenario === 'default-new-window' ? `
+              const primary = "id:desktop-app-root >> nth=0";
+              const secondary = "id:desktop-app-root >> nth=1";
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.keyboard.press("mod+shift+n");
+              await app.waitFor(secondary + " >> text:Local Workspace Repo");
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+              await app.window("main-2").pressClose();
+              await app.host.send("desktop.dockMenu", { id: "new-window" });
+              await app.waitFor(secondary + " >> text:Local Workspace Repo");
+              await app.waitFor(primary + " >> text:Remote Workspace Repo");
+            ` : ''}
+            ${scenario === 'cold-local' || scenario === 'remote-failure' || scenario === 'remote-ready' ? `
+              await app.waitFor("Local Workspace Repo");
+            ` : ''}
+            ${scenario === 'remote-ready' ? `
+              await app.press("id:desktop-header-host-button");
+              await app.waitFor("id:desktop-services-open-window-local");
+              expect(app.count("id:desktop-services-open-window-local")).toBe(1);
+            ` : ''}
+          });
+        `);
+      const result = spawnSync(
+        cli,
+        ['test', testPath, '--web-host', hostPath],
+        {
+          cwd: nshRoot,
+          encoding: 'utf8',
+          timeout: 60_000,
+        },
+      );
+      expect(result.error, result.stdout + result.stderr).toBeUndefined();
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('rebuilds a persisted stale SSH connection during startup instead of failing unreachable without initializing', () => {
+    const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-ssh-startup-'));
+    const hostPath = path.join(temp, 'ssh-startup-host.js');
+    writeFileSync(
+      hostPath,
+      `
+      export const params = { desktop: true, platform: 'macos' };
+      export function createHost() {
+        const staleSsh = { id: 'ssh:devbox', label: '构建机 C++', url: 'http://127.0.0.1:60038', transport: 'ssh', sshHostId: 'devbox', lastUsedAt: 1 };
+        const liveSsh = { ...staleSsh, url: 'http://127.0.0.1:61234', lastUsedAt: 2 };
+        let tunnelConnected = false;
+        let sshConnectCalls = 0;
+        const snapshot = () => ({
+          selected: 'ssh:devbox',
+          runtimeScope: { hostID: 'ssh:devbox', lease: tunnelConnected ? 'ssh-live-lease' : 'ssh-stale-lease' },
+          leases: { 'ssh:devbox': { hostID: 'ssh:devbox', lease: tunnelConnected ? 'ssh-live-lease' : 'ssh-stale-lease' } },
+          connections: [tunnelConnected ? liveSsh : staleSsh],
+        });
+        return {
+          call(name, input) {
+            if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
+            if (name === 'authorization.cache.list') return [];
+            if (name === 'authorization.cache.retry') return true;
+            if (name === 'connection.list') return snapshot();
+            if (name === 'desktop.ssh.list') {
+              return { hosts: [{ id: 'devbox', label: '构建机 C++', host: 'devbox.example', createdAt: 1, updatedAt: 1 }], statuses: {} };
+            }
+            if (name === 'desktop.ssh.status') return { statuses: {} };
+            if (name === 'desktop.ssh.connect') {
+              sshConnectCalls += 1;
+              if (input?.id === 'devbox' && input?.reuseIfConnected === true) {
+                tunnelConnected = true;
+                return {
+                  status: { id: 'devbox', phase: 'connected', localPort: 61234, connectionId: 'ssh:devbox', updatedAt: 10 },
+                  connection: liveSsh,
+                  runtimeScope: { hostID: 'ssh:devbox', lease: 'ssh-live-lease' },
+                  snapshot: snapshot(),
+                };
+              }
+              throw new Error('unexpected_ssh_connect_input');
+            }
+            if (name === 'connection.activate') {
+              return { connection: tunnelConnected ? liveSsh : staleSsh, runtimeScope: snapshot().runtimeScope, snapshot: snapshot() };
+            }
+            if (name === 'runtime.stream') return { ok: true };
+            if (name === 'runtime.stop') return { ok: true };
+            if (name === 'desktop.getInstalledApps') return { apps: [], isCacheStale: false };
+            if (name === 'runtime.request') {
+              if (!tunnelConnected) throw new Error('ECONNREFUSED 127.0.0.1:60038');
+              const p = String(input?.path || '');
+              if (p === '/api/config/settings') {
+                return { status: 200, body: { projects: [{ id: 'proj-ssh', label: 'SSH Remote Repo', path: '/data/buildbox' }] } };
+              }
+              if (p.startsWith('/api/yuri/session-index')) {
+                return { status: 200, body: { directories: [{ directory: '/data/buildbox', sessions: [] }], pinnedSessionIds: [], supportsTaskSettle: true } };
+              }
+              if (p === '/api/session-folders/order') {
+                return { status: 200, body: { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} } };
+              }
+              if (p === '/api/yuri/assistants/capability') return { status: 200, body: { supported: true, enabled: false } };
+              if (p === '/api/yuri/assistants/snapshot') return { status: 200, body: { enabled: false, revision: 1, assistants: [] } };
+              if (p === '/api/yuri/scheduled-tasks') return { status: 200, body: { tasks: [], failedProjectIds: [] } };
+              if (p === '/api/session/active') return { status: 200, body: { data: {} } };
+              return { status: 200, body: {} };
+            }
+            return {};
+          },
+        };
+      }
+      `,
+    );
+
+    try {
       const result = spawnSync(
         cli,
         ['test', 'desktop-test-app.tsx', '--web-host', hostPath],
@@ -400,11 +689,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
           cwd: nshRoot,
           input: `
             await app.setViewport(1280, 800);
-            ${scenario === 'remote-failure' ? `
-              await app.waitFor("id:desktop-startup-switch-local");
-              await app.press("id:desktop-startup-switch-local");
-            ` : ''}
-            await app.waitFor("Local Workspace Repo");
+            await app.waitFor("SSH Remote Repo");
           `,
           encoding: 'utf8',
           timeout: 60_000,
@@ -415,5 +700,5 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });

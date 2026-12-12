@@ -267,6 +267,9 @@ jobs:
           if [ -f LICENSE ]; then
             cp LICENSE "${stage}/LICENSE"
           fi
+          if [ -f NOTICE ]; then
+            cp NOTICE "${stage}/NOTICE"
+          fi
 
           archive_name="yuri-relay-native-v${VERSION}-${TARGET_LABEL}.tar.gz"
           tar -C "${RUNNER_TEMP}" -czf "${out_dir}/${archive_name}" "$(basename "$stage")"
@@ -368,6 +371,9 @@ jobs:
           if [[ -f LICENSE ]]; then
             cp LICENSE "${stage}/LICENSE"
           fi
+          if [[ -f NOTICE ]]; then
+            cp NOTICE "${stage}/NOTICE"
+          fi
 
           archive_name="yuri-relay-native-v${VERSION}-${TARGET_LABEL}.tar.gz"
           tar -C "${RUNNER_TEMP}" -czf "${out_dir}/${archive_name}" "$(basename "$stage")"
@@ -404,6 +410,9 @@ jobs:
           Copy-Item "packages/relay-native/README.md" "$stage/README.md"
           if (Test-Path "LICENSE") {
             Copy-Item "LICENSE" "$stage/LICENSE"
+          }
+          if (Test-Path "NOTICE") {
+            Copy-Item "NOTICE" "$stage/NOTICE"
           }
 
           $archiveName = "$bundleName.zip"

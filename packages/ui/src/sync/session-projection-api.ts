@@ -14,6 +14,8 @@ import { runtimeFetch } from "../lib/runtime-fetch"
 import type { HostRuntimeEntry } from "@/lib/remote-projects/registry"
 import type { TranscriptTransportPage } from "./transcript-repository"
 import { mergeTranscriptOrder } from "./transcript-order"
+import { shake } from "radashi"
+import { record, asString, numberOrUndefined } from "./wire-guards"
 
 /** Official GUI first-paint page size. */
 export const SESSION_PROJECTION_PAGE_LIMIT = 20
@@ -70,19 +72,11 @@ const isHtmlContentType = (value: string | null): boolean => {
   return value.toLowerCase().includes("text/html")
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
 /**
  * Wire JSON object after a non-empty id is known.
  * Object spread of `Record<string, unknown>` otherwise collapses to `{ id: string }`.
  */
 type SessionProjectionRecord = Record<string, unknown> & { id: string }
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined
-}
 
 function asProjectionRecord(value: unknown): SessionProjectionRecord | null {
   if (!record(value)) return null
@@ -191,29 +185,30 @@ function toolPart(sessionID: string, messageID: string, tool: Record<string, unk
     type: "tool",
     tool: name,
     callID: id,
+    ...(tool.slim === true ? { slim: true } : {}),
     state: {
       status: mappedStatus,
       input: state.input ?? {},
       output: toolOutput(state),
       error: record(state.error) ? asString(state.error.message) : asString(state.error),
       metadata: record(state.metadata) ? state.metadata : {},
-      time: {
-        ...(typeof time.ran === "number" && Number.isFinite(time.ran) ? { start: time.ran } : {}),
-        ...(typeof time.completed === "number" && Number.isFinite(time.completed) ? { end: time.completed } : {}),
-      },
+      time: shake({
+        start: typeof time.ran === "number" && Number.isFinite(time.ran) ? time.ran : undefined,
+        end: typeof time.completed === "number" && Number.isFinite(time.completed) ? time.completed : undefined,
+      }),
     },
   }
 }
 
 function messageTime(value: unknown): Message["time"] {
   if (!record(value)) return { created: 0 }
-  return {
+  return shake({
     created: typeof value.created === "number" ? value.created : 0,
-    ...(typeof value.streamed === "number" ? { streamed: value.streamed } : {}),
-    ...(typeof value.completed === "number" ? { completed: value.completed } : {}),
-    ...(typeof value.start === "number" ? { start: value.start } : {}),
-    ...(typeof value.end === "number" ? { end: value.end } : {}),
-  }
+    streamed: numberOrUndefined(value.streamed),
+    completed: numberOrUndefined(value.completed),
+    start: numberOrUndefined(value.start),
+    end: numberOrUndefined(value.end),
+  }) as Message["time"]
 }
 
 function projectionSnapshot(value: unknown): Message["snapshot"] | undefined {
@@ -223,11 +218,11 @@ function projectionSnapshot(value: unknown): Message["snapshot"] | undefined {
   const files = Array.isArray(value.files)
     ? value.files.filter((file): file is string => typeof file === "string" && file.length > 0)
     : undefined
-  const snapshot: NonNullable<Message["snapshot"]> = {
-    ...(start ? { start } : {}),
-    ...(end ? { end } : {}),
-    ...(files && files.length > 0 ? { files } : {}),
-  }
+  const snapshot: NonNullable<Message["snapshot"]> = shake({
+    start,
+    end,
+    files: files && files.length > 0 ? files : undefined,
+  })
   return Object.keys(snapshot).length > 0 ? snapshot : undefined
 }
 
@@ -240,10 +235,7 @@ function projectionTurnIdle(raw: unknown): Message["turnIdle"] | undefined {
   const outcome: NonNullable<Message["turnIdle"]>["outcome"] =
     rawOutcome === "failed" || rawOutcome === "interrupted" ? rawOutcome : "succeeded"
   const id = asString(raw.id)
-  return {
-    ...(id ? { id } : {}),
-    outcome,
-  }
+  return shake({ id, outcome })
 }
 
 /**
@@ -253,17 +245,14 @@ function projectionTurnIdle(raw: unknown): Message["turnIdle"] | undefined {
 function projectionTokens(value: unknown): Message["tokens"] | undefined {
   if (!record(value)) return undefined
   const cache = record(value.cache)
-    ? {
-      ...(typeof value.cache.read === "number" ? { read: value.cache.read } : {}),
-      ...(typeof value.cache.write === "number" ? { write: value.cache.write } : {}),
-    }
+    ? shake({ read: numberOrUndefined(value.cache.read), write: numberOrUndefined(value.cache.write) })
     : undefined
-  const tokens: NonNullable<Message["tokens"]> = {
-    ...(typeof value.input === "number" ? { input: value.input } : {}),
-    ...(typeof value.output === "number" ? { output: value.output } : {}),
-    ...(typeof value.reasoning === "number" ? { reasoning: value.reasoning } : {}),
-    ...(cache && (cache.read !== undefined || cache.write !== undefined) ? { cache } : {}),
-  }
+  const tokens: NonNullable<Message["tokens"]> = shake({
+    input: numberOrUndefined(value.input),
+    output: numberOrUndefined(value.output),
+    reasoning: numberOrUndefined(value.reasoning),
+    cache: cache && (cache.read !== undefined || cache.write !== undefined) ? cache : undefined,
+  })
   return Object.keys(tokens).length > 0 ? tokens : undefined
 }
 
@@ -284,11 +273,7 @@ function applyProjectedUserIdentity(info: Message, item: SessionProjectionRecord
   if (providerID) info.providerID = providerID
   if (variant) info.variant = variant
   if (modelID || providerID || variant) {
-    info.model = {
-      ...(providerID ? { providerID } : {}),
-      ...(modelID ? { modelID } : {}),
-      ...(variant ? { variant } : {}),
-    }
+    info.model = shake({ providerID, modelID, variant })
   }
   const agent = asString(item.agent)
     ?? asString(item.mode)
@@ -378,11 +363,7 @@ export function normalizeSessionProjectionMessage(
       info.providerID = asString(item.model.providerID) ?? asString(item.providerID)
       const variant = asString(item.model.variant) ?? asString(item.variant)
       if (info.modelID || info.providerID || variant) {
-        info.model = {
-          ...(info.providerID ? { providerID: info.providerID } : {}),
-          ...(info.modelID ? { modelID: info.modelID } : {}),
-          ...(variant ? { variant } : {}),
-        }
+        info.model = shake({ providerID: info.providerID, modelID: info.modelID, variant })
       }
     } else {
       // Top-level identity when model object is omitted.
@@ -392,11 +373,7 @@ export function normalizeSessionProjectionMessage(
       if (modelID) info.modelID = modelID
       if (providerID) info.providerID = providerID
       if (modelID || providerID || variant) {
-        info.model = {
-          ...(providerID ? { providerID } : {}),
-          ...(modelID ? { modelID } : {}),
-          ...(variant ? { variant } : {}),
-        }
+        info.model = shake({ providerID, modelID, variant })
       }
     }
     const agent = asString(item.agent)
@@ -411,11 +388,11 @@ export function normalizeSessionProjectionMessage(
       info.finish = finish
     }
     if (record(item.error)) {
-      info.error = {
+      info.error = shake({
         type: asString(item.error.type) ?? "error",
         message: asString(item.error.message) ?? "",
-        ...(typeof item.error.status === "number" ? { status: item.error.status } : {}),
-      }
+        status: numberOrUndefined(item.error.status),
+      })
     }
     // Official SessionMessage.Assistant carries usage for TPS / cost chrome.
     // Dropping these blanks assistant settle metadata after GET reconcile.
@@ -441,8 +418,9 @@ export function normalizeSessionProjectionMessage(
         parts.push(textPart(sessionID, id, textOrdinal++, entry.text))
         continue
       }
-      if (entryType === "reasoning" && typeof entry.text === "string") {
-        parts.push(textPart(sessionID, id, reasoningOrdinal++, entry.text, "reasoning"))
+      if (entryType === "reasoning" && (typeof entry.text === "string" || entry.slim === true)) {
+        const part = textPart(sessionID, id, reasoningOrdinal++, typeof entry.text === "string" ? entry.text : "", "reasoning")
+        parts.push(entry.slim === true ? ({ ...part, slim: true } as Part) : part)
         continue
       }
       if (entryType === "tool") {
@@ -514,11 +492,11 @@ export function normalizeSessionProjectionMessage(
       clientRole: "compaction",
     }
     const error = record(item.error)
-      ? {
+      ? shake({
         type: asString(item.error.type) ?? "error",
         message: asString(item.error.message) ?? "",
-        ...(typeof item.error.status === "number" ? { status: item.error.status } : {}),
-      }
+        status: numberOrUndefined(item.error.status),
+      })
       : undefined
     const parts: Part[] = [{
       id: `${id}:compaction`,
@@ -527,9 +505,11 @@ export function normalizeSessionProjectionMessage(
       type: "compaction",
       status,
       reason: item.reason === "auto" ? "auto" : "manual",
-      ...(typeof item.summary === "string" ? { summary: item.summary } : {}),
-      ...(typeof item.recent === "string" ? { recent: item.recent } : {}),
-      ...(error ? { error } : {}),
+      ...shake({
+        summary: typeof item.summary === "string" ? item.summary : undefined,
+        recent: typeof item.recent === "string" ? item.recent : undefined,
+        error,
+      }),
     }]
     return { info, parts }
   }
@@ -742,9 +722,7 @@ export function reconcileFetched(input: ReconcileFetchedInput): ReconcileFetched
           ...item,
           info: {
             ...item.info,
-            ...(mergedSnapshot ? { snapshot: mergedSnapshot } : {}),
-            ...(mergedTurnIdle ? { turnIdle: mergedTurnIdle } : {}),
-            ...(mergedPrecededByTurnIdle ? { precededByTurnIdle: mergedPrecededByTurnIdle } : {}),
+            ...shake({ snapshot: mergedSnapshot, turnIdle: mergedTurnIdle, precededByTurnIdle: mergedPrecededByTurnIdle }),
           },
         })
       } else {

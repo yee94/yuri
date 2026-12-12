@@ -169,3 +169,33 @@ it('retires old observers after a new authorization for the same instance', asyn
   } finally { dispose(); }
   await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', { key: expect.any(String), expectedHost: scope }));
 });
+
+it('handles batched desktop runtime.events frames for both the catalog and event observers', async () => {
+  const invalidate = vi.fn(), received = vi.fn(), connected = vi.fn();
+  h.call.mockImplementation(async (command: string) => command === 'runtime.request' ? { status: 200, body: {
+    supported: true, hubId: 'hub', hosts: [{ id: 'host', state: 'connected', instanceId: 'instance', scopeGeneration: 'scope-1', generation: 'wire-1' }],
+  } } : true);
+  const disposeCatalog = observeRemoteCatalog(scope, 'hub', invalidate);
+  const disposeEvents = observeRemoteEvents(scope, target, { onEvent: received, onConnected: connected });
+  const envelope = { key: h.call.mock.calls[0]![1].key, expectedHost: scope };
+  const frame = (type: string, properties: Record<string, unknown>) => JSON.stringify({ payload: { type, properties: { hubId: 'hub', hostId: 'host', ...properties } } });
+  try {
+    emit('runtime.event', { ...envelope, type: 'reconnected' });
+    await vi.waitFor(() => expect(connected).toHaveBeenCalledOnce());
+    const before = invalidate.mock.calls.length;
+    emit('runtime.events', { ...envelope, items: [
+      frame('yuri:host-event', { generation: 'wire-1', payload: { type: 'session.created' } }),
+      frame('yuri:host-event', { generation: 'wire-1', payload: { type: 'message.part.delta' } }),
+      'not-json',
+    ] });
+    expect(received).toHaveBeenCalledTimes(2);
+    expect(received.mock.calls[0]![0].payload.type).toBe('session.created');
+    expect(invalidate.mock.calls.length).toBe(before + 1);
+    emit('runtime.events', { ...envelope, expectedHost: { ...scope, lease: 'old' }, items: [frame('yuri:host-event', { generation: 'wire-1', payload: { type: 'session.created' } })] });
+    expect(received).toHaveBeenCalledTimes(2);
+  } finally {
+    disposeCatalog(); disposeEvents();
+  }
+  await vi.waitFor(() => expect(h.call).toHaveBeenLastCalledWith('runtime.stop', envelope));
+  expect(h.listeners.get('runtime.events')?.size ?? 0).toBe(0);
+});

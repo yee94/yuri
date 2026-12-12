@@ -59,3 +59,44 @@ test('publishes desktop NSH channel alongside mobile with exact desktop package 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('backfills missing intermediate epochs with the signed installer-only manifest so orphaned shells never 404', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'nsh-gap-distribution-'));
+  const source = path.join(root, 'input');
+  const output = path.join(root, 'output');
+  const packageName = 'yuri-nsh-beta-1150.nshpkg';
+  const bytes = Buffer.from('epoch-4 package');
+  const installerManifest = JSON.stringify({
+    id: 'com.yee94.yuri.nsh',
+    version: '0.4.0-beta.44',
+    platforms: { android: { url: 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44' } },
+  });
+  const packageManifest = JSON.stringify({
+    id: 'com.yee94.yuri.nsh',
+    version: '0.4.0-beta.44',
+    package: {
+      build: 1150,
+      size: bytes.length,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      url: `https://updates.example.com/nsh-ota/4/bundles/${packageName}`,
+    },
+  });
+  try {
+    await mkdir(path.join(source, '1/beta'), { recursive: true });
+    await writeFile(path.join(source, '1/beta/latest.json'), installerManifest);
+    await writeFile(path.join(source, '1/beta/latest.json.sig'), 'installer-sig');
+    await mkdir(path.join(source, '4/beta'), { recursive: true });
+    await writeFile(path.join(source, '4/beta/latest.json'), packageManifest);
+    await writeFile(path.join(source, '4/beta/latest.json.sig'), 'package-sig');
+
+    await mirrorNshOta({ source, output, request: async () => new Response(bytes) });
+
+    for (const gap of ['2', '3']) {
+      expect(await readFile(path.join(output, gap, 'beta/latest.json'), 'utf8')).toBe(installerManifest);
+      expect(await readFile(path.join(output, gap, 'beta/latest.json.sig'), 'utf8')).toBe('installer-sig');
+    }
+    expect(await readFile(path.join(output, '4/beta/latest.json'), 'utf8')).toBe(packageManifest);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
