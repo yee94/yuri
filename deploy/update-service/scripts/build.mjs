@@ -95,13 +95,15 @@ writeFileSync(path.join(outputDirectory, 'health.json'), `${JSON.stringify({
 const skipOtaCopy = process.env.YURI_UPDATE_SKIP_OTA_COPY === '1';
 const otaChannelsOnly = process.env.YURI_UPDATE_OTA_CHANNELS_ONLY === '1';
 if (process.env.YURI_UPDATE_OTA_FULL_SNAPSHOT === '1') {
-  const snapshot = await mirrorOtaDistribution({
-    outputDirectory,
-    channelsDirectory: path.join(projectRoot, 'ota/channels'),
-    bundleBaseUrl: process.env.YURI_OTA_BUNDLE_BASE_URL || undefined,
-  });
+  const [snapshot] = await Promise.all([
+    mirrorOtaDistribution({
+      outputDirectory,
+      channelsDirectory: path.join(projectRoot, 'ota/channels'),
+      bundleBaseUrl: process.env.YURI_OTA_BUNDLE_BASE_URL || undefined,
+    }),
+    mirrorNshOta({ source: path.join(projectRoot, 'nsh-ota'), output: path.join(outputDirectory, 'nsh-ota') }),
+  ]);
   console.log(`Verified complete EdgeOne OTA distribution: ${snapshot.files.length} static files`);
-  await mirrorNshOta({ source: path.join(projectRoot, 'nsh-ota'), output: path.join(outputDirectory, 'nsh-ota') });
 } else if (!skipOtaCopy) {
   const otaSource = path.join(projectRoot, 'ota');
   if (otaChannelsOnly) {
