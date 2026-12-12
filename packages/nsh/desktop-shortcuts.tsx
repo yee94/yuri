@@ -1,4 +1,4 @@
-import { host, lifecycle, platform, signal, Text, untracked, View, type ViewStyle } from 'nsh';
+import { host, lifecycle, platform, signal, Text, untracked, View, type ViewRef, type ViewStyle } from 'nsh';
 import type { ModelRef } from './chat-models-helpers';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -562,22 +562,36 @@ export function createDesktopLeaderController(
   const timer = createInjectableTimeout(options);
   const pending = signal(false);
   let token = 0;
+  let restore: (() => void) | undefined;
+
+  function clear() {
+    token++;
+    timer.clear();
+    restore = undefined;
+    if (untracked(pending)) pending.set(false);
+  }
+
+  function cancel() {
+    const focus = restore;
+    clear();
+    focus?.();
+  }
 
   return {
     pending,
+    clear,
+    cancel,
+    takeFocus(view: ViewRef, restoreFocus: () => void) {
+      if (!untracked(pending) || restore) return;
+      restore = restoreFocus;
+      view.focus();
+    },
     arm() {
       const currentToken = ++token;
       pending.set(true);
       timer.schedule(() => {
-        if (token === currentToken) {
-          pending.set(false);
-        }
+        if (token === currentToken) cancel();
       }, timeoutMs);
-    },
-    clear() {
-      token++;
-      timer.clear();
-      if (untracked(pending)) pending.set(false);
     },
   };
 }
@@ -608,7 +622,11 @@ const LEADER_CORE_ACTIONS = [
  * without occupying layout height while the leader chord window is armed.
  */
 export function DesktopLeaderKeyHint(props: {
-  pending: () => boolean;
+  active: () => boolean;
+  leader: ReturnType<typeof createDesktopLeaderController>;
+  inputFocused: () => boolean;
+  composing: () => boolean;
+  restoreFocus: () => void;
   showProjectAction?: boolean;
   showBranchAction?: boolean;
 }) {
@@ -653,9 +671,16 @@ export function DesktopLeaderKeyHint(props: {
   );
 
   return (
-    <If when={props.pending() && lifecycle() === 'active'}>
+    <If when={props.leader.pending() && props.active() && lifecycle() === 'active'}>
       <View
         testID="desktop-leader-key-hint-anchor"
+        focusable
+        ref={view => {
+          // A focused editable field lets the IME consume the next letter before keymap sees it.
+          if (!view || !untracked(props.inputFocused) || untracked(props.composing)) return;
+          props.leader.takeFocus(view, props.restoreFocus);
+        }}
+        onBlur={props.leader.clear}
         style={{
           position: 'absolute',
           left: 0,

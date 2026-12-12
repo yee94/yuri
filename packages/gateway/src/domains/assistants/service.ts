@@ -2,6 +2,7 @@ import { guard } from 'radashi';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Context, Effect, Exit, Fiber, Layer, Scope, Stream } from 'effect';
+import { createDefaultAssistantAvatarSeed } from '../../../../ui/src/lib/assistant-avatar/recipe.ts';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
 import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
@@ -387,8 +388,8 @@ export function makeAssistantsService(
       if (Number(count?.count ?? 0) >= MAX_ASSISTANTS) throw httpError(400, 'assistant_limit');
       db.prepare(
         `INSERT INTO assistant_v2(assistant_id,revision,enabled,name,default_prompt,workspace_path,provider_id,model_id,agent,
-          variant,mode,current_session_id,session_generation,created_at,updated_at,tombstone_at,avatar_seed)
-         VALUES (?,1,1,?,?,?,?,?,?,?,?,NULL,0,?,?,NULL,?)`,
+          variant,mode,current_session_id,session_generation,created_at,updated_at,tombstone_at,avatar_seed,pinned_at)
+         VALUES (?,1,1,?,?,?,?,?,?,?,?,NULL,0,?,?,NULL,?,?)`,
       ).run(
         id,
         name,
@@ -402,6 +403,7 @@ export function makeAssistantsService(
         at,
         at,
         optionalText(input.avatarSeed, 'avatarSeed'),
+        count?.count === 0 && input.pinned !== false ? at : null,
       );
       return bump();
     });
@@ -415,7 +417,7 @@ export function makeAssistantsService(
     if (db.prepare('SELECT 1 FROM assistant_v2 LIMIT 1').get()) return;
     const model = await ports.defaultModel?.();
     if (!model || db.prepare('SELECT 1 FROM assistant_v2 LIMIT 1').get()) return;
-    createAssistant({ name: 'Yuri', ...model });
+    createAssistant({ name: 'Yuri', ...model, avatarSeed: createDefaultAssistantAvatarSeed(crypto.randomUUID()) });
   };
 
   const updateAssistant = (assistantID: string, input: Record<string, unknown>) => {

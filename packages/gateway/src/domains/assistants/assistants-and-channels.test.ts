@@ -146,6 +146,21 @@ async function boot(options: { devMode?: boolean; automation?: AutomationPortsDa
 }
 
 describe('assistant routes', () => {
+  it('pins the first assistant without replacing a manual pin or undoing an unpin', async () => {
+    const { call, createAssistant } = await boot();
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const snapshot = async () => (await call('GET', '/api/yuri/assistants/snapshot')).body.assistants;
+    const initial = await snapshot();
+    expect(initial).toMatchObject([{ id: first, pinnedAt: expect.any(Number) }, { id: second, pinnedAt: null }]);
+    const pinned = await call('PATCH', `/api/yuri/assistants/${second}`, { pinned: true, expectedRevision: initial[1].revision });
+    await createAssistant();
+    expect(await snapshot()).toMatchObject([{ pinnedAt: null }, { id: second, pinnedAt: expect.any(Number) }, { pinnedAt: null }]);
+    await call('PATCH', `/api/yuri/assistants/${second}`, { pinned: false, expectedRevision: pinned.body.revision });
+    await createAssistant();
+    expect(await snapshot()).toMatchObject(Array.from({ length: 4 }, () => ({ pinnedAt: null })));
+  });
+
   it('creates, lists, updates with revision checks and deletes assistants', async () => {
     const { call, createAssistant } = await boot();
     const id = await createAssistant();

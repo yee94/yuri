@@ -15,10 +15,9 @@ import { app } from './state';
 import { createInterval, createPullToRefresh, createQuery, createRuntimeEvent, createStore } from './kit';
 import { createScheduledCatalog, createScheduledHistory, fetchScheduledTask, findScheduledTask, isScriptRun, isScriptTask, scheduledRunTarget, scheduledStatusLabel, scheduleSummary, sortScheduledTasks, taskIdentity, taskKey, taskPaths, type ScheduledTaskRun, type TaskIdentity } from './schedules-state';
 import { foldRuns, runStatusLabel, skipReasonText } from './schedules-script';
-import { ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning, ScheduleRunGroupDetail } from './schedules-script-ui';
+import { readScheduleAssistant, ScheduleAssistantRequest, ScheduleCode, ScheduleDependencyWarning, ScheduleRunGroupDetail } from './schedules-script-ui';
 import { ScheduledHistoryEmpty } from './features-history';
 import { AssistantAvatar } from './assistants-avatar-live';
-import { assistantContacts, readAssistantSnapshot, snapshotBots } from './assistants-core';
 import { formatCompactRunDuration, resolveRunDurationMs } from '../ui/src/lib/scheduledTaskRunDuration';
 import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
@@ -181,7 +180,7 @@ function ScheduleAssistant(props: { current: () => boolean; onOpen: (target: Cha
   const query = createQuery<Row | null>({
     active: props.current, key: () => ['schedule-assistant'],
     invalidateOn: { events: ['assistants-changed', 'yuri:assistants-changed', 'reconnected'], debounceMs: 120 },
-    queryFn: async ctx => { const snap = await readAssistantSnapshot(ctx), bots = snapshotBots(snap); return snap.enabled === true ? assistantContacts(bots).pinned ?? bots[0] ?? null : null; },
+    queryFn: readScheduleAssistant,
   });
   return <Each of={query.data() ? [query.data()!] : []} key={bot => text(bot.id)}>{bot => <ScheduleAssistantButton bot={bot()} active={query.lane.current()} onPress={() => { const v = bot(); if (query.lane.current()) props.onOpen({ kind: 'assistant', id: text(v.id), title: text(v.name), directory: text(v.effectiveWorkspacePath) }); }} />}</Each>;
 }

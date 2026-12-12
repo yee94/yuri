@@ -90,7 +90,11 @@ interface DesktopShortcutsModule {
   };
   desktopShortcutsForWindow: typeof import('./desktop-shortcuts').desktopShortcutsForWindow;
   DesktopLeaderKeyHint: (props: {
-    pending: () => boolean;
+    leader: ReturnType<typeof import('./desktop-shortcuts').createDesktopLeaderController>;
+    active: () => boolean;
+    inputFocused: () => boolean;
+    composing: () => boolean;
+    restoreFocus: () => void;
     showProjectAction?: boolean;
     showBranchAction?: boolean;
   }) => {
@@ -793,7 +797,7 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
     const { mod } = loadDesktopShortcuts('macos');
     const { desktopLeaderKey } = mod.desktopShortcutsForWindow({});
     desktopLeaderKey.arm();
-    const tree = mod.DesktopLeaderKeyHint({ pending: desktopLeaderKey.pending, showProjectAction: true, showBranchAction: true });
+    const tree = mod.DesktopLeaderKeyHint({ leader: desktopLeaderKey, active: () => true, inputFocused: () => false, composing: () => false, restoreFocus: vi.fn(), showProjectAction: true, showBranchAction: true });
 
     type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
     const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
@@ -864,7 +868,7 @@ describe('DesktopLeaderKeyHint zero-height floating overlay', () => {
     const { mod } = loadDesktopShortcuts('windows');
     const { desktopLeaderKey } = mod.desktopShortcutsForWindow({});
     desktopLeaderKey.arm();
-    const tree = mod.DesktopLeaderKeyHint({ pending: desktopLeaderKey.pending });
+    const tree = mod.DesktopLeaderKeyHint({ leader: desktopLeaderKey, active: () => true, inputFocused: () => false, composing: () => false, restoreFocus: vi.fn() });
 
     type VNode = { type?: unknown; props?: Record<string, unknown>; children?: unknown[] };
     const findNode = (node: unknown, predicate: (v: VNode) => boolean): VNode | null => {
