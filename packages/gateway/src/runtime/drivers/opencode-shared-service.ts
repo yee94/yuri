@@ -158,10 +158,10 @@ export function buildSharedServiceEnv(baseEnv: NodeJS.ProcessEnv = process.env):
   return overrides;
 }
 
-export function resolveOpenCodeCommand(configuredBinary?: string): ReadonlyArray<string> {
+export async function resolveOpenCodeCommand(configuredBinary?: string): Promise<ReadonlyArray<string>> {
   const trimmed = configuredBinary?.trim();
   if (trimmed) return [trimmed, 'serve', '--service'];
-  const discovered = discoverOpenCodeBinary();
+  const discovered = await discoverOpenCodeBinary();
   if (discovered?.path) {
     return [discovered.path, 'serve', '--service'];
   }
@@ -370,7 +370,7 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
         return explicit;
       }
 
-      const command = this.options.command ?? resolveOpenCodeCommand(this.options.resolveBinary?.());
+      const command = this.options.command ?? await resolveOpenCodeCommand(this.options.resolveBinary?.());
       const env = buildSharedServiceEnv();
       const endpoint = await this.ensureImpl({
         ...(this.options.serviceFile ? { file: this.options.serviceFile } : {}),
@@ -726,12 +726,18 @@ export class OpenCodeSharedServiceDriver implements AgentRuntimeDriver {
     Effect.gen({ self: this }, function* () {
       const conn = yield* Effect.tryPromise({
         try: () => this.ensureConnection(),
-        catch: () =>
-          runtimeError(
-            instance.id,
-            'SHARED_SERVICE_UNAVAILABLE',
-            this.lastError ?? 'OpenCode background service is unavailable',
-          ),
+        catch: error => {
+          const cause = error instanceof Error ? error.cause : undefined;
+          if (isRecord(cause) && typeof cause.syscall === 'string' && /^spawn(?: |$)/.test(cause.syscall)) {
+            if (cause.code === 'ENOENT') {
+              return runtimeError(instance.id, 'SHARED_SERVICE_BINARY_NOT_FOUND', 'OpenCode executable not found');
+            }
+            if (cause.code === 'EACCES' || cause.code === 'EPERM') {
+              return runtimeError(instance.id, 'SHARED_SERVICE_BINARY_DENIED', 'Permission to run OpenCode denied');
+            }
+          }
+          return runtimeError(instance.id, 'SHARED_SERVICE_UNAVAILABLE', this.lastError ?? 'OpenCode background service is unavailable');
+        },
       });
 
       const execute = (active: ResolvedConnection) =>

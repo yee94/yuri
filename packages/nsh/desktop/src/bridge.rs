@@ -4495,9 +4495,18 @@ pub fn register(
         ("desktop.localServer.installOpenCode", true),
     ] {
         let mgr = Arc::clone(&local_server);
+        let progress_host = host.clone();
         handle_async(host, method, rt.clone(), move |call| {
             let mgr = Arc::clone(&mgr);
+            let progress_host = progress_host.clone();
             async move {
+                let request_id = call.data().get("requestId").and_then(Value::as_u64);
+                let progress = |mut payload: Value| {
+                    if install && let Some(id) = request_id {
+                        payload["requestId"] = json!(id);
+                        let _ = progress_host.send("desktop.localServer.installProgress", payload);
+                    }
+                };
                 let Some(ready) = mgr.ready_info() else {
                     call.reject("local_server_not_ready");
                     return;
@@ -4507,10 +4516,10 @@ pub fn register(
                         call.resolve(json!({ "installFailure": "inactive" }));
                         return;
                     }
-                    match crate::local_server::install_opencode().await {
+                    match crate::local_server::install_opencode(progress).await {
                         Ok(binary) => binary,
-                        Err(code) => {
-                            call.resolve(json!({ "installFailure": code }));
+                        Err(failure) => {
+                            call.resolve(failure);
                             return;
                         }
                     }
@@ -4531,6 +4540,7 @@ pub fn register(
                     transport_id: None,
                 };
                 let settings_body = json!({ "opencodeBinary": binary });
+                progress(json!({ "stage": "settings" }));
                 if !matches!(perform_http(
                     &tmp,
                     None,
@@ -4549,7 +4559,9 @@ pub fn register(
                     }
                     return;
                 }
+                progress(json!({ "stage": "start" }));
                 let _ = perform_http(&tmp, None, "/api/opencode/retry", "POST", None, HashMap::new(), 125).await;
+                progress(json!({ "stage": "health" }));
                 match perform_http(&tmp, None, "/health", "GET", None, HashMap::new(), 6).await {
                     Ok((200, ct, bytes)) => {
                         let body = decode_response_body(&ct, &bytes);

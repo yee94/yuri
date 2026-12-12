@@ -659,6 +659,25 @@ describe('scheduled tasks', () => {
     expect((await call('GET', '/api/yuri/scheduled-task-runs/pending')).body.runs).toEqual([]);
   });
 
+  it('deduplicates wake-only success per recipient but delivers additional results and errors once', async () => {
+    const { createAssistant, services, replies } = await boot({ automation });
+    const first = await createAssistant();
+    const second = await createAssistant();
+    const { assistants } = services;
+    const { task: saved } = await services.scheduledTasks.upsert('p1', { ...task, assistantID: first });
+    assistants.linkScheduledTask(second, 'p1', saved.id);
+    for (const [index, status] of ['success', 'success', 'error'].entries()) {
+      const id = `run_delivery_${index}`;
+      await assistants.deliverScriptMessage(first, { text: 'check', turnID: `scheduled_${first}_${id}_1`, taskRunID: id, background: true });
+      const report = { id, projectId: 'p1', taskId: saved.id, taskName: saved.name, status, prompt: null,
+        error: status === 'error' ? 'failed' : null, outputSummary: index === 1 ? 'additional result' : undefined };
+      await assistants.reportScheduledTaskResult(report);
+      await assistants.reportScheduledTaskResult(report);
+      await assistants.whenSettled();
+      expect(replies).toHaveLength(2 + index * 3);
+    }
+  });
+
   it('unlinks a deleted project task from every assistant and leaves tasks when deleting their owner', async () => {
     const { call, createAssistant, services } = await boot({ automation });
     const first = await createAssistant();

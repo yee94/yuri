@@ -7,6 +7,12 @@ use windows::Win32::Graphics::Direct2D::{Common::D2D1_FILL_MODE_ALTERNATE, ID2D1
 #[derive(Clone)]
 pub struct InputIcon(Arc<Frame>);
 
+impl PartialEq for InputIcon {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 impl InputIcon {
     #[cfg(test)]
     pub(super) fn test_icon() -> Self {
@@ -31,27 +37,8 @@ impl InputIcon {
     }
 }
 
-/// Sorted non-overlapping decorations for one draft.
-pub struct DecorationPlan {
-    /// Logical UTF-16 units, excluding RichEdit's final paragraph mark.
-    pub length: usize,
-    /// Ranges in the same coordinate system.
-    pub spans: Vec<Decoration>,
-}
-
-/// Decoration of an existing reference in a plain input.
-pub struct Decoration {
-    /// Inclusive trigger offset.
-    pub start: usize,
-    /// Exclusive end of the reference.
-    pub end: usize,
-    /// Label tint, 0xRRGGBB.
-    pub rgb: u32,
-    /// Bracketed citations and pasted blocks use `[` instead of `@`.
-    pub bracketed: bool,
-    /// Absent for tint-only pasted blocks.
-    pub icon: Option<InputIcon>,
-}
+mod plan;
+pub use plan::{Decoration, DecorationPlan};
 
 use windows::Win32::Graphics::Direct2D::{Common::D2D_RECT_F, D2D1_INTERPOLATION_MODE_LINEAR};
 
@@ -68,6 +55,7 @@ struct FormatKey {
 #[derive(Default)]
 pub(super) struct State {
     applied: RefCell<Option<Rc<DecorationPlan>>>,
+    local: RefCell<Option<Rc<DecorationPlan>>>,
     style: Cell<Option<FormatKey>>,
     long_heads: Cell<u64>,
     layout: RefCell<Option<Layout>>,
@@ -90,6 +78,18 @@ impl State {
         self.layout.take();
     }
 
+    pub(super) fn reset_document(&self) {
+        self.local.take();
+        self.invalidate();
+    }
+
+    pub(super) fn edited(&self, before: &str, after: &str) {
+        let previous = self.local.take().or_else(|| self.applied.borrow().clone());
+        if let Some(previous) = previous {
+            self.local.replace(previous.edited(before, after));
+        }
+    }
+
     pub(super) fn prepare(&self, input: &InputState, e: &Editor, key: &DrawnKey) {
         let next = (!key.secure && input.multiline())
             .then(|| {
@@ -99,12 +99,14 @@ impl State {
                 )
             })
             .flatten();
-        if next.is_none() && self.applied.borrow().is_none() {
-            return;
+        if next.is_none() {
+            self.local.take();
+            if self.applied.borrow().is_none() {
+                return;
+            }
         }
         if input.is_composing() {
-            // Keep already laid-out chips before the preedit visible. The IME
-            // owns the marked range and can temporarily shift all later offsets.
+            // Defer formatting until the IME releases the marked range.
             self.style.set(None);
             if next.is_none() {
                 self.layout.take();
@@ -130,17 +132,28 @@ impl State {
         }
 
         let Some(doc) = e.document() else { return };
-        let mut plan = next;
+        // SAFETY: the active UI-thread editor owns this document.
+        let length = unsafe { doc.Range(0, 0).and_then(|story| story.GetStoryLength()) };
+        let Ok(length) = length else { return };
+        let length = (length - 1).max(0);
+        if next.as_ref().is_some_and(|p| p.length == length as usize) {
+            self.local.take();
+        }
+        let plan = DecorationPlan::for_frame(next, self.local.borrow().clone(), length as usize);
         let mut applied = self.applied.borrow_mut();
+        // A matching bridge reply only takes ownership. Reformatting here would
+        // invalidate the same RichEdit recording a second time for one keypress.
+        if self.style.get() == Some(style) && plan == *applied {
+            *applied = plan;
+            return;
+        }
+        if plan.is_none() && applied.is_none() {
+            return;
+        }
         // TOM ranges never move the selection. Restore the field's own attributes
         // before applying another plan, including any runs inherited by typing.
         // SAFETY: live UI-thread TOM objects and validated ranges within this story.
         e.without_undo(|| unsafe {
-            let Ok(story) = doc.Range(0, 0) else { return };
-            let Ok(length) = story.GetStoryLength() else {
-                return;
-            };
-            let length = (length - 1).max(0);
             if applied.is_some()
                 && let Ok(all) = doc.Range(0, length + 1).and_then(|r| r.GetFont())
             {
@@ -148,12 +161,7 @@ impl State {
                 let _ = all.SetSpacing(f32::from(style.spacing) / 20.0);
             }
             *applied = None;
-            let Some(p) = plan
-                .take()
-                .filter(|p| p.length == length as usize && p.spans.len() <= 64)
-            else {
-                return;
-            };
+            let Some(p) = plan else { return };
             let em = style.height as f32 / 20.0;
             let measure = |units: &[u16]| {
                 input
@@ -227,15 +235,22 @@ impl State {
     pub(super) fn layout(&self, input: &InputState, e: &Editor, cx: &DrawCx<'_>) {
         let applied = self.applied.borrow();
         let Some(plan) = applied.as_ref() else { return };
-        self.layout.take();
-        let stable_end = if self.style.get().is_none() {
-            input
-                .composing
-                .get()
-                .map_or(0, |(before, _)| before as usize)
+        let composition = if self.style.get().is_none() {
+            // TSF can begin drawing before the composition-start note arrives.
+            // Retain the last mask until RichEdit reports both unchanged sides.
+            let Some((before, after)) = input.composing.get() else {
+                return;
+            };
+            let Some(doc) = e.document() else { return };
+            // SAFETY: read only the length, without disturbing the marked range.
+            let Ok(n) = (unsafe { doc.Range(0, 0).and_then(|r| r.GetStoryLength()) }) else {
+                return;
+            };
+            Some((before as usize, after as usize, (n - 1).max(0) as usize))
         } else {
-            plan.length
+            None
         };
+        self.layout.take();
         let (w, h) = input.size.get();
         let (ox, oy) = input.origin.get();
         let scale = cx.scale.max(0.01);
@@ -246,11 +261,18 @@ impl State {
         let mut rects = vec![bounds];
         let mut icons = Vec::new();
         for (i, span) in plan.spans.iter().enumerate() {
-            if span.end > stable_end {
-                break;
-            }
             let Some(icon) = &span.icon else { continue };
+            let offset = match composition {
+                Some((before, after, length)) if span.end > before => {
+                    if plan.length - span.start > after || length < after {
+                        continue;
+                    }
+                    length as isize - plan.length as isize
+                }
+                _ => 0,
+            };
             let mut slot = |index: usize, units: u32, fallback: f32| {
+                let index = index.checked_add_signed(offset)?;
                 let start = e.position(index as u32);
                 let y = (start.y - oy) as f32 / scale;
                 if y >= h || y + line <= 0. {

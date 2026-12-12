@@ -179,6 +179,6 @@
 
 ## 不提供的能力
 
-- 没有 `yuri.notify`。通知用户只能用 `yuri.assistants.send` 交给助手，由助手决定是否通知、怎么通知。
+- 主动唤醒用 `yuri.assistants.send`。订阅任务结果的助理也能处理 `return` 的业务结果。见[助理自动化](automation.md)。
 - 没有文件、命令、网络访问。需要改代码或读写文件时用 `yuri.sessions.create` 交给会话。
 - SSH 配置、Relay 配对、配置同步不在脚本里开放，因为它们涉及凭据。

@@ -1,6 +1,6 @@
 ---
 name: yuri
-description: Operate Yuri projects, workspaces, sessions, archives, scheduled tasks, scripts, history import, deep links, remote hosts, SSH config sync, and Relay pairing.
+description: Operate Yuri projects, workspaces, sessions, archives, assistant triggers, scheduled tasks, scripts, history import, deep links, remote hosts, SSH config sync, and Relay pairing.
 ---
 
 # Yuri
@@ -8,9 +8,10 @@ description: Operate Yuri projects, workspaces, sessions, archives, scheduled ta
 Load only the matching reference. Bound helpers expose available operations via `describe`; references do not grant access.
 
 - [Projects](references/projects.md): register/edit/remove projects, manage task/session lifecycle (「归档」 / "settled", local and Remote Project sessions), discover remote hosts.
-- [Scheduled tasks](references/scheduled-tasks.md): create, run, and inspect scheduled tasks and run history.
+- [Assistant automation](references/automation.md): read first for “盯一下”, session events, scheduled checks, or conditional delegation. Choose a trigger, wake the assistant, verify the setup.
+- [Scheduled tasks](references/scheduled-tasks.md): manage existing tasks, inspect history, subscribe to completion results, or schedule from an OpenCode session.
 - [Scripts](references/scripts.md): sandboxed `yuri.*` JS runtime — globals, limits, error codes, full API, running (`run_script` / `run-script`) and scheduling scripts.
-- [Script workflows](references/script-workflows.md): read before writing any script — form choice, dry run, delegating to sessions, waking assistants, skip/state, model matching, error handling, remote hosts.
+- [Script workflows](references/script-workflows.md): custom scripting patterns for dry runs, delegation, skip/state, model matching, error handling and remote hosts.
 - [Session import](references/history-import.md): import normalized historical conversations into the bound Host.
 - [Deep links](references/deep-links.md) & [resource identity](references/projects.md#resource-identity-and-scope).
 - [Remote connections](references/remote-connections.md): SSH setup, config sync, and Relay pairing.
@@ -25,6 +26,7 @@ Script namespaces:
 | `yuri.sessions` | Read and operate on coding sessions. |
 | `yuri.assistants` | Manage assistants, send messages and read memory. |
 | `yuri.tasks` | Manage saved tasks and runs. |
+| `yuri.triggers` | Manage assistant event triggers. |
 | `yuri.models` | List and fuzzy-match available models. |
 | `yuri.hosts` | List authorized machines. |
 | `yuri.git` | Read repository changes. |

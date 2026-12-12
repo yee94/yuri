@@ -192,6 +192,33 @@ describe('OpenCodeSharedServiceDriver lifecycle', () => {
     };
   }
 
+  it.each([
+    ['ENOENT', 'SHARED_SERVICE_BINARY_NOT_FOUND'],
+    ['EACCES', 'SHARED_SERVICE_BINARY_DENIED'],
+    ['EPERM', 'SHARED_SERVICE_BINARY_DENIED'],
+    ['EINVAL', 'SHARED_SERVICE_UNAVAILABLE'],
+  ])('reports startup failure %s without exposing the executable path', async (code, expected) => {
+    const runtime = ManagedRuntime.make(CanonicalEventBusLive.pipe(
+      Layer.provideMerge(Layer.mergeAll(GatewayConfigLive({ runtime: 'test', eventLogDbPath: ':memory:' }), SqliteManagerLive)),
+    ));
+    runtimes.push(runtime);
+    const error = await runtime.runPromise(Effect.scoped(Effect.gen(function* () {
+      const driver = yield* OpenCodeSharedServiceDriver.make({
+        bus: yield* Effect.service(CanonicalEventBus), command: ['example'], bridgeEvents: false,
+        ensureService: async () => {
+          const cause = Object.assign(new Error('private-path'), { code, syscall: 'spawn example' });
+          throw new Error('Failed to start server', { cause });
+        },
+      });
+      return yield* Effect.flip(driver.handleRequest({
+        id: SHARED_SERVICE_INSTANCE_ID, label: 'OpenCode', driverKind: 'opencode-shared-service',
+        scope: { kind: 'local' }, capabilities: driver.capabilities(), idleTtlMs: 0, createdAt: Date.now(),
+      }, new Request('http://localhost/api/integration/deepseek'), '/api/integration/deepseek'));
+    })));
+    expect(error).toMatchObject({ code: expected });
+    expect(error.message).not.toContain('private-path');
+  });
+
   it('bridges upstream SSE events, re-attaches when credentials rotate, and never stops the daemon on dispose', async () => {
     const first = await startMockOpenCode('pw-1');
     const second = await startMockOpenCode('pw-2');

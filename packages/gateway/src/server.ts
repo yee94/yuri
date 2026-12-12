@@ -1417,6 +1417,7 @@ export async function startGatewayServer(
       const llm = yield* LlmGateway;
       const sessionMeta = yield* SessionMetadataService;
       const sessionIndex = yield* SessionIndexService;
+      const notifications = yield* NotificationsService;
 
       const ports: AssistantsPortsData = {
         ...(options.assistantExecutor ? { executor: options.assistantExecutor } : {}),
@@ -1564,12 +1565,19 @@ export async function startGatewayServer(
           return { project, created: true };
         },
         scheduledTasks: {
+          setResultSubscription: (assistantID, projectID, taskID, enabled) => {
+            if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
+            assistantsServicesRef.scheduledTasks.get(taskID, projectID);
+            const { assistants } = assistantsServicesRef;
+            if (enabled) assistants.linkScheduledTask(assistantID, projectID, taskID);
+            else assistants.unsubscribeScheduledTask(assistantID, projectID, taskID);
+          },
           create: async (projectId, task) => {
             if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
             return assistantsServicesRef.scheduledTasks.upsert(projectId, task) as unknown as Record<string, unknown>;
           },
           list: async (projectId) => {
-            if (!assistantsServicesRef) return [];
+            if (!assistantsServicesRef) throw Object.assign(new Error('Scheduled tasks unavailable'), { code: 'unavailable' });
             const res = assistantsServicesRef.scheduledTasks.list(projectId);
             const rawList = Array.isArray(res) ? res : (res as { tasks?: Array<Record<string, unknown>> })?.tasks ?? [];
             return rawList.map((entry) => {
@@ -1593,18 +1601,7 @@ export async function startGatewayServer(
             return (res?.runs ?? []) as unknown as ReadonlyArray<Record<string, unknown>>;
           },
         },
-        onContactTurnComplete: (payload) => {
-          config.onDesktopNotification?.({
-            type: 'assistant',
-            kind: 'assistant',
-            assistantID: payload.assistantID,
-            name: payload.name,
-            turnID: payload.turnID,
-            status: payload.status,
-            body: payload.body,
-            publication: 'published',
-          });
-        },
+        onContactTurnComplete: notifications.notifyContactTurn,
         allowedRoots: () => {
           const roots = new Set<string>([config.opencodeWorkspaceDir]);
           try {
@@ -1806,7 +1803,7 @@ export async function startGatewayServer(
       assistantsPortsRef = ports;
       return ports;
     }),
-  ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer)));
+  ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer, notificationsLayer)));
 
   const automationPortsLayer = Layer.succeed(AutomationPorts, {
     scriptRunner: () => scriptRunnerRef,

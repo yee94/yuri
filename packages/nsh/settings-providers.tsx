@@ -9,7 +9,7 @@ import { effectiveLocale, t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
 import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPalette, settingsSearchSurfaceStyle, settingsType, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
-import { readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
+import { providerStartupErrorKey, readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
 import { customProviderProtocols, resolveCustomProviderURL } from '../web/shared/custom-provider-protocol';
 import { isBlockedProviderId } from '../ui/src/lib/opencode/blockedProviders';
 import { SettingsIntegration } from './settings-integration';
@@ -154,11 +154,11 @@ function integrationMethodsSummary(methods: readonly Row[]): string {
   return [...labels].join(' / ') || t('settings.providers.auth.managed');
 }
 
-export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string }) {
+export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { directory?: string; active?: boolean; selectedEntity?: string; onSetupConnected?: () => void; onSetupOpenCode?: () => void }) {
   const isDesktop = () => { try { return platform?.desktop === true; } catch { return false; } };
-  const isAddMode = () => props.entity === ADD_PROVIDER_ENTITY;
+  const isAddMode = () => props.entity === ADD_PROVIDER_ENTITY || (!!props.onSetupConnected && !props.create);
   const isDetailMode = () => !!props.entity && props.entity !== ADD_PROVIDER_ENTITY;
-  const isListMode = () => !props.entity && !props.create;
+  const isListMode = () => !props.entity && !props.create && !isAddMode();
   const state = settingsPageLifetime();
   const [s, setS] = createStore({
     providers: [] as Row[], providerName: '', baseURL: '', apiKey: '', protocol: customProviderProtocols[0].package,
@@ -222,9 +222,16 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     try {
       const raw = await op.request(`/api/integration${locationQuery()}`);
       if (!op.current()) return;
-      setS({ integrations: parseIntegrations(raw), integrationsLoaded: true, integrationsFailed: false });
-    } catch {
-      if (op.current()) setS({ integrationsLoaded: true, integrationsFailed: true });
+      const integrations = parseIntegrations(raw);
+      if (props.onSetupConnected) {
+        for (const entry of integrations) entry.methods = entry.methods.filter(method => method.type !== 'env');
+      }
+      setS({ integrations, integrationsLoaded: true, integrationsFailed: false });
+    } catch (error) {
+      if (!op.current()) return;
+      setS({ integrationsLoaded: true, integrationsFailed: true });
+      const startupError = providerStartupErrorKey(error);
+      if (props.onSetupConnected && startupError) state.error.set(t(startupError));
     }
   }
 
@@ -258,6 +265,10 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   }
   const load = (operation: SettingsOperation | null = state.operation()) => isDetailMode() && removal.started() ? run(loadRemoval, operation) : run(async op => {
     if (isAddMode()) {
+      if (props.onSetupConnected) {
+        await loadIntegrationsQuiet(op);
+        return;
+      }
       const [rows] = await Promise.all([
         readSettingsCollection(op.request, 'providers', props.directory).catch(() => [] as Row[]),
         loadIntegrationsQuiet(op),
@@ -267,7 +278,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       state.ready.set(true);
       return;
     }
-    const rows = await readSettingsCollection(op.request, 'providers', props.directory);
+    const rows = await readSettingsCollection(op.request, 'providers', props.directory).catch(error => {
+      const startupError = providerStartupErrorKey(error);
+      if (isDesktop() && startupError) throw new Error(t(startupError));
+      throw error;
+    });
     const prefs = isDetailMode() ? settingsObject(await op.request('/api/config/settings')) : {};
     if (!op.current()) return;
     adoptVisibility(prefs); setS('hiddenModels', prefs.hiddenModels === undefined ? [] : settingsRows(prefs.hiddenModels));
@@ -425,6 +440,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     if (!op.current()) return;
     if (result.providerId !== creationID) throw new Error(t('settings.providers.custom.refreshFailed'));
     setS({ savedProvider: creationID, apiKey: '' }); publishCatalog();
+    if (props.onSetupConnected) { props.onSetupConnected(); return; }
     if (!s.savedProvider()) throw new Error(t('settings.providers.custom.refreshFailed'));
     state.notice.set(t('settings.agents.page.toast.savedNextRequest'));
   }, operation);
@@ -445,6 +461,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
 
   const handleConnectedCandidate = async (candidateID: string) => {
     publishCatalog();
+    if (props.onSetupConnected) { props.onSetupConnected(); return; }
     const op = state.operation();
     if (!op?.current()) return;
     try {
@@ -760,7 +777,14 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
         </SettingsHeaderIconButton>
       </SettingsPageActions>
     </If>
-    <SettingsFeedback state={state} />
+    <If when={!(isAddMode() && !!props.onSetupConnected)}>
+      <If when={isDesktop() && !!state.error() && (!state.ready() || !!props.onSetupConnected)} else={<SettingsFeedback state={state} />}>
+        <View role="alert" style={{ gap: 6, alignItems: 'flex-start' }}>
+          <Text style={{ fontSize: 12, color: p().error }}>{state.error()}</Text>
+          <If when={!state.ready()}><SettingsActionButton compact label={t('settings.providers.quota.retry')} disabled={state.busy()} onPress={() => { void load(); }} /></If>
+        </View>
+      </If>
+    </If>
 
     {/* List view (left master column on desktop, main list on mobile) */}
     <If when={isListMode() && !isDesktop()}>
@@ -1043,7 +1067,13 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('settings.providers.page.auth.title')}</Text>
           </View>
         </View>
-        <SettingsIntegration integrationID={s.candidateId()} directory={props.directory} onSaved={() => { void handleConnectedCandidate(s.candidateId()); }} />
+        <SettingsIntegration
+          integrationID={s.candidateId()}
+          directory={props.directory}
+          setupMode={props.onSetupConnected ? (s.integrations().find(entry => entry.id === s.candidateId())?.methods.some(m => m.type === 'key' || m.type === 'api') ? 'key' : 'oauth') : undefined}
+          onSetupOpenCode={props.onSetupOpenCode}
+          onSaved={() => { void handleConnectedCandidate(s.candidateId()); }}
+        />
       </View>
     </If>
     <If when={isAddMode() && !s.candidateId() && isDesktop()}>
@@ -1088,7 +1118,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             <If when={!s.integrationsLoaded()}>
               <SettingsRow description={t('settings.providers.page.state.loading')} />
             </If>
-            <If when={s.integrationsLoaded() && !unconnectedIntegrations().length}>
+            <If when={s.integrationsLoaded() && !s.integrationsFailed() && !unconnectedIntegrations().length}>
               <SettingsRow description={t(s.connectSearch().trim() ? 'settings.providers.page.connect.noProvidersFound' : 'settings.providers.page.connect.allProvidersConnected')} />
             </If>
             <Each of={unconnectedPairs()} key={pair => pair[0].id}>{(pair, rowIndex) => (
@@ -1140,7 +1170,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             )}</Each>
           </SettingsGroup>
           <If when={s.integrationsFailed()}>
-            <Text style={{ fontSize: 12, color: p().error }}>{t('settings.providers.page.state.unableToLoadProviderList')}</Text>
+            <Text style={{ fontSize: 12, color: p().error }}>{state.error() || t('settings.providers.page.state.unableToLoadProviderList')}</Text>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <SettingsActionButton compact testID="settings-provider-list-retry" label={t('settings.providers.quota.retry')} disabled={state.busy()} onPress={() => { void load(); }} />
+              <If when={!!props.onSetupOpenCode}><SettingsActionButton compact label={t('onboarding.localSetup.title')} onPress={() => props.onSetupOpenCode?.()} /></If>
+            </View>
           </If>
       </View>
     </If>

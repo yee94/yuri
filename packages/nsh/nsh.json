@@ -75,6 +75,7 @@
       "plugins.preview.refresh",
       "plugins.preview.sheetClosed",
       "plugins.gui.serverInfo",
+      "plugins.gui.network",
       "speech.prepare",
       "speech.voices",
       "passkey.authorizeManagement",

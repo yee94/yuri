@@ -37,8 +37,9 @@ const runEvents = ['scheduled-task-ran', 'yuri:scheduled-task-ran', 'yuri:schedu
 const runStatus = { success: { icon: 'checkbox-circle', tone: 'success' }, error: { icon: 'error-warning', tone: 'error' }, running: { icon: 'loader-4', tone: 'warning' }, skipped: { icon: 'pause-circle', tone: 'warning' }, cancelled: { icon: 'stop-circle', tone: 'error' } } as const;
 type Catalog = ReturnType<typeof createScheduledCatalog>;
 type Filter = 'all' | 'active' | 'paused';
-export type ScheduledHomeProps = { onCreate: () => void; onEdit: (item: Row) => void; onOpenSession: (target: ChatTarget) => void; onOpenTask?: (item: Row) => void; onOpenAssistant?: (target: ChatTarget) => void; active?: boolean; topInset?: number; bottomInset?: number };
-type DetailActions = { onEdit: (item: Row) => void; onOpenSession: (target: ChatTarget) => void; onDeleted?: () => void; active?: boolean };
+type HistoryActions = { onOpenRun: (runs: ScheduledTaskRun[]) => void; onOpenSession: (target: ChatTarget) => void };
+export type ScheduledHomeProps = HistoryActions & { onCreate: () => void; onEdit: (item: Row) => void; onOpenTask?: (item: Row) => void; onOpenAssistant?: (target: ChatTarget) => void; active?: boolean; topInset?: number; bottomInset?: number };
+type DetailActions = HistoryActions & { onEdit: (item: Row) => void; onDeleted?: () => void; active?: boolean };
 export type ScheduledTaskDetailProps = DetailActions & ({ item: Row; identity?: never } | { identity: TaskIdentity; item?: never });
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -97,7 +98,7 @@ async function runTaskMenuAction(catalog: Catalog, item: Row, action: string, on
   }
 }
 
-function RunCard(props: { run: ScheduledTaskRun; count: number; project?: Project; started: string; now: number; current: () => boolean; onOpenSession: (target: ChatTarget) => void; onToggle: () => void }) {
+function RunCard(props: { run: ScheduledTaskRun; count: number; project?: Project; started: string; now: number; current: () => boolean; onOpenSession: (target: ChatTarget) => void; onOpen: () => void }) {
   const target = () => scheduledRunTarget(props.run), status = () => runStatus[props.run.status], color = () => runStatusColor(status());
   const elapsed = () => formatCompactRunDuration(resolveRunDurationMs(props.run, props.now)) ?? (props.run.status === 'running' ? t('sessions.scheduledTasks.history.duration.pending') : '');
   const location = () => { const p = props.project ? directoryName(props.project.path) : props.run.projectId || t('sessions.scheduledTasks.script.scope.global'), d = props.run.directory ? directoryName(props.run.directory) : ''; return d && d !== p ? `${p} · ${d}` : p; };
@@ -114,7 +115,7 @@ function RunCard(props: { run: ScheduledTaskRun; count: number; project?: Projec
   const surface = () => ({ ...settingsCardStyle(), ...nativeDensity().settings.row, ...(isDesktop() ? {} : mobilePressTransition('card')) });
   return <If when={!!target() || isScriptRun(props.run)} else={<View style={surface()}>{body()}</View>}><Button testID={`scheduled-run-${props.run.id}`} class={isDesktop() ? 'active:bg-accent' : undefined} style={surface()} activeStyle={isDesktop() ? undefined : mobilePressActiveStyle('card')} accessibilityLabel={`${props.run.taskName}, ${runStatusLabel(props.run)}, ${t(isScriptRun(props.run) ? 'sessions.scheduledTasks.script.run.open' : 'sessions.scheduledTasks.history.openSession')}`} onPress={() => {
     if (!props.current()) return;
-    if (isScriptRun(props.run)) props.onToggle(); else { const v = target(); if (v) props.onOpenSession(v); }
+    if (isScriptRun(props.run)) props.onOpen(); else { const v = target(); if (v) props.onOpenSession(v); }
   }}>{body()}</Button></If>;
 }
 
@@ -123,9 +124,17 @@ function LoadingIcon(props: { name: 'calendar-schedule' | 'history'; busy: boole
   return <View accessible={false} style={{ animationName: animate() ? 'pulse' : 'none', animationDuration: 1200, animationIterationCount: 'infinite', opacity: props.busy && !animate() ? 0.55 : 1 }}><Icon name={props.name} size={16} /></View>;
 }
 
-function History(props: { identity?: TaskIdentity; header?: JSX.Element; headerContentTop?: number; detail?: boolean; onScroll?: (event: ScrollEvent) => void; onOpenSession: (target: ChatTarget) => void; onLoadingChange?: (busy: boolean) => void; active?: boolean; bottomInset?: number }) {
+export function ScheduledRunPage(props: { runs: ScheduledTaskRun[]; active: boolean; onOpenSession: (target: ChatTarget) => void }) {
+  return <NavPage title={props.runs[0]?.taskName || t('sessions.scheduledTasks.workspace.views.history')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}>
+    <Scroll testID="scheduled-run-page" class="flex-1" scrollsToTop={props.active} contentStyle={settingsPageContent()}>
+      <ScheduleRunGroupDetail runs={props.runs} active={() => props.active} onOpenSession={props.onOpenSession} />
+    </Scroll>
+  </NavPage>;
+}
+
+function History(props: HistoryActions & { identity?: TaskIdentity; header?: JSX.Element; headerContentTop?: number; detail?: boolean; onScroll?: (event: ScrollEvent) => void; onLoadingChange?: (busy: boolean) => void; active?: boolean; bottomInset?: number }) {
   const history = createScheduledHistory(props.identity, () => props.active !== false), now = signal(Date.now());
-  const groups = computed(() => foldRuns(history.runs())), opened = signal('');
+  const groups = computed(() => foldRuns(history.runs()));
   const useNativeRefresh = () => !isDesktop() && (!props.onLoadingChange || platform.os === 'android');
   const active = () => history.current() && props.active !== false && lifecycle() === 'active';
   const pull = createPullToRefresh(() => history.load(), { active, busy: history.loading, threshold: 64 });
@@ -145,9 +154,7 @@ function History(props: { identity?: TaskIdentity; header?: JSX.Element; headerC
     footer={() => <>
       <If when={!!history.error() && history.runs().length > 0}><View class="flex-row flex-wrap items-center justify-between gap-2 rounded-xl border border-border p-3"><Text class="text-sm text-destructive">{t('sessions.scheduledTasks.history.error.more')}</Text>{retryButton(() => { void history.retry(); })}</View></If>
       <If when={history.runs().length > 0 && history.loadingMore()}><View class="items-center" accessibilityLabel={t('sessions.scheduledTasks.history.loadingMore')}><View class={active() && !reduceMotion() ? 'animate-spin' : ''}><Icon name="loader-4" size={16} color={token('muted-foreground')} /></View></View></If>
-     </>}>{group => <View class="gap-3"><RunCard run={group().head} count={group().runs.length} project={projects().get(group().head.projectId)} started={runDate().format(group().head.startedAt)} now={group().head.status === 'running' ? now() : 0} current={active} onOpenSession={props.onOpenSession} onToggle={() => opened.set(opened() === group().head.id ? '' : group().head.id)} />
-       <If when={opened() === group().head.id}><ScheduleRunGroupDetail runs={group().runs} active={active} onOpenSession={props.onOpenSession} /></If>
-     </View>}</List>;
+     </>}>{group => <RunCard run={group().head} count={group().runs.length} project={projects().get(group().head.projectId)} started={runDate().format(group().head.startedAt)} now={group().head.status === 'running' ? now() : 0} current={active} onOpenSession={props.onOpenSession} onOpen={() => props.onOpenRun(group().runs)} />}</List>;
 }
 
 function ScheduleAssistantButton(props: { bot: Row; active: boolean; onPress: () => void }) {
@@ -219,7 +226,7 @@ function ScopedHome(props: ScheduledHomeProps) {
         <NativeActionMenuButton testID={`scheduled-task-more-${taskKey(item())}`} title={text(record(item().task).name)} class={quiet()} style={mobileIconStyle()} activeStyle={mobileIconActiveStyle()} disabled={catalog.busy(item())} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.moreAria', { taskName: text(record(item().task).name) })} items={taskMenuItems(item(), true)} onSelect={action => { void runTaskMenuAction(catalog, item(), action, props.onEdit, openHistory, props.onOpenSession); }}><Icon name="more" size={18} /></NativeActionMenuButton>
        </View>}</Each></>}</Each>
     </Scroll></View>
-    <If when={ui.historyVisited()}><View class="flex-1 flex-col" style={{ ...outerHeaderOverlap(props.topInset), display: ui.view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={ui.view() !== 'history'}><Each of={[ui.historyTask()]} key={i => i ? taskKey(i) : 'global'}>{selected => <History bottomInset={props.bottomInset} header={controls('history')} headerContentTop={outerHeaderContentTop(props.topInset)} onScroll={historyHeader.onScroll} active={active() && ui.view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenSession={props.onOpenSession} onLoadingChange={v => setUi('historyBusy', v)} />}</Each></View></If>
+    <If when={ui.historyVisited()}><View class="flex-1 flex-col" style={{ ...outerHeaderOverlap(props.topInset), display: ui.view() === 'history' ? 'flex' : 'none' }} accessibilityElementsHidden={ui.view() !== 'history'}><Each of={[ui.historyTask()]} key={i => i ? taskKey(i) : 'global'}>{selected => <History bottomInset={props.bottomInset} header={controls('history')} headerContentTop={outerHeaderContentTop(props.topInset)} onScroll={historyHeader.onScroll} active={active() && ui.view() === 'history'} identity={selected() ? taskIdentity(selected()!) : undefined} onOpenRun={props.onOpenRun} onOpenSession={props.onOpenSession} onLoadingChange={v => setUi('historyBusy', v)} />}</Each></View></If>
   </View>;
 }
 
@@ -260,7 +267,7 @@ function ScheduledTaskDetailBody(props: DetailActions & { item: Row }) {
       <Button class={isDesktop() ? quiet() : navigationIconActionClass('group')} accessibilityLabel={t('mcpDropdown.actions.refreshAria')} disabled={!active() || catalog.loading()} onPress={() => { void catalog.load(); }}><Icon name="refresh" size={isDesktop() ? 15 : 17} /></Button>
        <If when={exec().kind === 'script'}><Button testID="scheduled-task-edit" class={isDesktop() ? quiet() : navigationIconActionClass('group')} disabled={!active() || !currentItem()} accessibilityLabel={t('sessions.scheduledTasks.dialog.actions.edit')} onPress={() => { const i = currentItem(); if (i && active()) props.onEdit(i); }}><Icon name="edit" size={isDesktop() ? 16 : 20} /></Button></If>
     </View>}>
-    <History detail active={active()} identity={taskIdentity(props.item)} onOpenSession={props.onOpenSession} header={<View style={{ gap: settingsPageContent().gap }}>
+    <History detail active={active()} identity={taskIdentity(props.item)} onOpenRun={props.onOpenRun} onOpenSession={props.onOpenSession} header={<View style={{ gap: settingsPageContent().gap }}>
       <If when={!!currentItem() && catalog.current()} else={<Text class="py-4 text-muted-foreground">{t('sessions.scheduledTasks.dialog.empty.noTasks')}</Text>}>
         <SettingsGroup>
           <SettingsRow layout="stacked"><View class="flex-row items-center" style={nativeDensity().settings.rowColumns}>

@@ -900,35 +900,56 @@ fn find_gateway_runtime() -> Result<(PathBuf, &'static str), String> {
     )
 }
 
-pub(crate) async fn install_opencode() -> Result<String, &'static str> {
+pub(crate) async fn install_opencode(progress: impl Fn(Value)) -> Result<String, Value> {
+    use tokio::io::AsyncBufReadExt;
     static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lock = INSTALL.lock().await;
-    let (runtime, _) = find_gateway_runtime().map_err(|_| "runtime_not_found")?;
-    let entry = find_local_server_entry().map_err(|_| "local_server_not_found")?;
+    let prepare_failed = || json!({ "installFailure": "prepare" });
+    let (runtime, _) = find_gateway_runtime().map_err(|_| prepare_failed())?;
+    let entry = find_local_server_entry().map_err(|_| prepare_failed())?;
     let mut cmd = tokio::process::Command::new(runtime);
     cmd.arg(entry)
         .arg("--install-opencode")
+        .arg("--progress")
         .env("YURI_NSH_DESKTOP_APP_DATA", app_data_dir())
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    let output = cmd.output().await.map_err(|_| "opencode_install_failed")?;
+    let mut child = cmd.spawn().map_err(|_| prepare_failed())?;
+    let stderr = child.stderr.take().ok_or_else(prepare_failed)?;
+    let read_progress = async {
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Some(frame) = line.strip_prefix(EVENT_PREFIX) else { continue };
+            let Ok(event) = serde_json::from_str::<Value>(frame) else { continue };
+            match event["stage"].as_str() {
+                Some("download") => progress(json!({
+                    "stage": "download", "received": event["received"].as_u64(), "total": event["total"].as_u64()
+                })),
+                Some("retry") => progress(json!({ "stage": "retry", "attempt": event["attempt"].as_u64() })),
+                Some(stage @ ("integrity" | "extract" | "write" | "probe")) => progress(json!({ "stage": stage })),
+                _ => {}
+            }
+        }
+    };
+    let (output, ()) = tokio::join!(child.wait_with_output(), read_progress);
+    let output = output.map_err(|_| prepare_failed())?;
     if !output.status.success() {
         let failure = serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default();
-        return Err(match failure["stage"].as_str() {
-            Some("download") => "download",
-            Some("integrity") => "integrity",
-            Some("extract") => "extract",
-            Some("write") => "write",
-            Some("probe") => "probe",
-            _ => "prepare",
-        });
+        let stage = failure["stage"].as_str().filter(|s| matches!(*s,
+            "download" | "integrity" | "extract" | "write" | "probe"
+        )).unwrap_or("prepare");
+        let code = failure["code"].as_str().filter(|s| matches!(*s,
+            "EPERM" | "EACCES" | "EBUSY" | "ETIMEDOUT" | "ENOENT" | "ENOSPC"
+        ));
+        return Err(json!({ "installFailure": stage, "code": code, "attempts": failure["attempts"].as_u64() }));
     }
-    let binary: String = serde_json::from_slice(&output.stdout).map_err(|_| "opencode_install_failed")?;
+    let binary: String = serde_json::from_slice(&output.stdout).map_err(|_| prepare_failed())?;
     if !Path::new(&binary).is_absolute() || !Path::new(&binary).is_file() {
-        return Err("opencode_install_failed");
+        return Err(prepare_failed());
     }
     Ok(binary)
 }

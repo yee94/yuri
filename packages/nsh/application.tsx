@@ -47,7 +47,7 @@ import { ContactAttachmentPreview } from './resources';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
 import { native } from './runtime';
-import { ScheduledHome, ScheduledTaskDetail } from './schedules';
+import { ScheduledHome, ScheduledRunPage, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
 import { SettingsHome } from './settings';
 import { createNativeAboutDiagnosticsRoot } from './settings-about-root';
@@ -94,7 +94,7 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
     <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0)} guiApps={props.guiApps} /></View></If>
       {pane(1, <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />)}
-      {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenSession={openChat} />)}
+      {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />)}
       {pane(3, <SettingsHome {...settingsCallbacks} topInset={topInset()} bottomInset={props.bottomInset} active={active(3)} />)}
       {pane(4, <UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={safeArea().top} bottomInset={props.bottomInset} active={active(4)} />)}
     </View>
@@ -324,7 +324,8 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
     'context-usage': (route, ctx) => <ContextUsageRoute chat={route.chat} target={route.source.target} scope={route.chat.messageScope} current={route.current} active={ctx.active} appearance={nativeAppearance.current()} />,
-    task: (route, ctx) => <ScheduledTaskDetail item={route.item} active={ctx.active} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenSession={openChat} />,
+    task: (route, ctx) => <ScheduledTaskDetail item={route.item} active={ctx.active} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />,
+    'task-run': (route, ctx) => <ScheduledRunPage runs={route.runs} active={ctx.active} onOpenSession={openChat} />,
     settings: (route, ctx) => route.route.page === 'assistants' ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} /> : <SettingsOperationPage route={route} />,
     'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,

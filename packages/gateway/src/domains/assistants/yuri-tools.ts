@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { executionTargetSchema } from './assign.ts';
+import { TOOL_DOMAINS } from './progressive-tools.ts';
 
 /** Dynamic payloads (tool arguments, SDK rows, injected ports) are validated at runtime. */
 type Loose = any;
@@ -49,7 +50,7 @@ export function createYuriContactToolGroups(tools: ReadonlyArray<ContactToolDefi
   return [
     { id: 'yuri.projects', description: 'Register an existing local workspace or add a directory on an authorized saved Host to this Hub’s Remote Projects sidebar.', names: ['register_project', 'list_remote_hosts', 'register_remote_project'] },
     { id: 'yuri.assistants', description: 'Create or delete another Bot.', names: ['create_assistant', 'delete_assistant'] },
-    { id: 'yuri.tasks', description: 'Manage this contact’s automation: create/update scheduled tasks (session or script form), manage event-driven Code Mode triggers (e.g. session.settled), or run a sandboxed script once with run_script. Delegate another contact\'s automation with message_assistant.', names: ['schedule_task', 'update_scheduled_task', 'run_script', 'list_assistant_triggers', 'create_assistant_trigger', 'update_assistant_trigger', 'delete_assistant_trigger'] },
+    { id: 'yuri.tasks', description: TOOL_DOMAINS['yuri.tasks'], names: ['schedule_task', 'update_scheduled_task', 'run_script', 'list_assistant_triggers', 'create_assistant_trigger', 'update_assistant_trigger', 'delete_assistant_trigger'] },
   ].map(({ id, description, names }: Loose) => ({ id, description, tools: tools.filter((tool: Loose) => names.includes(tool.name)) }))
     .filter((group: Loose) => group.tools.length > 0);
 }

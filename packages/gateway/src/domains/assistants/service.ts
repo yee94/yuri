@@ -479,6 +479,7 @@ export function makeAssistantsService(
   const summaryScheduler = createEffectSummaryScheduler({
     db,
     scope,
+    isBusy: (id) => turns.has(id),
     getAssistantSnapshot: (id) => {
       const row = find(id);
       if (!row || row.tombstone_at) return null;
@@ -953,7 +954,7 @@ export function makeAssistantsService(
         allowProjectAssignment: options.allowProjectAssignment,
         onSettledActivity: (bumpRevision) => {
           running.delete(entry);
-          if (running.size === 0) turns.delete(assistantID);
+          if (running.size === 0 && turns.get(assistantID) === running) turns.delete(assistantID);
           if (bumpRevision) {
             const rev = bump();
             publishChanged(rev);
@@ -969,9 +970,9 @@ export function makeAssistantsService(
       Effect.ensuring(
         Effect.sync(() => {
           running.delete(entry);
-          if (running.size === 0) turns.delete(assistantID);
+          if (running.size === 0 && turns.get(assistantID) === running) turns.delete(assistantID);
           for (const listener of turnListeners) listener({ assistantID, turnID, phase: 'end' });
-          if (running.size === 0 && !closed && !options.readOnly) {
+          if (!closed && !options.readOnly) {
             summaryScheduler.schedule(assistantID);
           }
           try {
@@ -1182,7 +1183,6 @@ export function makeAssistantsService(
             });
             enqueueTurn(event.assistantID, resumeID, [{ type: 'text', text: userText }], {
               userText,
-              readOnly: true,
               allowSilent: true,
               allowWatchSession: event.status !== 'cancelled',
               watchSessionID: event.sessionID,
@@ -1676,6 +1676,11 @@ export function makeAssistantsService(
     );
   };
 
+  const unsubscribeScheduledTask = (assistantID: string, projectID: string, taskID: string) => {
+    active(assistantID);
+    db.prepare('DELETE FROM assistant_scheduled_task WHERE assistant_id=? AND project_id=? AND task_id=?').run(assistantID, projectID, taskID);
+  };
+
   /** Drops every assistant link of a deleted task; the task row is the only owner of its identity. */
   const unlinkScheduledTask = (projectID: string, taskID: string) => {
     db.prepare('DELETE FROM assistant_scheduled_task WHERE project_id=? AND task_id=?').run(projectID, taskID);
@@ -1691,16 +1696,20 @@ export function makeAssistantsService(
     error: string | null;
     prompt: string | null;
     outputSummary?: string;
+    previousReview?: () => { status: string; summary?: string } | undefined;
     sessionId?: string | null;
   }) => {
     const owners = db
       .prepare('SELECT assistant_id FROM assistant_scheduled_task WHERE project_id=? AND task_id=?')
       .all<{ assistant_id: string }>(run.projectId, run.taskId);
     if (!owners.length || (!ports.executor && !ports.createChatCompletion)) return false;
+    const previous = run.previousReview?.();
     for (const { assistant_id: assistantID } of owners) {
       const claimed = db
-        .prepare("INSERT OR IGNORE INTO assistant_scheduled_result(assistant_id,run_id,status) VALUES (?,?,'complete')")
-        .run(assistantID, run.id);
+        .prepare(`INSERT INTO assistant_scheduled_result(assistant_id,run_id,status) VALUES (?,?,'complete')
+          ON CONFLICT(assistant_id,run_id) DO UPDATE SET status='complete'
+          WHERE status='woken' AND ?`)
+        .run(assistantID, run.id, run.status === 'error' || run.outputSummary ? 1 : 0);
       if (!claimed.changes) continue;
       const reviewText = buildScheduledTaskReviewUserText({
         id: run.id,
@@ -1709,13 +1718,16 @@ export function makeAssistantsService(
         sessionID: run.sessionId ?? null,
         prompt: run.prompt,
         workerText: run.outputSummary,
+        previous,
+        projectID: run.projectId,
+        taskID: run.taskId,
         error: run.error,
       });
       enqueueTurn(
         assistantID,
         `scheduled_${assistantID}_${run.id}`,
         [{ type: 'text', text: reviewText }],
-        { userText: reviewText, readOnly: true, allowSilent: true },
+        { userText: reviewText, allowSilent: true },
       );
     }
     return true;
@@ -1769,12 +1781,22 @@ export function makeAssistantsService(
    * Admits an actionable message that is not typed by the user (script runtime). The caller owns the
    * provenance note inside `text`; `turnID` lets task runs use the `scheduled_<assistantID>_` prefix.
    */
-  const deliverScriptMessage = async (assistantID: string, input: { text: string; turnID?: string }) => {
+  const deliverScriptMessage = async (assistantID: string, input: { text: string; turnID?: string; taskRunID?: string; background?: boolean }) => {
     active(assistantID);
     if (!ports.executor && !ports.createChatCompletion) throw httpError(503, 'executor_unavailable');
     const parts = requireAttachments(assistantID, validateParts([{ type: 'text', text: input.text }]));
     const turnID = optionalText(input.turnID, 'turnID', 512) ?? newId('script');
     if (findMessage(turnID)) throw httpError(409, 'idempotency_conflict');
+    if (input.background) {
+      // As with result delivery, keep the internal wake-up out of the user transcript.
+      // A wake-only task already delivered its work. Preserve separate results, failures and other recipients.
+      if (input.taskRunID) {
+        db.prepare("INSERT OR IGNORE INTO assistant_scheduled_result(assistant_id,run_id,status) VALUES (?,?,'woken')")
+          .run(assistantID, input.taskRunID);
+      }
+      enqueueTurn(assistantID, turnID, parts, { userText: input.text, allowSilent: true });
+      return { messageID: turnID, turnID, admitted: true };
+    }
     const rev = db.transaction(() => {
       insertMessage({ messageID: turnID, assistantID, role: 'user', turnID, parts });
       return bump();
@@ -1958,6 +1980,7 @@ export function makeAssistantsService(
     setSummary,
     listScheduledTaskLinks,
     linkScheduledTask,
+    unsubscribeScheduledTask,
     unlinkScheduledTask,
     reportScheduledTaskResult,
     onTurn: (listener: (event: { assistantID: string; turnID: string; phase: 'start' | 'end' }) => void) => {

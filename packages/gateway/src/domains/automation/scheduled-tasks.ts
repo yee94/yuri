@@ -655,12 +655,32 @@ export function makeScheduledTasksService(options: {
     db.prepare("UPDATE scheduled_task_run SET result_pending=0 WHERE run_id=? AND status IN ('success','error')").run(runId);
   };
 
+  const reviewSummary = (row: Pick<RunRow, 'result' | 'trace'>) => {
+    const result = parseJson(row.result);
+    if (isPlainObject(result) && typeof result.outputSummary === 'string') return result.outputSummary.slice(0, 1200);
+    if (result != null) return (typeof result === 'string' ? result : row.result)?.slice(0, 1200);
+    // A script may await a worker without returning its result. Never forward raw trace arguments.
+    const trace = parseJson(row.trace);
+    if (Array.isArray(trace)) for (let i = trace.length - 1; i >= 0; i--) {
+      const call = trace[i];
+      if (!call?.ok || !['sessions.create', 'sessions.prompt', 'sessions.wait', 'sessions.command'].includes(call.name)) continue;
+      const value = parseJson(call.result);
+      if (isPlainObject(value) && typeof value.outputSummary === 'string') return value.outputSummary.slice(0, 1200);
+    }
+    return undefined;
+  };
+
   const reportResult = async (runId: string) => {
     const row = findRun(runId);
     if (!row) return;
-    const result = parseJson(row.result);
-    const outputSummary = isPlainObject(result) && typeof result.outputSummary === 'string' ? result.outputSummary.slice(0, 1200) : undefined;
-    const handled = await assistants?.reportScheduledTaskResult({ ...toRun(row), prompt: row.execution_prompt, outputSummary }).catch(() => false);
+    const previousReview = () => {
+      const prior = db.prepare(`SELECT status, error, result, trace FROM scheduled_task_run
+        WHERE project_id=? AND task_id=? AND status IN ('success','error') AND started_at<=? AND run_id<>?
+        ORDER BY started_at DESC, rowid DESC LIMIT 1`).get<Pick<RunRow, 'status' | 'error' | 'result' | 'trace'>>(
+          row.project_id, row.task_id, row.started_at, runId);
+      return prior ? { status: prior.status, summary: prior.error?.slice(0, 1200) || reviewSummary(prior) } : undefined;
+    };
+    const handled = await assistants?.reportScheduledTaskResult({ ...toRun(row), prompt: row.execution_prompt, outputSummary: reviewSummary(row), previousReview }).catch(() => false);
     if (handled) acknowledgeResult(runId);
   };
 

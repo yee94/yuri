@@ -82,10 +82,12 @@ export function stageWindowsInput(env, args = []) {
 pub(crate) fn input_bgra(width: u32, height: u32, data: Vec<u8>) -> Arc<Frame> { Frame::new(Pixels { width, height, data }) }`);
   mkdirSync(path.join(src, 'text_input'), { recursive: true });
   cpSync(path.join(here, 'inline.rs'), path.join(src, 'text_input/inline.rs'));
+  cpSync(path.join(here, 'plan.rs'), path.join(src, 'text_input/inline/plan.rs'));
   inject('text_input.rs', '/// The native side of an input view', 'pub(crate) mod inline;');
   inject('text_input.rs', '    reported_text: RefCell<String>,', '    inline: inline::State,');
   inject('text_input.rs', '                reported_text: RefCell::default(),', '                inline: Default::default(),');
-  inject('text_input.rs', '        input.with_editor(|e| e.set_text(text));', '        input.inline.invalidate();');
+  inject('text_input.rs', '    input.reported_text.replace(text.clone());', '    input.inline.edited(&input.reported_text.borrow(), &text);');
+  inject('text_input.rs', '        input.with_editor(|e| e.set_text(text));', '        input.inline.reset_document();');
   inject('text_input.rs', '        let twips = 1440.0 / richedit::dpi(surface.hwnd());', '        self.inline.invalidate();');
   inject('text_input.rs', '        let needs_record =', '        self.inline.prepare(self, e, &key);');
   inject('text_input.rs', '            if self.drawn.borrow().as_ref().is_some_and(|d| d.key == key)', '            self.inline.layout(self, e, cx);');

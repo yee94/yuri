@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Effect, Exit, Scope } from 'effect';
+import { createEffectSummaryScheduler } from './contact-runner.ts';
 import { openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
 import { AssignError, assignSession, executionSessionKey } from './assign.ts';
 import { contactCardIdentity, createScheduleCardPart, createSessionCardPart } from './cards.ts';
@@ -83,8 +85,17 @@ describe('contact store', () => {
     fill(40);
     const window = contactLlmWindow(db, 'a');
     expect(window.truncated).toBe(true);
+    expect(window.items.filter(item => item.role === 'user').length).toBeLessThanOrEqual(16);
     expect(window.startOrdinal).toBeGreaterThanOrEqual(CONTACT_LLM_ALIGN_STEP);
     expect(window.startOrdinal! % CONTACT_LLM_ALIGN_STEP).toBeLessThanOrEqual(1);
+  });
+
+  it('drops whole turns at the character budget and retains an oversized newest turn', () => {
+    add('user', 'a'.repeat(9000));
+    add('user', 'b'.repeat(8000));
+    expect(contactLlmWindow(db, 'a').includedOrdinals).toEqual([2]);
+    add('assistant', 'c'.repeat(9000));
+    expect(contactLlmWindow(db, 'a').includedOrdinals).toEqual([2, 3]);
   });
 
   it('stores remote watches under the legacy persisted key', () => {
@@ -103,6 +114,95 @@ describe('contact store', () => {
 });
 
 describe('summary and memory', () => {
+  it('folds a fetch-only overflow even when a single turn fills the page', async () => {
+    add('user', 'remember me');
+    for (let i = 0; i < 100; i++) add('assistant', `reply ${i}`);
+    const complete = vi.fn(async ({ user }: { user: string }) => {
+      expect(user).toContain('remember me');
+      expect(user).not.toContain('reply 0');
+      return 'remembered';
+    });
+    expect(await ensureContactSummary(db, 'a', { complete })).toBe(true);
+    expect(contactLlmWindow(db, 'a').summary?.text).toBe('remembered');
+    expect(await ensureContactSummary(db, 'a', { complete })).toBe(false);
+    clearContactMemory(db, 'a');
+    expect(contactHistoryForLlm(db, 'a')).toEqual([]);
+  });
+
+  it('advances only over delivered lines across both row and character limits', async () => {
+    for (let i = 0; i < 310; i++) add('assistant', `line-${i} ${'x'.repeat(i < 20 ? 1900 : 1)}`);
+    const seen: number[] = [];
+    const complete = async ({ user }: { user: string }) => {
+      expect(user.length).toBeLessThanOrEqual(32000);
+      seen.push(...Array.from(user.matchAll(/line-(\d+)/g), match => Number(match[1])));
+      return 'summary';
+    };
+    for (let i = 0; i < 5; i++) {
+      if (!await ensureContactSummary(db, 'a', { complete })) break;
+      expect(getContactSummary(db, 'a')?.coversThroughOrdinal).toBe(seen.length);
+      if (i === 0) {
+        const fail = async () => { throw new Error('offline'); };
+        await expect(ensureContactSummary(db, 'a', { complete: fail })).rejects.toThrow('offline');
+        expect(getContactSummary(db, 'a')?.coversThroughOrdinal).toBe(seen.length);
+      }
+    }
+    expect(seen).toEqual(Array.from({ length: 210 }, (_, i) => i));
+  });
+
+  it('waits for idle and drains a multi-page gap without another user message', async () => {
+    for (let i = 0; i < 310; i++) add('assistant', `note ${i}`);
+    const scope = Effect.runSync(Scope.make());
+    const isBusy = vi.fn(() => true);
+    const complete = vi.fn(async () => ({ choices: [{ message: { content: 'summary' } }] }));
+    const scheduler = createEffectSummaryScheduler({
+      db, scope, debounceMs: 5, clock: Date.now, isClosed: () => false, isBusy,
+      getAssistantSnapshot: () => ({ id: 'a', name: 'a', defaultPrompt: '', workspacePath: null, providerID: 'p', modelID: 'm' }),
+      getCreateChatCompletion: () => complete,
+    });
+    try {
+      scheduler.schedule('a');
+      await vi.waitFor(() => expect(isBusy).toHaveBeenCalled());
+      expect(complete).not.toHaveBeenCalled();
+      isBusy.mockReturnValue(false);
+      await vi.waitFor(() => expect(getContactSummary(db, 'a')?.coversThroughOrdinal).toBe(210));
+      expect(complete).toHaveBeenCalledTimes(2);
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  });
+
+  it('coalesces reschedules during inference and cancels explicitly on reset', async () => {
+    fill(20);
+    const scope = Effect.runSync(Scope.make());
+    const signals: AbortSignal[] = [];
+    let finish!: () => void;
+    const scheduler = createEffectSummaryScheduler({
+      db, scope, debounceMs: 1, clock: Date.now, isClosed: () => false,
+      getAssistantSnapshot: () => ({ id: 'a', name: 'a', defaultPrompt: '', workspacePath: null, providerID: 'p', modelID: 'm' }),
+      getCreateChatCompletion: () => async ({ signal }) => {
+        signals.push(signal!);
+        await new Promise<void>(resolve => { finish = resolve; });
+        return { choices: [{ message: { content: 'merged' } }] };
+      },
+    });
+    try {
+      scheduler.schedule('a');
+      await vi.waitFor(() => expect(signals).toHaveLength(1));
+      fill(10);
+      scheduler.schedule('a');
+      scheduler.schedule('a');
+      finish();
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+      expect(signals[0]!.aborted).toBe(false);
+      expect(getContactSummary(db, 'a')?.text).toBe('merged');
+      await Effect.runPromise(scheduler.cancel('a'));
+      expect(signals[1]!.aborted).toBe(true);
+      finish();
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  });
+
   it('writes a rolling summary and drops it after memory is cleared', async () => {
     fill(40);
     const complete = vi.fn(async () => 'rolled up');

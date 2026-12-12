@@ -180,7 +180,7 @@ const deleteAssistantParameters = typeboxObject({
 
 const scheduleTaskParameters = typeboxObject({
   name: typeboxString('Short scheduled-task name.'),
-  prompt: typeboxOptional(typeboxString('Prompt the scheduled run should send to the worker session. Required unless `script` is given.')),
+  prompt: typeboxOptional(typeboxString('Start or continue a worker session on every run.')),
   script: typeboxOptional(typeboxString('JS source for a script task, run in the Yuri script sandbox instead of a worker session (see run_script). Mutually exclusive with prompt/providerID/modelID/model/reuseSession.')),
   projectPath: typeboxOptional(typeboxString('Registered project path. Required for prompt tasks when more than one project exists. Omit for a global script task; pass it only when the script belongs to that project.')),
   kind: typeboxOptional(typeboxString('Schedule kind: daily, weekly, once, or cron. Default daily.')),
@@ -196,6 +196,7 @@ const scheduleTaskParameters = typeboxObject({
 });
 
 const listScheduledTasksParameters = typeboxObject({
+  reportsToMe: typeboxOptional({ type: 'boolean', description: 'Compact list filtered by whether this assistant receives completion reviews. Use false to find tasks not linked to you, including tasks linked to other assistants.' }),
   projectPath: typeboxOptional(typeboxString('Registered project path or id to limit the listing. Omit to list every registered project.')),
   query: typeboxOptional(typeboxString('Optional filter against task name, id, prompt, or provider/model.')),
   includeRuns: typeboxOptional({ type: 'boolean', description: 'Set true to include recent execution runs (status, startedAt, finishedAt, sessionId, error). Use when asked about recent scheduled-task runs or failures.' }),
@@ -204,6 +205,7 @@ const listScheduledTasksParameters = typeboxObject({
 });
 
 const updateScheduledTaskParameters = typeboxObject({
+  reportToMe: typeboxOptional({ type: 'boolean', description: 'With only taskID and projectID, subscribe (true) or unsubscribe (false) this assistant to future result reviews. Leaves task settings and other recipients intact.' }),
   taskID: typeboxString('Exact task id from list_scheduled_tasks.'),
   projectID: typeboxString('Exact project id from list_scheduled_tasks. Empty string "" for a global script task.'),
   name: typeboxOptional(typeboxString('New task name.')),
@@ -1202,13 +1204,14 @@ export function createContactTools({
       name: SCHEDULE_TASK_TOOL_NAME,
       label: 'Schedule task',
       description: [
+        'For completion reports from existing tasks use update_scheduled_task with reportToMe. Create a separate digest only when the user requests its own schedule.',
         'Create a new scheduled task (排定时任务 / schedule daily ping), owned by THIS calling contact. A `prompt` task needs a registered project; a `script` task without projectPath is global (not tied to any project). Its eventual result returns to this contact, which reviews and reports it.',
         'To give another contact a scheduled task, use message_assistant to send that contact the full scheduling request; they create it with their own tools. This tool has no recipient/owner override.',
-        'Needs name, a daily/weekly/once/cron schedule (time + timezone), and exactly one form: `prompt` (a worker session runs it) or `script` (sandboxed JS, for conditions, multiple steps, state or waking an assistant).',
-        'Before writing a script, read the `yuri` skill reference script-workflows; dry-run it once with run_script before scheduling when feasible.',
+        'Supply name, daily/weekly/once/cron timing, timezone and exactly one of prompt or script. Use prompt for recurring coding work such as running tests every day, even if only failures should be reported. To decide whether to start a session yourself, use a one-line script: await yuri.assistants.send("CURRENT_ASSISTANT_ID", "instructions"); substitute your actual Current contact ID. Custom scripts can also handle deterministic steps directly. For local session events use create_assistant_trigger.',
+        'See yuri references/automation.md for wake-ups and script-workflows.md for custom logic. Test data lookups separately. Never test a self-wake by sending to yourself from run_script.',
         'Preserve the user reporting intent in prompt: deliver requested findings, or keep successful background work quiet when no report is wanted.',
         'Reuses this contact\'s provider/model unless the user named another connected model.',
-        'By default every run appends to the same worker session (the first run creates it); pass reuseSession="false" only when the user wants a fresh session per run.',
+        'Only prompt tasks reuse a worker session by default. Pass reuseSession="false" for a fresh worker each run.',
         'After success, call reference_resource to send its schedule card.',
       ].join(' '),
       parameters: scheduleTaskParameters,
@@ -1267,7 +1270,7 @@ export function createContactTools({
     {
       name: LIST_SCHEDULED_TASKS_TOOL_NAME,
       label: 'List scheduled tasks',
-      description: 'List scheduled tasks across registered projects, plus global script tasks (projectID "" and scope "global"; omitted when projectPath scopes the listing), with id, projectID, name, enabled, schedule, provider/model, last run state (nextRunAt, lastRunAt, lastStatus, lastError, lastSessionId), and a prompt preview. Pass includeRuns=true (optionally with taskId and runsLimit) to inspect recent run history and failures. Partial failures list failed projects.',
+      description: 'List scheduled tasks across registered projects and global tasks (projectID ""). Each task includes reportsToMe for automatic completion reviews. Use update_scheduled_task with reportToMe to change this link. Omit reportsToMe for full summaries including schedule, execution preview and last run state. Pass includeRuns=true for recent runs. Partial failures list failed projects.',
       parameters: listScheduledTasksParameters,
       execute: async (_toolCallId: Loose, params: Loose) => {
         try {
@@ -1280,7 +1283,7 @@ export function createContactTools({
     {
       name: UPDATE_SCHEDULED_TASK_TOOL_NAME,
       label: 'Update scheduled task',
-      description: 'Update one existing scheduled task by exact taskID + projectID from list_scheduled_tasks (projectID is "" for a global script task). Pass only fields to change. An explicit model must exist in the connected catalog. Pass `script` (instead of prompt/model fields) to set JS source; read the `yuri` skill reference script-workflows first and dry-run with run_script when feasible. After success, call reference_resource to send its card.',
+      description: 'Update one existing task by taskID + projectID from list_scheduled_tasks ("" for global). For result delivery alone pass reportToMe with those IDs. Reviews can stay silent when nothing changed. For task edits pass only changed fields. An explicit model must exist in the connected catalog. Pass script instead of prompt/model fields to set JS source. Read the yuri skill reference script-workflows first and dry-run with run_script when feasible. After editing task content send its card via reference_resource.',
       parameters: updateScheduledTaskParameters,
       execute: async (_toolCallId: Loose, params: Loose) => {
         try {
@@ -1289,6 +1292,15 @@ export function createContactTools({
           // Global script tasks are listed with projectID "" and must be passed back as "".
           const projectID = params?.projectID === '' ? '' : trim(params?.projectID, 256);
           if (!taskID || projectID === null) throw new AssignError('validation_error', 'update_scheduled_task requires taskID and projectID from list_scheduled_tasks.');
+          if (params.reportToMe !== undefined) {
+            if (typeof params.reportToMe !== 'boolean' || Object.keys(params).some(key => !['projectID', 'taskID', 'reportToMe'].includes(key))) {
+              throw new AssignError('validation_error', 'Pass only projectID, taskID and a boolean reportToMe for result subscriptions.');
+            }
+            const result = await updateScheduledTask({ projectID, taskID, reportToMe: params.reportToMe });
+            if (result?.reportsToMe !== params.reportToMe) throw new AssignError('upstream_error', 'Subscription was not confirmed.');
+            const details = { projectID, taskID, reportsToMe: result.reportsToMe };
+            return { content: [{ type: 'text', text: JSON.stringify(details) }], details, terminate: false };
+          }
           const script = readScriptSource(params?.script, 'update_scheduled_task');
           if (script !== undefined && SESSION_EXECUTION_KEYS.some((key) => params?.[key] != null && params[key] !== '')) {
             throw new AssignError('validation_error', 'update_scheduled_task takes either script or prompt/model fields, not both.');
@@ -1348,7 +1360,7 @@ export function createContactTools({
         'Create a Code Mode automation trigger owned by THIS assistant.',
         'When a matching event occurs (currently `kind: "session.settled"` for completed/errored/cancelled local sessions), the sandboxed JS `source` runs with `run.event`, `run.assistantId`, `run.state`, and the `yuri.*` API.',
         'Filter in `config` (`projectId?`, `directory?`, `sessionId?`, `status?: "complete"|"error"|"cancelled"|"any"`, `includeSystemSessions?`) so non-matching events never start the VM.',
-        'Set `once: true` for one-shot monitoring (e.g. watching one session settle). Read the `yuri` skill references scripts and script-workflows before writing `source`.',
+        'Set `once: true` for a single match. See yuri references/automation.md for wake-ups and script-workflows.md for custom logic.',
       ].join(' '),
       parameters: {
         type: 'object',

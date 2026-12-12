@@ -132,6 +132,8 @@ type FiveActTourMessages = {
   'tour.addAnotherProvider': string;
   'tour.nextStep': string;
   'tour.consoleLink': string;
+  'tour.binaryMissing': string;
+  'tour.binaryDenied': string;
   'tour.pluginsHeading': string;
   'tour.pluginsSubtitle': string;
   'tour.recommendedPlugins': string;
@@ -239,6 +241,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Add another provider',
     'tour.nextStep': 'Next',
     'tour.consoleLink': 'Open console',
+    'tour.binaryMissing': 'OpenCode was not found. Check the installation path.',
+    'tour.binaryDenied': 'Permission to run OpenCode was denied. Check its permissions.',
     'tour.pluginsHeading': 'Plugins & capabilities',
     'tour.pluginsSubtitle': 'Add recommended OpenCode plugins and pair local desktop capabilities.',
     'tour.recommendedPlugins': 'Recommended plugins',
@@ -344,6 +348,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': '添加其他提供商',
     'tour.nextStep': '下一步',
     'tour.consoleLink': '打开控制台',
+    'tour.binaryMissing': '找不到 OpenCode，请检查安装路径。',
+    'tour.binaryDenied': '系统拒绝启动 OpenCode，请检查运行权限。',
     'tour.pluginsHeading': '插件与能力',
     'tour.pluginsSubtitle': '勾选推荐 OpenCode 插件，并按需开启本机扩展能力。',
     'tour.recommendedPlugins': '推荐插件',
@@ -449,6 +455,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': '新增其他供應商',
     'tour.nextStep': '下一步',
     'tour.consoleLink': '開啟主控台',
+    'tour.binaryMissing': '找不到 OpenCode，請檢查安裝路徑。',
+    'tour.binaryDenied': '系統拒絕啟動 OpenCode，請檢查執行權限。',
     'tour.pluginsHeading': '外掛與能力',
     'tour.pluginsSubtitle': '勾選推薦的 OpenCode 外掛，並依需求啟用本機工具。',
     'tour.recommendedPlugins': '推薦外掛',
@@ -554,6 +562,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': '別のプロバイダーを追加',
     'tour.nextStep': '次へ',
     'tour.consoleLink': 'コンソールを開く',
+    'tour.binaryMissing': 'OpenCode が見つかりません。インストール先を確認してください。',
+    'tour.binaryDenied': 'OpenCode の起動が拒否されました。実行権限を確認してください。',
     'tour.pluginsHeading': 'プラグインと機能',
     'tour.pluginsSubtitle': 'おすすめの OpenCode プラグインとローカルの連携ツールを選びましょう。',
     'tour.recommendedPlugins': 'おすすめプラグイン',
@@ -659,6 +669,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': '다른 공급자 추가',
     'tour.nextStep': '다음',
     'tour.consoleLink': '콘솔 열기',
+    'tour.binaryMissing': 'OpenCode를 찾을 수 없습니다. 설치 경로를 확인하세요.',
+    'tour.binaryDenied': 'OpenCode 실행이 거부되었습니다. 실행 권한을 확인하세요.',
     'tour.pluginsHeading': '플러그인 및 기능',
     'tour.pluginsSubtitle': '추천 OpenCode 플러그인을 추가하고 로컬 데스크톱 도구를 연동하세요.',
     'tour.recommendedPlugins': '추천 플러그인',
@@ -764,6 +776,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Añadir otro proveedor',
     'tour.nextStep': 'Siguiente',
     'tour.consoleLink': 'Abrir consola',
+    'tour.binaryMissing': 'No se encontró OpenCode. Revisa la ruta de instalación.',
+    'tour.binaryDenied': 'Se denegó la ejecución de OpenCode. Revisa los permisos.',
     'tour.pluginsHeading': 'Complementos y capacidades',
     'tour.pluginsSubtitle': 'Añade complementos recomendados de OpenCode y herramientas locales.',
     'tour.recommendedPlugins': 'Complementos recomendados',
@@ -869,6 +883,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Ajouter un autre fournisseur',
     'tour.nextStep': 'Suivant',
     'tour.consoleLink': 'Ouvrir la console',
+    'tour.binaryMissing': 'OpenCode est introuvable. Vérifiez le chemin d’installation.',
+    'tour.binaryDenied': 'Le lancement d’OpenCode a été refusé. Vérifiez les droits d’exécution.',
     'tour.pluginsHeading': 'Modules et capacités',
     'tour.pluginsSubtitle': 'Ajoutez les modules OpenCode recommandés et vos outils locaux.',
     'tour.recommendedPlugins': 'Modules recommandés',
@@ -974,6 +990,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Dodaj kolejnego dostawcę',
     'tour.nextStep': 'Dalej',
     'tour.consoleLink': 'Otwórz konsolę',
+    'tour.binaryMissing': 'Nie znaleziono OpenCode. Sprawdź ścieżkę instalacji.',
+    'tour.binaryDenied': 'Odmówiono uruchomienia OpenCode. Sprawdź uprawnienia.',
     'tour.pluginsHeading': 'Wtyczki i możliwości',
     'tour.pluginsSubtitle': 'Dodaj polecane wtyczki OpenCode i lokalne narzędzia pomocnicze.',
     'tour.recommendedPlugins': 'Polecane wtyczki',
@@ -1079,6 +1097,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Adicionar outro provedor',
     'tour.nextStep': 'Avançar',
     'tour.consoleLink': 'Abrir console',
+    'tour.binaryMissing': 'OpenCode não encontrado. Verifique o caminho de instalação.',
+    'tour.binaryDenied': 'A execução do OpenCode foi negada. Verifique as permissões.',
     'tour.pluginsHeading': 'Plugins e recursos',
     'tour.pluginsSubtitle': 'Adicione plugins recomendados do OpenCode e ferramentas locais.',
     'tour.recommendedPlugins': 'Plugins recomendados',
@@ -1184,6 +1204,8 @@ const fiveActTourMessages: Record<keyof typeof tourStepMessages, FiveActTourMess
     'tour.addAnotherProvider': 'Додати ще постачальника',
     'tour.nextStep': 'Далі',
     'tour.consoleLink': 'Відкрити консоль',
+    'tour.binaryMissing': 'OpenCode не знайдено. Перевірте шлях встановлення.',
+    'tour.binaryDenied': 'Запуск OpenCode заборонено. Перевірте дозволи на виконання.',
     'tour.pluginsHeading': 'Плагіни та можливості',
     'tour.pluginsSubtitle': 'Додайте рекомендовані плагіни OpenCode і локальні інструменти.',
     'tour.recommendedPlugins': 'Рекомендовані плагіни',

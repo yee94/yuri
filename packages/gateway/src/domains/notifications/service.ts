@@ -4,6 +4,7 @@ import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/eve
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import type { CanonicalEvent } from '../../core/types.ts';
+import type { AssistantsPortsData } from '../assistants/ports.ts';
 import { httpError, optionalString, readBody, route } from '../auth/http.ts';
 import { isSafePublicHttpsUrl } from '../auth/security.ts';
 import { isClientActive } from '../auth/client-auth.ts';
@@ -386,12 +387,24 @@ const makeNotifications = (
       await push.sendToAll({ ...payload }).catch(() => console.warn('[push] fan-out failed'));
     };
 
+    const notifyContactTurn: NonNullable<AssistantsPortsData['onContactTurnComplete']> = async (payload) => {
+      if (!config.onDesktopNotification) return;
+      const settings = await auth.settings.read();
+      const scheduled = payload.turnID.startsWith(`scheduled_${payload.assistantID}_`);
+      if (settings.nativeNotificationsEnabled === false || settings[scheduled ? 'notifyOnScheduledTasks' : 'notifyOnAssistants'] === false) return;
+      config.onDesktopNotification({ ...payload, type: 'assistant', kind: 'assistant', publication: 'published' });
+    };
+
     const scenario = async (id: string, kind: string, title: string, setting: string) => {
       const settings = await auth.settings.read();
-      if (settings[setting] === false) return;
+      const terminal = kind === 'ready' || kind === 'error';
+      if (settings[setting] === false && (!terminal || settings.notifyOnScheduledTasks === false)) return;
       // Questions, permissions and errors do not depend on ancestry, so a failed lookup still notifies.
-      const session = await loadSession(id).catch(() => meta.get(id) ?? ({} as SessionMeta));
+      const session = await loadSession(id).catch((): SessionMeta | null => meta.get(id) ?? (kind === 'ready' ? null : {}));
       if (!session || HIDDEN_TITLES.has(session.title ?? '')) return;
+      const taskID = str(bag(bag(session.metadata?.yuri).scheduledTask).taskID);
+      const scheduled = terminal && (taskID || session.title?.startsWith('[Scheduled] '));
+      if (settings[scheduled ? 'notifyOnScheduledTasks' : setting] === false) return;
       await notify({
         title,
         body: session.title ?? '',
@@ -579,6 +592,7 @@ const makeNotifications = (
       push,
       native,
       notify,
+      notifyContactTurn,
       liveActivity,
       registerLiveActivity(token: string, items: unknown, eventVersion?: number) {
         if (!isRelayApnsToken(token)) return;

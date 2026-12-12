@@ -614,6 +614,56 @@ describe('notifications', () => {
     expect(globalConfig.payload.type).toBe('config.updated');
   });
 
+  it.each([true, false])('routes task completions independently of notifyOnCompletion=%s', async (notifyOnCompletion) => {
+    const dataDir = tempDir();
+    fs.writeFileSync(path.join(dataDir, 'settings.json'), JSON.stringify({
+      nativeNotificationsEnabled: true, notifyOnCompletion, notifyOnScheduledTasks: !notifyOnCompletion,
+    }));
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { dataDir, onDesktopNotification: (payload) => delivered.push(payload.sessionId) },
+      notifications: { loadSession: async (id) => id === 'task'
+        ? { title: 'Nightly', metadata: { yuri: { scheduledTask: { taskID: 't1', runId: 'r1', projectId: '' } } } }
+        : loadSession(id) },
+    });
+    for (const sessionID of notifyOnCompletion ? ['task', 'root'] : ['root', 'task']) {
+      await h.publish({ type: 'session.execution.succeeded', properties: { sessionID } });
+    }
+    await vi.waitFor(() => expect(delivered).toEqual([notifyOnCompletion ? 'root' : 'task']));
+  });
+
+  it('filters legacy scheduled failures but still asks for permission', async () => {
+    const delivered: unknown[] = [];
+    const h = await harness({
+      config: { onDesktopNotification: (payload) => delivered.push(payload.kind) },
+      notifications: { loadSession: async () => ({ title: '[Scheduled] Daily report 2026-03-15 00:05' }) },
+    });
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: false, notifyOnError: true }));
+    for (const type of ['session.execution.failed', 'permission.asked']) {
+      await h.publish({ type, properties: { sessionID: 'legacy', id: 'request' } });
+    }
+    await vi.waitFor(() => expect(delivered).toEqual(['permission']));
+  });
+
+  it('applies the scheduled switch to assistant task results and the master switch to both', async () => {
+    const delivered: unknown[] = [];
+    const h = await harness({ config: { onDesktopNotification: (payload) => delivered.push(payload.turnID) } });
+    const send = async () => {
+      for (const turnID of ['scheduled_bot_run_1', 'ordinary']) {
+        await h.notifications.notifyContactTurn({ assistantID: 'bot', name: 'Bot', turnID, status: 'complete', body: 'done' });
+      }
+    };
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: false, notifyOnAssistants: true }));
+    await send();
+    expect(delivered).toEqual(['ordinary']);
+    await h.auth.settings.update((current) => ({ ...current, notifyOnScheduledTasks: true, notifyOnAssistants: false }));
+    await send();
+    expect(delivered).toEqual(['ordinary', 'scheduled_bot_run_1']);
+    await h.auth.settings.update((current) => ({ ...current, nativeNotificationsEnabled: false, notifyOnAssistants: true }));
+    await send();
+    expect(delivered).toHaveLength(2);
+  });
+
   it('suppresses child completion and holds the root until its family is idle', async () => {
     const dataDir = tempDir();
     const delivered: any[] = [];

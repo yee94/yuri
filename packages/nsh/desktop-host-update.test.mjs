@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { access, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -33,9 +33,17 @@ test.runIf(resources)('packaged desktop installs external OpenCode on demand and
   const { version } = JSON.parse(await readFile(path.join(server, 'node_modules/@opencode/client/package.json'), 'utf8'));
   const cli = path.join(env.YURI_NSH_DESKTOP_APP_DATA, 'opencode-cli', version, windows ? 'opencode.exe' : 'opencode');
   const run = args => execFileSync(cli, args, { env, cwd: home, encoding: 'utf8', timeout: 15000 });
-  const install = () => JSON.parse(execFileSync(bun, [path.join(server, 'local-server.mjs'), '--install-opencode'], {
-    env: { ...env, PATH: home }, cwd: server, encoding: 'utf8', timeout: 200000,
-  }));
+  const install = () => {
+    const result = spawnSync(bun, [path.join(server, 'local-server.mjs'), '--install-opencode', '--progress'], {
+      env: { ...env, PATH: home }, cwd: server, encoding: 'utf8', timeout: 200000,
+    });
+    expect(result.status).toBe(0);
+    const prefix = '__YURI_LOCAL_SERVER__ ';
+    const events = result.stderr.split('\n').filter(line => line.startsWith(prefix)).map(line => JSON.parse(line.slice(prefix.length)));
+    expect(events.some(event => event.stage === 'download' && event.received > 0)).toBe(true);
+    expect(events.map(event => event.stage).join(' ')).toMatch(/download.*integrity.*extract.*write.*probe/);
+    return JSON.parse(result.stdout);
+  };
   const launch = async (firstRun = false) => {
     const child = spawn(bun, ['--smol', path.join(server, 'local-server.mjs')], {
       cwd: server, env, stdio: ['pipe', 'pipe', 'ignore'], timeout: 275000,

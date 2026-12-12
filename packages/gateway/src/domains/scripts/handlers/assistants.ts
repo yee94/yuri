@@ -55,7 +55,7 @@ export interface AssistantsHandlerDeps {
   /** `deliverScriptMessage` (assistants/service.ts, added for the script runtime). */
   readonly deliverScriptMessage: (
     assistantID: string,
-    input: { readonly text: string; readonly turnID: string },
+    input: { readonly text: string; readonly turnID: string; readonly taskRunID?: string; readonly background: boolean },
   ) => Promise<unknown>;
   /** `watchTurn` (assistants/service.ts): resolves when the turn ends; registers synchronously and has no deadline. */
   readonly watchTurn: (assistantID: string, turnID: string, signal?: AbortSignal) => Promise<void>;
@@ -194,7 +194,9 @@ export function makeAssistantsHandlers(deps: AssistantsHandlerDeps): ScriptHandl
           `[Yuri script message: sent by ${senderNote(ctx)}. This is an actionable request from a script, not text the user typed; the user cannot see it unless you tell them.]`,
           message,
         ].join('\n');
-        await serviceCall(() => deps.deliverScriptMessage(assistant.id, { text, turnID }));
+        await serviceCall(() => deps.deliverScriptMessage(assistant.id, {
+          text, turnID, background: fromTask || fromTrigger, ...(fromTask ? { taskRunID: ctx.runId } : {}),
+        }));
       }
     } catch (error) {
       watcherAbort.abort();

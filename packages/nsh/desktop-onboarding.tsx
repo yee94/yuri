@@ -368,8 +368,36 @@ export function DesktopStartupSplash(props: {
 }
 
 type OpenCodeStatus = { openCodeRunning?: boolean; isOpenCodeReady?: boolean };
+type InstallProgress = { stage: string; received?: number; total?: number; attempt?: number };
+let nextInstallRequest = 0;
 
-function installError(stage?: string) {
+function installStageText(progress: InstallProgress | null): string {
+  if (!progress) return t('onboarding.localSetup.status.watching');
+  switch (progress.stage) {
+    case 'download': return t('onboarding.localSetup.progress.download');
+    case 'integrity': return t('onboarding.localSetup.progress.integrity');
+    case 'extract': return t('onboarding.localSetup.progress.extract');
+    case 'write': return t('onboarding.localSetup.progress.write');
+    case 'probe': return t('onboarding.localSetup.progress.probe');
+    case 'retry': return t('onboarding.localSetup.progress.retry', { attempt: progress.attempt ?? 2 });
+    case 'settings': return t('onboarding.localSetup.progress.settings');
+    case 'start': return t('onboarding.localSetup.progress.start');
+    case 'health': return t('onboarding.localSetup.progress.health');
+    default: return t('onboarding.localSetup.progress.prepare');
+  }
+}
+
+function installDetail(progress: InstallProgress | null): string {
+  if (progress?.stage !== 'download' || typeof progress.received !== 'number') {
+    return t('onboarding.localSetup.status.autoContinue');
+  }
+  const { received, total } = progress;
+  const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
+  if (!total || total < received) return `${mb(received)} MB`;
+  return `${mb(received)} / ${mb(total)} MB · ${Math.floor(received * 100 / total)}%`;
+}
+
+function installError(stage?: string): string {
   switch (stage) {
     case 'download': return t('onboarding.localSetup.errors.download');
     case 'integrity': return t('onboarding.localSetup.errors.integrity');
@@ -430,7 +458,10 @@ export function DesktopOnboardingChooser(props: {
   const copied = signal(false);
   const checking = signal(false);
   const applying = signal(false);
+  const installProgress = signal<InstallProgress | null>(null);
   const installing = signal(false);
+  let offProgress: (() => void) | undefined;
+  cleanup(() => { offProgress?.(); offProgress = undefined; });
   const advancedOpen = signal(false);
   const binaryPath = signal('');
   const checkError = signal('');
@@ -513,18 +544,31 @@ export function DesktopOnboardingChooser(props: {
 
   async function handleInstall() {
     if (installing() || applying() || checking() || celebratingReady()) return;
+    const requestId = ++nextInstallRequest;
     installing.set(true);
+    installProgress.set({ stage: 'prepare' });
     checkError.set('');
     try {
-      const status = await native<OpenCodeStatus & { installFailure?: string }>('desktop.localServer.installOpenCode', {}, { timeout: 0 });
+      offProgress = host.on('desktop.localServer.installProgress', raw => {
+        const event = raw as InstallProgress & { requestId: number };
+        if (alive && event?.requestId === requestId && installing()) installProgress.set(event);
+      });
+      const status = await native<OpenCodeStatus & { installFailure?: string; code?: string }>('desktop.localServer.installOpenCode', { requestId }, { timeout: 0 });
       if (!alive || activeTab() !== 'local') return;
-      if (status?.installFailure) checkError.set(installError(status.installFailure));
-      else if (isOpenCodeAvailable(status)) triggerLocalReady();
+      if (status?.installFailure) {
+        const message = installError(status.installFailure);
+        checkError.set(status.code ? `${message} (${status.code})` : message);
+      } else if (isOpenCodeAvailable(status)) triggerLocalReady();
       else checkError.set(t('onboarding.desktopRecovery.localUnavailable.title'));
     } catch {
       if (alive) checkError.set(t('onboarding.localSetup.errors.installFailed'));
     } finally {
-      if (alive) installing.set(false);
+      offProgress?.();
+      offProgress = undefined;
+      if (alive) {
+        installProgress.set(null);
+        installing.set(false);
+      }
     }
   }
 
@@ -603,13 +647,14 @@ export function DesktopOnboardingChooser(props: {
               width: 472,
               maxWidth: '94%',
               padding: 24,
+              paddingTop: 18,
               gap: 16,
               zIndex: 2,
               overflow: 'hidden',
             }}
           >
             {/* Header with Compact Orbiting Emblem */}
-            <View style={{ alignItems: 'center', gap: 8 }}>
+            <View style={{ alignItems: 'center', gap: 14 }}>
               <DesktopTourEmblem size={60} orbit active={() => !celebratingReady()} />
               <View style={{ alignItems: 'center', gap: 4 }}>
                 <Text style={{ fontSize: 20, fontWeight: '600', color: tp().fg, textAlign: 'center', letterSpacing: -0.4 }}>
@@ -829,11 +874,11 @@ export function DesktopOnboardingChooser(props: {
                     <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 }}>
                       <DesktopSpinner size={14} color={tp().cyan} />
                       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
-                          {t('onboarding.localSetup.status.watching')}
+                        <Text testID="desktop-onboarding-install-stage" style={{ fontSize: 12, fontWeight: '500', color: tp().fg }}>
+                          {installStageText(installProgress())}
                         </Text>
-                        <Text style={{ fontSize: 11, color: tp().fgMuted }}>
-                          {t('onboarding.localSetup.status.autoContinue')}
+                        <Text testID="desktop-onboarding-install-detail" style={{ fontSize: 11, color: tp().fgMuted }}>
+                          {installDetail(installProgress())}
                         </Text>
                       </View>
                     </View>
@@ -841,6 +886,7 @@ export function DesktopOnboardingChooser(props: {
                       testID="desktop-onboarding-check-now"
                       disabled={checking() || installing()}
                       style={{
+                        display: installing() ? 'none' : 'flex',
                         borderRadius: 999,
                         paddingHorizontal: 12,
                         paddingVertical: 6,

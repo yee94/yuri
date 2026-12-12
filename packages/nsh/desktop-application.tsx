@@ -247,6 +247,7 @@ const LazyDesktopConnectionSurface = createLazyComponent<{
 }>(() => import('./desktop-command-palette').then(m => m.DesktopConnectionSurface));
 const LazyDesktopSetupTour = createLazyComponent<{
   open?: () => boolean;
+  onSetupOpenCode?: () => void;
   firstRun?: boolean;
   onClose?: () => void;
   onStartChat?: (initialPrompt?: string) => void;
@@ -484,9 +485,8 @@ function DesktopHostScopeBridge(props: {
     });
   });
 
-  // Trigger a single non-blocking startup session-index sync per connection epoch when fresh server has 0 sessions
-  let startupSyncGeneration = -1;
   let setupTourCheckedScope = '';
+  const tourBlocked = () => desktopHasOpenModal() || desktopState.firstRunTourActive() || desktopState.setupTourOpen();
   effect(() => {
     const lane = scopeLane.lane();
     const projectsStatus = app.notificationCatalog().domains.projects;
@@ -496,11 +496,11 @@ function DesktopHostScopeBridge(props: {
     if (setupTourCheckedScope === scopeId) return;
     setupTourCheckedScope = scopeId;
     const projectCount = untracked(app.projects).length;
-    if (projectCount > 0 || untracked(desktopHasOpenModal)) return;
+    if (projectCount > 0 || untracked(tourBlocked)) return;
     void import('./desktop-setup-tour')
       .then(async m => {
         const saved = await m.readDesktopSetupTourProgress(scopeId);
-        if (!lane.current() || untracked(app.projects).length > 0 || untracked(desktopHasOpenModal)) return;
+        if (!lane.current() || untracked(app.projects).length > 0 || untracked(tourBlocked)) return;
         if (m.shouldAutoOpenDesktopSetupTour({
           connected: true,
           projectsLoaded: true,
@@ -517,6 +517,8 @@ function DesktopHostScopeBridge(props: {
       .catch(() => {});
   });
 
+  // Trigger a single non-blocking startup session-index sync per connection epoch when fresh server has 0 sessions
+  let startupSyncGeneration = -1;
   effect(() => {
     const lane = scopeLane.lane();
     const sessionsStatus = app.notificationCatalog().domains.sessions;
@@ -1975,23 +1977,24 @@ function YuriDesktopShell(props: {
         <LazyDesktopConnectionSurface />
       </If>
 
+      {/* Switching between the tour and workspace must not repeat Host startup checks. */}
+      <If when={boot.phase() === 'ready' && isConnected()}>
+        <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
+          {() => (
+            <DesktopHostScopeBridge
+              onAttach={lane => { activeHostLane = lane; }}
+              onDetach={lane => { if (activeHostLane === lane) activeHostLane = null; }}
+            />
+          )}
+        </Each>
+      </If>
+
       {/* First-Run Exclusive Standalone Onboarding Window (no workspace visible behind it) */}
       <If when={boot.phase() === 'ready' && isConnected() && desktopState.firstRunTourActive()}>
         <View style={{ flex: 1, width: '100%', height: '100%' }}>
-          <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
-            {() => (
-              <DesktopHostScopeBridge
-                onAttach={lane => {
-                  activeHostLane = lane;
-                }}
-                onDetach={lane => {
-                  if (activeHostLane === lane) activeHostLane = null;
-                }}
-              />
-            )}
-          </Each>
           <LazyDesktopSetupTour
             firstRun
+            onSetupOpenCode={() => setBoot('phase', 'needs-opencode')}
             onClose={() => {
               desktopState.firstRunTourActive.set(false);
               if (hostWin) {
@@ -2014,18 +2017,6 @@ function YuriDesktopShell(props: {
       {/* Connected 3-Column + Bottom-Dock Electron Desktop Shell */}
       <If when={boot.phase() === 'ready' && isConnected() && !desktopState.firstRunTourActive()}>
         <View style={{ flex: 1, flexDirection: 'row', position: 'relative' }}>
-          <Each of={app.connection() ? [app.connection()!] : []} key={connectionScopeKey}>
-            {() => (
-              <DesktopHostScopeBridge
-                onAttach={lane => {
-                  activeHostLane = lane;
-                }}
-                onDetach={lane => {
-                  if (activeHostLane === lane) activeHostLane = null;
-                }}
-              />
-            )}
-          </Each>
           <DesktopGuiPluginCatalogProbe />
           {/* Persistent Top-Left Controls overlaying SidebarTopBar / Header */}
           <DesktopTitlebarLeftControls
@@ -2440,6 +2431,7 @@ function YuriDesktopShell(props: {
             >
               <LazyDesktopSetupTour
                 open={() => desktopState.setupTourOpen()}
+                onSetupOpenCode={() => setBoot('phase', 'needs-opencode')}
                 onClose={() => desktopState.setupTourOpen.set(false)}
                 onStartChat={initialPrompt => {
                   desktopState.setupTourOpen.set(false);

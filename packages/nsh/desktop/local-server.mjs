@@ -87,9 +87,9 @@ function writeLocalState(statePath, next) {
 }
 
 // Runs in a short-lived child so downloading and extracting never block the desktop Gateway.
-async function installDesktopOpenCode(onStage) {
+async function installDesktopOpenCode(onStage, progress) {
   const dist = path.dirname(resolveGatewayEntry());
-  const { installPinnedOpenCode2Cli, isOpenCode2VersionAtLeast, openCodeBinaryName, readOpenCode2BinaryVersion } =
+  const { installPinnedOpenCode2Cli, isOpenCode2VersionAtLeast, openCodeBinaryName, probeOpenCode2BinaryVersion } =
     await import(pathToFileURL(path.join(dist, 'cli-support.mjs')).href);
   const { version } = readJsonSafe(path.join(dist, '../node_modules/@opencode/client/package.json')) ?? {};
   if (!/^2\.\d+\.\d+$/.test(version) || !isOpenCode2VersionAtLeast(version)) throw new Error('Invalid OpenCode version');
@@ -97,13 +97,32 @@ async function installDesktopOpenCode(onStage) {
   const name = openCodeBinaryName();
   const binary = path.join(dir, name);
   const probeTimeoutMs = process.platform === 'win32' ? 30_000 : 8_000;
-  if (fs.existsSync(binary) && readOpenCode2BinaryVersion(binary, { probeTimeoutMs }) === version) return binary;
+  const verifiedArchivePath = path.join(dir, `${process.platform}-${process.arch}.tgz`);
+  const onProbeRetry = attempt => progress({ stage: 'retry', attempt });
+  const probe = async () => {
+    onStage('probe');
+    return await probeOpenCode2BinaryVersion(binary, { probeTimeoutMs, onProbeRetry }) === version;
+  };
+  const finish = () => {
+    try { fs.rmSync(verifiedArchivePath, { force: true }); } catch { /* Best effort. */ }
+    return binary;
+  };
+  if (fs.existsSync(binary)) {
+    try {
+      if (await probe()) return finish();
+    } catch (error) {
+      // A denied launch is not evidence that the existing file needs replacing.
+      if (['EPERM', 'EACCES', 'EBUSY', 'ETIMEDOUT'].includes(error?.code)) throw error;
+    }
+  }
   onStage('write');
   fs.mkdirSync(dir, { recursive: true });
   const staging = fs.mkdtempSync(path.join(dir, '.install-'));
   try {
     const verified = await installPinnedOpenCode2Cli({
-      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true, probeTimeoutMs, onStage,
+      version, dataDir: staging, timeoutMs: 180_000, officialRegistryOnly: true, verifiedArchivePath, probeTimeoutMs, onStage,
+      onProbeRetry,
+      onDownload: (received, total) => progress({ stage: 'download', received, total }),
       extractDir: path.join(staging, 'unpack'),
       // The packaged runtime can unpack the verified npm tarball without a system tar on PATH.
       extract: IS_BUN ? async (archivePath, destination) => {
@@ -113,7 +132,9 @@ async function installDesktopOpenCode(onStage) {
     });
     onStage('write');
     fs.renameSync(verified, binary);
-    return binary;
+    // Windows may check a new path again before allowing the shared service to start.
+    if (process.platform === 'win32' && !await probe()) throw new Error('Installed OpenCode version mismatch');
+    return finish();
   } finally {
     // A transient Windows file lock during cleanup must not invalidate an installed CLI.
     try { fs.rmSync(staging, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Best effort. */ }
@@ -1084,8 +1105,19 @@ function isMainEntry() {
 
 if (isMainEntry() && process.argv[2] === '--install-opencode') {
   let stage = 'prepare';
-  installDesktopOpenCode(next => { stage = next; }).then(binary => process.stdout.write(JSON.stringify(binary))).catch(() => {
-    process.stdout.write(JSON.stringify({ stage }));
+  const progress = payload => {
+    if (process.argv[3] === '--progress') process.stderr.write(`${EVENT_PREFIX}${JSON.stringify(payload)}\n`);
+  };
+  const onStage = next => {
+    // Directory preparation and opening the partial download aren't installation steps.
+    const visible = next !== 'write' || stage === 'extract' || stage === 'probe';
+    if (next !== stage && visible) progress({ stage: next });
+    stage = next;
+  };
+  installDesktopOpenCode(onStage, progress).then(binary => process.stdout.write(JSON.stringify(binary))).catch(error => {
+    const code = error?.name === 'TimeoutError' ? 'ETIMEDOUT' : error?.code;
+    const safeCode = ['EPERM', 'EACCES', 'EBUSY', 'ETIMEDOUT', 'ENOENT', 'ENOSPC'].includes(code) ? code : undefined;
+    process.stdout.write(JSON.stringify({ stage, code: safeCode, attempts: error?.attempts }));
     process.exitCode = 1;
   });
 } else if (isMainEntry()) {

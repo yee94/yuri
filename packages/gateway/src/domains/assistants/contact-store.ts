@@ -1422,8 +1422,8 @@ export function updateSessionCardStatus(db: ContactDb, { assistantID, sessionID,
  * clearContactMemory advances assistant_contact_context_boundary.after_ordinal;
  * only messages with ordinal > that watermark enter this window.
  */
-export const CONTACT_LLM_MAX_TURNS = 32;
-export const CONTACT_LLM_MAX_CHARS = 48_000;
+export const CONTACT_LLM_MAX_TURNS = 16;
+export const CONTACT_LLM_MAX_CHARS = 16_000;
 export const CONTACT_LLM_FETCH_LIMIT = 100;
 export const CONTACT_LLM_FILE_CHAR_WEIGHT = 80;
 
@@ -1505,7 +1505,7 @@ const isLlmEligibleContactMessage = (message: Loose) => {
  * several turns between jumps. The window therefore runs slightly under budget
  * right after a jump. 0 disables alignment (pure sliding window).
  */
-export const CONTACT_LLM_ALIGN_STEP = 16;
+export const CONTACT_LLM_ALIGN_STEP = 8;
 
 /**
  * Turn-aware window for the model. Returns the kept items, the ordinal of the
@@ -1741,7 +1741,7 @@ function selectContactLlmMessages(db: ContactDb, assistantID: Loose, { excludeMe
         .filter((message: Loose) => (message.role === 'user' || message.role === 'peer') && message.ordinal > userOrdinalCeiling && message.turnID)
         .map((message: Loose) => message.turnID),
     );
-  return page.messages.filter((message: Loose) => {
+  const messages = page.messages.filter((message: Loose) => {
     if (exclude.has(message.messageID)) return false;
     if (!(message.ordinal > afterOrdinal)) return false;
     if (message.role === 'assistant' && message.ordinal <= assistantAfterOrdinal) return false;
@@ -1766,6 +1766,7 @@ function selectContactLlmMessages(db: ContactDb, assistantID: Loose, { excludeMe
     }
     return true;
   });
+  return { messages, hasEarlierPage: !page.complete && page.messages[0]?.ordinal > afterOrdinal + 1 };
 }
 
 /**
@@ -1773,12 +1774,14 @@ function selectContactLlmMessages(db: ContactDb, assistantID: Loose, { excludeMe
  * oldest kept ordinal: everything eligible before it is the summary's input.
  */
 export function contactLlmWindow(db: ContactDb, assistantID: Loose, options: Loose = {}) {
+  const { messages, hasEarlierPage } = selectContactLlmMessages(db, assistantID, options);
   const window = windowContactHistoryForLlm(
-    selectContactLlmMessages(db, assistantID, options),
+    messages,
     { alignStep: CONTACT_LLM_ALIGN_STEP, beforeOrdinal: options.beforeOrdinal ?? null },
   );
-  const summary = window.truncated ? getContactSummary(db, assistantID) : null;
-  return { ...window, summary };
+  const truncated = window.truncated || hasEarlierPage;
+  const summary = truncated ? getContactSummary(db, assistantID) : null;
+  return { ...window, truncated, summary };
 }
 
 export function contactHistoryForLlm(db: ContactDb, assistantID: Loose, options: Loose = {}) {
@@ -1790,8 +1793,7 @@ export function contactHistoryForLlm(db: ContactDb, assistantID: Loose, options:
 
 /**
  * Eligible rows that fell out of the window and are not yet summarized, oldest
- * first, as LLM items. Bounded to the newest `limit` rows so one very long gap
- * cannot produce an unbounded summary request.
+ * first. Page raw rows before filtering so an ineligible page can be skipped.
  */
 export function listContactSummaryInput(db: ContactDb, assistantID: Loose, { afterOrdinal, beforeOrdinal, limit = 200 }: Loose = {}) {
   const lower = Math.max(
@@ -1800,14 +1802,15 @@ export function listContactSummaryInput(db: ContactDb, assistantID: Loose, { aft
   );
   const assistantAfterOrdinal = getContactAssistantContextBoundary(db, assistantID);
   const rows = db.prepare(
-    'SELECT * FROM assistant_contact_message WHERE assistant_id=? AND ordinal>? AND ordinal<? ORDER BY ordinal DESC, message_id DESC LIMIT ?',
-  ).all(assistantID, lower, beforeOrdinal, limit);
-  return rows.reverse()
+    'SELECT * FROM assistant_contact_message WHERE assistant_id=? AND ordinal>? AND ordinal<? ORDER BY ordinal ASC, message_id ASC LIMIT ?',
+  ).all(assistantID, lower, beforeOrdinal, limit + 1);
+  const items = rows.slice(0, limit)
     .map((row: Loose) => hydrateMessage(db, row))
     .filter((message: Loose) => !(message.role === 'assistant' && message.ordinal <= assistantAfterOrdinal))
     .filter(isLlmEligibleContactMessage)
     .map((message: Loose) => ({ ordinal: message.ordinal, ...toLlmHistoryItem(message) }))
     .filter((item: Loose) => item.content.trim().length > 0);
+  return { items, through: rows.length > limit ? Number(rows[limit - 1].ordinal) : beforeOrdinal - 1 };
 }
 
 export { parseContactCard };

@@ -29,6 +29,14 @@ export const scopedSettingsPath = (path: string, directory?: string) => director
 export const integrationSettingsPath = (integrationID: string, suffix = '', directory?: string) => `/api/integration/${encodeURIComponent(integrationID)}${suffix}${directory ? `?location%5Bdirectory%5D=${encodeURIComponent(directory)}` : ''}`;
 export const integrationPayload = (value: unknown) => settingsObject(settingsObject(value).data);
 
+export function providerStartupErrorKey(error: unknown) {
+  const failure = asRecord(error);
+  if (failure.status !== 502) return null;
+  if (failure.code === 'SHARED_SERVICE_BINARY_NOT_FOUND') return 'tour.binaryMissing';
+  if (failure.code === 'SHARED_SERVICE_BINARY_DENIED') return 'tour.binaryDenied';
+  return 'chat.emptyState.opencodeUnreachable';
+}
+
 export function settingsAuthorizationCode(value: string): string {
   const trimmed = value.trim();
   try { return new URL(trimmed).searchParams.get('code')?.trim() || trimmed; } catch { return trimmed; }

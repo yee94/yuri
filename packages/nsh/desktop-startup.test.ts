@@ -86,6 +86,7 @@ function loadModule<T>(file: string, imports: Record<string, unknown>): T {
 function loadDesktopOnboarding(options: {
   locale?: 'en' | 'zh-CN'; dark?: boolean; os?: 'macos' | 'windows';
   native?: (name: string) => Promise<unknown>;
+  onProgress?: (name: string, listener: (event: unknown) => void) => () => void;
 } = {}) {
   const locale = options.locale ?? 'zh-CN';
   const palette = options.dark ? DARK_PALETTE : LIGHT_PALETTE;
@@ -100,7 +101,7 @@ function loadDesktopOnboarding(options: {
       Image: component('Image'),
       lifecycle: () => 'active',
       openUrl: async () => {},
-      host: { params: { openCodeInstaller: true } },
+      host: { params: { openCodeInstaller: true }, on: options.onProgress ?? (() => () => {}) },
       platform: { os: options.os ?? 'macos', desktop: true },
       reduceMotion: () => !!options.native,
       signal: makeSignal,
@@ -228,8 +229,15 @@ function collectText(node: TreeNode | undefined): string {
 test.each(['macos', 'windows'] as const)('one-click installation on %s waits for readiness and allows retry', async os => {
   const native = vi.fn().mockResolvedValueOnce({ installFailure: 'extract' }).mockResolvedValueOnce({ isOpenCodeReady: true });
   const onLocalReady = vi.fn();
-  const { DesktopOnboardingChooser } = loadDesktopOnboarding({ os, native });
-  const tree = resolveTree(DesktopOnboardingChooser({ mode: 'needs-opencode', onLocalReady, onRetryLocalServer: vi.fn() }));
+  const unsubscribe = vi.fn();
+  let emit!: (event: unknown) => void;
+  const { DesktopOnboardingChooser } = loadDesktopOnboarding({ os, native, onProgress(name, listener) {
+    expect(name).toBe('desktop.localServer.installProgress');
+    emit = listener;
+    return unsubscribe;
+  } });
+  const chooser = DesktopOnboardingChooser({ mode: 'needs-opencode', onLocalReady, onRetryLocalServer: vi.fn() });
+  const tree = resolveTree(chooser);
   const button = findByTestId(tree, 'desktop-onboarding-install-opencode');
   expect(collectText(button)).toBe('一键安装 OpenCode');
   expect(findByTestId(tree, 'desktop-onboarding-copy-cmd')).toBeUndefined();
@@ -237,8 +245,19 @@ test.each(['macos', 'windows'] as const)('one-click installation on %s waits for
   const press = button!.props.onPress as () => void;
   press();
   press();
-  expect(native).toHaveBeenCalledExactlyOnceWith('desktop.localServer.installOpenCode', {}, { timeout: 0 });
+  expect(native).toHaveBeenCalledExactlyOnceWith('desktop.localServer.installOpenCode', { requestId: 1 }, { timeout: 0 });
+  const label = (id: string) => collectText(findByTestId(resolveTree(chooser), `desktop-onboarding-install-${id}`));
+  expect(label('stage')).toBe('正在准备安装');
+  emit({ requestId: 1, stage: 'download', received: 60_000_000, total: 120_000_000 });
+  expect(label('stage')).toBe('正在下载 OpenCode');
+  expect(label('detail')).toBe('60.0 / 120.0 MB · 50%');
+  emit({ requestId: 1, stage: 'download', received: 70_000_000 });
+  expect(label('detail')).toBe('70.0 MB');
+  emit({ requestId: 1, stage: 'retry', attempt: 2 });
+  emit({ requestId: 999, stage: 'health' });
+  expect(label('stage')).toBe('正在重试版本检查（第 2 次）');
   await new Promise(resolve => setImmediate(resolve));
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
   expect(onLocalReady).not.toHaveBeenCalled();
   press();
   await vi.waitFor(() => expect(onLocalReady).toHaveBeenCalledTimes(1));
@@ -384,7 +403,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
     const testRoot = path.join(nshRoot, '.nsh', 'test');
     mkdirSync(testRoot, { recursive: true });
     const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
@@ -392,7 +411,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     writeFileSync(
       hostPath,
       `
-      export const params = { desktop: true, platform: 'macos' };
+      export const params = { desktop: true, platform: ${JSON.stringify(scenario === 'first-run-chat' ? 'windows' : 'macos')} };
       export function createHost() {
         const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
@@ -400,7 +419,8 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
         const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
-        let selected = scenario === 'cold-local' ? null : remote.id;
+        const cold = scenario === 'cold-local' || scenario === 'first-run-chat';
+        let selected = cold ? null : remote.id;
         let registered = false;
         let remoteActivated = scenario !== 'remote-delayed-activation';
         let localStartAttempts = 0;
@@ -408,7 +428,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
           selected,
           runtimeScope: selected === local.id ? localScope : selected === remote.id && remoteActivated ? remoteScope : null,
           leases: { ...(remoteActivated ? { [remote.id]: remoteScope } : {}), ...(registered ? { [local.id]: localScope } : {}) },
-          connections: registered ? (scenario === 'cold-local' ? [local] : [remote, local]) : selected ? [remote] : [],
+          connections: registered ? (cold ? [local] : [remote, local]) : selected ? [remote] : [],
         });
         return {
           async call(name, input) {
@@ -455,6 +475,8 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_remote', name: 'Remote Workspace Repo', path: '/workspace/remote' }] } };
               if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/remote', sessions: [] }] } };
             } else if (input.expectedHost?.hostID === local.id && registered) {
+              if (scenario === 'first-run-chat' && p === '/api/config/settings') return { status: 200, body: { projects: [] } };
+              if (scenario === 'first-run-chat' && p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [] } };
               if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
               if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
             } else {
@@ -480,7 +502,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
           import { expect, open, test } from 'nsh/test';
           test('startup', async () => {
             const app = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
-              platform: 'macos', width: 1280, height: 800, network: 'live',
+              platform: ${JSON.stringify(scenario === 'first-run-chat' ? 'windows' : 'macos')}, width: 1280, height: 800, network: 'live',
               storage: ${JSON.stringify({
                 'yuri.nsh.desktop.windowSession.v1': JSON.stringify(
                   scenario === 'remote-with-local-window'
@@ -489,6 +511,25 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
                 ),
               })},
             });
+            ${scenario === 'first-run-chat' ? `
+              await app.waitFor('id:desktop-tour-step-tab-4');
+              await app.press('id:desktop-tour-step-tab-4');
+              await app.waitFor('id:desktop-tour-ready-start-chat');
+              await app.press('id:desktop-tour-ready-start-chat');
+              await app.waitFor('id:desktop-new-session-editor');
+              expect(app.count('id:desktop-setup-tour-shell')).toBe(0);
+              expect(app.count('id:desktop-new-session-editor')).toBe(1);
+              expect(JSON.parse(app.storage()['yuri.nsh.desktop.setupTour.v2'])['local:http://127.0.0.1:55432'].dismissed).toBe(true);
+              await app.keyboard.press('ctrl+p');
+              await app.waitFor('id:desktop-command-palette-input');
+              await app.type('id:desktop-command-palette-input', 'onboarding');
+              await app.press('id:desktop-palette-item-cmd:open-setup-tour');
+              await app.waitFor('id:desktop-tour-ready-start-chat');
+              await app.press('id:desktop-tour-ready-start-chat');
+              await app.waitUntil(() => !app.windowIds().includes('yuri-setup-tour'));
+              expect(app.count('id:desktop-new-session-editor')).toBe(1);
+              expect(app.windowIds()).toEqual(['main']);
+            ` : ''}
             ${scenario === 'remote-with-local-window' ? `
               await app.waitFor("Remote Workspace Repo");
               await app.waitFor("id:desktop-app-root >> nth=1 >> id:desktop-onboarding-retry-server");

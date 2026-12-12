@@ -39,12 +39,16 @@ export function createHost() {
       return { status: 200, body: { run: { ...run('test'), projectId: '', taskId: '', trigger: 'adhoc', sessionId: null, directory: null, caller: { kind: 'user' }, sourceSnapshot: body.source, result: 'Dry run result', logs: '[info] test log', trace: [] } } };
     }
     if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return { status: 200, body: { tasks: tasks.map(task => ({ projectId: 'project', task })), failedProjectIds: [] } }; }
+    if (path === '/api/yuri/scripts/runs/older') {
+      route.expect('GET');
+      return { status: 200, body: { run: { ...run('older'), caller: { kind: 'user' }, logs: 'Script detail log', trace: [] } } };
+    }
     if (path === '/api/yuri/scheduled-task-runs') {
       route.expect('GET', ['limit', 'before', 'projectId', 'taskId'], ['limit']);
       if (params.get('limit') !== '20' || params.has('before') && params.get('before') !== 'opaque+/='
         || params.has('projectId') !== params.has('taskId') || params.has('projectId') && (params.get('projectId') !== 'project' || params.get('taskId') !== 'daily')) throw new Error('Invalid scheduled history scope/cursor');
       const older = params.has('before');
-      return { status: 200, body: { runs: [run(older ? 'older' : 'newest')], nextCursor: older ? null : 'opaque+/=', complete: older } };
+      return { status: 200, body: { runs: [older ? { ...run('older'), caller: { kind: 'user' } } : run('newest')], nextCursor: older ? null : 'opaque+/=', complete: older } };
     }
     if (path === '/api/projects/project/scheduled-tasks' && method === 'PATCH') {
       route.expect('PATCH');

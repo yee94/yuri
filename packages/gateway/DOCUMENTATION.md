@@ -13,6 +13,7 @@
 | `src/index.ts` / `src/server.ts` | Gateway composition root (`startGatewayServer`), HTTP/SSE/WS lifecycle, middleware, and internal auth forwarding |
 | `src/web-entry.ts` | `@yuriai/web` compatibility entrypoint (`startWebUiServer`) compiled to `packages/web/dist-gateway/index.mjs` |
 | `src/cli-support.ts` | Shared pairing, config, brand migration and OpenCode CLI installation helpers compiled to `packages/web/dist-gateway/cli-support.mjs`. The NSH desktop installer uses `officialRegistryOnly` to require the npm registry over HTTPS, block redirects and verify SHA-512 before extraction. |
+| `src/runtime/drivers/opencode-probe.ts` | Shared CLI version check for installation and discovery. Only transient Windows spawn errors trigger bounded retries on the same executable. The official installer resets the download timeout on progress and checks the complete archive against registry metadata after resuming. |
 | `src/cli.ts` | Standalone gateway CLI for direct local development (`bun run --cwd packages/gateway dev`) |
 | `src/core/router.ts` | `GatewayRouter`, strict `RouteTier` ordering, and single-source-of-truth `SSE_PATH_PREFIXES` / `ALLOWED_WS_PATHS` |
 | `src/core/sqlite.ts` | Dual-runtime SQLite adapter (`bun:sqlite` primary, `node:sqlite` fallback; WAL, foreign keys, FTS5; zero `better-sqlite3`) |
@@ -27,7 +28,7 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | Path | Ownership |
 | --- | --- |
 | `src/runtime/supervisor.ts` | `RuntimeSupervisor` tenant registry, idle lease reclamation, and capability-driven dispatch |
-| `src/runtime/drivers/opencode-shared-service.ts` | Default OpenCode 2 mode (`opencodeMode: 'shared-service'`): discovers/starts detached `opencode serve --service` via `@opencode/client/service`; Yuri exit never stops the shared OpenCode service |
+| `src/runtime/drivers/opencode-shared-service.ts` | Default OpenCode 2 mode (`opencodeMode: 'shared-service'`) discovers/starts detached `opencode serve --service` via `@opencode/client/service`. Yuri exit never stops the shared service. Request-time spawn failures return HTTP 502 with `SHARED_SERVICE_BINARY_NOT_FOUND` or `SHARED_SERVICE_BINARY_DENIED` when known, without the local path. |
 | `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
 | `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
 | `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |
@@ -52,7 +53,19 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
 | `ops/` | Smart Summary / Small Model service (`small-model.ts`: `/api/small-model*`, `summaryCommitPrompt`/`summarySessionTitlePrompt`, OpenCode default & catalog fallback, custom API & saved-token test/discovery, 64k prompt clamping), 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), and cloud TTS/STT endpoints (`voice.ts`) |
 
+### Assistant memory and timing
+
+The contact window reads up to 100 rows and keeps up to 16 turns within an estimated 16,000 characters. The latest turn stays intact within that page. Budget cuts align to eight message ordinals for prompt reuse. A partial page also triggers summarization, even when all fetched messages fit.
+
+After a writable turn settles, the scheduler waits for three seconds of quiet and checks for active turns. New work during inference requests one follow-up. Each idle pass merges the oldest pending rows (up to 200 rows and a 32,000-character user prompt) into a summary of at most 4,000 characters. A successful write advances coverage only through the processed batch and schedules any remaining work. Clear/reset cancels the job and invalidates stale writes. Failed batches resume on the next scheduling opportunity.
+
+`YURI_ASSISTANT_TRACE=1` adds per-completion `promptTokens`, `cachedTokens`, `durationMs` and optional `firstTextMs` to turn traces and emits `[assistants:summary]` timing for background completions. `firstTextMs` measures from bridge entry to the first nonempty text delta. Tool-only responses may omit it. It excludes client rendering and gateway queue time.
+
 ### Yuri skills in assistant and OpenCode sessions
+
+`references/automation.md` routes assistant requests to session events, completion subscriptions or clock schedules. Task and trigger messages, scheduled results and one-shot session continuations use normal assistant tools with optional `stay_silent`. Dedicated project acceptance retains its stage-specific assignment policy. Task script delivery records `woken` per recipient and run so a successful wake without a separate result does not repeat. Errors and additional summaries still reach subscribers once.
+
+Assistant completion subscriptions use `assistant_scheduled_task` keyed by assistant, project and task. `list_scheduled_tasks` exposes `reportsToMe`. A standalone `reportToMe` update changes only the caller's link after exact task lookup, including the empty global project ID. Success and error reviews receive bounded current and previous results for that project/task and can finish with `stay_silent`.
 
 Yuri ships two standard built-in skills: `yuri` (project and session operations, scheduled tasks, session import, deep links and remote connections) and `change-yuri` (Host theme JSON, GUI plugins, global pages, file previews, work-status widgets, exports and DOM-shell styling). Actionable assistant turns advertise both skills by ID and return their Markdown as a `skill` tool result. The local production Gateway installs both public skill directories into OpenCode's user skill directory (`~/.config/opencode/skills/`) so OpenCode's native `skill` tool discovers and loads them directly without injecting GUI documentation into session instructions. Each installed directory carries its `.yuri-managed` ownership marker, prunes stale managed reference files and retired legacy managed directories on upgrade, and preserves user-owned definitions.
 
@@ -97,6 +110,8 @@ Unread snapshots require the global revision to be at least as high as every ses
 `/api/system/update` uses the same authorized plan and persisted operation for direct and Relay callers. An embedded host can report the version for each update kind and defer restart verification while a signed package is on trial. The Gateway keeps the operation in `restarting` until the target host verifies it.
 
 `POST /api/session/:sessionID/generate` waits for the complete side answer. The Bun listener and outbound OpenCode HTTP drivers disable the HTTP idle deadline for this request. The Relay Host dispatches the request in-process and passes through connection cancellation.
+
+Scheduled session completion and failure use `notifyOnScheduledTasks` (`metadata.yuri.scheduledTask.taskID` or the legacy `[Scheduled] ` title prefix). Questions and permissions keep their own switches. Desktop assistant turns with the `scheduled_<assistantID>_` prefix use the same task switch. Other assistant turns use `notifyOnAssistants`. Both honor `nativeNotificationsEnabled`.
 
 ### iOS notifications and Live Activities
 

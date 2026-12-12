@@ -1,5 +1,6 @@
 import { sleep } from 'radashi';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { probeOpenCodeVersionOutput } from './opencode-probe.ts';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -76,9 +77,9 @@ export interface DiscoveredOpenCodeBinary {
  * Discovers a local OpenCode v2 binary (fail-closed against v1 binaries).
  * Searches explicit env vars first, then app resources, standard install locations, and PATH.
  */
-export function discoverOpenCodeBinary(
+export async function discoverOpenCodeBinary(
   env: NodeJS.ProcessEnv = process.env,
-): DiscoveredOpenCodeBinary | null {
+): Promise<DiscoveredOpenCodeBinary | null> {
   const binName = process.platform === 'win32' ? 'opencode.exe' : 'opencode';
   const home = os.homedir();
   const candidates: string[] = [];
@@ -112,13 +113,7 @@ export function discoverOpenCodeBinary(
   for (const candidate of candidates) {
     if (!isExecutableFile(candidate)) continue;
     try {
-      const probe = spawnSync(candidate, ['--version'], {
-        encoding: 'utf8',
-        timeout: 5_000,
-        windowsHide: true,
-      });
-      if (probe.status !== 0) continue;
-      const parsed = parseOpenCodeMajorVersion(`${probe.stdout ?? ''}\n${probe.stderr ?? ''}`);
+      const parsed = parseOpenCodeMajorVersion(await probeOpenCodeVersionOutput(candidate, { probeTimeoutMs: 5_000 }));
       if (parsed && parsed.major >= 2) {
         return { path: candidate, version: parsed.version };
       }
@@ -258,7 +253,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
   } else {
     const discovered = options.binaryPath
       ? { path: options.binaryPath, version: '2.x' }
-      : discoverOpenCodeBinary();
+      : await discoverOpenCodeBinary();
     if (!discovered) {
       throw new Error(
         'OpenCode v2 binary not found. Install @opencode/cli (>= 2.0.0) or set YURI_OPENCODE_BINARY / YURI_OPENCODE_URL.',

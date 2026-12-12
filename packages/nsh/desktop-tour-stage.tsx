@@ -892,11 +892,13 @@ export function DesktopTourEmblem(props: {
   const size = props.size ?? 92;
   const logoSize = Math.round(size * 0.70);
   const canvasW = Math.round(size * 1.96);
-  const canvasH = Math.round(size * 1.54);
+  const layoutH = Math.round(size * 1.54);
   // Concentric self-contained canvas (never relies on negative-offset overflow) so assemble stardust & lens share exact (w/2, h/2).
   const boxW = props.assemble ? Math.max(canvasW, 360) : canvasW;
+  // The rotating major axis and its beads need the same clearance vertically as horizontally.
+  const canvasH = props.orbit ? canvasW : layoutH;
   const boxH = props.assemble ? Math.max(canvasH, 224) : canvasH;
-  const vTrim = props.assemble ? Math.round((boxH - canvasH) / 2) : 0;
+  const vTrim = (boxH - layoutH) / 2;
   const isActive = () => props.active?.() ?? true;
   const clock = createAnimationClock(isActive);
 

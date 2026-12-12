@@ -24,6 +24,7 @@ import type { RetentionController } from './settings-retention-controller';
 import type { createNativeSetupTour, SetupTourDetail } from './setup-tour';
 import { app, type createChat, epoch, run, switchConnection } from './state';
 import type { TaskEditorCreationContext } from './task-editor-defaults';
+import type { ScheduledTaskRun } from './schedules-state';
 
 /** Shared button/field class tokens used by application-level route shells. */
 export const appClass = {
@@ -42,6 +43,7 @@ export type Route =
   | { kind: 'files'; directory: string; path: string; registering?: boolean; sessionId?: string; remote?: RemoteRuntimeTarget; workspaceDirectories?: readonly string[] }
   | { kind: 'preview'; title: string; content: string } | { kind: 'contact-attachment-preview'; file: ContactAttachment; expectedHost: RuntimeScope }
   | { kind: 'resource-preview'; directory: string; path: string; targetLine?: number; expectedHost?: RuntimeScope | null; tourOwner?: TourOwner; sessionId?: string; remote?: RemoteRuntimeTarget }
+  | { kind: 'task-run'; runs: ScheduledTaskRun[] }
   | { kind: 'task'; item: Row } | { kind: 'bot-editor'; bot?: Row; defaultContext?: BotDefaultContext } | { kind: 'assistant-details'; bot: Row }
   | { kind: 'settings'; route: SettingsRoute; tourOwner?: TourOwner } | { kind: 'setup-tour'; owner: TourOwner } | { kind: 'setup-tour-detail'; owner: TourOwner; detail: SetupTourDetail }
   | { kind: 'settings-home'; directory?: string } | { kind: 'settings-quota'; provider: QuotaCredentialProvider; providerName: string; directory?: string; hostID: string; generation: number }

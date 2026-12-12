@@ -20,6 +20,10 @@ macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就�
 
 安装器通过随包 Bun 解压已验证的 CLI，免用系统 `tar`。安装失败时原生桥通过 `installFailure` 返回失败阶段，界面分别提示下载、校验、解压、写入、运行检查或设置保存失败。临时目录清理失败不影响已安装的 CLI。
 
+Windows 安装时对同一文件的临时启动错误最多尝试三次，移入最终路径后再次验证。失败回执仅携带阶段、允许的系统错误码和尝试次数。下载中断后可按字节续传，重试时根据官方元数据重新校验缓存，安装成功后清理压缩包。
+
+安装子进程启用 `--progress` 时通过 stderr 发送阶段、下载字节和重试次数，stdout 保留最终结果。桌面宿主按 `requestId` 转发 `desktop.localServer.installProgress`，保存设置、启动服务与健康检查由宿主补充。下载期间每 250 毫秒最多更新一次，开始与结束时立即更新。引导页只在本次安装期间订阅。
+
 桌面主窗口的整个工作区视口用当前主题绘制实色底，半透明主题背景先与对应的浅色或深色底合成。窗口打开和缩放期间，视口直接覆盖其范围，侧栏和输入区仍可在其上使用原生玻璃材质。
 
 桌面 GitHub Star 提示由 `desktop-star-prompt.tsx` 挂载在连接本机 Host 的主窗口。每个设备配置累计五个来自当前可见会话的成功执行回执，按 Host 和事件 ID 去重。窗口空闲 15 秒后检查本机 GitHub CLI 的 Star 状态，有待确认请求、会话仍在运行或打开弹层时暂缓。已 Star、成功打开仓库或选择「不再提示」后，本地持久化关闭。`desktop.githubStar` 原生桥仅接受本地直连 Host 范围和固定仓库的操作，一键 Star 要求应用在前台。CLI 不可用时打开系统浏览器。新增原生桥随桌面安装器交付。
@@ -57,6 +61,7 @@ macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就�
 | `chat-dispatch-controller.ts` / `chat-voice-controller.ts` | Chat 业务门面（Facade）：前者负责乐观发送、飞行动画、首发 admission、队列、斜杠命令与引用键盘；后者负责语音播报、自动朗读、听写、按住说话与附件选取 |
 | `mobile-init-model.ts` / `mobile-welcome.tsx` | 冷启动超时使用移动 WebView 的网络恢复提示。已进入应用的连接在后台恢复，只有授权失效时回到连接页 |
 | `features.tsx` | Bot 与计划任务编辑、模型目录、校验与提交反馈 |
+| `schedules.tsx` / `schedules-script-ui.tsx` | 移动端计划首页和任务页的历史列表展示运行摘要。点击脚本记录进入 `task-run` 页面，按组切换运行并查看详情，返回时沿用原列表。 |
 | `projects*.ts*` | 项目/工作树与会话目录、目录注册/克隆、全局搜索及独立失败恢复 |
 | `search-recents.ts` | 移动大搜与 PC 命令面板共用的最近搜索，存于 Host 设置 `recentSearches` 并多端同步 |
 | `projects-remote-catalog.ts` / `projects-remote-list.tsx` | 读取 Hub 项目目录、目标 Host 摘要和分页，投影所属会话、任务与文件夹，并承接远程项目操作 |
@@ -104,7 +109,7 @@ macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就�
 | `session-composer.tsx` | 普通会话与新会话共用的玻璃输入区、编辑器、原生输入装饰和操作栏。页面传入各自的草稿、语音和发送操作 |
 | `composer*.ts*` | 原生命令、magic 模板、五域引用搜索、范围重定位与发送编译 |
 | `composer-references.ts#normalizeNativeReferenceDeletion` / `composer-reference-keyboard-native.ts#beforeChange` | 实际 Input 删除触及已登记引用时扩展为整块删除，既有草稿 owner 同步清 sidecar；控制光标回到删除起点，IME composing 旁路，不改变程序化文本编辑的既有语义 |
-| `native-composer-inline-chips.tsx` / `ios/ComposerInlineChips.swift` / `android/ComposerInlineChipBridge.java` / `desktop/src/composer_inline_chips.rs` / `desktop/windows-input/` | 原 Input 的引用与附件 citation 图标和标签色（覆盖移动与桌面 Chat、新会话和计划任务提示词输入框）。iOS 与 macOS 使用 TextKit。Windows 注册组件紧邻并位于目标 Input 前，同一父视图内绑定，RichEdit TOM 按 UTF-16 范围着色并预留图标宽度，Direct2D 随原文绘制记录更新遮罩和图标。输入法组合期间暂停格式写入，保留原文、选区与撤销栈。UIKit 证据见 `tests/composer-inline-chips-uikit/README.md` |
+| `native-composer-inline-chips.tsx` / `ios/ComposerInlineChips.swift` / `android/ComposerInlineChipBridge.java` / `desktop/src/composer_inline_chips.rs` / `desktop/windows-input/` | 原 Input 的引用与附件 citation 图标和标签色（覆盖移动与桌面 Chat、新会话和计划任务提示词输入框）。iOS 与 macOS 使用 TextKit。Windows 注册组件紧邻并位于目标 Input 前，同一父视图内绑定，RichEdit TOM 按 UTF-16 范围着色并预留图标宽度，Direct2D 随原文绘制记录更新遮罩和图标。原生编辑先于配置回传时，按文本差异移动未改动的引用，配置匹配后接管。显式清空和替换草稿时丢弃临时范围。输入法组合期间暂停格式写入，保留原文、选区与撤销栈。UIKit 证据见 `tests/composer-inline-chips-uikit/README.md` |
 | `composer-attachments.ts` / `drafts.ts` | 普通会话和新会话选取附件后从原选区插入引用，引用与本机预览在同一草稿操作里更新。移除任一侧同步另一侧。提交时上传本机附件，投递展开图片的 Host 路径，队列编辑恢复短文件名。 |
 | `desktop-paste.ts` | PC 桌面端 Composer 剪贴板粘贴分流：本地非图片文件、目录以及超过 20 MiB（`DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES`）的本地图片统一按路径插入（普通会话/新会话插 `@path` 文件/目录引用芯片、Shell 模式做路径转义、助理对话插纯路径文本），不作为附件上传且不弹「附件过大」报错；20 MiB 以内的栅格图片（截图或本地图片）继续作为图片附件暂存，仅无本地路径兜底的超限内存图片提示超限；发送阶段超过 1 MB 的非图片 `file://` 引用与超过 20 MiB 的图片一样自动降级为 `<system-reminder>` 路径引用。 |
 | `composer-restoration.ts` | Edit、Revert、队列编辑从已发送内容重建草稿引用与附件，语义只取自持久证据（会话卡片、`[skill:]`、agent/file 附件），普通 `@` 文本保持原样。用户消息的复制与导出由 `transcript-body-model.ts#nativeUserCopyText` 去掉会话卡片。 |
@@ -201,6 +206,9 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 远程新会话草稿：`desktopOpenNewSession(project?, directory?, initialPrompt?, remoteProject?)` 传入 `remoteProject` 时写入 `draftRemoteProject`、`draftProject`、`draftDirectory`（显式目录优先于 `remoteProject.directory`），并在存在 `hubProjectId` 时聚焦该 Hub 项目。无参调用（`Cmd+N`）且当前是远程会话时，沿用该会话的 `remoteProject` 与当前目录；传入本地项目或仅传目录则把 `draftRemoteProject` 清回 `null`。远程会话创建/发送后调用 `desktopBumpRemoteCatalogSync()` 递增 `remoteCatalogSyncRevision`，侧栏控制器据此立即重拉目录。覆盖测试：`desktop-sidebar-model.test.ts`、`desktop-state-remote-draft.test.ts`。
 
 ## Native design
+
+- 首次引导与主工作区共用当前连接的 `DesktopHostScopeBridge`。完成引导切回工作区时保留启动检查状态，避免在完成记录写入前再次打开引导或重复同步会话索引。
+- 桌面接入引导通过 `/api/integration` 选择可接入的提供商，按提供商隔离认证表单。引导隐藏环境变量，支持密钥的快捷入口允许在加载期间输入，服务确认认证方式后才可保存。加载失败在表单内重试，保留当前输入，切换提供商时清除。本机连接可返回 OpenCode 设置，远程连接不调用本机安装流程。
 
 - 同一 Host 从后台恢复时保留已挂载的页面、滚动位置和最近确认的外观。Android 和 iOS 会退役旧传输与外观请求 revision，保留已经绘制的颜色、字体和系统栏样式。回前台重新确认外观时，相同的颜色和字体不重绘。切换连接、断开或重新授权时清除旧 Host 外观。已经进入应用的同一 Host 优先在事件流打开后重新读取全局目录，事件流延迟时由有界 HTTP 回读补偿。读取期间仍可操作当前页面。
 

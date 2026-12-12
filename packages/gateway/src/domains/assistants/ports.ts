@@ -55,6 +55,7 @@ export interface AssistantRemotePort {
 }
 
 export interface AssistantScheduledTasksPort {
+  readonly setResultSubscription?: (assistantID: string, projectID: string, taskID: string, enabled: boolean) => void;
   readonly create?: (
     projectId: string,
     task: Record<string, unknown>,

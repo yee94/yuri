@@ -87,6 +87,102 @@ async function bootHarnessGateway(
 }
 
 describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
+  it('lists and changes only the current assistant’s result subscriptions without editing tasks', async () => {
+    const seen: string[] = [];
+    const actions = [
+      ['load_tools', { domain: 'yuri.tasks' }], ['list_scheduled_tasks', {}],
+      ['update_scheduled_task', { projectID: '', taskID: 'shared', reportToMe: true }],
+      ['list_scheduled_tasks', {}],
+      ['update_scheduled_task', { projectID: '', taskID: 'shared', reportToMe: false }],
+      ['list_scheduled_tasks', { reportsToMe: false }],
+    ] as const;
+    const { gw, req, workspaceDir, calls } = await bootHarnessGateway((input, index) => {
+      if (index > 1) seen.push(String(input.messages.filter(m => m.role === 'tool').at(-1)?.content));
+      const step = actions[index - 1];
+      if (!step) return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+      return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+        { id: `sub_${index}`, type: 'function', function: { name: step[0], arguments: JSON.stringify(step[1]) } },
+      ] } }] };
+    });
+    await req('PUT', '/api/config/settings', { projects: [{ id: 'p', path: workspaceDir }] });
+    const bot = async (name: string) => (await req('POST', '/api/yuri/assistants', { name, providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    const me = await bot('Reviewer'), other = await bot('Other');
+    const task = { id: 'shared', name: 'Probe', schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { kind: 'script', source: 'return 42' } };
+    const tasks = gw.assistants.scheduledTasks;
+    const initial = await tasks.upsert('', { ...task, assistantID: other });
+    await tasks.upsert('p', { ...task, assistantID: me });
+    await req('POST', `/api/yuri/assistants/${me}/messages`, { messageID: 'm_sub', text: '让没关联你的定时任务完成后向你汇报，你汇总一下，有变化再告诉我。' });
+    await gw.assistants.assistants.whenSettled(me);
+    const firstPrompt = String(calls[0]!.messages.find(m => m.role === 'system')?.content);
+    expect(firstPrompt).toContain('reportToMe');
+    expect(firstPrompt).toContain('polling');
+    expect(calls[0]!.tools).toContainEqual(expect.objectContaining({
+      function: expect.objectContaining({ name: 'load_tools', description: expect.stringContaining('completion subscriptions') }),
+    }));
+    const listed = (i: number) => JSON.parse(JSON.parse(seen[i]!).content).tasks;
+    expect(listed(1)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ projectID: 'p', reportsToMe: true }), expect.objectContaining({ projectID: '', reportsToMe: false }),
+    ]));
+    expect(listed(3)).toContainEqual(expect.objectContaining({ projectID: '', reportsToMe: true }));
+    expect(listed(5)).toEqual([expect.objectContaining({ projectID: '', reportsToMe: false })]);
+    expect(tasks.get('shared', '').task).toEqual(initial.task);
+    expect(gw.assistants.assistants.listScheduledTaskLinks(other)).toHaveLength(1);
+    expect(gw.assistants.assistants.listScheduledTaskLinks(me)).toEqual([expect.objectContaining({ projectID: 'p' })]);
+  });
+  it('wakes only the scheduling assistant with actionable tools and allows silence without a second review', async () => {
+    const assistantPrompt = '检查新 issue，按需派发。保留原文 ` ${value} "\n下一行';
+    const { gw, req, calls } = await bootHarnessGateway((_input, index) => {
+      const step = [
+        ['load_tools', { domain: 'yuri.tasks' }],
+        ['schedule_task', { name: 'Daily check', script: `await yuri.assistants.send(${JSON.stringify(id)}, ${JSON.stringify(assistantPrompt)});`, kind: 'daily', time: '09:00', timezone: 'UTC' }],
+        null,
+        ['stay_silent', {}],
+      ] as const;
+      const tool = step[index - 1];
+      if (!tool) return { choices: [{ index: 0, finish_reason: 'stop', message: { content: 'Done' } }] };
+      return { choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+        { id: `wake_${index}`, type: 'function', function: { name: tool[0], arguments: JSON.stringify(tool[1]) } },
+      ] } }] };
+    });
+    const id = (await req('POST', '/api/yuri/assistants', { name: 'Daily', providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    await req('POST', `/api/yuri/assistants/${id}/messages`, { messageID: 'wake_me', text: '每天九点你检查一下新 issue，有需要再开会话' });
+    const { assistants, scheduledTasks } = gw.assistants;
+    await assistants.whenSettled(id);
+    const links = assistants.listScheduledTaskLinks(id);
+    expect(links).toHaveLength(1);
+    const before = assistants.contactMessages(id, {}).messages;
+    const { run } = await scheduledTasks.runNow(String(links[0]!.taskID), '');
+    await vi.waitFor(() => expect(scheduledTasks.getRun(run!.id)).toMatchObject({ status: 'success', sessionId: null }));
+    await assistants.whenSettled(id);
+    expect(calls).toHaveLength(4);
+    expect(assistants.contactMessages(id, {}).messages).toEqual(before);
+    expect(calls[3]!.messages.filter(m => m.role === 'user').at(-1)?.content).toContain(assistantPrompt);
+    for (const name of ['assign_session', 'stay_silent']) {
+      expect(calls[3]!.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name }) }));
+    }
+  });
+
+  it('reviews current and previous script results and allows a silent completion', async () => {
+    const { gw, req, calls } = await bootHarnessGateway(() => ({ choices: [{ index: 0, finish_reason: 'tool_calls', message: { content: null, tool_calls: [
+      { id: 'quiet', type: 'function', function: { name: 'stay_silent', arguments: '{}' } },
+    ] } }] }));
+    const id = (await req('POST', '/api/yuri/assistants', { name: 'Reviewer', providerID: 'openai', modelID: 'gpt-5' })).body.id;
+    const tasks = gw.assistants.scheduledTasks;
+    const { task } = await tasks.upsert('', { name: 'Probe', assistantID: id, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' },
+      execution: { kind: 'script', source: 'run.state.count = (run.state.count || 0) + 1; return { count: run.state.count }' } });
+    for (const n of [1, 2]) {
+      await tasks.runNow(task.id, '');
+      await vi.waitFor(() => expect(calls).toHaveLength(n));
+      await gw.assistants.assistants.whenSettled(id);
+    }
+    const review = String(calls[1]!.messages.filter(m => m.role === 'user').at(-1)?.content);
+    expect(review).toContain('{"count":2}');
+    expect(review).toContain('{"count":1}');
+    expect(review).toContain('stay_silent');
+    expect(calls[1]!.tools).toContainEqual(expect.objectContaining({ function: expect.objectContaining({ name: 'assign_session' }) }));
+    expect((await req('GET', `/api/yuri/assistants/${id}/contact/messages`)).body.messages).toEqual([]);
+  });
+
   it('runs Host plugin tools through the script API and projects live task dependencies', async () => {
     let listed: string | undefined;
     const { gw, req } = await bootHarnessGateway((input, index) => {
@@ -425,7 +521,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     ).toBe(true);
   });
 
-  it('triggers read-only background continuation with stay_silent support when a watched worker session settles', async () => {
+  it('keeps normal tools and stay_silent when a watched worker session settles', async () => {
     let reviewToolsSawBash = false;
     const { gw, req } = await bootHarnessGateway(async (input) => {
       const toolNames = (input.tools ?? []).map((t: any) => t?.function?.name);
@@ -487,8 +583,7 @@ describe('Assistant Harness vNext Full Parity (TDD Integration)', () => {
     );
     await Effect.runPromise(Fiber.interrupt(subFiber));
 
-    // Read-only continuation must strip coding tools and stay silent without writing extra bubbles
-    expect(reviewToolsSawBash).toBe(false);
+    expect(reviewToolsSawBash).toBe(true);
     const msgs = await req('GET', `/api/yuri/assistants/${id}/contact/messages`);
     expect((msgs.body.messages as Array<{ role: string }>).length).toBe(1); // Only the original card
   });

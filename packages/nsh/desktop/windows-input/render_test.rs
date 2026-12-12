@@ -76,10 +76,20 @@ fn yuri_inline_attachment_preserves_editor_and_clears_on_removal() {
     input.composing.set(None);
     draw();
     assert_eq!(input.inline.icon_count(), 2);
+    // Paint multiple native changes with the registration still one draft behind.
+    set_selection(&view, length as u32, length as u32);
+    for chunk in ["a", "图", "📎"] {
+        replace_selection(&input, chunk);
+        process(&surface, &view, &input);
+        draw();
+        assert_eq!(input.inline.icon_count(), 2);
+        assert_eq!(color(), 0x563412);
+    }
+    let selection = input.selection();
     crate::native::deleted(&surface, &registration);
     draw();
     assert_eq!(input.inline.icon_count(), 0);
     assert_eq!(color(), 0);
-    assert_eq!(input.text(), text);
+    assert_eq!(input.text(), format!("{text}a图📎"));
     assert_eq!(input.selection(), selection);
 }

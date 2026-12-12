@@ -287,14 +287,16 @@ describe('runContactTurn', () => {
       tools: [tool('probe')], onBubbleDelta, onTurnTrace: (trace) => traces.push(trace),
       createChatCompletion: async (input) => {
         keys.push(input.cacheKey);
-        return ++round === 1 ? batch([['notify_user', { text: '先查一下。' }], ['probe']]) : reply('One.\n\nTwo.');
+        return ++round === 1 ? batch([['notify_user', { text: '先查一下。' }], ['probe']]) : {
+          ...reply('One.\n\nTwo.'), firstTextMs: 42, usage: { prompt_tokens: 150, cache_read_tokens: 120 },
+        };
       },
     });
     expect(result.bubbles).toEqual(['先查一下。', 'One.', 'Two.']);
     expect(onBubbleDelta.mock.calls.map(([index, text]) => [index, text])).toEqual([[0, '先查一下。'], [1, 'One.'], [2, 'Two.']]);
     expect(result).toMatchObject({ text: '先查一下。\n\nOne.\n\nTwo.', hasTool: true, cards: [], thinkingLevel: 'off' });
     expect(keys).toEqual(['yuri-contact-a1', 'yuri-contact-a1']);
-    expect(traces).toMatchObject([{ completions: [{ toolCallNames: ['notify_user', 'probe'] }, { hasText: true }], tools: [{ name: 'probe', isError: false }] }]);
+    expect(traces).toMatchObject([{ completions: [{ toolCallNames: ['notify_user', 'probe'] }, { hasText: true, firstTextMs: 42, promptTokens: 150, cachedTokens: 120 }], tools: [{ name: 'probe', isError: false }] }]);
   });
 
   it.each(['explicit toolGroups', 'default grouping'])('mounts deferred tools after load_tools with %s', async (mode) => {
@@ -456,6 +458,19 @@ describe('runContactTurn', () => {
     expect(toolNames(requests[1]!)).toEqual(['reference_resource']);
     expect(assign.execute).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ bubbles: ['已安排。'], cards: [card] });
+  });
+
+  it('can assign work from an automation without publishing a card or confirmation', async () => {
+    const assign = tool('assign_session', async () => ({ content: [{ type: 'text', text: 'Opened.' }], terminate: true }));
+    const reference = tool('reference_resource');
+    const replies = [call('assign_session'), call('stay_silent')];
+    const result = await turn({
+      userText: '新问题交给会话，只在遇到阻塞时告诉我', allowSilent: true, tools: [assign, reference],
+      createChatCompletion: async () => replies.shift()!,
+    });
+    expect(assign.execute).toHaveBeenCalledTimes(1);
+    expect(reference.execute).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ silent: true, bubbles: [], cards: [] });
   });
 
   it('summarizes a terminal failure as quoted evidence without tools', async () => {

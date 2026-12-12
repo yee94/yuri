@@ -378,6 +378,7 @@ export async function runChatCompletion({
     providerID: resolved.providerID,
     modelID: resolved.modelID,
     source: generated.source,
+    firstTextMs: generated.firstTextMs,
   };
 }
 
@@ -391,7 +392,7 @@ export async function createChatCompletion(
   input: CleanLlmCompletionInput,
   deps: ChatCompletionDeps = {},
 ): Promise<CleanLlmCompletionResponse> {
-  const { completion, source } = await runChatCompletion({
+  const { completion, source, firstTextMs } = await runChatCompletion({
     ...deps,
     body: {
       model: input.model,
@@ -411,6 +412,7 @@ export async function createChatCompletion(
   return {
     ...completion,
     source,
+    ...(firstTextMs === undefined ? {} : { firstTextMs }),
     usage: { ...completion.usage, cache_read_tokens: completion.usage.prompt_tokens_details.cached_tokens },
   };
 }

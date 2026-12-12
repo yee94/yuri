@@ -32,6 +32,7 @@ const OPERATIONS_SKILL_DOCUMENTS = [
   'references/remote-connections.md',
   'references/deep-links.md',
   SCHEDULED_TASK_SKILL_REFERENCE,
+  'references/automation.md',
   'references/scripts.md',
   'references/script-workflows.md',
 ] as const;

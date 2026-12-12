@@ -338,7 +338,7 @@ describe('bridge plugin', () => {
     const fixture = reply => createFixture(reply, generateBridgeResponse);
     it('sends only caller context and returns measured usage through the host resolver', async () => {
       const { input, requests, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'summary' });
-      expect(await run(input)).toMatchObject({ text: 'summary', toolCalls: [], usage: { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 80 } });
+      expect(await run(input)).toMatchObject({ text: 'summary', firstTextMs: expect.any(Number), toolCalls: [], usage: { inputTokens: 100, outputTokens: 10, cacheReadInputTokens: 80 } });
       expect(requests[0].messages).toEqual(input.messages);
       expect(resolve).toHaveBeenCalledExactlyOnceWith({ providerID: 'fixture', id: 'fixture' });
       expect(trigger.mock.calls.map(([, name]) => name)).toEqual(['model.request', 'http.request', 'http.response']);

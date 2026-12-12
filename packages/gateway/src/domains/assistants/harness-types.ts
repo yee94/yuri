@@ -74,6 +74,7 @@ export interface CleanLlmCompletionUsage {
 }
 
 export interface CleanLlmCompletionResponse {
+  readonly firstTextMs?: number;
   readonly id?: string;
   readonly model?: string;
   readonly source?: string;
