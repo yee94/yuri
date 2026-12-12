@@ -60,6 +60,7 @@
           <button type="button" data-choice="peak" aria-pressed="true">{{t:bench.tab.peak}}</button>
           <button type="button" data-choice="idle" aria-pressed="false">{{t:bench.tab.idle}}</button>
           <button type="button" data-choice="throughput" aria-pressed="false">{{t:bench.tab.throughput}}</button>
+          <button type="button" data-choice="dmg" aria-pressed="false">{{t:bench.tab.dmg}}</button>
         </div>
         <p class="preview-status" role="status" hidden></p>
 
@@ -163,6 +164,9 @@
                 </li>
               </ol>
             </div>
+            <div class="bench-panel" data-panel="dmg" hidden>
+              <ol class="bench-bars">{{dmgBars}}</ol>
+            </div>
           </div>
 
           <aside class="bench-readout" aria-live="polite">
@@ -195,8 +199,18 @@
                 <div><dt>{{t:bench.tp.s3k}}</dt><dd>{{t:bench.tp.s3v}}</dd></div>
               </dl>
             </div>
+            <div class="readout-panel" data-panel="dmg" hidden>
+              <p class="readout-hero" data-count="{{dmgSaving:electron}}" data-suffix="%">{{dmgSaving:electron}}%</p>
+              <p class="readout-label">{{t:bench.dmg.heroLabel}}</p>
+              <dl class="readout-stats">
+                <div><dt>Codex</dt><dd>−{{dmgSaving:codex}}%</dd></div>
+                <div><dt>T3 Code</dt><dd>−{{dmgSaving:t3}}%</dd></div>
+                <div><dt>Cursor</dt><dd>−{{dmgSaving:cursor}}%</dd></div>
+              </dl>
+            </div>
           </aside>
         </div>
+        <p class="bench-method-note" data-panel="dmg" hidden>{{t:bench.dmg.note}}</p>
       </div>
 
       <details class="bench-details">
@@ -207,6 +221,7 @@
               <thead>
                 <tr>
                   <th>{{t:bench.col.ade}}</th>
+                  <th>{{t:bench.tab.dmg}}</th>
                   <th>{{t:bench.col.idleCpu}}</th>
                   <th>{{t:bench.col.idleRam}}</th>
                   <th>{{t:bench.col.n5}}</th>
@@ -219,6 +234,7 @@
               <tbody>
                 <tr class="is-highlight">
                   <td><strong>Yuri (NSH)</strong></td>
+                  <td>{{dmg:nsh}}</td>
                   <td>1.0%</td>
                   <td>398 MB</td>
                   <td>3.9 s</td>
@@ -229,6 +245,7 @@
                 </tr>
                 <tr>
                   <td>Yuri (Electron)</td>
+                  <td>{{dmg:electron}}</td>
                   <td>7.8%</td>
                   <td>1,452 MB</td>
                   <td>14.5 s</td>
@@ -239,6 +256,7 @@
                 </tr>
                 <tr>
                   <td>T3 Code</td>
+                  <td>{{dmg:t3}}</td>
                   <td>35.9%</td>
                   <td>1,828 MB</td>
                   <td>67.7 s</td>
@@ -249,6 +267,7 @@
                 </tr>
                 <tr>
                   <td>Codex</td>
+                  <td>{{dmg:codex}}</td>
                   <td>41.6%</td>
                   <td>1,584 MB</td>
                   <td>67.5 s</td>
@@ -259,6 +278,7 @@
                 </tr>
                 <tr>
                   <td>DeepSeek Harness</td>
+                  <td>{{dmg:deepseek}}</td>
                   <td>5.9%</td>
                   <td>1,010 MB</td>
                   <td>28.1 s</td>
@@ -269,6 +289,7 @@
                 </tr>
                 <tr>
                   <td>Paseo</td>
+                  <td>{{dmg:paseo}}</td>
                   <td>7.2%</td>
                   <td>1,291 MB</td>
                   <td>26.3 s</td>
@@ -279,6 +300,7 @@
                 </tr>
                 <tr>
                   <td>Cursor</td>
+                  <td>{{dmg:cursor}}</td>
                   <td>47.9%</td>
                   <td>3,392 MB</td>
                   <td>25.2 s</td>
@@ -291,6 +313,7 @@
             </table>
           </div>
           <p class="bench-method-note">{{t:bench.methodNote}}</p>
+          <p class="bench-method-note">{{t:bench.dmg.note}}</p>
         </div>
       </details>
     </div>

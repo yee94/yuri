@@ -143,6 +143,8 @@ h2 { font-size:clamp(30px,3.35vw,48px); font-weight:450; line-height:1.25; lette
 .bench-table tbody tr.is-highlight td { color:#f4fcf7; font-weight:550; }
 .bench-table tbody tr.is-highlight td:first-child { color:#6ee7a0; }
 .bench-method-note { font-size:12px; line-height:1.6; color:var(--surface-muted-foreground); }
+.bench-arena > .bench-method-note { margin:0 0 20px; }
+.bench-arena:has([data-panel="dmg"]:not([hidden])) + .bench-details .bench-method-note:last-child { display:none; }
 
 @media(prefers-reduced-motion:no-preference) {
   .bench-pending .bench-fill { transform:scaleX(0); }
@@ -449,8 +451,8 @@ footer a:hover { text-decoration:underline; }
   .native-kpis div { padding-top:12px; gap:4px; }
   .native-kpis .kpi-value { font-size:22px; }
   .native-kpis dt { font-size:11.5px; }
-  .bench-tabs { gap:22px; }
-  .bench-tabs button { font-size:14px; padding-bottom:14px; min-height:44px; }
+  .bench-tabs { gap:0 6px; justify-content:space-between; }
+  .bench-tabs button { font-size:clamp(12px,4vw,14px); padding-bottom:14px; min-height:44px; }
   .bench-stage { padding-block:28px 24px; gap:28px; }
   .bench-bars { gap:16px; }
   .bench-name,.bench-val { font-size:14px; }

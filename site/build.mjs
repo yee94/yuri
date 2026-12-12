@@ -30,6 +30,25 @@ if (statsLink && (statsLink.protocol !== 'https:' || statsLink.username || stats
   throw new Error('SITE_STATS_URL must be a public HTTPS URL');
 }
 
+// Apple Silicon DMG Content-Length, 2026-12-13. Keep the release-page convention of 2^20 bytes per MB.
+const dmg = {
+  nsh: { name: 'Yuri (NSH)', bytes: 51832086, source: 'https://github.com/yee94/yuri/releases/tag/v0.4.0' },
+  electron: { name: 'Yuri (Electron)', bytes: 290266234, source: 'https://github.com/yee94/yuri/releases/tag/v0.3.11' },
+  t3: { name: 'T3 Code', bytes: 261412566, source: 'https://github.com/pingdotgg/t3code/releases/tag/v0.1.16' },
+  codex: { name: 'Codex', bytes: 556761952, source: 'https://persistent.oaistatic.com/codex-app-prod/Codex.dmg' },
+  deepseek: { name: 'DeepSeek Harness', bytes: 286438493, source: 'https://download.deepseek.com/desktop/dsh-latest-macos-arm64.dmg' },
+  paseo: { name: 'Paseo', bytes: 204650318, source: 'https://github.com/getpaseo/paseo/releases/tag/v0.21.1' },
+  // Cursor's 3.34 download redirects to GrokBuild-darwin-arm64.dmg.
+  cursor: { name: 'Cursor', bytes: 188093521, source: 'https://api2.cursor.sh/updates/download/golden/darwin-arm64/cursor/3.34' },
+};
+const dmgRanking = Object.values(dmg).sort((a, b) => a.bytes - b.bytes);
+const dmgMB = (app) => Math.round(app.bytes / 1048576);
+const dmgBars = dmgRanking.map((app, i) => `
+  <li class="bench-row${app === dmg.nsh ? ' is-winner' : ''}" style="--i:${i}">
+    <div class="bench-row-head"><span class="bench-name">${escapeHtml(app.name)}</span><strong class="bench-val" data-count="${dmgMB(app)}" data-suffix=" MB">${dmgMB(app)} MB</strong></div>
+    <div class="bench-track"><span class="bench-fill" style="--w:${(100 * app.bytes / dmgRanking.at(-1).bytes).toFixed(2)}%"></span></div>
+  </li>`).join('');
+
 for (const page of pages) {
   const dict = dictionaries[page.lang];
   const text = (key) => {
@@ -43,6 +62,9 @@ for (const page of pages) {
     return `${page.base}assets/shots/${file}.webp`;
   };
   const html = template
+    .replaceAll('{{dmgBars}}', dmgBars)
+    .replace(/\{\{dmg:(\w+)\}\}/g, (_, id) => `${dmgMB(dmg[id])} MB`)
+    .replace(/\{\{dmgSaving:(\w+)\}\}/g, (_, id) => Math.round(100 * (1 - dmg.nsh.bytes / dmg[id].bytes)))
     .replaceAll('{{icons}}', `<svg class="icon-defs" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>${Object.entries(icons).map(([name, body]) => `<symbol id="icon-${name}" viewBox="0 0 24 24">${body}</symbol>`).join('')}</defs></svg>`)
     .replace(/\{\{icon:(\w+)\}\}/g, (_, name) => {
       if (!icons[name]) throw new Error(`Missing icon ${name}`);

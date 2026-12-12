@@ -23,6 +23,9 @@ const zh = {
   'bench.tab.peak': '20 并发内存',
   'bench.tab.idle': '空载 CPU',
   'bench.tab.throughput': '并发速度',
+  'bench.tab.dmg': 'DMG 大小',
+  'bench.dmg.heroLabel': '安装包体积降幅（对比 Electron 版）',
+  'bench.dmg.note': '2026-12-13 · macOS Apple Silicon 版 DMG 下载大小，按 1 MB = 1,048,576 字节取整。Yuri（NSH）v0.4.0，Yuri（Electron）v0.3.11。',
 
   'bench.peak.heroLabel': '低于 Cursor 峰值内存',
   'bench.peak.s1k': 'T3 Code',
@@ -211,6 +214,9 @@ const en = {
   'bench.tab.peak': '20-Task RAM',
   'bench.tab.idle': 'Idle CPU',
   'bench.tab.throughput': 'Speed',
+  'bench.tab.dmg': 'DMG size',
+  'bench.dmg.heroLabel': 'Smaller than the Yuri (Electron) DMG',
+  'bench.dmg.note': '2026-12-13 · macOS Apple Silicon DMG downloads, rounded to the nearest MB (1,048,576 bytes). Yuri (NSH) v0.4.0 and Yuri (Electron) v0.3.11.',
 
   'bench.peak.heroLabel': 'Less peak RAM than Cursor',
   'bench.peak.s1k': 'T3 Code',

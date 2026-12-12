@@ -35,8 +35,10 @@ The sequence moves from overview to native runtime benchmarks, cross-machine wor
 
 1. Full-bleed portrait, Yuri wordmark, practical capability headline, and download CTA.
 2. Top #1 NSH & Rust Benchmark (`#native`): open, animated head-to-head comparison
-   (`20-Task RAM`, `Idle CPU`, `Speed`) with staggered bar reveals, live counter
+   (`20-Task RAM`, `Idle CPU`, `Speed`, `DMG size`) with staggered bar reveals, live counter
    roll-ups triggered via `IntersectionObserver`, and a collapsible full benchmark dataset.
+   The Apple Silicon DMG snapshot in `build.mjs` drives the chart, savings and table.
+   Refresh the final download byte counts and both localized snapshot notes together.
 3. All-platform workspace panorama: desktop diff/preview switcher paired with a
    brushed black-titanium phone shell, followed by a responsive `.platform-deck`
    combining an enlarged titanium Apple Watch APNs alert showcase with the desktop
