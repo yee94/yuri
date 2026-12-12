@@ -2,15 +2,17 @@ export const releaseEndpoint = 'https://api.github.com/repos/yee94/yuri/releases
 
 // Verified public release: also consumed at build time for the no-JavaScript HTML.
 export const snapshot = /* release-snapshot:start */ Object.freeze({
-  "version": "0.3.1",
+  "version": "0.4.0",
   "prerelease": false,
   "targets": {
-    "mac": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-mac-arm64.dmg",
-    "windows": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-win-x64.exe",
-    "linux": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-x86_64.AppImage",
-    "linuxArm": "https://github.com/yee94/yuri/releases/download/v0.3.1/Yuri-0.3.1-linux-arm64.AppImage",
-    "android": "https://github.com/yee94/yuri/releases/download/v0.3.1/app-release.apk",
-    "ios": "https://testflight.apple.com/join/rT1dvHjm"
+    "mac": "https://github.com/yee94/yuri/releases/download/v0.4.0/Yuri-0.4.0-mac-arm64.dmg",
+    "windows": "https://github.com/yee94/yuri/releases/download/v0.4.0/Yuri-0.4.0-win-x64.exe",
+    "linux": "https://github.com/yee94/yuri/releases/download/v0.4.0/yuri-0.4.0-linux-x64.tar.gz",
+    "linuxArm": "https://github.com/yee94/yuri/releases/download/v0.4.0/yuri-0.4.0-linux-arm64.tar.gz",
+    "android": "https://github.com/yee94/yuri/releases/download/v0.4.0/YuriNative-0.4.0-android-arm64.apk",
+    "ios": "https://testflight.apple.com/join/rT1dvHjm",
+    "androidArm32": "https://github.com/yee94/yuri/releases/download/v0.4.0/YuriNative-0.4.0-android-arm32.apk",
+    "androidX64": "https://github.com/yee94/yuri/releases/download/v0.4.0/YuriNative-0.4.0-android-x86_64.apk"
   }
 }) /* release-snapshot:end */;
 
