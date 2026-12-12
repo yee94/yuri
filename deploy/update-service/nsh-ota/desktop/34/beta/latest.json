@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.0-beta.86",
+  "notes": "## [0.4.0-beta.87] - 2026-12-12\n\n- 📱 修复手机上轻点会话偶尔误触拖拽的问题。长按后再上下移动才开始排序，手指轻微偏移也能点开会话。\n- ✨ 项目列表收起更快，标题和箭头独立回弹。展开项目、打开会话、切换任务筛选和开始拖拽时增加轻微震动反馈。\n- 🕛 首页用量球按本地时间在零点刷新今日花费，切换详情页的统计区间或筛选条件不会再改变首页金额。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.0-beta.86/Yuri-0.4.0-beta.86-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.0-beta.86",
-    "build": 1195,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/34/bundles/yuri-nsh-desktop-beta-1195.nshpkg",
-    "sha256": "ab97a34d66f2e27b4b0652360a7777a20d94de2e4787d7f09067ba977a7b2365",
-    "size": 24409666,
+    "version": "0.4.0-beta.87",
+    "build": 1196,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/34/bundles/yuri-nsh-desktop-beta-1196.nshpkg",
+    "sha256": "2af041e953f3841c70486449fa6cefd2a3240a93df9f5045c7146bfd8d6d7ea6",
+    "size": 24409333,
     "minRuntime": "0.9.0"
   }
 }
