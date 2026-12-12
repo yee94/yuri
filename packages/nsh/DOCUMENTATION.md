@@ -219,6 +219,10 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
+桌面侧栏和移动项目首页按已有会话归属读取各项目最新活动。新建、会话活跃或成功调整会话顺序后，向当前 Hub 提交对应项目 ID 和活动时间。远程会话本身仍由目标 Host 保存。手动排序和最近使用模式下项目随活动上浮，名称、添加时间排序保持原规则。手动拖动项目后按服务端新基线判断后续活动，搜索和历史分页不会重放旧活动。旧 Host 缺少 `projectOrderActivity` 时保留原有顺序。
+
+远程项目跨端共用项目主目录的会话顺序。移动端读取旧的分目录顺序，首次按项目重排时保留未显示的会话。Hub 摘要只包含整理信息时，按目标 Host 补读一次 `/api/session-folders/order`，同一 Host 上的项目共用结果。以版本较新的快照为准，读取失败时保留已确认的顺序。
+
 桌面侧栏按数据流单向分四层，`desktop-sidebar-mixing.ts` 已被取代：
 
 1. `desktop-sidebar-model.ts`：纯函数模型。`buildUnifiedSidebarRows` 把置顶、任务、本地项目与 Hub 远程项目混排成统一的 `UnifiedSidebarRow[]`，共 6 种 kind：`section-header`、`project-header`、`session-row`、`task-card`、`project-footer`、`empty-state`；`stabilizeUnifiedSidebarRows` 对未变行保持引用稳定。会话行与任务卡带 `dragScope`；`parseUnifiedDragScope` / `resolveUnifiedDragCommit` 把拖拽 key 还原为作用域身份。

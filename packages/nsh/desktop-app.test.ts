@@ -67,6 +67,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const mixedTaskOrder = ${options?.mixedTaskOrder === true};
       const remoteEnabled = mixedTaskOrder || ${options?.smartTitle === 'remote'};
       const fixtureNow = Date.now();
+      const projectOrderActivity = { since: fixtureNow - 1, byId: {} };
+      const hubProjectLayout = { hubId: remoteTarget.hubId, order: ['remote-project', 'proj_1'], collapsed: {} };
       const remoteRows = mixedTaskOrder ? [remoteSession, { ...remoteSession, id: 'ses_remote_history', title: 'Remote history' }].map((row, index) => ({
         ...row,
         time: { updated: fixtureNow - 10_000 - index },
@@ -267,11 +269,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             configSyncApplies.unshift(run);
             body = { ok: true, syncRunId: run.id, run, runs: configSyncApplies };
           } else if (p === '/api/config/settings') {
+            if (mixedTaskOrder && input.body?.promoteProjects) {
+              Object.assign(projectOrderActivity.byId, input.body.promoteProjects.activity);
+              hubProjectLayout.order.sort((a, b) => (projectOrderActivity.byId[b] || 0) - (projectOrderActivity.byId[a] || 0));
+            }
             if (input.method === 'PUT' && Array.isArray(input.body?.recentSearches)) recentSearches = [...input.body.recentSearches];
             body = { recentSearches: [...recentSearches], ...${JSON.stringify(options?.leaderKey ? { shortcutOverrides: { leader_key: options.leaderKey } } : {})}, projects: [
               { id: 'proj_1', name: 'Yuri Workspace', path: '/workspace/yuri' },
               ...(pinnedSessions ? [{ id: 'proj_2', name: 'Tools Workspace', path: '/workspace/tools' }] : []),
-            ] };
+            ], ...(mixedTaskOrder ? { hubProjectLayout, projectOrderActivity } : {}) };
           } else if (p === '/api/agent' || p === '/api/agent?location%5Bdirectory%5D=%2Fworkspace%2Fyuri') {
             body = { data: [{ name: p === '/api/agent' ? 'global-agent' : 'project-agent', mode: 'primary' }] };
           } else if (p.startsWith('/api/config/agents/metadata')) {
@@ -2192,6 +2198,21 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("Generated remote title", { timeout: 10000 });
       expect(app.shows("Remote original title")).toBe(false);
     `, { platform: 'macos', smartTitle: 'remote' });
+  }, 60_000);
+
+  test('promotes the active local project, then the remote project after a confirmed session move', () => {
+    runDesktopSmoke(`
+      const local = 'id:desktop-session-row-ses_desk_1';
+      const remote = 'id:desktop-remote-session-remote-project-ses_remote';
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor(remote);
+      await app.waitFor(local);
+      await app.waitUntil(() => app.layout(local).y < app.layout(remote).y);
+      await app.press(remote);
+      await app.waitFor('id:desktop-composer-input');
+      await app.keyboard.press('mod+shift+down');
+      await app.waitUntil(() => app.layout(remote).y < app.layout(local).y);
+    `, { platform: 'macos', mixedTaskOrder: true });
   }, 60_000);
 
   test('moves local and remote tasks with the keyboard while keeping remote history in place', () => {

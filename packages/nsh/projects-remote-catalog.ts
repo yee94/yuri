@@ -6,6 +6,7 @@ import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/
 import type { DesktopSettings } from '../ui/src/lib/desktop';
 import { nameOf, record, text, type RemoteProjectDraftTarget, type Row } from './model';
 import { createReadSWR } from './read-swr';
+import { parseSessionOrderSnapshot } from './session-order';
 import type { RemoteRuntimeTarget } from './runtime-scope';
 
 type Target = RemoteRuntimeTarget & Readonly<{ scopeGeneration?: string }>;
@@ -16,7 +17,7 @@ type RemoteSession = { id: string; title: string; directory: string; updated: nu
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
 type RemoteWorktree = { projectDirectory: string; directory: string; path: string; branch: string };
 type Bucket = DirectoryPage & { pages: number; failed: boolean };
-type CatalogLane = { cacheKey?: string; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readLayout?: () => Promise<unknown>; archived?: boolean };
+type CatalogLane = { cacheKey?: string; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readLayout?: () => Promise<unknown>; promote?: (activity: Record<string, number>) => Promise<unknown>; archived?: boolean };
 
 const dedupePaths = (paths: readonly string[]) => [...new Map(paths.map(p => [norm(p), p])).values()];
 const roots = (e: RemoteProjectEntry) => dedupePaths(e.project.paths ?? [e.project.path]);
@@ -82,6 +83,46 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   let lane: CatalogLane | undefined, hubId: string | undefined, observationHub: string | undefined, lastScope: string | CatalogLane | undefined;
   let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: DesktopSettings['projectSortOrder'];
   let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false;
+  let since = Infinity, activityById: Row = {};
+  const pendingActivity = new Map<string, number>();
+  function acceptActivity(value: unknown) {
+    const activity = record(value);
+    since = typeof activity.since === 'number' ? activity.since : Infinity;
+    activityById = record(activity.byId);
+  }
+  function activityAt(id: string) {
+    const value = activityById[id];
+    return typeof value === 'number' ? value : 0;
+  }
+  async function promote(activity: ReadonlyMap<string, number>) {
+    const cap = lane, hub = hubId, rev = layoutRev;
+    if (!cap?.promote || !cap.current() || !hub || !admitted || cap.archived || !Number.isFinite(since)
+      || (sortOrder && sortOrder !== 'manual' && sortOrder !== 'recent')) return;
+    const updates = new Map<string, number>();
+    for (const [id, at] of activity) {
+      if (!pendingActivity.has(id) && at > Math.max(since, activityAt(id))) updates.set(id, at);
+    }
+    const first = layout?.order[0];
+    if (!updates.size || (updates.size === 1 && first && updates.has(first) && activityAt(first) > 0)) return;
+    for (const [id, at] of updates) pendingActivity.set(id, at);
+    try {
+      const settings = record(await cap.promote(Object.fromEntries(updates)));
+      if (cap !== lane || !cap.current() || rev !== layoutRev || !settings.hubProjectLayout) return;
+      const next = parseHubProjectLayout(settings.hubProjectLayout);
+      if (next.hubId !== hub) return;
+      const sameOrder = layout && next.order.length === layout.order.length && next.order.every((id, i) => id === layout?.order[i]);
+      const previous = activityById;
+      acceptActivity(settings.projectOrderActivity);
+      if (sameOrder && (sortOrder !== 'recent' || !next.order.some(id => previous[id] !== activityById[id]))) return;
+      layout = next;
+      layoutRev++;
+      changed();
+    } catch {
+      // Keep the confirmed order. The next catalog snapshot retries unconfirmed activity.
+    } finally {
+      if (lane === cap) for (const [id, at] of updates) if (pendingActivity.get(id) === at) pendingActivity.delete(id);
+    }
+  }
   let buckets = new Map<string, Bucket>(), summaries = new Map<string, RemoteHostSummaries>(), worktrees = new Map<string, { trees: RemoteWorktree[]; failed: boolean }>();
   const pending = new Set<string>(), blocked = new Set<string>(), probed = new Set<string>();
   const organizationOnly = new WeakSet<RemoteHostSummaries>();
@@ -92,7 +133,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   const readable = (t: Target) => !blocked.has(tKey(t)) && entries.some(e => canRead(e) && e.target && tKey(e.target) === tKey(t));
   const dirsOf = (e: RemoteProjectEntry, t: Target) => dedupePaths([...roots(e), ...roots(e).flatMap(r => worktrees.get(dKey(t, r))?.trees.map(w => w.directory) ?? [])]);
   const activeEntry = (key: string) => { const e = entries.find(i => i.key === key), t = e?.target; return admitted && lane?.current() && e?.online && t && readable(t) ? { entry: e, target: t } : undefined; };
-  const clearCatalog = () => { entries = []; observationHub = undefined; layout = null; sortOrder = undefined; buckets.clear(); worktrees.clear(); summaries.clear(); };
+  const clearCatalog = () => { entries = []; observationHub = undefined; layout = null; sortOrder = undefined; acceptActivity(null); buckets.clear(); worktrees.clear(); summaries.clear(); };
   const sessionTarget = (e: RemoteProjectEntry, r: RemoteSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title, updated: r.updated });
   const revoke = (t: Target) => { const id = tKey(t); blocked.add(id); summaries.delete(id); for (const m of [buckets, worktrees]) for (const k of m.keys()) if (JSON.parse(k)[0] === id) m.delete(k); };
   const usableEntries = () => entries.filter((e): e is RemoteProjectEntry & { target: Target } => !!e.target && e.host?.state !== 'unauthorized' && e.project.remoteState !== 'remote-removed');
@@ -143,8 +184,12 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       hubId = res.hubId; entries = res.entries; supportsLayout = res.supported; observationHub = res.supported && entries.length ? hubId : undefined;
       const sv = settings?.value && typeof settings.value === 'object' && !Array.isArray(settings.value) ? record(settings.value) : undefined;
       if (sv) sortOrder = ['a-z', 'z-a', 'date-added', 'recent'].includes(sv.projectSortOrder as string) ? sv.projectSortOrder as DesktopSettings['projectSortOrder'] : 'manual';
-      if (!supportsLayout) layout = null;
-      else if (sv && rev === layoutRev) { try { const next = sv.hubProjectLayout === undefined ? null : parseHubProjectLayout(sv.hubProjectLayout); if (!next || next.hubId === hubId) layout = next; } catch {} }
+      if (sv && rev === layoutRev) {
+        try {
+          const next = sv.hubProjectLayout === undefined ? null : parseHubProjectLayout(sv.hubProjectLayout);
+          if (!next || next.hubId === hubId) { layout = next; acceptActivity(sv.projectOrderActivity); }
+        } catch { /* Keep the last confirmed layout and its baseline together. */ }
+      }
       admitted = ready = true; blocked.clear();
       const plannedRoots = new Map<string, { target: Target; directory: string }>(), retainedRoots = new Set<string>(), idleProbes = new Set<string>();
       for (const e of usableEntries()) for (const directory of roots(e)) {
@@ -158,15 +203,29 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       if (cap.readSummary) await runBatched(hostsToRead, valid, async t => {
         try {
           const raw = record(await cap.readSummary!(t));
-          const needsIndex = cap.readTaskIndex && raw.directories === undefined && raw.hostId === t.hostId;
+          if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
+          const organization = raw.directories === undefined;
+          const previous = summaries.get(tKey(t));
+          // Organization-only Hubs may hold a migrated order. Read the target's current
+          // revision once per Host, shared by all of its project cards.
+          const [index, order] = await Promise.all([
+            organization && cap.readTaskIndex ? cap.readTaskIndex(t).then(record) : undefined,
+            organization && !cap.archived ? cap.readPage(t, '/api/session-folders/order').then(parseSessionOrderSnapshot).catch(f => {
+              if (denied(f)) throw f;
+              return undefined;
+            }) : undefined,
+          ]);
           let payload = raw;
-          if (needsIndex) {
-            const index = record(await cap.readTaskIndex!(t));
+          if (index) {
             if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
             payload = { ...raw, directories: index.directories, pinnedSessionIds: raw.pinnedSessionIds ?? index.pinnedSessionIds };
+          } else if (organization) {
+            payload = { ...raw, directories: [] };
           }
           const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
-          if (needsIndex) organizationOnly.add(s);
+          if (order) s.order = order;
+          if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
+          if (organization) organizationOnly.add(s);
           if (valid() && readable(t)) summaries.set(tKey(t), s);
         }
         catch (f) { if (valid() && denied(f)) revoke(t); }
@@ -191,7 +250,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     finally { if (valid()) { refreshing = false; changed(); if (queuedRefresh) { queuedRefresh = false; swr.invalidate(); void refresh(false); } } }
   }
   function bind(next: CatalogLane | undefined) {
-    swr.suspend(); lane = next; refreshing = queuedRefresh = false; pending.clear();
+    swr.suspend(); lane = next; refreshing = queuedRefresh = false; pending.clear(); pendingActivity.clear();
     if (next && lastScope !== (next.cacheKey ?? next)) { lastScope = next.cacheKey ?? next; hubId = undefined; admitted = ready = supportsLayout = false; clearCatalog(); blocked.clear(); probed.clear(); }
     changed(); if (next) void refresh(false);
   }
@@ -222,11 +281,13 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   }
   return {
     bind, refresh, invalidate: () => { swr.invalidate(); if (refreshing) queuedRefresh = true; }, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
-    layoutHub: () => admitted && supportsLayout && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
-    acceptLayout(value: unknown, expectedHub: string) {
+    layoutHub: () => admitted && (supportsLayout || Number.isFinite(since)) && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
+    promote, activityAt,
+    acceptLayout(value: unknown, expectedHub: string, activity?: unknown) {
       const next = parseHubProjectLayout(value);
       if (next.hubId !== expectedHub || next.hubId !== hubId || !admitted || !lane?.current()) throw new Error('Remote project layout Hub mismatch');
       const prev = layout;
+      if (activity !== undefined) acceptActivity(activity);
       const sameOrder = prev?.hubId === next.hubId && prev.order.length === next.order.length && prev.order.every((id, i) => id === next.order[i]);
       layoutRev++;
       layout = next;

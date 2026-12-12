@@ -371,6 +371,9 @@ export function createProjectsController(active: () => boolean = () => true, tra
         if (valid()) order.set(latest ?? confirmedBefore);
         throw failure;
       }
+      if (!valid()) return;
+      const owner = projectID ?? projectOwnership().bySessionId.get(activeID)?.projectId;
+      if (owner) await req('/api/config/settings', 'PUT', { promoteProjects: { activity: { [owner]: Date.now() } } });
     });
 
   const patchBuckets = (fn: (rows: ProjectSession[]) => ProjectSession[]) => buckets.set(Object.fromEntries(Object.entries(buckets()).map(([p, b]) => [p, { ...b, sessions: fn(b.sessions) }])));
@@ -1378,6 +1381,13 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const remotePins = computed(() => ui.homeView() === 'projects' ? remote.taskRows().filter(i => i.pinned && !i.row.archived).sort((a, b) => b.row.created - a.row.created) : []);
   const pinnedCount = () => pinnedRows().length + remotePins().length;
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
+  effect(() => {
+    if (!controller.current() || !remote.current() || ui.searching() || (ui.homeView() === 'tasks' && ui.taskFilter() === 'archived')) return;
+    const activity = new Map<string, number>();
+    for (const [id, summary] of projectSummaries()) activity.set(id, summary.latest);
+    for (const entry of remote.entries()) activity.set(entry.project.id, remote.state(entry.key).rows[0]?.activity ?? 0);
+    untracked(() => { void remote.promote(activity); });
+  });
   const isCollapsed = (p: Project) => remote.collapsed(p.id) ?? collapsedSet.has(p.id);
   const toggle = (p: Project) => { const next = !isCollapsed(p); scroll.dismissSwipe(); if (!remote.setCollapsed(p.id, next)) { if (next) collapsedSet.add(p.id); else collapsedSet.delete(p.id); } };
   const homeProjects = computed(() => remote.orderProjects([...app.projects().map(project => ({ ...project, iconImage: undefined, key: `local:${project.id}`, project, entry: undefined })), ...remote.entries().map(entry => ({ ...entry.project, key: entry.key, project: undefined, entry }))]));

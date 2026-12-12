@@ -176,6 +176,7 @@ export type UnifiedSidebarRow =
   | Readonly<{ kind: 'empty-state'; key: 'empty-projects' | 'empty-tasks'; view: 'projects' | 'tasks' }>;
 
 export type RemoteProjectSourceInput = Readonly<{
+  latestActivity?: number;
   entry: RemoteProjectEntry;
   label: string;
   hostName: string;
@@ -261,6 +262,7 @@ export function toRemoteSessionRecord(input: {
  * `SidebarProjectsList` + `projectOrder.ts` rules (`hubProjectLayout.order` + `sortProjectEntries`).
  */
 export function projectUnifiedProjects(input: {
+  activityAt?: (id: string) => number;
   localGroups: readonly LocalProjectSourceInput[];
   remoteProjects: readonly RemoteProjectSourceInput[];
   layoutOrder?: readonly string[];
@@ -299,6 +301,9 @@ export function projectUnifiedProjects(input: {
 
   const byLayout = orderProjectsById(combined, input.layoutOrder);
   if (!input.sortOrder || input.sortOrder === 'manual') return byLayout;
+  if (input.sortOrder === 'recent' && input.activityAt) {
+    return sortProjectEntries(byLayout.map(p => ({ ...p, lastOpenedAt: Math.max(p.lastOpenedAt ?? 0, input.activityAt!(p.id)) })), 'recent');
+  }
   return sortProjectEntries(byLayout, input.sortOrder);
 }
 

@@ -80,13 +80,6 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
   const terminal = options.terminalDelegate
     ? null
     : createTerminalService({ ...options.terminal, config });
-  const configService = createConfigService({
-    ...options.config,
-    config,
-    settings,
-    fetchImpl,
-    runtimeRequest: options.runtimeRequest,
-  });
   const remoteHosts = createRemoteHostsService({
     config,
     db: remoteHostsDb,
@@ -94,6 +87,14 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     version: options.config?.version,
     authorize: options.authorizeRemoteHosts,
     publishEvent: options.publishRemoteHostEvent,
+  });
+  const configService = createConfigService({
+    ...options.config,
+    config,
+    settings,
+    hubId: remoteHosts.hubId,
+    runtimeRequest: options.runtimeRequest,
+    fetchImpl,
   });
   const ops = createOpsService({
     ...options.ops,
