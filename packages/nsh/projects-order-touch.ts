@@ -35,6 +35,7 @@ export function createProjectsSessionDrag(options: {
   ids(): string[]; geometry: ProjectsSessionGeometry; current(): boolean; generation(): number;
   scroll: ProjectsOrderScroll; changed(value: ProjectsSessionDragProjection | null): void; commit(active: string, over: string, visibleIDs: readonly string[]): void;
   batch?: (fn: () => void) => void;
+  pageScale?: () => number;
   activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; holdMs?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
 }) {
   type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
@@ -44,26 +45,35 @@ export function createProjectsSessionDrag(options: {
   let serial = 0, disposed = false, suppressed: string | undefined, hold: ReturnType<typeof setTimeout> | undefined, tick: ReturnType<typeof setTimeout> | undefined, prevProj: ProjectsSessionDragProjection | null = null, active: Active | undefined;
   const valid = (v: Active) => !disposed && v === active && v.serial === serial && v.generation === options.generation() && options.current();
   const sameIDs = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i]);
+  let pendingDrop = false;
   function cancel(suppress = true) {
+    pendingDrop = false;
     if (active && suppress) suppressed = active.id;
     serial++; clearTimeout(hold); clearTimeout(tick); hold = tick = undefined;
     active?.release?.(); active = undefined;
     if (prevProj) { prevProj = null; options.changed(null); }
   }
-  function project(v: Active) {
+  function targetAt(v: Active) {
     const { frames, own } = v; if (!frames || !own) return;
     const dy = v.latestY - v.y, center = own.y + own.height / 2 + dy + options.scroll.offset() - v.originOffset;
     let lo = 0, hi = frames.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1, f = frames[mid]!; if (f.y + f.height / 2 < center) lo = mid + 1; else hi = mid; }
     const before = frames[Math.max(0, lo - 1)]!, after = frames[Math.min(frames.length - 1, lo)]!;
-    const target = Math.abs(before.y + before.height / 2 - center) <= Math.abs(after.y + after.height / 2 - center) ? before : after;
+    return Math.abs(before.y + before.height / 2 - center) <= Math.abs(after.y + after.height / 2 - center) ? before : after;
+  }
+  function project(v: Active) {
+    const { frames, own } = v;
+    const target = targetAt(v);
+    if (!frames || !own || !target) return;
+    const dy = v.latestY - v.y;
     if (v.over !== target.id) {
       v.over = target.id;
       if (shouldComputeShifts()) {
         const ordered = [...frames], from = ordered.indexOf(own), to = ordered.indexOf(target), shifts = new Map<string, number>();
         ordered.splice(from, 1); ordered.splice(to, 0, own);
         let top = frames[0]!.y;
-        ordered.forEach((f, i) => { if (f !== own && top !== f.y) shifts.set(f.id, top - f.y); top += f.height + (i + 1 < frames.length ? frames[i + 1]!.y - (frames[i]!.y + frames[i]!.height) : 0); });
+        const scale = options.pageScale?.() ?? 1;
+        ordered.forEach((f, i) => { if (f !== own && top !== f.y) shifts.set(f.id, (top - f.y) / scale); top += f.height + (i + 1 < frames.length ? frames[i + 1]!.y - (frames[i]!.y + frames[i]!.height) : 0); });
         v.shifts = shifts;
       } else if (v.shifts.size > 0) {
         v.shifts = new Map();
@@ -72,18 +82,20 @@ export function createProjectsSessionDrag(options: {
     if (prevProj?.id === v.id && prevProj.over === target.id && prevProj.y === own.y + dy) return;
     options.changed(prevProj = { id: v.id, over: target.id, x: own.x, y: own.y + dy, width: own.width, height: own.height, shifts: v.shifts });
   }
+  async function measureFrame(id: string, scrolling?: Active): Promise<Frame | null> {
+    const f = await options.geometry.get(id)?.measure();
+    if (!f) return null;
+    const scale = options.pageScale?.() ?? 1;
+    const delta = scrolling ? options.scroll.offset() - scrolling.originOffset : 0;
+    return { id, x: f.pagePosition.x, y: f.pagePosition.y + delta, width: f.bounds.size.width * scale, height: f.bounds.size.height * scale };
+  }
   async function measureMissing(v: Active) {
     if (!allowPartial || !v.frames || v.measuringMissing) return;
     const pending = v.ids.filter(id => !v.measuredIds.has(id) && options.geometry.has(id));
     if (pending.length === 0) return;
     v.measuringMissing = true;
     try {
-      const measured = await Promise.all(pending.map(async id => {
-        const f = await options.geometry.get(id)?.measure();
-        if (!f) return null;
-        const delta = options.scroll.offset() - v.originOffset;
-        return { id, x: f.pagePosition.x, y: f.pagePosition.y + delta, width: f.bounds.size.width, height: f.bounds.size.height };
-      }));
+      const measured = await Promise.all(pending.map(id => measureFrame(id, v)));
       if (!valid(v) || !v.frames) return;
       const added = measured.filter((f): f is Frame => !!f && [f.x, f.y, f.width, f.height].every(Number.isFinite) && f.width > 0 && f.height > 0);
       if (added.length === 0) return;
@@ -118,6 +130,11 @@ export function createProjectsSessionDrag(options: {
     }
     if (speed || v.pendingScroll !== undefined) tick = setTimeout(autoScroll, 16);
   }
+  function drop(v: Active) {
+    const over = targetAt(v)?.id;
+    const commit = valid(v) && over && over !== v.id && sameIDs(options.ids(), v.ids);
+    runBatch(() => { cancel(v.claimed); if (commit && over) options.commit(v.id, over, v.ids); });
+  }
   async function activate(v: Active) {
     hold = undefined; const release = valid(v) ? options.scroll.claim() : null;
     if (!release) return cancel();
@@ -126,23 +143,18 @@ export function createProjectsSessionDrag(options: {
       const targetIds = allowPartial ? v.ids.filter(id => options.geometry.has(id)) : v.ids;
       if (allowPartial && (!targetIds.includes(v.id) || targetIds.length < 2)) return cancel();
       const [rawFrames, viewport] = await Promise.all([
-        Promise.all(targetIds.map(async id => {
-          const f = await options.geometry.get(id)?.measure();
-          if (!f) {
-            if (allowPartial && id !== v.id) return null;
-            throw new Error('Unmeasured session row');
-          }
-          return { id, x: f.pagePosition.x, y: f.pagePosition.y, width: f.bounds.size.width, height: f.bounds.size.height };
-        })),
+        Promise.all(targetIds.map(id => measureFrame(id))),
         options.scroll.viewport(),
       ]);
-      if (!valid(v)) return;
+      if (!valid(v)) { if (active === v) cancel(); return; }
       const frames = rawFrames.filter((f): f is Frame => f !== null);
+      if (!allowPartial && frames.length !== targetIds.length) return cancel();
       if (!viewport || viewport.height <= 0 || options.scroll.offset() !== v.originOffset || !framesValid(frames)) return cancel();
       v.frames = frames;
       v.measuredIds = new Set(frames.map(f => f.id));
       v.own = frames.find(f => f.id === v.id);
       if (!v.own) return cancel();
+      if (pendingDrop) return drop(v);
       v.viewport = viewport; project(v); tick = setTimeout(autoScroll, 16);
     } catch { if (active === v) cancel(); }
   }
@@ -163,7 +175,7 @@ export function createProjectsSessionDrag(options: {
       if (mode === 'hold') hold = setTimeout(() => { void activate(v); }, holdMs);
     },
     move(id: string, e: Touch) {
-      const v = active; if (!v || id !== v.id) return;
+      const v = active; if (!v || id !== v.id || pendingDrop) return;
       if (!valid(v) || e.touches.length !== 1 || e.identifier !== v.finger) return cancel();
       const prevY = v.latestY; v.latestY = e.pageY;
       if (!v.claimed) {
@@ -184,11 +196,16 @@ export function createProjectsSessionDrag(options: {
       if (!tick && v.frames) tick = setTimeout(autoScroll, 16);
     },
     finish(id: string, e?: Pick<Touch, 'identifier' | 'touches'> & Partial<Pick<Touch, 'pageY'>>) {
-      const v = active; if (!v || id !== v.id) return;
+      const v = active; if (!v || id !== v.id || pendingDrop) return;
       if (e && (e.identifier !== v.finger || e.touches.length > 0)) return cancel();
-      if (valid(v)) { if (typeof e?.pageY === 'number' && Number.isFinite(e.pageY)) v.latestY = e.pageY; project(v); }
-      const over = v.over, commit = valid(v) && v.frames && over && over !== v.id && sameIDs(options.ids(), v.ids);
-      runBatch(() => { cancel(v.claimed); if (commit && over) options.commit(v.id, over, v.ids); });
+      if (!valid(v)) return cancel(v.claimed);
+      if (typeof e?.pageY === 'number' && Number.isFinite(e.pageY)) v.latestY = e.pageY;
+      // A desktop mouse can cross the threshold and release within one native layout turn.
+      if (v.mode === 'distance' && v.claimed && !v.frames) {
+        pendingDrop = true;
+        return;
+      }
+      drop(v);
     },
     claimed: (id: string) => !!active && active.id === id && active.claimed && valid(active),
     moved: (id: string) => !!active && active.id === id && active.claimed && (active.forward || active.backward) && valid(active),

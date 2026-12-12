@@ -186,21 +186,14 @@ export function NativeSessionReplyStatus(props: {
   const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
   const retryLabel = computed(() => { const r = status()?.retry; return r ? formatAssistantRetryLabel(r, r.next === undefined ? 0 : Math.max(0, Math.ceil((r.next - now()) / 1000)), currentLocale(), t) : ''; });
   const muted = () => palette()?.mutedForeground ?? token('muted-foreground');
-  const lineBoxHeight = () => {
-    const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
-    return Math.max(rowHeight, Math.ceil(base.fontSize));
-  };
+  const bodyStyle = () => nativeChatTextStyle('markdown');
+  const lineBoxHeight = () => Math.max(rowHeight, Math.ceil(bodyStyle().fontSize));
+  const statusStyle = () => ({ ...bodyStyle(), lineHeight: lineBoxHeight(), color: muted() });
   const labelStyle = () => {
-    const base = nativeChatTextStyle(desktop ? 'uiHeader' : 'meta');
-    const h = lineBoxHeight();
     const multiline = !!retryLabel();
-    return { ...base, lineHeight: h, ...(multiline ? {} : { height: h }), color: muted(), numberOfLines: multiline ? undefined : 1 };
+    return { ...statusStyle(), ...(multiline ? {} : { height: lineBoxHeight() }), numberOfLines: multiline ? undefined : 1 };
   };
-  const elapsedStyle = () => {
-    const base = nativeChatTextStyle('meta');
-    const h = lineBoxHeight();
-    return { ...base, lineHeight: h, height: h, color: muted(), opacity: .7, fontWeight: '300' as const, fontVariant: ['tabular-nums' as const], flexShrink: 0 };
-  };
+  const elapsedStyle = () => ({ ...statusStyle(), height: lineBoxHeight(), opacity: .7, fontVariant: ['tabular-nums' as const], flexShrink: 0 });
   // With the preceding block's 4pt, the 20pt mobile status and 24pt footer both occupy 38pt; desktop matches Web's 24px (h-6) row with 14px (w-3.5) orb slot.
   return (
     <>
@@ -225,7 +218,7 @@ export function NativeSessionReplyStatus(props: {
                 text={t('chat.statusRow.abortPrompt')}
                 shimmerBaseColor={palette()?.mutedForeground}
                 highlightColor={palette()?.foreground}
-                style={{ ...nativeChatTextStyle(desktop ? 'uiHeader' : 'meta'), lineHeight: lineBoxHeight(), height: lineBoxHeight(), color: muted(), numberOfLines: 1 }}
+                style={{ ...statusStyle(), height: lineBoxHeight(), numberOfLines: 1 }}
                 current={props.current}
               />
             </View>

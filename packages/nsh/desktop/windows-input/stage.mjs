@@ -29,12 +29,21 @@ export function stageWindowsInput(env, args = []) {
   cpSync(path.join(root, font), path.join(out, font));
   cpSync(original, crate, { recursive: true });
   const src = path.join(crate, 'src');
-  function inject(file, anchor, code) {
+  function replace(file, anchor, code) {
     const target = path.join(src, file);
     const text = readFileSync(target, 'utf8').replaceAll('\r\n', '\n');
-    if (text.split(anchor).length !== 2) throw new Error(`NSH Windows input integration needs review in ${file} at ${anchor}`);
-    writeFileSync(target, text.replace(anchor, () => code + '\n' + anchor));
+    if (text.split(anchor).length !== 2) throw new Error(`NSH Windows integration needs review in ${file} at ${anchor}`);
+    writeFileSync(target, text.replace(anchor, () => code));
   }
+  function inject(file, anchor, code) {
+    replace(file, anchor, code + '\n' + anchor);
+  }
+  // With no monitor-sized overlay area NSH lays out anchored overlays in the owning
+  // window. Direct2D can then sample its content instead of a transparent popup target.
+  inject('lib.rs', 'mod text_input;', 'pub const YURI_IN_WINDOW_OVERLAYS: bool = true;');
+  replace('popup.rs', 'if !surface.popups.size_moving.get() {',
+    'if !crate::YURI_IN_WINDOW_OVERLAYS && !surface.popups.size_moving.get() {');
+  inject('render.rs', '    mod capture;', readFileSync(path.join(here, 'popover_test.rs'), 'utf8'));
   inject('lib.rs', 'mod text_input;', 'pub use text_input::inline::{Decoration, DecorationPlan, InputIcon};');
   inject('native.rs', 'impl ComponentContext {', readFileSync(path.join(here, 'binding.rs'), 'utf8'));
   inject('native.rs', '    /// Draws the component in its view', `    /// Optional formatting for the next sibling input.

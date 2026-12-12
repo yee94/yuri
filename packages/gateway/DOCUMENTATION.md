@@ -2,6 +2,10 @@
 
 `packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
 
+## File previews
+
+`/api/fs/stat` and `/api/fs/raw` allow exact-path previews of images, audio, video and PDFs outside project roots. The gateway checks the canonical target's extension after resolving symlinks and keeps Host private data protected. Raw SVG responses are sandboxed. This exception does not authorize directory traversal, search, text reads, `/api/fs/serve` sibling resources or writes.
+
 ## Entrypoints & Core
 
 | Path | Ownership |

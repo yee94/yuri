@@ -1,6 +1,12 @@
 # NSH native client
 
+普通会话的下一句建议由 `chat-next-prompt.ts` 统一管理。当前聊天收到实时 `session.execution.succeeded` 后，空草稿且无排队、审批或表单时，沿当前 Host 和会话的 `session.generate` 请求一条预测。每个客户端按作用域和完成事件去重，最多保留 256 个请求标识。推理会计入会话用量。切换会话、编辑草稿或新一轮开始会丢弃过期结果。灰字后紧跟桌面 Tab 或手机对勾标签。按 Tab 或点击标签才写入草稿，点击灰字和空白区域照常编辑，发送沿用原入口。
+
 ## Ownership
+
+桌面侧栏拖排由 `desktop-sidebar-drag.ts` 和 `projects-order-touch.ts` 处理。行坐标、指针位置和碰撞检测统一使用窗口坐标，列表滚动指令和相邻行位移使用局部坐标。鼠标达到拖拽阈值后若先松手再完成测量，按松手位置提交一次。取消手势、切换窗口数据、改变缩放或排序范围时放弃待提交的拖排。
+
+Windows 的锚定弹层在所属窗口内布局和绘制，菜单、选择器、提示框会受窗口边界约束。`desktop/windows-input/stage.mjs` 在构建副本中关闭独立弹窗的显示器工作区注册，让 Direct2D 的 `backdropFilter` 能采样同一绘制目标中的背景。宿主通过 `host.params.inWindowOverlays` 声明该能力，`desktop-theme.ts` 对旧宿主保留高遮挡底色。
 
 普通会话的停止操作通过 `interrupt` 的查询参数 `resume=true` 让运行时接续待处理的 Steer。撤销和关闭提问不触发接续。`chat-models-helpers.ts` 按供应商内的有限数值 `time.released` 降序展示模型，同权重的 `-fast` 版本紧跟基础模型。未提供权重的模型保持相对顺序。目录缓存比较和冷启动快照都保留该权重。
 
@@ -129,6 +135,7 @@ macOS 和 Windows 桌面包不携带 OpenCode CLI。本机 Gateway 复用已就�
 | `resource-raster.tsx` / `resource-raster-presentation.tsx` / `ios/ResourceRasterImage*.swift` / `android/ResourceRasterImageComponent.java` | opaque 原件 lease 的原生图片解码、像素预算、尺寸事件与退役；展示层提供本地 decode 重试，同一个 ResourceBridge 拥有原件和读取授权 |
 | `native-image-preview*.ts*` | iOS/Android 共用固定尺寸缩略图与全屏预览。一个原生触摸面复用 WebView 的双指缩放、按点双击、平移、越界下拉及切图计算。按消息登记图集及来源矩形，保留 lease、来源换代和页面退役约束。见 `NATIVE-IMAGE-PREVIEW-VALIDATION.md` |
 | `transcript-materialization.ts` | Chat 所有的精简 Activity 双并发 exact-fill、失败状态与显式重试；虚拟行不拥有请求队列 |
+| `transcript-tools.tsx` | 点击精简的编辑工具时，先通过 Chat 的请求队列补齐该条消息，再用工具记录中的历史差异打开预览。切换会话、工具或 Host 后丢弃迟到的导航。 |
 | `speech*.ts*` / `ios/SpeechPlaybackBridge.swift` | Chat 单一朗读生命周期、消息操作、Host provider 路由及原生播放 |
 | `native-auto-read*.ts*` | 设备偏好、权威正文完成 admission 与同一个 Chat 音频 owner 的自动串行朗读 |
 | `history-*.ts` | 分页数据合并、唯一行投影、手势请求预算及显式消息定位；不补偿滚动 offset |
@@ -185,7 +192,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 3. `desktop-sidebar-rows.tsx`：`DesktopUnifiedProjectHeaderRow` / `DesktopUnifiedSessionRow` / `DesktopUnifiedTaskCardRow` / `DesktopUnifiedProjectFooterRow`，本地与远程共用同一套行组件；通过 `entityKey` 在行内按 O(1) 叶子 signal 读取易变字段（运行/未读/标题生成中等），父列表不因单行状态变化重算。
 4. `desktop-sidebar.tsx`：只做装配，组合上面三层、`createDesktopSidebarDrag`、聚焦滚动与 `<List>` 渲染。
 
-桌面项目列表将「更多」和「更少」分别放在独立的等宽操作行，分页读完后保留「更少」。点「更少」或折叠项目会恢复默认 5 条的显示上限，继续沿用进行中和当前会话的可见规则。
+桌面项目列表按「更少」「更多」的顺序显示两行等宽操作，分页读完后保留「更少」。点「更少」或折叠项目会恢复默认 5 条的显示上限，继续沿用进行中和当前会话的可见规则。
 
 桌面项目视图的置顶区在每条会话左侧显示图钉，运行中的会话同时保留右侧的运行指示。标题下方显示所属项目，有可用分支或独立 Worktree 名称时一并显示。本机与远程会话共用双行布局，拖拽预测高度与实际行高一致。
 

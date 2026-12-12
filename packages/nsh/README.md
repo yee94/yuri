@@ -87,7 +87,12 @@ macOS 桌面构建将 `scripts/macos-app.icns` 打包为 `Contents/Resources/ico
 
 Windows 构建使用 Windows SDK 的 `rc.exe`（可通过 `RC` 指定路径）将 `scripts/windows-installer.ico` 嵌入主程序，图标组编号为 `1`，供资源管理器、窗口和托盘读取。打包时同一文件复制到 `nsh/icon.ico`，供系统通知使用。
 
-Windows 桌面宿主通过 `scripts/build-desktop.mjs` 构建。脚本从 Cargo 解析的 NSH 源码生成 `desktop/target/windows-input`，仅为本次构建覆盖 `nsh-platform-windows`，接入 RichEdit 行内引用装饰。直接运行原始 `cargo build` 缺少该接口。Windows 上可在 `packages/nsh` 运行 `node scripts/build-desktop.mjs --test-input` 验证真实 RichEdit 绘制、逻辑文本、选区和装饰移除。升级 NSH 时如注入位置变化，构建会报出需要检查的源文件和位置。
+Windows 桌面宿主通过 `scripts/build-desktop.mjs` 构建。脚本从 Cargo 解析的 NSH 源码生成 `desktop/target/windows-input`，仅为本次构建覆盖 `nsh-platform-windows`，接入 RichEdit 行内引用装饰和窗口内弹层。直接运行原始 `cargo build` 缺少这些接口。升级 NSH 时如注入位置变化，构建会报出需要检查的源文件和位置。
+
+Windows 上可在 `packages/nsh` 运行以下检查。
+
+- `node scripts/build-desktop.mjs --test-input` 验证真实 RichEdit 绘制、逻辑文本、选区和装饰移除。
+- `node scripts/build-desktop.mjs --test-popover` 通过 Direct2D 像素回读检查弹层内的背景模糊和弹层外的清晰边缘。
 
 ```sh
 export NSH_BIN="/path/to/nsh/bin/nsh"

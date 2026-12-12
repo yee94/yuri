@@ -543,7 +543,7 @@ describe('unified rows, structural sharing and drag scopes', () => {
       remoteVisibleLimitFor: () => 8,
     });
     for (const id of ['proj-a', 'remote-agent']) {
-      expect(footers(partial, id)).toMatchObject([{ mode: 'show-more', remaining: 4 }, { mode: 'show-fewer' }]);
+      expect(footers(partial, id)).toMatchObject([{ mode: 'show-fewer' }, { mode: 'show-more', remaining: 4 }]);
     }
 
     // Fully expanded (limit 15 >= 12, no hasMore): only show-fewer.

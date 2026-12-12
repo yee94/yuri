@@ -24,6 +24,7 @@ const compiledSource = ts.transpileModule(
 ).outputText;
 
 function loadDesktopTheme(options: {
+  inWindowOverlays?: boolean;
   scheme?: 'light' | 'dark';
   os?: 'macos' | 'windows';
   version?: string;
@@ -55,6 +56,7 @@ function loadDesktopTheme(options: {
   const mod = { exports: {} as Record<string, any> };
   const stubs: Record<string, unknown> = {
     nsh: {
+      host: { params: { inWindowOverlays: options.inWindowOverlays } },
       colorScheme: () => currentScheme,
       computed: <T,>(fn: () => T) => fn,
       platform: { os: options.os ?? 'macos', version: options.version ?? '26.5', desktop: true },
@@ -113,6 +115,40 @@ function loadDesktopTheme(options: {
 }
 
 describe('desktop-theme Electron theme projection', () => {
+  test.each(['light', 'dark'] as const)('Windows %s in-window surfaces keep blur and stable toolbar opacity', scheme => {
+    const { api } = loadDesktopTheme({ os: 'windows', scheme, inWindowOverlays: true });
+    for (const [surface, alpha] of [
+      [api.desktopGlassPopoverStyle(), 0.74], [api.desktopGlassToolbarCapsuleStyle(), 0.8],
+      [api.desktopIconButtonStyle('glass'), 0.8], [api.desktopGlassPillStyle(), 0.82],
+      [api.desktopGlassModalStyle(), 0.88], [api.desktopInspectorPanelStyle(), 0.88],
+    ] as const) {
+      expect(surface.backdropFilter).toMatch(/blur\((24|28|32)px\)/);
+      expect(surface.backgroundColor).toContain(`, ${alpha})`);
+    }
+    for (const state of [api.desktopGlassToolbarCapsuleHoverStyle(), api.desktopGlassToolbarCapsuleActiveStyle(),
+      api.desktopGlassToolbarCapsuleStyle(14, { active: true }), api.desktopIconButtonHoverStyle('glass')]) {
+      expect(state.backgroundColor).toMatch(/, 0\.8\)$/);
+    }
+  });
+
+  test.each(['light', 'dark'] as const)('Windows %s floating surfaces stay readable without native blur', scheme => {
+    const { api } = loadDesktopTheme({ os: 'windows', scheme });
+    const popup = api.desktopGlassPopoverStyle();
+    expect(popup.backdropFilter).toContain('blur(');
+    const toolbar = api.desktopGlassToolbarCapsuleStyle();
+    const hover = api.desktopGlassToolbarCapsuleHoverStyle();
+    const pressed = api.desktopGlassToolbarCapsuleActiveStyle();
+    expect(new Set([toolbar, hover, pressed].map(style => style.backgroundColor)).size).toBe(3);
+    for (const surface of [
+      popup, api.desktopGlassModalStyle(), api.desktopGlassPillStyle(), api.desktopInspectorPanelStyle(),
+      toolbar, hover, pressed, api.desktopGlassToolbarCapsuleStyle(14, { active: true }),
+      api.desktopIconButtonStyle('glass'), api.desktopIconButtonHoverStyle('glass'),
+    ]) {
+      const alpha = Number(/, ([\d.]+)\)$/.exec(surface.backgroundColor)?.[1]);
+      expect(alpha).toBeGreaterThanOrEqual(0.98);
+    }
+  });
+
   test('composites a translucent Host background into an opaque workspace canvas', () => {
     const theme = cursorDarkRaw as unknown as Theme;
     const dark: Theme = {

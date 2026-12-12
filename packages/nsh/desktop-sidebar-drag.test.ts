@@ -308,7 +308,7 @@ describe('session-order (Electron parity)', () => {
 });
 
 describe('createDesktopSidebarDrag', () => {
-  function setupDrag() {
+  function setupDrag(zoom = 1) {
     let gen = 1;
     let open = true;
     const commits: Array<{ scope: string; active: string; over: string; visible: readonly string[] }> = [];
@@ -320,6 +320,7 @@ describe('createDesktopSidebarDrag', () => {
     };
 
     const drag = createDesktopSidebarDrag({
+      zoom: () => zoom,
       current: () => open,
       generation: () => gen,
       onBeforeCommit: beforeCommit,
@@ -391,6 +392,57 @@ describe('createDesktopSidebarDrag', () => {
     ]);
     expect(f.drag.consumeClick('ses:a')).toBe(true);
     expect(f.drag.consumeClick('ses:a')).toBe(false);
+    f.drag.dispose();
+  });
+
+  it('matches zoomed page positions to local row sizes and scroll offsets', async () => {
+    const f = setupDrag(0.8);
+    f.bindFrame('ses:a', 100, 35);
+    f.bindFrame('ses:b', 128, 35);
+    f.bindFrame('ses:c', 156, 35);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(114));
+    h.onTouchMoveCapture(makeMouseEvent(142));
+    await settle();
+    expect(f.drag.overlay()).toMatchObject({ y: 128, width: 192, height: 28, over: 'ses:b' });
+    expect(f.drag.shifts().get('ses:b')).toBe(-35);
+    f.drag.onScroll({ offset: { x: 0, y: 15 }, contentSize: { width: 260, height: 950 }, size: { width: 260, height: 600 }, zoomScale: 1 });
+    h.onResponderRelease(makeMouseEvent(142, 24, 0));
+    expect(f.commits[0]?.over).toBe('ses:b');
+    f.drag.dispose();
+  });
+
+  it('keeps a quick mouse drop when the release arrives before row measurement', async () => {
+    const f = setupDrag();
+    f.bindFrame('ses:a', 100, 32);
+    f.bindFrame('ses:b', 135, 32);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(116));
+    h.onTouchMoveCapture(makeMouseEvent(126));
+    h.onTouchEndCapture(makeMouseEvent(151, 24, 0));
+    h.onResponderRelease(makeMouseEvent(151, 24, 0));
+    await settle();
+    expect(f.commits).toHaveLength(1);
+    expect(f.commits[0]).toMatchObject({ active: 'ses:a', over: 'ses:b' });
+    expect(f.drag.dragging()).toBe(false);
+    f.drag.dispose();
+  });
+
+  it.each(['cancel', 'retire', 'replace', 'reorder'] as const)('discards a pending mouse drop on %s', async reason => {
+    const f = setupDrag();
+    f.bindFrame('ses:a', 100, 32);
+    f.bindFrame('ses:b', 135, 32);
+    const h = f.drag.rowHandlers(() => 'project:proj1', () => 'ses:a');
+    h.onTouchStartCapture(makeMouseEvent(116));
+    h.onTouchMoveCapture(makeMouseEvent(150));
+    h.onResponderRelease(makeMouseEvent(151, 24, 0));
+    if (reason === 'cancel') f.drag.cancel();
+    if (reason === 'retire') f.retire();
+    if (reason === 'replace') h.onTouchStartCapture(makeMouseEvent(116));
+    if (reason === 'reorder') f.scopes['project:proj1']!.ids.reverse();
+    await settle();
+    expect(f.commits).toHaveLength(0);
+    expect(f.drag.dragging()).toBe(false);
     f.drag.dispose();
   });
 

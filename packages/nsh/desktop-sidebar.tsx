@@ -2731,6 +2731,7 @@ export function DesktopSidebar(props: {
   }
 
   const sidebarDrag = createDesktopSidebarDrag({
+    zoom: desktopState.zoomFactor,
     current: () => alive() && desktopState.sidebarOpen() && !desktopState.renamingSessionId(),
     generation: epoch,
     // Session drags already show the shifted order; project drags only show a drop line.

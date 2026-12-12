@@ -234,6 +234,7 @@ function makeScope(overrides: Partial<ReferenceScope> = {}): ReferenceScope {
 }
 
 function createFixture(opts?: {
+  nextPrompt?: { text: () => string; take: () => string; dismiss: () => void };
   initialText?: string;
   commands?: Row[];
   loadCommands?: () => Promise<void>;
@@ -391,6 +392,7 @@ function createFixture(opts?: {
     send,
     inputRef: () => ({ focus: inputFocus, setSelection: inputSetSelection }) as never,
     onBeforeSend: beforeSend,
+    nextPrompt: opts?.nextPrompt,
     onCycleAgent: cycleAgent,
     actions,
     onToast: (message, kind) => toasts.push({ message, kind }),
@@ -875,7 +877,7 @@ describe('Desktop Composer `!` Shell Mode', () => {
 });
 
 describe('Desktop Composer Liquid Glass Styling', () => {
-  it('uses native macOS Liquid Glass (`desktopGlassPopoverStyle`) without opaque backgrounds or wireframe borders', () => {
+  it('uses native macOS Liquid Glass with a transparent background and a hairline border in light mode', () => {
     mockRuntime.appearance.os = 'macos';
     mockRuntime.appearance.scheme = 'dark';
     const darkGlass = desktopComposerPopupSurfaceStyle();
@@ -886,9 +888,9 @@ describe('Desktop Composer Liquid Glass Styling', () => {
 
     mockRuntime.appearance.scheme = 'light';
     const lightGlass = desktopComposerPopupSurfaceStyle();
-    expect(lightGlass.glassEffect).toBe('regular');
+    expect(lightGlass.glassEffect).toBe('clear');
     expect(lightGlass.backgroundColor).toBe('transparent');
-    expect(lightGlass.borderWidth).toBe(0);
+    expect(lightGlass.borderWidth).toBe(0.5);
 
     // Shell mode composer accent style toggles cleanly
     expect(desktopComposerShellAccentStyle(false)).toEqual({});
@@ -914,6 +916,25 @@ describe('Desktop Composer Liquid Glass Styling', () => {
 });
 
 describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () => {
+  it('accepts a single hint without sending, dismisses on Escape and preserves agent cycling', () => {
+    const text = signal('Run tests');
+    const dismiss = () => text.set('');
+    const fx = createFixture({ nextPrompt: { text, dismiss, take: () => { const value = text(); dismiss(); return value; } } });
+    fx.controller.handleFocus();
+    expect(mockRuntime.pressKeymap('escape')).toBe(true);
+    expect(text()).toBe('');
+    expect(mockRuntime.pressKeymap('tab')).toBe(true);
+    expect(fx.cycleAgent).toHaveBeenCalledWith(1);
+    text.set('Run tests');
+    expect(mockRuntime.pressKeymap('shift+tab')).toBe(true);
+    expect(fx.cycleAgent).toHaveBeenCalledWith(-1);
+    expect(mockRuntime.pressKeymap('tab')).toBe(true);
+    expect(fx.docSig().text).toBe('Run tests');
+    expect(fx.inputSetSelection).toHaveBeenCalledWith(9);
+    expect(fx.cycleAgent).toHaveBeenCalledTimes(2);
+    expect(fx.send).not.toHaveBeenCalled();
+  });
+
   it('binds up/down/enter/tab/escape via keymap.bind without intercepting Backspace or typing keys', () => {
     const draftSig = mockRuntime.nsh.signal('');
     const revSig = mockRuntime.nsh.signal(0);

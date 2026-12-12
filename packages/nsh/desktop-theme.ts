@@ -1,4 +1,4 @@
-import { colorScheme, computed, platform, setColorScheme, token, type ViewStyle } from 'nsh';
+import { colorScheme, computed, host, platform, setColorScheme, token, type ViewStyle } from 'nsh';
 import { hasMacGlass } from './glass-surface';
 import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import type { Theme } from '../ui/src/types/theme';
@@ -428,6 +428,19 @@ export function desktopStageOpaqueColor(): string {
   return opaqueDesktopStageColor();
 }
 
+const windowsGlassOpacity = { popover: 0.74, toolbar: 0.8, pill: 0.82, modal: 0.88, inspector: 0.88 };
+
+function windowsGlassFill(surface: keyof typeof windowsGlassOpacity, state: 'rest' | 'hover' | 'active' = 'rest'): string {
+  const p = desktopPalette();
+  const stage = desktopStageOpaqueColor();
+  const base = parseColorRgba(p.elevated) ? compositeOverOpaque(p.elevated, stage) : stage;
+  const fill = state === 'rest' ? base : compositeOverOpaque(
+    state === 'active' ? desktopGlassActiveFill() : desktopGlassHoverFill(), base,
+  );
+  // Older hosts draw menus in separate windows without the underlying pixels.
+  return desktopColorWithAlpha(fill, host.params.inWindowOverlays === true ? windowsGlassOpacity[surface] : 0.98);
+}
+
 /**
  * Native macOS 26 Liquid Glass (`NSGlassEffectView`) floating popover surface,
  * with graceful frosted vibrancy fallback on older macOS and Windows.
@@ -456,8 +469,9 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.74)',
-          backdropFilter: 'blur(24px) saturate(1.4)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('popover')
+            : dark ? 'rgba(28, 28, 32, 0.88)' : 'rgba(255, 255, 255, 0.74)',
+          backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(24px) saturate(1.4)',
           boxShadow: dark
             ? '0 16px 40px rgba(0, 0, 0, 0.42)'
             : '0 12px 32px rgba(0, 0, 0, 0.12)',
@@ -507,7 +521,8 @@ export function desktopGlassModalStyle(radius = 20): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('modal')
+            : dark ? 'rgba(24, 24, 28, 0.92)' : 'rgba(252, 252, 254, 0.94)',
           backdropFilter: 'blur(32px) saturate(1.4)',
           boxShadow: dark
             ? '0 24px 60px rgba(0, 0, 0, 0.48)'
@@ -539,8 +554,9 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
           borderRadius: radius,
           borderWidth: 1,
           borderColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.07)',
-          backgroundColor: dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.74)',
-          backdropFilter: 'blur(20px)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('pill')
+            : dark ? 'rgba(30, 30, 34, 0.88)' : 'rgba(255, 255, 255, 0.74)',
+          backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)',
           boxShadow: dark
             ? '0 8px 24px rgba(0, 0, 0, 0.34)'
             : '0 6px 20px rgba(0, 0, 0, 0.10)',
@@ -738,12 +754,12 @@ export function desktopGlassToolbarCapsuleStyle(
   return {
     borderRadius: radius,
     borderWidth: 0,
-    backgroundColor: active
+    backgroundColor: platform.os === 'windows' ? windowsGlassFill('toolbar', active ? 'active' : 'rest') : active
       ? desktopGlassActiveFill()
       : p.dark
         ? 'rgba(34, 34, 38, 0.86)'
         : 'rgba(255, 255, 255, 0.88)',
-    backdropFilter: 'blur(20px)',
+    backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)',
     ...(platform.os === 'android'
       ? {}
       : {
@@ -756,6 +772,7 @@ export function desktopGlassToolbarCapsuleStyle(
 
 /** Hover style for native Liquid Glass capsules (modulates `glassTintColor` on macOS without painting flat gray). */
 export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle {
+  if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', active ? 'active' : 'hover') };
   const dark = colorScheme() === 'dark';
   if (hasMacGlass()) {
     return {
@@ -773,6 +790,7 @@ export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle 
 
 /** Press/active style for native Liquid Glass capsules (keeps native `NSGlassEffectView` intact). */
 export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
+  if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', 'active'), transform: [{ scale: 0.97 }] };
   const dark = colorScheme() === 'dark';
   if (hasMacGlass()) {
     return {
@@ -1063,12 +1081,12 @@ export function desktopIconButtonStyle(
       ...DESKTOP_CONTROL_TRANSITION,
       borderWidth: 0.5,
       borderColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(15, 23, 42, 0.09)',
-      backgroundColor: active
+      backgroundColor: platform.os === 'windows' ? windowsGlassFill('toolbar', active ? 'active' : 'rest') : active
         ? desktopGlassActiveFill()
         : dark
           ? 'rgba(255, 255, 255, 0.08)'
           : 'rgba(255, 255, 255, 0.88)',
-      ...(isMacDesktop() ? {} : { backdropFilter: 'blur(20px)' }),
+      ...(isMacDesktop() ? {} : { backdropFilter: platform.os === 'windows' ? 'blur(24px)' : 'blur(20px)' }),
       ...(platform.os === 'android'
         ? {}
         : {
@@ -1124,6 +1142,7 @@ export function desktopIconButtonHoverStyle(
   const dark = colorScheme() === 'dark';
   const active = options?.active === true;
   if (variant === 'glass') {
+    if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', active ? 'active' : 'hover') };
     if (hasMacGlass()) {
       return {
         glassTintColor: dark
@@ -1178,7 +1197,8 @@ export function desktopInspectorPanelStyle(radius = 20): ViewStyle {
           borderRadius: radius,
           borderWidth: 0.5,
           borderColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
-          backgroundColor: dark ? 'rgba(26, 26, 30, 0.94)' : 'rgba(252, 252, 254, 0.95)',
+          backgroundColor: platform.os === 'windows' ? windowsGlassFill('inspector')
+            : dark ? 'rgba(26, 26, 30, 0.94)' : 'rgba(252, 252, 254, 0.95)',
           backdropFilter: 'blur(28px) saturate(1.4)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.42)'

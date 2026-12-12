@@ -23,6 +23,49 @@ function runWithHost(host: string, steps: string[]) {
   }
 }
 
+test('next prompt fills the compact mobile composer without sending', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-accept-suggestion");',
+    'const text = app.layout("id:compact-suggestion-text"), tag = app.layout("id:compact-accept-suggestion");',
+    'expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);',
+    'await app.press("id:compact-accept-suggestion");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
+    'expect(app.shows("text:Message accepted by native transport")).toBe(false);',
+  ]);
+}, 60_000);
+
+test('next prompt leaves a normal tap editable and only the check accepts in the expanded composer', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-accept-suggestion");',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'const text = app.layout("id:composer-suggestion-text"), tag = app.layout("id:composer-accept-suggestion");',
+    'expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);',
+    'expect(tag.width).toBeLessThan(32);',
+    'expect(app.value("id:composer")).toBe("");',
+    'await app.press("id:composer-accept-suggestion");',
+    'await app.waitUntil(() => app.value("id:composer") === "Verify the new title");',
+  ]);
+}, 60_000);
+
+test('next prompt disappears on manual typing and cannot return on clearing the draft', () => {
+  runWithHost('tests/next-prompt-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("id:compact-edit");',
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-accept-suggestion");',
+    'await app.type("id:composer", "my own message");',
+    'expect(app.shows("id:composer-accept-suggestion")).toBe(false);',
+    'await app.clear("id:composer");',
+    'expect(app.shows("id:composer-accept-suggestion")).toBe(false);',
+  ]);
+}, 60_000);
+
 test('the open chat title updates when the Host publishes a delayed summary', () => {
   runWithHost('tests/session-title-host.js', [
     'await app.waitFor("text:Native conversation");',

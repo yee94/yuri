@@ -221,7 +221,30 @@ describe('workspace read boundary', () => {
   const owner = { 'x-test-client': 'client-1' };
   beforeAll(() => fs.writeFileSync(secret, 'outside-secret'));
 
-  it('rejects serve, read, stat, raw, list and find outside the workspace, including through links', async () => {
+  it('previews outside media and PDFs by exact path without granting directory or write access', async () => {
+    for (const name of ['image-1.PNG', 'diagram.svg', 'movie.mp4', 'audio.mp3', 'report.pdf']) {
+      const file = path.join(outside, name);
+      fs.writeFileSync(file, 'preview');
+      const query = param('path', file);
+      expect((await call('GET', `/api/fs/stat?${query}`)).status).toBe(200);
+      const raw = await call('GET', `/api/fs/raw?${query}`, undefined, { range: 'bytes=0-2' });
+      expect(raw.status).toBe(206);
+      expect(raw.text).toBe('pre');
+      if (name.endsWith('.svg')) expect(raw.headers.get('content-security-policy')).toContain('sandbox');
+      expect((await call('POST', '/api/fs/write', { path: file, content: 'replace' })).status).toBe(403);
+    }
+    const disguised = path.join(outside, 'link.png');
+    fs.symlinkSync(secret, disguised);
+    const privateImage = path.join(dataDir, 'private.png');
+    fs.writeFileSync(privateImage, 'private');
+    for (const file of [disguised, privateImage]) {
+      for (const route of ['stat', 'raw']) {
+        expect((await call('GET', `/api/fs/${route}?${param('path', file)}`)).status).toBe(403);
+      }
+    }
+  });
+
+  it('rejects non-preview reads, serve, list and find outside the workspace, including through links', async () => {
     const link = path.join(project, 'secret-link');
     fs.symlinkSync(secret, link);
     try {

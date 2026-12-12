@@ -576,16 +576,6 @@ export function buildUnifiedSidebarRows(input: {
       const hasMore = !q && Boolean(input.localHasMoreByProjectId?.get(project.id));
       const canShowMore = !q && (remaining > 0 || hasMore);
       const canShowFewer = !q && limit > defaultLimit && sessions.length > defaultLimit;
-      if (canShowMore) {
-        rows.push({
-          kind: 'project-footer',
-          key: `more:${project.id}`,
-          projectId: project.id,
-          mode: 'show-more',
-          remaining,
-          project,
-        });
-      }
       if (canShowFewer) {
         rows.push({
           kind: 'project-footer',
@@ -593,6 +583,16 @@ export function buildUnifiedSidebarRows(input: {
           projectId: project.id,
           mode: 'show-fewer',
           remaining: 0,
+          project,
+        });
+      }
+      if (canShowMore) {
+        rows.push({
+          kind: 'project-footer',
+          key: `more:${project.id}`,
+          projectId: project.id,
+          mode: 'show-more',
+          remaining,
           project,
         });
       }
@@ -638,16 +638,6 @@ export function buildUnifiedSidebarRows(input: {
       const canShowMore = !q && remoteSource.online && (remaining > 0 || remoteSource.hasMore);
       const canShowFewer = !q && remoteSource.online && limit > defaultLimit && orderedRows.length > defaultLimit;
       if (canShowMore || canShowFewer) {
-        if (canShowMore) {
-          rows.push({
-            kind: 'project-footer',
-            key: `remote-more:${project.id}`,
-            projectId: project.id,
-            mode: 'show-more',
-            remaining,
-            project,
-          });
-        }
         if (canShowFewer) {
           rows.push({
             kind: 'project-footer',
@@ -655,6 +645,16 @@ export function buildUnifiedSidebarRows(input: {
             projectId: project.id,
             mode: 'show-fewer',
             remaining: 0,
+            project,
+          });
+        }
+        if (canShowMore) {
+          rows.push({
+            kind: 'project-footer',
+            key: `remote-more:${project.id}`,
+            projectId: project.id,
+            mode: 'show-more',
+            remaining,
             project,
           });
         }

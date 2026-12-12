@@ -1,5 +1,5 @@
 import {
-  cleanup, colorScheme, computed, effect, Keyboard, keyboardFrame, lifecycle, List, openUrl, Overlay, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, windowSize,
+  cleanup, colorScheme, computed, effect, Keyboard, keyboardFrame, keymap, lifecycle, List, openUrl, Overlay, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, windowSize,
   type InputRef, type JSX, type NativeComponentRef, type Signal, type ViewRef, type ViewStyle,
 } from 'nsh';
 import { Haptics } from 'nsh/mobile';
@@ -79,7 +79,8 @@ import { SessionResourceSheet } from './resource-navigation';
 import { directResourcePreviewKind, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
-import { NativeSessionComposer } from './session-composer';
+import { MobilePromptHint, NativeSessionComposer } from './session-composer';
+import { createNextPrompt } from './chat-next-prompt';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './session-switcher';
 import { NativeSpeechFollowButton } from './speech';
@@ -352,6 +353,19 @@ export function Chat(props: ChatPageProps) {
   const focusQueueDraft = () => { if (scroll.chromeState().dock === 0) editCompactDraft(); };
 
   replyMotion = createSessionReplyMotion(() => scroll.following() && !overlays.searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf, scroll.readTranscriptMetrics, session ? () => !scroll.following() : undefined);
+
+  const nextPrompt = createNextPrompt(chat, props.target, () => session && canEditDraft() && isRouteOnTop() && !selection.selectionBar()
+    && !conversationQuotes().length && !overlays.recording() && !overlays.attaching() && !dispatch.composerComposing()
+    && dispatch.inputMode() === 'normal' && !dispatch.displayingSubmittedDraft() && !chat.historyBusy());
+  function editSuggestedDraft() {
+    const value = nextPrompt.take();
+    if (value) dispatch.setComposerText(value);
+    editCompactDraft(value ? value.length : undefined);
+  }
+  effect(() => {
+    if (!nextPrompt.text() || !pageUi.editorFocused() || typeof keymap?.bind !== 'function') return;
+    cleanup(keymap.bind({ tab: editSuggestedDraft, escape: nextPrompt.dismiss }, { when: 'always', overFocused: true }));
+  });
 
   // 5. Facade: speech playback, auto-read, voice dictation, hold-to-talk, attachments, route sync/active.
   voice = createChatVoiceController({
@@ -714,7 +728,13 @@ export function Chat(props: ChatPageProps) {
             compact={<>
               <NativeComposerAttachmentMenu testID="compact-attach" compact disabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell'} onSelect={voice.chooseAttachment} />
               <If when={dispatch.inputMode() === 'shell'}><View testID="compact-shell-badge" class="items-center justify-center rounded-md" style={{ width: 20, height: 20, backgroundColor: colorScheme() === 'dark' ? '#F59E0B' : '#D97706', ...(platform.os === 'android' ? {} : { boxShadow: colorScheme() === 'dark' ? '0 0 8px rgba(245, 158, 11, 0.54), 0 0 2px rgba(251, 191, 36, 0.70)' : '0 0 6px rgba(217, 119, 6, 0.42), 0 0 2px rgba(217, 119, 6, 0.52)' }), flexShrink: 0 }}><Icon name="terminal-box" size={12} strokeWidth={2.1} color={colorScheme() === 'dark' ? '#18181B' : '#FFFFFF'} /></View></If>
-              <View class="flex-1 min-w-0"><Button testID="compact-edit" class="min-h-11 justify-center" accessibilityLabel={voice.sessionComposerPlaceholder()} onPress={() => editCompactDraft()}><View ref={v => { compactEditor = v; }}><Text class={previewDraft() ? 'text-foreground' : 'text-muted-foreground android:text-foreground/70'} style={{ numberOfLines: 1, fontSize: 14, ...(dispatch.inputMode() === 'shell' ? { fontFamily: 'monospace' } : {}) }}>{previewDraft() || voice.sessionComposerPlaceholder()}</Text></View></Button>{renderVoiceTouch('compact-voice-hold')}</View>
+              <View class="flex-1 min-w-0">
+                <Button testID="compact-edit" class="min-h-11 justify-center" accessibilityLabel={voice.sessionComposerPlaceholder()} onPress={() => editCompactDraft()}>
+                  <View ref={v => { compactEditor = v; }}><Text class={previewDraft() ? 'text-foreground' : 'text-muted-foreground android:text-foreground/70'} style={{ numberOfLines: 1, fontSize: 14, ...(dispatch.inputMode() === 'shell' ? { fontFamily: 'monospace' } : {}) }}>{previewDraft() || (nextPrompt.text() ? '' : voice.sessionComposerPlaceholder())}</Text></View>
+                </Button>
+                {renderVoiceTouch('compact-voice-hold')}
+                <If when={!!nextPrompt.text() && !previewDraft()}><MobilePromptHint compact text={nextPrompt.text()} onAccept={editSuggestedDraft} /></If>
+              </View>
               <If when={scroll.chromeState().dock > 0}><Button testID="compact-latest" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t('chat.scrollToBottom.aria')} onPress={scroll.resumeLatest}><Icon name="arrow-down-s" size={androidSession ? 18 : 20} /></Button></If>
               <NativeComposerSend testIDPrefix="compact-" compact active={statusCurrent()} dictation={composerDictation} inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </>}
@@ -731,6 +751,7 @@ export function Chat(props: ChatPageProps) {
             </View>}>
             <NativeSessionComposer inputID="composer" attachID="composer-attach" resized={overlays.resizedComposer()} surfaceRef={v => composerAnchor.set(v)} actionsRef={v => composerActionsAnchor.set(v)} editorRef={bindSessionEditor} keyboard={dispatch.referenceKeyboard} active={chat.active() && lifecycle() === 'active'} decorate={!dispatch.displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'} value={voice.composerText()} showingSubmittedPreview={!!dispatch.submittedText()} submittedPreview={<NativeSubmittedComposerText text={dispatch.submittedText()} multiline />} decorationText={dispatch.displayedDraft()} references={chat.references()} attachments={dispatch.inputMode() === 'normal' ? dispatch.displayedAttachments() : undefined} label={t(dispatch.inputMode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} placeholder={voice.sessionComposerPlaceholder()} readonly={selection.selectionBar() || voice.voiceReadonly() || !canEditDraft()} onFocus={() => { setPageUi('editorFocused', true); finishOpeningEditor(); }} onBlur={() => setPageUi('editorFocused', false)}
               onChange={e => { if (readOnlyPrompt()) return; const val = dispatch.referenceKeyboard.beforeChange(e.value); if (!tryEnterNativeShellMode({ enabled: session, isShellMode: dispatch.inputMode() === 'shell', composing: dispatch.referenceKeyboard.composing(), previousDraft: dispatch.displayedDraft(), nextValue: val, setShellMode: () => dispatch.inputMode.set('shell'), setDraftText: dispatch.setComposerText, input: editor, restoreSelection: pos => dispatch.referenceKeyboard.restoreSelection(pos, false) })) { const pasted = session && dispatch.inputMode() === 'normal' ? applyComposerPasteFromChange({ text: dispatch.displayedDraft(), references: chat.references(), files: dispatch.displayedAttachments() }, val, { sessions: remote ? undefined : app.sessions(), includeIconSlot: true, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) }) : null; if (pasted && chat.applyPastedContent(pasted)) { /* Restored copied chips and attachments. */ } else dispatch.setComposerText(val); } dispatch.referenceKeyboard.refresh(); }}
+              suggestion={nextPrompt.text()} onAcceptSuggestion={editSuggestedDraft}
               onAttach={voice.chooseAttachment} attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()} dictation={expandedComposerDictation} voiceTouch={renderVoiceTouch('composer-voice-hold')}
               shellMode={dispatch.inputMode() === 'shell'}
               shellExitTestID="composer-normal-mode"

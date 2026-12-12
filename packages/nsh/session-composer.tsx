@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, keymap, platform, signal, untracked, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, colorScheme, effect, keymap, platform, signal, Text, token, untracked, View, type JSX, type ViewRef } from 'nsh';
 import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
@@ -27,11 +27,28 @@ const mobileShellGlow = () => (
       }
 );
 
+/** Keep the editor and hold-to-talk responder reachable through the hint text. */
+export function MobilePromptHint(props: { compact?: boolean; text: string; onAccept?: () => void }) {
+  const id = props.compact ? 'compact' : 'composer';
+  return <View style={{ position: 'absolute', top: props.compact ? 0 : 10, bottom: props.compact ? 0 : undefined, left: 0, right: 0, flexDirection: 'row', alignItems: 'center', gap: 6, pointerEvents: 'box-none' }}>
+    <View style={{ minWidth: 0, flexShrink: 1, pointerEvents: 'none' }}>
+      <Text testID={`${id}-suggestion-text`} class="text-muted-foreground" style={{ ...(props.compact ? { fontSize: 14 } : nativeChatTextStyle('composer')), numberOfLines: 1 }}>{props.text}</Text>
+    </View>
+    <Button testID={`${id}-accept-suggestion`} accessibilityLabel={props.text} onPress={props.onAccept}
+      class="shrink-0 items-center justify-center border-border/70 bg-muted/40"
+      style={{ width: 26, height: 21, borderRadius: 5, borderWidth: 0.5, borderBottomWidth: 1, opacity: 0.55 }}
+      activeStyle={{ opacity: 0.85, transform: [{ scale: 0.96 }] }}>
+      <Icon name="check" size={13} strokeWidth={1.75} color={token('muted-foreground')} />
+    </Button>
+  </View>;
+}
+
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
   inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string;
   submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
   references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
+  suggestion?: string; onAcceptSuggestion?: () => void;
   keyboard: ReturnType<typeof createNativeReferenceKeyboard>;
   surfaceRef: (node: ViewRef | null) => void; actionsRef?: (node: ViewRef | null) => void;
   editorRef?: Extract<InputProps['ref'], (node: never) => void>;
@@ -86,7 +103,7 @@ export function NativeSessionComposer(props: {
         onLayout={({ bounds }) => { if (bounds.size.height > 0) editorHeight = bounds.size.height; }}>
         {props.submittedPreview}
         <NativeComposerInlineChips ownerID={editorID} inputID={props.inputID} textLength={props.value.length} text={props.decorationText} attachments={props.shellMode ? undefined : props.attachments} references={props.shellMode ? [] : props.references} active={props.decorate && !props.shellMode} />
-        <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.showingSubmittedPreview ? '' : props.placeholder}
+        <Input testID={props.inputID} accessibilityLabel={props.label} placeholder={props.showingSubmittedPreview || props.suggestion ? '' : props.placeholder}
           class={`text-foreground android:placeholder:text-foreground/70 ${props.resized ? 'flex-1 min-h-0 py-[10px]' : 'min-h-[52px] max-h-36 py-[10px]'}`}
           style={{ ...nativeChatTextStyle('composer'), ...(props.resized ? {} : nativeDensity().chat.input), ...(props.shellMode ? { fontFamily: 'monospace' } : {}), backgroundColor: 'transparent', borderWidth: 0 }}
           multiline readonly={props.readonly} value={props.value} ref={node => { props.editorRef?.(node); props.keyboard.ref(node); }}
@@ -105,6 +122,9 @@ export function NativeSessionComposer(props: {
           }}
           onSelectionChange={props.keyboard.onSelectionChange} onCompositionChange={props.keyboard.onCompositionChange} onChange={props.onChange} />
         {props.voiceTouch}
+        <If when={!!props.suggestion && !props.value && !props.readonly && !props.showingSubmittedPreview}>
+          <MobilePromptHint text={props.suggestion!} onAccept={props.onAcceptSuggestion} />
+        </If>
       </View>
       <View ref={props.actionsRef} class="min-h-10 flex-row items-center gap-1" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
         <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />

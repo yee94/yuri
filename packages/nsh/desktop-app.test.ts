@@ -111,7 +111,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       return {
         call(name, input) {
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
-          if (starPrompt && name === 'runtime.stream' && input.key === 'chat') chatStream = input;
+          if (name === 'runtime.stream' && input.key === 'chat') chatStream = input;
           if (starPrompt && name === 'desktop.githubStar') {
             if (input.expectedHost?.lease !== runtimeScope.lease) throw new Error('Unexpected Host scope');
             if (input.action === 'idle') return 15_000;
@@ -329,7 +329,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               });
             }
           } else if (p === '/api/session-folders/order') {
-            if (mixedTaskOrder && input.method === 'POST') {
+            if (input.method === 'POST') {
               const { scopeKey, order, activity } = input.body;
               sessionOrder.sessionOrderByScope[scopeKey] = order;
               sessionOrder.sessionOrderActivityByScope[scopeKey] = activity;
@@ -476,11 +476,15 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             };
           } else if (p.startsWith('/api/session/ses_desk_1/inbox') || p.includes('/permission') || p.includes('/form')) {
             body = { data: [] };
+          } else if (p === '/api/session/ses_desk_1/generate' && input.method === 'POST' && input.body.prompt.includes('<NONE>')) {
+            body = { data: { text: 'Run the regression tests' } };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
             sent = true;
             sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text });
-            if (starPrompt && chatStream) {
+            const suggest = input.body.text === 'Check the implementation';
+            if ((starPrompt || suggest) && chatStream) {
               const { key, ownerID, expectedHost } = chatStream;
+              if (suggest) player.hostEvent('runtime.event', { key, ownerID, expectedHost, type: 'reconnected' });
               const emit = (type, id, sessionID) => player.hostEvent('runtime.event', {
                 key, ownerID, expectedHost,
                 data: JSON.stringify({ directory: '/workspace/yuri', payload: { type, id, properties: { sessionID } } }),
@@ -490,7 +494,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 emit('session.execution.succeeded', input.body.id, 'ses_desk_1');
                 emit('session.execution.succeeded', input.body.id + '-background', 'ses_desk_run');
                 emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
-              }, 120);
+              }, suggest ? 650 : 120);
             }
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
             if (${promptDelayMs} > 0) {
@@ -1535,6 +1539,29 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', windowModeControls: true });
   }, 60_000);
 
+  test('reorders sidebar sessions with a Windows mouse drag without opening the session', () => {
+    runDesktopSmoke(`
+      const source = 'id:desktop-session-row-ses_desk_1';
+      const target = 'id:desktop-session-row-ses_desk_run';
+      await app.waitFor(source);
+      await app.waitFor(target);
+      const distance = app.layout(target).y - app.layout(source).y;
+      expect(distance).toBeGreaterThan(8);
+      await app.dragAndHold(source, { y: distance }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(source).y > app.layout(target).y, { timeout: 1500 });
+      const width = app.layout('id:desktop-header').width;
+      await app.keyboard.press('ctrl+minus');
+      await app.waitUntil(() => app.layout('id:desktop-header').width > width, { timeout: 1500 });
+      await app.dragAndHold(source, { y: app.layout(target).y - app.layout(source).y }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(source).y < app.layout(target).y, { timeout: 1500 });
+      expect(app.shows('Welcome to Yuri Desktop NSH')).toBe(false);
+    `, { platform: 'windows' });
+  }, 60_000);
+
   test('leaves Windows caption buttons to the host across views and keeps Ctrl shortcuts', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
@@ -1637,6 +1664,43 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-git-sidebar");
       await app.waitUntil(() => app.shows("id:changes-stage-index.ts") && app.enabled("id:changes-stage-index.ts"));
     `);
+  }, 60_000);
+
+  test('next prompt stays out of the native draft until Tab and sends only on Enter', () => {
+    runDesktopSmoke(`
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      const input = "id:desktop-composer-input";
+      await app.type(input, "Check the implementation");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("Check the implementation");
+      await app.waitFor("id:desktop-next-prompt-key");
+      const text = app.layout("id:desktop-next-prompt-text"), tag = app.layout("id:desktop-next-prompt-key");
+      expect(Math.abs(tag.x - text.x - text.width - 6)).toBeLessThan(2);
+      expect(tag.x).toBeLessThan(text.x + 280);
+      await app.keyboard.press("mod+i");
+      expect(app.value(input)).toBe("");
+      await app.keyboard.press("tab");
+      await app.waitUntil(() => app.value(input) === "Run the regression tests");
+      await app.keyboard.press("enter");
+      await app.waitFor("Run the regression tests");
+      expect(app.value(input)).toBe("");
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('next prompt accepts a click on the inline Tab key without sending', () => {
+    runDesktopSmoke(`
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.type("id:desktop-composer-input", "Check the implementation");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("id:desktop-next-prompt-key");
+      await app.press("id:desktop-next-prompt-key");
+      await app.waitUntil(() => app.value("id:desktop-composer-input") === "Run the regression tests");
+      expect(app.shows("id:desktop-next-prompt-key")).toBe(false);
+    `, { platform: 'macos' });
   }, 60_000);
 
   test('runs native send-flight animation on outgoing messages in both session and assistant chats', () => {
@@ -2427,7 +2491,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-project-show-fewer-proj_1");
       const moreBox = app.layout("id:desktop-project-show-more-proj_1");
       const fewerBox = app.layout("id:desktop-project-show-fewer-proj_1");
-      expect(fewerBox.y - moreBox.y).toBeGreaterThanOrEqual(moreBox.height - 1);
+      expect(moreBox.y - fewerBox.y).toBeGreaterThanOrEqual(fewerBox.height - 1);
       expect(fewerBox.x).toBe(moreBox.x);
       expect(fewerBox.width).toBe(moreBox.width);
 

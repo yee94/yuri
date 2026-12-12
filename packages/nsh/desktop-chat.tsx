@@ -134,7 +134,8 @@ import {
 } from './desktop-motion';
 import { DesktopChatEmptyState, DesktopConnectingState } from './desktop-illustrations';
 import { createDesktopComposerController } from './desktop-composer-controller';
-import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { createNextPrompt } from './chat-next-prompt';
+import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
@@ -160,6 +161,7 @@ import {
   consumeDesktopWindowFirstSend,
   desktopLeaderKey,
   desktopShortcutCaptureActive,
+  DesktopKbd,
   DesktopLeaderKeyHint,
   isDesktopTerminalFocused,
   nextDesktopFavoriteModel,
@@ -2889,7 +2891,13 @@ export function DesktopChat(props: DesktopChatProps) {
     );
   });
 
+  const hostWindowFocused = () =>
+    props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
+  const nextPrompt = createNextPrompt(chat, props.target, (): boolean =>
+    session && current() && viewActive() && hostWindowFocused() && !readOnlyPrompt() && !displayingSubmittedDraft() && !conversationQuotes().length &&
+    !dictation.active() && !composer.composing() && !composer.isShellMode() && !chat.historyBusy());
   const composer = createDesktopComposerController({
+    nextPrompt,
     enabled: () => !assistantSurface() && !readOnlyPrompt(),
     keymapScope: props.miniChat === true || effectiveWindowId !== 'main' ? 'window' : undefined,
     trackFocus: true,
@@ -3032,8 +3040,6 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   cleanup(() => abortEscape.clear());
 
-  const hostWindowFocused = () =>
-    props.windowFocused ? props.windowFocused() : desktopWindow.windowFocused();
   const composerHasFocus = () =>
     assistantSurface() ? assistantInputFocused() : composer.inputFocused();
   const escapeOverlayBlocking = computed(() => {
@@ -5279,7 +5285,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       </Each>
                     </View>
                   </If>
-                  <If when={platform.os !== 'macos'}>
+                  <If when={!desktopUsesInlineChips()}>
                     <DesktopComposerReferenceChips
                       references={chat.references()}
                       disabled={readOnlyPrompt()}
@@ -5391,7 +5397,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         }
                       }}
                       placeholder={
-                        submittedText()
+                        submittedText() || nextPrompt.text()
                           ? ''
                           : composer.isShellMode()
                             ? composer.placeholder()
@@ -5408,6 +5414,17 @@ export function DesktopChat(props: DesktopChatProps) {
                         paddingHorizontal: 2,
                       }}
                     />
+                    <If when={!!nextPrompt.text() && !submittedText()}>
+                      <View style={{ position: 'absolute', left: 2, right: 2, top: 0, flexDirection: 'row', alignItems: 'center', gap: 6, pointerEvents: 'box-none' }}>
+                        <View style={{ minWidth: 0, flexShrink: 1, pointerEvents: 'none' }}>
+                          <Text testID="desktop-next-prompt-text" style={{ fontSize: 14, lineHeight: 22, numberOfLines: 1, color: p().mutedForeground }}>{nextPrompt.text()}</Text>
+                        </View>
+                        <Button testID="desktop-next-prompt-key" accessibilityLabel={nextPrompt.text()} onPress={() => composer.acceptNextPrompt()}
+                          style={{ flexShrink: 0, opacity: 0.65 }} hoverStyle={{ opacity: 0.9 }} activeStyle={{ opacity: 1, transform: [{ scale: 0.94 }] }}>
+                          <DesktopKbd token="Tab" variant="default" style={{ borderRadius: 5, borderWidth: 1, borderBottomWidth: 2 }} />
+                        </Button>
+                      </View>
+                    </If>
                     <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={0} lineHeight={22} />
                   </View>
 

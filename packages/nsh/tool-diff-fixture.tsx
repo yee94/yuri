@@ -11,11 +11,20 @@ function Fixture() {
   language.set('en-US');
   const source = signal<ChangesSource | null>(null), active = signal(true), preview = signal('');
   const target = { kind: 'session' as const, id: 'fixture', title: 'Fixture', directory: '/fixture' };
+  const reads = signal(0), previews = signal(0);
+  const slimPatch = () => ({ id: 'slim-patch', name: 'patch', slim: !reads(), state: { status: 'completed', metadata: { files: [
+    { file: '.nsh/example.ts', status: 'added', additions: 1, ...(reads() ? { patch: '@@ -0,0 +1 @@\n+EXACT_HISTORY' } : {}) },
+  ] } } });
   const patch = '@@ -8,2 +8,2 @@\n same\n-old word\n+NEW_WORD\n@@ -120,1 +120,1 @@\n-old target\n+TARGET_WORD';
   const history = (path: string, body: { patch?: string; before?: string; after?: string; isBinary?: boolean }, targetLine?: number) => source.set({ kind: 'turn', directory: '/fixture', sessionID: 's', messageID: 'm', path, targetLine, files: [{ path, ...body }] });
   const openToolChanges: NativeToolRowProps['onOpenDiff'] = (path, target, files) => source.set({ kind: 'turn', directory: target.directory, sessionID: target.id, messageID: 'tool-message', path, files });
   return <View class="flex-1 bg-background p-4 gap-2">
     <Text>TOOL DIFF READY</Text>
+    <Text>{`reads:${reads()} previews:${previews()}`}</Text>
+    <NativeToolRow tool={slimPatch()} target={target} current={active} materializeTool={async () => { reads.set(reads() + 1); }} onOpenDiff={(path, target, files) => {
+      if (files[0]?.patch.includes('EXACT_HISTORY')) previews.set(previews() + 1);
+      openToolChanges(path, target, files);
+    }} />
     <NativeToolRow tool={{ id: 'edit', name: 'patch', time: { ran: 1000, completed: 4000 }, state: { status: 'completed', metadata: { files: [{ filePath: '/fixture/example.ts', patch, additions: 2, deletions: 2 }] } } }} target={target} current={active} onOpenDiff={openToolChanges} />
     <NativeToolRow tool={{ id: 'multi', name: 'patch', state: { status: 'completed', metadata: { files: [{ filePath: 'first.ts', patch: '@@ -1 +1 @@\n-old\n+FIRST_HISTORY' }, { filePath: 'other.ts', patch: '@@ -4 +4 @@\n-old\n+OTHER_HISTORY' }] } } }} target={target} current={active} onOpenDiff={openToolChanges} />
     <NativeToolRow tool={{ id: 'partial-multi', name: 'multiedit', state: { status: 'completed', metadata: { files: [{ filePath: 'thin.ts' }, { filePath: 'complete.ts', patch: '@@ -1 +1 @@\n-old\n+COMPLETE_HISTORY' }] } } }} target={target} current={active} onOpenDiff={openToolChanges} onOpenFile={path => preview.set(`file:${path}`)} />

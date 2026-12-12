@@ -152,19 +152,29 @@ export function NativeToolRow(props: NativeToolRowProps) {
       else setExpanded(!expanded());
     } finally { openingReadImage = false; }
   }
+  async function openToolChanges() {
+    if (details().slim && props.materializeTool && props.onOpenDiff) {
+      if (ui.toolMaterializing()) return;
+      const id = toolID(), scope = app.runtimeScope(), target = props.target;
+      await triggerToolMaterialize();
+      if (!current() || !isToolForeground() || toolID() !== id || !sameRuntimeScope(scope, app.runtimeScope()) ||
+          props.target.id !== target.id || props.target.directory !== target.directory) return;
+    }
+    const d = details(), first = d.files[0];
+    const multiple = !!first && d.files.some(f => f.path !== first.path);
+    if (props.onOpenDiff && (d.name === 'apply_patch' || multiple || !!(first && (first.patch || first.before !== undefined || first.after !== undefined)))) return navigate(() => props.onOpenDiff?.(first && !multiple ? first.path : undefined, props.target, d.files));
+    if (first && props.onOpenFile) return navigate(() => props.onOpenFile?.(first.path, props.target, d.line));
+    setExpanded(!expanded());
+  }
   function mainPress() {
     if (!current()) return; chatPressFeedback();
-    const d = details(), first = d.files[0];
+    const d = details();
     if (hasSkillOutput()) { if (skillPreview()) return; const output = d.output.trim(), wrapped = /^<skill_content\b[^>\r\n]*>\r?\n?([\s\S]*)<\/skill_content>$/.exec(output); return setUi({ skillPreview: { title: skillName() || title(), markdown: wrapped?.[1].trim() ?? output }, skillOpen: true }); }
     if (!props.target.remote && d.task && props.onOpenChat) return d.sessionID ? openChild() : setUi('pendingOpen', true);
     const imagePath = readImagePath(), path = directFile();
     if (imagePath && app.runtimeScope()) { void openReadImage(imagePath); return; }
     if (path) return navigate(() => props.onOpenFile?.(path, props.target, d.line));
-    if (!props.target.remote && diffTool()) {
-      const multiple = !!first && d.files.some(f => f.path !== first.path);
-      if (props.onOpenDiff && (d.name === 'apply_patch' || multiple || !!(first && (first.patch || first.before !== undefined || first.after !== undefined)))) return navigate(() => props.onOpenDiff?.(first && !multiple ? first.path : undefined, props.target, d.files));
-      if (first && props.onOpenFile) return navigate(() => props.onOpenFile?.(first.path, props.target, d.line));
-    }
+    if (!props.target.remote && diffTool()) return void openToolChanges();
     if (shell()) { setUi({ shellMounted: true, shellOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
     if (codeExec()) { setUi({ codeMounted: true, codeOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }
     if (fileSearch()) { setUi({ searchMounted: true, searchOpen: true }); if (d.slim && props.materializeTool) void triggerToolMaterialize(); return; }

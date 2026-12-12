@@ -1,5 +1,5 @@
 import { shake } from 'radashi';
-import { batch, cleanup, computed, createMotion, effect, keymap, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, createMotion, effect, keymap, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
 import { hasMacGlass } from './glass-surface';
 import {
   clampPasteSelection,
@@ -32,7 +32,7 @@ import { localAttachmentURI } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
 import { openDraft } from './drafts';
-import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import { magicCommand } from './composer';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import {
@@ -4388,7 +4388,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               }}
             />
           </If>
-          <If when={platform.os !== 'macos' && !composer.isShellMode()}>
+          <If when={!desktopUsesInlineChips() && !composer.isShellMode()}>
             <DesktopComposerReferenceChips
               references={launchTransitionActive() ? [] : newSessionDraft.references()}
               disabled={draft.submitting()}

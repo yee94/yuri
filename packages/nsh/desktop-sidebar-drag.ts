@@ -23,6 +23,7 @@ type DragTouch = Parameters<ReturnType<typeof createProjectsSessionDrag>['start'
  * collision and commit handling to the row's owning scope (pinned, project, task, or projects).
  */
 export function createDesktopSidebarDrag(options: {
+  zoom: () => number;
   resolveScope: (scopeKey: string) => DesktopDragScopeConfig | null;
   current: () => boolean;
   generation: () => number;
@@ -40,16 +41,18 @@ export function createDesktopSidebarDrag(options: {
   let listNode: ListRef | null = null;
   let scrollOffset = 0;
   let scrollMax = 0;
+  // NSH reports page positions in window points but bounds and list offsets in local points.
+  let scale = 1;
   let activeScope: { key: string; config: DesktopDragScopeConfig } | null = null;
 
   const scroll: ProjectsOrderScroll = {
     async viewport() {
       const m = await listNode?.measure();
-      return m ? { top: m.pagePosition.y, height: m.bounds.size.height } : null;
+      return m ? { top: m.pagePosition.y, height: m.bounds.size.height * scale } : null;
     },
-    offset: () => scrollOffset,
-    max: () => scrollMax,
-    scrollTo: y => listNode?.scrollTo({ y, animated: false }),
+    offset: () => scrollOffset * scale,
+    max: () => scrollMax * scale,
+    scrollTo: y => listNode?.scrollTo({ y: y / scale, animated: false }),
     claim() {
       if (untracked(dragging)) return null;
       dragging.set(true);
@@ -66,7 +69,8 @@ export function createDesktopSidebarDrag(options: {
   const engine = createProjectsSessionDrag({
     ids: () => (activeScope ? [...activeScope.config.ids()] : []),
     geometry,
-    current: () => options.current() && activeScope !== null,
+    current: () => options.current() && activeScope !== null && options.zoom() === scale,
+    pageScale: () => scale,
     generation: options.generation,
     scroll,
     batch,
@@ -108,6 +112,7 @@ export function createDesktopSidebarDrag(options: {
       engine.cancel();
       return;
     }
+    scale = options.zoom();
     activeScope = { key: scopeKey, config };
     engine.start(rowKey, e);
   }

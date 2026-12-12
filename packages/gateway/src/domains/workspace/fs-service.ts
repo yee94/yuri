@@ -31,6 +31,7 @@ const MIME: Record<string, string> = {
   '.mov': 'video/quicktime', '.webm': 'video/webm', '.ogv': 'video/ogg', '.png': 'image/png',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml',
   '.webp': 'image/webp', '.ico': 'image/x-icon', '.bmp': 'image/bmp', '.avif': 'image/avif',
+  '.heic': 'image/heic', '.heif': 'image/heif', '.tif': 'image/tiff', '.tiff': 'image/tiff',
 };
 
 export const mimeFor = (filePath: string) => MIME[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream';
@@ -176,8 +177,13 @@ export function createFsService({ config, native, settings, now = () => Date.now
     throw outsideWorkspace();
   };
 
-  const isReadable = async (canonical: string): Promise<boolean> => {
+  const isReadable = async (canonical: string, scope?: GrantScope): Promise<boolean> => {
     if (await isHostPrivate(canonical)) return false;
+    // Native previews request metadata and bytes separately. Only the resolved file qualifies.
+    if (scope === 'stat' || scope === 'raw') {
+      const mime = mimeFor(canonical);
+      if (mime.startsWith('image/') || mime.startsWith('audio/') || mime.startsWith('video/') || mime === 'application/pdf') return true;
+    }
     if ((await withinRuntimeDirectory(canonical)) || (await withinWorkspace(canonical, READABLE_DATA_DIRS))) {
       return true;
     }
@@ -190,7 +196,7 @@ export function createFsService({ config, native, settings, now = () => Date.now
   /** Resolves before checking, and checks before touching the file, so outside paths do not reveal existence. */
   const authorizeRead = async (ctx: RouteContext, targetPath: string, scope?: GrantScope): Promise<string> => {
     const canonical = await canonicalize(expandPath(targetPath));
-    if (await isReadable(canonical)) return canonical;
+    if (await isReadable(canonical, scope)) return canonical;
     const grant = text(ctx.query.get('outsideFileGrant')) || text(ctx.headers.get(OUTSIDE_FILE_GRANT_HEADER));
     if (grant && scope && hasGrant(grant, canonical, scope)) return canonical;
     throw outsideWorkspace();
@@ -378,6 +384,7 @@ export function createFsService({ config, native, settings, now = () => Date.now
     const raw = route(async (ctx) => {
       const { filePath, stats } = await readTarget(ctx, 'raw');
       const headers: Record<string, string> = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      if (mimeFor(filePath) === 'image/svg+xml') headers['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
       if (ctx.query.get('download') === 'true') {
         const name = path.basename(filePath);
         const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '') || 'file';

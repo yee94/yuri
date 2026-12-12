@@ -127,6 +127,11 @@ fn main() -> ExitCode {
     let host = HostChannel::new();
     let mut params = serde_json::Map::new();
     params.insert("desktop".into(), JsonValue::Bool(true));
+    #[cfg(target_os = "windows")]
+    params.insert(
+        "inWindowOverlays".into(),
+        JsonValue::Bool(platform::YURI_IN_WINDOW_OVERLAYS),
+    );
     params.insert("devMode".into(), JsonValue::Bool(is_dev));
     params.insert("draftStorage".into(), JsonValue::Bool(true));
     params.insert("openCodeInstaller".into(), JsonValue::Bool(true));

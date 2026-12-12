@@ -88,8 +88,9 @@ async function resolveDesktopNshBin() {
 if (process.platform === 'win32') {
   const { stageWindowsInput } = await import('../desktop/windows-input/stage.mjs');
   sdkArgs.push(...stageWindowsInput(env, sdkArgs));
-  if (args.has('--test-input')) {
-    execFileSync('cargo', ['test', ...sdkArgs, '-p', 'nsh-platform-windows', '--lib', 'yuri_inline_'], { cwd: desktopDir, env, stdio: 'inherit' });
+  if (args.has('--test-input') || args.has('--test-popover')) {
+    const filter = args.has('--test-popover') ? 'yuri_popover_' : 'yuri_inline_';
+    execFileSync('cargo', ['test', ...sdkArgs, '-p', 'nsh-platform-windows', '--lib', filter], { cwd: desktopDir, env, stdio: 'inherit' });
     process.exit(0);
   }
 }

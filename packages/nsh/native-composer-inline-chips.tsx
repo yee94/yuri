@@ -21,6 +21,8 @@ const Registration = nativeComponent<{
   avatars?: Readonly<Record<string, string>>;
 }>('yuri.composer.inlineChips', { props: ['config', 'foreground', 'avatars'] });
 
+export const desktopUsesInlineChips = () => platform.os === 'macos' || platform.os === 'windows';
+
 function chipColors(): InlineChipColors {
   const scheme = colorScheme(), dark = scheme === 'dark';
   const webTheme = nativeAppearance.current()?.webTheme?.[scheme];

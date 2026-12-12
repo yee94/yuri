@@ -166,7 +166,7 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
 }
 
 describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
-  it('renders desktop 14px MorphOrb, 15px uiHeader shimmer label with Cursor Dark tokens, 14px light elapsed clock, and gates orb on lifecycle', () => {
+  it('renders the desktop status in body type with a muted clock and gates the orb on lifecycle', () => {
     const h = loadTurnModule({ desktop: true, scheme: 'dark' });
     const current = h.signal(true);
     const presentation = {
@@ -184,14 +184,14 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     expect(label?.props).toMatchObject({
       shimmerBaseColor: '#848484',
       highlightColor: '#DEDEDE',
-      style: expect.objectContaining({ fontSize: 15, lineHeight: 24, color: '#848484' }),
+      style: expect.objectContaining({ fontSize: 14, lineHeight: 24, color: '#848484' }),
     });
     expect(elapsed?.props.style).toMatchObject({
       fontSize: 14,
       lineHeight: 24,
       color: '#848484',
       opacity: 0.7,
-      fontWeight: '300',
+      fontVariant: ['tabular-nums'],
     });
 
     // Desktop animates while active or unfocused (inactive), and resets when backgrounded or reduced-motion.
@@ -207,7 +207,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     h.dispose();
   });
 
-  it('preserves mobile 12px orb, 13px meta label, and pauses when inactive on iOS', () => {
+  it('preserves the mobile 12px orb, uses body type and pauses when inactive on iOS', () => {
     const h = loadTurnModule({ desktop: false, scheme: 'dark' });
     const current = h.signal(true);
     const presentation = {
@@ -221,7 +221,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     const label = nodes.find(n => n.props.testID === 'session-reply-status-label');
 
     expect(orb?.props.style).toEqual({ width: 12, height: 12 });
-    expect(label?.props.style).toMatchObject({ fontSize: 13 });
+    expect(label?.props.style).toMatchObject({ fontSize: nativeTypographyStyle(null, 'markdown').fontSize });
     expect(h.motions[0].play).toHaveBeenCalledTimes(1);
     h.lifecycle.set('inactive');
     expect(h.motions[0].reset).toHaveBeenCalledTimes(1);
@@ -292,8 +292,10 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
       const label = statusNodes.find(n => n.props.testID === 'session-reply-status-label');
       const elapsed = statusNodes.find(n => n.props.testID === 'session-reply-status-elapsed');
       expect(row?.props.style).toMatchObject({ height: expectedRowHeight });
-      expect(label?.props.style).toMatchObject({ lineHeight: expectedRowHeight, height: expectedRowHeight });
-      expect(elapsed?.props.style).toMatchObject({ lineHeight: expectedRowHeight, height: expectedRowHeight });
+      const { fontSize, fontFamily } = nativeTypographyStyle(null, 'markdown', { desktop });
+      const statusText = { fontSize, fontFamily, lineHeight: expectedRowHeight, height: expectedRowHeight };
+      expect(label?.props.style).toMatchObject(statusText);
+      expect(elapsed?.props.style).toMatchObject(statusText);
 
       const abortNodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current, abortPrompt: () => true }));
       const abortRow = abortNodes.find(n => n.props.testID === 'session-reply-abort-prompt');

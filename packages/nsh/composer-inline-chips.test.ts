@@ -168,12 +168,13 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
   }).outputText;
   const components: string[] = [];
   const theme = { colors: { primary: { base: '#112233' }, chat: { composerSkill: '#445566' }, status: { warning: '#808080' } } };
+  const platform = { desktop: true, os: 'macos' };
   const imports: Record<string, unknown> = {
     nsh: {
       nativeComponent: (name: string) => { components.push(name); return name; },
       token: () => '#112233',
       colorScheme: () => 'light',
-      platform: { desktop: true, os: 'macos' },
+      platform,
     },
     './appearance': {
       nativeAppearance: { current: () => ({ webTheme: { light: theme, dark: theme } }) },
@@ -182,10 +183,15 @@ test('mounts once but keeps Registration.config live across refs, edits, inactiv
   };
   imports['./composer-inline-chips'] = await import('./composer-inline-chips');
   imports['./chat-identity-core'] = await import('./chat-identity-core');
-  const exports: { NativeComposerInlineChips?: (props: unknown) => { type: string; props: Record<string, unknown> } } = {};
+  const exports: { desktopUsesInlineChips?: () => boolean; NativeComposerInlineChips?: (props: unknown) => { type: string; props: Record<string, unknown> } } = {};
   const h = (type: string, props: Record<string, unknown>) => ({ type, props });
   vm.runInNewContext(js, { exports, h, require: (name: string) => { if (!(name in imports)) throw new Error(`Unmocked import ${name}`); return imports[name]; } }, { filename: 'native-composer-inline-chips.tsx' });
   expect(components).toEqual(['yuri.composer.inlineChips']);
+  expect(exports.desktopUsesInlineChips!()).toBe(true);
+  platform.os = 'linux';
+  expect(exports.desktopUsesInlineChips!()).toBe(false);
+  platform.os = 'windows';
+  expect(exports.desktopUsesInlineChips!()).toBe(true);
 
   let textLength = 0;
   let references: NativeReference[] = [];
