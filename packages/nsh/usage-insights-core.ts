@@ -6,7 +6,8 @@ import type { SettingsRequest, SettingsRequestLane } from './settings-protocol';
 import { createSettingsUsage, magpieRefreshKey, resolveMagpieRefreshTarget, usageAccountRows, usageHeaderProviders, usageModelSelection, type MagpieRefreshTarget, type UsageState } from './settings-usage-core';
 import type { HostUsageQuotaCache } from './usage-insights-cache';
 
-const USD_TO_CNY_RATE = 7.25, ANALYTICS_STALE_MS = 60_000, USAGE_HERO_CACHE_TTL_MS = 60_000;
+const USD_TO_CNY_RATE = 7.25, ANALYTICS_STALE_MS = 60_000;
+export const USAGE_HERO_CACHE_TTL_MS = 60_000;
 const clampNum = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const stringIds = (v: unknown) => (Array.isArray(v) ? v.filter((id): id is string => typeof id === 'string') : undefined);
@@ -33,7 +34,7 @@ export type UsageQuotaPreferences = Partial<Pick<NonNullable<UsageState['setting
   magpieUsageUrl?: string;
 };
 export type UsageQuotaSnapshot = { results: ProviderResult[]; preferences: UsageQuotaPreferences | null; updatedAt?: number };
-export type UsageHeroSummary = { identityKey: string; startTs: number; fetchedAt: number; hasAnalytics: boolean; costUsd: number; totalTokens: number };
+export type UsageHeroSummary = { identityKey: string; startTs: number; generatedAt: number; fetchedAt: number; hasAnalytics: boolean; costUsd: number; totalTokens: number };
 export interface UsageInsightsCache {
   readAnalytics(requestKey: string): UsageAnalyticsResponse | null; writeAnalytics(requestKey: string, analytics: UsageAnalyticsResponse): void;
   readQuota(): UsageQuotaSnapshot | null; writeQuota(snapshot: UsageQuotaSnapshot): void;
@@ -41,6 +42,7 @@ export interface UsageInsightsCache {
   quota?: HostUsageQuotaCache | null;
 }
 export interface UsageInsightsDependencies {
+  initialRange?: 'today' | '7d';
   send: SettingsRequest; current: () => boolean; directory?: string; changed?: (next: UsageInsightsState) => void;
   tzOffsetMinutes?: number; identityKey?: string; defaultCurrency?: UsageAnalyticsCurrency; now?: () => number;
   /** Last successful answers for this Host, painted first and then revalidated. */
@@ -171,21 +173,28 @@ let currentReadQuota: { identityKey: string; providers: Set<QuotaProviderId> } |
 export function createUsageInsightsController(deps: UsageInsightsDependencies) {
   const transport = createLaneOwner({ request: deps.send, current: deps.current }), analyticsClient = createQueryClient({ maxEntries: 16 }), backfill = createTimeout();
   let active = false, disposed = false, requestSeq = 0;
-  const { identityKey, cache } = deps;
+  const { identityKey, cache, initialRange = '7d' } = deps;
+  const midnight = createTimeout();
+  const validRange = (range: UsageAnalyticsRange, data: UsageAnalyticsResponse | null | undefined) =>
+    range === 'today' ? data?.meta?.range === 'today' && data.meta.startTs === new Date().setHours(0, 0, 0, 0) : data?.meta?.range !== 'today';
+  const readAnalytics = (range: UsageAnalyticsRange, key: string) => {
+    const data = cache?.readAnalytics(key);
+    return data && validRange(range, data) ? data : null;
+  };
   if (identityKey && currentReadQuota?.identityKey !== identityKey) currentReadQuota = { identityKey, providers: new Set() };
   const readProviders = identityKey && currentReadQuota ? currentReadQuota.providers : new Set<QuotaProviderId>();
   const initialQuota = cache?.quota?.read() ?? cache?.readQuota() ?? null;
   let cachedQuotaPrefs = initialQuota?.preferences ?? null, displayedQuotaPrefs = cachedQuotaPrefs;
 
   const usageOwner = createSettingsUsage({ send: deps.send, current: deps.current, directory: deps.directory, defaultsEnabled: false, displayClock: true, initialResults: initialQuota?.results, quotaCache: cache?.quota ?? undefined, now: deps.now, changed: updateUsage });
-  const initialKey = buildUsageAnalyticsRequestPath({ range: '7d', groupBy: 'provider', provider: null, model: null, project: null, tzOffsetMinutes: deps.tzOffsetMinutes });
+  const initialKey = buildUsageAnalyticsRequestPath({ range: initialRange, groupBy: 'provider', provider: null, model: null, project: null, tzOffsetMinutes: deps.tzOffsetMinutes });
   const initialLimitsMode = initialQuota?.preferences?.usageDisplayMode === 'usage' || initialQuota?.preferences?.usageDisplayMode === 'remaining'
     ? initialQuota.preferences.usageDisplayMode
     : 'remaining';
   const [store, setStore] = createStore<UsageInsightsState>({
-    segment: 'overview', range: '7d', groupBy: 'provider', provider: null, model: null, project: null,
+    segment: 'overview', range: initialRange, groupBy: 'provider', provider: null, model: null, project: null,
     currency: deps.defaultCurrency ?? 'USD', limitsFilter: 'all', limitsDisplayMode: initialLimitsMode,
-    analytics: cache?.readAnalytics(initialKey) ?? null, analyticsLoading: false, analyticsRefreshing: false, analyticsError: false,
+    analytics: readAnalytics(initialRange, initialKey), analyticsLoading: false, analyticsRefreshing: false, analyticsError: false,
     usage: usageOwner.state(), quotaCards: initialQuota ? orderQuotaCards(initialQuota.results, displayedQuotaPrefs) : [], hasUnreadLowQuota: false,
   });
 
@@ -231,21 +240,54 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     if (active && !disposed && lane?.current() && setStore.peek().analytics?.meta?.backfilling) backfill.schedule(() => { if (active && !disposed && lane.current()) void fetchAnalytics(false); }, 4000);
   }
 
+  function scheduleMidnight() {
+    midnight.clear();
+    if (!active || disposed || setStore.peek().range !== 'today') return;
+    midnight.schedule(() => {
+      requestSeq++;
+      publish({ analytics: null, analyticsLoading: false, analyticsRefreshing: false });
+      scheduleMidnight();
+      void fetchAnalytics(false);
+    }, new Date().setHours(24, 0, 0, 0) - Date.now());
+  }
+
+  // The dock writes the full today response before broadcasting its compact summary.
+  const unsubscribeToday = identityKey && initialRange === 'today' ? subscribeUsageHeroSummary(summary => {
+    if (!active || summary.identityKey !== identityKey) return;
+    const cur = setStore.peek();
+    if (cur.range !== 'today' || cur.provider || cur.model || cur.project) return;
+    const cached = readAnalytics('today', analyticsRequestKey());
+    if (cached && cached !== cur.analytics && cached.meta.generatedAt === summary.generatedAt) {
+      publish({ analytics: cached, analyticsLoading: false, analyticsError: false });
+    }
+  }) : undefined;
+
   async function fetchAnalytics(forceRefresh: boolean): Promise<void> {
     const lane = disposed ? null : transport.capture();
     if (!lane?.current()) return;
     const seq = ++requestSeq, cur = setStore.peek(), requestKey = analyticsRequestKey();
     // A remembered answer for these exact parameters paints at once; the request below revalidates it.
-    const cached = forceRefresh ? null : cache?.readAnalytics(requestKey) ?? null, isInitial = (cached ?? cur.analytics) === null;
-    publish({ ...(cached && cached !== cur.analytics ? { analytics: cached } : {}), analyticsLoading: isInitial, analyticsRefreshing: !isInitial });
+    const cached = forceRefresh ? null : readAnalytics(cur.range, requestKey);
+    const prior = validRange(cur.range, cur.analytics) ? cur.analytics : null;
+    const analytics = cached ?? prior, isInitial = !analytics;
+    publish({ analytics, analyticsLoading: isInitial, analyticsRefreshing: !isInitial });
     try {
       const raw = await lane.request(analyticsRequestKey(forceRefresh), 'GET');
       if (disposed || seq !== requestSeq || !lane.current()) return;
-      if (!isUsageAnalyticsResponse(raw)) throw new Error('Invalid analytics response');
+      if (!isUsageAnalyticsResponse(raw) || !validRange(cur.range, raw)) throw new Error('Invalid analytics response');
+      const latest = setStore.peek().analytics;
+      if (cur.range === 'today' && latest && latest !== analytics && latest.meta.generatedAt > raw.meta.generatedAt) {
+        publish({ analyticsLoading: false, analyticsRefreshing: false });
+        return;
+      }
       cache?.writeAnalytics(requestKey, raw);
       // Mark this exact query fresh only after Host confirms it; cached paints never count as fresh.
       analyticsClient.setQueryData([requestKey], raw, true);
       publish({ analytics: raw, analyticsLoading: false, analyticsRefreshing: false, analyticsError: false });
+      if (identityKey && !cur.provider && !cur.model && !cur.project && raw.meta?.range === cur.range) {
+        const today = cur.range === 'today' ? summarizeUsageHero(identityKey, raw) : todayFromUsageBuckets(identityKey, raw);
+        if (today) publishUsageHeroSummary(today);
+      }
       scheduleBackfillPoll();
     } catch {
       if (disposed || seq !== requestSeq || !lane.current()) return;
@@ -257,10 +299,21 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
   function setActive(nextActive: boolean) {
     if (disposed) return;
     active = nextActive; usageOwner.setActive(nextActive);
+    scheduleMidnight();
     if (!nextActive) { backfill.clear(); return; }
     const cur = setStore.peek();
     if (cur.segment === 'limits' && cur.hasUnreadLowQuota) publish({ hasUnreadLowQuota: updateQuotaAlerts(cur.usage, cur.quotaCards, cur.segment) });
-    if (!(cur.analyticsLoading || cur.analyticsRefreshing) && (!cur.analytics || !analyticsClient.isFresh([analyticsRequestKey()], ANALYTICS_STALE_MS))) void fetchAnalytics(false);
+    const key = analyticsRequestKey();
+    if (cur.range === 'today' && !cur.provider && !cur.model && !cur.project) {
+      const cached = readAnalytics('today', key), summary = readCachedUsageHeroSummary(identityKey ?? null);
+      if (cached && summary && cached.meta.generatedAt === summary.generatedAt && isUsageHeroSummaryFresh(summary)) {
+        if (cur.analytics !== cached) publish({ analytics: cached, analyticsLoading: false, analyticsError: false });
+        scheduleBackfillPoll();
+        return;
+      }
+    }
+    const expired = cur.analytics && !validRange(cur.range, cur.analytics);
+    if (expired || (!(cur.analyticsLoading || cur.analyticsRefreshing) && (!cur.analytics || !analyticsClient.isFresh([key], ANALYTICS_STALE_MS)))) void fetchAnalytics(false);
     else scheduleBackfillPoll();
   }
 
@@ -269,7 +322,7 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     if (disposed || !cache) return;
     const cachedQuota = cache.quota?.read() ?? cache.readQuota();
     if (cachedQuota) { cachedQuotaPrefs ??= cachedQuota.preferences; usageOwner.seedResults(cachedQuota.results); updateUsage(usageOwner.state()); }
-    const cur = setStore.peek(), cached = cur.analytics ? null : cache.readAnalytics(analyticsRequestKey());
+    const cur = setStore.peek(), cached = cur.analytics ? null : readAnalytics(cur.range, analyticsRequestKey());
     if (cached) publish({ analytics: cached, analyticsLoading: false, analyticsRefreshing: cur.analyticsLoading || cur.analyticsRefreshing });
   }
 
@@ -277,13 +330,17 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     if (disposed) return;
     backfill.clear(); requestSeq += 1; analyticsClient.clear(); transport.replace(nextLane); usageOwner.replaceLane(nextLane);
     // A renewed lane to the same Host keeps showing its last answer while it revalidates.
-    publish({ analytics: nextLane ? setStore.peek().analytics ?? cache?.readAnalytics(analyticsRequestKey()) ?? null : null, analyticsLoading: false, analyticsRefreshing: false, analyticsError: false });
+    const cur = setStore.peek();
+    publish({ analytics: nextLane ? readAnalytics(cur.range, analyticsRequestKey()) ?? (validRange(cur.range, cur.analytics) ? cur.analytics : null) : null, analyticsLoading: false, analyticsRefreshing: false, analyticsError: false });
     if (active && nextLane?.current()) void fetchAnalytics(false);
   }
 
   const updateFilter = (patch: Partial<Pick<UsageInsightsState, 'range' | 'groupBy' | 'provider' | 'model' | 'project'>>) => {
     const cur = setStore.peek();
-    if (!Object.entries(patch).every(([k, v]) => cur[k as keyof typeof patch] === v)) { publish(patch); void fetchAnalytics(false); }
+    if (Object.entries(patch).every(([k, v]) => cur[k as keyof typeof patch] === v)) return;
+    publish(patch);
+    if (patch.range) scheduleMidnight();
+    void fetchAnalytics(false);
   };
   const setField = <K extends 'currency' | 'limitsFilter' | 'limitsDisplayMode'>(key: K, value: UsageInsightsState[K]) => { if (setStore.peek()[key] !== value) publish({ [key]: value }); };
 
@@ -297,24 +354,46 @@ export function createUsageInsightsController(deps: UsageInsightsDependencies) {
     setProject: (project: string | null) => updateFilter({ project: project || null }), resetFilters: () => updateFilter({ provider: null, model: null, project: null }),
     setCurrency: (currency: UsageAnalyticsCurrency) => setField('currency', currency), setLimitsFilter: (limitsFilter: UsageLimitsFilter) => setField('limitsFilter', limitsFilter),
     setLimitsDisplayMode: (mode: 'remaining' | 'usage') => setField('limitsDisplayMode', mode),
-    dispose() { disposed = true; active = false; backfill.clear(); analyticsClient.clear(); transport.dispose(); usageOwner.dispose(); },
+    dispose() { disposed = true; active = false; midnight.clear(); unsubscribeToday?.(); backfill.clear(); analyticsClient.clear(); transport.dispose(); usageOwner.dispose(); },
   };
 }
 
 const heroClient = createQueryClient({ maxEntries: 12 }), usageHeroListeners = new Set<(summary: UsageHeroSummary) => void>();
 
+/** Only a complete local day-to-date suffix can replace the independent today read. */
+function todayFromUsageBuckets(identityKey: string, { meta, buckets }: UsageAnalyticsResponse): UsageHeroSummary | null {
+  const fetchedAt = Date.now(), startTs = new Date(fetchedAt).setHours(0, 0, 0, 0);
+  if (meta.emptyReason === 'no_opencode_db' || !fin(meta.generatedAt) || meta.generatedAt < startTs || meta.startTs > startTs || meta.bucketGranularity === 'week') return null;
+  const hourly = meta.bucketGranularity === 'hour', hour = 3_600_000;
+  const count = hourly ? Math.floor((meta.generatedAt - startTs) / hour) + 1 : 1;
+  if (count > buckets.length) return null;
+  let costUsd = 0, totalTokens = 0;
+  for (let i = 0; i < count; i++) {
+    const bucket = buckets[buckets.length - count + i];
+    if (bucket?.ts !== startTs + i * hour || !fin(bucket.totalCostUsd) || !fin(bucket.totalTokens)) return null;
+    costUsd += bucket.totalCostUsd;
+    totalTokens += bucket.totalTokens;
+  }
+  return { identityKey, startTs, generatedAt: meta.generatedAt, fetchedAt, hasAnalytics: true, costUsd, totalTokens };
+}
+
 /** Extract a compact, truthful today (since local midnight) spend summary for the circular Usage Tab orb. */
 export function summarizeUsageHero(identityKey: string, analytics: UsageAnalyticsResponse | null, fetchedAt = Date.now()): UsageHeroSummary | null {
   if (analytics?.meta?.range !== 'today' || analytics.meta.startTs !== new Date().setHours(0, 0, 0, 0)
     || analytics.meta.emptyReason === 'no_opencode_db' || !Number.isFinite(analytics.summary?.costUsd)) return null;
-  return { identityKey, startTs: analytics.meta.startTs, fetchedAt, hasAnalytics: true, costUsd: analytics.summary.costUsd, totalTokens: analytics.summary.totalTokens };
+  return { identityKey, startTs: analytics.meta.startTs, generatedAt: analytics.meta.generatedAt, fetchedAt, hasAnalytics: true, costUsd: analytics.summary.costUsd, totalTokens: analytics.summary.totalTokens };
 }
 export function readCachedUsageHeroSummary(identityKey: string | null): UsageHeroSummary | null {
   const summary = identityKey ? heroClient.getQueryData<UsageHeroSummary>([identityKey]) : null;
   return summary?.startTs === new Date().setHours(0, 0, 0, 0) ? summary : null;
 }
 export const isUsageHeroSummaryFresh = (summary: UsageHeroSummary | null, now = Date.now()): boolean => Boolean(summary && summary.startTs === new Date(now).setHours(0, 0, 0, 0) && now - summary.fetchedAt < USAGE_HERO_CACHE_TTL_MS);
-export function publishUsageHeroSummary(summary: UsageHeroSummary): void { heroClient.setQueryData([summary.identityKey], summary); for (const l of usageHeroListeners) l(summary); }
+export function publishUsageHeroSummary(summary: UsageHeroSummary): void {
+  const previous = readCachedUsageHeroSummary(summary.identityKey);
+  if (previous && previous.generatedAt > summary.generatedAt) return;
+  heroClient.setQueryData([summary.identityKey], summary);
+  for (const listener of usageHeroListeners) listener(summary);
+}
 export function subscribeUsageHeroSummary(listener: (summary: UsageHeroSummary) => void): () => void { usageHeroListeners.add(listener); return () => { usageHeroListeners.delete(listener); }; }
 
 export interface NshRankedWindow {

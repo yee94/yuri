@@ -567,7 +567,7 @@ iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为
 
 `/api/yuri/session-index` 由 `session-index-read.ts` 做内容摘要校验：Host 在完整响应里带 `contentTag`（投影后正文的摘要），客户端下次带 `?contentTag=` 读取，内容未变时 Host 只回 `{ available, unchanged, contentTag }`，调用方拿到的是上一次完整响应的同一对象，后续采用、live 事件回放与形状校验不变。根目录刷新、桌面 host pool 与项目页 controller 共用 `sessionIndexReader`，按 Host + 授权分别保存最后一份完整副本（最多 8 个归属），每次调用仍各自向 Host 发起读取。摘要不匹配的 `unchanged` 应答从不当作数据，会改为完整读取；不带摘要的旧 Host 始终完整读取。读取失败不清除最后一份完整副本。
 
-首页 Usage 球只显示设备本地当天零点起的 `today` 总额。详情页的区间和筛选不回写该金额。内存和磁盘缓存均校验统计起点，可见时在零点清除旧金额并重新读取，恢复前台时重新校验。相同 Host、lease 和日期共享一次在途读取，可见性、lease 与 epoch 稳定 300 毫秒后才发起。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
+首页 Usage 球只显示设备本地当天零点起的总额。可见且在线时每分钟重验 `today`，到零点清除旧金额并重新读取，恢复前台时重新校验。详情页未筛选的最新响应若包含从零点至当前小时的完整数据或今天的日汇总，可直接更新金额。按 Host 生成时间拒绝较旧结果，内存和磁盘缓存均校验统计起点。相同 Host、lease 和日期共享一次在途读取，可见性、lease 与 epoch 稳定 300 毫秒后才发起。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
 
 iOS 的 GUI 插件资源读取仍是每个读取者独占一条配对 Relay 通道（读取可以有意阻塞，不能占用共享隧道的接收循环）。流干净结束后通道归还到空闲池，供同一 Relay、同一原生 generation 的下一个读取者复用，最多 4 条、空闲 20 秒关闭；取消、出错或前后台切换时直接关闭。Android 的 GUI 资源读取走共享隧道，没有这一步。
 
@@ -657,7 +657,7 @@ Android 与 iOS 的有意差异：
 | 模块 | 职责 |
 | --- | --- |
 | `usage-ring-core.ts` / `usage-ring-grid.tsx` | 与 Web `UsageRingGrid` 对齐的 34pt SVG 环图、每账号最多两个主环、溢出窗口行和重置汇总。会话用量弹层与桌面顶栏速率限制弹层（`DesktopServicesPopover`）共用 `usage-insights-cache.ts` 的单一按 Host 分区 SWR 配额缓存与订阅总线（远程项目会话按 `(connection, remote)` 独立隔离），保留 Host 的账号索引、供应商顺序和隐藏设置，账号之间使用随主题变化的 0.5pt 淡分割线。首屏立即展示共享缓存并在 10 秒内存新鲜期内跳过重复请求，全量或单账号 Magpie 刷新即时合并并广播至用量大面板、设置页与会话弹层；部分读取失败时保留已有用量，诊断文本仅留在数据状态。设置用量页仍提供详细状态。 |
-| `usage-insights-core.ts` / `usage-insights.tsx` / `usage-insights-cache.ts` | 移动端独立「用量与套餐」页面与桌面端 `DesktopUsageView` 共用的控制器及端侧 SWR 缓存。由单一 `createUsageInsightsController` 持有 `GET /api/usage/analytics` 统计与接入共享 `createHostUsageQuotaCache` 的 `createSettingsUsage` 套餐额度（磁盘持久化仅作首屏 seed 不计入 fresh，内存 10 秒 SWR 新鲜期与实时订阅广播跨桌面 Services 弹层、用量大面板、会话信息半浮层与设置页统一收口，授权退役时同步清理内存与磁盘记录），提供「用量统计 | 套餐额度」分段切换、24h/7d/30d/90d 筛选、USD/CNY 切换、模型与项目排行、18 周热力图，以及按剩余比例升序的双轨套餐进度条与重置倒计时；刷新失败保留上一份快照，且遵循 Android 零模糊/零连续圆角约束。 |
+| `usage-insights-core.ts` / `usage-insights.tsx` / `usage-insights-cache.ts` | 移动端独立「用量与套餐」页面与桌面端 `DesktopUsageView` 共用的控制器及端侧 SWR 缓存。由单一 `createUsageInsightsController` 持有 `GET /api/usage/analytics` 统计与接入共享 `createHostUsageQuotaCache` 的 `createSettingsUsage` 套餐额度（磁盘持久化仅作首屏 seed 不计入 fresh，内存 10 秒 SWR 新鲜期与实时订阅广播跨桌面 Services 弹层、用量大面板、会话信息半浮层与设置页统一收口，授权退役时同步清理内存与磁盘记录），提供「用量统计 | 套餐额度」分段切换、移动端今日（默认）/7d/30d/90d 与桌面端 24h/7d/30d/90d 筛选、USD/CNY 切换、模型与项目排行、18 周热力图，以及按剩余比例升序的双轨套餐进度条与重置倒计时。移动端未筛选的今日页与 Usage 球共享本地零点起的统计，跨日清除旧数据，刷新失败保留同日快照，且遵循 Android 零模糊/零连续圆角约束。 |
 | `chat-models-helpers.ts` | 在保留三导入隔离的前提下，通过 `pickerModels` 过滤已屏蔽的 `'opencode'`（保留 `'opencode-go'`），并对齐 `liftSelectedProvider`、`rankPickerSearchEntries` 与多词/解码 ID 匹配（`chat-models.tsx`、`features-model-picker.tsx`） |
 | `projects-worktree-branches.ts` / `projects-worktree-form.ts` | 复用共享 `rankBranchesForQuery`，补齐多词、子序列缩写、`currentBranch` 与 `branchRecency` 排序 |
 | `transcript-search.ts` / `transcript-search-bar.tsx` | 对话内搜索（`chat-header.tsx` 菜单 `search` 与 `mod+f`/`escape` 快捷键）：按时间顺序遍历已加载消息、保持倒序 `<List>` `scrollToIndex` 行映射、聚焦高亮与循环上下条导航 |

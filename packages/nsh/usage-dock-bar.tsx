@@ -7,7 +7,7 @@ import { androidFloatingTabBar } from './native-density';
 import { app, captureHostOperation, epoch } from './state';
 import { loadUsageCurrencyPreference, usageDisplayCurrency } from './usage-currency';
 import { loadUsageInsightsCache, readCachedUsageAnalytics, usageHostCacheKey, writeCachedUsageAnalytics } from './usage-insights-cache';
-import { buildUsageAnalyticsRequestPath, formatInsightsCompactOrbCurrency, isUsageAnalyticsResponse, isUsageHeroSummaryFresh, publishUsageHeroSummary, readCachedUsageHeroSummary, resolveUsageOrbTone, subscribeUsageHeroSummary, summarizeUsageHero, type UsageHeroSummary, type UsageOrbTone } from './usage-insights-core';
+import { buildUsageAnalyticsRequestPath, formatInsightsCompactOrbCurrency, isUsageAnalyticsResponse, isUsageHeroSummaryFresh, publishUsageHeroSummary, readCachedUsageHeroSummary, resolveUsageOrbTone, subscribeUsageHeroSummary, summarizeUsageHero, USAGE_HERO_CACHE_TTL_MS, type UsageHeroSummary, type UsageOrbTone } from './usage-insights-core';
 
 const NativeUsageOrbGlass = nativeComponent<{ tint: string }, { ready: Record<never, never> }>('yuri.usage.orb.glass', { props: ['tint'], events: ['ready'] });
 
@@ -70,7 +70,7 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
   const hostId = computed(() => usageHostCacheKey(app.connection()));
   const initialSummary = readCachedUsageHeroSummary(untracked(hostId));
   const [orb, setOrb] = createStore({ summary: initialSummary as UsageHeroSummary | null, entered: reduceMotion(), entranceSettled: reduceMotion(), pressed: false, glassReady: false, spendRevealed: Boolean(initialSummary?.hasAnalytics) || reduceMotion() });
-  const isVisible = createActive(() => props.active), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout(), midnightTimer = createTimeout();
+  const isVisible = createActive(() => props.active), enterTimer = createTimeout(), settleTimer = createTimeout(), spendTimer = createTimeout(), fetchTimer = createTimeout(), refreshTimer = createTimeout();
   let fetchToken = 0;
 
   cleanup(subscribeUsageHeroSummary((next) => { if (next.identityKey === untracked(hostId)) setOrb('summary', next); }));
@@ -99,15 +99,19 @@ export function UsageDockBar(props: { active: boolean; selected: boolean; onSele
     const refresh = () => {
       const cached = readCachedUsageHeroSummary(id);
       if (cached !== orb.summary()) setOrb('summary', cached);
-      midnightTimer.clear();
-      if (visible && id) midnightTimer.schedule(refresh, new Date().setHours(24, 0, 0, 0) - Date.now());
-      if (!visible || !online || !id || isUsageHeroSummaryFresh(cached)) { fetchTimer.clear(); return; }
+      refreshTimer.clear();
+      if (!visible || !id) { fetchTimer.clear(); return; }
+      const now = Date.now(), midnight = new Date(now).setHours(24, 0, 0, 0);
+      const fresh = isUsageHeroSummaryFresh(cached, now);
+      const expires = (fresh && cached ? cached.fetchedAt : now) + USAGE_HERO_CACHE_TTL_MS;
+      refreshTimer.schedule(refresh, (online ? Math.min(expires, midnight) : midnight) - now);
+      if (!online || fresh) { fetchTimer.clear(); return; }
       // Resume churns online/scope/epoch in quick succession; read once the lease has settled.
       fetchTimer.schedule(() => {
         if (untracked(hostId) !== id || !untracked(isVisible) || !app.online() || isUsageHeroSummaryFresh(readCachedUsageHeroSummary(id))) return;
         const op = captureHostOperation();
         if (!op.current()) return;
-        // A still-current read for this Host already delivers the same answer; only a retired lane is replaced.
+        // An outstanding request from yesterday must never block today's first read.
         const startTs = new Date().setHours(0, 0, 0, 0);
         if (heroFlight?.id === id && heroFlight.startTs === startTs && heroFlight.current()) return;
         const ticket = ++fetchToken, analyticsPath = HERO_ANALYTICS_PATH(), own = { id, startTs, current: op.current };
