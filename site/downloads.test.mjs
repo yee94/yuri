@@ -86,6 +86,21 @@ describe('release selection', () => {
 });
 
 describe('safe platform detection', () => {
+  it('uses the matching Android APK for both download links independently of asset order', async () => {
+    const assets = ['arm32', 'x86_64', 'arm64'].map(abi => {
+      const name = `YuriNative-1.0.0-android-${abi}.apk`;
+      return { name, browser_download_url: `https://github.com/yee94/yuri/releases/download/v1.0.0/${name}` };
+    });
+    for (const [platform, abi] of [['Linux armv7l', 'arm32'], ['Linux x86_64', 'x86_64'], ['Linux aarch64', 'arm64']]) {
+      const doc = page();
+      await initializeDownloads(doc, { userAgent: 'Android', platform }, async () => ({
+        ok: true, json: async () => [release('1.0.0', false, assets)],
+      }));
+      for (const link of doc.querySelectorAll('[data-download-primary], [data-platform="android"]')) {
+        expect(link.href).toMatch(new RegExp(`-android-${abi}\\.apk$`));
+      }
+    }
+  });
   it('prioritizes mobile including desktop-mode iPadOS', () => {
     expect(detectPlatform({ userAgent: 'Macintosh; Intel Mac OS X', platform: 'MacIntel', maxTouchPoints: 5 })).toBe('ios');
     expect(detectPlatform({ userAgent: 'iPhone; CPU iPhone OS 18' })).toBe('ios');

@@ -6,11 +6,26 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it } from 'vitest';
 // @ts-expect-error Build-owner module is intentionally Node ESM.
-import { stageNativeApplication, validateNativeApplicationBundle } from './scripts/stage-native-application.mjs';
+import { archiveMobileSources, stageNativeApplication, validateNativeApplicationBundle } from './scripts/stage-native-application.mjs';
 
 const workspace = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const temporary: string[] = [];
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+it('archives mobile entry sources only when bytecode exists and retains lazy modules', async () => {
+  const root = await sandbox();
+  const bundle = path.join(root, 'bundle'), symbols = path.join(root, 'symbols');
+  const sources = ['bundle.js', 'bundle.js.map', 'lazy.js.map'];
+  for (const file of sources) await put(bundle, file, file);
+  await expect(archiveMobileSources(bundle, symbols)).rejects.toMatchObject({ code: 'ENOENT' });
+  const retained = ['bundle.nshc', 'lazy.js', 'assets/icon.png'];
+  for (const file of retained) await put(bundle, file, file);
+  await archiveMobileSources(bundle, symbols);
+  for (const file of sources) {
+    expect(await readFile(path.join(symbols, file), 'utf8')).toBe(file);
+    await expect(readFile(path.join(bundle, file))).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  for (const file of retained) expect(await readFile(path.join(bundle, file), 'utf8')).toBe(file);
+});
 async function sandbox() {
   const directory = await mkdtemp(path.join(process.env.OPENCODE_TMP_DIR || tmpdir(), 'native-stage-test-'));
   temporary.push(directory);

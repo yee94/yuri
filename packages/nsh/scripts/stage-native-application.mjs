@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -164,6 +164,17 @@ export async function stageNativeApplication({ root, workspaceRoot = repository,
   } catch (error) {
     await rm(root, { recursive: true, force: true });
     throw error;
+  }
+}
+
+// Both mobile hosts load the trusted entry bytecode. Keep lazy chunks and assets in place.
+export async function archiveMobileSources(bundle, symbols) {
+  await access(path.join(bundle, 'bundle.nshc'));
+  await mkdir(symbols, { recursive: true });
+  for (const name of await readdir(bundle)) {
+    if (name === 'bundle.js' || name.endsWith('.js.map')) {
+      await rename(path.join(bundle, name), path.join(symbols, name));
+    }
   }
 }
 

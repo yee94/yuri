@@ -192,7 +192,7 @@ const stageGatewayServer = async dst => {
   }
   const portableBuildUrl = pathToFileURL(path.join(webDir, 'scripts', 'portable', 'build.mjs')).href;
   const { copyProductionDependencies, assertContainedSymlinks } = await import(portableBuildUrl);
-  await copyProductionDependencies(webDir, dst);
+  await copyProductionDependencies(webDir, dst, { runtimeOnly: !withDev });
   if (process.platform !== 'win32') {
     await assertContainedSymlinks(dst);
   }

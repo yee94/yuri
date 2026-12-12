@@ -159,7 +159,7 @@ git push origin "v$VERSION"
 npm 发布需要仓库 Secret `NPM_TOKEN`（对 `@yuriai` scope 有 publish 权限）。稳定版发到 `latest`；含 `-` 的 prerelease 使用 `--tag beta`，不会覆盖 `latest`。`dry_run=true` 会跳过 npm 发布。完整 `v*` 只发布 `@yuriai/gateway-native-*` 与 `@yuriai/web`；**Relay 不再跟随 `v*` 发布**，由独立的 `relay-native-release.yml`（`relay-native/v*`）和 `relay-release.yml`（`relay/v*`）管理，版本号通过 `bun run version:bump:relay -- "$VERSION"` 独立维护。
 
 Linux 双架构 job 还通过 `packages/web/scripts/portable/Dockerfile` 在 Debian 12 上构建
-`yuri-<version>-linux-{x64,arm64}.tar.gz` 及对应 `.sha256`。包内含独立 Node 24、
+`yuri-<version>-linux-{x64,arm64}.tar.gz`、同架构的 `-slim.tar.gz` 及各自的 `.sha256`。精简包复用已有 OpenCode，缺失时由 CLI 按配置自动安装。完整包内含独立 Node 24、
 预编译模块、GCC 运行库、Web 资源和原生 OpenCode。导出前必须在没有系统
 Node/npm/Python/编译器的 slim 容器中通过原生模块、PTY、启动/停止和 HTTP 验收。
 要求 glibc 2.36+，暂不提供 musl 版；不能用 AppImage 替代无桌面 Linux CLI。
@@ -374,7 +374,7 @@ tag push 会包含 mobile-release。手动触发时使用 `release_scope=all`。
 
 ### `finalize-release` / `Verify complete release asset inventory` 失败
 
-`finalize-release` 要求 Draft Release **恰好 17 个**资产（mac DMG/ZIP、Windows EXE、两种架构 Linux AppImage、自包含 Linux CLI 两份 tar.gz 及两份 SHA-256、四份 `full*.yml` 全量更新清单，加上 `app-release.aab` / `app-release.apk` 与当前 `run_number` 的版本化 Android 两个文件），且 Android 版本化文件名必须匹配**当前这次** workflow 的 `github.run_number`：
+`finalize-release` 按 `release.yml` 的 `expected` 清单逐项核对 Draft Release。Linux 要有两种架构的完整包、精简包和对应校验文件。构建 NSH Android 时需要三份独立的 `YuriNative-$VERSION-android-{arm64,arm32,x86_64}.apk`。以下旧版资产仅用于排查历史发布重试问题。
 
 - `Yuri-$VERSION-$RUN_NUMBER-android.aab`
 - `Yuri-$VERSION-$RUN_NUMBER-android.apk`

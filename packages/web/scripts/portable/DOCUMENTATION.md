@@ -29,7 +29,13 @@ is the reproducible build/verification boundary. No dependencies are added to th
 repository. glibc 2.36+ and a supported Linux kernel are required; Alpine/musl is
 explicitly unsupported. Other OS/CPU combinations retain npm installation.
 
-Artifacts are `yuri-<version>-linux-{x64,arm64}.tar.gz` and per-file SHA-256 sums.
+Each architecture has a full `yuri-<version>-linux-{x64,arm64}.tar.gz` and a
+`-slim.tar.gz` variant with individual SHA-256 sums. Both omit type declarations
+and JS source maps. The installer, managed SSH and Host updates use the full archive.
+For manual installation, extract the slim archive and run `./yuri/yuri serve`.
+Its `portable.json` sets `opencodeVersion` to `null`. The CLI reuses a compatible
+OpenCode or downloads one on first use when automatic installation is enabled.
+CI tests slim with an external executable on PATH and automatic installation disabled.
 The final build stage runs in a slim Linux image without system Node, npm,
 Python or a compiler: SQLite read, real PTY execution, speech addon loading,
 CLI/OpenCode versions, assets, daemon start/status/stop, HTTP health, API-only

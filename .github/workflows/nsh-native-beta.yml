@@ -130,6 +130,12 @@ jobs:
           mv "$NSH_IOS_BUILD_OUTPUT/YuriNative.app" "$NSH_IOS_BUILD_OUTPUT/Payload/"
           ditto -c -k --keepParent "$NSH_IOS_BUILD_OUTPUT/Payload" "$RUNNER_TEMP/YuriNative.ipa"
           unzip -tq "$RUNNER_TEMP/YuriNative.ipa"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: nsh-ios-symbols-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nsh-ios/symbols-ios
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload to TestFlight
         env:
           APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
@@ -191,7 +197,9 @@ jobs:
         with:
           platform: android
       - name: Sign and verify NSH APK
+        id: apk
         env:
+          RECOVERED_SOURCE: ${{ inputs.source_ref != github.sha }}
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           NSH_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           NSH_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -207,13 +215,29 @@ jobs:
           printf '%s' "$KEYSTORE" | base64 -D > "$NSH_ANDROID_KEYSTORE"
           unset KEYSTORE
           bun run --cwd packages/nsh android:build
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk"
-          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk"
+          prefix="$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"
+          # A recovery can check out a pre-split tag. Its signed APK already includes every ABI.
+          if [[ "$RECOVERED_SOURCE" == true && ! -d "$NSH_ANDROID_BUILD_OUTPUT/symbols-android" ]]; then
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk"
+            mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$prefix.apk"
+            echo 'legacy=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$prefix-arm64.apk"
+          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-armeabi-v7a.apk" "$prefix-arm32.apk"
+          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-x86_64.apk" "$prefix-x86_64.apk"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: steps.apk.outputs.legacy != 'true'
+        with:
+          name: nsh-android-symbols-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nsh-android/symbols-android
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload NSH APK to the matching GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android.apk" --clobber
+        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"*.apk --clobber
 
   distribute:
     needs: upload

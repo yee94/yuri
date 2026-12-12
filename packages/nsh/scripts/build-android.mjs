@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stageTerminalOfflineResources } from '../terminal-offline.mjs';
-import { stageNativeApplication } from './stage-native-application.mjs';
+import { archiveMobileSources, stageNativeApplication } from './stage-native-application.mjs';
 import { assertOtaSdk, readOtaConfig, writeShellOtaConfig } from './ota-config.mjs';
 import { assertNshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 
@@ -22,7 +22,7 @@ NSH_DIST: distribution root containing embed/android/nsh.aar
 NSH_ANDROID_BUILD_OUTPUT: override the build output directory
 ANDROID_HOME / ANDROID_SDK_ROOT: SDK (default: ~/Library/Android/sdk or the Homebrew command-line tools)
 YURI_WEBCREDENTIALS_DOMAINS: optional comma-separated RP hosts for passkey associatedDomains
-Output: packages/nsh/.nsh/out/YuriNative.apk`);
+Output: packages/nsh/.nsh/out/YuriNative.apk (primary ABI) and YuriNative-<abi>.apk for other ABIs`);
   process.exit(0);
 }
 if (args.length) throw new Error('No arguments are supported; see --help');
@@ -121,6 +121,7 @@ if (createHash('sha256').update(await readFile(webkit)).digest('hex') !== webkit
 const out = process.env.NSH_ANDROID_BUILD_OUTPUT ? path.resolve(process.env.NSH_ANDROID_BUILD_OUTPUT) : path.join(packageRoot, '.nsh/out');
 const work = path.join(out, `android-${randomUUID()}`);
 const apk = path.join(out, 'YuriNative.apk');
+const symbols = path.join(out, 'symbols-android');
 await mkdir(work, { recursive: true });
 await mkdir(out, { recursive: true });
 
@@ -129,6 +130,7 @@ try {
   const sourceStage = await stageNativeApplication({ root: path.join(work, 'native-source'), workspaceRoot });
   const bundle = path.join(work, 'bundle');
   run(nsh, ['build', sourceStage.entry, '--release', '--out', bundle], { cwd: sourceStage.cwd });
+  await archiveMobileSources(bundle, symbols);
   const assets = path.join(work, 'assets');
   await cp(bundle, path.join(assets, 'nsh'), { recursive: true });
   await cp(path.join(packageRoot, 'RuntimeRecovery.json'), path.join(assets, 'RuntimeRecovery.json'));
@@ -210,18 +212,20 @@ try {
   run('zip', ['-q', '-X', '-j', unaligned, ...dexFiles], { cwd: dex });
   const jni = path.join(aarDir, 'jni');
   const abis = (await readdir(jni, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+  const ndkVersion = newest(path.join(sdk, 'ndk'));
+  const ndk = process.env.ANDROID_NDK_HOME || (ndkVersion && path.join(sdk, 'ndk', ndkVersion));
+  const strip = ndk && path.join(ndk, 'toolchains/llvm/prebuilt', `${process.platform}-x86_64`, 'bin/llvm-strip');
+  if (!strip && process.env.NSH_ANDROID_KEYSTORE) throw new Error('Android release builds require ANDROID_NDK_HOME');
   for (const abi of abis) {
     const library = path.join(jni, abi, 'libnsh.so');
-    if (!(await access(library).then(() => true, () => false))) continue;
     const staged = path.join(work, 'lib', abi, 'libnsh.so');
     await mkdir(path.dirname(staged), { recursive: true });
-    await cp(library, staged);
-    run('zip', ['-q', '-X', '-0', unaligned, `lib/${abi}/libnsh.so`], { cwd: work });
+    if (strip) {
+      await cp(library, path.join(symbols, abi, 'libnsh.so'));
+      run(strip, ['--strip-unneeded', '-o', staged, library]);
+    } else await cp(library, staged);
   }
   if (!abis.length) throw new Error('nsh.aar has no jni/<abi>/libnsh.so');
-
-  const aligned = path.join(work, 'aligned.apk');
-  run(tool('zipalign'), ['-P', '16', '-f', '4', unaligned, aligned]);
 
   // 7. Sign with the release key when configured, or create a debug key on demand.
   const releaseKey = process.env.NSH_ANDROID_KEYSTORE;
@@ -236,18 +240,32 @@ try {
       '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
       '-dname', 'CN=Android Debug,O=Android,C=US']);
   }
-  const signed = path.join(work, 'signed.apk');
-  run(tool('apksigner'), ['sign', '--ks', keystore, '--ks-pass', releaseKey ? 'env:NSH_ANDROID_STORE_PASSWORD' : 'pass:android',
-    '--key-pass', releaseKey ? 'env:NSH_ANDROID_KEY_PASSWORD' : 'pass:android', '--ks-key-alias', alias, '--out', signed, aligned]);
-  await cp(signed, apk);
+  async function signApk(destination, abi) {
+    const archive = path.join(work, path.basename(destination));
+    const aligned = `${archive}.aligned`;
+    await cp(unaligned, archive);
+    run('zip', ['-q', '-X', '-0', archive, `lib/${abi}/libnsh.so`], { cwd: work });
+    run(tool('zipalign'), ['-P', '16', '-f', '4', archive, aligned]);
+    run(tool('apksigner'), ['sign', '--ks', keystore, '--ks-pass', releaseKey ? 'env:NSH_ANDROID_STORE_PASSWORD' : 'pass:android',
+      '--key-pass', releaseKey ? 'env:NSH_ANDROID_KEY_PASSWORD' : 'pass:android', '--ks-key-alias', alias, '--out', archive, aligned]);
+    run(tool('apksigner'), ['verify', archive]);
+    await cp(archive, destination);
+  }
+  const primary = abis.includes('arm64-v8a') ? 'arm64-v8a' : abis[0];
+  const variants = {};
+  for (const abi of abis) {
+    const destination = abi === primary ? apk : path.join(out, `YuriNative-${abi}.apk`);
+    await signApk(destination, abi);
+    variants[abi] = path.basename(destination);
+  }
   const evidence = {
     apk: path.relative(workspaceRoot, apk),
     bytes: (await readFile(apk)).length,
     sdk, buildTools, aar: path.join(path.basename(dist), 'embed/android/nsh.aar'),
-    abis, dex: dexFiles, sources: sources.length, associatedDomains: domains,
+    abis: [primary], variants, dex: dexFiles, sources: sources.length, associatedDomains: domains,
   };
   await writeFile(path.join(out, 'android-evidence.json'), JSON.stringify(evidence, null, 2) + '\n');
-  console.log(`Built ${path.relative(workspaceRoot, apk)} (${abis.join(', ')})`);
+  console.log(`Built ${path.relative(workspaceRoot, apk)} (${primary})`);
   console.log(`Install with: ${path.join(sdk, 'platform-tools/adb')} install -r ${path.relative(workspaceRoot, apk)}`);
 } finally {
   await rm(work, { recursive: true, force: true });

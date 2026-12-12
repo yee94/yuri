@@ -54,6 +54,19 @@ it('copies transitive versions, peers, optional assets and cyclic edges without 
   expect(JSON.parse(result.stdout)).toEqual(['1', '2', '1', 42]);
 });
 
+it.each([false, true])('keeps runtime assets and omits declarations and JS maps (flat=%s)', async flat => {
+  const root = await directory();
+  await pkg(root, 'host', '1', { a: '1' });
+  const dep = path.join(root, 'node_modules/a');
+  await pkg(dep, 'a', '1');
+  const extras = ['index.d.ts', 'index.d.cts.map', 'index.mjs.map'];
+  const runtime = ['LICENSE', 'worker.cjs', 'data.map', 'schema.ts'];
+  for (const name of [...extras, ...runtime]) await fs.writeFile(path.join(dep, name), name);
+  const out = path.join(root, 'out');
+  await copyProductionDependencies(root, out, { runtimeOnly: true, flat });
+  expect((await fs.readdir(path.join(out, 'node_modules/a'))).sort()).toEqual([...runtime, 'index.js', 'package.json'].sort());
+});
+
 it('fails instead of shipping a missing required runtime dependency', async () => {
   const root = await directory();
   await pkg(root, 'host', '1', { 'missing-yuri-test-package': '1' });
