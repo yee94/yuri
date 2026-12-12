@@ -1,0 +1,12 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.0",
+  "platforms": {
+    "android": {
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0"
+    },
+    "ios": {
+      "url": "https://testflight.apple.com/join/rT1dvHjm"
+    }
+  }
+}
