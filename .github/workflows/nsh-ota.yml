@@ -22,6 +22,10 @@ on:
         description: Optional git ref to build from instead of the release tag
         type: string
         required: false
+      recovery_run_id:
+        description: Original full release run whose verified shell epochs must be reused
+        type: string
+        required: false
       native_only:
         description: Publish an update manifest for already released native builds
         type: boolean
@@ -103,6 +107,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Recover the installer epochs from the original release
+        if: github.event_name == 'workflow_dispatch' && inputs.recovery_run_id != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGINAL_RUN: ${{ inputs.recovery_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ORIGINAL_RUN" =~ ^[0-9]+$ && "$RELEASE_TAG" == "v$YURI_NSH_RELEASE_VERSION" ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          run=$(gh api "$api/runs/$ORIGINAL_RUN" --jq '[.path,.event,.head_branch,.head_sha,.run_number] | join(":")')
+          [[ "$run" == ".github/workflows/release.yml:push:$RELEASE_TAG:$(git rev-parse HEAD):$YURI_NSH_RELEASE_BUILD" ]]
+          job=$(gh api "$api/runs/$ORIGINAL_RUN/jobs?filter=all&per_page=100" --jq '[.jobs[] | select(.name == "create-release" and .conclusion == "success")] | min_by(.id).id')
+          [[ "$job" =~ ^[0-9]+$ ]]
+          gh api "$api/jobs/$job/logs" | grep -F "OTA shell fingerprint verified for channel '$CHANNEL' (epoch " > "$RUNNER_TEMP/verified-epochs"
+          for platform in mobile desktop; do
+            label=NSH var=OTA_EPOCH
+            if [[ "$platform" == desktop ]]; then label='NSH Desktop'; var=DESKTOP_OTA_EPOCH; fi
+            hash=$(node packages/nsh/scripts/ota-shell-fingerprint.mjs "$platform")
+            epoch=$(sed -nE "s/^.* $label OTA shell fingerprint verified for channel '$CHANNEL' \\(epoch ([1-9][0-9]*)\\): $hash[[:space:]]*$/\\1/p" "$RUNNER_TEMP/verified-epochs")
+            [[ "$epoch" =~ ^[1-9][0-9]*$ ]]
+            echo "$var=$epoch" >> "$GITHUB_ENV"
+          done
       - name: Validate EdgeOne and release target
         env:
           EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
@@ -327,7 +353,7 @@ jobs:
           done
           tag="nsh-ota-$YURI_NSH_RELEASE_BUILD"
           if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "${artifacts[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package built from $(git rev-parse HEAD)"
+            gh release create "$tag" "${artifacts[@]}" --prerelease --latest=false --target "$(git rev-parse HEAD)" --title "NSH OTA $YURI_NSH_RELEASE_VERSION" --notes "$CHANNEL NSH package built from $(git rev-parse HEAD)"
           else
             for artifact in "${artifacts[@]}"; do
               base=$(basename "$artifact")
