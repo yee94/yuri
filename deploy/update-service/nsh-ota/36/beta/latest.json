@@ -1,21 +1,12 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.0-beta.86",
-  "notes": "## [0.4.0-beta.89] - 2026-12-12\n\n- 📱 手机端编辑 OpenCode 全局配置和 Markdown 提示词时，和桌面端一样显示语法高亮与行号。\n",
+  "version": "0.4.0-beta.90",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.86"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.90"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     }
-  },
-  "package": {
-    "version": "0.4.0-beta.89",
-    "build": 1198,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/36/bundles/yuri-nsh-beta-1198.nshpkg",
-    "sha256": "34c8037e52e8bd5ac3542b458ef80b3cb05b286316874a10580d042d001df951",
-    "size": 23067794,
-    "minRuntime": "0.9.0"
   }
 }
