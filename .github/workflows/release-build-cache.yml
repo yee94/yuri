@@ -2,10 +2,16 @@ name: Warm native release builds
 
 on:
   workflow_dispatch:
+    inputs:
+      verify:
+        description: Restore and verify cached outputs on clean runners
+        type: boolean
+        default: false
   push:
     branches: [main, feat/nsh-desktop]
     paths:
       - .github/actions/release-build/**
+      - .github/actions/nsh-release-toolchain/artifact.sh
       - .github/workflows/release-build-cache.yml
       - packages/nsh/desktop/**
       - packages/nsh/scripts/build-desktop.mjs
@@ -27,7 +33,7 @@ concurrency:
 
 env:
   CARGO_INCREMENTAL: 0
-  YURI_WARM_BUILD: '1'
+  YURI_WARM_BUILD: ${{ inputs.verify && '0' || '1' }}
 
 jobs:
   warm:

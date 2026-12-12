@@ -8,13 +8,23 @@ suffix=tgz
 if [[ $key == yuri-build-* ]]; then suffix=tar.zst; fi
 archive="$RUNNER_TEMP/$key.$suffix"
 
+cache_tar() {
+  if [[ $entry == bun-cache ]]; then
+    # Bun's package/version aliases point at the original runner. Keep the
+    # package@version directories and let Bun recreate the local aliases.
+    tar --exclude='bun-cache/[!@]*/*@@@*' --exclude='bun-cache/@*/*/*@@@*' "$@"
+  else
+    tar "$@"
+  fi
+}
+
 if [[ $mode == pack ]]; then
   if [[ $suffix == tar.zst ]]; then
     if [[ $entry == release ]]; then
       # Only dependency outputs. Cargo must rebuild the application on a source change.
       tar -cf - --exclude='*yuri_nsh_desktop*' --exclude='*yuri-nsh-desktop*' --exclude='release/incremental' -C "$root" "$entry"
     else
-      tar -cf - -C "$root" "$entry"
+      cache_tar -cf - -C "$root" "$entry"
     fi | zstd -q -T2 -1 -o "$archive" -f
   else
     tar -czf "$archive" -C "$root" "$entry"
@@ -85,7 +95,7 @@ while IFS=$'\t' read -r id run digest name expires; do
   if [[ $suffix == tar.zst ]]; then
     [[ ! -e "$root/$entry" ]] || exit 1
     mkdir "$tmp/$id"
-    zstd -dc "$tmp/tool.$suffix" | tar -xf - -C "$tmp/$id" "$entry" || continue
+    zstd -dc "$tmp/tool.$suffix" | cache_tar -xf - -C "$tmp/$id" "$entry" || continue
     mv "$tmp/$id/$entry" "$tmp/$entry"
   else
     tar -xzf "$tmp/tool.tgz" -C "$tmp" "$entry" || continue

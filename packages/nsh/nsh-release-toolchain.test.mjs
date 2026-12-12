@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,6 +80,28 @@ esac\n`, { mode: 0o755 });
     expect(run('restore')).toContain('Restored release');
     expect(readFileSync(path.join(cwd, 'target/release/deps/libinput.rlib'), 'utf8')).toBe('dependency');
     expect(() => statSync(path.join(cwd, 'target/release/yuri-nsh-desktop'))).toThrow();
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === 'win32' || spawnSync('zstd', ['--version']).status !== 0)('keeps Bun package contents without runner-specific version aliases', () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'yuri-bun-cache-'));
+  try {
+    for (const name of ['pkg', '@scope/pkg']) {
+      const base = path.join(cwd, 'bun-cache', name);
+      const directory = `${base}@1.0.0@@@1`;
+      mkdirSync(directory, { recursive: true });
+      mkdirSync(base, { recursive: true });
+      writeFileSync(path.join(directory, 'index.js'), 'module.exports = 1');
+      symlinkSync(directory, path.join(base, '1.0.0@@@1'));
+    }
+    execFileSync('bash', [script, 'pack', 'yuri-build-v1-bun-test', 'bun-cache', cwd], { cwd, env: { ...process.env, RUNNER_TEMP: cwd } });
+    const input = execFileSync('zstd', ['-dc', 'yuri-build-v1-bun-test.tar.zst'], { cwd });
+    const entries = execFileSync('tar', ['-tf', '-'], { input, encoding: 'utf8' });
+    expect(entries).toContain('bun-cache/pkg@1.0.0@@@1/index.js');
+    expect(entries).toContain('bun-cache/@scope/pkg@1.0.0@@@1/index.js');
+    expect(entries).not.toContain('/1.0.0@@@1');
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
