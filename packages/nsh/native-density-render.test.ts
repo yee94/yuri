@@ -53,6 +53,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
+    if (id === './vivo-composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
       const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });

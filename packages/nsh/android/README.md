@@ -44,11 +44,13 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
 
-## vivo 底栏
+## vivo 应用内玻璃
 
 `appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）使用应用内拖动透镜，旧壳缺少该字段时使用常规点击底栏。选中胶囊用位移跟随手指，松手后切换页面。减少动态效果时关闭放大、折射和弹簧动画。
 
 系统 `View.setMaterial` 在实机上可能显示桌面壁纸。页面、卡片与底栏保留主题底色，底栏着色器只在拖动时读取 `sample_content`，不访问窗口背后的图像。在 `packages/nsh` 运行 `nsh test tests/vivo-tabs/drag.test.tsx` 验证手势。
+
+`glass-surface.ts` 复用 `vivoTabs` 设备判断，给按钮、卡片、菜单和输入框绘制主题高光。卡片保留实底。`vivo-composer-glass.tsx` 将光学层放在编辑器背后，只有可见的紧凑输入框在静止时使用 `sample_backdrop` 读取应用内背景。滚动、导航和减少动态效果时只画边缘，展开编辑时不采样文字或光标。运行 `nsh test tests/vivo-composer/input.test.tsx` 验证输入与尺寸变化。
 
 ## 布局
 

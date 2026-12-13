@@ -14,7 +14,7 @@ import {
   type VideoRef,
   type ViewStyle,
 } from 'nsh';
-import { hasMacGlass } from './glass-surface';
+import { hasMacGlass, vivoGlassFinish } from './glass-surface';
 import type { JSX } from 'nsh/types';
 import { Button } from 'nsh/base';
 import { createActive, createStore } from './kit';
@@ -101,6 +101,7 @@ function videoStageGlassStyle(radius: number): ViewStyle {
         borderWidth: 0.75,
         borderColor: 'rgba(255, 255, 255, 0.16)',
         borderTopColor: 'rgba(255, 255, 255, 0.26)',
+        ...vivoGlassFinish(),
       };
 }
 

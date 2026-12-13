@@ -265,7 +265,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
             --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · vivo 玻璃体验版" \
-            --notes "Android 独立测试版（构建 $YURI_NSH_RELEASE_BUILD）。vivo 手机请下载 arm64 APK。修复卡片透出桌面壁纸的问题，底部四个标签支持拖动透镜，松手切换。此包不接收 OTA 更新。" \
+            --notes "Android ARM64 玻璃验证版（构建 $YURI_NSH_RELEASE_BUILD）。支持的 vivo 手机上恢复输入框、顶栏按钮和菜单的应用内玻璃效果，保留底部标签拖动透镜。请重点体验输入框展开与收起、深浅色切换，以及重启后是否仍能看到桌面壁纸。此包不接收 OTA 更新。" \
             "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android-arm64.apk"
 
   distribute:

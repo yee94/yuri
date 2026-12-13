@@ -1,4 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
+import { vivoGlass } from './glass-surface';
 import { lifecycle, platform, reduceMotion, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -19,10 +20,11 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const disc = () => androidExpanded() || androidCompact() ? 24 * nativeControlScale : props.filledWhenDisabled ? Math.max(26, geometry().disc) : geometry().disc;
   const hitSlop = () => androidExpanded() ? { top: 2, bottom: 2, right: 5 } : androidCompact() ? { top: 4, bottom: 4, right: 5 } : props.filledWhenDisabled ? { left: 3, right: 5 } : geometry().hitSlop;
   const sendClass = () => `size-8 rounded-full items-center justify-center ${mobilePressClass('icon')}`;
+  const discClass = () => `size-6 rounded-full bg-foreground items-center justify-center${platform.os === 'android' && vivoGlass() ? ' bg-linear-to-br from-background/5 via-background/20 to-transparent border border-background/15' : ''}`;
   const buttons = <If when={props.dictation ? props.hasContent || showStop() || showLoading() : !androidCompact() || !props.disabled || showLoading() || props.canAbort} else={props.dictation ? <View style={target()} /> : undefined}>
     <If when={showStop()} else={<Button testID={id('send')} class={showLoading() ? sendClass() : `${sendClass()} ${filledWhenDisabled() ? 'disabled:opacity-50' : 'disabled:opacity-40'}`} style={target()} hitSlop={hitSlop()} disabled={props.disabled || props.inFlight} onPress={() => { if (!props.disabled && !props.inFlight) { chatPressFeedback(); props.onPress(); } }} accessibilityLabel={t(showLoading() ? 'chat.chatInput.actions.sendingMessageAria' : 'chat.chatInput.actions.sendMessageAria')}>
       <If when={filledWhenDisabled() || !props.disabled || showLoading()} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>
-        <View testID={id('send-disc')} class="size-6 rounded-full bg-foreground items-center justify-center" style={{ width: disc(), height: disc() }}>
+        <View testID={id('send-disc')} class={discClass()} style={{ width: disc(), height: disc() }}>
           <If when={showLoading()} else={<View testID={id('send-arrow')}><Icon name="arrow-up" size={disc() * .56} tone="background" /></View>}>
             <View testID={id('send-loading')} class={props.active !== false && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={disc() * .5} tone="background" /></View>
           </If>
@@ -30,7 +32,7 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
       </If>
     </Button>}>
       <Button testID={id('stop')} class={sendClass()} style={target()} hitSlop={hitSlop()} onPress={() => { if (props.onStop) { chatPressFeedback(); props.onStop(); } }} accessibilityLabel={t('chat.chatInput.actions.stopGeneratingAria')}>
-        <View testID={id('stop-disc')} class="size-6 rounded-full bg-foreground items-center justify-center" style={{ width: disc(), height: disc() }}><View testID={id('stop-glyph')} class="bg-background" style={{ width: disc() * .38, height: disc() * .38, borderRadius: disc() * .38 * .2 }} /></View>
+        <View testID={id('stop-disc')} class={discClass()} style={{ width: disc(), height: disc() }}><View testID={id('stop-glyph')} class="bg-background" style={{ width: disc() * .38, height: disc() * .38, borderRadius: disc() * .38 * .2 }} /></View>
       </Button>
     </If>
   </If>;

@@ -1,6 +1,7 @@
 import { cleanup, effect, host, Image, keyboardFrame, lifecycle, platform, reduceMotion, safeArea, Scroll, Text, untracked, View, type GestureResponderEvent, type InputRef, type JSX, type TouchPoint, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Icon } from './Icon';
+import { vivoGlassFinish } from './glass-surface';
 import { t } from './i18n';
 import { createActive, createStorageSignal, createStore } from './kit';
 import { native } from './runtime';
@@ -11,7 +12,7 @@ import { decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDes
 // The row over the keyboard carries the keys a phone keyboard lacks; Backspace and Return come from the keyboard itself.
 const accessoryKeys = [{ key: 'Escape', label: 'esc' }, { key: 'Tab', label: 'tab' }, { key: 'ArrowLeft', label: '←' }, { key: 'ArrowDown', label: '↓' }, { key: 'ArrowUp', label: '↑' }, { key: 'ArrowRight', label: '→' }] as const;
 const white = '#FFFFFF', barMargin = 8, barButtonStyle = { width: 38, height: 38 }, accessoryHeight = 48, textChunk = 1024;
-const barSurface: ViewStyle = platform.os === 'android' ? { backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.14)' } : { glassEffect: 'regular', backdropFilter: 'blur(20px)' };
+const barSurface = (): ViewStyle => platform.os === 'android' ? { backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.14)', ...vivoGlassFinish() } : { glassEffect: 'regular', backdropFilter: 'blur(20px)' };
 
 const BarButton = (props: { testID: string; label: string; disabled?: boolean; selected?: boolean; style?: ViewStyle; onPress: () => void; children: JSX.Element }) =>
   <Button testID={props.testID} class="rounded-full items-center justify-center" style={{ ...barButtonStyle, ...props.style }} disabled={props.disabled} selected={props.selected} accessibilityLabel={props.label} onPress={props.onPress}>{props.children}</Button>;
@@ -137,8 +138,8 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
           <View testID={live() ? 'remote-desktop-controls-live' : 'remote-desktop-controls-pending'} class="absolute"
             style={{ left: 0, top: 0, transform: [{ translateX: barCenter().x - ui.barSize().width / 2 }, { translateY: barCenter().y - ui.barSize().height / 2 }], transitionProperty: 'transform', transitionDuration: ui.dragged() || reduceMotion() ? 0 : 350, transitionTimingFunction: 'ease-out' }}
             onLayout={e => { const { width, height } = e.bounds.size; if (width > 0 && height > 0) setUi('barSize', { width, height }); }} {...barHandlers}>
-            <If when={!folded()} else={<BarButton testID="remote-desktop-unfold" label={t('remoteDesktop.showControls')} style={{ width: 44, height: 44, ...barSurface }} onPress={() => setFolded(false)}><View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: health() }} /></BarButton>}>
-              <View testID="remote-desktop-bar" class={vertical() ? 'items-center rounded-full' : 'flex-row items-center rounded-full'} style={{ padding: 3, gap: 2, ...barSurface }}>
+            <If when={!folded()} else={<BarButton testID="remote-desktop-unfold" label={t('remoteDesktop.showControls')} style={{ width: 44, height: 44, ...barSurface() }} onPress={() => setFolded(false)}><View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: health() }} /></BarButton>}>
+              <View testID="remote-desktop-bar" class={vertical() ? 'items-center rounded-full' : 'flex-row items-center rounded-full'} style={{ padding: 3, gap: 2, ...barSurface() }}>
                 <BarButton testID="remote-desktop-fold" label={t('remoteDesktop.hideControls')} onPress={() => setFolded(true)}><Icon name="collapse-diagonal" size={18} color={white} /></BarButton>
                 <View testID="remote-desktop-health" class="items-center justify-center" style={vertical() ? { paddingVertical: 6 } : { paddingHorizontal: 6 }} accessibilityLabel={t(remoteDesktopMessageKey(live() ? undefined : errorCode()))}><View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: health() }} /></View>
                 <BarButton testID="remote-desktop-mode" disabled={!live()} label={t(mode() === 'cursor' ? 'remoteDesktop.cursor' : 'remoteDesktop.drag')} onPress={() => { cancelInteraction(); setMode(mode() === 'drag' ? 'cursor' : 'drag'); }}><Icon name={mode() === 'cursor' ? 'cursor' : 'hand'} size={18} color={white} opacity={live() ? undefined : 0.45} /></BarButton>

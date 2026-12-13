@@ -1,5 +1,6 @@
 import { colorScheme, effect, host, platform, signal, token, type ViewStyle } from 'nsh';
 
+export const vivoGlass = signal(false);
 const scrolling = signal(false);
 const navigating = signal(false);
 
@@ -42,18 +43,33 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** The quiet Android surface: an opaque fill and the theme's own faint hairline, nothing else. */
-export function androidFlatSurface(fill?: string): ViewStyle {
+/** App-local edge lighting. Keep the surface's own fill, especially for cards and menus. */
+export function vivoGlassFinish(raised = true): ViewStyle {
+  if (platform.os !== 'android' || !vivoGlass()) return {};
+  const dark = colorScheme() === 'dark', ink = token('foreground');
+  const light = dark ? ink : token('background');
+  const mix = (color: string, percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
+  return {
+    borderWidth: 0.75,
+    borderColor: mix(ink, raised ? 20 : 12),
+    borderTopColor: mix(ink, dark ? (raised ? 46 : 25) : 13),
+    borderBottomColor: mix(ink, dark ? 24 : 27),
+    backgroundImage: `linear-gradient(to bottom, ${mix(light, raised ? 21 : 9)}, ${mix(ink, raised ? 8 : 2)} ${raised ? 5 : 12}px, ${mix(ink, raised ? 5 : 1)} 66%, ${mix(light, raised ? 10 : 4)})`,
+  };
+}
+
+export function androidFlatSurface(fill?: string, raised = false): ViewStyle {
   return platform.os !== 'android' ? {} : {
     backgroundColor: fill ?? token('card'), borderWidth: 0.5,
     borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`,
     glassEffect: 'none', backdropFilter: 'none',
+    ...vivoGlassFinish(raised),
   };
 }
 
-/** Opaque Android fallback for floating controls that should read as raised. */
 export function androidFloatingSurface(fill?: string): ViewStyle {
-  return platform.os !== 'android' ? {} : { ...androidFlatSurface(fill), ...androidRaisedEdge() };
+  if (platform.os !== 'android') return {};
+  return vivoGlass() ? androidFlatSurface(fill, true) : { ...androidFlatSurface(fill), ...androidRaisedEdge() };
 }
 
 export function androidMenuSurface(): ViewStyle {

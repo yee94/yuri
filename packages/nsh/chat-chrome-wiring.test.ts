@@ -13,11 +13,12 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
   type Node = { props: { style: Record<string, unknown>; accessibilityElementsHidden?: boolean }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
   const platform = { os };
-  vm.runInNewContext(output, { exports, platform, View: 'View', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  vm.runInNewContext(output, { exports, platform, View: 'View', VivoComposerGlass: 'VivoComposerGlass', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   function render(dock: number, expanded: boolean) {
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
     const [editor, preview] = slot.children;
+    expect(preview.children[0].props).toMatchObject({ compact: true, visible: !expanded });
     return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden };
   }
   const compact = render(0, false), docked = render(1, false), expanded = render(1, true);

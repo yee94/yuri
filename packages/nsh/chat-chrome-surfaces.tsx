@@ -3,6 +3,7 @@ import { Button } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
+import { VivoComposerGlass } from './vivo-composer-glass';
 import { nativeDensity } from './appearance';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
@@ -98,7 +99,7 @@ export function NativeReadOnlyPromptBanner(props: {
 }
 
 /** Keep the accessories' footprint while reading so their fade does not change the List inset. */
-export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
+export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean; active?: boolean }) {
   const material = computed(() => platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface);
   const height = signal(120), shown = signal(props.expanded), clipped = signal(false), fullscreen = () => props.fullscreenTop !== undefined;
   // The preview pill grows into the editor (and shrinks back) on a native spring; the slot clips to the pill's radius meanwhile.
@@ -124,7 +125,10 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
       <View testID="chat-composer-accessories" class="flex-col" accessibilityElementsHidden={fullscreen() || dockOpacity() < 1} style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>{props.accessories}</View>
       <View ref={n => { slot = n; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()} class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>{props.children}</View>
-        <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()} style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>{props.compact}</View>
+        <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()} style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>
+          <VivoComposerGlass compact visible={props.active !== false && !editorVisible() && !props.covered && !props.voiceHeld} />
+          {props.compact}
+        </View>
       </View>
     </View>
   </View>;

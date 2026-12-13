@@ -143,7 +143,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `drafts.ts` / `draft-storage.ts` | Host/草稿范围的文本、附件、引用与未知发送快照持久化及恢复 CAS（含 `flushAllDrafts` 供桌面退出/关窗/失焦立即刷盘）。安装原生草稿桥的 iOS、Android 与 Desktop（`DraftFileStore` + `StagedAttachmentStore`）将草稿、本地暂存附件索引和首次发送回执写入应用私有文件，使用原子替换。读取旧 NSH Storage 记录时先确认文件写入，再移除旧记录。草稿存储失败通过现有通知反馈。 |
 | `attachments.ts` / `attachment-pick.ts` / `ios/AttachmentReceiptJournal.swift` | session URI 与携带 generation 的 contact descriptor 隔离、state 原 revision/page/generation adopter、lost ACK 原操作 GET 核对、原 scope 精确退役与重启 metadata write-ahead；复用 NSH 设备存储目录与 Keychain 原授权引用，草稿预览不转换为文件系统路径，详见 `ios/README.md#attachments` |
 | `new-session*.ts*` | 未发送的新会话页面、本地选择与恢复、首次创建 receipt、Chat admission 及导航所有权转移 |
-| `session-composer.tsx` | 普通会话与新会话共用的玻璃输入区、编辑器、原生输入装饰和操作栏。页面传入各自的草稿、语音和发送操作 |
+| `session-composer.tsx` / `vivo-composer-glass.tsx` | 普通会话与新会话共用的玻璃输入区、编辑器、原生输入装饰和操作栏。页面传入各自的草稿、语音和发送操作。支持的 vivo 手机上，输入框及浮动按钮在 Android 默认底色上叠加应用内光效，具体范围见 `android/README.md` |
 | `composer*.ts*` | 原生命令、magic 模板、五域引用搜索、范围重定位与发送编译 |
 | `composer-references.ts#normalizeNativeReferenceDeletion` / `composer-reference-keyboard-native.ts#beforeChange` | 实际 Input 删除触及已登记引用时扩展为整块删除，既有草稿 owner 同步清 sidecar；控制光标回到删除起点，IME composing 旁路，不改变程序化文本编辑的既有语义 |
 | `native-composer-inline-chips.tsx` / `ios/ComposerInlineChips.swift` / `android/ComposerInlineChipBridge.java` / `desktop/src/composer_inline_chips.rs` / `desktop/windows-input/` | 原 Input 的引用与附件 citation 图标和标签色（覆盖移动与桌面 Chat、新会话和计划任务提示词输入框）。iOS 与 macOS 使用 TextKit。Windows 注册组件紧邻并位于目标 Input 前，同一父视图内绑定，RichEdit TOM 按 UTF-16 范围着色并预留图标宽度，Direct2D 随原文绘制记录更新遮罩和图标。原生编辑先于配置回传时，按文本差异移动未改动的引用，配置匹配后接管。显式清空和替换草稿时丢弃临时范围。输入法组合期间暂停格式写入，保留原文、选区与撤销栈。UIKit 证据见 `tests/composer-inline-chips-uikit/README.md` |

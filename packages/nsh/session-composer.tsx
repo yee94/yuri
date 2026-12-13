@@ -6,6 +6,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { VivoComposerGlass } from './vivo-composer-glass';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -46,7 +47,7 @@ export function MobilePromptHint(props: { compact?: boolean; text: string; onAcc
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
-  inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string;
+  inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string; glassVisible?: boolean;
   submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
   references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
   suggestion?: string; onAcceptSuggestion?: () => void;
@@ -96,6 +97,7 @@ export function NativeSessionComposer(props: {
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
     <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={surfaceStyle()}>
+      <VivoComposerGlass visible={props.active && props.glassVisible !== false && !props.resized} />
       {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
