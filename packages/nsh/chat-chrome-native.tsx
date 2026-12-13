@@ -8,11 +8,11 @@ export const NativeChatBackButton = nativeComponent<{ label: string; duration: n
   'yuri.chat.backButton', { props: ['label', 'duration', 'progress', 'identifier', 'standalone', 'disabled', 'topInset'], events: ['press'] },
 );
 
-/** Owns the centered title capsule and the background fade below the transparent UIKit bar. */
+/** Bind the transparent UIKit bar to the transcript even when the list mounts after the page. */
 export const NativeChatHeaderEdge = nativeComponent<{
-  color: string; fade?: boolean; title?: string; titleColor?: string; subtitle?: string; subtitleColor?: string;
+  scrollReady?: boolean; fade?: boolean; title?: string; titleColor?: string; subtitle?: string; subtitleColor?: string;
   titleHint?: string; titleEnabled?: boolean; titleWidth?: number;
   contextProgress?: number; contextColor?: string;
 }, { press: Record<string, never> }>(
-  'yuri.chat.headerEdge', { props: ['color', 'fade', 'title', 'titleColor', 'subtitle', 'subtitleColor', 'titleHint', 'titleEnabled', 'titleWidth', 'contextProgress', 'contextColor'], events: ['press'] },
+  'yuri.chat.headerEdge', { props: ['scrollReady', 'fade', 'title', 'titleColor', 'subtitle', 'subtitleColor', 'titleHint', 'titleEnabled', 'titleWidth', 'contextProgress', 'contextColor'], events: ['press'] },
 );
