@@ -78,6 +78,8 @@ Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）
 
 `glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
+OriginOS 会话顶栏和搜索框的融合层在切页时保持挂载。切页期间前景控件使用主题卡片底色，顶栏背景使用原有渐隐保护状态栏。切页结束后控件保留 60% 底色并启用系统顶栏模糊。普通列表滚动不切换这两种状态。
+
 ## 布局
 
 | 路径 | 内容 |

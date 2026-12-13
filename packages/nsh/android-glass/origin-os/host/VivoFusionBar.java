@@ -2,16 +2,12 @@ package com.longbridge.nsh;
 
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.graphics.Color;
 import android.view.View;
 import java.lang.reflect.Method;
 import java.util.Map;
 
 /** Background only. Buttons, text, hit testing and focus remain in the NSH row above it. */
 public final class VivoFusionBar extends View implements NshComponent {
-    private static final Method mask = VivoMaterial.optional("setMaterialMaskAdd",
-            int.class, float.class, int.class, int.class, float.class, int.class, int.class, float.class, int.class);
-    private int tint;
     private final NshComponentContext events;
     private final Method enable, params;
     private final float[] shapes = new float[15];
@@ -45,14 +41,6 @@ public final class VivoFusionBar extends View implements NshComponent {
 
     @Override public void setProp(String name, Object value) {
         switch (name) {
-            case "tint" -> {
-                int next = 0;
-                if (value instanceof String color && color.startsWith("#") && (color.length() == 7 || color.length() == 9)) {
-                    try { next = Color.parseColor(color.substring(0, 7)); }
-                    catch (IllegalArgumentException ignored) { /* use the appearance fallback */ }
-                }
-                if (next != tint) { tint = next; if (active) applyTint(); }
-            }
             case "dark" -> {
                 boolean next = Boolean.TRUE.equals(value);
                 if (next != dark) { dark = next; bind(); }
@@ -80,18 +68,9 @@ public final class VivoFusionBar extends View implements NshComponent {
         active = true;
         try {
             if (!Boolean.TRUE.equals(enable.invoke(this, 1, true, true))) { fallback(); return; }
-            applyTint();
             progress = joined ? 1 : 0;
             updateShapes();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { fallback(); }
-    }
-
-    // A fused row has no NSH fill. Tint the OEM shapes together, leaving the gaps transparent.
-    private void applyTint() {
-        if (mask == null) return;
-        int color = tint != 0 ? tint : (dark ? Color.BLACK : Color.WHITE);
-        try { mask.invoke(this, color, .5f, 0, 0, 0f, 0, 0, 0f, 0); }
-        catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { /* keep the blurred preset */ }
     }
 
     private void animateJoin() {

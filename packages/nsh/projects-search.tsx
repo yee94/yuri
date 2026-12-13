@@ -8,7 +8,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
-import { androidFlatSurface, androidFloatingSurface, androidGlass, androidGlassSelectionFill } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidFusionFill, androidGlass, androidGlassSelectionFill } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
@@ -215,7 +215,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const marked = (v: string) => searchMarks(v, pattern(), markColor());
   const glass = () => platform.os === 'android' && androidGlass();
   const fusion = createGlassFusion();
-  const material = computed(() => fusion.enabled() ? undefined : glass() ? androidFloatingSurface() : platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
+  const material = computed(() => fusion.enabled() ? androidFusionFill() : glass() ? androidFloatingSurface() : platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
   const selectedAction = computed(() => glass() ? androidFloatingSurface(androidGlassSelectionFill()) : undefined);
   const active = () => props.active !== false && lifecycle() === 'active', busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
   const activate = (r: SearchRow) => { if (r.key.startsWith('more:')) { r.select(); return; } if (input().trim()) void recentSearches.record(input()); select(r.select); };
