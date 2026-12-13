@@ -219,6 +219,7 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     return !!v && v.key === key() && (!v.epoch || v.epoch === data()?.snapshot.epoch);
   };
   const startedAt = Date.now();
+  const isDisabled = () => data()?.snapshot.enabled === false || request()?.state === 'disabled';
   cleanup(retainQuestionDelegate(rt));
 
   async function pause(retry = false) {
@@ -226,6 +227,11 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     const current = holds()[id];
     if (claimed() || current?.pausePending || (!retry && current?.pauseFailed)) return;
     const live = request();
+    if (data()?.snapshot.enabled === false || live?.state === 'disabled') {
+      if (id in holds()) patchHold(id, { pausePending: false, pauseFailed: false });
+      if (retry) refreshQuestionDelegate(rt);
+      return;
+    }
     if (isQuestionDelegateLocked(live)) {
       if (retry) refreshQuestionDelegate(rt);
       return;
@@ -235,12 +241,17 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
       { requestID: question().id, sessionID: live?.sessionID || question().sessionID, directory: live?.directory || '' },
       rt,
     );
-    if (id in holds()) patchHold(id, { pausePending: false, ...(result === 'failed' ? { pauseFailed: true } : {}) });
+    if (id in holds()) {
+      patchHold(id, {
+        pausePending: false,
+        ...(result === 'failed' ? { pauseFailed: true } : { pauseFailed: false }),
+      });
+    }
   }
 
   // A pause that found no counting request retries once the Host lists this question as counting.
   const pendingPause = computed(() =>
-    held() && !claimed() && (!request() || request()!.state === 'counting')
+    held() && !claimed() && !isDisabled() && (!request() || request()!.state === 'counting')
       ? `${request()?.requestID ?? ''}:${request()?.state ?? ''}`
       : '',
   );
@@ -268,7 +279,7 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     deadline: () => questionDelegateDeadline(data(), request(), startedAt),
     delayMs: () => data()?.snapshot.delayMs ?? QUESTION_DELEGATE_DELAY_MS,
     busy: () => !!hold()?.pausePending,
-    interaction: () => { if (!claimed() && !held()) void pause(); },
+    interaction: () => { if (!claimed() && !held() && !isDisabled()) void pause(); },
     retry: (retryPause: boolean) => { if (retryPause) void pause(true); else refreshQuestionDelegate(rt); },
     submissionClaimed: () => { claim.set({ key: key(), epoch: data()?.snapshot.epoch }); refreshQuestionDelegate(rt); },
     settled: () => discardHold(key()),

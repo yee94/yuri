@@ -369,4 +369,110 @@ describe('QuestionDelegateStatus desktop reuse & countdown progress bar', () => 
     expect(poolSource).toContain("import { onQuestionDelegateEvent } from './question-delegate-store'");
     expect(poolSource).toContain('runWithHostRuntime(instance, () => onQuestionDelegateEvent(event))');
   });
+
+  it('skips /pause requests and avoids pauseFailed when auto-delegate is disabled', async () => {
+    const fixture = createDelegateFixture({ desktop: true, lifecycleState: 'active' });
+    const calls: Array<{ path: string; method?: string }> = [];
+    const host: FakeRuntime = {
+      id: 'local',
+      connection: () => ({ id: 'local', url: 'http://127.0.0.1:3001', authorizationID: null }),
+      captureHostOperation: () => ({
+        current: () => true,
+        request: async (p: string, method?: string) => {
+          calls.push({ path: p, method });
+          return makeSnapshot({
+            epoch: 'qad-off',
+            revision: 1,
+            enabled: false,
+            requests: [
+              {
+                requestID: 'frm_q1',
+                sessionID: 'ses_1',
+                directory: '/repo',
+                questionCount: 1,
+                state: 'disabled',
+                deadlineAt: null,
+                pauseReason: null,
+                submittedBy: null,
+                resolution: null,
+              },
+            ],
+          });
+        },
+      }),
+    };
+
+    fixture.setRuntime(host);
+    const del = fixture.exports.createQuestionDelegation(() => questionReq);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const callsAfterLoad = calls.length;
+    (del.interaction as () => void)();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(calls.slice(callsAfterLoad).some(c => c.path.includes('/pause'))).toBe(false);
+    expect((del.view as () => unknown)()).toEqual({
+      countdown: false,
+      status: 'chat.questionDelegate.disabled',
+      alert: null,
+      action: null,
+    });
+  });
+
+  it('does not raise pauseFailed when an early /pause race returns outcome disabled', async () => {
+    const fixture = createDelegateFixture({ desktop: true, lifecycleState: 'active' });
+    let resolveInitialLoad!: (value: unknown) => void;
+    // Defer first GET so snapshot is not yet adopted when interaction() fires
+    let getCount = 0;
+    const deferredHost: FakeRuntime = {
+      id: 'local',
+      connection: () => ({ id: 'local', url: 'http://127.0.0.1:3002', authorizationID: null }),
+      captureHostOperation: () => ({
+        current: () => true,
+        request: async (p: string, method?: string) => {
+          if (method === 'POST' && p.endsWith('/pause')) {
+            return {
+              outcome: 'disabled',
+              snapshot: makeSnapshot({
+                epoch: 'qad-race',
+                revision: 2,
+                enabled: false,
+                requests: [],
+              }),
+            };
+          }
+          getCount += 1;
+          if (getCount === 1) {
+            return await new Promise(resolve => {
+              resolveInitialLoad = resolve;
+            });
+          }
+          return makeSnapshot({
+            epoch: 'qad-race',
+            revision: 2,
+            enabled: false,
+            requests: [],
+          });
+        },
+      }),
+    };
+
+    fixture.setRuntime(deferredHost);
+    const del = fixture.exports.createQuestionDelegation(() => questionReq);
+    (del.interaction as () => void)();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    resolveInitialLoad(
+      makeSnapshot({
+        epoch: 'qad-race',
+        revision: 1,
+        enabled: false,
+        requests: [],
+      }),
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const view = (del.view as () => { alert?: string | null; action?: unknown } | null)();
+    expect(view?.alert ?? null).toBeNull();
+    expect(view?.action ?? null).toBeNull();
+  });
 });
