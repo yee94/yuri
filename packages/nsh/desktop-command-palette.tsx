@@ -2828,22 +2828,21 @@ export function DesktopAddProjectDialog() {
     });
   });
 
-  let prevBrowseKeys = '';
+  function highlightDirectory(index: number) {
+    lastRecentClick = null;
+    setState({ selectedRecentPath: '', highlightedIndex: index });
+    const row = browseRows()[index];
+    if (row) browseRowRefs.get(row.key)?.reveal({ vertical: 'nearest', animated: false });
+  }
+
+  // Reset on query/list changes, including async directory loads. Project badges alone don't move selection.
   effect(() => {
-    const rows = browseRows();
-    const keys = rows.map(row => row.key).join('\n');
-    if (keys !== prevBrowseKeys) {
-      prevBrowseKeys = keys;
-      setState('highlightedIndex', defaultBrowseHighlightIndex(rows));
-      return;
-    }
-    const len = rows.length;
-    const current = untracked(() => state.highlightedIndex());
-    if (len === 0 && current !== 0) {
-      setState('highlightedIndex', 0);
-    } else if (len > 0 && current >= len) {
-      setState('highlightedIndex', len - 1);
-    }
+    const c = ctrl();
+    if (!desktopState.addProjectDialogOpen() || !c || !showDirectories()) return;
+    c.visibleEntries();
+    untracked(() => {
+      if (!state.selectedRecentPath()) highlightDirectory(defaultBrowseHighlightIndex(browseRows()));
+    });
   });
 
   const effectiveTargetPath = computed(() => {
@@ -3064,15 +3063,10 @@ export function DesktopAddProjectDialog() {
         if (!c.workspacePaths().includes(picked)) {
           c.toggleWorkspacePath(picked);
         }
-        c.navigate(picked);
       } else {
-        c.navigate(picked);
-        setState({
-          selectedRecentPath: '',
-          showFolders: true,
-          highlightedIndex: defaultBrowseHighlightIndex(browseRows()),
-        });
+        setState({ selectedRecentPath: '', showFolders: true });
       }
+      c.navigate(picked);
     } catch {
       if (c.current()) {
         setDialogError(mapAddProjectError('', 'picker'), 'picker');
@@ -3140,8 +3134,8 @@ export function DesktopAddProjectDialog() {
       }
       return;
     }
+    setState('selectedRecentPath', '');
     c.navigate(currentDir);
-    setState({ selectedRecentPath: '', highlightedIndex: defaultBrowseHighlightIndex(browseRows()) });
   }
 
   function handleRecentPress(repoPath: string) {
@@ -3181,24 +3175,26 @@ export function DesktopAddProjectDialog() {
     if (showDirectories()) {
       const rows = browseRows();
       const next = nextHighlightIndex(state.highlightedIndex(), delta, rows.length);
-      setState('highlightedIndex', next);
-      const target = rows[next];
-      if (target) browseRowRefs.get(target.key)?.reveal({ vertical: 'nearest', animated: false });
+      highlightDirectory(next);
     } else if (showRecent()) {
       const repos = visibleRecentRepos();
       const curIdx = repos.findIndex(r => r.path === state.selectedRecentPath());
-      const nextIdx =
-        curIdx < 0
-          ? delta > 0
-            ? 0
-            : Math.max(0, repos.length - 1)
-          : nextHighlightIndex(curIdx, delta, repos.length);
+      const initial = delta > 0 ? 0 : repos.length - 1;
+      const nextIdx = curIdx < 0 ? initial : nextHighlightIndex(curIdx, delta, repos.length);
       const target = repos[nextIdx];
       if (target) {
         setState('selectedRecentPath', target.path);
         recentRowRefs.get(target.path)?.reveal({ vertical: 'nearest', animated: false });
       }
     }
+  }
+
+  function openBrowseRow(row: DesktopAddProjectBrowseRow) {
+    const c = ctrl();
+    if (!c || isBusy()) return;
+    setState({ dialogError: '', selectedRecentPath: '' });
+    if (row.type === 'up') c.parent();
+    else c.navigate(row.path);
   }
 
   function confirmAddProjectHighlight() {
@@ -3216,16 +3212,7 @@ export function DesktopAddProjectDialog() {
     if (showDirectories()) {
       const row = browseRows()[state.highlightedIndex()];
       if (row) {
-        setState({
-          dialogError: '',
-          selectedRecentPath: '',
-        });
-        if (row.type === 'up') {
-          c.parent();
-        } else {
-          c.navigate(row.path);
-        }
-        setState('highlightedIndex', defaultBrowseHighlightIndex(browseRows()));
+        openBrowseRow(row);
         return;
       }
     }
@@ -3773,12 +3760,8 @@ export function DesktopAddProjectDialog() {
               onChange={e => {
                 const c = ctrl();
                 if (!c) return;
+                setState({ dialogError: '', selectedRecentPath: '' });
                 c.edit(e.value);
-                setState({
-                  dialogError: '',
-                  selectedRecentPath: '',
-                  highlightedIndex: defaultBrowseHighlightIndex(browseRows()),
-                });
               }}
               style={{
                 flex: 1,
@@ -4072,7 +4055,9 @@ export function DesktopAddProjectDialog() {
                 }}
                 hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                 onPress={() => {
-                  setState('showFolders', !state.showFolders());
+                  const expanding = !state.showFolders();
+                  if (expanding) setState('selectedRecentPath', '');
+                  setState('showFolders', expanding);
                 }}
               >
                 <Icon name="folder-open" size={15} color={p().mutedForeground} />
@@ -4170,8 +4155,12 @@ export function DesktopAddProjectDialog() {
                           <View
                             ref={node => {
                               const key = row().key;
-                              if (node) browseRowRefs.set(key, node);
-                              else browseRowRefs.delete(key);
+                              if (!node) {
+                                browseRowRefs.delete(key);
+                                return;
+                              }
+                              browseRowRefs.set(key, node);
+                              if (untracked(active)) node.reveal({ vertical: 'nearest', animated: false });
                             }}
                             onMouseEnter={() => setState('highlightedIndex', idx())}
                             style={{
@@ -4198,20 +4187,7 @@ export function DesktopAddProjectDialog() {
                                 alignItems: 'center',
                                 gap: 8,
                               }}
-                              onPress={() => {
-                                const c = ctrl();
-                                if (!c || isBusy()) return;
-                                setState({
-                                  dialogError: '',
-                                  selectedRecentPath: '',
-                                });
-                                if (row().type === 'up') {
-                                  c.parent();
-                                } else {
-                                  c.navigate(row().path);
-                                }
-                                setState('highlightedIndex', defaultBrowseHighlightIndex(browseRows()));
-                              }}
+                              onPress={() => openBrowseRow(row())}
                             >
                               <Icon
                                 name={row().type === 'up' ? 'arrow-left-s' : 'folder-6'}

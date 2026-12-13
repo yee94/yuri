@@ -398,7 +398,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     expect(paletteSource).not.toMatch(/testID="desktop-add-project-path-input"[\s\S]*?onKeyDown=/);
   });
 
-  it('selects the first matched directory on path input and handles up/down/enter/mod+enter/escape via keymap.bind', () => {
+  it('selects the first matched directory on path input and handles up/down/enter/mod+enter/escape via keymap.bind', async () => {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(path.join(dir, 'desktop-command-palette.tsx'), 'utf8');
     const compiled = ts.transpileModule(source, {
@@ -617,7 +617,13 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       './i18n': { t: (key: string) => key },
       './kit': {
         createActive: () => () => true,
-        createScopeLane: () => ({ lane: () => ({ current: () => true, request: async () => ({}) }), run: async () => undefined }),
+        createScopeLane: () => ({
+          lane: () => ({
+            current: () => true,
+            request: async () => ({ repositories: [{ path: '/recent', branch: 'main' }] }),
+          }),
+          run: async () => undefined,
+        }),
         createStore: <T extends Record<string, unknown>>(initial: T) => {
           const getters = Object.fromEntries(
             Object.entries(initial).map(([k, v]) => [k, rt.signal(v)]),
@@ -737,7 +743,7 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
       expect(row).toBeDefined();
       return row?.props;
     };
-    const isRowHighlighted = (key: string) => {
+    const rowParent = (key: string) => {
       const tree = evalNode(rawTree);
       const findParentOfRow = (node: unknown): Node | undefined => {
         if (!node || typeof node !== 'object') return undefined;
@@ -754,7 +760,10 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
         }
         return findParentOfRow(el.children);
       };
-      const parent = findParentOfRow(tree);
+      return findParentOfRow(tree);
+    };
+    const isRowHighlighted = (key: string) => {
+      const parent = rowParent(key);
       return (parent?.props?.style as { backgroundColor?: string } | undefined)?.backgroundColor === 'ACTIVE_BG';
     };
 
@@ -778,27 +787,14 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/' });
     expect(isRowHighlighted('dir:/Users/alice/alpha')).toBe(true);
 
-    const workspaceParent = (() => {
-      const tree = evalNode(rawTree);
-      const findParent = (node: unknown): Node | undefined => {
-        if (!node || typeof node !== 'object') return undefined;
-        if (Array.isArray(node)) {
-          for (const c of node) {
-            const hit = findParent(c);
-            if (hit) return hit;
-          }
-          return undefined;
-        }
-        const el = node as Node;
-        if (Array.isArray(el.children) && el.children.some(c => (c as Node)?.props?.testID === 'desktop-add-project-row:dir:/Users/alice/workspace')) {
-          return el;
-        }
-        return findParent(el.children);
-      };
-      return findParent(tree)!;
-    })();
+    const workspaceParent = rowParent('dir:/Users/alice/workspace')!;
     const revealSpy = vi.fn();
     (workspaceParent.props.ref as (n: unknown) => void)({ reveal: revealSpy });
+
+    (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/works' });
+    expect(revealSpy).toHaveBeenCalledWith({ vertical: 'nearest', animated: false });
+    (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/' });
+    revealSpy.mockClear();
 
     expect(pressKey('down')).toBe(true);
     expect(isRowHighlighted('dir:/Users/alice/workspace')).toBe(true);
@@ -814,6 +810,22 @@ describe('DesktopAddProjectDialog browse rows, keyboard navigation, and error ma
     expect(isRowHighlighted('browse:up')).toBe(true);
     expect(pressKey('enter')).toBe(true);
     expect(parentSpy).toHaveBeenCalledTimes(1);
+
+    // Recent repositories arrive asynchronously. Expanding folders transfers the active selection.
+    (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(pressKey('down')).toBe(true);
+    expect(isRowHighlighted('dir:/Users/alice/alpha')).toBe(false);
+    expect(isRowHighlighted('dir:/Users/alice/workspace')).toBe(false);
+    const toggle = findByTestID(rawTree, 'desktop-add-project-toggle-folders')!;
+    (toggle.props.onPress as () => void)();
+    expect(isRowHighlighted('dir:/Users/alice/alpha')).toBe(true);
+    navigateSpy.mockClear();
+    expect(pressKey('down')).toBe(true);
+    expect(isRowHighlighted('dir:/Users/alice/workspace')).toBe(true);
+    expect(pressKey('enter')).toBe(true);
+    expect(navigateSpy).toHaveBeenCalledWith('/Users/alice/workspace');
+    expect(addSpy).not.toHaveBeenCalled();
 
     // Unmatched filter falls back to `..` (index 0)
     (pathInput.props.onChange as (e: { value: string }) => void)({ value: '~/nope' });
