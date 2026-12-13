@@ -9,7 +9,7 @@ adb=${ADB:-adb}
 case "$pkg" in com.android.contacts|com.bbk.appstore|com.yee94.yuri.nsh) ;; *) exit 2 ;; esac
 for x in "$start" "$end" "$y"; do case "$x" in ''|*[!0-9]*) exit 2 ;; esac; done
 foreground() {
-    "$adb" shell dumpsys window windows | grep 'mCurrentFocus=' | grep -Fq " $pkg/" || {
+    "$adb" shell dumpsys window | grep 'mCurrentFocus=' | grep -Fq " $pkg/" || {
         echo "Open $pkg at its bottom navigation first" >&2
         exit 1
     }
