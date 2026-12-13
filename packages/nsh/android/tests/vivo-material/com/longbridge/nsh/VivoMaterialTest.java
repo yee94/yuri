@@ -1,0 +1,152 @@
+package com.longbridge.nsh;
+
+import android.os.Build;
+import android.view.View;
+
+final class Decor {
+    VivoGlass vivoGlass;
+    float[] radii = { 24, 24, 24, 24 };
+}
+
+/** Plain JVM checks for VivoMaterial and its binding against android.* test doubles. */
+public final class VivoMaterialTest {
+    private static int checks;
+
+    private static void check(boolean condition, String label) {
+        checks++;
+        if (!condition) throw new AssertionError(label);
+    }
+
+    private static void reset() {
+        Build.BRAND = "vivo";
+        Build.MANUFACTURER = "vivo";
+        Build.MODEL = "V2500";
+        Build.VERSION.SDK_INT = 36;
+        VivoMaterial.resetForTesting();
+    }
+
+    private static View view(int w, int h) {
+        View v = new View();
+        v.width = w;
+        v.height = h;
+        return v;
+    }
+
+    public static void main(String[] args) {
+        reset();
+        check(VivoMaterial.supported(), "vivo phone on Android 16 supported");
+
+        View light = view(200, 100);
+        check(VivoMaterial.apply(light, false, 20f), "light apply succeeds");
+        check(light.calls.size() == 2, "light makes two calls");
+        check(light.calls.get(0).equals("material:409,2"), "light style 409 contentType 2");
+        check(light.calls.get(1).equals("region:200.0x100.0,r=20.0"), "region uses view size");
+
+        View dark = view(200, 100);
+        check(VivoMaterial.apply(dark, true, 20f), "dark apply succeeds");
+        check(dark.calls.get(0).equals("material:411,2"), "dark style 411");
+
+        View big = view(200, 100);
+        VivoMaterial.apply(big, false, 9999f);
+        check(big.calls.get(1).endsWith("r=50.0"), "radius clamped to half of smaller side");
+        View neg = view(200, 100);
+        VivoMaterial.apply(neg, false, -5f);
+        check(neg.calls.get(1).endsWith("r=0.0"), "negative radius clamped to 0");
+        View nan = view(200, 100);
+        VivoMaterial.apply(nan, false, Float.NaN);
+        check(nan.calls.get(1).endsWith("r=0.0"), "NaN radius clamped to 0");
+        View inf = view(200, 100);
+        VivoMaterial.apply(inf, false, Float.POSITIVE_INFINITY);
+        check(inf.calls.get(1).endsWith("r=50.0"), "infinite radius clamped");
+
+        View zero = view(0, 100);
+        check(!VivoMaterial.apply(zero, false, 10f), "zero width rejected");
+        check(zero.calls.isEmpty(), "zero width makes no calls");
+        View noHeight = view(100, 0);
+        check(!VivoMaterial.apply(noHeight, false, 10f) && noHeight.calls.isEmpty(), "zero height rejected");
+        check(!VivoMaterial.apply(null, false, 10f), "null view rejected");
+
+        View rejected = view(200, 100);
+        rejected.materialResult = false;
+        check(!VivoMaterial.apply(rejected, false, 10f), "setMaterial false fails");
+        check(rejected.calls.get(rejected.calls.size() - 1).equals("material:0,2"), "setMaterial failure rolls back");
+        check(rejected.calls.stream().noneMatch(c -> c.startsWith("region:")), "no region after rejected material");
+
+        View throwing = view(200, 100);
+        throwing.regionThrows = true;
+        check(!VivoMaterial.apply(throwing, true, 10f), "region exception fails");
+        check(throwing.calls.get(throwing.calls.size() - 1).equals("material:0,2"), "region failure rolls back");
+
+        View cleared = view(200, 100);
+        VivoMaterial.clear(cleared);
+        check(cleared.calls.size() == 1 && cleared.calls.get(0).equals("material:0,2"), "clear uses style 0 contentType 2");
+        VivoMaterial.clear(null);
+
+        View tablet = view(200, 100);
+        tablet.resources.configuration.smallestScreenWidthDp = 600;
+        check(!VivoMaterial.apply(tablet, false, 10f) && tablet.calls.isEmpty(), "tablet excluded");
+        View phone = view(200, 100);
+        phone.resources.configuration.smallestScreenWidthDp = 599;
+        check(VivoMaterial.apply(phone, false, 10f), "599dp still phone");
+
+        reset();
+        Build.BRAND = "iQOO";
+        VivoMaterial.resetForTesting();
+        check(!VivoMaterial.supported(), "iQOO brand excluded");
+        View iqoo = view(200, 100);
+        check(!VivoMaterial.apply(iqoo, false, 10f) && iqoo.calls.isEmpty(), "iQOO apply is a no-op");
+        VivoMaterial.clear(iqoo);
+        check(iqoo.calls.isEmpty(), "unsupported clear is a no-op");
+
+        reset();
+        Build.MODEL = "iQOO 15";
+        VivoMaterial.resetForTesting();
+        check(!VivoMaterial.supported(), "iQOO model under vivo brand excluded");
+
+        reset();
+        Build.BRAND = "xiaomi";
+        VivoMaterial.resetForTesting();
+        check(!VivoMaterial.supported(), "other brand excluded");
+
+        reset();
+        Build.VERSION.SDK_INT = 35;
+        VivoMaterial.resetForTesting();
+        check(!VivoMaterial.supported(), "Android 15 excluded");
+
+        reset();
+        check(VivoMaterial.supported(), "capability cached positive");
+        Build.BRAND = "xiaomi";
+        check(VivoMaterial.supported(), "result cached, not re-evaluated per call");
+
+        reset();
+        View bar = view(320, 48);
+        Decor decor = new Decor();
+        VivoGlass.update(bar, decor, true, -1);
+        check(!decor.vivoGlass.active && bar.calls.isEmpty(), "wait for attachment");
+        bar.attached = true;
+        bar.attach.onViewAttachedToWindow(bar);
+        check(decor.vivoGlass.active && bar.calls.size() == 2, "activate on attach");
+        for (int i = 0; i < 500; i++) {
+            VivoGlass.update(bar, decor, true, -1);
+            bar.layout.onLayoutChange(bar, 0, i, 320, i + 48, 0, i - 1, 320, i + 47);
+        }
+        check(bar.calls.size() == 2, "scrolling and unchanged styles do not reapply");
+        VivoGlass.update(bar, decor, true, 0xff000000);
+        check(bar.calls.get(2).equals("material:411,2"), "dark app theme");
+        bar.height = 36;
+        bar.layout.onLayoutChange(bar, 0, 0, 320, 36, 0, 0, 320, 48);
+        check(bar.calls.get(5).endsWith("36.0,r=18.0"), "resize refreshes bounds");
+        bar.regionThrows = true;
+        decor.radii[0] = 12;
+        VivoGlass.update(bar, decor, true, 0xff000000);
+        check(!decor.vivoGlass.active, "failed geometry restores fallback");
+        bar.attach.onViewDetachedFromWindow(bar);
+        bar.regionThrows = false;
+        bar.attach.onViewAttachedToWindow(bar);
+        check(decor.vivoGlass.active, "reattach retries");
+        VivoGlass.update(bar, decor, false, -1);
+        check(bar.layout == null && bar.attach == null && decor.vivoGlass == null
+                && bar.calls.get(bar.calls.size() - 1).equals("material:0,2"), "recycling drops material and observers");
+        System.out.println("VivoMaterialTest passed (" + checks + " checks)");
+    }
+}

@@ -5,6 +5,10 @@ on:
     tags: ['nsh-native/v*']
   workflow_dispatch:
     inputs:
+      android_preview:
+        description: Publish a standalone Android beta from its android-beta/v tag without OTA
+        type: boolean
+        default: false
       version:
         description: NSH release version for a replacement TestFlight build
         required: true
@@ -39,7 +43,7 @@ jobs:
     concurrency:
       group: nsh-native-beta-testflight
       queue: max
-    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios
+    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios && !inputs.android_preview
     runs-on: xcode-27
     timeout-minutes: 90
     outputs:
@@ -162,7 +166,7 @@ jobs:
           done
 
   android:
-    if: inputs.release_tag && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    if: (inputs.release_tag || inputs.android_preview) && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
@@ -175,6 +179,11 @@ jobs:
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
     steps:
+      - name: Validate standalone Android beta tag
+        if: inputs.android_preview
+        run: |
+          [[ "$YURI_NSH_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/android-beta/v$YURI_NSH_RELEASE_VERSION"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
@@ -208,7 +217,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          : "${KEYSTORE:?}" "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          : "${KEYSTORE:?}"
+          if [[ '${{ inputs.android_preview }}' == true ]]; then
+            unset YURI_NSH_OTA_BASE YURI_NSH_OTA_MANIFEST_KEY YURI_NSH_OTA_PACKAGE_ROOT
+          else
+            : "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          fi
           export NSH_ANDROID_KEYSTORE
           NSH_ANDROID_KEYSTORE=$(mktemp "$RUNNER_TEMP/nsh-android-key.XXXXXX")
           trap 'rm -f "$NSH_ANDROID_KEYSTORE"' EXIT
@@ -234,10 +248,20 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Upload NSH APK to the matching GitHub Release
+        if: "!inputs.android_preview"
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"*.apk --clobber
+      - name: Publish standalone Android prerelease
+        if: inputs.android_preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
+            --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · vivo 玻璃体验版" \
+            --notes "Android 独立测试版（构建 $YURI_NSH_RELEASE_BUILD）。vivo 手机请下载 arm64 APK。支持的设备尝试使用系统玻璃材质，其他设备沿用原样式。此包不接收 OTA 更新。" \
+            "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"*.apk
 
   distribute:
     needs: upload

@@ -95,7 +95,7 @@ function videoStageGlassStyle(radius: number): ViewStyle {
         }
     : {
         borderRadius: radius,
-        glassEffect: 'none',
+        glassEffect: 'regular',
         backdropFilter: 'none',
         backgroundColor: 'rgba(26, 28, 36, 0.94)',
         borderWidth: 0.75,

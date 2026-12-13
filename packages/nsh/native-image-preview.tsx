@@ -263,7 +263,7 @@ function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 
         }
     : {
         borderRadius: radius,
-        glassEffect: 'none',
+        glassEffect: 'regular',
         backdropFilter: 'none',
         backgroundColor: variant === 'regular' ? 'rgba(24, 26, 34, 0.92)' : 'rgba(20, 22, 28, 0.86)',
         borderWidth: 0.75,

@@ -301,7 +301,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
   return {
     height: 44, borderRadius: 22, paddingHorizontal: 14, gap: 8, borderWidth: 0.5,
     backgroundColor: platform.os === 'android' ? palette.androidSearchFill : palette.searchFill, borderColor: palette.searchBorder,
-    ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, ...(platform.os === 'macos' && !hasMacGlass() ? {} : { backdropFilter: 'blur(20px) saturate(180%)' }),
+    ...(platform.os === 'android' ? { glassEffect: 'regular' as const } : { borderCurve: 'continuous' as const, ...(platform.os === 'macos' && !hasMacGlass() ? {} : { backdropFilter: 'blur(20px) saturate(180%)' }),
       boxShadow: dark ? 'inset 0 1px 0 rgba(255, 255, 255, 0.14)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 14px -4px rgba(0, 0, 0, 0.06)' }),
     ...(focused ? { outlineColor: token('ring'), outlineWidth: 2 } : {}),
   };

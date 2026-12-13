@@ -42,12 +42,12 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** The quiet Android surface: an opaque fill and the theme's own faint hairline, nothing else. */
+/** Android keeps the full fallback paint until the host accepts the native material and its region. */
 export function androidFlatSurface(fill?: string): ViewStyle {
   return platform.os !== 'android' ? {} : {
     backgroundColor: fill ?? token('card'), borderWidth: 0.5,
     borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`,
-    glassEffect: 'none', backdropFilter: 'none',
+    glassEffect: 'regular', backdropFilter: 'none',
   };
 }
 

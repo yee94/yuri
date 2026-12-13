@@ -11,7 +11,7 @@ import { decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDes
 // The row over the keyboard carries the keys a phone keyboard lacks; Backspace and Return come from the keyboard itself.
 const accessoryKeys = [{ key: 'Escape', label: 'esc' }, { key: 'Tab', label: 'tab' }, { key: 'ArrowLeft', label: '←' }, { key: 'ArrowDown', label: '↓' }, { key: 'ArrowUp', label: '↑' }, { key: 'ArrowRight', label: '→' }] as const;
 const white = '#FFFFFF', barMargin = 8, barButtonStyle = { width: 38, height: 38 }, accessoryHeight = 48, textChunk = 1024;
-const barSurface: ViewStyle = platform.os === 'android' ? { backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.14)' } : { glassEffect: 'regular', backdropFilter: 'blur(20px)' };
+const barSurface: ViewStyle = platform.os === 'android' ? { glassEffect: 'regular', backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.14)' } : { glassEffect: 'regular', backdropFilter: 'blur(20px)' };
 
 const BarButton = (props: { testID: string; label: string; disabled?: boolean; selected?: boolean; style?: ViewStyle; onPress: () => void; children: JSX.Element }) =>
   <Button testID={props.testID} class="rounded-full items-center justify-center" style={{ ...barButtonStyle, ...props.style }} disabled={props.disabled} selected={props.selected} accessibilityLabel={props.label} onPress={props.onPress}>{props.children}</Button>;
