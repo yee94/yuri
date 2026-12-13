@@ -1006,6 +1006,34 @@ describe('native projects authority', () => {
     expect(controller.sessions()[0]?.title).toBe('AI 摘要标题');
     expect(textMotionModel.readSessionTitleGeneration(controller.sessions()[0]?.metadata)).toEqual({ active: false, expiresAt: 0 });
   });
+  it.each([200, 215, undefined])('keeps a running task below its drop target through activity updates (start %s)', async start => {
+    const run = (at?: number) => {
+      work = { ...emptySessionWork, authoritative: true, running: new Set(['run']), executing: new Set(['run']), executionStartedAt: new Map(at === undefined ? [] : [['run', at]]) };
+    };
+    run(start);
+    const controller = module.createProjectsController(() => true, true);
+    const update = (updated: number) => app.sessions.set([
+      { id: 'run', title: 'Running', directory: '/repo', updated },
+      { id: 'other', title: 'Other', directory: '/repo', updated: 100 },
+    ]);
+    update(210);
+    handle = (_, method, body) => {
+      const input = body as { order: string[]; activity: Record<string, number> };
+      return method === 'POST' ? { revision: 1, sessionOrderByScope: { __tasks__: input.order }, sessionOrderActivityByScope: { __tasks__: input.activity } }
+        : { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+    };
+    const ids = () => module.orderedProjectSessions(controller.sessions(), '__tasks__', controller.order(), [], controller.taskActivity).map(r => r.id);
+    await controller.reorder('__tasks__', 'run', 'other', ['run', 'other']);
+    expect(ids()).toEqual(['other', 'run']);
+    update(220);
+    expect(ids()).toEqual(['other', 'run']);
+    work = { ...emptySessionWork, authoritative: true };
+    effects.forEach(effect => effect());
+    expect(ids()).toEqual(['run', 'other']);
+    run(300);
+    update(310);
+    expect(ids()).toEqual(['run', 'other']);
+  });
   it('persists __tasks__ reorder, applies optimistic order with rollback on failure, and syncs live on yuri:session-order-changed', async () => {
     const controller = module.createProjectsController();
     app.sessions.set([

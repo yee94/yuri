@@ -134,7 +134,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
 | `blocking.tsx` / `blocking-card.tsx` / `permission-card.tsx` / `permission-model.ts` | `QuestionCard` 与 `PermissionCard` 共用的双层托盘、顶栏、内层分组卡、细分隔线、可展开内联输入行与 `GlassButton` 胶囊底栏原语（`blocking-card.tsx`）；原生权限确认卡（工具徽章、按工具分流的命令/Diff/代码/请求预览与备注草稿）、条件表单、输入校验和答案提交 |
 | `Icon.tsx` | 将现有 Yuri 图标路径绘制为 NSH 原生 SVG 图片 |
-| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和选择面板以主题实底回退。启用原生动效时，底栏第一个子视图是忽略触摸的选中底板，`GlassMotion` 负责横拖跟手和外壳回弹，松手才切换页面。iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
+| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和选择面板以主题实底回退。启用原生动效时，底栏第一个子视图是选中底板，支持 `glassSlider` 时最后一个子视图是同尺寸透镜，两者都忽略触摸。`GlassMotion` 负责横拖和外壳回弹，`OriginSlider` 共用帧回调驱动透镜，松手才切换页面。iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
 | `state.ts` | 按 Host 与页面生命周期隔离的服务端快照、聊天同步、发送与重试 |
 | `notification-root-core.ts` / `notification-global-admission.ts` | 保留 APNs 原控制器的设置、live admission 与 launch 恢复；失败分别按 settings、live eventID、launch receipt 所有，成功只清自身失败。后台配置和投递失败留在控制器状态内，通知设置中的主动操作使用 Toast |
 | `notification-core.ts` | Host 未保存 `nativeNotificationsEnabled` 时默认开启。应用在前台收到已连接 Host 的开启配置后，若系统尚未询问，会自动发起系统授权。已有开关值、系统授权决定和各事件的通知配置继续生效。 |
@@ -268,7 +268,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - 首页、Bot、计划和设置的一级页共用 `OuterHeader`。标题、操作区、正文起点和滚动折叠消费与移动 WebView 共用的 `packages/ui/src/mobile/mobileTabHeaderGeometry.ts`。NSH 在顶部安全区下方绘制同一条顶栏，滚动视口延伸到顶栏之后。Bot 的引导随列表滚动，计划的筛选随任务或历史滚动。计划切换任务和历史时，各自恢复本身的折叠进度。
-- 助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像。没有可用 Bot 时显示默认图标。iOS 将头像设为系统 `UITabBarItem` 的原色图像，Android 使用 NSH `Image`。Android 底栏选中时用当前主题的 `primary.base` 填充实心图标或头像主体，取消选中后恢复线框图标或头像原色。
+- 助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像。没有可用 Bot 时显示默认图标。iOS 将头像设为系统 `UITabBarItem` 的原色图像，Android 使用 NSH `Image`。头像始终保留原色。Android 底栏的普通图标（含助理默认图标）选中时用当前主题的 `primary.base` 填充，取消选中后恢复线框。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
 - 已确认有父会话的子 Agent 在设备偏好未知或禁止向子 Agent 发消息时，以本地化只读提示及历史执行身份替换整个输入区。只读提示独立于输入栏折叠和键盘避让，实际高度沿用 transcript 的底部占位；切换到只读会关闭输入附属控件，保留原草稿。允许向子 Agent 发消息时恢复正常输入区。
 - `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。运行状态按原始事件序号或时间拒绝旧帧。活跃集合尚未确认时，项目页也用同一生命周期事件更新已有运行标记。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。
@@ -299,6 +299,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 界面不显示“加载中”类文字。读取期间保留已有内容或留空，需要时只用无文字的转圈；`common.loading` 只用于这些转圈和控件的无障碍标签。Projects 首页与助理目录的 `refreshing` 只由用户真实下拉驱动（各自 `pullRefreshing`），后台/定时刷新不触发原生 RefreshControl 撑开内容；下拉松手后的原生菊花保留，刷新结束（或页面退役）即复位。
 - 四个首页 Tab 首次访问时挂载，随后切换只隐藏容器并隔离无障碍树。项目/工作树展开状态、目录显示条数、助理与设置搜索、计划筛选与当前历史分页随页面保留。`active` 由所选 Tab 和导航顶层共同控制，隐藏会退役 page-operation。连接 ID、URL 或授权身份变化时重建四个页面。
 - 首页和会话切换器的任务列表消费同一连接的 session-index、置顶顺序、live running/待处理请求和未读状态，并跟踪索引头成员与可选 `time.settled`。运行中成员在 `sessionWork` 权威时由事件驱动；页面自己的回退列表在权威期间同步为它的 `executing`，前台恢复或重连暂失权威时回退到最后一次权威结果，不会回到页面首次读取的 `/api/session/active` 快照，已完成的任务不会重新显示为运行中。普通项目目录分页不会把尾部旧会话变成活跃任务。任务按当前展示页的项目按需查轻量 Git 状态，保留已确认的分支直到新的权威结果；Worktree 行优先使用自己的分支元数据。未置顶任务优先显示待处理请求，其余按活动时间倒序，未读只影响标记和筛选。滚动进入视口的列表末尾自动展开下一页，关闭任务视图不再派生卡片。
+- 移动端活跃任务拖排时，排序基线取会话活动时间与当前运行起点中的较晚值。同一轮运行的进度更新保留手动顺序，本地与混排列表共用该规则。缺少运行起点时，在连续观察到运行期间保留顺序。运行结束后恢复按实际活动时间判断是否置前。
 - 外层任务状态由前台 Host 的单一 `sessionWork` owner 核验。完成事件立即更新运行成员。已有运行任务时，索引版本通知会合并触发一次权威回读，通知也缺失时按 15 秒间隔核验；会话读 `/api/session/active`，Shell 只核验已显示运行的目录。回读失败保留状态，成功的空结果清除已结束的工作。空闲和退到后台时取消定期核验，回读不刷新对话内容。
 - 任务卡的运行状态由实时会话、后代和 Shell 决定。会话自身优先使用 Host 的 `session.execution.started` 事件时间，其次复用 WebView 远程任务的会话索引时间。只有后代或 Shell 在运行时，使用当前活跃工作中最早的可用 Host 时间。Host 没有起点时，显示客户端首次确认持续运行后的时长下限（`≥`），实时状态结束后清除该下限。会话覆盖任务页或同一 Host 的应用切后台时保留最近已知状态与起点。后台退役读写和事件租约，回前台用新租约重新确认状态，成功的空快照移除对应的运行标记。切换 Host 或重新授权会清理保留状态。定时器仅在任务页可交互且应用在前台时运行，恢复后从原起点按实际时间计算，到达下一秒或分钟时更新同一个文本节点。
 - 项目首页「置顶」仅展示手动置顶的会话，列表为空时隐藏。运行中和未读状态在会话行显示，置顶区的计数和拖排范围按置顶成员计算。
@@ -342,7 +343,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。发送飞入期间，对话内头像保留已绘制帧，延后新的头像动画采样，落地或取消后从原动画状态继续。
 - Bot 目录与对话使用新版 Web 的 Telegram Web K 原始线稿（共享 `ui/src/assets/assistant-wallpaper`，附原始 LICENSE）；原生以固定504×1036pt tile 和两层主题 tint/gradient mask 绘制，图层不接收触摸。整张壁纸的合成 opacity 固定为6%，mask 只负责渐变方向；Android/iOS 都保持淡线背景，不能仅依赖 mask 的 alpha 限制花纹强度。Home 在 safe-area 和 TabBar 外的页面根承载一次，独立 AssistantHome 可自带壁纸；不随列表滚动，也不新增请求、动画 clock 或 scroll writer。目录置顶居中，普通卡片20pt圆角、无边框，深色使用背景混6%白、浅色混3%黑与轻阴影；名称和最新消息各单行省略，沿 Web 移除右侧相对时间。
 - iOS 各级页面通过 `navigation-page.tsx` 和 `ChatBackButton.swift` 将返回按钮固定在所属导航栈根视图的安全区左上方。推入、点击返回、侧滑及取消侧滑时，按钮只在原位淡入淡出。NavStack 继续处理手势，各页的返回回调、确认和拦截规则继续生效。普通会话的按钮随滚动顶栏收起。Bot 页隐藏 UIKit 导航栏，避免覆盖可点击的头像和名称。
-- iOS 普通会话和新会话的导航栏在常规、紧凑及滚动边缘状态下均透明、无分割线。`ChatHeaderEdge.swift` 在消息和控件之间叠加原生模糊与主题渐隐，模糊在渐隐层下沿再延伸 10pt 后消失。开启“降低透明度”时仅保留主题渐隐。普通会话的玻璃标题胶囊按页面中线布局，文字两侧预留对称空间，圆环放在右侧留白中。长标题单行省略，胶囊随顶栏一起收起。
+- iOS 普通会话和新会话的导航栏在常规、紧凑及滚动边缘状态下均透明、无分割线，不铺主题色或整条材质背景。iOS 26 起，`ChatHeaderEdge.swift` 将导航栏关联到页面滚动视图的可视顶部，明确使用 `.soft` 渐进模糊。消息列表延迟挂载或重建时由 `scrollReady` 通知重新关联，离页时解除关联。旧系统保留透明顶栏。普通会话的玻璃标题胶囊按页面中线布局，文字两侧预留对称空间，圆环放在右侧留白中。长标题单行省略，胶囊随顶栏一起收起。收起时 `ChatHeaderCollapse.swift` 仅在窗口顶部安全区内为状态栏叠加轻薄模糊，到安全区下沿完全透明。展开时该层移出屏幕。
 - iOS 远程桌面使用页面的 NSH 返回项。连接历史、全屏 HTML、模型档位、Changes diff 和文件浏览子视图使用 NSH 导航栏的 UIKit 返回项，点击仍交给各自的导航或预览清理流程。Android 保留页内按钮作为降级路径。
 - Bot 对话使用固定单行的 NSH `Input`，iOS 由 `UITextField` 提供输入、选区及键盘。iOS 26 的附件圆钮和输入框平时分开，按住时玻璃材质高亮并分别放大，由 `UIGlassContainerEffect` 随间距收窄产生粘连。松手或取消后高亮淡出，两块玻璃回弹分开。减少动态效果时保持静止。UIKit 被动观察触摸，编辑和附件菜单继续由 NSH `Input` 和 `MenuButton` 处理。已选附件在上方预览，键盘发送键沿用 Bot 草稿与发送流程。
 - Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。iOS 和 Android 的头像均从顶部安全区向下留 8 个布局单位。顶栏沿用移动 Web 的半透明主题渐隐，从顶部 95% 不透明度渐变到名称下方的全透明。iOS 和 Android 的页内返回按钮与头像居中对齐。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。

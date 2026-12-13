@@ -1,4 +1,4 @@
-import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
+import { colorScheme, computed, effect, host, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -65,6 +65,7 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
   const measured = signal(0);
   const slotWidth = () => (measured() - 2 * bar.padding) / props.items.length;
   const showPlate = () => enabled() && androidGlassMotion() && slotWidth() > 0 && props.selectedIndex >= 0 && props.selectedIndex < props.items.length;
+  const plateStyle = () => ({ position: 'absolute' as const, pointerEvents: 'none' as const, top: bar.padding, left: bar.padding + props.selectedIndex * slotWidth(), width: slotWidth(), height: bar.tabHeight, borderRadius: bar.tabHeight / 2 });
   const cancel = () => {
     if (dragging) suppressUntil = performance.now() + 80;
     blocked = true;
@@ -95,10 +96,10 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
         cancel();
         if (next !== props.selectedIndex) props.onChange(next);
       }}>
-      <If when={showPlate()}><View accessible={false} style={{ position: 'absolute', pointerEvents: 'none', top: bar.padding, left: bar.padding + props.selectedIndex * slotWidth(), width: slotWidth(), height: bar.tabHeight, borderRadius: bar.tabHeight / 2, backgroundColor: token('accent') }} /></If>
+      <If when={showPlate()}><View accessible={false} style={{ ...plateStyle(), backgroundColor: token('accent') }} /></If>
       {props.items.map((item, index) => {
         const highlighted = () => props.selectedIndex === index;
-        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor(), highlighted() ? selectedColor() : undefined)) : undefined);
+        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
         return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
           activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
@@ -109,6 +110,7 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
           <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: highlighted() ? '600' : '500', color: highlighted() ? token('foreground') : `color-mix(in srgb, ${token('foreground')} 55%, transparent)`, numberOfLines: 1 }}>{item.title}</Text>
         </Button>;
       })}
+      <If when={showPlate() && host.params?.glassSlider === true}><View accessible={false} style={plateStyle()} /></If>
     </View>
     <If when={!!props.trailing}>{() => props.trailing}</If>
   </View>;

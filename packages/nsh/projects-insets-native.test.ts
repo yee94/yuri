@@ -7,6 +7,7 @@ import { expect, test } from 'vitest';
 import ts from 'typescript';
 import { outerHeaderHeight } from './outer-header-core';
 import { withProjectsNativeFixture } from './tests/projects-native-runner.js';
+import { stageIsolatedNshRoot } from './tests/isolated-nsh-fixture.mjs';
 
 test('actual Home Projects Tab gives ProjectsHome full width', () => {
   const root = path.dirname(fileURLToPath(import.meta.url));
@@ -14,34 +15,42 @@ test('actual Home Projects Tab gives ProjectsHome full width', () => {
   const ast = ts.createSourceFile('application.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const surface = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'ProjectsHomeSurface')!;
   const home = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'ConnectedHomeTabs')!;
-  let tab: ts.JsxElement | undefined;
+  let tab: ts.JsxElement | undefined, shell: ts.JsxElement | undefined;
   const visit = (node: ts.Node) => {
+    if (ts.isJsxElement(node) && node.openingElement.getText(ast).includes('paddingLeft: safeArea().left')) shell = node;
     if (ts.isJsxElement(node) && node.openingElement.tagName.getText(ast) === 'View' && node.openingElement.getText(ast).includes('display: shown(0)')) tab = node;
     ts.forEachChild(node, visit);
   };
-  visit(home); expect(tab).toBeDefined();
+  visit(home); expect(tab).toBeDefined(); expect(shell).toBeDefined();
+  const setup = (home as ts.FunctionDeclaration).body!.statements.filter(s => ts.isVariableStatement(s) && /^const (mounted|edgeToEdge|topInset) =/.test(s.getText(ast)));
   const inset = 62;
   const headerHeight = Math.round(outerHeaderHeight(inset));
   withProjectsNativeFixture(root, 'home', (fixture: { directory: string; entry: string; host: string }) => {
-    writeFileSync(path.join(fixture.directory, fixture.entry), `
+    const staged = stageIsolatedNshRoot(root, fixture.directory);
+    mkdirSync(path.join(staged, 'tests'));
+    writeFileSync(path.join(staged, 'tests/projects-fixture-admission.ts'), readFileSync(path.join(root, 'tests/projects-fixture-admission.ts')));
+    writeFileSync(path.join(staged, 'nsh.json'), readFileSync(path.join(fixture.directory, 'nsh.json')));
+    writeFileSync(path.join(staged, fixture.entry), `
 import { mount, signal, Text, View } from 'nsh';
-import { ProjectsHome } from ${JSON.stringify(path.join(root, 'projects'))};
-import { ProjectsHomeSheet } from ${JSON.stringify(path.join(root, 'projects-home-sheet'))};
-import { app } from ${JSON.stringify(path.join(root, 'state'))};
-import { projectsFixtureAdmission } from ${JSON.stringify(path.join(root, 'tests/projects-fixture-admission'))};
+import { ProjectsHome } from './projects';
+import { ProjectsHomeSheet } from './projects-home-sheet';
+import { app } from './state';
+import { projectsFixtureAdmission } from './tests/projects-fixture-admission';
 const noop = () => {};
 const openChat = noop, GuiAppsButton = noop;
 const projectsNavigation = { onOpenChat: noop, onOpenProject: noop, onOpenFiles: noop, onOpenChanges: noop, onAddProject: noop, onEditProject: noop };
 const nav = { routes: () => [{}], push: noop };
 const props = { bottomInset: 0 }, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
-const topInset = () => ${inset};
+const platform = { os: 'android' }, androidGlass = () => true, safeArea = () => ({ top: ${inset}, left: 0, right: 0 });
+const visited = () => 1;
+${setup.map(s => s.getText(ast)).join('\n')}
 ${surface.getText(ast)}
 function Fixture() {
   const admission = projectsFixtureAdmission(() => app.projects.set([{ id: 'p', name: 'Home entry geometry', path: '/repo' }]));
-  return <View class="flex-1 flex-col"><If when={admission.ready()}>${tab!.getText(ast)}</If></View>;
+  return ${shell!.openingElement.getText(ast)}<If when={admission.ready()}>${tab!.getText(ast)}</If></View>;
 }
 mount(Fixture);`);
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000, input: `
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host, '--trace'], { cwd: staged, encoding: 'utf8', timeout: 45000, input: `
 await app.waitFor("id:projects-menu-p");
 await app.setViewport(402, 874);
 expect(app.layout("id:projects-home-scroll").y).toBe(0);

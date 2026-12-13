@@ -137,9 +137,9 @@ function orderSnapshot(payload: unknown): OrderSnapshot {
   if (!Number.isSafeInteger(v.revision) || Number(v.revision) < 0 || !v.sessionOrderByScope || !v.sessionOrderActivityByScope || typeof v.sessionOrderByScope !== 'object' || typeof v.sessionOrderActivityByScope !== 'object' || Array.isArray(v.sessionOrderByScope) || Array.isArray(v.sessionOrderActivityByScope) || !Object.values(orders).every(ids => Array.isArray(ids) && ids.every(id => typeof id === 'string')) || !Object.values(activity).every(e => e && typeof e === 'object' && !Array.isArray(e) && Object.values(e).every(t => typeof t === 'number' && Number.isFinite(t)))) throw new Error('Invalid session order snapshot');
   return v as OrderSnapshot;
 }
-export function orderedProjectSessions(rows: ProjectSession[], scope: string, snapshot: OrderSnapshot | null, pinned: string[]): ProjectSession[] {
+export function orderedProjectSessions(rows: ProjectSession[], scope: string, snapshot: OrderSnapshot | null, pinned: string[], taskActivity: (row: ProjectSession) => number = projectSessionActivity): ProjectSession[] {
   const saved = snapshot?.sessionOrderByScope[scope], baseAct = snapshot?.sessionOrderActivityByScope[scope], act = (r: ProjectSession) => projectSessionActivity(r), pinSet = new Set(pinned);
-  if (scope === TASK_SESSION_ORDER_SCOPE) return orderTaskSessions(rows, snapshot, act);
+  if (scope === TASK_SESSION_ORDER_SCOPE) return orderTaskSessions(rows, snapshot, taskActivity);
   const natural = [...rows].sort((a, b) => scope === PINNED_SESSION_ORDER_SCOPE ? (b.created ?? 0) - (a.created ?? 0) : Number(pinSet.has(b.id)) - Number(pinSet.has(a.id)) || act(b) - act(a));
   if (!saved?.length) return natural;
   const ranks = new Map(saved.map((id, i) => [id, i])), base = [...natural].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
@@ -330,12 +330,31 @@ export function createProjectsController(active: () => boolean = () => true, tra
   };
 
   async function loadOrder() { const lane = ops.capture(), val = orderSnapshot(await lane.request('/api/session-folders/order')); if (alive && lane.current() && (!order() || val.revision >= order()!.revision)) order.set(val); }
+  const executingTasks = computed(() => new Set([...running(), ...sessionWork().executing]));
+  const taskStartedAt = (r: ProjectSession): number | undefined => {
+    const w = sessionWork(), start = w.executionStartedAt.get(r.id);
+    if (start !== undefined) return start;
+    if (executingTasks().has(r.id)) {
+      const b = buckets()[r.directory];
+      const indexed = b?.indexed?.has(r.id) ? b.indexedRunStarts?.get(r.id) : readRemoteTaskRunStartedAt(r);
+      if (indexed != null) return indexed;
+    }
+    return w.runStartedAt.get(r.id);
+  };
+  const taskActivity = (row: ProjectSession, snapshot = order()) => {
+    const activity = projectSessionActivity(row), baseline = snapshot?.sessionOrderActivityByScope[TASK_SESSION_ORDER_SCOPE]?.[row.id];
+    if (baseline === undefined || activity <= baseline) return activity;
+    // Progress within a run already covered by the drop must not promote the row again.
+    const start = taskStartedAt(row);
+    const sameRun = start === undefined ? taskRunObservedAt().has(row.id) : start <= baseline;
+    return sameRun ? baseline : activity;
+  };
   const reorder = (scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string) =>
     activeID === overID ? Promise.resolve() : withPending(`order:${scopeKey}`, async (req, valid) => {
       const resolveRows = (snap: OrderSnapshot | null) => {
         if (projectID) return orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, snap, pins());
         if (scopeKey === PINNED_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => pinSet.has(r.id)), scopeKey, snap, pins()); }
-        if (scopeKey === TASK_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => !pinSet.has(r.id) && !r.archived), scopeKey, snap, pins()); }
+        if (scopeKey === TASK_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => !pinSet.has(r.id) && !r.archived), scopeKey, snap, pins(), r => taskActivity(r, snap)); }
         const norm = normalizePath(scopeKey);
         return orderedProjectSessions(sessions().filter(r => normalizePath(r.directory) === norm), norm, snap, pins());
       };
@@ -349,7 +368,8 @@ export function createProjectsController(active: () => boolean = () => true, tra
         const seen = new Set(ids), hidden: string[] = [];
         for (const id of snap?.sessionOrderByScope[scopeKey] ?? []) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
         for (const id of rowIds) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
-        const activity = Object.fromEntries(rows.map((r, i) => [rowIds[i]!, r.activity ?? sessionActivityAt(r)]));
+        const activity = Object.fromEntries(rows.map((r, i) => [rowIds[i]!, scopeKey === TASK_SESSION_ORDER_SCOPE
+          ? Math.max(projectSessionActivity(r), taskStartedAt(r) ?? 0) : r.activity ?? sessionActivityAt(r)]));
         return { order: [...ids, ...hidden], activity };
       };
       const confirmedBefore = order(), initialRows = resolveRows(confirmedBefore), initial = buildOrder(confirmedBefore, initialRows);
@@ -801,7 +821,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree,
     loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention,
     markViewed: (id: string) => { if (current()) projectsAttention.markSessionViewed(attentionKey(), id); }, markUnread: (id: string) => { if (current()) projectsAttention.markSessionUnread(attentionKey(), id); },
-    notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, searchResults: () => searchResults().filter(r => !deletedIDs().has(r.id)),
+    notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, taskStartedAt, taskActivity, searchResults: () => searchResults().filter(r => !deletedIDs().has(r.id)),
     searchMore, searching, current, captureWorktreeOperation: () => ops.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search,
     cancelSearch: () => { searchRev++; searchCursor = null; searchTerm = ''; searching.set(false); }, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose,
   };
@@ -1146,7 +1166,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const byAct = (a: ProjectSession, b: ProjectSession) => projectSessionActivity(b) - projectSessionActivity(a);
     const activeNatural = active.sort((a, b) => Number(pendingReqs.has(b.id)) - Number(pendingReqs.has(a.id)) || byAct(a, b));
     const orderedActive = filter === 'active'
-      ? orderedProjectSessions(activeNatural, TASK_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet])
+      ? orderedProjectSessions(activeNatural, TASK_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet], controller.taskActivity)
       : activeNatural;
     return displayRows = filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
       : [...orderedProjectSessions(pinnedRows, PINNED_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet]), ...orderedActive];
@@ -1161,7 +1181,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
     if (filter !== 'active') return combined;
     const pinnedPart = combined.filter(i => i.pinned), activePart = combined.filter(i => !i.pinned);
-    const rankedActive = orderTaskSessions(activePart.map(i => ({ ...i, updated: i.activity })), controller.order(), i => i.activity);
+    const rankedActive = orderTaskSessions(activePart.map(i => ({ ...i, updated: i.activity })), controller.order(), i => i.local ? controller.taskActivity(i.local) : i.activity);
     return [...pinnedPart, ...rankedActive];
   });
   const display = computed(() => taskRows().slice(0, windowLimit())), visible = computed(() => display().flatMap(i => i.local ? [i.local] : []));
@@ -1194,10 +1214,10 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const branch = checkout ? linkedBranch ?? checkout.branch ?? undefined : cand && cand !== 'HEAD' && cand !== project?.name ? cand : undefined;
     return [key, { project: project?.name || t('sessions.sidebar.task.unassigned'), projectIcon: project?.icon, projectColor: project?.color, projectMark: project, branch, branchState: branch || checkout || (project && !rootPath) ? null : !project || status?.isGitRepository === false ? 'no-git' as const : 'loading' as const, pathLabel: project && status?.isGitRepository === false && !branch ? project.path.replace(/\/+$/, '') || '/' : undefined, multiPath: !!project && getWorkspacePaths(project).length > 1 }];
   })));
-  const live = computed(() => new Set([...controller.running(), ...sessionWork().running])), executing = computed(() => new Set([...controller.running(), ...sessionWork().executing]));
+  const live = computed(() => new Set([...controller.running(), ...sessionWork().running]));
   const pins = computed(() => new Set(controller.pins())), current = () => taskLane.current() && controller.current(), isArchived = () => props.filter === 'archived';
   const isUnread = (r: ProjectSession) => (controller.attention().unseenBySession[r.id] ?? 0) > 0, blocking = (r: ProjectSession) => readProjectsBlocking(controller.attention().blockingByDirectory, r.directory, r.id);
-  const taskStartedAt = (r: ProjectSession): number | undefined => { const w = sessionWork(), ls = w.executionStartedAt.get(r.id); if (ls !== undefined) return ls; if (executing().has(r.id)) { const b = controller.buckets()[r.directory], idx = b?.indexed?.has(r.id) ? b.indexedRunStarts?.get(r.id) : readRemoteTaskRunStartedAt(r); if (idx != null) return idx; } return w.runStartedAt.get(r.id); };
+  const taskStartedAt = controller.taskStartedAt;
   function taskActions(row: ProjectSession): TaskRailAction[] {
     const actions: TaskRailAction[] = [], pending = controller.pending(), running = live().has(row.id), pinned = pins().has(row.id), unread = isUnread(row);
     if (!row.parentID && !running) actions.push({ id: 'read', icon: unread ? 'mail-open' : 'mail', label: unread ? 'sessions.sidebar.session.swipe.markRead' : 'sessions.sidebar.session.swipe.markUnread', accessibilityLabel: unread ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread' });
@@ -1435,7 +1455,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const iconMaterial = computed(() => ({ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon }));
 
   return <View class="flex-1 bg-background">
-    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={16} opacity={.55} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
+    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={18} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
     <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={e => { scroll.onScroll(e); headerCollapse.onScroll(e); taskViewport.onScroll?.(e); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pull.refreshing()} onRefresh={pull.trigger}>
       <View style={{ maxWidth: ui.homeView() === 'projects' ? 452 : undefined, width: '100%', alignSelf: 'center' }}>
         <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>

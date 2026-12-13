@@ -685,7 +685,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
         return () => { set.delete(fn); };
       } },
       platform: { os: 'ios' }, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), windowSize: () => ({ width: 390, height: 844 }),
-      View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', List: 'List', Clipboard: { writeText: vi.fn() },
+      View: 'View', Text: 'Text', Button: 'Button', Scroll: 'Scroll', Image: 'Image', Canvas: 'Canvas', List: 'List', Clipboard: { writeText: vi.fn() },
     },
     './kit': {
       createActive: (active: () => boolean = () => true, requireLifecycle = true) => {
@@ -847,11 +847,24 @@ test('binary save tracks only its own lease, clears on cancel and allows retry',
     press();
     const listeners = f.eventListeners.get('resources.progress')!;
     expect(listeners.size).toBe(1);
-    const progress = (lease: string) => listeners.forEach(fn => fn({ lease, received: 160, total: 400 }));
+    const progress = (lease: string, received = 160) => listeners.forEach(fn => fn({ lease, received, total: 400 }));
+    const draw = tree().find(n => n.type === 'Canvas')!.props.draw as (context: unknown) => void;
+    const sweep = () => {
+      const arcs: number[] = [];
+      draw({ beginPath() {}, stroke() {}, arc(_x: number, _y: number, _r: number, start: number, end: number) { arcs.push(end - start); } });
+      return arcs;
+    };
     progress('other');
     expect(tree().some(n => n.children.includes('40%'))).toBe(false);
+    expect(sweep()).toEqual([2 * Math.PI, Math.PI / 2]);
+    progress('apk', 0);
+    expect(sweep()).toEqual([2 * Math.PI]);
     progress('apk');
     expect(tree().some(n => n.children.includes('40%'))).toBe(true);
+    progress('apk', 200);
+    expect(sweep()).toEqual([2 * Math.PI, Math.PI]);
+    progress('apk', 400);
+    expect(sweep()).toEqual([2 * Math.PI, 2 * Math.PI]);
     finish({ completed: false }); await flush();
     expect(listeners.size).toBe(0);
     expect(tree().some(n => n.props.testID === 'resource-binary-progress')).toBe(false);

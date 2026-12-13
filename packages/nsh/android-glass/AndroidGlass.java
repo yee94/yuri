@@ -37,6 +37,10 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         return null;
     }
 
+    public static boolean supportsSlider(Provider provider) {
+        return provider == Provider.ORIGIN_OS && OriginSlider.supported();
+    }
+
     final Provider provider;
     private final Decor decor;
     private boolean dark;
@@ -101,7 +105,7 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         if (width == w && height == h && radius == r) return;
         if (motion != null) { motion.detach(); motion = null; }
         boolean applied = provider.apply(view, dark, r, motionFlags == 8);
-        if (applied && (motionFlags & 4) != 0) motion = GlassMotion.attach(view, (motionFlags & 8) != 0);
+        if (applied && (motionFlags & 4) != 0) motion = GlassMotion.attach(view, (motionFlags & 8) != 0, provider);
         width = applied ? w : 0;
         height = applied ? h : 0;
         radius = r;

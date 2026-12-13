@@ -2,6 +2,7 @@ package com.longbridge.nsh;
 
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Color;
 import android.graphics.RectF;
 import android.os.Build;
 import android.view.View;
@@ -23,6 +24,7 @@ final class VivoMaterial {
     private static Method setMaterialRegion;
     private static Method blurRadius, refraction, iteration, clearMaterial;
     private static Method materialAlpha, innerLight, highLight;
+    static Method customize;
 
     private VivoMaterial() {}
 
@@ -60,6 +62,23 @@ final class VivoMaterial {
 
     static boolean applyHeader(View view) {
         return resolve() && !isTablet(view) && OriginHeader.apply(view, setMaterial, setMaterialRegion);
+    }
+
+    static boolean beginSlider(View view) {
+        if (!resolve() || !view.isHardwareAccelerated()) return false;
+        int w = view.getWidth(), h = view.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        try {
+            // OriginUI SliderMaterialStrategy uses CUSTOM, not the navigation shell preset.
+            if (Boolean.TRUE.equals(setMaterial.invoke(view, 0, CONTENT_TYPE))
+                    && !Boolean.FALSE.equals(setMaterialRegion.invoke(view, new RectF(0, 0, w, h), Math.min(w, h) * .5f))) {
+                customize.invoke(view, 0f, 0f, 0, 0f, 1, 0, 0f, 1, 0, 0f, 0, 1f, 0);
+                applyOptional(innerLight, view, Color.WHITE, .79f, .79f, -2f, 9f, 4, .32f);
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { /* retain the selection block */ }
+        clear(view);
+        return false;
     }
 
     static Method optional(String name, Class<?>... types) {
@@ -117,6 +136,9 @@ final class VivoMaterial {
                 refraction = View.class.getMethod("setGlassEffectCustomized", float.class, float.class);
                 iteration = View.class.getMethod("chooseMaterialBlurIteration", int.class);
                 materialAlpha = optional("setMaterialAlpha", float.class);
+                customize = optional("setMaterialCustomized", float.class, float.class,
+                        int.class, float.class, int.class, int.class, float.class, int.class,
+                        int.class, float.class, int.class, float.class, int.class);
                 innerLight = optional("setGlassEffectInnerStrokeLight", int.class, float.class, float.class,
                         float.class, float.class, int.class, float.class);
                 highLight = optional("setGlassEffectHighInnerStrokeLight", float.class, float.class, float.class, int.class);

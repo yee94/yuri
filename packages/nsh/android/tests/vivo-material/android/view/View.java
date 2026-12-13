@@ -18,6 +18,14 @@ public class View {
     public boolean attached;
     public View parent;
     public float tx, sx = 1, sy = 1;
+    public float opacity = 1, lens, dispersion;
+    public boolean rejectLens;
+    public void setAlpha(float value) { opacity = value; }
+    public void setGlassEffectLensRefraction(float value) {
+        if (rejectLens) throw new UnsupportedOperationException();
+        lens = value;
+    }
+    public void setGlassEffectDispersion(float value) { dispersion = value; }
     public View getParent() { return parent; }
     public boolean isShown() { return attached; }
     public void setTranslationX(float x) { tx = x; }

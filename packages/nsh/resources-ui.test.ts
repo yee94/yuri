@@ -2,6 +2,32 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { expect, test } from 'vitest';
+test('binary download updates the ring and percentage without relaying out the preview', () => {
+  const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resources-test-app.tsx', '--web-host', 'tests/resources-host.js'], {
+    cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
+    input: `
+      await app.waitFor('text:build.apk');
+      await app.press('text:build.apk');
+      await app.waitFor('id:resource-save');
+      await app.press('id:resource-save');
+      await app.waitFor('id:resource-binary-progress');
+      const send = percent => app.host.send('resources.progress', { lease: 'apk', percent });
+      await send(0);
+      const before = app.workCounts();
+      for (const percent of [1, 9, 10, 50, 99, 100]) {
+        await send(percent);
+        expect(app.texts()).toContain(percent + '%');
+      }
+      expect(app.workCounts().layouts - before.layouts).toBe(0);
+      const after = app.workCounts();
+      await send(100);
+      expect(app.workCounts().ops).toBe(after.ops);
+    `,
+  });
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('native resources navigate directories and render source and Markdown', () => {
   const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'resources-test-app.tsx', '--web-host', 'tests/resources-host.js'], {
     cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', timeout: 60_000,
