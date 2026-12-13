@@ -1,24 +1,24 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.3-beta.14",
+  "version": "0.4.3-beta.15",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.3-beta.14/Yuri-0.4.3-beta.14-mac-arm64.tar.gz",
-      "sha256": "b759eed51c13539c0aef342e05d816e406514c59fc2c99f45c58a41ecb7b59d7",
-      "size": 70760367
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.3-beta.15/Yuri-0.4.3-beta.15-mac-arm64.tar.gz",
+      "sha256": "c37308d8793a5151a92a300a2732d8ca91099617b5fcfd202e6f8db233b90f7c",
+      "size": 70765602
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.3-beta.14/Yuri-0.4.3-beta.14-win-x64.zip",
-      "sha256": "413a34e0d207ae0ca4a1567b09c950dde45a504b30d247a437d7e08c8513e51b",
-      "size": 94100017
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.3-beta.15/Yuri-0.4.3-beta.15-win-x64.zip",
+      "sha256": "18f5b5958bf4602fcadeeb8ef79f0d14a54d4b49f7db879215234fd6aa38311f",
+      "size": 94103957
     }
   },
   "package": {
-    "version": "0.4.3-beta.14",
-    "build": 1209,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/40/bundles/yuri-nsh-desktop-beta-1209.nshpkg",
-    "sha256": "3e63d9a9672ef53130acae5e6acf27426f58e03b9d40a6e21d74ae1c76d386f9",
-    "size": 24556907,
+    "version": "0.4.3-beta.15",
+    "build": 1210,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/40/bundles/yuri-nsh-desktop-beta-1210.nshpkg",
+    "sha256": "85cd31d15a9c7b55f147a6cab4e823b6076df270a8e58b5efb81a36e3c61621c",
+    "size": 24578818,
     "minRuntime": "0.9.0"
   }
 }
