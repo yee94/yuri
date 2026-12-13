@@ -44,31 +44,30 @@ export function ChatHeaderTitle(props: { title: string; subtitle?: string; conte
 }
 
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; fusion?: ReturnType<typeof createVivoFusion>; detailsOpen?: boolean; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; fusion?: ReturnType<typeof createVivoFusion>; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android', layout = android ? androidChatHeaderLayout : chatHeaderLayout;
-  const menuOpen = signal(false), grouped = () => props.fusion?.enabled() === true;
+  const grouped = () => props.fusion?.enabled() === true;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
   const fadeHeight = () => top() + layout.contentHeight + HEADER_FADE_LENGTH;
   const progress = () => props.chrome?.dock ?? 0, noTouch = () => progress() > 0;
   return <View testID="chat-header-root" class={android ? 'shrink-0' : 'shrink-0 bg-background'} onTouchStartCapture={props.outsideTouch?.onTouchStartCapture} onTouchMoveCapture={props.outsideTouch?.onTouchMoveCapture} onTouchEndCapture={props.outsideTouch?.onTouchEndCapture} onTouchCancelCapture={props.outsideTouch?.onTouchCancelCapture} accessibilityElementsHidden={android && noTouch()} style={{ paddingTop: top(), paddingHorizontal: Math.max(layout.edge, safeArea().left, safeArea().right), pointerEvents: android && noTouch() ? 'none' : 'box-none', ...(android ? { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2, opacity: 1 - progress(), transform: progress() > 0 ? [{ translateY: -fadeHeight() * progress() }] : undefined, transitionProperty: 'opacity, transform', transitionDuration: reduceMotion() ? 0 : 180, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } : {}) }}>
     <If when={android}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', ...headerFadeStyle(fadeHeight(), safeArea().top) }} /></If>
-    <View testID="chat-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>
+    <View testID="chat-header-row" {...(grouped() ? props.fusion?.touch : {})} class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>
       <If when={grouped()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: (layout.contentHeight - layout.button) / 2, height: layout.button, pointerEvents: 'none' }}>
-        <VivoFusionPlate fusion={props.fusion!} joined={!!props.detailsOpen || menuOpen()} titleWidth={chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right)} />
+        <VivoFusionPlate fusion={props.fusion!} titleWidth={chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right)} />
       </View></If>
       <View class="items-start justify-center" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderBack grouped={grouped()} onPress={props.onBack} /></View>
       <View class="flex-1 min-w-0 items-center justify-center" style={{ pointerEvents: 'box-none' }}>{props.title}</View>
-      <View class="items-end justify-center shrink-0" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderActions grouped={grouped()} onMenuChange={open => menuOpen.set(open)} target={props.target} current={props.current} autoRead={props.autoRead} onOptions={props.onOptions} /></View>
+      <View class="items-end justify-center shrink-0" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderActions grouped={grouped()} target={props.target} current={props.current} autoRead={props.autoRead} onOptions={props.onOptions} /></View>
     </View>
   </View>;
 }
 
-export function ChatHeaderActions(props: { native?: boolean; grouped?: boolean; onMenuChange?: (open: boolean) => void; target: ChatTarget; current: () => boolean; autoRead?: HeaderAutoRead; onError?: (error: unknown) => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function ChatHeaderActions(props: { native?: boolean; grouped?: boolean; target: ChatTarget; current: () => boolean; autoRead?: HeaderAutoRead; onError?: (error: unknown) => void; onOptions: (option: ChatHeaderOption) => void }) {
   const menu = signal(false), systemMenu = platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0, android = platform.os === 'android';
   const current = () => props.current() && lifecycle() === 'active';
-  const setMenu = (open: boolean) => { menu.set(open); props.onMenuChange?.(open); };
-  effect(() => { if (!current()) setMenu(false); });
-  const select = (option: ChatHeaderOption) => { if (!current()) return; setMenu(false); if (option === 'auto-read') { if (props.autoRead?.available) props.autoRead.onToggle(); } else props.onOptions(option); };
+  effect(() => { if (!current()) menu.set(false); });
+  const select = (option: ChatHeaderOption) => { if (!current()) return; menu.set(false); if (option === 'auto-read') { if (props.autoRead?.available) props.autoRead.onToggle(); } else props.onOptions(option); };
   const workspaceItems = () => ([
     { id: 'new-session', label: t('mobile.menu.newSession'), icon: 'chat-new', symbol: 'bubble.left.and.bubble.right' },
     { id: 'files', label: t('mobile.menu.files'), icon: 'file-text', symbol: 'doc.text' },
@@ -85,7 +84,7 @@ export function ChatHeaderActions(props: { native?: boolean; grouped?: boolean; 
   const rowStyle = () => ({ height: 46, ...(android && mobilePressTransition('row')) });
   return <View class="flex-row items-center shrink-0" style={{ height: size() }}>
     {systemMenu ? <MenuButton testID="chat-header-options" class={buttonClass()} style={buttonSize()} disabled={!current()} accessibilityLabel={t('mobile.menu.titleAria')} items={workspaceItems().map(i => ({ id: i.id, label: i.label, icon: i.symbol, ...('checked' in i ? { checked: i.checked, disabled: i.disabled } : {}) }))} onSelect={({ id }) => { const i = workspaceItems().find(o => o.id === id); if (i && current() && !('disabled' in i && i.disabled)) { chatPressFeedback(); select(i.id); } }}><Icon name="more-2" size={20} /></MenuButton> :
-    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={e => props.onError?.(e)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass={android ? 'rounded-2xl' : 'bg-card rounded-2xl border border-border'} popupStyle={{ width: 220, ...(android ? androidMenuSurface() : { backdropFilter: 'blur(20px)' }) }} onOpenChange={e => { if (current()) setMenu(e.open); }} trigger={onPress => <Button onPress={() => { if (current()) { chatPressFeedback(); onPress?.(); } }} disabled={!current()} testID="chat-header-options" class={buttonClass()} style={buttonSize()} activeStyle={android ? mobilePressActiveStyle('icon') : undefined} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
+    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={e => props.onError?.(e)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass={android ? 'rounded-2xl' : 'bg-card rounded-2xl border border-border'} popupStyle={{ width: 220, ...(android ? androidMenuSurface() : { backdropFilter: 'blur(20px)' }) }} onOpenChange={e => { if (current()) menu.set(e.open); }} trigger={onPress => <Button onPress={() => { if (current()) { chatPressFeedback(); onPress?.(); } }} disabled={!current()} testID="chat-header-options" class={buttonClass()} style={buttonSize()} activeStyle={android ? mobilePressActiveStyle('icon') : undefined} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
       <Each of={workspaceItems()} key={i => i.id}>{(item, idx) => {
         const disabled = () => item().id === 'auto-read' && !props.autoRead?.available, selected = () => item().id === 'auto-read' && props.autoRead?.preferred, press = () => { if (!disabled()) { chatPressFeedback(); select(item().id); } };
         const rowClass = 'px-4 flex-row items-center gap-3 disabled:opacity-60' + (android ? '' : ' active:bg-accent') + (idx() === 0 ? '' : ' border-t border-border/30');

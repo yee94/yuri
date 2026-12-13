@@ -50,7 +50,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`scripts/android/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`VivoGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。
 
-`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。搜索框和返回键仅在焦点切换时短暂融合。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `VivoComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。深色材质可选调用系统透明度和内沿光照接口，降低底板与边缘亮度。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `VivoComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 ## 布局
 

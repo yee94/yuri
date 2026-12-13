@@ -31,6 +31,14 @@ public class View {
     public boolean materialResult = true;
     public boolean regionThrows;
     public boolean iterationThrows;
+    public boolean alphaThrows;
+    public float alpha = 1, edge = 1, highlight = 1;
+    public void setMaterialAlpha(float value) {
+        if (alphaThrows) throw new IllegalStateException("alpha");
+        alpha = value;
+    }
+    public void setGlassEffectInnerStrokeLight(int color, float strength, float rotation, float left, float right, int width, float saturation) { edge = strength; }
+    public void setGlassEffectHighInnerStrokeLight(float strength, float rotation, float length, int width) { highlight = strength; }
     public final List<String> calls = new ArrayList<>();
 
     public int getWidth() { return width; }

@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { effect, platform, signal, Text, View } from 'nsh';
+import { effect, platform, reduceMotion, signal, Text, View } from 'nsh';
 import { Button, MenuButton, Popover } from 'nsh/base';
 import { Icon } from './Icon';
 import { chatPressFeedback } from './chat-haptics';
@@ -16,10 +16,12 @@ export function NativeComposerAttachmentMenu(props: { testID: string; disabled: 
     return <MenuButton testID={props.testID} disabled={props.disabled} class={props.glass ? 'size-11 shrink-0 rounded-full items-center justify-center disabled:opacity-40' : buttonClass()} style={props.glass && props.glass !== 'grouped' ? { ...nativeComposerSurface, borderRadius: 22 } : undefined} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} items={choices.map(c => ({ id: c.id, icon: c.icon, label: t(c.label) }))} onSelect={({ id }) => { if (!props.disabled && (id === 'images' || id === 'files')) { chatPressFeedback(); props.onSelect(id); } }}><Icon name="attachment-2" size={props.iconSize ?? 20} /></MenuButton>;
   }
   const open = signal(false);
+  const animate = () => platform.os === 'android' && vivoGlass() && !reduceMotion();
   effect(() => { if (props.disabled) open.set(false); });
   return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8}
     popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : platform.desktop ? 'min-w-44 max-w-64 p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
-    popupStyle={platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(12) : undefined}
+    popupStyle={animate() ? { ...androidMenuSurface(), transformOrigin: 'bottom left', transitionProperty: 'opacity, transform', transitionDuration: open() ? 210 : 140, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } : platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(12) : undefined}
+    popupStartingClass={animate() ? 'opacity-0 scale-75' : undefined} popupEndingClass={animate() ? 'opacity-0 scale-90' : undefined}
     onOpenChange={e => { if (e.open && !props.disabled) chatPressFeedback(); open.set(e.open && !props.disabled); }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }} class={buttonClass()}
       style={props.glass === 'standalone' && vivoGlass() ? { ...androidFloatingSurface(), width: 44, height: 44 } : undefined}

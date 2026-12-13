@@ -8,7 +8,7 @@ final class VivoFusionGeometry {
         boolean header = titleWidth > 0;
         float gap = header ? (width - titleWidth) / 2 - height : searchGap;
         if (height <= 0 || gap < 0 || width <= height * 2 + gap) return -1;
-        float reach = Math.min(gap, height * .45f) * progress;
+        float reach = Math.min(gap, height) * progress;
         rect(out, 0, 0, height + reach / 2, height);
         float edge = height + gap - reach / 2;
         rect(out, 5, edge, header ? width - edge : width, height);

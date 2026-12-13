@@ -55,6 +55,11 @@ public final class VivoMaterialTest {
         View dark = view(200, 100);
         check(VivoMaterial.apply(dark, true, 20f), "dark apply succeeds");
         check(dark.calls.get(0).equals("material:411,1"), "dark style 411");
+        check(light.alpha == 1 && light.edge == 1 && light.highlight == 1, "light preset unchanged");
+        check(dark.alpha == .65f && dark.edge == .12f && dark.highlight == 0, "subdued dark material");
+        View partial = view(200, 100);
+        partial.alphaThrows = true;
+        check(VivoMaterial.apply(partial, true, 20f) && partial.edge == .12f && !partial.calls.contains("clear"), "optional alpha failure preserves glass and edge control");
 
         View big = view(200, 100);
         VivoMaterial.apply(big, false, 9999f);

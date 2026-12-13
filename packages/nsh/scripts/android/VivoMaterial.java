@@ -22,6 +22,7 @@ final class VivoMaterial {
     private static Method setMaterial;
     private static Method setMaterialRegion;
     private static Method blurRadius, refraction, iteration, clearMaterial;
+    private static Method materialAlpha, innerLight, highLight;
 
     private VivoMaterial() {}
 
@@ -42,6 +43,12 @@ final class VivoMaterial {
                 blurRadius.invoke(v, 0.001f);
                 refraction.invoke(v, 140f, 60f);
                 iteration.invoke(v, 4);
+                if (dark) {
+                    // Dim only the OEM surface. View alpha would also fade labels and icons.
+                    applyOptional(materialAlpha, v, 0.65f);
+                    applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.12f, 0f, 1f, 1f, 1, 1f);
+                    applyOptional(highLight, v, 0f, 0f, 1f, 1);
+                }
                 return true;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
@@ -49,6 +56,17 @@ final class VivoMaterial {
         }
         clear(v);
         return false;
+    }
+
+    private static Method optional(String name, Class<?>... types) {
+        try { return View.class.getMethod(name, types); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return null; }
+    }
+
+    private static void applyOptional(Method method, View view, Object... args) {
+        if (method == null) return;
+        try { method.invoke(view, args); }
+        catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { /* retain the system preset */ }
     }
 
     static void clear(View v) {
@@ -94,6 +112,10 @@ final class VivoMaterial {
                 blurRadius = View.class.getMethod("setMaterialBlurRadius", float.class);
                 refraction = View.class.getMethod("setGlassEffectCustomized", float.class, float.class);
                 iteration = View.class.getMethod("chooseMaterialBlurIteration", int.class);
+                materialAlpha = optional("setMaterialAlpha", float.class);
+                innerLight = optional("setGlassEffectInnerStrokeLight", int.class, float.class, float.class,
+                        float.class, float.class, int.class, float.class);
+                highLight = optional("setGlassEffectHighInnerStrokeLight", float.class, float.class, float.class, int.class);
                 setMaterial = material;
                 setMaterialRegion = region;
                 return true;
