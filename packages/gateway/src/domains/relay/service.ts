@@ -14,6 +14,7 @@ export const DEFAULT_RELAY_URL = 'wss://relay.useyuri.top/ws';
 export const RELAY_HOST_UNAVAILABLE_MESSAGE =
   'Relay host is not available in development or test mode';
 const CLAIM_WATCH_INTERVAL_MS = 30_000;
+const REPLACEMENT_SYNC_WINDOW_MS = 3000;
 
 /** Dev instances share the data dir with the installed app and must never take over its relay. */
 export const isRelayHostRuntime = (config: Pick<GatewayConfigData, 'runtime' | 'devMode'>): boolean =>
@@ -51,6 +52,28 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
   const identity = createRelayIdentityLoader(settings, engine);
   const lock = createRelayHostLock(path.join(config.dataDir, 'relay-host.lock'));
   const clients = new Map<string, ReturnType<typeof startRelayHostClient>>();
+  // Different proxy paths can terminate at the same single-control Relay. Require
+  // reciprocal 4001 closes paired with a fresh sync, never just a matching hostname.
+  const replacedBy = new Map<string, { url: string; syncedAt: number }>();
+  const shouldStandBy = (url: string, replacedAt: number | null, previousSync: number | null) => {
+    const peer = replacedBy.get(url)?.url;
+    if (peer && replacedBy.get(peer)?.url === url && clients.get(peer)?.syncedAt() != null) return true;
+    if (replacedAt === null) return false;
+    const hostname = new URL(url).hostname;
+    for (const [other, client] of clients) {
+      const synced = client.syncedAt();
+      if (other === url || synced === null || Math.abs(synced - replacedAt) > REPLACEMENT_SYNC_WINDOW_MS) continue;
+      if (new URL(other).hostname !== hostname) continue;
+      replacedBy.set(url, { url: other, syncedAt: synced });
+      const reverse = replacedBy.get(other);
+      if (reverse?.url !== url) return false;
+      if (reverse.syncedAt === previousSync) return true;
+      replacedBy.delete(other);
+      return false;
+    }
+    replacedBy.delete(url);
+    return false;
+  };
   let standbyError: string | null = null;
   let watch: ReturnType<typeof setInterval> | null = null;
   const allowed = isRelayHostRuntime(config);
@@ -77,6 +100,8 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
   const stopClient = (url: string) => {
     clients.get(url)?.stop();
     clients.delete(url);
+    replacedBy.delete(url);
+    for (const [other, winner] of replacedBy) if (winner.url === url) replacedBy.delete(other);
   };
 
   // Bumped by stop(), so a start still awaiting the identity cannot revive a stopped host.
@@ -135,7 +160,13 @@ export function createRelayHostService(config: GatewayConfigData, engine: Native
           identity: relayIdentity,
           getLocalPort: options.getLocalPort ?? (() => config.port),
           authorizeRequest: auth.authorizeRelayRequest,
-          onStatus: () => {},
+          shouldStandBy: (replacedAt, previousSync) => shouldStandBy(relayUrl, replacedAt, previousSync),
+          onStatus: (status) => {
+            if (status.state === 'connected') return;
+            for (const [other, winner] of replacedBy) {
+              if (winner.url === relayUrl) clients.get(other)?.resume(status.state === 'disabled');
+            }
+          },
           dial: options.dial,
           fetch: options.fetch,
         }),

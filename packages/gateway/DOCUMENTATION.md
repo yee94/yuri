@@ -123,6 +123,10 @@ Unread snapshots require the global revision to be at least as high as every ses
 
 Scheduled session completion and failure use `notifyOnScheduledTasks` (`metadata.yuri.scheduledTask.taskID` or the legacy `[Scheduled] ` title prefix). Questions and permissions keep their own switches. Desktop assistant turns with the `scheduled_<assistantID>_` prefix use the same task switch. Other assistant turns use `notifyOnAssistants`. Both honor `nativeNotificationsEnabled`.
 
+### Relay control ownership
+
+Each configured endpoint starts independently. Two same-host URLs can proxy the same Relay, where a second control for one server ID evicts connected clients. The Gateway puts one URL in `standby` only after reciprocal `4001` replacements coincide with the other URL's initial `sync` in both directions. The standby retries if the active control goes away, giving it the first chance to recover. Removing an endpoint clears its pairing with the other control. This coordination is local to the running service and preserves saved URLs and device credentials. Failed control dials back off from 3 to 60 seconds and reset after 30 seconds of synchronized service.
+
 ### iOS notifications and Live Activities
 
 When Private Relay is enabled in Host settings, the Host derives the Push Relay HTTPS origin (or loopback HTTP) from the paired Relay URL automatically. Set `YURI_PUSH_RELAY_URL` only when overriding it with a separate Push Relay. Set `YURI_PUSH_APNS_ENV=sandbox` for development-signed apps; the default is `production` for TestFlight and App Store builds. The Push Relay owns the APNs key and allowed app bundle IDs, and the Host signs requests with its existing Relay signing identity.

@@ -2,8 +2,6 @@ import { signal, computed, component } from 'eficy';
 import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
 import {
   ArrowUpDown,
-  Columns2,
-  RectangleVertical,
   Cpu,
   HardDrive,
   Gauge,
@@ -15,15 +13,14 @@ import {
   MinusCircle,
 } from 'https://esm.sh/lucide-react@0.468.0?external=react';
 
-type Lang = 'zh' | 'en';
-type LayoutMode = 'poster' | 'wide';
-type SortKey = 'idleCpu' | 'idleRam' | 'n5' | 'n10' | 'turnP95' | 'n20Peak' | 'postGc' | 'tti' | 'procsMax';
+type SortKey = 'idleCpu' | 'idleRam' | 'n5' | 'n10' | 'turnP95' | 'n20Peak' | 'postGc' | 'tti' | 'procsMax' | 'dmgBytes';
 
 interface AdeRecord {
   id: string;
   name: string;
   shortName: string;
   version: string;
+  dmgBytes: number;
   winner?: boolean;
   fullConcurrent: boolean;
   color: string;
@@ -60,6 +57,7 @@ interface AdeRecord {
 const ADES: AdeRecord[] = [
   {
     id: 'yuri-nsh',
+    dmgBytes: 51832086,
     name: 'Yuri (NSH)',
     shortName: 'Yuri NSH',
     version: '0.1.0 · NSH + Rust',
@@ -96,6 +94,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 'paseo',
+    dmgBytes: 204650318,
     name: 'Paseo',
     shortName: 'Paseo',
     version: '0.20.2 / 0.17.4',
@@ -129,6 +128,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 'codex',
+    dmgBytes: 556761952,
     name: 'Codex',
     shortName: 'Codex',
     version: '26.1201.41126',
@@ -162,6 +162,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 'yuri-electron',
+    dmgBytes: 290266234,
     name: 'Yuri (Electron)',
     shortName: 'Yuri Electron',
     version: '0.4.0-beta.30',
@@ -195,6 +196,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 'cursor',
+    dmgBytes: 188093521,
     name: 'Cursor',
     shortName: 'Cursor',
     version: '3.33.38',
@@ -228,6 +230,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 't3',
+    dmgBytes: 261412566,
     name: 'T3 Code',
     shortName: 'T3 Code',
     version: '0.1.14-nightly',
@@ -261,6 +264,7 @@ const ADES: AdeRecord[] = [
   },
   {
     id: 'dsh',
+    dmgBytes: 286438493,
     name: 'DeepSeek Harness',
     shortName: 'DS Harness',
     version: '0.2.2-rc.1',
@@ -295,9 +299,13 @@ const ADES: AdeRecord[] = [
 ];
 
 const YURI = ADES[0];
+// Official Apple Silicon downloads, matching the 2026-12-13 snapshot in site/build.mjs.
+const byDmg = [...ADES].sort((a, b) => a.dmgBytes - b.dmgBytes);
+const maxDmgBytes = byDmg[byDmg.length - 1].dmgBytes;
+const electronDmgBytes = ADES.find((ade) => ade.id === 'yuri-electron')!.dmgBytes;
+const dmgReduction = Math.round(100 * (1 - YURI.dmgBytes / electronDmgBytes));
+const fmtDmg = (bytes: number) => `${Math.round(bytes / 1048576)} MB`;
 
-const lang = signal<Lang>('zh');
-const layout = signal<LayoutMode>('poster');
 const focusedAdeId = signal<string | null>(null);
 const sortBy = signal<SortKey>('n20Peak');
 const sortAsc = signal<boolean>(true);
@@ -330,6 +338,7 @@ const sortedTableRows = computed(() => {
   const dir = sortAsc.value ? 1 : -1;
   const extract = (r: AdeRecord): number | null => {
     switch (key) {
+      case 'dmgBytes': return r.dmgBytes;
       case 'idleCpu': return r.idleCpu;
       case 'idleRam': return r.idleRam;
       case 'n5': return r.n5Wall;
@@ -549,61 +558,6 @@ const STYLES = `
 .nf-shell * {
   box-sizing: border-box;
 }
-.nf-controls {
-  max-width: 760px;
-  margin: 0 auto 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  transition: max-width 0.25s ease;
-}
-.nf-controls.is-wide {
-  max-width: 1060px;
-}
-.nf-controls-note {
-  font-size: 12px;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.nf-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--emerald);
-  box-shadow: 0 0 10px rgba(74, 222, 128, 0.7);
-}
-.nf-ctrl-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.nf-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.03);
-  color: var(--ink-soft);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.16s ease;
-}
-.nf-btn:hover {
-  color: var(--ink);
-  border-color: rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.06);
-}
-.nf-btn.is-active {
-  color: #f4fcf7;
-  border-color: rgba(74, 222, 128, 0.45);
-  background: rgba(74, 222, 128, 0.12);
-}
 
 /* Main Vertical Long-Form Poster Canvas */
 .nf-poster {
@@ -615,10 +569,6 @@ const STYLES = `
   border-radius: 22px;
   overflow: hidden;
   box-shadow: 0 24px 80px rgba(0, 0, 0, 0.55);
-  transition: max-width 0.25s ease;
-}
-.nf-poster.is-wide {
-  max-width: 1060px;
 }
 .nf-glow {
   position: absolute;
@@ -691,29 +641,6 @@ const STYLES = `
 }
 
 /* Hero */
-.nf-hero-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-.nf-eyebrow {
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--mint);
-}
-.nf-env-pill {
-  font-size: 11.5px;
-  color: var(--muted);
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.025);
-  font-variant-numeric: tabular-nums;
-}
 .nf-title {
   margin: 0;
   font-size: clamp(34px, 5vw, 48px);
@@ -1360,9 +1287,6 @@ const STYLES = `
   .nf-shell {
     padding: 0 0 32px;
   }
-  .nf-controls {
-    padding: 12px 14px 0;
-  }
   .nf-poster {
     border-radius: 0;
     border-left: 0;
@@ -1392,8 +1316,7 @@ const STYLES = `
 `;
 
 const App = component(() => {
-  const isZh = lang.value === 'zh';
-  const isWide = layout.value === 'wide';
+  const isZh = true;
   const focused = focusedAdeId.value;
   const tableRows = sortedTableRows.value;
 
@@ -1404,6 +1327,7 @@ const App = component(() => {
   const byAnatomy = [...ADES].sort((a, b) => a.n20Mean - b.n20Mean);
 
   const sortCols: { key: SortKey; zh: string; en: string }[] = [
+    { key: 'dmgBytes', zh: 'DMG 大小', en: 'DMG size' },
     { key: 'tti', zh: '冷启动', en: 'Cold TTI' },
     { key: 'idleCpu', zh: '空载 CPU', en: 'Idle CPU' },
     { key: 'idleRam', zh: '空载内存', en: 'Idle RAM' },
@@ -1419,52 +1343,12 @@ const App = component(() => {
     <main className="nf-shell">
       <style>{STYLES}</style>
 
-      {/* Lightweight top control bar (outside poster canvas for clean cropping) */}
-      <div className={`nf-controls${isWide ? ' is-wide' : ''}`}>
-        <div className="nf-controls-note">
-          <span className="nf-dot" />
-          <span>{isZh ? '长图版 · 7 款桌面 ADE 全维度基准实测' : 'Long-Form Poster · 7 Desktop ADE Benchmark'}</span>
-        </div>
-        <div className="nf-ctrl-group">
-          <button
-            type="button"
-            className={`nf-btn${!isWide ? ' is-active' : ''}`}
-            onClick={() => { layout.value = 'poster'; }}
-          >
-            <RectangleVertical size={13} />
-            <span>{isZh ? '长图 760px' : 'Poster 760px'}</span>
-          </button>
-          <button
-            type="button"
-            className={`nf-btn${isWide ? ' is-active' : ''}`}
-            onClick={() => { layout.value = 'wide'; }}
-          >
-            <Columns2 size={13} />
-            <span>{isZh ? '宽幅' : 'Wide'}</span>
-          </button>
-          <button
-            type="button"
-            className="nf-btn"
-            onClick={() => { lang.value = isZh ? 'en' : 'zh'; }}
-          >
-            {isZh ? 'EN' : '中文'}
-          </button>
-        </div>
-      </div>
-
       {/* Main Long-Form Vertical Poster */}
-      <article className={`nf-poster${isWide ? ' is-wide' : ''}`}>
+      <article className="nf-poster">
         <div className="nf-glow" aria-hidden="true" />
         <div className="nf-inner">
           {/* 00. HERO & CORE KPIs */}
-          <header>
-            <div className="nf-hero-top">
-              <span className="nf-eyebrow">YURI DESKTOP · NSH + RUST</span>
-              <span className="nf-env-pill">
-                {isZh ? 'Apple M4 Pro · 64 GB · 7 款桌面 ADE 实测' : 'Apple M4 Pro · 64 GB · 7 Desktop ADEs'}
-              </span>
-            </div>
-
+          <div>
             <h1 className="nf-title">
               {isZh ? (
                 <>
@@ -1478,8 +1362,8 @@ const App = component(() => {
             </h1>
             <p className="nf-sub">
               {isZh
-                ? '由 NSH 与 Rust 原生驱动。在相同 60 模块 TypeScript 仓库与统一 DeepSeek Flash 模型下，对 7 款主流桌面 ADE 进行空载、5 / 10 / 20 路并发与 Post-GC 整棵进程树串行独占采样。'
-                : 'Powered by NSH and Rust. Seven desktop ADEs benchmarked serially on the same 60-module TypeScript repo and DeepSeek Flash model across idle, 5 / 10 / 20 concurrency, and Post-GC stages.'}
+                ? `Yuri（NSH）冷启动 ${YURI.tti} ms，macOS 安装包 ${fmtDmg(YURI.dmgBytes)}。`
+                : `Yuri (NSH) starts in ${YURI.tti} ms. The macOS download is ${fmtDmg(YURI.dmgBytes)}.`}
             </p>
 
             <div className="nf-kpis">
@@ -1527,7 +1411,7 @@ const App = component(() => {
                 </div>
               </div>
             </div>
-          </header>
+          </div>
 
           {/* 01. MEMORY SCALING CURVE */}
           <section className="nf-sec">
@@ -1610,12 +1494,12 @@ const App = component(() => {
                   <span>{isZh ? '核心指标横向排名' : 'HEAD-TO-HEAD RANKINGS'}</span>
                 </div>
                 <h2 className="nf-sec-title">
-                  {isZh ? '内存、空载 CPU、冷启动与并发耗时四项全领先' : 'Leading Across RAM, Idle CPU, Cold Start & Concurrency Speed'}
+                  {isZh ? '内存、空载 CPU、并发耗时、冷启动和安装包大小五项领先' : 'Leading in RAM, Idle CPU, Concurrency Speed, Cold Start and DMG Size'}
                 </h2>
                 <p className="nf-sec-desc">
                   {isZh
-                    ? '右侧倍率均以 Yuri (NSH) 为 1.0× 基准；点击任意条目可在全图高亮聚焦。'
-                    : 'Right-hand multipliers are relative to Yuri (NSH) as 1.0× baseline. Click any row to highlight.'}
+                    ? '右侧倍率以 Yuri（NSH）为基准。'
+                    : 'Ratios are relative to Yuri (NSH).'}
                 </p>
               </div>
               <span className="nf-sec-badge">{isZh ? '越低越好' : 'Lower is Better'}</span>
@@ -1803,6 +1687,46 @@ const App = component(() => {
                     : 'Note: Yuri (NSH) reaches core ready in 210 ms (full API in 285 ms). Bars use a log scale across the 108× range.'}
                 </p>
               </div>
+
+              <div className="nf-panel">
+                <div className="nf-panel-head">
+                  <h3 className="nf-panel-title">
+                    <HardDrive size={15} />
+                    <span>{isZh ? 'E. macOS 安装包大小' : 'E. macOS DMG Size'}</span>
+                  </h3>
+                  <span className="nf-panel-sub">Apple Silicon · DMG</span>
+                </div>
+                <ol className="nf-bars">
+                  {byDmg.map((ade) => {
+                    const dim = focused !== null && focused !== ade.id && !ade.winner;
+                    return (
+                      <li
+                        key={ade.id}
+                        className={`nf-bar-row${ade.winner ? ' is-winner' : ''}${dim ? ' is-dim' : ''}`}
+                        onClick={() => toggleFocus(ade.id)}
+                      >
+                        <span className="nf-bar-name">{ade.name}</span>
+                        <div className="nf-bar-track">
+                          <span className="nf-bar-fill" style={{ width: `${(100 * ade.dmgBytes / maxDmgBytes).toFixed(1)}%` }} />
+                        </div>
+                        <span className="nf-bar-val">{fmtDmg(ade.dmgBytes)}</span>
+                        <span className="nf-bar-ratio">
+                          {ade.winner ? (isZh ? '基准' : 'Base') : fmtRatio(ade.dmgBytes, YURI.dmgBytes)}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+                <p className="nf-panel-foot">
+                  {isZh
+                    ? `Yuri（NSH）v0.4.0 仅 ${fmtDmg(YURI.dmgBytes)}，比 Electron 版 v0.3.11 的 ${fmtDmg(electronDmgBytes)} 小 ${dmgReduction}%。`
+                    : `At ${fmtDmg(YURI.dmgBytes)}, Yuri (NSH) v0.4.0 is ${dmgReduction}% smaller than the ${fmtDmg(electronDmgBytes)} Electron v0.3.11 download.`}
+                  <br />
+                  {isZh
+                    ? '2026-12-13 采集各产品官方 DMG 下载大小，按 1 MB = 1,048,576 字节取整。倍率按原始字节数计算。'
+                    : 'Official DMG downloads on 2026-12-13, rounded to the nearest MB (1,048,576 bytes). Ratios use exact byte counts.'}
+                </p>
+              </div>
             </div>
           </section>
 
@@ -1956,8 +1880,8 @@ const App = component(() => {
                 </h2>
                 <p className="nf-sec-desc">
                   {isZh
-                    ? '默认按「20 并发峰值内存」升序排列；点击任意列标题可重新排序。'
-                    : 'Sorted by N=20 Peak RAM ascending by default; click any column header to re-sort.'}
+                    ? '产品名下方为性能测试版本，DMG 大小取自 2026-12-13 的官方下载包。'
+                    : 'Versions refer to performance tests. DMG sizes reflect official downloads on 2026-12-13.'}
                 </p>
               </div>
               <span className="nf-sec-badge">
@@ -2004,6 +1928,7 @@ const App = component(() => {
                           )}
                         </span>
                       </td>
+                      <td>{fmtDmg(row.dmgBytes)}</td>
                       <td>{fmtNum(row.tti)} ms</td>
                       <td>{row.idleCpu.toFixed(1)}%</td>
                       <td>{fmtNum(row.idleRam)} MB</td>
@@ -2026,45 +1951,42 @@ const App = component(() => {
               <div>
                 <div className="nf-sec-kicker">
                   <span className="nf-sec-num">06</span>
-                  <span>{isZh ? '测试环境与方法学口径' : 'TESTBED & METHODOLOGY'}</span>
+                  <span>{isZh ? '测试说明' : 'TEST NOTES'}</span>
                 </div>
-                <h2 className="nf-sec-title">
-                  {isZh ? '同机、同仓库、同模型的透明实测条件' : 'Reproducible Single-Machine Serial Protocol'}
-                </h2>
               </div>
             </div>
 
             <div className="nf-method-grid">
               <div className="nf-method-card">
-                <div className="nf-method-k">{isZh ? '硬件与操作系统' : 'Hardware & OS'}</div>
+                <div className="nf-method-k">{isZh ? '测试环境' : 'Environment'}</div>
                 <div className="nf-method-v">
                   {isZh
-                    ? 'Apple M4 Pro（12 核 CPU · 64 GB 统一内存 · macOS），各产品串行独占运行，避免后台竞争干扰。'
-                    : 'Apple M4 Pro (12-core CPU · 64 GB unified memory · macOS). Each ADE ran serially in isolation.'}
+                    ? '同一台 Mac（M4 Pro，64 GB），同一个含 60 个模块的 TypeScript 仓库。'
+                    : 'Same Mac (M4 Pro, 64 GB) and 60-module TypeScript repository.'}
                 </div>
               </div>
               <div className="nf-method-card">
-                <div className="nf-method-k">{isZh ? '工作负载与模型' : 'Workload & Model'}</div>
+                <div className="nf-method-k">{isZh ? '并发测试' : 'Concurrency'}</div>
                 <div className="nf-method-v">
                   {isZh
-                    ? '标准 60 模块 TypeScript 仓库，统一路由至 DeepSeek Flash 模型，依次执行空载、5 并发、10 并发、20 并发（共 35 任务）。'
-                    : '60-module TypeScript repository routed to the same DeepSeek Flash model across Idle, N=5, N=10, and N=20 (35 tasks).'}
+                    ? '7 款应用逐一测试，各自在单个桌面实例内完成 5、10、20 路并发，共 35 个任务。'
+                    : 'Tested one app at a time. Each completed 35 tasks in one desktop instance across 5, 10 and 20 concurrent sessions.'}
                 </div>
               </div>
               <div className="nf-method-card">
-                <div className="nf-method-k">{isZh ? '整棵进程树采样' : 'Process-Tree Sampling'}</div>
+                <div className="nf-method-k">{isZh ? '资源统计' : 'Resource usage'}</div>
                 <div className="nf-method-v">
                   {isZh
-                    ? '统计主进程、渲染进程、GPU 及所有后端子进程的合计 RSS、多核 CPU、线程与 FD；每轮结束后静置 60s 记录 Post-GC 稳态。'
-                    : 'Aggregates RSS, multi-core CPU, threads, and FDs across main, renderer, GPU, and backend child processes, plus 60s Post-GC rest.'}
+                    ? '内存（RSS）和 CPU 用量包含所有子进程。每轮结束后静置 60 秒再记录稳态内存。'
+                    : 'RSS and CPU include all child processes. Steady-state memory was measured after 60 seconds of rest.'}
                 </div>
               </div>
               <div className="nf-method-card">
-                <div className="nf-method-k">{isZh ? '产品边界说明' : 'Product Boundaries'}</div>
+                <div className="nf-method-k">{isZh ? '模型' : 'Model'}</div>
                 <div className="nf-method-v">
                   {isZh
-                    ? '全部 7 款桌面 ADE 均在同一桌面实例内完成 5/10/20 全量并发（35/35 全通，无额外独立 CLI 进程）；Yuri / DS Harness / Paseo / T3 Code / Codex 均走本地 Magpie auto-deepseek-flash，Cursor 3.33.38 经轻量开发扩展触发内置 Composer（deepseek-v41-flash-1017）并保留净冷启动 1,843 ms。'
-                    : 'All 7 ADEs passed 35/35 tasks inside a single desktop instance (no external CLI workers). Cursor 3.33.38 drove built-in Composer (deepseek-v41-flash-1017) via a minimal dev extension and keeps its clean 1,843 ms cold TTI.'}
+                    ? 'Cursor 使用内置的 deepseek-v41-flash-1017，其余 6 款通过 Magpie 调用 DeepSeek Flash。'
+                    : 'Cursor used its built-in deepseek-v41-flash-1017. The other six used DeepSeek Flash via Magpie.'}
                 </div>
               </div>
             </div>

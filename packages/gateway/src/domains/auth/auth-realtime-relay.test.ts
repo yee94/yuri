@@ -1211,6 +1211,94 @@ describe('relay tunnel', () => {
     }
   });
 
+  it('stops reciprocal control replacement across relay aliases and recovers when the active alias goes away', async () => {
+    const sockets: UpstreamSocketEvents[] = [];
+    const dial: DialUpstreamSocket = (_url, _options, events) => {
+      sockets.push(events);
+      return { send: () => {}, close: () => {}, isOpen: () => true };
+    };
+    const h = await harness({ config: { runtime: 'ssh-remote' }, dial });
+    const primary = 'ws://relay.example/relay/ws', extra = 'wss://relay.example/other/ws';
+    const accept = (i: number) => {
+      sockets[i]!.open('');
+      sockets[i]!.message(JSON.stringify({ type: 'sync', connectionIds: [] }));
+    };
+    await h.relay.enable(primary);
+    accept(0);
+    await h.relay.setExtraEndpoints([extra]);
+    vi.useFakeTimers();
+    try {
+      sockets[0]!.close(4001, 'control replaced');
+      accept(1);
+      vi.advanceTimersByTime(3000);
+      accept(2);
+      sockets[1]!.close(4001, 'control replaced');
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(3);
+      expect(await h.relay.getStatus()).toMatchObject({ endpoints: [
+        { relayUrl: primary, state: 'connected' }, { relayUrl: extra, state: 'standby' },
+      ] });
+      sockets[2]!.close(1011, 'offline');
+      vi.advanceTimersByTime(3000);
+      expect(sockets).toHaveLength(4);
+      accept(3);
+      vi.advanceTimersByTime(60_000);
+      expect(sockets).toHaveLength(4);
+      sockets[3]!.close(1011, 'unreachable');
+      vi.advanceTimersByTime(6000);
+      expect(sockets).toHaveLength(6);
+      accept(5);
+      sockets[4]!.close(1011, 'still unreachable');
+      vi.advanceTimersByTime(60_000);
+      expect(await h.relay.getStatus()).toMatchObject({ endpoints: [
+        { relayUrl: primary, state: 'standby' }, { relayUrl: extra, state: 'connected' },
+      ] });
+      await h.relay.setExtraEndpoints([]);
+      vi.advanceTimersByTime(3000);
+      expect(sockets).toHaveLength(7);
+      accept(6);
+      h.relay.stop();
+      vi.advanceTimersByTime(120_000);
+      expect(sockets).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps independent routes on the same host active and backs off failed dials until a stable sync', async () => {
+    const sockets: UpstreamSocketEvents[] = [];
+    const h = await harness({ config: { runtime: 'ssh-remote' }, dial: (_url, _options, events) => {
+      sockets.push(events);
+      return { send: () => {}, close: () => {}, isOpen: () => true };
+    } });
+    await h.relay.enable('wss://relay.example/a');
+    await h.relay.setExtraEndpoints(['wss://relay.example/b']);
+    vi.useFakeTimers();
+    try {
+      for (const socket of sockets) {
+        socket.open('');
+        socket.message('{"type":"sync","connectionIds":[]}');
+      }
+      sockets[0]!.close(4001, 'control replaced');
+      vi.advanceTimersByTime(3000);
+      expect(sockets).toHaveLength(3);
+      sockets[2]!.open('');
+      sockets[2]!.close(4029, 'limited');
+      vi.advanceTimersByTime(5999);
+      expect(sockets).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      sockets[3]!.open('');
+      sockets[3]!.message('{"type":"sync","connectionIds":[]}');
+      vi.advanceTimersByTime(30_000);
+      sockets[3]!.close(1011, 'offline');
+      vi.advanceTimersByTime(3000);
+      expect(sockets).toHaveLength(5);
+    } finally {
+      h.relay.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('runs control sync and E2EE handshake end to end, refusing an unpaired request', async () => {
     const sockets: Array<{ url: URL; events: UpstreamSocketEvents; sent: Array<string | Uint8Array> }> = [];
     const dial: DialUpstreamSocket = (url, _options, events) => {

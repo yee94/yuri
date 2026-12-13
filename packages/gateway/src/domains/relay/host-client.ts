@@ -7,6 +7,8 @@ import type { RelayIdentity } from './identity.ts';
 import { createTunnelHost, type TunnelHostDeps } from './tunnel-host.ts';
 
 const RECONNECT_DELAY_MS = 3000;
+const MAX_RECONNECT_DELAY_MS = 60_000;
+const CONTROL_REPLACED = 4001;
 const OPEN_TIMEOUT_MS = 15_000;
 const DATA_IDLE_TIMEOUT_MS = 90_000;
 // Standard WebSocket clients expose no pong event, so a silent control socket is recycled.
@@ -30,6 +32,7 @@ export interface RelayHostClientDeps {
   readonly getLocalPort: () => number;
   readonly authorizeRequest: TunnelHostDeps['authorizeRequest'];
   readonly onStatus: (status: RelayStatus) => void;
+  readonly shouldStandBy: (replacedAt: number | null, previousSync: number | null) => boolean;
   readonly dial?: DialUpstreamSocket;
   readonly fetch?: typeof fetch;
 }
@@ -39,6 +42,8 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
   const dataSockets = new Map<string, { close: (code?: number, reason?: string) => void; lastActivityAt: number }>();
   let control: UpstreamSocket | null = null;
   let controlAliveAt = Date.now();
+  let syncedAt: number | null = null;
+  let retryDelay = RECONNECT_DELAY_MS;
   let reconnect: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
   let state = 'connecting';
@@ -157,6 +162,7 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
       return;
     }
     if (message?.type === 'sync' && Array.isArray(message.connectionIds)) {
+      syncedAt ??= Date.now();
       const wanted = new Set(message.connectionIds.filter((id): id is string => typeof id === 'string' && id !== ''));
       for (const [id, entry] of [...dataSockets]) if (!wanted.has(id)) entry.close();
       for (const id of wanted) openData(id);
@@ -167,14 +173,26 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
     }
   };
 
-  const scheduleReconnect = () => {
+  const scheduleReconnect = (code?: number) => {
     if (stopped || reconnect) return;
+    const closedAt = Date.now();
+    const previousSync = syncedAt;
+    if (previousSync !== null && closedAt - previousSync >= SWEEP_INTERVAL_MS) retryDelay = RECONNECT_DELAY_MS;
+    syncedAt = null;
+    const delay = retryDelay;
+    retryDelay = Math.min(MAX_RECONNECT_DELAY_MS, delay * 2);
     state = 'reconnecting';
     emit();
     reconnect = setTimeout(() => {
       reconnect = null;
+      // The replacement's initial sync can arrive after our close event.
+      if (deps.shouldStandBy(code === CONTROL_REPLACED ? closedAt : null, previousSync)) {
+        state = 'standby';
+        emit();
+        return;
+      }
       connect();
-    }, RECONNECT_DELAY_MS);
+    }, delay);
     reconnect.unref?.();
   };
 
@@ -201,7 +219,7 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
           control = null;
           if (code && code !== 1000) lastError = sanitizeRelayErrorMessage(`control socket closed (${code}${reason ? `: ${reason}` : ''})`);
           // Data sockets ride their own connections and survive the relay's control grace window.
-          scheduleReconnect();
+          scheduleReconnect(code);
         },
       });
     } catch (error) {
@@ -232,6 +250,13 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
 
   return {
     getStatus: status,
+    syncedAt: () => syncedAt,
+    resume(removed: boolean) {
+      if (state !== 'standby') return;
+      // Let the previous control reconnect first so a brief outage doesn't restart the race.
+      retryDelay = removed ? RECONNECT_DELAY_MS : 2 * RECONNECT_DELAY_MS;
+      scheduleReconnect();
+    },
     stop() {
       if (stopped) return;
       stopped = true;
@@ -240,6 +265,7 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
       for (const entry of [...dataSockets.values()]) entry.close(1000, 'host stopping');
       const socket = control;
       control = null;
+      syncedAt = null;
       socket?.close(1000, 'host stopping');
       state = 'disabled';
       emit();
