@@ -30,7 +30,9 @@ awk -F, '
     /^Flags,/ {for (i=1;i<=NF;i++) col[$i]=i; next}
     /^0,/ && col["IntendedVsync"] && col["FrameDeadline"] && col["FrameCompleted"] && col["FrameInterval"] {
         t=$(col["IntendedVsync"]); d=$(col["FrameDeadline"]); c=$(col["FrameCompleted"]); interval=$(col["FrameInterval"])
-        if (d>t && c>t && c-t<10000000000 && interval>0) print (c-t)/1000000, (c>d), int(1000000000/interval+.5)
+        # Some Android builds transpose the FrameInterval and FrameStartTime headings.
+        if (interval>=t && col["FrameStartTime"]) interval=$(col["FrameStartTime"])
+        if (d>t && c>t && c-t<10000000000 && interval>0 && interval<1000000000) print (c-t)/1000000, (c>d), int(1000000000/interval+.5)
     }' "$work"/* | sort -n > "$work/samples"
 awk -v pkg="$pkg" '
     {times[NR]=$1; late+=$2; hz[$3]++}
