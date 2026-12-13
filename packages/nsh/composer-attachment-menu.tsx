@@ -5,7 +5,7 @@ import { Icon } from './Icon';
 import { chatPressFeedback } from './chat-haptics';
 import { t } from './i18n';
 import { nativeComposerSurface } from './composer-surface';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass, vivoMenuMotion } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, vivoGlass, vivoMotion } from './glass-surface';
 import { desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 
 const choices = [{ id: 'images', testSuffix: 'photos', label: 'chat.chatInput.actions.attachPhotos', icon: 'photo.on.rectangle' }, { id: 'files', testSuffix: 'files', label: 'chat.chatInput.actions.attachFiles', icon: 'folder' }] as const;
@@ -20,7 +20,7 @@ export function NativeComposerAttachmentMenu(props: { testID: string; disabled: 
   return <Popover open={open() && !props.disabled} placement="top" align="start" offset={6} margin={8}
     popupClass={platform.os === 'android' ? 'min-w-44 max-w-64 rounded-2xl p-1' : platform.desktop ? 'min-w-44 max-w-64 p-1' : 'min-w-44 max-w-64 rounded-xl border border-border bg-card p-1 shadow-md'}
     popupStyle={platform.os === 'android' ? androidMenuSurface('bottom left', open()) : platform.desktop ? desktopGlassPopoverStyle(12) : undefined}
-    popupStartingClass={vivoMenuMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={vivoMenuMotion() ? 'opacity-0 scale-90' : undefined}
+    popupStartingClass={vivoMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={vivoMotion() ? 'opacity-0 scale-90' : undefined}
     onOpenChange={e => { if (e.open && !props.disabled) chatPressFeedback(); open.set(e.open && !props.disabled); }}
     trigger={<View testID={props.testID} role="button" focusable={!props.disabled} disabled={props.disabled} accessibilityLabel={t('chat.chatInput.actions.addAttachment')} accessibilityState={{ expanded: open() && !props.disabled }} class={buttonClass()}
       style={props.glass === 'standalone' && vivoGlass() ? { ...androidFloatingSurface(), width: 44, height: 44 } : undefined}

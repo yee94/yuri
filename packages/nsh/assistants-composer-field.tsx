@@ -3,7 +3,7 @@ import { Input } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
 import { NativeSubmittedComposerText } from './assistants-send-flight';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
-import { VivoComposerGlass } from './vivo-composer-glass';
+import { VivoComposerGlass } from './origin-os/composer-glass';
 import { t } from './i18n';
 
 const ComposerGlass = nativeComponent<Record<never, never>, { ready: Record<never, never> }>('yuri.assistant.composer.glass', { props: [], events: ['ready'] });

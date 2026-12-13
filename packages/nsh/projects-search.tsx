@@ -1,4 +1,4 @@
-import { createVivoFusion, VivoFusionPlate } from './vivo-fusion';
+import { createVivoFusion, VivoFusionPlate } from './origin-os/fusion';
 import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef, type NativeComponentRef } from 'nsh';
 import { Button, Input } from 'nsh/base';

@@ -701,7 +701,7 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
   const open = signal(false);
   const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: nativeDensity().settings.control.borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
-    class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
+    settingsMenu class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
       <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1 }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
       <Icon name={isDesktop() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />

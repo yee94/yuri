@@ -4,7 +4,7 @@ import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSamp
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
 import { vivoGlass } from './glass-surface';
-import { VivoComposerGlass } from './vivo-composer-glass';
+import { VivoComposerGlass } from './origin-os/composer-glass';
 import { nativeDensity } from './appearance';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
@@ -108,7 +108,7 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   effect(() => {
     const next = props.expanded;
     if (next === untracked(shown)) return;
-    if (!untracked(reduceMotion) && !untracked(fullscreen)) { slot?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); clipped.set(true); clearTimeout(unclip); unclip = setTimeout(() => clipped.set(false), 400); }
+    if (!untracked(reduceMotion) && !untracked(fullscreen) && !(platform.os === 'android' && untracked(vivoGlass))) { slot?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); clipped.set(true); clearTimeout(unclip); unclip = setTimeout(() => clipped.set(false), 400); }
     shown.set(next);
   });
   cleanup(() => clearTimeout(unclip));

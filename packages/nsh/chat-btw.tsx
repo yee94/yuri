@@ -8,7 +8,7 @@ import { createBtwGenerate, createBtwOwner, nativeBtwQuestion, type BtwScope, ty
 import { Icon } from './Icon';
 import { NativeComposerSend } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
-import { VivoComposerGlass } from './vivo-composer-glass';
+import { VivoComposerGlass } from './origin-os/composer-glass';
 import { NativeConversationMessageText, NativeMessageText, nativeQuoteBorderColor } from './message-text';
 import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';

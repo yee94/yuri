@@ -12,7 +12,7 @@ const cachedSdkBuilderHash = 'b96eded39e584ad91cfde991808bb8e28ffb04d77858af07c3
 const previousSdkBuilderHash = 'a647bfd9493ee6c2f69856ca4e8425d86042160a1af05402f3ee25bde36afd3b';
 const shellFiles = [
   'packages/nsh/android/AndroidManifest.xml', 'packages/nsh/android/res', 'packages/nsh/android/src',
-  'packages/nsh/ios', 'packages/nsh/nsh.json', sdkBuilder, 'packages/nsh/scripts/android',
+  'packages/nsh/ios', 'packages/nsh/nsh.json', sdkBuilder, 'packages/nsh/origin-os/android', 'packages/nsh/origin-os/host',
   'packages/nsh/scripts/build-ios.mjs', 'packages/nsh/scripts/build-android.mjs', 'packages/nsh/scripts/ota-config.mjs',
   'packages/nsh/scripts/nsh-toolchain.mjs',
   'packages/nsh/scripts/build-gui-plugin-preview.mjs', 'packages/nsh/scripts/generate-branding.swift', 'packages/nsh/terminal-offline.mjs',

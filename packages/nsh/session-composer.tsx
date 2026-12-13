@@ -6,7 +6,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
-import { VivoComposerGlass } from './vivo-composer-glass';
+import { VivoComposerGlass } from './origin-os/composer-glass';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';

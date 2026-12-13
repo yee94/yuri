@@ -10,6 +10,6 @@ const items = ['One', 'Two', 'Three', 'Four'].map(title => ({ title, icon: 'fold
 mount(() => <View class="flex-1 bg-background pt-20">
   <Text>{`${index()}/${count()}`}</Text>
   <Button testID="theme" onPress={() => setColorScheme(colorScheme() === 'light' ? 'dark' : 'light')}><Text>Theme</Text></Button>
-  <NativeTabBar vivo items={items} selectedIndex={index()} onHeight={() => {}}
+  <NativeTabBar testID="tabs" vivo items={items} selectedIndex={index()} onHeight={() => {}}
     onChange={i => { index.set(i); count.set(count() + 1); }} />
 </View>);

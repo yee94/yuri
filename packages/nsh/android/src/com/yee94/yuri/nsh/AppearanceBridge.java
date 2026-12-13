@@ -27,6 +27,13 @@ import java.util.Set;
  * while native chrome keeps the system scheme. Nothing else is skipped.
  */
 public final class AppearanceBridge {
+    static boolean vivoPhone(View view) {
+        int width = view.getResources().getConfiguration().smallestScreenWidthDp;
+        return Build.VERSION.SDK_INT >= 36 && "vivo".equalsIgnoreCase(Build.BRAND)
+                && !Build.MODEL.toLowerCase(java.util.Locale.ROOT).contains("iqoo")
+                && !"iqoo".equalsIgnoreCase(Build.MANUFACTURER) && width > 0 && width < 600;
+    }
+
     private static final String TAG = "YuriNsh";
     private static final int MAX_PAYLOAD = 16384;
     private static final Set<String> TOKENS = Set.of(
@@ -89,10 +96,7 @@ public final class AppearanceBridge {
                 String hostID = validateReset(input);
                 if (hostID != null && hostID.equals(appliedHost)) retireRevision();
                 else invalidate();
-                int width = view.getResources().getConfiguration().smallestScreenWidthDp;
-                boolean vivoTabs = Build.VERSION.SDK_INT >= 36 && "vivo".equalsIgnoreCase(Build.BRAND)
-                    && !Build.MODEL.toLowerCase(java.util.Locale.ROOT).contains("iqoo")
-                    && !"iqoo".equalsIgnoreCase(Build.MANUFACTURER) && width > 0 && width < 600;
+                boolean vivoTabs = vivoPhone(view);
                 reply.resolve(Map.of("revision", revision, "vivoTabs", vivoTabs));
             } catch (Failure failure) {
                 reply.reject(failure.getMessage());

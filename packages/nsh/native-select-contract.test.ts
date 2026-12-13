@@ -40,6 +40,7 @@ function mount(props: NativeSelectProps, padding = 100, os = 'ios', pickerProps?
     nsh: { signal, computed: (read: () => unknown) => read, token: (name: string) => name, untracked: (work: () => void) => work(), effect: (work: () => void) => { effects.push(work); work(); }, cleanup: (work: () => void) => cleanups.push(work), keymap: { bind: (values: Record<string, () => void>, options?: Record<string, unknown>) => { for (const [key, handler] of Object.entries(values)) bindings.set(key, { handler, options }); return () => { for (const key of Object.keys(values)) bindings.delete(key); }; } }, platform: { os: 'ios', desktop: false }, List: 'List', View: 'View', Text: 'Text' },
     'nsh/base': { Button: 'Button', Input: 'Input', Popover: 'Popover', Select: 'Select' }, './native-sheet': { NativeSheet: 'Sheet' },
     './sheet-search': { NativeSheetSearch: 'Input' },
+    './origin-os/settings-menu': { OriginSettingsMenu: 'OriginSettingsMenu' },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key },
     './select-keyboard': { createSelectKeyboard },
     './appearance': { nativeDensity: () => nativeLayoutDensity(padding), nativeChatTextStyle: () => ({ fontSize: 13 }) },

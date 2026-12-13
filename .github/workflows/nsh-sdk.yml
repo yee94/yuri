@@ -3,7 +3,7 @@ name: Yuri NSH SDK recipe
 on:
   pull_request:
     paths:
-      - packages/nsh/scripts/android/**
+      - packages/nsh/origin-os/android/**
       - packages/nsh/android/tests/vivo-material/**
       - packages/nsh/scripts/build-ota-sdk.mjs
       - packages/nsh/scripts/nsh-toolchain.mjs
@@ -16,7 +16,7 @@ on:
   push:
     branches: [main]
     paths:
-      - packages/nsh/scripts/android/**
+      - packages/nsh/origin-os/android/**
       - packages/nsh/android/tests/vivo-material/**
       - packages/nsh/scripts/build-ota-sdk.mjs
       - packages/nsh/scripts/nsh-toolchain.mjs

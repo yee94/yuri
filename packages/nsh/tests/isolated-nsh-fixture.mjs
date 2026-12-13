@@ -30,13 +30,14 @@ export function stageIsolatedNshRoot(root, temporary) {
   if (existsSync(assetsDir)) {
     cpSync(assetsDir, path.join(appDir, 'assets'), { recursive: true });
   }
-  const kitDir = path.join(root, 'kit');
-  if (existsSync(kitDir)) {
-    mkdirSync(path.join(appDir, 'kit'), { recursive: true });
-    for (const entry of readdirSync(kitDir, { withFileTypes: true })) {
+  for (const folder of ['kit', 'origin-os']) {
+    const source = path.join(root, folder);
+    if (!existsSync(source)) continue;
+    mkdirSync(path.join(appDir, folder), { recursive: true });
+    for (const entry of readdirSync(source, { withFileTypes: true })) {
       if (!entry.isFile() || entry.name.includes('.test.')) continue;
       if (!SOURCE_EXTENSIONS.has(path.extname(entry.name))) continue;
-      copyFileSync(path.join(kitDir, entry.name), path.join(appDir, 'kit', entry.name));
+      copyFileSync(path.join(source, entry.name), path.join(appDir, folder, entry.name));
     }
   }
   for (const entry of readdirSync(root, { withFileTypes: true })) {

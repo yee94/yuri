@@ -3,11 +3,9 @@ package com.longbridge.nsh;
 import android.os.Build;
 import android.view.View;
 import android.view.MotionEvent;
+import android.view.Choreographer;
 
-final class Box extends View {
-    int pointerEvents;
-    VivoGlass vivoPlate;
-}
+final class Box extends View { VivoMotion vivoMotion; }
 
 final class Decor {
     VivoGlass vivoGlass;
@@ -39,17 +37,6 @@ public final class VivoMaterialTest {
     }
 
     public static void main(String[] args) {
-        float[] shapes = new float[15];
-        check(VivoFusionGeometry.layout(shapes, 324, 42, 200, 9, 0) == 0, "resting header");
-        check(shapes[2] == 42 && shapes[5] == 62 && shapes[7] == 262 && shapes[10] == 282 && shapes[12] == 324, "three aligned controls");
-        for (float phase : new float[]{.5f, 1, .5f, 0}) {
-            float k = VivoFusionGeometry.layout(shapes, 324, 42, 200, 9, phase);
-            check(k >= 0 && shapes[2] <= shapes[5] && shapes[7] <= shapes[10] && shapes[5] + shapes[7] == 324, "centered during reversal");
-        }
-        check(VivoFusionGeometry.layout(shapes, 324, 44, 0, 9, 1) == 9 && shapes[2] == shapes[5], "search joins at focus");
-        check(shapes[10] == 0 && shapes[12] == 0 && shapes[14] == 0, "clear unused third shape");
-        check(VivoFusionGeometry.layout(shapes, 324, 44, 0, 9, 0) == 0 && shapes[5] == 53, "search separates at blur");
-        check(VivoFusionGeometry.layout(shapes, 240, 42, 200, 9, 0) < 0, "reject overlapping header");
         reset();
         check(VivoMaterial.supported(), "vivo phone on Android 16 supported");
 
@@ -142,74 +129,87 @@ public final class VivoMaterialTest {
         reset();
         View bar = view(320, 48);
         Decor decor = new Decor();
-        VivoGlass.update(bar, decor, true, -1, true);
+        VivoGlass.update(bar, decor, true, -1, 0);
         check(!decor.vivoGlass.active && bar.calls.isEmpty(), "wait for attachment");
         bar.attached = true;
         bar.attach.onViewAttachedToWindow(bar);
         check(decor.vivoGlass.active && bar.calls.size() == 5, "activate on attach");
-        decor.vivoGlass.touch(MotionEvent.ACTION_DOWN, 12, 24);
-        check(bar.shaping && bar.lit && bar.scale > 1 && bar.glowX < 0, "press controls the native material");
-        float start = bar.shapeLeft;
-        for (int i = 0; i < 500; i++) decor.vivoGlass.touch(MotionEvent.ACTION_MOVE, 13, 25);
-        check(bar.updates == 1, "stationary press does not resubmit glow");
-        decor.vivoGlass.touch(MotionEvent.ACTION_MOVE, 300, 24);
-        check(bar.glowX > 0 && bar.shapeLeft > start, "touch follows the bar");
-        decor.vivoGlass.touch(MotionEvent.ACTION_UP, 300, 24);
-        check(!bar.shaping && !bar.lit && bar.scale == 1 && bar.shapeLeft == 0, "release resets geometry and light");
-        android.animation.ValueAnimator.enabled = false;
-        decor.vivoGlass.touch(MotionEvent.ACTION_DOWN, 12, 24);
-        check(!bar.lit && !bar.shaping && bar.scale == 1, "reduced motion leaves material at rest");
-        android.animation.ValueAnimator.enabled = true;
-        bar.refuseShape = true;
-        decor.vivoGlass.touch(MotionEvent.ACTION_DOWN, 12, 24);
-        check(!bar.shaping && bar.lit && decor.vivoGlass.active, "refused shape preserves light and material");
-        decor.vivoGlass.touch(MotionEvent.ACTION_CANCEL, 0, 0);
-        check(!bar.lit && bar.scale == 1, "gesture cancellation resets material");
-        Box plate = new Box(), parent = new Box();
-        plate.parent = parent;
-        plate.pointerEvents = 1;
-        plate.width = 300;
-        plate.height = 90;
-        plate.attached = true;
-        Decor editor = new Decor();
-        VivoGlass.update(plate, editor, true, -1, true);
-        parent.vivoPlate.touch(MotionEvent.ACTION_DOWN, 120, 40);
-        check(plate.lit && !plate.shaping, "editor plate follows parent without changing outline");
-        plate.attach.onViewDetachedFromWindow(plate);
-        check(parent.vivoPlate == null && !plate.lit && plate.scale == 1, "detach unlinks editor and clears contact");
-        plate.rejectLight = true;
-        plate.attach.onViewAttachedToWindow(plate);
-        parent.vivoPlate.touch(MotionEvent.ACTION_DOWN, 120, 40);
-        check(!plate.lit && plate.scale > 1 && editor.vivoGlass.active, "optional glow failure is isolated");
-        parent.vivoPlate.touch(MotionEvent.ACTION_MOVE, -1, 40);
-        check(plate.scale == 1, "moving outside releases the plate");
         for (int i = 0; i < 500; i++) {
-            VivoGlass.update(bar, decor, true, -1, true);
+            VivoGlass.update(bar, decor, true, -1, 0);
             bar.layout.onLayoutChange(bar, 0, i, 320, i + 48, 0, i - 1, 320, i + 47);
         }
         check(bar.calls.size() == 5, "scrolling and unchanged styles do not reapply");
-        VivoGlass.update(bar, decor, true, 0xff000000, true);
+        VivoGlass.update(bar, decor, true, 0xff000000, 0);
         check(bar.calls.get(5).equals("material:411,1"), "dark app theme");
         bar.height = 36;
         bar.layout.onLayoutChange(bar, 0, 0, 320, 36, 0, 0, 320, 48);
         check(bar.calls.get(11).endsWith("36.0,r=18.0"), "resize refreshes bounds");
         bar.regionThrows = true;
         decor.radii[0] = 12;
-        VivoGlass.update(bar, decor, true, 0xff000000, true);
+        VivoGlass.update(bar, decor, true, 0xff000000, 0);
         check(!decor.vivoGlass.active, "failed geometry restores fallback");
         bar.regionThrows = false;
         bar.iterationThrows = true;
-        VivoGlass.update(bar, decor, true, 0xff000000, true);
+        VivoGlass.update(bar, decor, true, 0xff000000, 0);
         check(!decor.vivoGlass.active && bar.calls.get(bar.calls.size()-1).equals("clear"), "iteration failure rolls back");
         bar.iterationThrows = false;
-        VivoGlass.update(bar, decor, true, 0xff000000, true);
+        VivoGlass.update(bar, decor, true, 0xff000000, 0);
         check(decor.vivoGlass.active, "same-size recovery after a failed preset");
         bar.attach.onViewDetachedFromWindow(bar);
         bar.attach.onViewAttachedToWindow(bar);
         check(decor.vivoGlass.active, "reattach retries");
-        VivoGlass.update(bar, decor, false, -1, false);
+        VivoGlass.update(bar, decor, false, -1, 0);
         check(bar.layout == null && bar.attach == null && decor.vivoGlass == null
                 && bar.calls.get(bar.calls.size() - 1).equals("clear"), "recycling drops material and observers");
+        View header = view(1080, 288);
+        header.attached = true;
+        Decor toolbar = new Decor();
+        VivoGlass.update(header, toolbar, true, 0, 10);
+        for (int i = 0; i < 500; i++) VivoGlass.update(header, toolbar, true, 0, 10);
+        check(toolbar.vivoGlass.hasHeaderBlur() && header.calls.equals(java.util.List.of("material:0,1",
+                "region:1080.0x288.0,r=0.0", "toolbar:0.05,0.4", "gradient:1.0,0.02")), "toolbar is content-only, untinted and bound once");
+        header.rejectGradient = true;
+        header.width++;
+        VivoGlass.update(header, toolbar, true, 0, 10);
+        check(!toolbar.vivoGlass.hasHeaderBlur() && header.calls.get(header.calls.size() - 1).equals("clear"), "toolbar failure restores fallback");
+        for (int interval : new int[]{8, 11, 16}) checkMotion(interval);
         System.out.println("VivoMaterialTest passed (" + checks + " checks)");
+    }
+
+    private static void checkMotion(int interval) {
+        Box bar = new Box();
+        bar.width = 480; bar.height = 96; bar.attached = true;
+        Decor decor = new Decor();
+        Choreographer frames = Choreographer.getInstance();
+        VivoGlass.update(bar, decor, true, -1, 2);
+        check(bar.vivoMotion == null, "resting material needs no gesture owner");
+        VivoGlass.update(bar, decor, true, -1, 6);
+        VivoMotion motion = bar.vivoMotion;
+        int binds = bar.calls.size();
+        motion.touch(new MotionEvent(0, 12, 1, 100));
+        for (int i = 0; i < 500; i++) motion.touch(new MotionEvent(2, 12 + i, 1, 101));
+        check(bar.sx == 1 && bar.tx == 0, "input updates targets without rendering");
+        for (int t = 100 + interval; t < 1000; t += interval) frames.step(t);
+        check(bar.sx == 1.03f && bar.sy == bar.sx && bar.tx == 8, "settle at 4 dp and 1.03");
+        check(frames.pending == null && bar.calls.size() == binds, "held state sleeps without reapplying glass");
+        motion.touch(new MotionEvent(2, -300, 1, 1000));
+        frames.step(1020);
+        check(bar.tx < 8 && bar.tx > 0, "reverse without jumping");
+        motion.touch(new MotionEvent(1, 0, 1, 1021));
+        for (int t = 1021 + interval; t < 1900; t += interval) frames.step(t);
+        check(frames.pending == null && bar.tx == 0 && bar.sx == 1 && bar.calls.size() == binds, "release settles without material work");
+        android.animation.ValueAnimator.enabled = false;
+        motion.touch(new MotionEvent(0, 0, 1, 2000));
+        check(frames.pending == null, "system animation switch respected");
+        android.animation.ValueAnimator.enabled = true;
+        Box editor = new Box();
+        bar.parent = editor;
+        VivoGlass.update(bar, decor, true, -1, 14);
+        check(bar.vivoMotion == null && editor.vivoMotion != null, "editor owns touches on independent plate");
+        editor.vivoMotion.touch(new MotionEvent(0, 0, 1, 2100));
+        frames.step(2150);
+        check(bar.sx > 1 && editor.sx == 1 && editor.tx == 0, "only plate scales");
+        bar.attach.onViewDetachedFromWindow(bar);
+        check(frames.pending == null && editor.vivoMotion == null && bar.sx == 1, "detach clears motion");
     }
 }

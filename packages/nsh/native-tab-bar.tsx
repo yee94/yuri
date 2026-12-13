@@ -1,8 +1,8 @@
-import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, reduceMotion, safeArea, signal, token, Text, View, type JSX, type ViewStyle } from 'nsh';
+import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFloatingSurface, vivoMotion } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
@@ -54,70 +54,45 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
     </View>;
   }
   const bar = androidFloatingTabBar;
-  const width = signal(0), drag = signal<number | null>(null), held = signal(false);
+  // Only commit a horizontal swipe on release. No animated overlay or move subscription.
+  let width = 0, dragging = false, blocked = false, suppressUntil = 0;
   const enabled = () => platform.os === 'android' && props.vivo === true && props.items.length > 0;
-  const slot = () => Math.max(0, width() - 2 * bar.padding) / Math.max(1, props.items.length);
-  const ready = () => enabled() && slot() > 0;
-  const position = () => drag() ?? props.selectedIndex;
-  const preview = computed(() => Math.round(position()));
-  const selected = (index: number) => index === (ready() ? preview() : props.selectedIndex);
-  // The full-width root starts at x=0. locationX would instead be relative to the hit icon or label.
-  const point = (pageX: number) => Math.max(0, Math.min(props.items.length - 1, (pageX - bar.horizontalInset - bar.padding) / slot() - 0.5));
-  let blocked = false, suppressUntil = 0;
   const cancel = () => {
-    if (drag() !== null) suppressUntil = performance.now() + 80;
-    blocked = true; drag.set(null); held.set(false);
-  };
-  const lensStyle = (): ViewStyle => {
-    const moving = drag() !== null, lifted = (moving || held()) && !reduceMotion();
-    const fg = token('foreground');
-    // The Android material picker reads RGB before alpha. Mix against the page so
-    // a translucent dark label color cannot select the night preset in light mode.
-    const light = colorScheme() === 'light';
-    return {
-      position: 'absolute', left: bar.padding, top: bar.padding, width: slot(), height: bar.tabHeight,
-      pointerEvents: 'none', borderRadius: bar.tabHeight / 2, borderWidth: 0.75, glassEffect: 'regular',
-      borderColor: `color-mix(in srgb, ${fg} ${lifted ? 32 : light ? 17 : 11}%, transparent)`,
-      backgroundColor: light ? `color-mix(in srgb, ${fg} ${lifted ? 30 : 22}%, ${token('background')})`
-        : `color-mix(in srgb, ${fg} ${lifted ? 19 : 11}%, transparent)`,
-      transform: [{ translateX: position() * slot() }, { scaleX: lifted ? 1.1 : 1 }, { scaleY: lifted ? 1.06 : 1 }],
-      transitionProperty: 'transform', transitionDuration: moving || reduceMotion() ? 0 : 280,
-      transitionTimingFunction: 'spring(440, 29)',
-    };
+    if (dragging) suppressUntil = performance.now() + 80;
+    blocked = true;
+    dragging = false;
   };
   return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
-    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && !reduceMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
-      onLayout={e => { if (width() !== e.bounds.size.width) { cancel(); width.set(e.bounds.size.width); } }}
-      panActivation={ready() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && vivoMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
+      panActivation={enabled() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
+      onLayout={e => { if (width !== e.bounds.size.width) { cancel(); width = e.bounds.size.width; } }}
       onTouchStartCapture={e => {
-        if (!ready() || e.touches.length !== 1) { cancel(); return; }
+        if (!enabled() || e.touches.length !== 1) { cancel(); return; }
         blocked = false; suppressUntil = 0;
-        held.set(Math.round(point(e.pageX)) === props.selectedIndex);
       }}
-      onTouchEndCapture={() => held.set(false)} onTouchCancelCapture={cancel}
+      onTouchCancelCapture={cancel}
       onMoveShouldSetResponderCapture={(_, g) => {
-        if (!ready() || blocked || g.numberActiveTouches !== 1) return false;
+        if (!enabled() || blocked || g.numberActiveTouches !== 1) return false;
         if (Math.abs(g.dy) > 10 && Math.abs(g.dy) >= Math.abs(g.dx)) cancel();
         return !blocked && Math.abs(g.dx) > 5 && Math.abs(g.dx) > Math.abs(g.dy);
       }}
-      onResponderGrant={e => { if (ready() && !blocked) drag.set(point(e.pageX)); }}
-      onResponderMove={e => { if (e.touches.length > 1 || !ready()) cancel(); else if (drag() !== null) drag.set(point(e.pageX)); }}
+      onResponderGrant={() => { dragging = enabled() && !blocked; }}
       onResponderTerminate={cancel}
       onResponderRelease={e => {
-        if (drag() === null || !ready()) { cancel(); return; }
-        const next = Math.round(point(e.pageX));
+        if (!dragging || !enabled() || width <= 2 * bar.padding) { cancel(); return; }
+        const slot = (width - 2 * bar.padding) / props.items.length;
+        const next = Math.max(0, Math.min(props.items.length - 1, Math.floor((e.pageX - bar.horizontalInset - bar.padding) / slot)));
         cancel();
         if (next !== props.selectedIndex) props.onChange(next);
       }}>
-      <If when={ready() && position() >= 0 && position() < props.items.length}><View testID="vivo-tab-lens" accessible={false} style={lensStyle()} /></If>
       {props.items.map((item, index) => {
-        const highlighted = () => selected(index);
+        const highlighted = () => props.selectedIndex === index;
         const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
-        return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: !ready() && highlighted() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
-          activeStyle={mobilePressActiveStyle('control')}
-          onPress={() => { if (drag() === null && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
+        return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
+          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
+          activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
+          onPress={() => { if (!dragging && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
           <If when={!!avatar()} else={<Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>

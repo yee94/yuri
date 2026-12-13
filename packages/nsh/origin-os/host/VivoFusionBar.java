@@ -11,9 +11,6 @@ public final class VivoFusionBar extends View implements NshComponent {
     private final NshComponentContext events;
     private final Method enable, params;
     private final float[] shapes = new float[15];
-    private final int[] location = new int[2];
-    private final VivoContact contact = new VivoContact(this);
-    private float pressX = -1;
     private final float density;
     private ValueAnimator animation;
     private boolean dark, joined, active, failed, disposed;
@@ -52,9 +49,8 @@ public final class VivoFusionBar extends View implements NshComponent {
                 titleWidth = value instanceof Number n ? n.floatValue() * density : 0;
                 if (active) updateShapes();
             }
-            case "pressX" -> {
-                pressX = value instanceof Number n ? n.floatValue() * density : -1;
-                boolean next = pressX >= 0;
+            case "joined" -> {
+                boolean next = Boolean.TRUE.equals(value);
                 if (next != joined) { joined = next; animateJoin(); }
             }
         }
@@ -79,10 +75,6 @@ public final class VivoFusionBar extends View implements NshComponent {
 
     private void animateJoin() {
         if (!active) return;
-        if (joined && ValueAnimator.areAnimatorsEnabled()) {
-            getLocationInWindow(location);
-            contact.down(Math.max(0, Math.min(getWidth(), pressX - location[0])), getHeight() * .5f, dark, false);
-        } else contact.release();
         if (animation != null) animation.cancel();
         animation = ValueAnimator.ofFloat(progress, joined ? 1 : 0);
         animation.setDuration(joined ? 90 : 160);
@@ -109,7 +101,6 @@ public final class VivoFusionBar extends View implements NshComponent {
     }
 
     private void release() {
-        contact.release();
         if (animation != null) { animation.cancel(); animation = null; }
         if (!active) return;
         active = false;

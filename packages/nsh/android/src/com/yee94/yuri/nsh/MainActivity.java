@@ -85,8 +85,9 @@ public final class MainActivity extends Activity {
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
+        boolean originMotion = AppearanceBridge.vivoPhone(nsh) && (getIntent() == null || getIntent().getBooleanExtra("yuri.vivoMotionTrial", true));
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
-                "vivoFusion", VivoFusionBar.install(nsh)));
+                "vivoMotionTrial", originMotion, "vivoFusion", originMotion && VivoFusionBar.install(nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {

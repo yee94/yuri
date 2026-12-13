@@ -32,7 +32,7 @@ import { NativeComposerSelection } from './chat-composer-selection';
 import { createChatDispatchController, type ChatDispatchController } from './chat-dispatch-controller';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
 import { chatPressFeedback, chatStreamFeedback } from './chat-haptics';
-import { createVivoFusion } from './vivo-fusion';
+import { createVivoFusion } from './origin-os/fusion';
 import { chatHeaderContextColor, ChatHeaderActions, ChatHeaderTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
 import { chatHeaderTitleWidth } from './chat-header-layout';
 import { chatHeaderContextRatio } from './chat-header-metadata';

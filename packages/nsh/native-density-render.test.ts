@@ -28,7 +28,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
     if (id === './desktop-theme') return {};
-    if (id === './glass-surface') return { vivoGlass: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
+    if (id === './glass-surface') return { vivoGlass: () => false, vivoMotion: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
@@ -53,7 +53,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
-    if (id === './vivo-composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
+    if (id === './origin-os/composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
       const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });
@@ -154,7 +154,7 @@ it('vivo tabs track a horizontal drag without navigating until release and cance
   track.onTouchStartCapture(finger(35));
   expect(track.onMoveShouldSetResponderCapture(finger(48), { dx: 13, dy: 0, numberActiveTouches: 1 })).toBe(true);
   track.onResponderGrant(finger(48));
-  track.onResponderMove(finger(185));
+  expect(track.onResponderMove).toBeUndefined();
   expect(onChange).not.toHaveBeenCalled();
   track.onResponderRelease(finger(185));
   expect(onChange.mock.calls).toEqual([[2]]);
@@ -198,7 +198,7 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     borderRadius: androidFloatingTabBar.height / 2,
     padding: androidFloatingTabBar.padding,
   });
-  const tabs = capsule.children[1] as Node[];
+  const tabs = capsule.children[0] as Node[];
   for (const tab of tabs) {
     expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));

@@ -16,6 +16,13 @@ public class View {
         void onViewDetachedFromWindow(View v);
     }
     public boolean attached;
+    public View parent;
+    public float tx, sx = 1, sy = 1;
+    public View getParent() { return parent; }
+    public boolean isShown() { return attached; }
+    public void setTranslationX(float x) { tx = x; }
+    public void setScaleX(float x) { sx = x; }
+    public void setScaleY(float y) { sy = y; }
     public OnLayoutChangeListener layout;
     public OnAttachStateChangeListener attach;
     public void addOnLayoutChangeListener(OnLayoutChangeListener l) { layout = l; }
@@ -27,34 +34,21 @@ public class View {
     public void invalidate() {}
     public int width;
     public int height;
-    public View parent;
-    public View getParent() { return parent; }
-    public boolean lit, shaping, refuseShape, rejectLight;
-    public int updates;
-    public float scale = 1f, glowX, shapeLeft;
-    public void setMaterialBackgroundScale(float value) { scale = value; }
-    public void setGlassEffectTimelineEnable(boolean enable) { lit = enable; }
-    public void setGlassEffectTimelineLight(int color, float x, float y, float radius) {
-        if (rejectLight) throw new UnsupportedOperationException();
-        if (!lit) throw new AssertionError("light before activation");
-        glowX = x;
-        updates++;
-    }
-    public boolean setLiquidFusionEnabled(int type, boolean material, boolean enabled) {
-        if (type != 1 || !material) throw new AssertionError("unexpected fusion mode");
-        shaping = enabled;
-        return true;
-    }
-    public boolean setLiquidFusionParams(float k, int count, float[] shapes) {
-        if (shapes.length != 15 || !shaping || count != 1) throw new AssertionError("invalid outline");
-        shapeLeft = shapes[0];
-        return !refuseShape;
-    }
     public Resources resources = new Resources();
     public boolean materialResult = true;
     public boolean regionThrows;
     public boolean iterationThrows;
     public boolean alphaThrows;
+    public boolean rejectGradient;
+    public void setMaterialCustomized(float radius, float saturation, int c1, float a1, int f1, int c2, float a2, int f2,
+            int c3, float a3, int f3, float opacity, int blend) {
+        if (a1 != 0 || a2 != 0 || a3 != 0) throw new AssertionError("opaque toolbar mask");
+        calls.add("toolbar:" + radius + "," + saturation);
+    }
+    public void setMaterialGradientAdd(android.os.Bundle gradient) {
+        if (rejectGradient) throw new UnsupportedOperationException();
+        calls.add("gradient:" + gradient.getFloat("gradientAddAlphaY0") + "," + gradient.getFloat("gradientAddAlphaY3"));
+    }
     public float alpha = 1, edge = 1, highlight = 1;
     public void setMaterialAlpha(float value) {
         if (alphaThrows) throw new IllegalStateException("alpha");

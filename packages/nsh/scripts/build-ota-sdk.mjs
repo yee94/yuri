@@ -128,30 +128,29 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
   // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
-  // Keep the style record width stable. Bits 0/1/2 carry continuous corners, glass and interactive glass.
+  // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
   const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
-  for (const name of ['VivoGlass.java', 'VivoMaterial.java', 'VivoContact.java']) {
-    edit(`${androidJava}/${name}`, null, readFileSync(new URL(`./android/${name}`, import.meta.url), 'utf8'));
+  for (const name of ['VivoGlass.java', 'VivoMaterial.java', 'VivoMotion.java', 'OriginHeader.java']) {
+    edit(`${androidJava}/${name}`, null, readFileSync(new URL(`../origin-os/android/${name}`, import.meta.url), 'utf8'));
   }
   edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',
-    'e.int(i32::from(radii.continuous) | (i32::from(s.glass_effect != nsh_core::GlassEffect::None) << 1) | (i32::from(s.glass_interactive) << 2));');
+    'e.int(i32::from(radii.continuous) | (i32::from(s.glass_effect != nsh_core::GlassEffect::None) << 1) | (i32::from(s.glass_interactive) << 2) | (i32::from(s.glass_effect == nsh_core::GlassEffect::Clear) << 3));');
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
   edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, 0);', `decor.setBackdrop(v, 0);
-            if (nativeGlass || decor.vivoGlass != null) VivoGlass.update(v, decor, nativeGlass, background, (glassFlags & 4) != 0);`);
-  edit(`${androidJava}/Decor.java`, '    Backdrop backdrop;', `    Backdrop backdrop;
-    VivoGlass vivoGlass;`);
+            if (nativeGlass || decor.vivoGlass != null) VivoGlass.update(v, decor, nativeGlass, background, glassFlags);`);
   edit(`${androidJava}/Box.java`, '    final Decor decor = new Decor();', `    final Decor decor = new Decor();
-    VivoGlass vivoPlate;
+    VivoMotion vivoMotion;
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused && decor.vivoGlass != null) decor.vivoGlass.touch(MotionEvent.ACTION_CANCEL, 0, 0);
+        if (!focused && vivoMotion != null) vivoMotion.reset();
     }`);
   edit(`${androidJava}/Box.java`, '        boolean handled = dispatchTouch(e);', `        boolean handled = dispatchTouch(e);
-        VivoGlass glass = decor.vivoGlass != null ? decor.vivoGlass : vivoPlate;
-        if (glass != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) {
-            glass.touch(e.getActionMasked(), e.getX(), e.getY());
-        }`);
+        if (vivoMotion != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) vivoMotion.touch(e);`);
+  edit(`${androidJava}/Decor.java`, '    Backdrop backdrop;', `    Backdrop backdrop;
+    VivoGlass vivoGlass;`);
+  edit(`${androidJava}/Decor.java`, '        drawGradients(canvas, b);',
+    '        if (vivoGlass == null || !vivoGlass.hasHeaderBlur()) drawGradients(canvas, b);');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];

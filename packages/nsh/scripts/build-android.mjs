@@ -191,6 +191,7 @@ try {
     }
   }
   await java(path.join(packageRoot, 'android/src'));
+  await java(path.join(packageRoot, 'origin-os/host'));
   await java(generated);
   const runtimeClasses = path.join(aarDir, 'classes.jar');
   await access(runtimeClasses);

@@ -6,30 +6,18 @@ import android.view.View;
 /** Bound only to opted-in decorations. Never sample content or call the OEM API during draw. */
 final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
     private final Decor decor;
-    private final View view;
-    private Box owner;
-    private VivoContact contact;
-    private boolean dark, interactive;
+    private boolean dark;
+    private int motionFlags;
+    private VivoMotion motion;
     private int width, height;
     private float radius;
     boolean active;
 
-    private VivoGlass(View view, Decor decor) { this.view = view; this.decor = decor; }
+    boolean hasHeaderBlur() { return active && motionFlags == 8; }
 
-    void touch(int action, float x, float y) {
-        if (!active) return;
-        if (action == android.view.MotionEvent.ACTION_DOWN) {
-            if (contact != null) contact.release();
-            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;
-            if (contact == null) contact = new VivoContact(view);
-            contact.down(x, y, dark, interactive && owner == null);
-        } else if (contact != null) {
-            if (action == android.view.MotionEvent.ACTION_MOVE) contact.move(x, y);
-            else contact.release();
-        }
-    }
+    private VivoGlass(Decor decor) { this.decor = decor; }
 
-    static void update(View view, Decor decor, boolean requested, int background, boolean interactive) {
+    static void update(View view, Decor decor, boolean requested, int background, int flags) {
         VivoGlass glass = decor.vivoGlass;
         if (!requested) {
             if (glass != null) {
@@ -42,7 +30,7 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
         }
         if (glass == null) {
             if (!VivoMaterial.supported()) return;
-            decor.vivoGlass = glass = new VivoGlass(view, decor);
+            decor.vivoGlass = glass = new VivoGlass(decor);
             view.addOnLayoutChangeListener(glass);
             view.addOnAttachStateChangeListener(glass);
         }
@@ -51,20 +39,14 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
                 ? (view.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES
                 : Color.luminance(background) < 0.18f;
-        if (glass.dark != dark || glass.interactive != interactive) glass.width = 0;
-        glass.interactive = interactive;
+        if (glass.dark != dark || glass.motionFlags != (flags & 12)) glass.width = 0;
+        glass.motionFlags = flags & 12;
         glass.dark = dark;
         if (view.isAttachedToWindow()) glass.sync(view);
     }
 
-    private void unlink() {
-        if (contact != null) contact.release();
-        if (owner != null && owner.vivoPlate == this) owner.vivoPlate = null;
-        owner = null;
-    }
-
     private void reset(View view) {
-        unlink();
+        if (motion != null) { motion.detach(); motion = null; }
         width = height = 0;
         if (active) {
             active = false;
@@ -81,14 +63,9 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
         }
         float r = Math.min(decor.radii[0], Math.min(w, h) / 2f);
         if (width == w && height == h && radius == r) return;
-        unlink();
-        boolean applied = VivoMaterial.apply(view, dark, r);
-        // The editor's non-interactive plate fills its parent. The parent observes
-        // touches without taking focus or intercepting input and selection gestures.
-        if (applied && interactive && view instanceof Box box && box.pointerEvents == 1 && view.getParent() instanceof Box parent) {
-            owner = parent;
-            owner.vivoPlate = this;
-        }
+        if (motion != null) { motion.detach(); motion = null; }
+        boolean applied = motionFlags == 8 ? VivoMaterial.applyHeader(view) : VivoMaterial.apply(view, dark, r);
+        if (applied && (motionFlags & 4) != 0) motion = VivoMotion.attach(view, (motionFlags & 8) != 0);
         width = applied ? w : 0;
         height = applied ? h : 0;
         radius = r;

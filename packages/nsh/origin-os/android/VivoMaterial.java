@@ -58,6 +58,10 @@ final class VivoMaterial {
         return false;
     }
 
+    static boolean applyHeader(View view) {
+        return resolve() && !isTablet(view) && OriginHeader.apply(view, setMaterial, setMaterialRegion);
+    }
+
     static Method optional(String name, Class<?>... types) {
         try { return View.class.getMethod(name, types); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return null; }
