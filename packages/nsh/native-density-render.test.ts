@@ -107,7 +107,7 @@ it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-hei
   const tree = controls.NativeComposerChrome({ state: { dock: 0 }, expanded: false, bottomPadding: 29, children: 'same-editor', compact: 'compact-controls', onHeight }) as Node;
   const [scrim, shell] = tree.children as [Node, Node];
   const [, slot] = shell.children as [Node, Node];
-  const [editor, compact] = slot.children as [Node, Node];
+  const [, editor, compact] = slot.children as [Node, Node, Node];
   expect(editor.children).toEqual(['same-editor']);
   expect(scrim.props.style).toMatchObject({ top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff99 11.76%, #ffffffe6 29.41%, #ffffffe6 100%)' });
   const style = compact.props.style as Record<string, unknown>;

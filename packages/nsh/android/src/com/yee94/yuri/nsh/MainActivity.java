@@ -21,6 +21,7 @@ import android.view.WindowManager;
 import android.window.SplashScreenView;
 
 import com.longbridge.nsh.NshView;
+import com.longbridge.nsh.VivoFusionBar;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -84,7 +85,8 @@ public final class MainActivity extends Activity {
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
-        nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true));
+        nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
+                "vivoFusion", VivoFusionBar.install(nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {

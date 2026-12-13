@@ -32,6 +32,7 @@ import { NativeComposerSelection } from './chat-composer-selection';
 import { createChatDispatchController, type ChatDispatchController } from './chat-dispatch-controller';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
 import { chatPressFeedback, chatStreamFeedback } from './chat-haptics';
+import { createVivoFusion } from './vivo-fusion';
 import { chatHeaderContextColor, ChatHeaderActions, ChatHeaderTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
 import { chatHeaderTitleWidth } from './chat-header-layout';
 import { chatHeaderContextRatio } from './chat-header-metadata';
@@ -567,7 +568,8 @@ export function Chat(props: ChatPageProps) {
   }) : undefined;
   const contextRatio = () => chatHeaderContextRatio(headerDisplay.metadata());
   const openSessionInfo = () => { if (headerCurrent() && !overlays.voiceOverlayVisible()) { overlays.closeTransientPanels(); overlays.sessionInfo.set('open'); } };
-  const renderHeader = () => <NativeChatHeader target={props.target} title={<ChatHeaderTitle title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
+  const headerFusion = createVivoFusion();
+  const renderHeader = () => <NativeChatHeader target={props.target} fusion={headerFusion} detailsOpen={infoModal()} title={<ChatHeaderTitle grouped={headerFusion.enabled()} title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
   const renderTurnHeader = (row: () => NativeBodyRow) => <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />;
   const renderVoiceTouch = (testID: string) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} /></If>;
   const hidesPostFlightChrome = () => dispatch.sendFlight.hidesPostFlightChrome?.() ?? !!dispatch.sendFlight.pending();
@@ -755,7 +757,7 @@ export function Chat(props: ChatPageProps) {
               onChange={e => { if (readOnlyPrompt()) return; const val = dispatch.referenceKeyboard.beforeChange(e.value); if (!tryEnterNativeShellMode({ enabled: session, isShellMode: dispatch.inputMode() === 'shell', composing: dispatch.referenceKeyboard.composing(), previousDraft: dispatch.displayedDraft(), nextValue: val, setShellMode: () => dispatch.inputMode.set('shell'), setDraftText: dispatch.setComposerText, input: editor, restoreSelection: pos => dispatch.referenceKeyboard.restoreSelection(pos, false) })) { const pasted = session && dispatch.inputMode() === 'normal' ? applyComposerPasteFromChange({ text: dispatch.displayedDraft(), references: chat.references(), files: dispatch.displayedAttachments() }, val, { sessions: remote ? undefined : app.sessions(), includeIconSlot: true, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) }) : null; if (pasted && chat.applyPastedContent(pasted)) { /* Restored copied chips and attachments. */ } else dispatch.setComposerText(val); } dispatch.referenceKeyboard.refresh(); }}
               suggestion={nextPrompt.text()} onAcceptSuggestion={editSuggestedDraft}
               onAttach={voice.chooseAttachment} attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()} dictation={expandedComposerDictation} voiceTouch={renderVoiceTouch('composer-voice-hold')}
-              glassVisible={statusCurrent() && editorExpanded() && !selection.selectionBar() && !answerOwnsKeyboard() && !voice.holdToTalk.held()}
+              sharedGlass
               shellMode={dispatch.inputMode() === 'shell'}
               shellExitTestID="composer-normal-mode"
               onExitShellMode={() => dispatch.inputMode.set('normal')}

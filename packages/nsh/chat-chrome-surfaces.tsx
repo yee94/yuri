@@ -125,9 +125,9 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
     <View class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ ...outer(), ...(fullscreen() ? { paddingLeft: outer().paddingHorizontal + safeArea().left, paddingRight: outer().paddingHorizontal + safeArea().right } : {}), paddingBottom: props.bottomPadding, pointerEvents: 'box-none' }}>
       <View testID="chat-composer-accessories" class="flex-col" accessibilityElementsHidden={fullscreen() || dockOpacity() < 1} style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>{props.accessories}</View>
       <View ref={n => { slot = n; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>
+        <VivoComposerGlass visible={props.active !== false && !fullscreen() && !props.covered && !props.voiceHeld} />
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()} class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>{props.children}</View>
         <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()} style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>
-          <VivoComposerGlass visible={props.active !== false && !editorVisible() && !props.covered && !props.voiceHeld} />
           {props.compact}
         </View>
       </View>

@@ -33,6 +33,17 @@ public final class VivoMaterialTest {
     }
 
     public static void main(String[] args) {
+        float[] shapes = new float[15];
+        check(VivoFusionGeometry.layout(shapes, 324, 42, 200, 9, 0) == 0, "resting header");
+        check(shapes[2] == 42 && shapes[5] == 62 && shapes[7] == 262 && shapes[10] == 282 && shapes[12] == 324, "three aligned controls");
+        for (float phase : new float[]{.5f, 1, .5f, 0}) {
+            float k = VivoFusionGeometry.layout(shapes, 324, 42, 200, 9, phase);
+            check(k >= 0 && shapes[2] <= shapes[5] && shapes[7] <= shapes[10] && shapes[5] + shapes[7] == 324, "centered during reversal");
+        }
+        check(VivoFusionGeometry.layout(shapes, 324, 44, 0, 9, 1) == 9 && shapes[2] == shapes[5], "search joins at focus");
+        check(shapes[10] == 0 && shapes[12] == 0 && shapes[14] == 0, "clear unused third shape");
+        check(VivoFusionGeometry.layout(shapes, 324, 44, 0, 9, 0) == 0 && shapes[5] == 53, "search separates at blur");
+        check(VivoFusionGeometry.layout(shapes, 240, 42, 200, 9, 0) < 0, "reject overlapping header");
         reset();
         check(VivoMaterial.supported(), "vivo phone on Android 16 supported");
 

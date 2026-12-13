@@ -50,7 +50,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`scripts/android/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`VivoGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。
 
-`glass-surface.ts` 给悬浮按钮和菜单请求原生材质，项目卡片保留实底。`vivo-composer-glass.tsx` 把独立底板放在编辑器背后。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+`glass-surface.ts` 给悬浮按钮、菜单和全局搜索操作请求原生材质，项目卡片保留实底。会话顶栏的渐隐层在状态栏下方 8 dp 结束。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `VivoComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 ## 布局
 
@@ -86,6 +86,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | --- | --- |
 | `yuri.datePicker` | `CalendarView` inline 单日期；严格 `yyyy-MM-dd`、周起始、min/max |
 | `yuri.switch` | Android 系统 `Switch`，用户选择交给 TSX 的 `checked` owner |
+| `yuri.vivo.fusion` | 支持的 vivo 手机上，顶栏与全局搜索用 `View.setLiquidFusionEnabled` 和 `setLiquidFusionParams` 渲染最多三个形状。Android `ValueAnimator` 驱动开合，保留原控件处理输入。减少动态效果、接口缺失或调用失败时各控件独立请求材质。 |
 | `yuri.newSession.inputAX` | 结构化定位唯一输入框并写 `contentDescription`；歧义时报 `failure` 事件 |
 | `yuri.input.metadata` | 校验同形快照，Android 无 AX identifier → 报 `unsupported` |
 | `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |
