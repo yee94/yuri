@@ -2632,6 +2632,11 @@ export function nextHighlightIndex(current: number, delta: -1 | 1, count: number
   return Math.max(0, Math.min(count - 1, clamped + delta));
 }
 
+export function defaultBrowseHighlightIndex(rows: readonly DesktopAddProjectBrowseRow[]): number {
+  const firstDirectory = rows.findIndex(row => row.type === 'directory');
+  return firstDirectory >= 0 ? firstDirectory : 0;
+}
+
 export function mapAddProjectError(
   rawError: string | undefined | null,
   context: DesktopAddProjectErrorContext,
@@ -2685,9 +2690,6 @@ export function shouldShowAddProjectRemoteSettingsAction(params: {
   return false;
 }
 
-const ADD_PROJECT_CAPTURE_KEYS = ['up', 'down', 'enter', 'escape', 'mod+enter'];
-const ADD_PROJECT_AUX_CAPTURE_KEYS = ['escape', 'mod+enter'];
-
 export function DesktopAddProjectDialog() {
   const { desktopOpenNewSession, desktopOpenSettings, desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -2702,6 +2704,8 @@ export function DesktopAddProjectDialog() {
     openingFinder: false,
     machineMenuOpen: false,
     identityMenuOpen: false,
+    auxInputFocused: false,
+    composing: false,
     dialogError: '',
     dialogErrorContext: null as DesktopAddProjectErrorContext | null,
   });
@@ -2709,6 +2713,8 @@ export function DesktopAddProjectDialog() {
   let recentRev = 0;
   let lastRecentClick: { path: string; at: number } | null = null;
   let wasOpen = false;
+  const browseRowRefs = new Map<string, ViewRef>();
+  const recentRowRefs = new Map<string, ViewRef>();
 
   cleanup(() => {
     recentRev++;
@@ -2754,6 +2760,8 @@ export function DesktopAddProjectDialog() {
           openingFinder: false,
           machineMenuOpen: false,
           identityMenuOpen: false,
+          auxInputFocused: false,
+          composing: false,
           dialogError: '',
           dialogErrorContext: null,
         });
@@ -2775,6 +2783,8 @@ export function DesktopAddProjectDialog() {
         setState({
           machineMenuOpen: false,
           identityMenuOpen: false,
+          auxInputFocused: false,
+          composing: false,
         });
       });
     }
@@ -2818,14 +2828,21 @@ export function DesktopAddProjectDialog() {
     });
   });
 
+  function highlightDirectory(index: number) {
+    lastRecentClick = null;
+    setState({ selectedRecentPath: '', highlightedIndex: index });
+    const row = browseRows()[index];
+    if (row) browseRowRefs.get(row.key)?.reveal({ vertical: 'nearest', animated: false });
+  }
+
+  // Reset on query/list changes, including async directory loads. Project badges alone don't move selection.
   effect(() => {
-    const len = browseRows().length;
-    const current = untracked(() => state.highlightedIndex());
-    if (len === 0 && current !== 0) {
-      setState('highlightedIndex', 0);
-    } else if (len > 0 && current >= len) {
-      setState('highlightedIndex', len - 1);
-    }
+    const c = ctrl();
+    if (!desktopState.addProjectDialogOpen() || !c || !showDirectories()) return;
+    c.visibleEntries();
+    untracked(() => {
+      if (!state.selectedRecentPath()) highlightDirectory(defaultBrowseHighlightIndex(browseRows()));
+    });
   });
 
   const effectiveTargetPath = computed(() => {
@@ -3046,15 +3063,10 @@ export function DesktopAddProjectDialog() {
         if (!c.workspacePaths().includes(picked)) {
           c.toggleWorkspacePath(picked);
         }
-        c.navigate(picked);
       } else {
-        setState({
-          selectedRecentPath: '',
-          showFolders: true,
-          highlightedIndex: 0,
-        });
-        c.navigate(picked);
+        setState({ selectedRecentPath: '', showFolders: true });
       }
+      c.navigate(picked);
     } catch {
       if (c.current()) {
         setDialogError(mapAddProjectError('', 'picker'), 'picker');
@@ -3122,7 +3134,7 @@ export function DesktopAddProjectDialog() {
       }
       return;
     }
-    setState({ selectedRecentPath: '', highlightedIndex: 0 });
+    setState('selectedRecentPath', '');
     c.navigate(currentDir);
   }
 
@@ -3139,85 +3151,115 @@ export function DesktopAddProjectDialog() {
     setState('selectedRecentPath', repoPath);
   }
 
-  function handlePathKeyDown(e: {
-    key: string;
-    modifiers: { platform?: boolean; control?: boolean; shift?: boolean; alt?: boolean };
-  }) {
-    const c = ctrl();
-    if (!c) return;
-    if (e.key === 'Escape') {
-      if (state.machineMenuOpen() || state.identityMenuOpen()) {
-        setState({ machineMenuOpen: false, identityMenuOpen: false });
-      } else {
-        closeDialog();
-      }
-      return;
-    }
-    if (e.key === 'Enter' && (e.modifiers.platform || e.modifiers.control)) {
+  function handleDialogEscape() {
+    if (state.machineMenuOpen() || state.identityMenuOpen()) {
       setState({ machineMenuOpen: false, identityMenuOpen: false });
-      if (c.workspace()) {
-        void submitWorkspace();
-      } else {
-        void submitTarget(effectiveTargetPath());
-      }
       return;
     }
-    if (e.key === 'ArrowDown') {
-      if (showDirectories()) {
-        setState('highlightedIndex', nextHighlightIndex(state.highlightedIndex(), 1, browseRows().length));
-      } else if (showRecent()) {
-        const repos = visibleRecentRepos();
-        const curIdx = repos.findIndex(r => r.path === state.selectedRecentPath());
-        const nextIdx = curIdx < 0 ? 0 : nextHighlightIndex(curIdx, 1, repos.length);
-        if (repos[nextIdx]) setState('selectedRecentPath', repos[nextIdx]!.path);
-      }
-      return;
+    closeDialog();
+  }
+
+  function handleDialogSubmitPrimary() {
+    const c = ctrl();
+    if (!c || isBusy()) return;
+    setState({ machineMenuOpen: false, identityMenuOpen: false });
+    if (c.workspace()) {
+      void submitWorkspace();
+    } else {
+      void submitTarget(effectiveTargetPath());
     }
-    if (e.key === 'ArrowUp') {
-      if (showDirectories()) {
-        setState('highlightedIndex', nextHighlightIndex(state.highlightedIndex(), -1, browseRows().length));
-      } else if (showRecent()) {
-        const repos = visibleRecentRepos();
-        const curIdx = repos.findIndex(r => r.path === state.selectedRecentPath());
-        const nextIdx =
-          curIdx < 0 ? Math.max(0, repos.length - 1) : nextHighlightIndex(curIdx, -1, repos.length);
-        if (repos[nextIdx]) setState('selectedRecentPath', repos[nextIdx]!.path);
-      }
-      return;
-    }
-    if (e.key === 'Enter') {
-      if (state.selectedRecentPath()) {
-        void submitTarget(state.selectedRecentPath());
-        return;
-      }
-      if (showRecent() && !showDirectories()) {
-        const first = visibleRecentRepos()[0];
-        if (first) void submitTarget(first.path);
-        return;
-      }
-      if (showDirectories()) {
-        const row = browseRows()[state.highlightedIndex()];
-        if (row) {
-          setState({
-            dialogError: '',
-            selectedRecentPath: '',
-            highlightedIndex: 0,
-          });
-          if (row.type === 'up') {
-            c.parent();
-          } else {
-            c.navigate(row.path);
-          }
-          return;
-        }
-      }
-      if (c.workspace()) {
-        void submitWorkspace();
-      } else {
-        void submitTarget(effectiveTargetPath());
+  }
+
+  function stepAddProjectHighlight(delta: -1 | 1) {
+    if (isBusy()) return;
+    if (showDirectories()) {
+      const rows = browseRows();
+      const next = nextHighlightIndex(state.highlightedIndex(), delta, rows.length);
+      highlightDirectory(next);
+    } else if (showRecent()) {
+      const repos = visibleRecentRepos();
+      const curIdx = repos.findIndex(r => r.path === state.selectedRecentPath());
+      const initial = delta > 0 ? 0 : repos.length - 1;
+      const nextIdx = curIdx < 0 ? initial : nextHighlightIndex(curIdx, delta, repos.length);
+      const target = repos[nextIdx];
+      if (target) {
+        setState('selectedRecentPath', target.path);
+        recentRowRefs.get(target.path)?.reveal({ vertical: 'nearest', animated: false });
       }
     }
   }
+
+  function openBrowseRow(row: DesktopAddProjectBrowseRow) {
+    const c = ctrl();
+    if (!c || isBusy()) return;
+    setState({ dialogError: '', selectedRecentPath: '' });
+    if (row.type === 'up') c.parent();
+    else c.navigate(row.path);
+  }
+
+  function confirmAddProjectHighlight() {
+    const c = ctrl();
+    if (!c || isBusy()) return;
+    if (state.selectedRecentPath()) {
+      void submitTarget(state.selectedRecentPath());
+      return;
+    }
+    if (showRecent() && !showDirectories()) {
+      const first = visibleRecentRepos()[0];
+      if (first) void submitTarget(first.path);
+      return;
+    }
+    if (showDirectories()) {
+      const row = browseRows()[state.highlightedIndex()];
+      if (row) {
+        openBrowseRow(row);
+        return;
+      }
+    }
+    if (c.workspace()) {
+      void submitWorkspace();
+    } else {
+      void submitTarget(effectiveTargetPath());
+    }
+  }
+
+  // NSH macOS ignores `captureKeys` / `onKeyDown` while a native `<Input>` owns first responder.
+  // Bind dialog shortcuts through `keymap.bind(..., { when: 'always', overFocused: true })`.
+  effect(() => {
+    if (!desktopState.addProjectDialogOpen()) return;
+    if (!desktopWindowAcceptsKeys()) return;
+    if (state.composing()) return;
+    const unbinds = [
+      keymap.bind(
+        {
+          escape: handleDialogEscape,
+          'mod+enter': handleDialogSubmitPrimary,
+          ...(isMac ? { 'ctrl+enter': handleDialogSubmitPrimary } : {}),
+        },
+        { when: 'always', overFocused: true },
+      ),
+    ];
+    if (!state.auxInputFocused() && !state.machineMenuOpen() && !state.identityMenuOpen()) {
+      unbinds.push(
+        keymap.bind(
+          {
+            down: () => stepAddProjectHighlight(1),
+            up: () => stepAddProjectHighlight(-1),
+          },
+          { when: 'always', repeat: true, overFocused: true },
+        ),
+        keymap.bind(
+          {
+            enter: confirmAddProjectHighlight,
+          },
+          { when: 'always', overFocused: true },
+        ),
+      );
+    }
+    cleanup(() => {
+      for (const unbind of unbinds) unbind();
+    });
+  });
 
   return (
     <DesktopModalOverlay
@@ -3520,14 +3562,9 @@ export function DesktopAddProjectDialog() {
                 disabled={isBusy()}
                 maxLength={80}
                 placeholder={t('workspace.create.namePlaceholder')}
-                captureKeys={ADD_PROJECT_AUX_CAPTURE_KEYS}
-                onKeyDown={e => {
-                  if (e.key === 'Escape') {
-                    closeDialog();
-                  } else if (e.key === 'Enter' && (e.modifiers.platform || e.modifiers.control)) {
-                    void submitWorkspace();
-                  }
-                }}
+                onFocus={() => setState('auxInputFocused', true)}
+                onBlur={() => setState({ auxInputFocused: false, composing: false })}
+                onCompositionChange={e => setState('composing', e.composing)}
                 onChange={e => {
                   ctrl()?.workspaceName.set(e.value);
                   ctrl()?.error.set('');
@@ -3567,15 +3604,9 @@ export function DesktopAddProjectDialog() {
                 autoCapitalize="none"
                 autoCorrect={false}
                 placeholder={t('directoryExplorerDialog.clone.remoteUrlPlaceholder')}
-                captureKeys={ADD_PROJECT_AUX_CAPTURE_KEYS}
-                onKeyDown={e => {
-                  if (e.key === 'Escape') {
-                    if (state.identityMenuOpen()) setState('identityMenuOpen', false);
-                    else closeDialog();
-                  } else if (e.key === 'Enter' && (e.modifiers.platform || e.modifiers.control)) {
-                    void submitTarget(effectiveTargetPath());
-                  }
-                }}
+                onFocus={() => setState('auxInputFocused', true)}
+                onBlur={() => setState({ auxInputFocused: false, composing: false })}
+                onCompositionChange={e => setState('composing', e.composing)}
                 onChange={e => {
                   ctrl()?.remote.set(e.value);
                   ctrl()?.error.set('');
@@ -3723,16 +3754,13 @@ export function DesktopAddProjectDialog() {
               autoCapitalize="none"
               autoCorrect={false}
               placeholder={t('directoryExplorerDialog.pathInput.placeholder')}
-              captureKeys={ADD_PROJECT_CAPTURE_KEYS}
-              onKeyDown={handlePathKeyDown}
+              onFocus={() => setState('auxInputFocused', false)}
+              onBlur={() => setState('composing', false)}
+              onCompositionChange={e => setState('composing', e.composing)}
               onChange={e => {
                 const c = ctrl();
                 if (!c) return;
-                setState({
-                  dialogError: '',
-                  selectedRecentPath: '',
-                  highlightedIndex: 0,
-                });
+                setState({ dialogError: '', selectedRecentPath: '' });
                 c.edit(e.value);
               }}
               style={{
@@ -3924,6 +3952,11 @@ export function DesktopAddProjectDialog() {
                   const selected = () => state.selectedRecentPath() === repo().path;
                   return (
                     <Button
+                      ref={node => {
+                        const path = repo().path;
+                        if (node) recentRowRefs.set(path, node);
+                        else recentRowRefs.delete(path);
+                      }}
                       testID={`desktop-add-project-recent:${repo().path}`}
                       disabled={isBusy()}
                       style={{
@@ -4022,7 +4055,9 @@ export function DesktopAddProjectDialog() {
                 }}
                 hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                 onPress={() => {
-                  setState('showFolders', !state.showFolders());
+                  const expanding = !state.showFolders();
+                  if (expanding) setState('selectedRecentPath', '');
+                  setState('showFolders', expanding);
                 }}
               >
                 <Icon name="folder-open" size={15} color={p().mutedForeground} />
@@ -4118,6 +4153,15 @@ export function DesktopAddProjectDialog() {
                             false);
                         return (
                           <View
+                            ref={node => {
+                              const key = row().key;
+                              if (!node) {
+                                browseRowRefs.delete(key);
+                                return;
+                              }
+                              browseRowRefs.set(key, node);
+                              if (untracked(active)) node.reveal({ vertical: 'nearest', animated: false });
+                            }}
                             onMouseEnter={() => setState('highlightedIndex', idx())}
                             style={{
                               height: 34,
@@ -4143,20 +4187,7 @@ export function DesktopAddProjectDialog() {
                                 alignItems: 'center',
                                 gap: 8,
                               }}
-                              onPress={() => {
-                                const c = ctrl();
-                                if (!c || isBusy()) return;
-                                setState({
-                                  dialogError: '',
-                                  selectedRecentPath: '',
-                                  highlightedIndex: 0,
-                                });
-                                if (row().type === 'up') {
-                                  c.parent();
-                                } else {
-                                  c.navigate(row().path);
-                                }
-                              }}
+                              onPress={() => openBrowseRow(row())}
                             >
                               <Icon
                                 name={row().type === 'up' ? 'arrow-left-s' : 'folder-6'}
