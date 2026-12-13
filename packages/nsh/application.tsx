@@ -87,11 +87,14 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
   const visited = signal(0);
   effect(() => { const bit = 1 << app.tab(); untracked(() => { if (!(visited() & bit)) visited.set(visited() | bit); }); });
   const shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
-  const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0, topInset = () => (platform.os === 'ios' ? safeArea().top : 0);
+  const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0;
+  // The header and first row own the inset so scrolling content can reach the status bar.
+  const edgeToEdge = () => platform.os === 'ios' || androidGlass();
+  const topInset = () => edgeToEdge() ? safeArea().top : 0;
   const pane = (tab: number, child: JSX.Element) => <If when={mounted(tab)}><View class="flex-1 flex-col" style={{ display: shown(tab) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(tab)}>{child}</View></If>;
   return <>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
-    <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
+    <View class="flex-1" style={{ paddingTop: edgeToEdge() || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0)} guiApps={props.guiApps} /></View></If>
       {pane(1, <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />)}
       {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />)}

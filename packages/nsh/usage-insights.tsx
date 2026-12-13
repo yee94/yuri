@@ -532,13 +532,13 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={<SettingsPageActions register={props.registerHeader}><View class="flex-row items-center gap-2">{renderActions(false)}</View></SettingsPageActions>}>
-      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage}>{renderActions(true)}</OuterHeader>
+      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage && !androidGlass()}>{renderActions(true)}</OuterHeader>
     </If>
 
     <UsageFilterSheet open={ui.filtersOpen} onClose={() => setUi('filtersOpen', false)} currency={s.currency} onCurrency={setUsageDisplayCurrency} providers={() => s.analytics()?.availableFilters.providers ?? []} provider={s.provider} onProvider={(p) => owner.setProvider(p)} projects={() => s.analytics()?.availableFilters.projects ?? []} project={s.project} onProject={(p) => owner.setProject(p)} />
 
     <View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
-      <View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} />
+      <If when={!androidUsage || !androidGlass()}><View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} /></If>
       <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
         <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : androidUsage && androidGlass() ? androidGlassSelectionFill(u().bg, u().l1, colorScheme() === 'dark' ? 5 : 6) : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : androidGlassFinish()) }}>
           <If when={segThumbWidth() > 0}><View testID="usage-insights-tab-thumb" accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>

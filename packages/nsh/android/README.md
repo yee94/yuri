@@ -80,6 +80,8 @@ Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）
 
 ## 布局
 
+支持原生玻璃时，首页滚动区延伸到状态栏后方。`ConnectedHomeTabs` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白。用量页的分段栏只在没有原生玻璃时保留整行渐隐。
+
 | 路径 | 内容 |
 | --- | --- |
 | `AndroidManifest.xml` | 包名、权限、`MainActivity`、`yuri://` 深链 |
