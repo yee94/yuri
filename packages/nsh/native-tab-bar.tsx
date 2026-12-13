@@ -71,11 +71,15 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
   const lensStyle = (): ViewStyle => {
     const moving = drag() !== null, lifted = (moving || held()) && !reduceMotion();
     const fg = token('foreground');
+    // The Android material picker reads RGB before alpha. Mix against the page so
+    // a translucent dark label color cannot select the night preset in light mode.
+    const light = colorScheme() === 'light';
     return {
       position: 'absolute', left: bar.padding, top: bar.padding, width: slot(), height: bar.tabHeight,
       pointerEvents: 'none', borderRadius: bar.tabHeight / 2, borderWidth: 0.75, glassEffect: 'regular',
-      borderColor: `color-mix(in srgb, ${fg} ${lifted ? 32 : 11}%, transparent)`,
-      backgroundColor: `color-mix(in srgb, ${fg} ${lifted ? 19 : 11}%, transparent)`,
+      borderColor: `color-mix(in srgb, ${fg} ${lifted ? 32 : light ? 17 : 11}%, transparent)`,
+      backgroundColor: light ? `color-mix(in srgb, ${fg} ${lifted ? 30 : 22}%, ${token('background')})`
+        : `color-mix(in srgb, ${fg} ${lifted ? 19 : 11}%, transparent)`,
       transform: [{ translateX: position() * slot() }, { scaleX: lifted ? 1.1 : 1 }, { scaleY: lifted ? 1.06 : 1 }],
       transitionProperty: 'transform', transitionDuration: moving || reduceMotion() ? 0 : 280,
       transitionTimingFunction: 'spring(440, 29)',
