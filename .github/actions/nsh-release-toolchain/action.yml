@@ -156,7 +156,9 @@ runs:
         if [[ "$PLATFORM" == android ]]; then
           export NSH_CHANNEL=nightly CARGO_PROFILE_DEV_DEBUG=0
         fi
-        dist=$(node packages/nsh/scripts/build-ota-sdk.mjs "$PLATFORM" | tee /dev/stderr | tail -n 1)
+        set -- "$PLATFORM"
+        if [[ "$PLATFORM" == android && "${NSH_ANDROID_ARM64_ONLY:-}" == 1 ]]; then set -- android arm64-v8a; fi
+        dist=$(node packages/nsh/scripts/build-ota-sdk.mjs "$@" | tee /dev/stderr | tail -n 1)
         destination="packages/nsh/.nsh/ci-toolchain/sdk/$PLATFORM"
         mkdir -p "$destination/embed/$PLATFORM"
         cp "$dist/yuri-ota-sdk-$PLATFORM" "$destination/"
@@ -180,12 +182,13 @@ runs:
         else
           for abi in arm64-v8a armeabi-v7a x86_64; do
             unzip -l "$NSH_DIST/embed/android/nsh.aar" "jni/$abi/libnsh.so" >/dev/null
+            if [[ "${NSH_ANDROID_ARM64_ONLY:-}" == 1 ]]; then break; fi
           done
         fi
         printf 'NSH_DIST=%s\n' "$NSH_DIST" >> "$GITHUB_ENV"
 
     - name: Save the verified SDK
-      if: github.ref == 'refs/heads/main' && inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true'
+      if: env.NSH_ANDROID_ARM64_ONLY != '1' && github.ref == 'refs/heads/main' && inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true'
       uses: actions/cache/save@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
       with:
         path: packages/nsh/.nsh/ci-toolchain/sdk/${{ inputs.platform }}
@@ -194,7 +197,7 @@ runs:
     - name: Pack the verified SDK for other tags
       id: pack_sdk
       continue-on-error: true
-      if: inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true' && (steps.shared_sdk.outputs.hit != 'true' || steps.shared_sdk.outputs.refresh == 'true')
+      if: env.NSH_ANDROID_ARM64_ONLY != '1' && inputs.platform != 'cli' && steps.sdk.outputs.cache-hit != 'true' && (steps.shared_sdk.outputs.hit != 'true' || steps.shared_sdk.outputs.refresh == 'true')
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/artifact.sh" pack '${{ steps.identity.outputs.sdk_key }}' 'sdk/${{ inputs.platform }}'
 

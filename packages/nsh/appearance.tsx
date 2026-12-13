@@ -18,6 +18,7 @@ import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './n
 
 const mobileAppearance = { current: signal<AppliedNativeAppearance | null>(null), showReasoningTraces: signal(false), error: signal(''), saving: signal(false) };
 export const nativeAppearance = {
+  vivoTabs: signal(false),
   desktop: undefined as (() => DesktopAppearance | undefined) | undefined,
   get current() { return this.desktop?.()?.current ?? mobileAppearance.current; },
   get error() { return this.desktop?.()?.error ?? mobileAppearance.error; },
@@ -130,7 +131,11 @@ export function NativeAppearanceSync() {
   const readers = (request: ReturnType<typeof captureHostRequest>) => ({ readSettings: () => request('/api/config/settings'), readThemes: () => request('/api/config/themes') });
   const createSync = (request: ReturnType<typeof captureHostRequest>) => createNativeAppearanceSync({
     ...readers(request),
-    reset: async scope => (await native<{ revision: number }>('appearance.reset', { hostID: scope?.hostID ?? null })).revision,
+    reset: async scope => {
+      const reply = await native<{ revision: number; vivoTabs?: boolean }>('appearance.reset', { hostID: scope?.hostID ?? null });
+      nativeAppearance.vivoTabs.set(platform.os === 'android' && reply.vivoTabs === true);
+      return reply.revision;
+    },
     apply: (scope, revision, a) => native('appearance.apply', { hostID: scope.hostID, revision, mode: a.mode, cssVars: a.cssVars, fonts: a.fonts }),
     changed: value => {
       let next: AppliedNativeAppearance | null = value ? { ...value, codeFontSize: deviceAppearance()?.codeFontSize ?? null } : null;

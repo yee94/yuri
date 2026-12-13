@@ -18,7 +18,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
-  }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
+  }).outputText, { exports, jsx, performance, If: 'If', Each: 'Each', require(id: string) {
     if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
@@ -138,6 +138,33 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });
 
+it('vivo tabs track a horizontal drag without navigating until release and cancel cleanly', () => {
+  const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
+  const onChange = vi.fn();
+  const render = (vivo: boolean) => (NativeTabBar({ vivo, selectedIndex: 0, onChange, onHeight: vi.fn(),
+    items: Array.from({ length: 4 }, () => ({ title: 'Tab', icon: 'folder', glyph: 'folder' as const })),
+  }) as Node).children[0] as Node;
+  const track = render(true).props as Record<string, (...args: unknown[]) => unknown>;
+  expect(track.onMoveShouldSetResponderCapture).toBeTypeOf('function');
+  track.onLayout({ bounds: { size: { width: 288 } } });
+  const finger = (x: number) => ({ pageX: x + 20, pageY: 100, touches: [{}] });
+  track.onTouchStartCapture(finger(35));
+  expect(track.onMoveShouldSetResponderCapture(finger(40), { dx: 5, dy: 14, numberActiveTouches: 1 })).toBe(false);
+  track.onTouchStartCapture(finger(35));
+  expect(track.onMoveShouldSetResponderCapture(finger(48), { dx: 13, dy: 0, numberActiveTouches: 1 })).toBe(true);
+  track.onResponderGrant(finger(48));
+  track.onResponderMove(finger(185));
+  expect(onChange).not.toHaveBeenCalled();
+  track.onResponderRelease(finger(185));
+  expect(onChange.mock.calls).toEqual([[2]]);
+  track.onTouchStartCapture(finger(35));
+  track.onResponderGrant(finger(100));
+  track.onResponderTerminate();
+  track.onResponderRelease(finger(240));
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(render(false).props.panActivation).toBeUndefined();
+});
+
 it.each([false, true])('Android tabs respect reduced motion (%s) and share compact 54dp geometry with the usage dock while iOS orb stays 62pt', (reduceMotion) => {
   reduced.value = reduceMotion;
   const tabBar = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
@@ -170,7 +197,7 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     borderRadius: androidFloatingTabBar.height / 2,
     padding: androidFloatingTabBar.padding,
   });
-  const tabs = capsule.children[0] as Node[];
+  const tabs = capsule.children[1] as Node[];
   for (const tab of tabs) {
     expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));

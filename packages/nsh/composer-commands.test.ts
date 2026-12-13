@@ -65,13 +65,13 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   }
 });
 
-test('Android composer requests glass with the mobile Web solid fallback in both themes', () => {
+test('Android composer stays flat with the mobile Web solid background in both themes', () => {
   expect(androidChatComposerSurface()).toMatchObject({
     borderRadius: nativeComposerSurface.borderRadius,
     backgroundColor: 'color-mix(in srgb, #141414, #dedede 8%)',
     borderWidth: 0.5,
     borderColor: 'transparent',
-    glassEffect: 'regular',
+    glassEffect: 'none',
     backdropFilter: 'none',
   });
   expect(androidChatComposerSurface().backgroundImage).toBeUndefined();
@@ -86,7 +86,7 @@ test('flat Android surfaces keep only the theme hairline, with no raised edge', 
     borderWidth: 0.5,
     borderColor: 'color-mix(in srgb, #434343 50%, transparent)',
     backdropFilter: 'none',
-    glassEffect: 'regular',
+    glassEffect: 'none',
   });
   expect(androidFlatSurface().borderTopColor).toBeUndefined();
   expect(androidFlatSurface().backgroundImage).toBeUndefined();
@@ -100,7 +100,7 @@ test('floating controls keep a solid theme fill and read as raised through a qui
     borderColor: 'color-mix(in srgb, #dedede 12%, transparent)',
     borderTopColor: 'color-mix(in srgb, #dedede 20%, transparent)',
     backdropFilter: 'none',
-    glassEffect: 'regular',
+    glassEffect: 'none',
   });
   // The sheen is paint, not a blur: no filter of any kind reaches the Android renderer.
   expect(androidFloatingSurface().backgroundImage).toMatch(/^linear-gradient\(to bottom, color-mix\(in srgb, #dedede 4%, transparent\), transparent 24px\)$/);
@@ -121,6 +121,6 @@ test('floating controls keep a solid theme fill and read as raised through a qui
   appearance.platform.os = 'android';
 });
 
-test('Android autocomplete panels retain a solid fallback and disable backdrop sampling', () => {
-  expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', borderWidth: 0.5, backdropFilter: 'none', glassEffect: 'regular' });
+test('Android autocomplete panels replace the shared glass with a solid fill', () => {
+  expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', borderWidth: 0.5, backdropFilter: 'none', glassEffect: 'none' });
 });

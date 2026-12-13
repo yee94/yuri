@@ -3,8 +3,6 @@ name: Yuri NSH SDK recipe
 on:
   pull_request:
     paths:
-      - packages/nsh/scripts/android/**
-      - packages/nsh/android/tests/vivo-material/**
       - packages/nsh/scripts/build-ota-sdk.mjs
       - packages/nsh/scripts/nsh-toolchain.mjs
       - packages/nsh/scripts/ota-config.mjs
@@ -16,8 +14,6 @@ on:
   push:
     branches: [main]
     paths:
-      - packages/nsh/scripts/android/**
-      - packages/nsh/android/tests/vivo-material/**
       - packages/nsh/scripts/build-ota-sdk.mjs
       - packages/nsh/scripts/nsh-toolchain.mjs
       - packages/nsh/scripts/ota-config.mjs
@@ -46,7 +42,6 @@ jobs:
         run: |
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source ios
           node packages/nsh/scripts/build-ota-sdk.mjs --verify-source android
-      - run: sh packages/nsh/android/tests/vivo-material/run.sh
       - run: node scripts/install-release-dependencies.mjs
       - name: Shell builds require the current patched SDK
         run: |

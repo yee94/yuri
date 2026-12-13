@@ -211,7 +211,8 @@ try {
   await cp(base, unaligned);
   run('zip', ['-q', '-X', '-j', unaligned, ...dexFiles], { cwd: dex });
   const jni = path.join(aarDir, 'jni');
-  const abis = (await readdir(jni, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+  const abis = process.env.NSH_ANDROID_ARM64_ONLY === '1' ? ['arm64-v8a']
+    : (await readdir(jni, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
   const ndkVersion = newest(path.join(sdk, 'ndk'));
   const ndk = process.env.ANDROID_NDK_HOME || (ndkVersion && path.join(sdk, 'ndk', ndkVersion));
   const strip = ndk && path.join(ndk, 'toolchains/llvm/prebuilt', `${process.platform}-x86_64`, 'bin/llvm-strip');

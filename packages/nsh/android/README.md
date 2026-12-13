@@ -44,13 +44,11 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
 
-## vivo 原生玻璃
+## vivo 底栏
 
-`glassEffect` 和 `glass` 类在 Android 上保留原有背景。`scripts/build-ota-sdk.mjs` 把材质请求编码到圆角标志的第二位，记录长度不变。`scripts/android/VivoGlass.java` 负责绑定、尺寸与主题更新、卸载和复用，`VivoMaterial.java` 只调用本应用 View 上的厂商扩展。需要重建 Android SDK 和 APK，旧壳只更新 TSX 时保留原外观。
+`appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）使用应用内拖动透镜，旧壳缺少该字段时使用常规点击底栏。选中胶囊用位移跟随手指，松手后切换页面。减少动态效果时关闭放大、折射和弹簧动画。
 
-仅在 vivo 品牌、Android 16 及以上、最小宽度小于 600dp 且启用硬件加速时尝试。显式排除 iQOO。根据背景明暗选择 409 或 411，透明控件跟随系统深浅色。`setMaterial(style, 2)` 返回 true 且 `setMaterialRegion` 成功后，保留原填充四分之一的不透明度。失败时恢复原填充。方法和编号来自社区对 OriginOS 7 的观察，不能用版本号代替能力检测。
-
-执行 `sh packages/nsh/android/tests/vivo-material/run.sh` 验证 JVM 替身。真机需在普通应用权限下检查原生折射、关闭高级材质后的可读性、切换主题、横竖屏与多行输入框尺寸变化。JVM 无法验证厂商是否实际渲染材质。
+系统 `View.setMaterial` 在实机上可能显示桌面壁纸。页面、卡片与底栏保留主题底色，底栏着色器只在拖动时读取 `sample_content`，不访问窗口背后的图像。在 `packages/nsh` 运行 `nsh test tests/vivo-tabs/drag.test.tsx` 验证手势。
 
 ## 布局
 

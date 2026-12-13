@@ -89,7 +89,11 @@ public final class AppearanceBridge {
                 String hostID = validateReset(input);
                 if (hostID != null && hostID.equals(appliedHost)) retireRevision();
                 else invalidate();
-                reply.resolve(Map.of("revision", revision));
+                int width = view.getResources().getConfiguration().smallestScreenWidthDp;
+                boolean vivoTabs = Build.VERSION.SDK_INT >= 36 && "vivo".equalsIgnoreCase(Build.BRAND)
+                    && !Build.MODEL.toLowerCase(java.util.Locale.ROOT).contains("iqoo")
+                    && !"iqoo".equalsIgnoreCase(Build.MANUFACTURER) && width > 0 && width < 600;
+                reply.resolve(Map.of("revision", revision, "vivoTabs", vivoTabs));
             } catch (Failure failure) {
                 reply.reject(failure.getMessage());
             } catch (Exception error) {
