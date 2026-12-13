@@ -130,7 +130,7 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
   const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
-  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'hyper-os/XiaomiMaterial.java']) {
+  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'origin-os/OriginSlider.java', 'hyper-os/XiaomiMaterial.java']) {
     edit(`${androidJava}/${path.basename(source)}`, null, readFileSync(new URL(`../android-glass/${source}`, import.meta.url), 'utf8'));
   }
   edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',

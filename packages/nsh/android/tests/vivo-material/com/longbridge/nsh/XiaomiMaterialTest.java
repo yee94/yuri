@@ -10,6 +10,7 @@ public final class XiaomiMaterialTest {
 
     public static void main(String[] args) {
         Build.BRAND = args[0];
+        check(!AndroidGlass.supportsSlider(AndroidGlass.Provider.HYPER_OS), "OriginOS lens is isolated");
         View v = new View();
         Decor d = new Decor();
         v.width = 200;
