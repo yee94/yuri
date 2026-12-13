@@ -6,7 +6,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /** Transform an existing material surface. These two opt-in views have no other transform owner. */
-final class GlassMotion implements Choreographer.FrameCallback {
+final class GlassMotion implements Choreographer.FrameCallback, View.OnLayoutChangeListener {
     private static final double DECAY = .55 * Math.sqrt(800);
     private static final double FREQUENCY = Math.sqrt(800 - DECAY * DECAY);
     private final Choreographer frames = Choreographer.getInstance();
@@ -20,6 +20,10 @@ final class GlassMotion implements Choreographer.FrameCallback {
     private View plate;
     private final Spring selection = new Spring();
     private boolean sliding;
+    private boolean chasing;
+    private View lens;
+    private int initialLeft;
+    private long tapRelease, settleAt;
     private long lastFrame;
 
     static GlassMotion attach(View view, boolean editor, AndroidGlass.Provider provider, boolean dark) {
@@ -46,6 +50,9 @@ final class GlassMotion implements Choreographer.FrameCallback {
     void touch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            View previous = plate;
+            double from = selection.value, speed = selection.velocity;
+            boolean redirect = chasing || sliding;
             if (slider != null) slider.reset();
             releasePlate();
             if (!ValueAnimator.areAnimatorsEnabled()) { reset(); return; }
@@ -56,6 +63,27 @@ final class GlassMotion implements Choreographer.FrameCallback {
             if (dragLimit != 0 && owner.getChildAt(0) instanceof Box child && child.pointerEvents == 1
                     && child.getWidth() > 0) plate = child;
             if (slider != null) slider.begin(owner, plate, event);
+            if (plate != null && slider instanceof OriginSlider) {
+                initialLeft = plate.getLeft();
+                float inset = (surface.getHeight() - plate.getHeight()) * .5f;
+                int width = plate.getWidth();
+                int index = Math.max(0, (int) ((event.getX() - inset) / width));
+                selection.target = Math.min(surface.getWidth() - inset - width, inset + index * width);
+                selection.value = redirect && plate == previous ? from : initialLeft;
+                selection.velocity = redirect && plate == previous ? speed : 0;
+                if (Math.abs(selection.target - initialLeft) > width * .5f || redirect) {
+                    chasing = true;
+                    tapRelease = event.getEventTime() + 150;
+                    plate.addOnLayoutChangeListener(this);
+                    View top = owner.getChildAt(owner.getChildCount() - 1);
+                    if (top != plate && top instanceof Box box && box.pointerEvents == 1) {
+                        lens = top;
+                        lens.addOnLayoutChangeListener(this);
+                    }
+                    plate.setTranslationX((float) selection.value - initialLeft);
+                    if (lens != null) lens.setTranslationX((float) selection.value - lens.getLeft());
+                }
+            }
             translation.target = 0;
             press.target = 1;
         } else if (!tracking) return;
@@ -66,8 +94,9 @@ final class GlassMotion implements Choreographer.FrameCallback {
                 float dy = Math.abs(event.getY() - downY);
                 if (!sliding && dy > dragLimit * 2.5f && dy >= Math.abs(dx)) {
                     if (slider != null) slider.reset();
-                    plate = null;
+                    releasePlate();
                 } else if (sliding || (Math.abs(dx) > dragLimit * 1.25f && Math.abs(dx) > dy)) {
+                    if (chasing) stopTap();
                     sliding = true;
                     if (slider != null) slider.move(event);
                     float inset = (surface.getHeight() - plate.getHeight()) * .5f;
@@ -81,7 +110,15 @@ final class GlassMotion implements Choreographer.FrameCallback {
             translation.target = target;
         } else {
             tracking = false;
-            if (slider != null) slider.release(event.getEventTime());
+            if (chasing && action == MotionEvent.ACTION_UP) {
+                settleAt = event.getEventTime() + 280;
+            } else {
+                if (chasing) {
+                    selection.target = plate.getLeft();
+                    tapRelease = 0;
+                }
+                if (slider != null) slider.release(event.getEventTime());
+            }
             if (!sliding && slider == null) plate = null;
             translation.target = press.target = 0;
         }
@@ -105,7 +142,19 @@ final class GlassMotion implements Choreographer.FrameCallback {
         boolean scaling = press.step(cos, sin, .01);
         if (dragLimit != 0) surface.setTranslationX((float) translation.value);
         float x = plate == null ? 0 : plate.getLeft();
-        if (sliding) {
+        if (chasing) {
+            long ms = now / 1_000_000L;
+            if (!tracking && tapRelease != 0 && ms >= tapRelease) {
+                slider.release(ms);
+                tapRelease = 0;
+            }
+            // A press can be consumed without committing a page change.
+            if (settleAt != 0 && ms >= settleAt) selection.target = plate.getLeft();
+            if (selection.value != selection.target || selection.velocity != 0) moving |= selection.chase(dt);
+            moving |= !tracking && (tapRelease != 0 || (ms < settleAt && selection.target != plate.getLeft()));
+            x = (float) selection.value;
+            plate.setTranslationX(x - plate.getLeft());
+        } else if (sliding) {
             selection.target = plate.getLeft();
             if (tracking || selection.step(cos, sin, .25)) {
                 x = (float) selection.value;
@@ -125,7 +174,28 @@ final class GlassMotion implements Choreographer.FrameCallback {
         if (lastFrame != 0) schedule();
     }
 
+    // Layout can commit the selected tab between the animation callback and drawing.
+    // Keep the visual position local to the bar across both children's layout passes.
+    @Override public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+        if (!chasing) return;
+        if (v == plate && !tracking && l != initialLeft) selection.target = l;
+        v.setTranslationX((float) selection.value - l);
+    }
+
+    private void stopTap() {
+        chasing = false;
+        tapRelease = settleAt = 0;
+        plate.removeOnLayoutChangeListener(this);
+        if (lens != null) {
+            lens.removeOnLayoutChangeListener(this);
+            lens.setTranslationX(0);
+            lens = null;
+        }
+        selection.velocity = 0;
+    }
+
     private void releasePlate() {
+        if (chasing) { stopTap(); plate.setTranslationX(0); }
         if (sliding) plate.setTranslationX(0);
         selection.clear();
         sliding = false;
@@ -152,8 +222,20 @@ final class GlassMotion implements Choreographer.FrameCallback {
 
     // Closed-form underdamped step preserves velocity across reversals and variable frame intervals.
     private static final class Spring {
+        // OriginUI blockTranslateDuration1 = 0.5 s, bounce = 0 (critical damping).
+        private static final double TAP_FREQ = 2 * Math.PI / Math.log(2) / .5;
         float target;
         double value, velocity;
+        boolean chase(double dt) {
+            double delta = value - target;
+            double k = velocity + TAP_FREQ * delta, decay = Math.exp(-TAP_FREQ * dt);
+            value = target + (delta + k * dt) * decay;
+            velocity = (velocity - TAP_FREQ * k * dt) * decay;
+            if (Math.abs(value - target) > .25 || Math.abs(velocity) > 5) return true;
+            value = target;
+            velocity = 0;
+            return false;
+        }
         boolean step(double cos, double sin, double epsilon) {
             double delta = value - target;
             value = target + delta * cos + (velocity + DECAY * delta) * sin;

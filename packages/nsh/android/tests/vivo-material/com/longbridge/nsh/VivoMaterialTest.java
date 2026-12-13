@@ -181,8 +181,49 @@ public final class VivoMaterialTest {
         for (int interval : new int[]{8, 11, 16}) {
             checkMotion(interval);
             checkSlider(interval);
+            checkTap(interval);
         }
         System.out.println("VivoMaterialTest passed (" + checks + " checks)");
+    }
+
+    private static void checkTap(int interval) {
+        Box bar = new Box(), plate = bar.first = new Box(), lens = bar.last = new Box();
+        bar.width = 480; bar.height = 96; bar.attached = true;
+        for (Box child : new Box[]{plate, lens}) {
+            child.parent = bar; child.pointerEvents = 1; child.attached = true;
+            child.width = 116; child.height = 80; child.left = 8;
+        }
+        AndroidGlass.update(bar, new Decor(), true, -1, 6);
+        GlassMotion motion = bar.glassMotion;
+        Choreographer frames = Choreographer.getInstance();
+        motion.touch(new MotionEvent(0, 414, 1, 100));
+        frames.step(100 + interval);
+        check(plate.tx > 0 && plate.tx < 60 && plate.tx == lens.tx, "tap starts moving both layers before navigation");
+        motion.touch(new MotionEvent(1, 414, 1, 120));
+        float before = plate.left + plate.tx;
+        for (Box child : new Box[]{plate, lens}) {
+            child.left = 356;
+            child.layout.onLayoutChange(child, 356, 8, 472, 88, 8, 8, 124, 88);
+            check(Math.abs(child.left + child.tx - before) < .01, "layout commit preserves screen position before draw");
+        }
+        for (int t = 121; t <= 220; t += interval) frames.step(t);
+        float mid = plate.left + plate.tx;
+        check(mid > 124 && mid < 330 && plate.tx == lens.tx && lens.lens > 0, "short tap travels through intermediate slots with refraction");
+        motion.touch(new MotionEvent(0, 66, 1, 221));
+        frames.step(222);
+        check(Math.abs(plate.left + plate.tx - mid) < 32, "retarget in flight without snapping to previous destination");
+        for (int t = 230; t < 410; t += interval) frames.step(t);
+        check(plate.left + plate.tx < mid, "reverse from current position");
+        motion.touch(new MotionEvent(3, 66, 1, 410));
+        for (int t = 411; t < 1600; t += interval) frames.step(t);
+        check(plate.tx == 0 && lens.tx == 0 && frames.pending == null && plate.layout == null && lens.layout == null, "cancel returns to committed slot and sleeps");
+        motion.touch(new MotionEvent(0, 66, 1, 1700));
+        motion.touch(new MotionEvent(1, 66, 1, 1701));
+        for (int t = 1700 + interval; t <= 1830; t += interval) frames.step(t);
+        check(plate.tx < -120 && plate.tx > -320 && lens.tx == plate.tx && lens.lens == 48, "tap shorter than a frame still travels with optics");
+        for (int t = 1831; t < 3100; t += interval) frames.step(t);
+        check(plate.tx == 0 && lens.tx == 0 && frames.pending == null, "uncommitted tap returns to selected tab");
+        bar.attach.onViewDetachedFromWindow(bar);
     }
 
     private static void checkSlider(int interval) {
