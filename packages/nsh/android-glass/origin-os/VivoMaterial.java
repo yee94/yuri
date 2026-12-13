@@ -39,13 +39,13 @@ final class VivoMaterial {
         try {
             if (Boolean.TRUE.equals(setMaterial.invoke(v, dark ? STYLE_DARK : STYLE_LIGHT, CONTENT_TYPE))
                     && !Boolean.FALSE.equals(setMaterialRegion.invoke(v, new RectF(0f, 0f, width, height), radius))) {
-                // OriginOS probe 1.3, D. Apply after the region, which can reset the preset.
-                blurRadius.invoke(v, 0.001f);
-                refraction.invoke(v, 140f, 60f);
+                // Keep the probe's binding order, but soften text before refracting the rim.
+                blurRadius.invoke(v, .08f);
+                refraction.invoke(v, 100f, 42f);
                 iteration.invoke(v, 4);
+                // CONTENT routes this to setBlurAlpha. Fading it blends the original text with its refracted copy.
+                applyOptional(materialAlpha, v, 1f);
                 if (dark) {
-                    // Dim only the OEM surface. View alpha would also fade labels and icons.
-                    applyOptional(materialAlpha, v, 0.65f);
                     applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.12f, 0f, 1f, 1f, 1, 1f);
                     applyOptional(highLight, v, 0f, 0f, 1f, 1);
                 }

@@ -8,7 +8,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
-import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass, androidGlassSelectionFill } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
@@ -216,7 +216,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const glass = () => platform.os === 'android' && androidGlass();
   const fusion = createGlassFusion();
   const material = computed(() => fusion.enabled() ? undefined : glass() ? androidFloatingSurface() : platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
-  const selectedAction = computed(() => glass() ? { ...androidFloatingSurface(token('accent')) } : undefined);
+  const selectedAction = computed(() => glass() ? androidFloatingSurface(androidGlassSelectionFill()) : undefined);
   const active = () => props.active !== false && lifecycle() === 'active', busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
   const activate = (r: SearchRow) => { if (r.key.startsWith('more:')) { r.select(); return; } if (input().trim()) void recentSearches.record(input()); select(r.select); };
   const changeInput = (v: string, immediate = false) => { remoteRev++; remoteTerm = null; remoteResults.set([]); remotePending.set(false); input.set(v); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false }); clearTimeout(timer); if (immediate) search(v); else timer = setTimeout(() => { search(input()); }, 250); };
@@ -235,7 +235,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
         </View>
       </View>
       <Scroll horizontal style={{ height: 40, flexGrow: 0 }} contentClass="flex-row items-center gap-1" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
-        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} style={key() === category() ? selectedAction() : undefined} class={`h-[34px] min-w-[44px] px-2.5 rounded-[9px] flex-row items-center justify-center gap-1 selected:bg-accent ${mobilePressClass('control')}`} hitSlop={{ top: 5, bottom: 5 }} selected={key() === category()} onPress={() => { category.set(key()); list?.scrollToOffset({ offset: 0, animated: false }); }}><Text class={key() === category() || glass() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 11 }}>{labels()[key()]}</Text><If when={!busy() && ranked().counts[key()] > 0}><Text class={glass() ? 'text-foreground' : 'text-muted-foreground'} style={{ fontSize: 10, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If></Button>}</Each>
+        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} style={key() === category() ? selectedAction() : undefined} class={`h-[34px] min-w-[44px] px-2.5 rounded-[9px] flex-row items-center justify-center gap-1 ${glass() ? '' : 'selected:bg-accent'} ${mobilePressClass('control')}`} hitSlop={{ top: 5, bottom: 5 }} selected={key() === category()} onPress={() => { category.set(key()); list?.scrollToOffset({ offset: 0, animated: false }); }}><Text class={key() === category() || glass() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 11 }}>{labels()[key()]}</Text><If when={!busy() && ranked().counts[key()] > 0}><Text class={glass() ? 'text-foreground' : 'text-muted-foreground'} style={{ fontSize: 10, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If></Button>}</Each>
       </Scroll>
       <If when={Object.keys(visibleErrors()).length > 0}><View class="px-4 gap-1"><Each of={Object.keys(visibleErrors())}>{d => <Text role="alert" class="text-xs text-destructive">{t(d() === 'sessions' ? 'commandPalette.error.sessions' : d() === 'messages' ? 'commandPalette.error.messages' : 'commandPalette.error.files')}</Text>}</Each><Button testID="projects-search-retry" class={`${quiet} ${mobilePressClass('control')}`} onPress={() => { clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
     </View>

@@ -32,6 +32,8 @@ public class View {
     public boolean isAttachedToWindow() { return attached; }
     public boolean isHardwareAccelerated() { return true; }
     public void invalidate() {}
+    public int left;
+    public int getLeft() { return left; }
     public int width;
     public int height;
     public Resources resources = new Resources();
@@ -47,6 +49,9 @@ public class View {
     }
     public void setMaterialGradientAdd(android.os.Bundle gradient) {
         if (rejectGradient) throw new UnsupportedOperationException();
+        if (gradient.getFloat("gradientAddY0") > .5f || gradient.getFloat("gradientAddY1") != gradient.getFloat("gradientAddY2")
+                || gradient.getFloat("gradientAddAlphaY1") != gradient.getFloat("gradientAddAlphaY2")
+                || gradient.getFloat("gradientAddAlphaY2") > .3f) throw new AssertionError("abrupt toolbar fade");
         calls.add("gradient:" + gradient.getFloat("gradientAddAlphaY0") + "," + gradient.getFloat("gradientAddAlphaY3"));
     }
     public float alpha = 1, edge = 1, highlight = 1;

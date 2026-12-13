@@ -49,6 +49,12 @@ export function androidGlassFinish(): ViewStyle {
   return platform.os === 'android' && androidGlass() ? { glassEffect: 'regular' } : {};
 }
 
+// A faint foreground tint alone has the opposite luminance to the surface under it.
+// Give the OEM preset selector a resolved, opaque color even when the app overrides system appearance.
+export function androidGlassSelectionFill(background = token('background'), foreground = token('foreground'), percent = 10) {
+  return `color-mix(in srgb, ${foreground} ${percent}%, ${background})`;
+}
+
 export function androidFlatSurface(fill?: string): ViewStyle {
   return platform.os !== 'android' ? {} : {
     backgroundColor: fill ?? token('card'), borderWidth: 0.5,

@@ -6,14 +6,24 @@ test('switching back to light restores the selected button fill', async () => {
     const fill = () => app.viewStyle('id:tabs-0').backgroundColor;
     const light = fill();
     const isLight = (fill: unknown) => [1, 3, 5].every(i => parseInt(String(fill).slice(i, i + 2), 16) > 140);
+    const checkSurfaces = (light: boolean) => {
+      for (const id of ['category', 'segment']) {
+        const color = String(app.viewStyle(`id:${id}`).backgroundColor);
+        expect(isLight(color)).toBe(light);
+        expect(color.length === 7 || color.slice(7).toLowerCase() === 'ff').toBe(true);
+      }
+    };
+    checkSurfaces(true);
     expect(isLight(light)).toBe(true);
     await app.dragAndHold('text:One', { x: 16, y: 0 });
     expect(isLight(fill())).toBe(true);
     await app.drop();
     await app.press('id:theme');
     expect(fill() !== light).toBe(true);
+    checkSurfaces(false);
     await app.press('id:theme');
     expect(fill()).toBe(light);
+    checkSurfaces(true);
   } finally { app.dispose(); }
 });
 

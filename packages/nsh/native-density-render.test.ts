@@ -199,7 +199,7 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     borderRadius: androidFloatingTabBar.height / 2,
     padding: androidFloatingTabBar.padding,
   });
-  const tabs = capsule.children[0] as Node[];
+  const tabs = capsule.children.find(Array.isArray) as Node[];
   for (const tab of tabs) {
     expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));

@@ -6,7 +6,7 @@ import android.view.View;
 /** Bound only to opted-in decorations. Never sample content or call the OEM API during draw. */
 public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
     public enum Provider {
-        ORIGIN_OS(4, false) {
+        ORIGIN_OS(2, false) {
             boolean apply(View v, boolean dark, float r, boolean header) {
                 return header ? VivoMaterial.applyHeader(v) : VivoMaterial.apply(v, dark, r);
             }

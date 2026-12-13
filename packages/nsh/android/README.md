@@ -63,7 +63,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | 系统能力 | 客户端使用位置与限制 |
 | --- | --- |
 | `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏、搜索和菜单使用应用内采样。保持独立实底回退。 |
-| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 仅在深色底板上降低不透明度与高光。文字和图标独立。 |
+| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 保留完整的模糊取样，深色只降低内沿高光。文字和图标独立。 |
 | `setMaterialCustomized`、`setMaterialGradientAdd` | 顶栏使用无色蒙版，模糊半径 0.05、饱和度 0.4，按通讯录 VToolbar 的纵向透明度参数向下减弱。调用失败保留原渐隐。 |
 | `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight`、`setMaterialBackgroundScale` | 已定位，未在触摸路径上启用光照或取样缩放。 |
 | `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索按住时融合，松开、取消或切后台分离。失败时回到独立玻璃。 |
@@ -74,9 +74,9 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）检查原生材质接口。`regular interactive` 表示底栏外壳，`clear interactive` 表示输入底板，`clear` 表示顶栏模糊。共享触摸观察器只接收已分派的手势。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。
 
-`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`android-glass/origin-os/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`AndroidGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。
+`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`android-glass/origin-os/VivoMaterial.java` 沿用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.08、折射强度 100、范围 42 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。顶栏背景单独使用系统渐变模糊，从底边的零强度逐渐过渡到距顶部 38% 处的完整强度。
 
-`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。深色材质可选调用系统透明度和内沿光照接口，降低底板与边缘亮度。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 ## 布局
 

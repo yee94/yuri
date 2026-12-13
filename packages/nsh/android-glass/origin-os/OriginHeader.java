@@ -17,8 +17,8 @@ final class OriginHeader {
 
     private static Bundle stops() {
         Bundle values = new Bundle();
-        // VBlurParams.createDefaultMaterialGradientParam: fade the blur at the bottom edge.
-        float[] y = { .74f, .9f, .9f, 1f }, alpha = { 1f, .6f, .6f, .02f };
+        // Two contiguous OEM segments. Ease in from clear before reaching the title.
+        float[] y = { .38f, .76f, .76f, 1f }, alpha = { 1f, .24f, .24f, 0f };
         for (int i = 0; i < 4; i++) {
             values.putFloat("gradientAddX" + i, 0f);
             values.putFloat("gradientAddAlphaX" + i, 0f);

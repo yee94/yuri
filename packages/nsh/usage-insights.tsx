@@ -1,5 +1,5 @@
 import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
-import { androidGlassFinish } from './glass-surface';
+import { androidGlass, androidGlassFinish, androidGlassSelectionFill } from './glass-surface';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
@@ -540,7 +540,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     <View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
       <View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} />
       <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
-        <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : androidGlassFinish()) }}>
+        <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : androidUsage && androidGlass() ? androidGlassSelectionFill(u().bg, u().l1, colorScheme() === 'dark' ? 5 : 6) : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : androidGlassFinish()) }}>
           <If when={segThumbWidth() > 0}><View testID="usage-insights-tab-thumb" accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
           <Each of={SEGMENTS} key={seg => seg}>{(seg) => {
             const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());

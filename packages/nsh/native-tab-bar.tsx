@@ -59,9 +59,12 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
     </View>;
   }
   const bar = androidFloatingTabBar;
-  // Only commit a horizontal swipe on release. No animated overlay or move subscription.
+  // GlassMotion translates the first child natively. Only commit navigation on release.
   let width = 0, dragging = false, blocked = false, suppressUntil = 0;
   const enabled = () => platform.os === 'android' && props.nativeGlass === true && props.items.length > 0;
+  const measured = signal(0);
+  const slotWidth = () => (measured() - 2 * bar.padding) / props.items.length;
+  const showPlate = () => enabled() && androidGlassMotion() && slotWidth() > 0 && props.selectedIndex >= 0 && props.selectedIndex < props.items.length;
   const cancel = () => {
     if (dragging) suppressUntil = performance.now() + 80;
     blocked = true;
@@ -72,7 +75,7 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
     onLayout={e => props.onHeight(e.bounds.size.height)}>
     <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && androidGlassMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
       panActivation={enabled() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
-      onLayout={e => { if (width !== e.bounds.size.width) { cancel(); width = e.bounds.size.width; } }}
+      onLayout={e => { if (width !== e.bounds.size.width) { cancel(); width = e.bounds.size.width; measured.set(width); } }}
       onTouchStartCapture={e => {
         if (!enabled() || e.touches.length !== 1) { cancel(); return; }
         blocked = false; suppressUntil = 0;
@@ -92,11 +95,12 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
         cancel();
         if (next !== props.selectedIndex) props.onChange(next);
       }}>
+      <If when={showPlate()}><View accessible={false} style={{ position: 'absolute', pointerEvents: 'none', top: bar.padding, left: bar.padding + props.selectedIndex * slotWidth(), width: slotWidth(), height: bar.tabHeight, borderRadius: bar.tabHeight / 2, backgroundColor: token('accent') }} /></If>
       {props.items.map((item, index) => {
         const highlighted = () => props.selectedIndex === index;
         const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor(), highlighted() ? selectedColor() : undefined)) : undefined);
         return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
+          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
           activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
           onPress={() => { if (!dragging && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
           <If when={!!avatar()} else={<Icon name={highlighted() ? filledGlyphs[item.glyph] : item.glyph} size={bar.iconSize} color={highlighted() ? selectedColor() : String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>

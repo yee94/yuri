@@ -5,7 +5,12 @@ import android.view.View;
 import android.view.MotionEvent;
 import android.view.Choreographer;
 
-final class Box extends View { GlassMotion glassMotion; }
+final class Box extends View {
+    GlassMotion glassMotion;
+    int pointerEvents;
+    Box first;
+    View getChildAt(int index) { return index == 0 ? first : null; }
+}
 
 final class Decor {
     AndroidGlass androidGlass;
@@ -43,13 +48,13 @@ public final class VivoMaterialTest {
         View light = view(200, 100);
         check(VivoMaterial.apply(light, false, 20f), "light apply succeeds");
         check(light.calls.equals(java.util.List.of("material:409,1", "region:200.0x100.0,r=20.0",
-                "blur:0.001", "glass:140.0,60.0", "iteration:4")), "probe D sequence and content source");
+                "blur:0.08", "glass:100.0,42.0", "iteration:4")), "blur content before rim refraction");
 
         View dark = view(200, 100);
         check(VivoMaterial.apply(dark, true, 20f), "dark apply succeeds");
         check(dark.calls.get(0).equals("material:411,1"), "dark style 411");
         check(light.alpha == 1 && light.edge == 1 && light.highlight == 1, "light preset unchanged");
-        check(dark.alpha == .65f && dark.edge == .12f && dark.highlight == 0, "subdued dark material");
+        check(dark.alpha == 1 && dark.edge == .12f && dark.highlight == 0, "dim edges without blending unfiltered content back into dark glass");
         View partial = view(200, 100);
         partial.alphaThrows = true;
         check(VivoMaterial.apply(partial, true, 20f) && partial.edge == .12f && !partial.calls.contains("clear"), "optional alpha failure preserves glass and edge control");
@@ -167,7 +172,7 @@ public final class VivoMaterialTest {
         AndroidGlass.update(header, toolbar, true, 0, 10);
         for (int i = 0; i < 500; i++) AndroidGlass.update(header, toolbar, true, 0, 10);
         check(toolbar.androidGlass.hasHeaderBlur() && header.calls.equals(java.util.List.of("material:0,1",
-                "region:1080.0x288.0,r=0.0", "toolbar:0.05,0.4", "gradient:1.0,0.02")), "toolbar is content-only, untinted and bound once");
+                "region:1080.0x288.0,r=0.0", "toolbar:0.05,0.4", "gradient:1.0,0.0")), "toolbar is content-only, untinted and bound once");
         header.rejectGradient = true;
         header.width++;
         AndroidGlass.update(header, toolbar, true, 0, 10);
@@ -179,6 +184,8 @@ public final class VivoMaterialTest {
     private static void checkMotion(int interval) {
         Box bar = new Box();
         bar.width = 480; bar.height = 96; bar.attached = true;
+        Box plate = bar.first = new Box();
+        plate.pointerEvents = 1; plate.width = 116; plate.height = 80; plate.left = 8; plate.parent = bar;
         Decor decor = new Decor();
         Choreographer frames = Choreographer.getInstance();
         AndroidGlass.update(bar, decor, true, -1, 2);
@@ -191,6 +198,7 @@ public final class VivoMaterialTest {
         check(bar.sx == 1 && bar.tx == 0, "input updates targets without rendering");
         for (int t = 100 + interval; t < 1000; t += interval) frames.step(t);
         check(bar.sx == 1.03f && bar.sy == bar.sx && bar.tx == 8, "settle at 4 dp and 1.03");
+        check(plate.tx == 348, "selection follows drag to last slot before release");
         check(frames.pending == null && bar.calls.size() == binds, "held state sleeps without reapplying glass");
         motion.touch(new MotionEvent(2, -300, 1, 1000));
         frames.step(1020);
@@ -198,6 +206,29 @@ public final class VivoMaterialTest {
         motion.touch(new MotionEvent(1, 0, 1, 1021));
         for (int t = 1021 + interval; t < 1900; t += interval) frames.step(t);
         check(frames.pending == null && bar.tx == 0 && bar.sx == 1 && bar.calls.size() == binds, "release settles without material work");
+        check(plate.tx == 0, "reversed drag restores original selection");
+        motion.touch(new MotionEvent(0, 66, 1, 1900));
+        motion.touch(new MotionEvent(2, 298, 1, 1910));
+        frames.step(1920);
+        check(plate.tx == 232, "plate follows pointer without spring lag");
+        motion.touch(new MotionEvent(3, 298, 1, 1921));
+        for (int t = 1921 + interval; t < 2900; t += interval) frames.step(t);
+        check(plate.tx == 0 && frames.pending == null, "cancel returns plate and sleeps");
+        motion.touch(new MotionEvent(0, 66, 1, 3000));
+        motion.touch(new MotionEvent(2, 310, 1, 3010));
+        frames.step(3020);
+        motion.touch(new MotionEvent(1, 310, 1, 3021));
+        plate.left = 240;
+        frames.step(3021 + interval);
+        check(plate.tx > 0 && plate.tx <= 12, "release uses the new slot without adding the drag twice");
+        for (int t = 3021 + interval * 2; t < 4000; t += interval) frames.step(t);
+        check(plate.tx == 0 && frames.pending == null, "new selection settles at layout position");
+        motion.touch(new MotionEvent(0, 298, 1, 4000));
+        motion.touch(new MotionEvent(2, 66, 1, 4010));
+        frames.step(4020);
+        check(plate.tx == -232, "drag back to first slot");
+        motion.reset();
+        check(plate.tx == 0 && frames.pending == null, "focus loss clears displacement");
         android.animation.ValueAnimator.enabled = false;
         motion.touch(new MotionEvent(0, 0, 1, 2000));
         check(frames.pending == null, "system animation switch respected");

@@ -15,7 +15,10 @@ final class GlassMotion implements Choreographer.FrameCallback {
     private final float dragLimit, pressScale;
     private final Spring translation = new Spring(), press = new Spring();
     private boolean tracking, scheduled;
-    private float downX;
+    private float downX, downY;
+    private View plate;
+    private final Spring selection = new Spring();
+    private boolean sliding;
     private long lastFrame;
 
     static GlassMotion attach(View view, boolean editor) {
@@ -40,21 +43,38 @@ final class GlassMotion implements Choreographer.FrameCallback {
     void touch(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            releasePlate();
             if (!ValueAnimator.areAnimatorsEnabled()) { reset(); return; }
             tracking = true;
             downX = event.getRawX();
+            downY = event.getY();
+            // The tab strip's first child is its non-interactive selection plate.
+            if (dragLimit != 0 && owner.getChildAt(0) instanceof Box child && child.pointerEvents == 1
+                    && child.getWidth() > 0) plate = child;
             translation.target = 0;
             press.target = 1;
         } else if (!tracking) return;
         else if (action == MotionEvent.ACTION_MOVE && event.getPointerCount() == 1) {
             if (dragLimit == 0) return;
             float dx = event.getRawX() - downX;
+            if (plate != null) {
+                float dy = Math.abs(event.getY() - downY);
+                if (!sliding && dy > dragLimit * 2.5f && dy >= Math.abs(dx)) {
+                    plate = null;
+                } else if (sliding || (Math.abs(dx) > dragLimit * 1.25f && Math.abs(dx) > dy)) {
+                    sliding = true;
+                    float inset = (surface.getHeight() - plate.getHeight()) * .5f;
+                    selection.value = Math.max(inset, Math.min(surface.getWidth() - inset - plate.getWidth(),
+                            event.getX() - plate.getWidth() * .5f));
+                }
+            }
             float t = Math.min(1, Math.abs(dx) / Math.max(1, surface.getWidth()));
             float target = Math.copySign(dragLimit * t * (2 - t), dx);
-            if (translation.target == target) return;
+            if (translation.target == target && !sliding) return;
             translation.target = target;
         } else {
             tracking = false;
+            if (!sliding) plate = null;
             translation.target = press.target = 0;
         }
         if (lastFrame == 0) lastFrame = event.getEventTime() * 1_000_000L;
@@ -76,6 +96,13 @@ final class GlassMotion implements Choreographer.FrameCallback {
         boolean moving = translation.step(cos, sin, .25);
         boolean scaling = press.step(cos, sin, .01);
         if (dragLimit != 0) surface.setTranslationX((float) translation.value);
+        if (sliding) {
+            selection.target = plate.getLeft();
+            if (tracking || selection.step(cos, sin, .25)) {
+                plate.setTranslationX((float) selection.value - plate.getLeft());
+                moving |= !tracking;
+            } else releasePlate();
+        }
         float scale = 1 + pressScale * (float) press.value;
         surface.setScaleX(scale);
         surface.setScaleY(scale);
@@ -83,7 +110,15 @@ final class GlassMotion implements Choreographer.FrameCallback {
         if (lastFrame != 0) schedule();
     }
 
+    private void releasePlate() {
+        if (sliding) plate.setTranslationX(0);
+        selection.clear();
+        sliding = false;
+        plate = null;
+    }
+
     void reset() {
+        releasePlate();
         if (scheduled) frames.removeFrameCallback(this);
         scheduled = tracking = false;
         lastFrame = 0;
