@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as questionAutoDelegateData from '../ui/src/lib/questionAutoDelegateData';
 import * as model from './model';
 import * as questionDelegateModel from './question-delegate-model';
+import { createTestNshRuntime } from './kit/test-signals';
 import type { QuestionRequest } from '../ui/src/types/question';
 
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
@@ -23,13 +24,7 @@ type FakeRuntime = {
 function createDelegateFixture(options: { desktop?: boolean; lifecycleState?: 'active' | 'inactive' | 'background' } = {}) {
   const cleanups: Array<() => void> = [];
   const timings: Array<{ to: number; opts: Record<string, unknown> }> = [];
-  const signal = <T>(initial: T) => {
-    let value = initial;
-    return Object.assign(() => value, {
-      set: (next: T) => { value = next; },
-      update: (fn: (prev: T) => T) => { value = fn(value); },
-    });
-  };
+  const rt = createTestNshRuntime();
   let currentLifecycle = options.lifecycleState ?? 'active';
   let activeRuntime: FakeRuntime | null = null;
   let fallbackConnection: { id: string; url: string; authorizationID?: string | null } | null = null;
@@ -92,18 +87,15 @@ function createDelegateFixture(options: { desktop?: boolean; lifecycleState?: 'a
   const imports: Record<string, unknown> = {
     nsh: {
       cleanup: (fn: () => void) => cleanups.push(fn),
-      computed: <T>(read: () => T) => read,
+      computed: rt.computed,
       createAnimatedValue,
-      effect: (fn: () => void | (() => void)) => {
-        const stop = fn();
-        if (typeof stop === 'function') cleanups.push(stop);
-      },
+      effect: rt.effect,
       lifecycle: () => currentLifecycle,
       platform: { os: options.desktop ? 'macos' : 'ios', desktop: options.desktop === true },
       reduceMotion: () => false,
-      signal,
+      signal: rt.signal,
       Text: 'Text',
-      untracked: <T>(fn: () => T) => fn(),
+      untracked: rt.untracked,
       View: 'View',
     },
     'nsh/base': { Button: 'Button' },
@@ -368,5 +360,149 @@ describe('QuestionDelegateStatus desktop reuse & countdown progress bar', () => 
     expect(chatSource).toContain('onNotice={m =>');
     expect(poolSource).toContain("import { onQuestionDelegateEvent } from './question-delegate-store'");
     expect(poolSource).toContain('runWithHostRuntime(instance, () => onQuestionDelegateEvent(event))');
+  });
+
+  it('skips /pause requests and avoids pauseFailed when auto-delegate is disabled', async () => {
+    const fixture = createDelegateFixture({ desktop: true, lifecycleState: 'active' });
+    const calls: Array<{ path: string; method?: string }> = [];
+    const host: FakeRuntime = {
+      id: 'local',
+      connection: () => ({ id: 'local', url: 'http://127.0.0.1:3001', authorizationID: null }),
+      captureHostOperation: () => ({
+        current: () => true,
+        request: async (p: string, method?: string) => {
+          calls.push({ path: p, method });
+          return makeSnapshot({
+            epoch: 'qad-off',
+            revision: 1,
+            enabled: false,
+            requests: [
+              {
+                requestID: 'frm_q1',
+                sessionID: 'ses_1',
+                directory: '/repo',
+                questionCount: 1,
+                state: 'disabled',
+                deadlineAt: null,
+                pauseReason: null,
+                submittedBy: null,
+                resolution: null,
+              },
+            ],
+          });
+        },
+      }),
+    };
+
+    fixture.setRuntime(host);
+    const del = fixture.exports.createQuestionDelegation(() => questionReq);
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const callsAfterLoad = calls.length;
+    (del.interaction as () => void)();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(calls.slice(callsAfterLoad).some(c => c.path.includes('/pause'))).toBe(false);
+    expect((del.view as () => unknown)()).toEqual({
+      countdown: false,
+      status: 'chat.questionDelegate.disabled',
+      alert: null,
+      action: null,
+    });
+  });
+
+  it('clears a real pause failure on disable and resumes counting after re-enable', async () => {
+    const fixture = createDelegateFixture({ desktop: true });
+    let revision = 1;
+    fixture.setRuntime({
+      id: 'local',
+      connection: () => ({ id: 'local', url: 'http://127.0.0.1:3002' }),
+      captureHostOperation: () => ({
+        current: () => true,
+        request: async path => {
+          if (path.endsWith('/pause')) throw new Error('offline');
+          return makeSnapshot({ revision, enabled: revision !== 2 });
+        },
+      }),
+    });
+    const del = fixture.exports.createQuestionDelegation(() => questionReq);
+    const view = del.view as () => unknown;
+    const refresh = async () => {
+      fixture.exports.onQuestionDelegateEvent({
+        key: 'global', type: 'yuri:question-auto-delegate-changed', directory: '',
+        body: { epoch: 'qad-epoch-1', revision: ++revision },
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    };
+    await new Promise(resolve => setTimeout(resolve, 0));
+    (del.interaction as () => void)();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(view()).toMatchObject({ alert: 'chat.questionDelegate.pauseFailed', action: { retryPause: true } });
+    await refresh();
+    expect(view()).toMatchObject({ status: 'chat.questionDelegate.disabled', alert: null, action: null });
+    await refresh();
+    expect(view()).toMatchObject({ countdown: true, alert: null, action: null });
+  });
+
+  it.each(['disabled', 'network error'])('reconciles an early pause (%s) with the disabled snapshot', async outcome => {
+    const fixture = createDelegateFixture({ desktop: true, lifecycleState: 'active' });
+    let resolveInitialLoad!: (value: unknown) => void;
+    // Defer first GET so snapshot is not yet adopted when interaction() fires
+    let getCount = 0;
+    let pauses = 0;
+    const deferredHost: FakeRuntime = {
+      id: 'local',
+      connection: () => ({ id: 'local', url: 'http://127.0.0.1:3002', authorizationID: null }),
+      captureHostOperation: () => ({
+        current: () => true,
+        request: async (p: string, method?: string) => {
+          if (method === 'POST' && p.endsWith('/pause')) {
+            pauses++;
+            if (outcome === 'network error') throw new Error('offline');
+            return {
+              outcome: 'disabled',
+              snapshot: makeSnapshot({
+                epoch: 'qad-race',
+                revision: 2,
+                enabled: false,
+                requests: [],
+              }),
+            };
+          }
+          getCount += 1;
+          if (getCount === 1) {
+            return await new Promise(resolve => {
+              resolveInitialLoad = resolve;
+            });
+          }
+          return makeSnapshot({
+            epoch: 'qad-race',
+            revision: 2,
+            enabled: false,
+            requests: [],
+          });
+        },
+      }),
+    };
+
+    fixture.setRuntime(deferredHost);
+    const del = fixture.exports.createQuestionDelegation(() => questionReq);
+    (del.interaction as () => void)();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    resolveInitialLoad(
+      makeSnapshot({
+        epoch: 'qad-race',
+        revision: 1,
+        enabled: false,
+        requests: [],
+      }),
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    (del.interaction as () => void)();
+    expect(pauses).toBe(1);
+    expect((del.view as () => unknown)()).toEqual({
+      countdown: false, status: 'chat.questionDelegate.disabled', alert: null, action: null,
+    });
   });
 });

@@ -172,7 +172,11 @@ function nameToRi(kebab) {
   return result
 }
 
-const usedKebab = new Set()
+// NSH shares the sprite but its Remix fallback names live outside the UI scan.
+const usedKebab = new Set([
+  'arrow-right-down', 'arrow-right-up', 'dashboard-3', 'download-2-fill', 'error-warning-fill', 'fire',
+  'hand', 'keyboard', 'mic-fill', 'pause', 'volume-up-fill', 'wallet-3',
+])
 
 const addKebabIcon = (kebab) => {
   if (!kebab || typeof kebab !== "string") return false

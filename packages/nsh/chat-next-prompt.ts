@@ -1,69 +1,46 @@
 import { cleanup, computed, effect, signal, untracked } from 'nsh';
-import { createBtwGenerate } from './chat-btw-model';
-import { createTimeout } from './kit/primitives';
-import type { ChatTarget } from './model';
+import { eventBusy, record, type ChatTarget } from './model';
 import type { createChat } from './state';
 
-const prediction = `Predict the single message the USER is most likely to type next, in their language and style. Prefer a concrete unfinished part of their stated goal. Return only one short line of plain text, at most 100 characters. Do not answer as the assistant, call tools, invent tasks, choose between unresolved alternatives, grant permission or suggest commands. If the task is done, the next step is unclear or the result would be generic, return <NONE>.`;
-
-function cleanSuggestion(raw: string) {
-  const value = raw.trim();
-  if (!value || value.length > 100 || /[\r\n\u2028\u2029]|<none>/i.test(value)) return '';
-  if (/^[!/@`#>{\["“]|^[-*•]\s|^\d+[.)、]\s*/.test(value)) return '';
-  return /^(?:继续|好的?|谢谢|可以|ok|thanks|continue|yes)[.!。！]?$/i.test(value) ? '' : value;
-}
-
-// A second window or a remount can see the same durable success. Retain IDs only.
-const requested = new Set<string>();
-
 export function createNextPrompt(chat: ReturnType<typeof createChat>, target: ChatTarget, available: () => boolean) {
-  const timer = createTimeout();
-  const active = signal<null | (() => boolean)>(null);
-  const predictionText = signal('');
-  function reset() {
-    timer.clear();
-    active.set(null);
-    predictionText.set('');
+  if (target.kind !== 'session') return { text: () => '' };
+  const path = `/api/yuri/session/${encodeURIComponent(target.id)}/next-prompt`;
+  const prediction = signal('');
+  let revision = 0;
+  function clear() {
+    revision++;
+    prediction.set('');
   }
-  function sameTurn() {
-    return chat.streamState() === 'live' && !chat.busy() && !chat.sending() && !chat.inbox().length && !chat.pendingInboxAdmission()
-      && !chat.permissions().length && !chat.forms().length && !chat.pendingSend();
-  }
-  // Editing only masks the placeholder. The prediction belongs to the completed turn.
-  function canShow() {
-    return !chat.draft() && chat.draftStatus() === 'ready' && !chat.attachments().length && !chat.references().length
-      && !chat.queueEdit() && !chat.stagedEdit() && available();
-  }
-  const text = computed(() => predictionText() && active()?.() && canShow() ? predictionText() : '');
-  effect(() => {
-    const current = active();
-    if (current && !current()) untracked(reset);
-  });
-  cleanup(reset);
-  cleanup(chat.observeLiveSuccess(id => {
+  function refresh() {
+    if (chat.streamState() !== 'live') return;
     const op = chat.captureOperation();
     if (!op.scope || !op.current()) return;
-    const key = JSON.stringify([op.scope.hostID, op.scope.lease, target.remote, target.directory, target.id, id]);
-    if (requested.has(key)) return;
-    reset();
-    const current = () => op.current() && sameTurn();
-    if (!current() || !canShow()) return;
-    const generate = createBtwGenerate({ runtime: op.scope, sessionID: target.id, directory: target.directory }, op.request);
-    active.set(current);
-    timer.schedule(async () => {
-      if (active() !== current) return;
-      if (!current() || requested.has(key)) return reset();
-      requested.add(key);
-      if (requested.size > 256) {
-        const oldest = requested.values().next();
-        if (!oldest.done) requested.delete(oldest.value);
-      }
-      let result = '';
-      try { result = cleanSuggestion(await generate(prediction)); } catch { /* Optional prediction. */ }
-      if (active() !== current) return;
-      if (!result || !current()) return reset();
-      predictionText.set(result);
-    }, 150);
+    const ticket = ++revision;
+    void op.request(path).then(result => {
+      const value = record(result).text;
+      if (ticket === revision && op.current() && typeof value === 'string') prediction.set(value);
+    }).catch(() => { /* Keep the last snapshot on a transient read failure. */ });
+  }
+  cleanup(chat.observeSessionEvents(['reconnected', 'yuri:session-next-prompt-changed'], refresh));
+  cleanup(chat.observeSessionEvents([
+    'session.execution.started', 'session.step.started', 'session.retry.scheduled', 'session.execution.failed',
+    'session.execution.interrupted', 'session.error', 'session.inbox.delivered', 'session.reverted',
+    'session.deleted', 'session.archived', 'session.status', 'yuri:session-status',
+  ], event => {
+    if (event.type === 'session.status' || event.type === 'yuri:session-status') {
+      if (!eventBusy(event)) return;
+    }
+    clear();
   }));
+  effect(() => {
+    if (chat.active() && chat.streamState() === 'live') untracked(refresh);
+    else clear();
+  });
+  cleanup(clear);
+  const text = computed(() => prediction() && chat.active() && chat.streamState() === 'live'
+    && !chat.busy() && !chat.sending() && !chat.inbox().length && !chat.pendingInboxAdmission()
+    && !chat.permissions().length && !chat.forms().length && !chat.pendingSend()
+    && !chat.draft() && chat.draftStatus() === 'ready' && !chat.attachments().length && !chat.references().length
+    && !chat.queueEdit() && !chat.stagedEdit() && available() ? prediction() : '');
   return { text };
 }

@@ -95,6 +95,55 @@ export interface CanonicalEventBusService {
   }) => Effect.Effect<Response, never>;
 }
 
+/** Scoped fan-out. A cursor covers a consumer's initialization gap, not completion of its async work. */
+export function observeCanonicalEvents(bus: CanonicalEventBusService, consumer: {
+  readonly name: string;
+  readonly types?: ReadonlySet<string>;
+  readonly afterSeq?: number;
+  readonly handle: (event: CanonicalEvent) => void | Promise<void>;
+}) {
+  return Effect.gen(function* () {
+    const failed = () => console.warn(`[${consumer.name}] event handling failed`);
+    const deliver = (event: CanonicalEvent) => {
+      if (consumer.types && !consumer.types.has(event.type)) return;
+      try { consumer.handle(event)?.catch(failed); } catch { failed(); }
+    };
+    // Attach first. Replaying a page can itself publish events. Keep these behind the backlog.
+    let pending: CanonicalEvent[] | undefined = consumer.afterSeq === undefined ? undefined : [];
+    const receive = (event: CanonicalEvent) => {
+      if (pending) pending.push(event);
+      else deliver(event);
+    };
+    if (bus.onEvent) {
+      const unsubscribe = bus.onEvent(receive);
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+    } else {
+      yield* bus.subscribe().pipe(
+        Stream.runForEach((event) => Effect.sync(() => receive(event))),
+        Effect.forkScoped({ startImmediately: true }),
+      );
+    }
+    if (pending && consumer.afterSeq !== undefined) {
+      const latest = yield* bus.latestSeq();
+      // Frames already captured by the live listener can include non-persisted events.
+      const end = pending.length ? Math.min(latest, pending[0]!.seq - 1) : latest;
+      let cursor = consumer.afterSeq;
+      while (cursor < end) {
+        const page = yield* bus.replaySince(cursor, { limit: 500 });
+        if (!page.length || page[0]!.seq <= cursor) break;
+        for (const event of page) {
+          if (event.seq > end) break;
+          cursor = event.seq;
+          deliver(event);
+        }
+        if (page.length < 500 || page[page.length - 1]!.seq >= end) break;
+      }
+      for (const event of pending) if (event.seq > end) deliver(event);
+      pending = undefined;
+    }
+  });
+}
+
 export class CanonicalEventBus extends Context.Service<CanonicalEventBus, CanonicalEventBusService>()(
   '@yuriai/gateway/CanonicalEventBus',
 ) {}

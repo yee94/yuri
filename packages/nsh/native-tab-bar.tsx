@@ -3,12 +3,17 @@ import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { androidFloatingSurface, androidGlassMotion } from './glass-surface';
+import { nativeAppearance } from './appearance';
+import { nativeWebThemeForVariant } from './appearance-core';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 
-export interface NativeTabItem { title: string; icon: string; glyph: Parameters<typeof Icon>[0]['name'] }
+const filledGlyphs = {
+  folder: 'folder-fill', sparkling: 'sparkling-fill', calendar: 'calendar-fill', 'settings-3': 'settings-3-fill',
+} as const satisfies Record<string, Parameters<typeof Icon>[0]['name']>;
+export interface NativeTabItem { title: string; icon: string; glyph: keyof typeof filledGlyphs }
 const avatarSize = 23, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
 const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string; deselected?: boolean }>('yuri.tabAvatar', { props: ['index', 'png', 'title', 'deselected'] });
 
@@ -62,6 +67,7 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
     blocked = true;
     dragging = false;
   };
+  const selectedColor = computed(() => nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors.primary.base ?? String(token('ring')));
   return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
     <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && androidGlassMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
@@ -88,12 +94,12 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
       }}>
       {props.items.map((item, index) => {
         const highlighted = () => props.selectedIndex === index;
-        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
+        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor(), highlighted() ? selectedColor() : undefined)) : undefined);
         return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
           activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
           onPress={() => { if (!dragging && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
-          <If when={!!avatar()} else={<Icon name={item.glyph} size={bar.iconSize} color={String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>
+          <If when={!!avatar()} else={<Icon name={highlighted() ? filledGlyphs[item.glyph] : item.glyph} size={bar.iconSize} color={highlighted() ? selectedColor() : String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>
           <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: highlighted() ? '600' : '500', color: highlighted() ? token('foreground') : `color-mix(in srgb, ${token('foreground')} 55%, transparent)`, numberOfLines: 1 }}>{item.title}</Text>

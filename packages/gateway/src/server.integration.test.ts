@@ -1171,7 +1171,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
     }
   });
 
-  it('serves /api/sessions/:id/delivery in shared-service mode using upstream /api/session/:id/inbox and live compaction SSE', async () => {
+  it('serves delivery in shared-service mode and handles live compaction and unattended next prompts over SSE', async () => {
     const dataDir = makeTempDir('yuri-gw-delivery-data-');
     const stateDir = makeTempDir('yuri-gw-delivery-state-');
     tempDirs.push(dataDir, stateDir);
@@ -1180,6 +1180,7 @@ describe('Yuri Gateway full-stack composition integration', () => {
     const expectedAuth = `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`;
     const sseClients = new Set<http.ServerResponse>();
     const observedInboxDirs: Array<string | null> = [];
+    let predictions = 0;
     let inboxResponse: { status: number; body: unknown } = {
       status: 200,
       body: {
@@ -1216,6 +1217,15 @@ describe('Yuri Gateway full-stack composition integration', () => {
         res.write(`data: ${JSON.stringify({ type: 'server.connected', data: { stream: 's-delivery' } })}\n\n`);
         sseClients.add(res);
         req.on('close', () => sseClients.delete(res));
+        return;
+      }
+      if (url.pathname === '/api/session/ses_prediction' && req.method === 'GET') {
+        res.end(JSON.stringify({ data: { id: 'ses_prediction', location: { directory: dataDir } } }));
+        return;
+      }
+      if (req.url === '/api/session/ses_prediction/generate' && req.method === 'POST') {
+        predictions++;
+        res.end(JSON.stringify({ data: { text: '跑一下测试' } }));
         return;
       }
       if (url.pathname === '/api/session/ses_delivery_1/inbox' && req.method === 'GET') {
@@ -1289,6 +1299,18 @@ describe('Yuri Gateway full-stack composition integration', () => {
         ],
       });
       expect(observedInboxDirs).toEqual([dataDir]);
+
+      // Only the Gateway is connected when this turn finishes.
+      for (const client of sseClients) {
+        const frame = { type: 'session.execution.succeeded.1', location: { directory: dataDir },
+          durable: { aggregateID: 'ses_prediction', seq: 7 }, data: { sessionID: 'ses_prediction' } };
+        client.write(`data: ${JSON.stringify(frame)}\n\ndata: ${JSON.stringify(frame)}\n\n`);
+      }
+      await vi.waitFor(() => expect(predictions).toBe(1));
+      const readPrompt = async () => (await fetch(`${base}/api/yuri/session/ses_prediction/next-prompt`, { headers })).json();
+      await vi.waitFor(async () => expect(await readPrompt()).toEqual({ text: '跑一下测试' }));
+      expect(await readPrompt()).toEqual({ text: '跑一下测试' });
+      expect(predictions).toBe(1);
 
       // Upstream compaction lifecycle SSE updates compactionRunning
       for (const client of sseClients) {

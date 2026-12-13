@@ -1090,10 +1090,28 @@ export function createChat(target: ChatTarget, dependencies: {
   };
   const snapshotCommitted = (failure?: string) => { if (messageCommitListeners.size) emitMessageCommit({ kind: 'snapshot', ...(failure ? { error: failure } : {}) }); };
   const observeMessageCommits = (listener: (commit: MessageCommit) => void) => !current() ? () => {} : (messageCommitListeners.add(listener), () => { messageCommitListeners.delete(listener); });
-  let onLiveSuccess: ((id: string) => void) | undefined;
-  function observeLiveSuccess(listener: (id: string) => void) {
-    onLiveSuccess = listener;
-    return () => { if (onLiveSuccess === listener) onLiveSuccess = undefined; };
+  const sessionObservers = new Map<string, Set<(event: RuntimeEvent) => void>>();
+  function observeSessionEvents(types: readonly string[], listener: (event: RuntimeEvent) => void) {
+    for (const type of types) {
+      let listeners = sessionObservers.get(type);
+      if (!listeners) sessionObservers.set(type, listeners = new Set());
+      listeners.add(listener);
+    }
+    return () => {
+      for (const type of types) {
+        const listeners = sessionObservers.get(type);
+        listeners?.delete(listener);
+        if (!listeners?.size) sessionObservers.delete(type);
+      }
+    };
+  }
+  function notifySessionObservers(event: RuntimeEvent) {
+    const listeners = sessionObservers.get(event.type);
+    if (listeners) untracked(() => {
+      for (const listener of listeners) {
+        try { listener(event); } catch { /* Isolate observers from the chat reducer. */ }
+      }
+    });
   }
 
   // Hydration/reset authority is independent of request activity and the private read fence.
@@ -2624,6 +2642,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (assistantQueue && event.key === 'global') resetAssistantQueue();
       if (isSession && event.key === 'global') invalidateHistoryMetadata();
       if (event.key === (isSession ? 'chat' : 'global')) {
+        if (isSession && nativeStreamReady && !streamDisconnected) notifySessionObservers(event);
         const opening = warmOpening && !nativeStreamReady && !streamDisconnected, startOpening = startRelayOpening;
         warmOpening = false; publishStream(); nativeStreamReady = true; streamDisconnected = false; pub.streamState.set('live');
         startOpening?.();
@@ -2642,6 +2661,7 @@ export function createChat(target: ChatTarget, dependencies: {
     const titleUpdate = isSession ? sessionTitleUpdate(event) : undefined;
     if (!(isAssistant ? text(event.body.assistantID) === target.id || event.type === 'yuri:assistants-changed' : (titleUpdate?.id || eventSessionID(event)) === target.id)) return;
     if (event.id) { if (seenEvents.has(event.id)) return; boundedAdd(seenEvents, event.id, 4096); }
+    if (isSession && event.key === 'chat' && (event.created === undefined || event.created >= latestStatusClock)) notifySessionObservers(event);
     if (titleUpdate) { adoptTitle(titleUpdate.title, titleUpdate.timestamp, true); return; }
     if (isSession && compactAction.observe(event.type, event.body)) schedule(['inbox', 'status']);
     if (event.type === 'session.inbox.delivered' || event.type === 'session.inbox.cancelled') {
@@ -2688,10 +2708,6 @@ export function createChat(target: ChatTarget, dependencies: {
         setPub({ executionError: msg, ...(msg ? { error: msg } : {}) });
       } else if (event.type === 'session.execution.started' || event.type === 'session.execution.succeeded') setPub({ ...(pub.executionError() ? { error: '' } : {}), executionError: '' });
       if (isSession && TERMINAL_SESSION_EVENTS.has(event.type)) batch(() => { publishStream(); clearStreamingSelection(false); });
-      if (isSession && event.type === 'session.execution.succeeded' && nativeStreamReady && !streamDisconnected && pub.active() && foreground()) {
-        const key = event.id ?? (event.sequence !== undefined ? `seq:${event.sequence}` : undefined);
-        if (key) onLiveSuccess?.(key);
-      }
       if (isAssistant && event.type === 'yuri:contact-turn-end') {
         const turnID = text(event.body.turnID);
         batch(() => { publishStream(); for (const msgID of [...streamingParts.keys()]) if (!turnID || msgID.startsWith(`${turnID}:bubble:`)) setStreamingPart(msgID, 0, false); });
@@ -2957,7 +2973,7 @@ export function createChat(target: ChatTarget, dependencies: {
     ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
     compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
     editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks,
-    activityMaterialization, observeMessageCommits, observeLiveSuccess, get messageScope() { priv.laneRevision(); return messageScope; },
+    activityMaterialization, observeMessageCommits, observeSessionEvents, get messageScope() { priv.laneRevision(); return messageScope; },
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
     readSessionRecord: (reuseFreshMs?: number) => readSessionRecord(operationLane, current, reuseFreshMs ? { reuseFreshMs } : undefined),

@@ -51,6 +51,10 @@ type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeRe
   sessions?: () => readonly NativeMessageReferenceSession[];
 };
 
+const summaryStyle = () => {
+  const body = nativeChatTextStyle('markdown');
+  return { ...body, lineHeight: Math.max(platform?.desktop === true ? 24 : 20, Math.ceil(body.fontSize)) };
+};
 const rowToggleBtn = 'min-h-6 py-0.5 flex-row items-center gap-1.5 rounded-lg active:bg-foreground/6', metaStyle = (extra?: Record<string, unknown>) => ({ ...nativeChatTextStyle('meta'), color: token('muted-foreground'), ...extra }), labelStyle = (extra?: Record<string, unknown>) => ({ ...nativeToolLabelStyle(), ...extra });
 export const createNativeCompactionDisclosure = () => { const s = createKeySet<string>(); return { expanded: (id: string) => s.has(id), toggle: (id: string) => { s.toggle(id); } }; };
 /** Row state by key, outliving the virtualized rows that show it. A chat owns one, so it also survives whole turns leaving the List. */
@@ -221,10 +225,6 @@ function GroupRow(props: { node: GroupNode; body: BodyProps }) {
   const desc = () => props.node.kind === 'process' ? processSummary(props.node.counts) : props.node.kind === 'skill' ? (props.node.names.hiddenCount > 0 ? t('chat.skillGroup.summaryOverflow', { names: props.node.names.joinedVisible, count: props.node.names.hiddenCount, total: props.node.names.visibleNames.length + props.node.names.hiddenCount }) : props.node.names.joinedVisible) : '';
   const title = () => isAgents() ? t(busyCount() > 0 ? 'chat.activity.agentsWorking' : 'chat.activity.agentsInvolved', { count: busyCount() > 0 ? busyCount() : members().length }) : t(skill() ? 'chat.tools.display.skill' : active() ? 'chat.usedGroup.running' : 'chat.usedGroup.used');
   const desktop = platform?.desktop === true;
-  const summaryStyle = () => {
-    const body = nativeChatTextStyle('markdown');
-    return { ...body, lineHeight: Math.max(desktop ? 24 : 20, Math.ceil(body.fontSize)) };
-  };
   return <View>
     <Button testID={`body-${props.node.key}`} class={rowToggleBtn} hitSlop={8} accessibilityLabel={t(skill() ? (expanded() ? 'chat.skillGroup.collapseAria' : 'chat.skillGroup.expandAria') : (expanded() ? 'chat.usedGroup.collapseAria' : 'chat.usedGroup.expandAria'))} onPress={() => { if (props.body.current()) { chatPressFeedback(); desktopConfigureDisclosureLayout(180); expandedSignal().set(!expanded()); } }}>
       <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: desktop ? 24 : 20 }}><If when={active()} else={<Icon name={isAgents() ? 'ai-agent' : skill() ? 'book' : 'search'} size={isAgents() ? 14 : 13} color={palette()?.icon ?? token('muted-foreground')} />}><NativeToolOrb current={props.body.current} color={palette()?.icon} /></If></View>
@@ -456,7 +456,11 @@ function SessionBody(props: BodyProps) {
     <If when={plan().hasActivity}>
       <If when={activityHeader()}><Button testID={`body-activity-${props.row.key}`} class={`my-1 -mx-2 px-2 ${rowToggleBtn}`} hitSlop={8} accessibilityLabel={t(expanded() ? 'chat.activity.collapseAria' : 'chat.activity.expandAria')} disabled={plan().locked} onPress={() => { if (!props.current() || plan().locked) return; if (!expanded()) requestOutput(); if (props.onToggleActivity) props.onToggleActivity(turnID(), !expanded()); else choice.set(!expanded()); }}>
         <If when={plan().compaction}><Icon name="fold-vertical" size={14} color={nativeToolPaletteTokens()?.icon ?? token('muted-foreground')} /></If>
-        <NativeShimmerText class={plan().compaction && platform?.desktop === true ? 'text-muted-foreground font-semibold' : 'text-muted-foreground'} active={plan().active} text={plan().compaction ? t(plan().active ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted') : plan().durationMs !== undefined ? t('chat.activity.completed', { duration: formatActivityDuration(plan().durationMs!) }) : t('chat.activity.completedStatus')} shimmerBaseColor={plan().compaction && plan().active ? (nativeAgentPaletteTokens()['--status-info'] ?? nativeToolPaletteTokens()?.mutedForeground) : nativeToolPaletteTokens()?.mutedForeground} highlightColor={nativeToolPaletteTokens()?.foreground} style={labelStyle({ ...(plan().compaction && platform?.desktop === true ? nativeChatTextStyle('uiLabel') : {}), color: plan().compaction ? (plan().active ? nativeAgentPaletteTokens()['--status-info'] : (nativeToolPaletteTokens()?.foreground ?? token('foreground'))) : (nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')), opacity: plan().compaction && !plan().active ? 0.85 : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1 })} current={props.current} />
+        <NativeShimmerText class={plan().compaction && platform?.desktop === true ? 'text-muted-foreground font-semibold' : 'text-muted-foreground'} active={plan().active} text={plan().compaction ? t(plan().active ? 'chat.activity.compacting' : 'chat.activity.compactionCompleted') : plan().durationMs !== undefined ? t('chat.activity.completed', { duration: formatActivityDuration(plan().durationMs!) }) : t('chat.activity.completedStatus')} shimmerBaseColor={plan().compaction && plan().active ? (nativeAgentPaletteTokens()['--status-info'] ?? nativeToolPaletteTokens()?.mutedForeground) : nativeToolPaletteTokens()?.mutedForeground} highlightColor={nativeToolPaletteTokens()?.foreground} style={{
+          ...(plan().compaction ? (platform?.desktop === true ? nativeChatTextStyle('uiLabel') : nativeToolLabelStyle()) : summaryStyle()),
+          color: plan().compaction ? (plan().active ? nativeAgentPaletteTokens()['--status-info'] : (nativeToolPaletteTokens()?.foreground ?? token('foreground'))) : (nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground')),
+          opacity: plan().compaction && !plan().active ? 0.85 : undefined, flexShrink: 1, minWidth: 0, numberOfLines: 1,
+        }} current={props.current} />
         <If when={!plan().locked && !plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} /></If>
         <If when={plan().compaction && !plan().active && plan().durationMs !== undefined}><Text class="text-muted-foreground" style={metaStyle({ color: nativeToolPaletteTokens()?.mutedForeground ?? token('muted-foreground') })}>{formatActivityDuration(plan().durationMs!)}</Text></If>
         <If when={agents().length > 0 || plan().header.diffs.added > 0 || plan().header.diffs.removed > 0 || (!plan().locked && plan().compaction)}><View class="flex-1" /></If>

@@ -1,6 +1,6 @@
-import { Context, Effect, Layer, Scope, Stream } from 'effect';
+import { Context, Effect, Layer, Scope } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
-import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
+import { CanonicalEventBus, observeCanonicalEvents, type CanonicalEventBusService } from '../../core/event-bus.ts';
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import type { CanonicalEvent } from '../../core/types.ts';
@@ -557,17 +557,9 @@ const makeNotifications = (
     const onBusEvent = (event: CanonicalEvent) => {
       for (const listener of listeners) listener(event);
       if (NOTIF_SKIP_DELTA_TYPES.has(event.type)) return;
-      void processEvent(event).catch(() => console.warn('[notifications] event processing failed'));
+      return processEvent(event);
     };
-    if (bus.onEvent) {
-      const unsubscribe = bus.onEvent(onBusEvent);
-      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-    } else {
-      yield* bus.subscribe().pipe(
-        Stream.runForEach((event) => Effect.sync(() => onBusEvent(event))),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-    }
+    yield* observeCanonicalEvents(bus, { name: 'notifications', handle: onBusEvent });
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         disposed = true;

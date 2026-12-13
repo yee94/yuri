@@ -52,57 +52,45 @@ async function open(assistant = false) {
 }
 function changes<T>(reader: () => T) { let previous = reader(); const values: T[] = []; h.observers.push(() => { const next = reader(); if (!Object.is(previous, next)) { values.push(next); previous = next; } }); return values; }
 
-it('retains one prediction per live turn through editing and rejects replay, busy and stale results', async () => {
+it('reads a completed turn on opening, masks edits and rejects stale snapshots without generating', async () => {
   const { chat } = await open();
   const { createNextPrompt } = await import('./chat-next-prompt');
   let available = true;
-  const suggestion = createNextPrompt(chat, target, () => available);
-  const success = (id: string) => {
-    for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), data: JSON.stringify({ id, type: 'session.execution.succeeded', data: { sessionID: target.id } }) });
-  };
-  const normal = read, generate = vi.fn(async () => ({ data: { text: '跑一下回归测试' } }));
-  read = path => path.endsWith('/generate') ? generate() : normal(path);
-  success('replay');
+  const normal = read, snapshot = vi.fn(async () => ({ text: '跑一下回归测试' }));
+  read = path => path === `/api/yuri/session/${target.id}/next-prompt` ? snapshot() : normal(path);
   for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), type: 'reconnected' });
-  emit('session.execution.failed'); emit('session.idle');
+  const suggestion = createNextPrompt(chat, target, () => available);
+  for (let i = 0; i < 100; i++) emit('session.execution.succeeded');
   await vi.advanceTimersByTimeAsync(200);
-  expect(generate).not.toHaveBeenCalled();
-  for (let i = 0; i < 100; i++) success('live');
-  await vi.advanceTimersByTimeAsync(200);
-  expect(generate).toHaveBeenCalledTimes(1);
+  expect(snapshot).toHaveBeenCalledTimes(1);
+  expect(h.call.mock.calls.some(([name, input]) => name === 'runtime.request' && input.path.endsWith('/generate'))).toBe(false);
   expect(chat.draft()).toBe('');
   expect(suggestion.text()).toBe('跑一下回归测试');
   available = false;
   expect(suggestion.text()).toBe('');
   available = true;
   expect(suggestion.text()).toBe('跑一下回归测试');
-  chat.setDraftText('mine'); success('draft'); await vi.advanceTimersByTimeAsync(200);
-  chat.setDraftText(''); success('busy'); emit('session.execution.started'); await vi.advanceTimersByTimeAsync(200);
-  expect(generate).toHaveBeenCalledTimes(1);
-  const late = deferred<{ data: { text: string } }>();
-  generate.mockReturnValueOnce(late.promise);
-  success('late'); await vi.advanceTimersByTimeAsync(200);
+  const late = deferred<{ text: string }>();
+  snapshot.mockReturnValueOnce(late.promise);
+  emit('yuri:session-next-prompt-changed');
+  emit('session.execution.started');
+  emit('session.execution.succeeded');
+  late.resolve({ text: 'old' }); await flush();
+  expect(suggestion.text()).toBe('');
   chat.setDraftText('typed');
-  late.resolve({ data: { text: 'Follow up' } }); await flush();
+  snapshot.mockResolvedValueOnce({ text: 'Follow up' });
+  emit('yuri:session-next-prompt-changed'); await flush();
   expect(suggestion.text()).toBe('');
   chat.setDraftText('');
   expect(suggestion.text()).toBe('Follow up');
-  expect(generate).toHaveBeenCalledTimes(2);
-  for (const text of ['<NONE>', '/undo', 'one\ntwo', '继续']) {
-    generate.mockResolvedValueOnce({ data: { text } }); success(text); await vi.advanceTimersByTimeAsync(200);
-    expect(suggestion.text()).toBe('');
-  }
-  expect(generate).toHaveBeenCalledTimes(6);
-  generate.mockRejectedValueOnce(new Error('unavailable'));
-  success('failed'); await vi.advanceTimersByTimeAsync(200);
-  expect(suggestion.text()).toBe('');
+  snapshot.mockRejectedValueOnce(new Error('unavailable'));
+  emit('yuri:session-next-prompt-changed'); await flush();
+  expect(suggestion.text()).toBe('Follow up');
   expect(chat.error()).toBe('');
-  const slow = deferred<{ data: { text: string } }>();
-  generate.mockReturnValueOnce(slow.promise);
-  success('slow'); await vi.advanceTimersByTimeAsync(200);
-  success('newer'); await vi.advanceTimersByTimeAsync(200);
-  slow.resolve({ data: { text: 'old' } }); await flush();
-  expect(suggestion.text()).toBe('跑一下回归测试');
+  snapshot.mockResolvedValueOnce({ text: '重连后读到的新建议' });
+  for (const listener of h.listeners.get('runtime.event') ?? []) listener({ ...issuedStream(h.call), type: 'reconnected' });
+  await flush();
+  expect(suggestion.text()).toBe('重连后读到的新建议');
   chat.active.set(false);
   expect(suggestion.text()).toBe('');
 });

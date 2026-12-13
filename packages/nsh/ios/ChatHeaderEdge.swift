@@ -2,7 +2,7 @@ import UIKit
 import NativeShell
 
 /// Owns the centered title capsule and the page-background fade under the transparent navigation bar.
-/// The transcript hides UIKit's scroll edge effect so only the controls carry glass material.
+/// The transcript hides UIKit's scroll edge effect so the page owns a single gradual blur.
 @MainActor enum NativeChatHeaderEdge {
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.chat.headerEdge") { ChatHeaderEdgeOwner(context: $0) }
@@ -27,8 +27,54 @@ import NativeShell
     override func layoutSubviews() { super.layoutSubviews(); changed?() }
 }
 
-@MainActor private final class HeaderEdgeFadeView: UIView {
+@MainActor private final class HeaderGradientView: UIView {
     override class var layerClass: AnyClass { CAGradientLayer.self }
+}
+
+@MainActor private final class HeaderEdgeFadeView: UIView {
+    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+    private let blurMask = HeaderGradientView()
+    private let tint = HeaderGradientView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        addSubview(blur)
+        addSubview(tint)
+        NotificationCenter.default.addObserver(self, selector: #selector(updateTransparency),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
+        updateTransparency()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func updateTransparency() {
+        blur.isHidden = UIAccessibility.isReduceTransparencyEnabled
+    }
+
+    func update(color: UIColor, hold: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        tint.frame = bounds
+        let locations: [NSNumber] = [0, NSNumber(value: Double(hold / bounds.height)), 1]
+        let gradient = tint.layer as! CAGradientLayer
+        gradient.colors = [color.cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
+        gradient.locations = locations
+        // Keep text diffused behind the controls, then soften the transition into the transcript.
+        let blurHeight = bounds.height + 10
+        let blurHold = hold + (bounds.height - hold) * 0.65
+        let blurStops: [NSNumber] = [0, NSNumber(value: Double(blurHold / blurHeight)), 1]
+        let mask = blurMask.layer as! CAGradientLayer
+        let size = CGSize(width: bounds.width, height: blurHeight)
+        guard blur.bounds.size != size || mask.locations != blurStops else { return }
+        blur.frame = CGRect(origin: .zero, size: size)
+        blurMask.frame = blur.bounds
+        mask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        mask.locations = blurStops
+        // UIKit copies the mask internally. Reapply it after changing its geometry.
+        blur.mask = blurMask
+    }
 }
 
 @MainActor private final class ChatHeaderEdgeOwner: NSObject, NshComponent {
@@ -57,7 +103,6 @@ import NativeShell
         super.init()
         anchor.isUserInteractionEnabled = false
         anchor.accessibilityElementsHidden = true
-        fade.isUserInteractionEnabled = false
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         subtitle.font = .systemFont(ofSize: 11)
         for label in [title, subtitle] {
@@ -107,10 +152,6 @@ import NativeShell
             ring.widthAnchor.constraint(equalToConstant: ringSize),
             ring.heightAnchor.constraint(equalToConstant: ringSize),
         ])
-        if let gradient = fade.layer as? CAGradientLayer {
-            gradient.startPoint = CGPoint(x: 0.5, y: 0)
-            gradient.endPoint = CGPoint(x: 0.5, y: 1)
-        }
         anchor.changed = { [weak self] in self?.apply() }
     }
 
@@ -148,10 +189,10 @@ import NativeShell
 
     @objc private func pressTitle() { context.emit("press", [:]) }
 
-    private func themeColor(_ color: String, alpha: CGFloat = 1) -> UIColor? {
+    private func themeColor(_ color: String) -> UIColor? {
         let digits = color.hasPrefix("#") ? String(color.dropFirst()) : color
         guard digits.count == 6 || digits.count == 8, let value = UInt32(digits.prefix(6), radix: 16) else { return nil }
-        return UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: alpha)
+        return UIColor(red: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255, blue: CGFloat(value & 0xff) / 255, alpha: 1)
     }
 
     private func apply() {
@@ -186,6 +227,7 @@ import NativeShell
             titleButton.removeFromSuperview()
         }
         guard showsFade else { fade.removeFromSuperview(); return }
+        keepTransparent(owner.navigationItem)
         let solid = root.safeAreaInsets.top
         guard solid > 0, root.bounds.width > 0 else { fade.removeFromSuperview(); return }
         let safeTop = root.window?.safeAreaInsets.top ?? 0
@@ -198,7 +240,7 @@ import NativeShell
             total = solid + Self.fadeLength
             hold = min(total, safeTop + total * 0.35)
         }
-        let base = themeColor(color, alpha: Self.fadeOpacity) ?? .systemBackground
+        let base = (themeColor(color) ?? .systemBackground).withAlphaComponent(Self.fadeOpacity)
         // Keep the bar controls above the scrim. The collapse moves both together.
         if fade.superview !== root { fade.transform = bar.transform; fade.alpha = bar.alpha; root.addSubview(fade) }
         else if root.subviews.last !== fade { root.bringSubviewToFront(fade) }
@@ -207,13 +249,20 @@ import NativeShell
         fade.transform = .identity
         fade.frame = CGRect(x: 0, y: 0, width: root.bounds.width, height: total)
         fade.transform = identity
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        if let gradient = fade.layer as? CAGradientLayer {
-            gradient.colors = [base.cgColor, base.cgColor, base.withAlphaComponent(0).cgColor]
-            gradient.locations = [0, NSNumber(value: Double(hold / total)), 1]
+        fade.update(color: base, hold: hold)
+    }
+
+    // Keep overrides local to this page, including compact scroll-edge transitions.
+    private func keepTransparent(_ item: UINavigationItem) {
+        for key in [\UINavigationItem.standardAppearance, \.scrollEdgeAppearance, \.compactAppearance, \.compactScrollEdgeAppearance] {
+            if let current = item[keyPath: key], current.backgroundEffect == nil,
+               current.backgroundImage == nil, (current.backgroundColor?.cgColor.alpha ?? 0) == 0,
+               current.shadowImage == nil, (current.shadowColor?.cgColor.alpha ?? 0) == 0 { continue }
+            let clear = item[keyPath: key]?.copy() as? UINavigationBarAppearance ?? UINavigationBarAppearance()
+            clear.configureWithTransparentBackground()
+            clear.shadowColor = nil
+            item[keyPath: key] = clear
         }
-        CATransaction.commit()
     }
 
     /// Only the transcript list and new-session scroll: sheets and other scroll views keep the system look.

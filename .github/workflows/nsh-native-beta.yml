@@ -265,7 +265,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
             --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · OriginOS 与 HyperOS 玻璃体验版" \
-            --notes "Yuri Native 完整客户端，Android ARM64 独立体验版（构建 ${YURI_NSH_RELEASE_BUILD}）。同一安装包按设备能力启用 OriginOS 内容玻璃或 HyperOS 柔光玻璃。底栏外壳和输入底板使用原生弹簧，设置短选项菜单从触发位置展开。OriginOS 另尝试顶栏渐变模糊和按压融合。实际效果取决于 ROM 支持，尚未完成同机性能对照。此包不接收 OTA 更新。" \
+            --notes "Yuri Native 完整客户端，Android ARM64 独立体验版（构建 ${YURI_NSH_RELEASE_BUILD}），关闭 OTA。同步主线 Beta.13，修复 Mermaid 中文标签，底栏选中图标使用主题色和实心样式，下一句建议由支持该功能的 Host 生成。保留 OriginOS 内容玻璃、HyperOS 柔光玻璃和原生手势，效果取决于系统支持。" \
             "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android-arm64.apk"
 
   distribute:
