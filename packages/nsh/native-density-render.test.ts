@@ -25,6 +25,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os), nativeChatTextStyle: () => ({ fontSize: 13 }), nativeAppearance: { current: () => null } };
+    if (id === './appearance-core') return { nativeWebThemeForVariant: () => ({ colors: { primary: { base: 'theme-primary' } } }) };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
     if (id === './desktop-theme') return {};
@@ -176,6 +177,8 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));
   }
   const firstTab = tabs[0]!;
+  expect((find(firstTab, 'If').props.else as Node).props).toMatchObject({ name: 'folder-fill', color: 'theme-primary', opacity: undefined });
+  expect((find(tabs[2]!, 'If').props.else as Node).props).toMatchObject({ name: 'calendar', opacity: 0.55 });
   expect(firstTab.props.style).toMatchObject({
     height: androidFloatingTabBar.tabHeight,
     borderRadius: androidFloatingTabBar.tabHeight / 2,
