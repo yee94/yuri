@@ -11,13 +11,17 @@ import NativeShell
 @MainActor private final class HeaderEdgeAnchorView: UIView {
     var changed: (() -> Void)?
     override func didMoveToWindow() { super.didMoveToWindow(); changed?() }
+    override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); changed?() }
     override func layoutSubviews() { super.layoutSubviews(); changed?() }
 }
 
 @MainActor private final class ChatHeaderEdgeOwner: NSObject, NshComponent {
     private static let transcriptID = "transcript"
     private let anchor = HeaderEdgeAnchorView(frame: .zero)
-    private var edgeInteraction: UIInteraction?
+    private let statusContainer = UIView()
+    private let statusGuide = UILabel()
+    private var barEdge: UIInteraction?
+    private var statusEdge: UIInteraction?
     private let context: NshComponentContext
     private let titleButton = UIButton(type: .system)
     private let title = UILabel()
@@ -34,6 +38,9 @@ import NativeShell
         super.init()
         anchor.isUserInteractionEnabled = false
         anchor.accessibilityElementsHidden = true
+        statusContainer.isUserInteractionEnabled = false
+        statusContainer.accessibilityElementsHidden = true
+        statusContainer.addSubview(statusGuide)
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         subtitle.font = .systemFont(ofSize: 11)
         for label in [title, subtitle] {
@@ -179,11 +186,6 @@ import NativeShell
         }
     }
 
-    private func detachEdge() {
-        if let edgeInteraction { edgeInteraction.view?.removeInteraction(edgeInteraction) }
-        edgeInteraction = nil
-    }
-
     // Stop at the outer scroll view. Code blocks and sheets own their own edges.
     private func pageScroll(in view: UIView, target: String? = nil) -> (UIScrollView, String)? {
         let id = view.accessibilityIdentifier
@@ -193,6 +195,14 @@ import NativeShell
             if let scroll = pageScroll(in: child, target: target) { return scroll }
         }
         return nil
+    }
+
+    private func detachEdge() {
+        statusContainer.removeFromSuperview()
+        if let barEdge { barEdge.view?.removeInteraction(barEdge) }
+        if let statusEdge { statusEdge.view?.removeInteraction(statusEdge) }
+        barEdge = nil
+        statusEdge = nil
     }
 
     private func configureEdge(in root: UIView, bar: UINavigationBar) {
@@ -207,11 +217,21 @@ import NativeShell
         if effect.style != .soft { effect.style = .soft }
         if effect.isHidden == showsFade { effect.isHidden = !showsFade }
         guard showsFade else { detachEdge(); return }
-        let interaction = edgeInteraction as? UIScrollEdgeElementContainerInteraction ?? UIScrollEdgeElementContainerInteraction()
-        if interaction.scrollView !== scroll { interaction.scrollView = scroll }
         let edge: UIRectEdge = flipped ? .bottom : .top
-        if interaction.edge != edge { interaction.edge = edge }
-        if interaction.view !== bar { bar.addInteraction(interaction) }
-        edgeInteraction = interaction
+        func bind(_ existing: UIInteraction?, to container: UIView) -> UIInteraction {
+            let interaction = existing as? UIScrollEdgeElementContainerInteraction ?? UIScrollEdgeElementContainerInteraction()
+            if interaction.scrollView !== scroll { interaction.scrollView = scroll }
+            if interaction.edge != edge { interaction.edge = edge }
+            if interaction.view !== container { container.addInteraction(interaction) }
+            return interaction
+        }
+        barEdge = bind(barEdge, to: bar)
+        // An empty label gives UIKit a fixed status-icon footprint on the same soft edge.
+        let top = root.window?.safeAreaInsets.top ?? 0
+        guard id == Self.transcriptID, top > 0 else { statusContainer.removeFromSuperview(); return }
+        statusContainer.frame = CGRect(x: 0, y: 0, width: root.bounds.width, height: top * 0.6)
+        statusGuide.frame = statusContainer.bounds
+        if statusContainer.superview !== root { root.addSubview(statusContainer) }
+        statusEdge = bind(statusEdge, to: statusContainer)
     }
 }

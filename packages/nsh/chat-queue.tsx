@@ -239,7 +239,8 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
   effect(() => {
     const members = reorderableIds(), admitted = canReorder();
     untracked(() => {
-      const keep = new Set(members);
+      // Admission changes drag eligibility without remounting the keyed row.
+      const keep = new Set(items().map(item => text(item.id)));
       for (const key of geometry.keys()) if (!keep.has(key)) geometry.delete(key);
       if (!admitted) { dragGeneration++; drag.cancel(); }
       else drag.reconcile(members);

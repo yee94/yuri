@@ -23,7 +23,7 @@ import { createNativeMediaSaver } from './native-media-save';
 import { parseResourceProgressEvent } from './native-media-save-core';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
-import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
+import { fileNonPreviewableArtworkSource, NativeFilePreviewUnavailable } from './file-preview-unavailable';
 import { navigationIconActionClass } from './navigation-actions';
 import { hasUIKitNavigation, SubviewNavigation } from './subview-navigation';
 import { ResourceHtmlViewer } from './resource-html-viewer';
@@ -384,7 +384,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       <If when={canSystemPreview() && (state.content()?.kind === 'svg' || state.content()?.kind === 'pdf')}><ActionBtn testID={state.content()?.kind === 'svg' ? 'resource-svg-preview' : 'resource-media-preview'} disabled={state.busy()} label={t(state.content()?.kind === 'svg' ? 'mobile.files.html.fullscreenAria' : 'mobile.files.html.viewPreviewAria')} icon={state.content()?.kind === 'svg' ? 'fullscreen' : 'eye'} onPress={() => void perform('preview')} /></If>
       <If when={state.content()?.kind === 'text' && !html()}><ActionBtn label={t('mobile.files.copyContentAria')} icon="file-copy" onPress={() => { if (active() && contentSource === sourceKey()) copyText(state.content()?.text || ''); }} /></If>
       <If when={!!fs() && (state.content()?.kind !== 'text' || html())}><ActionBtn label={t('mobile.files.copyPathAria')} icon="clipboard" onPress={() => { const f = fs(); if (f && active()) copyText(f.path); }} /></If>
-      <If when={!!state.content() && (!sheetClose || state.content()?.kind !== 'text')}>{saveShare(mediaActionsDisabled)}</If>
+      <If when={!!state.content() && !previewUnavailable() && (!sheetClose || state.content()?.kind !== 'text')}>{saveShare(mediaActionsDisabled)}</If>
       <If when={sheetMarkdown()}><ActionBtn testID="resource-markdown-save" disabled={mediaActionsDisabled()} label={t('sessions.scheduledTasks.editor.actions.save')} icon="download" onPress={() => { void perform('save'); }} /></If>
     </View>;
 
@@ -435,29 +435,42 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       {state.content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: state.content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
       <If when={playback() && canSystemPreview()}><View class="flex-1 items-center justify-center"><Button testID="resource-media-preview" class={`size-14 rounded-full items-center justify-center bg-secondary ${mobilePressClass('icon')} disabled:opacity-40`} accessibilityLabel={t('mobile.files.media.playAria')} disabled={mediaActionsDisabled()} onPress={() => void perform('preview')}><Icon name="play" size={26} /></Button></View></If>
       <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error" message={sheetClose ? t('mobile.files.error.readUnavailable') : state.error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
-      {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}>
-        <If when={transfer() !== undefined} else={<Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text>}>
-          <View testID="resource-binary-progress" class="w-full items-center gap-2">
-            <View class={transfer() === null && !reduceMotion() ? 'animate-spin' : undefined}>
-              <Canvas accessible={false} style={{ width: 36, height: 36 }} draw={cx => {
-                const percent = transfer() ?? 25, start = -Math.PI / 2;
-                cx.strokeStyle = token('foreground');
-                cx.lineWidth = 3.75;
-                cx.lineCap = 'round';
-                cx.globalAlpha = 0.25;
-                cx.beginPath();
-                cx.arc(18, 18, 13.5, 0, 2 * Math.PI);
-                cx.stroke();
-                cx.globalAlpha = 1;
-                if (percent === 0) return;
-                cx.beginPath();
-                cx.arc(18, 18, 13.5, start, start + 2 * Math.PI * percent / 100);
-                cx.stroke();
-              }} />
+      {previewUnavailable() ? <View class="flex-1 items-center justify-center px-6 pb-8">
+        <View class="w-full max-w-xs items-center">
+          <Image testID="resource-preview-unavailable-artwork" accessible={false} src={fileNonPreviewableArtworkSource('download')} style={{ width: 148, height: 122 }} />
+          <If when={transfer() !== undefined} else={<View class="w-full items-center">
+            <Text testID="resource-preview-unavailable" class="mt-4 text-center text-muted-foreground" style={{ fontSize: 14, lineHeight: 20 }}>{t('filesView.binary.mobileDescription')}</Text>
+            <If when={typeof state.content()?.size === 'number' && state.content()!.size! > 0}>
+              <Text class="mt-1.5 text-center text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, opacity: 0.72 }}>{formatFileSize(state.content()!.size!)}</Text>
+            </If>
+            <Button testID="resource-save" class={`relative mt-5 flex-row items-center justify-center gap-2 rounded-full overflow-hidden ${mobilePressClass('control')} disabled:opacity-40`} style={{ minHeight: 42, paddingHorizontal: 22 }} disabled={mediaActionsDisabled()} accessibilityLabel={t(saved() ? 'filesView.editor.saved' : 'filesView.binary.downloadFile')} onPress={() => { void perform('save'); }}>
+              <View class="absolute inset-0 rounded-full" style={{ backgroundColor: token('foreground'), opacity: 0.14, pointerEvents: 'none' }} />
+              <Icon name={saved() ? 'check' : 'download'} size={16} color={token('foreground')} />
+              <Text class="font-medium text-foreground" style={{ fontSize: 14, lineHeight: 20 }}>{t(saved() ? 'filesView.editor.saved' : 'filesView.binary.downloadFile')}</Text>
+            </Button>
+          </View>}>
+            <View testID="resource-binary-progress" class="mt-5 w-full items-center gap-2">
+              <View class={transfer() === null && !reduceMotion() ? 'animate-spin' : undefined}>
+                <Canvas accessible={false} style={{ width: 36, height: 36 }} draw={cx => {
+                  const percent = transfer() ?? 25, start = -Math.PI / 2;
+                  cx.strokeStyle = token('foreground');
+                  cx.lineWidth = 3.75;
+                  cx.lineCap = 'round';
+                  cx.globalAlpha = 0.25;
+                  cx.beginPath();
+                  cx.arc(18, 18, 13.5, 0, 2 * Math.PI);
+                  cx.stroke();
+                  cx.globalAlpha = 1;
+                  if (percent === 0) return;
+                  cx.beginPath();
+                  cx.arc(18, 18, 13.5, start, start + 2 * Math.PI * percent / 100);
+                  cx.stroke();
+                }} />
+              </View>
+              <Text class="w-full text-center text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{transfer() == null ? t('filesView.state.loading') : `${transfer()}%`}</Text>
             </View>
-            <Text class="w-full text-center text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{transfer() == null ? t('filesView.state.loading') : `${transfer()}%`}</Text>
-          </View>
-        </If>
+          </If>
+        </View>
       </View> : null}
     </If>
     <If when={!!state.inlineTicket() || guiLoading()}>

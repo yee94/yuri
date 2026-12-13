@@ -8,7 +8,10 @@ test('binary download updates the ring and percentage without relaying out the p
     input: `
       await app.waitFor('text:build.apk');
       await app.press('text:build.apk');
+      await app.waitFor('id:resource-preview-unavailable-artwork');
+      await app.waitFor('id:resource-preview-unavailable');
       await app.waitFor('id:resource-save');
+      expect(app.shows('label:Share')).toBe(false);
       await app.press('id:resource-save');
       await app.waitFor('id:resource-binary-progress');
       const send = percent => app.host.send('resources.progress', { lease: 'apk', percent });

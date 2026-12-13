@@ -26,6 +26,24 @@ function run(steps: string[]) {
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
 
+test('dropping a queued message keeps the tray and transcript inset stable through confirmation', () => {
+  run([
+    'await app.press("id:compact-edit");',
+    'await app.type("id:composer", "Keep this draft");',
+    'const height = id => app.layout("id:" + id).height;',
+    'const tray = height("chat-queue-shell"), inset = height("transcript-composer-inset");',
+    'const top = app.layout("id:queue-row-q-steer").y;',
+    'await app.drag("id:queue-reorder-q-steer", { x: 0, y: 66 });',
+    'await app.waitUntil(() => {',
+    '  expect(height("chat-queue-shell")).toBe(tray);',
+    '  expect(height("transcript-composer-inset")).toBe(inset);',
+    '  expect(app.layout("id:queue-row-q-remove").y).toBe(top);',
+    '  return !app.shows("id:queue-row-q-steer") && app.enabled("id:queue-remove-q-remove");',
+    '});',
+    'expect(app.value("id:composer")).toBe("Keep this draft");',
+  ]);
+}, 75_000);
+
 test('production native chat steers and removes authoritative queue rows without touching the draft', () => {
   run([
     'await app.waitFor("id:composer-changes");',

@@ -1249,7 +1249,8 @@ export function createChat(target: ChatTarget, dependencies: {
   const pendingRefresh = new Set<ChatDomain>(), liveChatDomains: ChatDomain[] = ['status', 'inbox', 'permissions', 'forms'], allChatDomains: ChatDomain[] = ['messages', ...liveChatDomains];
   let streamDisconnected = false, nativeStreamReady = false, warmOpening = false, startRelayOpening: (() => void) | undefined;
   const seenEvents = new Set<string>(), namelessToolRecoveries = new Set<string>(), inboxTerminals = new Map<string, 'delivered' | 'cancelled'>();
-  let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined, reorderingInbox = false;
+  let latestStatusClock = -1, queueFlight: Promise<boolean> | undefined, recoveryFlight: Promise<boolean> | undefined;
+  let reorderingInbox: OperationLane | undefined;
 
   const laneCurrent = (lane: OperationLane) => alive && !retiredAuthority && lane === operationLane && chatRuntimeReady() && !chatSwitching() && lane.generation === chatEpoch() && sameRuntimeScope(lane.scope, chatRuntimeScope());
   // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
@@ -1495,7 +1496,7 @@ export function createChat(target: ChatTarget, dependencies: {
     if (next.scope && next.scope.hostID !== connectionID) return false;
     batch(() => {
       operationLane.history.historyBusy.set(false); operationLane.history.close();
-      operationLane = next; messageScope = makeMessageScope(); retiredAuthority = false; suspendedOperations = false;
+      operationLane = next; reorderingInbox = undefined; messageScope = makeMessageScope(); retiredAuthority = false; suspendedOperations = false;
       flight = snapshotHistoryFlight = olderFlight = queueFlight = recoveryFlight = undefined; queued = false;
       setPub({ loading: false, olderLoading: false, sending: false, queueBusy: '' }); setInt('laneRevision', v => v + 1);
     });
@@ -2081,14 +2082,14 @@ export function createChat(target: ChatTarget, dependencies: {
     // DELETE settled and exact message authority confirms it was not consumed.
     terminalInbox(edit.id, 'cancelled'); queueEdit.set(null); await durable.flush(); return true;
   }
-  function mutateInbox(inboxID: string, work: (lane: OperationLane) => Promise<boolean>): Promise<boolean> {
+  function runInboxMutation(inboxID: string, work: (lane: OperationLane) => Promise<boolean>): Promise<boolean> {
     const lane = operationLane, curr = () => laneCurrent(lane);
     if (!pub.active() || !curr() || !isSession || subagentPromptReadOnly()) return Promise.resolve(false);
     if (queueFlight) return pub.queueBusy() === inboxID ? queueFlight : Promise.resolve(false);
     setPub({ queueBusy: inboxID, queueError: '', error: '' });
     let fl: Promise<boolean> | undefined;
     fl = (async () => {
-      try { await durable.whenReady(); return curr() && !subagentPromptReadOnly() ? await work(lane) : false; }
+      try { return await work(lane); }
       catch (f) {
         if (curr()) {
           pub.queueError.set(errMsg(f));
@@ -2099,6 +2100,12 @@ export function createChat(target: ChatTarget, dependencies: {
       finally { if (queueFlight === fl) queueFlight = undefined; if (curr()) pub.queueBusy.set(''); }
     })();
     return queueFlight = fl;
+  }
+  function mutateInbox(inboxID: string, work: (lane: OperationLane) => Promise<boolean>) {
+    return runInboxMutation(inboxID, async lane => {
+      await durable.whenReady();
+      return laneCurrent(lane) && !subagentPromptReadOnly() ? work(lane) : false;
+    });
   }
   const cancelInbox = (inboxID: string) => mutateInbox(inboxID, async lane => {
     if (!await queuedAuthority(inboxID, lane) || subagentPromptReadOnly()) return false;
@@ -2113,38 +2120,54 @@ export function createChat(target: ChatTarget, dependencies: {
     if (inboxTerminals.has(inboxID)) return inboxTerminals.get(inboxID) === 'delivered';
     blockingRevision++; pub.inbox.set(pub.inbox().map(i => i.id === inboxID ? { ...i, delivery: 'steer' } : i)); schedule(['inbox', 'status']); return true;
   });
-  const reorderInbox = (activeID: string, overID: string) => mutateInbox(activeID, async lane => {
+  const reorderInbox = (activeID: string, overID: string) => runInboxMutation(activeID, async lane => {
     const curr = () => laneCurrent(lane);
     if (queueEdit() || pub.compactionBarrier()) return false;
-    const rev = blockingRevision;
-    const rows = inboxFrom(await lane.request(scoped('inbox'))).filter(i => !inboxTerminals.has(text(i.id)));
-    if (!curr() || subagentPromptReadOnly()) return false;
-    if (rev === blockingRevision) pub.inbox.set(rows);
-    const plan = planInboxReorder(rows, activeID, overID);
-    if (!plan) return false;
-    const moves = plan.toMove.map(item => ({ oldID: text(item.id), body: inboxRequeueBody(item) }));
+    let confirmed = pub.inbox();
+    const optimistic = planInboxReorder(confirmed, activeID, overID);
+    if (!optimistic) return false;
+    const pending = (row: Row) => !inboxTerminals.has(text(row.id));
+    const readQueue = async () => {
+      const read = async () => inboxFrom(await lane.request(scoped('inbox'))).filter(pending);
+      const rows = await read();
+      // Confirm a contradictory empty snapshot once before collapsing the tray.
+      return curr() && !rows.length && confirmed.some(pending) ? read() : rows;
+    };
     const rollbackNew = async (newID: string) => {
       try {
         await lane.request(inboxPath(newID), 'DELETE');
         boundedSet(inboxTerminals, newID, 'cancelled', 4096);
       } catch { /* Leave visible on authoritative refresh if rollback failed. */ }
     };
-    reorderingInbox = true;
+    // Publish in the drag release batch, before draft readiness or network I/O.
+    reorderingInbox = lane;
     blockingRevision++;
-    pub.inbox.set(plan.reorderedAll);
+    pub.inbox.set(optimistic.reorderedAll);
+    const replacements: Row[] = [];
+    let started = false;
     try {
+      await durable.whenReady();
+      if (!curr() || subagentPromptReadOnly() || queueEdit() || pub.compactionBarrier()) return false;
+      const rows = await readQueue();
+      if (!curr() || subagentPromptReadOnly() || pub.compactionBarrier()) return false;
+      confirmed = rows;
+      const plan = planInboxReorder(rows, activeID, overID);
+      if (!plan) return false;
+      const moves = plan.toMove.map(item => ({ oldID: text(item.id), body: inboxRequeueBody(item), item }));
+      started = true;
       for (const move of moves) {
         if (!curr() || subagentPromptReadOnly()) return false;
-        if (inboxTerminals.get(move.oldID) === 'delivered') return false;
+        if (inboxTerminals.has(move.oldID)) return false;
         const newID = id();
         await lane.request(scoped('prompt'), 'POST', { id: newID, ...move.body });
-        if (inboxTerminals.get(move.oldID) === 'delivered') {
+        if (inboxTerminals.has(move.oldID)) {
           await rollbackNew(newID);
           return false;
         }
         try {
           await lane.request(inboxPath(move.oldID), 'DELETE');
           boundedSet(inboxTerminals, move.oldID, 'cancelled', 4096);
+          replacements.push({ ...move.item, id: newID });
         } catch (deleteError) {
           await rollbackNew(newID);
           throw deleteError;
@@ -2152,17 +2175,23 @@ export function createChat(target: ChatTarget, dependencies: {
       }
       return true;
     } finally {
-      reorderingInbox = false;
+      if (curr() && started) {
+        // A failed final read must retain successful replacements with their new IDs.
+        confirmed = confirmed.concat(replacements);
+        try { confirmed = await readQueue(); }
+        catch { if (curr()) schedule(['inbox']); }
+      }
+      if (reorderingInbox === lane) reorderingInbox = undefined;
       if (curr()) {
-        try {
-          const fresh = inboxFrom(await lane.request(scoped('inbox'))).filter(i => !inboxTerminals.has(text(i.id)));
-          if (curr()) {
-            blockingRevision++;
-            pub.inbox.set(fresh);
-          }
-        } catch {
-          if (curr()) schedule(['inbox']);
+        blockingRevision++;
+        const visible = pub.inbox();
+        const settled = confirmed.filter(pending);
+        // A send can finish while the reorder's GET is in flight.
+        if (visible !== optimistic.reorderedAll) {
+          const known = new Set([...optimistic.reorderedAll, ...settled].map(row => row.id));
+          for (const row of visible) if (pending(row) && !known.has(row.id)) settled.push(row);
         }
+        pub.inbox.set(settled);
       }
     }
   });
