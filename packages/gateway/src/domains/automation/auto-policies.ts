@@ -2,13 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { shake, sleep } from 'radashi';
-import { Context, Effect, Layer, Stream } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { GatewayConfig, type GatewayConfigData } from '../../core/config.ts';
-import { CanonicalEventBus, type CanonicalEventBusService } from '../../core/event-bus.ts';
+import { CanonicalEventBus, observeCanonicalEvents, type CanonicalEventBusService } from '../../core/event-bus.ts';
 import type { CanonicalEvent } from '../../core/types.ts';
 import { createSettingsStore } from '../config/settings-store.ts';
 import { invalid, isPlainObject, requireText } from '../assistants/support.ts';
 import { AutomationPorts, type AutomationPortsData, type UpstreamResult } from './ports.ts';
+import { AutomationOwner, AutomationOwnerLive, createAutoPolicyOwnerLock, type AutoPolicyOwner } from './owner.ts';
+export { createAutoPolicyOwnerLock, type AutoPolicyOwner } from './owner.ts';
 
 const PERMISSION_KEY = 'permissionAutoAccept';
 const QUESTION_KEY = 'questionAutoDelegateEnabled';
@@ -26,157 +28,6 @@ const record = (value: unknown): Record<string, any> => (isPlainObject(value) ? 
 const trim = <T>(map: Map<string, T>, limit: number) => {
   if (map.size > limit) map.delete(map.keys().next().value!);
 };
-
-const isProcessAlive = (pid: number): boolean => {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-};
-
-interface OwnerClaim {
-  pid: number;
-  ownerId: string;
-  devMode: boolean;
-  questionEnabled?: boolean;
-  claimedAt: string;
-}
-
-export interface AutoPolicyOwner {
-  readonly ownerId: string;
-  tryClaim(questionEnabled?: boolean): boolean;
-  holdsClaim(): boolean;
-  updateQuestionEnabled(enabled: boolean): void;
-  readOwnerQuestionEnabled(): boolean | null;
-  release(): void;
-}
-
-/**
- * Cooperative single-owner lock per OpenCode service: only one Yuri gateway arms question timers
- * or auto-accepts permissions for a shared OpenCode service. Non-dev gateways preempt dev gateways.
- */
-export function createAutoPolicyOwnerLock(
-  config: Pick<GatewayConfigData, 'autoPolicyStateDir' | 'devMode'>,
-  options: { ownerId?: string; pid?: number; isAlive?: (pid: number) => boolean } = {},
-): AutoPolicyOwner {
-  const lockPath = path.join(config.autoPolicyStateDir, 'owner.lock');
-  const ownerId = options.ownerId ?? crypto.randomUUID();
-  const pid = options.pid ?? process.pid;
-  const alive = options.isAlive ?? isProcessAlive;
-  const devMode = config.devMode === true;
-
-  const readClaim = (): OwnerClaim | null => {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as Partial<OwnerClaim>;
-      if (
-        typeof parsed.ownerId !== 'string' ||
-        !parsed.ownerId ||
-        typeof parsed.pid !== 'number' ||
-        !Number.isInteger(parsed.pid) ||
-        parsed.pid <= 0 ||
-        !alive(parsed.pid)
-      ) {
-        return null;
-      }
-      return {
-        pid: parsed.pid,
-        ownerId: parsed.ownerId,
-        devMode: parsed.devMode === true,
-        ...(typeof parsed.questionEnabled === 'boolean' ? { questionEnabled: parsed.questionEnabled } : {}),
-        claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : '',
-      };
-    } catch {
-      return null;
-    }
-  };
-
-  const writeClaim = (questionEnabled: boolean | undefined, exclusive: boolean): boolean => {
-    const payload = JSON.stringify({
-      pid,
-      ownerId,
-      devMode,
-      ...(typeof questionEnabled === 'boolean' ? { questionEnabled } : {}),
-      claimedAt: new Date().toISOString(),
-    });
-    const tmpPath = path.join(config.autoPolicyStateDir, `.owner.${ownerId}.${crypto.randomUUID()}.tmp`);
-    try {
-      fs.mkdirSync(config.autoPolicyStateDir, { recursive: true });
-      fs.writeFileSync(tmpPath, payload, { mode: 0o600 });
-      if (exclusive) {
-        try {
-          fs.linkSync(tmpPath, lockPath);
-          return true;
-        } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code === 'EEXIST') return false;
-          if (code === 'EPERM' || code === 'EXDEV' || code === 'ENOTSUP') {
-            const fd = fs.openSync(lockPath, 'wx', 0o600);
-            try {
-              fs.writeSync(fd, payload);
-            } finally {
-              fs.closeSync(fd);
-            }
-            return true;
-          }
-          throw error;
-        }
-      }
-      fs.renameSync(tmpPath, lockPath);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      fs.rmSync(tmpPath, { force: true });
-    }
-  };
-
-  const holdsClaim = () => readClaim()?.ownerId === ownerId;
-
-  const tryClaim = (questionEnabled?: boolean): boolean => {
-    const current = readClaim();
-    if (current) {
-      if (current.ownerId === ownerId) {
-        if (typeof questionEnabled === 'boolean' && current.questionEnabled !== questionEnabled) {
-          writeClaim(questionEnabled, false);
-        }
-        return true;
-      }
-      // Production gateways preempt dev gateways on the same shared OpenCode service.
-      if (!devMode && current.devMode) {
-        writeClaim(questionEnabled, false);
-        return holdsClaim();
-      }
-      return false;
-    }
-    const hadStaleFile = fs.existsSync(lockPath);
-    writeClaim(questionEnabled, !hadStaleFile);
-    return holdsClaim();
-  };
-
-  const updateQuestionEnabled = (enabled: boolean) => {
-    if (!holdsClaim()) return;
-    writeClaim(enabled, false);
-  };
-
-  const readOwnerQuestionEnabled = (): boolean | null => {
-    const current = readClaim();
-    return typeof current?.questionEnabled === 'boolean' ? current.questionEnabled : null;
-  };
-
-  const release = () => {
-    if (readClaim()?.ownerId !== ownerId) return;
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // already gone
-    }
-  };
-
-  return { ownerId, tryClaim, holdsClaim, updateQuestionEnabled, readOwnerQuestionEnabled, release };
-}
 
 interface AutoPolicyOptions {
   config: GatewayConfigData;
@@ -805,46 +656,24 @@ export const AutoPoliciesServiceLive = Layer.effect(
     const config = yield* GatewayConfig;
     const bus = yield* CanonicalEventBus;
     const ports = yield* AutomationPorts;
-    const owner = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const lock = createAutoPolicyOwnerLock(config);
-        lock.tryClaim();
-        return lock;
-      }),
-      (lock) => Effect.sync(() => lock.release()),
-    );
+    const owner = yield* AutomationOwner;
     const permission = makePermissionAutoAccept({ config, bus, ports, owner });
+    yield* observeCanonicalEvents(bus, {
+      name: 'permission-auto-accept',
+      types: new Set(['session.created', 'session.updated', 'permission.asked', 'runtime.request.created']),
+      handle: permission.handleEvent,
+    });
+    const afterSeq = yield* bus.latestSeq();
     const question = yield* Effect.acquireRelease(
       Effect.sync(() => makeQuestionAutoDelegate({ config, bus, ports, owner })),
       (service) => Effect.sync(() => service.dispose()),
     );
     yield* Effect.promise(() => question.load());
-    const AUTO_POLICY_SKIP_TYPES = new Set([
-      'message.part.delta',
-      'message.part.updated',
-      'message.part.removed',
-      'message.updated',
-      'session.text.delta',
-      'session.reasoning.delta',
-      'session.next.reasoning.delta',
-      'session.tool.input.delta',
-      'session.compaction.delta',
-    ]);
-    const onBusEvent = (event: Parameters<typeof permission.handleEvent>[0]) => {
-      if (AUTO_POLICY_SKIP_TYPES.has(event.type)) return;
-      // Replies run concurrently so one slow session never delays another.
-      void permission.handleEvent(event).catch(() => console.warn('[permission-auto-accept] event handling failed'));
-      void question.handleEvent(event).catch(() => console.warn('[question-auto-delegate] event handling failed'));
-    };
-    if (bus.onEvent) {
-      const unsubscribe = bus.onEvent(onBusEvent);
-      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-    } else {
-      yield* bus.subscribe().pipe(
-        Stream.runForEach((event) => Effect.sync(() => onBusEvent(event))),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-    }
+    yield* observeCanonicalEvents(bus, {
+      name: 'question-auto-delegate', afterSeq,
+      types: new Set(['form.created', 'form.replied', 'form.cancelled', 'question.replied', 'question.rejected']),
+      handle: question.handleEvent,
+    });
     return { permission, question };
   }),
-);
+).pipe(Layer.provide(AutomationOwnerLive));

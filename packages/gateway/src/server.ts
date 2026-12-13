@@ -29,6 +29,8 @@ import {
   type RouteContext,
 } from './core/router.ts';
 import { SqliteManagerLive } from './core/sqlite.ts';
+import { NextPrompt, NextPromptLive, registerNextPromptRoutes } from './domains/automation/next-prompt.ts';
+import { AutomationOwnerLive } from './domains/automation/owner.ts';
 import {
   AssistantsAndAutomationLive,
   assistantsAndAutomationServices,
@@ -1808,6 +1810,7 @@ export async function startGatewayServer(
   ).pipe(Layer.provide(Layer.mergeAll(llmLayer, sessionsLayer, notificationsLayer)));
 
   const automationPortsLayer = Layer.succeed(AutomationPorts, {
+    defaultInstanceId: () => runtimeSupervisorRef?.defaultInstanceId(),
     scriptRunner: () => scriptRunnerRef,
     hasPluginTool: (pluginId, name) => pluginHostRef ? Boolean(pluginHostRef.getTool(pluginId, name)) : undefined,
     upstream: async (upstreamPath, reqOpts = {}) => {
@@ -1826,6 +1829,10 @@ export async function startGatewayServer(
   const assistantsLayer = AssistantsAndAutomationLive.pipe(
     Layer.provide(Layer.mergeAll(coreLayer, assistantsPortsLayer, automationPortsLayer)),
   );
+  const nextPromptLayer = NextPromptLive.pipe(
+    Layer.provide(Layer.mergeAll(automationPortsLayer, AutomationOwnerLive)),
+    Layer.provide(coreLayer),
+  );
 
   const workspaceLayer = WorkspaceConfigOpsLive.pipe(Layer.provide(coreLayer));
 
@@ -1841,6 +1848,7 @@ export async function startGatewayServer(
     relayLayer,
     sessionsLayer,
     assistantsLayer,
+    nextPromptLayer,
     workspaceLayer,
   );
 
@@ -1876,6 +1884,7 @@ export async function startGatewayServer(
         relay,
         sessions,
         assistants,
+        nextPrompt: yield* NextPrompt,
         llm,
         workspace,
       };
@@ -2000,6 +2009,7 @@ export async function startGatewayServer(
   registerNotificationRoutes(router, services.notifications);
   registerRelayRoutes(router, services.relay, services.auth);
   registerSessionRoutes(router, services.sessions);
+  registerNextPromptRoutes(router, services.nextPrompt);
   registerAssistantsAndAutomationRoutes(router, services.assistants);
   const parseModelSetting = (raw: unknown): { providerID: string; modelID: string } | null => {
     if (typeof raw === 'string' && raw.includes('/')) {

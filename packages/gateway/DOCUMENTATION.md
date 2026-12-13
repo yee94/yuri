@@ -2,6 +2,16 @@
 
 `packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
 
+## Event consumers
+
+Each domain registers its own `observeCanonicalEvents` subscription in its Effect scope. The bus filters event types, isolates failures and unsubscribes on disposal. Live delivery is the default. To cover asynchronous initialization, capture `bus.latestSeq()` before loading state and supply it as `afterSeq`. The observer replays available logged events in pages before draining buffered live events. The cursor tracks delivery order within the Gateway log. Async work can overlap and each domain owns its idempotency and recovery. This cursor does not acknowledge external side effects or recover events the Gateway never received.
+
+Notifications, permission handling, question delegation and next prompts subscribe independently. `automation/owner.ts` supplies the shared per-runtime execution lock to actions that need it. A new consumer owns its state, routes and lifecycle and joins the Gateway composition independently.
+
+## Next prompt
+
+`automation/next-prompt.ts` consumes live `session.execution.succeeded` on the default runtime and triggers one `session.generate` for a visible root conversation, even without clients. Upstream session sequence numbers fence replays and a new execution invalidates outstanding results. The Gateway retains only the latest turn per session in memory (10,000 sessions, up to 100 characters each). Restart or eviction drops the suggestion. `yuri:session-next-prompt-changed` carries only the session ID. On opening, reconnect or change, clients read `{ text }` from `GET /api/yuri/session/:id/next-prompt` without triggering inference. Empty text means no suggestion is available.
+
 ## File previews
 
 `/api/fs/raw` returns the same weak ETag on full and partial responses for an unchanged file. Native downloads compare it across ranges to detect changes in size, modification time or change time.

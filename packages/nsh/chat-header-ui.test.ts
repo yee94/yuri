@@ -115,6 +115,7 @@ test('session headers and the Bot identity use their own navigation surfaces', (
   expect(modeSource).toContain("const usesAndroidSessionHeader = isSession && platform.os === 'android';");
   expect(source).toContain('usesAndroidSessionHeader: androidSession');
   expect(source).toContain('headerVisible={session && !androidSession && !overlays.voiceOverlayVisible()}');
+  expect(source).toMatch(/<Page\s[^\n]*headerTransparent\s+headerShadowVisible=\{false\}/);
   expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
   expect(source).toContain('title={session && mode.usesIosBackButton && isRouteOnTop()');
   expect(source).toContain('<If when={androidSession && !overlays.voiceOverlayVisible()}>{renderHeader()}</If>');

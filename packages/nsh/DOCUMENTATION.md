@@ -1,6 +1,6 @@
 # NSH native client
 
-普通会话的下一句建议由 `chat-next-prompt.ts` 统一管理。当前聊天收到实时 `session.execution.succeeded` 后，空草稿且无排队、审批或表单时，沿当前 Host 和会话的 `session.generate` 请求一条预测。每个客户端按作用域和完成事件去重，最多保留 256 个请求标识。推理会计入会话用量。切换会话或新一轮开始会丢弃过期结果。同一轮内建议作为占位文字保留，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
+普通会话的下一句建议由会话所在 Host 在每轮成功后生成，推理计入会话用量。桌面和移动端共用 `chat-next-prompt.ts`，打开、恢复聊天或收到聊天流的 `yuri:session-next-prompt-changed` 时读取 `/api/yuri/session/:id/next-prompt`，无需客户端发起推理。新一轮开始后丢弃过期读取。空草稿且无排队、审批或表单时显示占位文字，聚焦、失焦和 Esc 都不取消，输入时隐藏，清空后恢复。空框按 Tab 或点击灰字后的键帽才写入草稿，发送沿用原入口。
 
 ## Ownership
 
@@ -342,7 +342,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - Bot 动画仍用同一 Host、Bot 与 recipe 共享帧时钟。每个头像只向隐藏的 Image 提交一张待解码帧，加载成功后切换可见层，保留上一张完整画面，解码忙时合并中间帧。发送飞入期间，对话内头像保留已绘制帧，延后新的头像动画采样，落地或取消后从原动画状态继续。
 - Bot 目录与对话使用新版 Web 的 Telegram Web K 原始线稿（共享 `ui/src/assets/assistant-wallpaper`，附原始 LICENSE）；原生以固定504×1036pt tile 和两层主题 tint/gradient mask 绘制，图层不接收触摸。整张壁纸的合成 opacity 固定为6%，mask 只负责渐变方向；Android/iOS 都保持淡线背景，不能仅依赖 mask 的 alpha 限制花纹强度。Home 在 safe-area 和 TabBar 外的页面根承载一次，独立 AssistantHome 可自带壁纸；不随列表滚动，也不新增请求、动画 clock 或 scroll writer。目录置顶居中，普通卡片20pt圆角、无边框，深色使用背景混6%白、浅色混3%黑与轻阴影；名称和最新消息各单行省略，沿 Web 移除右侧相对时间。
 - iOS 各级页面通过 `navigation-page.tsx` 和 `ChatBackButton.swift` 将返回按钮固定在所属导航栈根视图的安全区左上方。推入、点击返回、侧滑及取消侧滑时，按钮只在原位淡入淡出。NavStack 继续处理手势，各页的返回回调、确认和拦截规则继续生效。普通会话的按钮随滚动顶栏收起。Bot 页隐藏 UIKit 导航栏，避免覆盖可点击的头像和名称。
-- iOS 普通会话由 `ChatHeaderEdge.swift` 在顶栏渐隐层上按页面中线布局玻璃标题胶囊。胶囊内文字两侧预留对称空间，圆环放在右侧留白中。长标题单行省略，胶囊随顶栏一起收起。
+- iOS 普通会话和新会话的导航栏在常规、紧凑及滚动边缘状态下均透明、无分割线。`ChatHeaderEdge.swift` 在消息和控件之间叠加原生模糊与主题渐隐，模糊在渐隐层下沿再延伸 10pt 后消失。开启“降低透明度”时仅保留主题渐隐。普通会话的玻璃标题胶囊按页面中线布局，文字两侧预留对称空间，圆环放在右侧留白中。长标题单行省略，胶囊随顶栏一起收起。
 - iOS 远程桌面使用页面的 NSH 返回项。连接历史、全屏 HTML、模型档位、Changes diff 和文件浏览子视图使用 NSH 导航栏的 UIKit 返回项，点击仍交给各自的导航或预览清理流程。Android 保留页内按钮作为降级路径。
 - Bot 对话使用固定单行的 NSH `Input`，iOS 由 `UITextField` 提供输入、选区及键盘。iOS 26 的附件圆钮和输入框平时分开，按住时玻璃材质高亮并分别放大，由 `UIGlassContainerEffect` 随间距收窄产生粘连。松手或取消后高亮淡出，两块玻璃回弹分开。减少动态效果时保持静止。UIKit 被动观察触摸，编辑和附件菜单继续由 NSH `Input` 和 `MenuButton` 处理。已选附件在上方预览，键盘发送键沿用 Bot 草稿与发送流程。
 - Bot 对话由页内顶栏定位 56pt live 头像和渐隐层。iOS 和 Android 的头像均从顶部安全区向下留 8 个布局单位。顶栏沿用移动 Web 的半透明主题渐隐，从顶部 95% 不透明度渐变到名称下方的全透明。iOS 和 Android 的页内返回按钮与头像居中对齐。点击头像或名称打开 Bot 设置。历史区顶部和两侧使用同一页面的安全区。联系人正文独立投影，只接收正文、文件及会话／Bot／计划卡片，跳过内部 settle 标记和普通会话 Activity。日期分隔与同轮接角跟随可见联系人消息。发信使用 Bot 头像配色和纯文本，时间在末行预留；来信 Markdown 保留原生选择、链接和复制，时间仍有底部预留区。独立图片不画文字气泡外轮廓。组头像显示在组末尾，跨可视区的 sticky rail 尚未复刻。
@@ -408,7 +408,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - Bot 和普通会话正文、Thought 的 Markdown 图片走同一个原生附件 owner。带空格或转义的 Host 文件路径归一化后经原 `resources.read` 读取。同 Host 的 fs-serve URL 只采纳文件路径，授权由当前 native lease 提供。消息图片在补全、资源读取和位图解码期间，在固定底板内显示与移动 Web 相同的点阵与双高光周期。图片就绪或失败时移除动画，读取失败继续显示重试。减少动态效果时显示静态点阵，应用进入后台时暂停。全屏原图解码期间继续显示同一 lease 已验证的缩略图，解码完成再换原图。消息位图与移动 Web 一样左对齐 contain，全屏转场从实际可见位图起落。
 - 正文 Markdown 链接保留下划线，文字采用当前主题的 Markdown 链接色。普通会话、Bot 和问一嘴点击 Host 文件链接进入现有文件预览，复用 Web 的行号解析。公开图片直链进入原生全屏预览，普通外链交给系统打开。Hub 远端会话仍受远端消息的媒体权限约束。
 - Markdown 表格通过 `transcript-body-markdown.ts` 配置原生 `TextView`。回复与思考正文沿用 WebView 默认 Markstream 的透明底、横向分隔线和半粗表头。普通会话用户正文、工具与文件预览使用移动 Web Markdown 的主题底色、12pt 圆角和 8×12pt 单元格内边距。宽列在表格内部横向滚动，列宽与长单元格换行仍由 NSH 原生布局决定。
-- Mermaid 围栏由 NSH `TextView` 扩展渲染。Web 和 NSH 复用 Pele 的布局和主题映射，NSH 将主题色写入 SVG 后交给原生 `Image`，点击走原生全屏、缩放和平移。无效围栏保留可选中、复制的源码。相同主题、日期和源码复用有界布局结果，普通 Markdown 不执行 Mermaid 布局。
+- Mermaid 围栏由 NSH `TextView` 扩展渲染。Web 和 NSH 复用 Pele 的布局和主题映射。NSH 将主题色写入 SVG，`mermaid-labels.ts` 按原有位置嵌入由系统文字引擎绘制的含汉字标签，避免 SVG 字库缺字，绘制失败的标签保留原 SVG 文本。原生 `Image` 和全屏预览共用同一张图，支持缩放和平移。无效围栏保留可选中、复制的源码。相同主题、日期和源码复用有界布局结果，普通 Markdown 不执行 Mermaid 布局。
 - `resources.read` 的 raster 可选尺寸 metadata 只用于预布局；全屏原件通过 `ResourceRasterImage` 在原生层读取，单边4096px、总像素800万的预算随 EXIF 方向采样，旧 decode completion、后台/Host 切换和原 lease 退休都不能继续绘制。公开组件合同与平台证据见 `RESOURCE-RASTER-CONTRACT.md`。
 - 工具 artwork/13–14pt 尺寸复用共享 `toolIconModel.ts`；16pt leading slot 内的 active 状态使用 12pt 九点波纹（与 Web 相同的 2400ms/delay），后台/失效/减弱动画停止原生 motion。只有 active Shell 维护耗时计时器，其它工具不显示计时器或重复 Running/Completed 标签。工具 title/description/icon 色由根 appearance 快照按 Web `cssGenerator` 的颜色混合规则解析，保存在 JS-only `toolTokens`，不扩张 Swift cssVars 白名单。单文件工具行仍是一行截断的相对路径和右侧合计。多文件 apply_patch 与 Web 一样可换行显示每个 basename 及其自身增减，同路径合并计数；不拼接完整路径，也不另显示合计。该行没有现成文件类型图标组件，不自建扩展名映射。导航仍使用完整历史路径。
 - `text-motion.tsx` 统一拥有原生文字动效：四端（iOS / Android / macOS / Windows）均实现对齐 Web `.animate-text-shimmer` 的 1700ms 线性从左到右扫光高光效果。采用结构挂载（`mounted`：`active && current && !reduceMotion`）与播放门控（`running`：`isVisible && !androidMotionInFlight`）双层分离：静默态及由活跃转为静默的历史行立即卸载全部包装节点、`AnimatedValue` 与事件/滚动订阅，退回单个纯 `Text`；前后台切换与 Android 滚动/切页仅暂停动画（并卸载 Android/macOS 遮罩层以避开滚动期 `saveLayer`），不拆建视图树或重复触发 `onLayout`。iOS（Metal）与 Windows（D3D12/D3D11 共享纹理）使用 `ShaderEffect` 读取原 Text 的 glyph alpha（220% 渐变宽度、38%/50%/62% 高光位置，静止文案仅缓存一次子纹理）；macOS 与 Android 使用 `maskImage` 线性渐变遮罩叠加反向平移高光层（`SweepShimmerTextActive`，光带宽度上限 220dp 且小幅布局抖动不重启关键帧），避免离屏 shader 回读并确保文字本体常驻主布局流；类名拆分结果有界缓存且保留原始 `props` 引用，文字/主题更新不重启动画。

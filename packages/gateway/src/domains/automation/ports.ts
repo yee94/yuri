@@ -11,6 +11,7 @@ export interface UpstreamResult {
 
 /** Host integration seams. An absent port makes the owning operation fail visibly or stay idle. */
 export interface AutomationPortsData {
+  readonly defaultInstanceId?: () => string | undefined;
   /** OpenCode HTTP access; paths are relative to the runtime API root. */
   readonly upstream?: (
     path: string,
