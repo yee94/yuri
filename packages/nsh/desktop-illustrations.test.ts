@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { filePreviewUnavailableArtwork } from '../ui/src/lib/filePreviewUnavailableArtwork';
+import { fileNonPreviewableArtwork, filePreviewUnavailableArtwork } from '../ui/src/lib/filePreviewUnavailableArtwork';
 import { tasksAllDoneArtwork } from '../ui/src/lib/tasksAllDoneArtwork';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -79,7 +79,7 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
       View: 'View',
     },
     'nsh/base': { Button: 'Button' },
-    '../ui/src/lib/filePreviewUnavailableArtwork': { filePreviewUnavailableArtwork },
+    '../ui/src/lib/filePreviewUnavailableArtwork': { fileNonPreviewableArtwork, filePreviewUnavailableArtwork },
     '../ui/src/lib/tasksAllDoneArtwork': { tasksAllDoneArtwork },
     './branding': { YuriMark: 'YuriMark' },
     './desktop-theme': {
@@ -285,6 +285,57 @@ describe('desktop-illustrations artwork rendering', () => {
     expect(lightSvg).toContain(`stroke="${lightCtx.palette.success}"`);
     expect(lightSvg).not.toBe(darkSvg);
   });
+
+  it('serializes DesktopFileNonPreviewable SVG artwork with external/download badges and desktop actions', () => {
+    const darkCtx = loadDesktopIllustrations({ dark: true });
+    const onPrimary = vi.fn();
+    const onSecondary = vi.fn();
+    const onTertiary = vi.fn();
+    const nodes = collectNodes(
+      darkCtx.mod.DesktopFileNonPreviewable({
+        testID: 'desktop-file-system-open-fallback',
+        badge: 'external',
+        title: 'YuriNative.apk',
+        description: 'filesView.binary.desktopDescription',
+        primaryLabel: 'filesView.binary.openSystemApp',
+        primaryTestID: 'desktop-file-open-system-app',
+        onPrimary,
+        secondaryLabel: 'common.revealPath.finder',
+        secondaryTestID: 'desktop-file-reveal-in-folder',
+        onSecondary,
+        tertiaryLabel: 'sidebarFilesTree.menu.copyPath',
+        tertiaryTestID: 'desktop-file-copy-path',
+        onTertiary,
+      }),
+    );
+    const artwork = nodes.find(n => n.props.testID === 'file-non-previewable-artwork');
+    expect(artwork?.type).toBe('Image');
+    expect(artwork?.props.style).toEqual({ width: 128, height: 106 });
+    const externalSvg = decodeSvgDataUri(artwork?.props.src);
+    expect(externalSvg).toContain('viewBox="0 0 160 132"');
+    expect(externalSvg).toContain(`fill="${darkCtx.palette.card}"`);
+    expect(externalSvg).toContain(`stroke="${darkCtx.palette.foreground}"`);
+    expect(externalSvg).not.toContain('currentColor');
+    expect(externalSvg).not.toContain('var(--');
+
+    const downloadSvg = decodeSvgDataUri(
+      darkCtx.mod.buildDesktopFileNonPreviewableArtworkUri(darkCtx.palette, 'download'),
+    );
+    expect(downloadSvg).not.toBe(externalSvg);
+
+    const lightCtx = loadDesktopIllustrations({ dark: false });
+    const lightSvg = decodeSvgDataUri(
+      lightCtx.mod.buildDesktopFileNonPreviewableArtworkUri(lightCtx.palette, 'external'),
+    );
+    expect(lightSvg).not.toBe(externalSvg);
+
+    (nodes.find(n => n.props.testID === 'desktop-file-open-system-app')?.props.onPress as () => void)();
+    (nodes.find(n => n.props.testID === 'desktop-file-reveal-in-folder')?.props.onPress as () => void)();
+    (nodes.find(n => n.props.testID === 'desktop-file-copy-path')?.props.onPress as () => void)();
+    expect(onPrimary).toHaveBeenCalledTimes(1);
+    expect(onSecondary).toHaveBeenCalledTimes(1);
+    expect(onTertiary).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('desktop illustration adoption wiring', () => {
@@ -306,11 +357,13 @@ describe('desktop illustration adoption wiring', () => {
     expect(workbench).toContain('testID="desktop-image-preview-error"');
     expect(workbench).toContain('testID="desktop-diff-preview-error"');
     expect(workbench).toContain('testID="desktop-browser-preview-error"');
+    expect(workbench).toContain('<DesktopFileNonPreviewable');
     expect(workbench).toContain('<DesktopGitCleanEmpty');
     expect(changesWorkspace).toContain('<DesktopGitCleanEmpty');
     expect(workbench).toContain('onViewSource={() =>');
     expect(chat).toContain('<DesktopChatEmptyState');
     expect(chat).toContain('<DesktopConnectingState');
+    expect(chat).toContain('<DesktopFileNonPreviewable');
     expect(onboarding).toContain('buildDesktopStartupConnectingRingUri');
     expect(chatModels).toContain("kind: 'connecting' as const");
     expect(voiceTest).toContain('testID="settings-voice-asr-ring-artwork"');

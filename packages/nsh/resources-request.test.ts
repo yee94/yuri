@@ -92,7 +92,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './attachment-presentation': { nativeMarkdownLink: () => null },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
-    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
+    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable', fileNonPreviewableArtworkSource: () => 'data:image/svg+xml,' },
     './navigation-actions': { navigationIconActionClass: () => '' },
     './subview-navigation': { hasUIKitNavigation: () => false, SubviewNavigation: 'SubviewNavigation' },
     './runtime': { native: call, bindRequest: bind },
@@ -722,7 +722,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './attachment-presentation': { nativeMarkdownLink: () => null },
     './file-type-icon': { NativeFileTypeIcon: 'NativeFileTypeIcon' },
-    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable' },
+    './file-preview-unavailable': { NativeFilePreviewUnavailable: 'NativeFilePreviewUnavailable', fileNonPreviewableArtworkSource: () => 'data:image/svg+xml,' },
     './navigation-actions': { navigationIconActionClass: () => '' },
     './subview-navigation': { hasUIKitNavigation: () => false, SubviewNavigation: 'SubviewNavigation' },
     './runtime': { native: call, bindRequest: () => vi.fn(async () => ({ isFile: true, size: 11, mtimeMs: 1, isBinary: false })) },
@@ -821,7 +821,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
 test('iOS binary sheet waits for its own presenter before starting a long download', async () => {
   const f = fixture({ kind: 'binary', lease: 'apk', preview: 'unsupported', size: 400 });
   const root = f.mount({ path: '/fixture/build.apk', sheetClose: vi.fn() });
-  const save = button(f, root, 'sessions.scheduledTasks.editor.actions.save');
+  const save = button(f, root, 'filesView.binary.downloadFile');
   save();
   expect(f.call).not.toHaveBeenCalled();
   const anchor = f.nodes(root).filter(node => node.type === 'If').flatMap(node => node.children)
@@ -843,7 +843,9 @@ test('binary save tracks only its own lease, clears on cancel and allows retry',
     const root = f.exports.ResourcePreview({ directory: '/fixture', path: '/fixture/build.apk', expectedHost: scope() });
     f.renderTree(root); await flush();
     const tree = () => f.renderTree(root);
-    const press = () => (tree().find(n => n.props.accessibilityLabel === 'sessions.scheduledTasks.editor.actions.save')!.props.onPress as () => void)();
+    expect(tree().some(n => n.props.testID === 'resource-preview-unavailable-artwork')).toBe(true);
+    expect(tree().some(n => n.props.accessibilityLabel === 'sessions.sidebar.session.menu.share')).toBe(false);
+    const press = () => (tree().find(n => n.props.testID === 'resource-save')!.props.onPress as () => void)();
     press();
     const listeners = f.eventListeners.get('resources.progress')!;
     expect(listeners.size).toBe(1);
@@ -872,8 +874,7 @@ test('binary save tracks only its own lease, clears on cancel and allows retry',
     finish({ completed: true }); await flush();
     expect(tree().some(n => n.props.accessibilityLabel === 'filesView.editor.saved')).toBe(true);
     expect(listeners.size).toBe(0);
-    const share = tree().find(n => n.props.accessibilityLabel === 'sessions.sidebar.session.menu.share')!;
-    (share.props.onPress as () => void)();
+    press();
     expect(listeners.size).toBe(1);
     f.appLifecycle.set('background');
     expect(listeners.size).toBe(0);

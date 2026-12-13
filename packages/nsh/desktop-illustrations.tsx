@@ -10,7 +10,11 @@ import {
   type ViewStyle,
 } from 'nsh';
 import { Button } from 'nsh/base';
-import { filePreviewUnavailableArtwork } from '../ui/src/lib/filePreviewUnavailableArtwork';
+import {
+  fileNonPreviewableArtwork,
+  filePreviewUnavailableArtwork,
+  type FileNonPreviewableBadge,
+} from '../ui/src/lib/filePreviewUnavailableArtwork';
 import { tasksAllDoneArtwork } from '../ui/src/lib/tasksAllDoneArtwork';
 import { YuriMark } from './branding';
 import {
@@ -355,6 +359,192 @@ export function DesktopTasksAllDoneEmpty(props: {
       >
         {props.message ?? t('sessions.sidebar.task.empty')}
       </Text>
+    </View>
+  );
+}
+
+/**
+ * Serializes the shared `fileNonPreviewableArtwork` SVG geometry (160×132)
+ * using the active desktop theme palette.
+ */
+export function buildDesktopFileNonPreviewableArtworkUri(
+  palette: Pick<DesktopPalette, 'foreground' | 'mutedForeground' | 'muted' | 'card' | 'border'>,
+  badge: FileNonPreviewableBadge = 'external',
+): string {
+  const colorMap: Record<string, string> = {
+    currentColor: palette.mutedForeground,
+    'var(--surface-foreground)': palette.foreground,
+    'var(--surface-muted)': palette.muted,
+    'var(--surface-elevated)': palette.card,
+    'var(--interactive-border)': palette.border,
+  };
+  const render = (items: ReadonlyArray<readonly [string, Record<string, string | number>]>) =>
+    items.map(([tag, props]) => serializeSvgElement(tag, props, colorMap)).join('');
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fileNonPreviewableArtwork.width}" height="${fileNonPreviewableArtwork.height}" viewBox="0 0 ${fileNonPreviewableArtwork.width} ${fileNonPreviewableArtwork.height}" fill="none">` +
+    render(fileNonPreviewableArtwork.backdrop) +
+    `<g transform="${fileNonPreviewableArtwork.backCardTransform}">${render(fileNonPreviewableArtwork.backCard)}</g>` +
+    `<g transform="${fileNonPreviewableArtwork.frontCardTransform}">${render(fileNonPreviewableArtwork.frontCard)}</g>` +
+    render(fileNonPreviewableArtwork.seal) +
+    render(fileNonPreviewableArtwork.badges[badge]) +
+    render(fileNonPreviewableArtwork.accents) +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+/**
+ * Centered non-previewable file state with geometric SVG illustration,
+ * filename title, plain-language description, and up to three desktop actions.
+ */
+export function DesktopFileNonPreviewable(props: {
+  testID?: string;
+  artworkTestID?: string;
+  badge?: FileNonPreviewableBadge;
+  title?: string;
+  description?: string;
+  primaryLabel?: string;
+  primaryTestID?: string;
+  primaryDisabled?: boolean;
+  onPrimary?: () => void;
+  secondaryLabel?: string;
+  secondaryTestID?: string;
+  secondaryDisabled?: boolean;
+  onSecondary?: () => void;
+  tertiaryLabel?: string;
+  tertiaryTestID?: string;
+  tertiaryDisabled?: boolean;
+  onTertiary?: () => void;
+  style?: ViewStyle;
+}) {
+  const p = () => desktopPalette();
+  const hasActions = () =>
+    Boolean(
+      (props.onPrimary && props.primaryLabel) ||
+        (props.onSecondary && props.secondaryLabel) ||
+        (props.onTertiary && props.tertiaryLabel),
+    );
+  return (
+    <View
+      testID={props.testID}
+      style={{
+        flex: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: 28,
+        paddingVertical: 24,
+        ...props.style,
+      }}
+    >
+      <View style={{ width: '100%', maxWidth: 368, alignItems: 'center' }}>
+        <Image
+          testID={props.artworkTestID ?? 'file-non-previewable-artwork'}
+          accessible={false}
+          src={buildDesktopFileNonPreviewableArtworkUri(p(), props.badge ?? 'external')}
+          style={{ width: 128, height: 106 }}
+        />
+        <If when={!!props.title}>
+          <Text
+            style={{
+              marginTop: 14,
+              fontSize: 14,
+              lineHeight: 20,
+              fontWeight: '600',
+              color: p().foreground,
+              textAlign: 'center',
+              numberOfLines: 1,
+              textOverflow: 'ellipsis-middle',
+              maxWidth: 320,
+            }}
+          >
+            {props.title}
+          </Text>
+        </If>
+        <Text
+          style={{
+            marginTop: props.title ? 6 : 14,
+            fontSize: 12.5,
+            lineHeight: 19,
+            color: p().mutedForeground,
+            textAlign: 'center',
+            maxWidth: 336,
+          }}
+        >
+          {props.description ?? t('filesView.binary.description')}
+        </Text>
+        <If when={hasActions()}>
+          <View
+            style={{
+              marginTop: 18,
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+            }}
+          >
+            <If when={!!props.onPrimary && !!props.primaryLabel}>
+              <Button
+                testID={props.primaryTestID}
+                disabled={props.primaryDisabled}
+                style={{
+                  ...desktopButtonStyle('solid', 'md'),
+                  alignSelf: 'auto',
+                  opacity: props.primaryDisabled ? 0.5 : 1,
+                }}
+                hoverStyle={desktopButtonHoverStyle('solid')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => {
+                  if (!props.primaryDisabled) props.onPrimary?.();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                  {props.primaryLabel}
+                </Text>
+              </Button>
+            </If>
+            <If when={!!props.onSecondary && !!props.secondaryLabel}>
+              <Button
+                testID={props.secondaryTestID}
+                disabled={props.secondaryDisabled}
+                style={{
+                  ...desktopButtonStyle('secondary', 'md'),
+                  alignSelf: 'auto',
+                  opacity: props.secondaryDisabled ? 0.5 : 1,
+                }}
+                hoverStyle={desktopButtonHoverStyle('secondary')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => {
+                  if (!props.secondaryDisabled) props.onSecondary?.();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                  {props.secondaryLabel}
+                </Text>
+              </Button>
+            </If>
+            <If when={!!props.onTertiary && !!props.tertiaryLabel}>
+              <Button
+                testID={props.tertiaryTestID}
+                disabled={props.tertiaryDisabled}
+                style={{
+                  ...desktopButtonStyle('ghost', 'md'),
+                  alignSelf: 'auto',
+                  opacity: props.tertiaryDisabled ? 0.5 : 1,
+                }}
+                hoverStyle={desktopButtonHoverStyle('ghost')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => {
+                  if (!props.tertiaryDisabled) props.onTertiary?.();
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
+                  {props.tertiaryLabel}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </If>
+      </View>
     </View>
   );
 }

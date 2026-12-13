@@ -1,17 +1,42 @@
 import { Image, Scroll, Text, token, View } from 'nsh';
 import { Button } from 'nsh/base';
-import { filePreviewUnavailableArtwork } from '../ui/src/lib/filePreviewUnavailableArtwork';
+import { fileNonPreviewableArtwork, filePreviewUnavailableArtwork, type FileNonPreviewableBadge } from '../ui/src/lib/filePreviewUnavailableArtwork';
 import { nativeChatTextStyle } from './appearance';
 import { t } from './i18n';
+
+function serializeShape(tag: string, properties: Record<string, string | number>, colors: Record<string, string>) {
+  return `<${tag} ${Object.entries(properties).map(([name, value]) => `${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}="${colors[value] ?? value}"`).join(' ')}/>`;
+}
 
 function artworkSource() {
   const colors: Record<string, string> = {
     currentColor: token('muted-foreground'), 'var(--surface-muted)': token('muted'),
     'var(--surface-elevated)': token('card'), 'var(--interactive-border)': token('border'), 'var(--status-error)': token('destructive'),
   };
-  const shapes = filePreviewUnavailableArtwork.map(([tag, properties]) =>
-    `<${tag} ${Object.entries(properties).map(([name, value]) => `${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}="${colors[value] ?? value}"`).join(' ')}/>`);
+  const shapes = filePreviewUnavailableArtwork.map(([tag, properties]) => serializeShape(tag, properties, colors));
   return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160" fill="none">${shapes.join('')}</svg>`);
+}
+
+export function fileNonPreviewableArtworkSource(badge: FileNonPreviewableBadge = 'download') {
+  const colors: Record<string, string> = {
+    currentColor: token('muted-foreground'),
+    'var(--surface-foreground)': token('foreground'),
+    'var(--surface-muted)': token('muted'),
+    'var(--surface-elevated)': token('card'),
+    'var(--interactive-border)': token('border'),
+  };
+  const render = (items: ReadonlyArray<readonly [string, Record<string, string | number>]>) =>
+    items.map(([tag, properties]) => serializeShape(tag, properties, colors)).join('');
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fileNonPreviewableArtwork.width}" height="${fileNonPreviewableArtwork.height}" viewBox="0 0 ${fileNonPreviewableArtwork.width} ${fileNonPreviewableArtwork.height}" fill="none">` +
+    render(fileNonPreviewableArtwork.backdrop) +
+    `<g transform="${fileNonPreviewableArtwork.backCardTransform}">${render(fileNonPreviewableArtwork.backCard)}</g>` +
+    `<g transform="${fileNonPreviewableArtwork.frontCardTransform}">${render(fileNonPreviewableArtwork.frontCard)}</g>` +
+    render(fileNonPreviewableArtwork.seal) +
+    render(fileNonPreviewableArtwork.badges[badge]) +
+    render(fileNonPreviewableArtwork.accents) +
+    '</svg>';
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }
 
 export function NativeFilePreviewUnavailable(props: { message: string; testID: string; retry?: () => void; retryTestID?: string; retryLabel?: string; error?: boolean; alignTop?: boolean }) {

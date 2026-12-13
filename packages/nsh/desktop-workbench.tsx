@@ -1,5 +1,5 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
-import { batch, cleanup, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
+import { batch, cleanup, Clipboard, computed, effect, Image, keymap, lifecycle, openUrl, Overlay, platform, Scroll, signal, Text, untracked, View, WebView, windowSize, type Bounds, type JSX, type Point, type ScrollRef, type ViewRef } from 'nsh';
 import { token } from './appearance-colors';
 import {
   Button,
@@ -134,7 +134,7 @@ import {
   desktopGlassToolbarCapsuleStyle,
   desktopPalette,
 } from './desktop-theme';
-import { DesktopFilePreviewError, DesktopGitCleanEmpty } from './desktop-illustrations';
+import { DesktopFileNonPreviewable, DesktopFilePreviewError, DesktopGitCleanEmpty } from './desktop-illustrations';
 import { desktopLeftControlsClearance } from './desktop-titlebar';
 import {
   DesktopGuiPluginSurface,
@@ -698,6 +698,37 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     void native('desktop.openInApp', { path: props.tab.path }).catch(() => {
       desktopShowToast(t('sidebarFilesTree.toast.operationFailed'), 'error');
     });
+  };
+  const copyFilePath = () => {
+    if (!props.tab.path) return;
+    void Clipboard.writeText(props.tab.path)
+      .then(() => desktopShowToast(t('sidebarFilesTree.toast.pathCopied'), 'success'))
+      .catch(() => desktopShowToast(t('sidebarFilesTree.toast.copyFailed'), 'error'));
+  };
+  const downloadBinaryFile = async () => {
+    if (untracked(st.downloading) || !props.tab.path) return;
+    const activeLane = lane.lane();
+    if (!activeLane?.scope || !activeLane.current()) {
+      desktopShowToast(t('filesView.toast.saveFailed'), 'error');
+      return;
+    }
+    setSt('downloading', true);
+    let lease: string | undefined;
+    try {
+      const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
+      const content = (await bindResourceRead(activeLane.scope, native, remote)(props.tab.path, generateId())) as ResourceContent;
+      lease = content?.lease;
+      if (!lease || !activeLane.current()) return;
+      const result = await saveDesktopFileDownload(native, { kind: 'lease', lease });
+      if (result === 'saved' && alive()) {
+        desktopShowToast(t('filesView.editor.saved'), 'success');
+      }
+    } catch {
+      if (alive()) desktopShowToast(t('filesView.toast.saveFailed'), 'error');
+    } finally {
+      if (lease) releaseImageLease(lease);
+      if (alive()) setSt('downloading', false);
+    }
   };
 
   const saveFile = () => {
@@ -1540,54 +1571,26 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
         </If>
 
         <If when={!loading() && isSystemOpen()}>
-          <View testID="desktop-file-system-open-fallback" style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 10 }}>
-            <NativeFileTypeIcon path={props.tab.path} size={32} />
-            <Text style={{ fontSize: 14, fontWeight: '500', color: p().foreground, textAlign: 'center' }}>
-              {nameOf(props.tab.path)}
-            </Text>
-            <Text style={{ fontSize: 12, color: p().mutedForeground, textAlign: 'center', maxWidth: 320 }}>
-              {t('filesView.binary.description')}
-            </Text>
-            <If when={canOpenLocally()}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                <Button
-                  testID="desktop-file-open-system-app"
-                  style={{
-                    height: 30,
-                    paddingHorizontal: 12,
-                    borderRadius: 8,
-                    backgroundColor: p().buttonSolid,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                  activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                  onPress={openFileExternally}
-                >
-                  <Text style={{ fontSize: 12, color: p().foreground }}>{t('filesView.binary.openSystemApp')}</Text>
-                </Button>
-                <Button
-                  testID="desktop-file-reveal-in-folder"
-                  style={{
-                    height: 30,
-                    paddingHorizontal: 12,
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: p().border,
-                    backgroundColor: p().card,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    ...DESKTOP_BTN_TRANSITION,
-                  }}
-                  hoverStyle={{ backgroundColor: p().hover }}
-                  onPress={revealFile}
-                >
-                  <Text style={{ fontSize: 12, color: p().foreground }}>{revealLabel()}</Text>
-                </Button>
-              </View>
-            </If>
-          </View>
+          <DesktopFileNonPreviewable
+            testID="desktop-file-system-open-fallback"
+            badge={canOpenLocally() ? 'external' : 'download'}
+            title={nameOf(props.tab.path)}
+            description={t(canOpenLocally() ? 'filesView.binary.desktopDescription' : 'filesView.binary.description')}
+            primaryLabel={
+              canOpenLocally()
+                ? t('filesView.binary.openSystemApp')
+                : t(st.downloading() ? 'filesView.state.loading' : 'filesView.binary.downloadFile')
+            }
+            primaryTestID={canOpenLocally() ? 'desktop-file-open-system-app' : 'desktop-file-download-binary'}
+            primaryDisabled={!canOpenLocally() && st.downloading()}
+            onPrimary={canOpenLocally() ? openFileExternally : () => { void downloadBinaryFile(); }}
+            secondaryLabel={canOpenLocally() ? revealLabel() : t('sidebarFilesTree.menu.copyPath')}
+            secondaryTestID={canOpenLocally() ? 'desktop-file-reveal-in-folder' : 'desktop-file-copy-path'}
+            onSecondary={canOpenLocally() ? revealFile : copyFilePath}
+            tertiaryLabel={canOpenLocally() ? t('sidebarFilesTree.menu.copyPath') : undefined}
+            tertiaryTestID={canOpenLocally() ? 'desktop-file-copy-path' : undefined}
+            onTertiary={canOpenLocally() ? copyFilePath : undefined}
+          />
         </If>
 
         <If when={!loading() && !isMediaImage() && !isSystemOpen() && !!fileQuery.error()}>

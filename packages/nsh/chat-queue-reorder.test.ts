@@ -187,6 +187,82 @@ describe('createChat().reorderInbox', () => {
     return { chat, onQueueError };
   }
 
+  it('keeps the drop order through delayed reads, cancellation and a transient empty refresh', async () => {
+    let rows = [queueRow('a', 'A'), queueRow('b', 'B')];
+    const original = handle;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let reads = 0;
+    handle = async (path, method, body) => {
+      if (path.includes('/inbox?')) {
+        reads++;
+        if (reads === 2) await gate;
+        if (reads === 3) return [];
+        return rows;
+      }
+      if (method === 'POST') {
+        const added = queueRow(String((body as Row).id), 'A');
+        rows = [...rows, added];
+        return added;
+      }
+      if (method === 'DELETE') {
+        rows = rows.slice(1);
+        emit('session.inbox.cancelled', { sessionID: 's', inboxID: 'a' });
+        return null;
+      }
+      return original(path, method, body);
+    };
+    const { chat } = await openSession();
+    const writes = vi.spyOn(chat.inbox, 'set');
+    const result = chat.reorderInbox('a', 'b');
+    expect(chat.inbox().map(row => row.id)).toEqual(['b', 'a']);
+    await flush();
+    release();
+    expect(await result).toBe(true);
+    expect(chat.inbox().map(row => row.id)).toEqual(rows.map(row => row.id));
+    for (const [snapshot] of writes.mock.calls) {
+      expect(snapshot.map(row => (row.payload as Row).text)).toEqual(['B', 'A']);
+    }
+  });
+
+  it('honors confirmed consumption before writing and never recreates the drained queue', async () => {
+    const original = handle;
+    let reads = 0;
+    const writes: string[] = [];
+    handle = (path, method, body) => {
+      if (path.includes('/inbox?')) return ++reads === 1 ? [queueRow('a', 'A'), queueRow('b', 'B')] : [];
+      if (method !== 'GET') writes.push(method);
+      return original(path, method, body);
+    };
+    const { chat } = await openSession();
+    expect(await chat.reorderInbox('a', 'b')).toBe(false);
+    expect(chat.inbox()).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+
+  it('keeps confirmed replacements after a partial write and failed reconciliation', async () => {
+    const original = handle;
+    const rows = [queueRow('a', 'A'), queueRow('b', 'B'), queueRow('c', 'C')];
+    let replacement = '';
+    handle = (path, method, body) => {
+      if (path.includes('/inbox?')) {
+        if (replacement) throw new Error('Offline');
+        return rows;
+      }
+      if (method === 'POST') {
+        if (replacement) throw new Error('Offline');
+        replacement = String((body as Row).id);
+        return queueRow(replacement, 'A');
+      }
+      if (method === 'DELETE') return null;
+      return original(path, method, body);
+    };
+    const { chat } = await openSession();
+    expect(await chat.reorderInbox('c', 'a')).toBe(false);
+    expect(replacement).toBeTruthy();
+    expect(chat.inbox().map(row => row.id)).toEqual(['b', 'c', replacement]);
+  });
+
   it('reorders queued messages using minimal POST-then-DELETE and preserves attachments/metadata', async () => {
     let serverInbox: Row[] = [
       queueRow('q1', '提交推送', { files: [{ source: { type: 'uri', uri: 'file:///repo/patch.diff' }, name: 'patch.diff' }], metadata: { custom: 1 } }),
@@ -388,8 +464,9 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment' },
   }).outputText;
 
-  function mountQueue(options: { os: 'macos' | 'windows' | 'ios' | 'android'; desktop: boolean; items?: Row[]; reorderInbox?: ReturnType<typeof vi.fn>; zoom?: () => number }) {
+  function mountQueue(options: { os: 'macos' | 'windows' | 'ios' | 'android'; desktop: boolean; items?: Row[]; pending?: Row; reorderInbox?: ReturnType<typeof vi.fn>; zoom?: () => number }) {
     const cleanups: Array<() => void> = [];
+    const effects: Array<() => void> = [];
     const hapticsImpact = vi.fn();
     const makeSignal = <T,>(initial: T) => {
       let value = initial;
@@ -400,7 +477,7 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
       cleanup: (fn: () => void) => { cleanups.push(fn); },
       colorScheme: () => 'dark',
       computed: <T,>(fn: () => T) => fn,
-      effect: (fn: () => void) => fn(),
+      effect: (fn: () => void) => effects.push(fn),
       lifecycle: () => 'active',
       Overlay: 'Overlay',
       platform: { os: options.os, desktop: options.desktop },
@@ -473,9 +550,10 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     });
     const reorderInbox = options.reorderInbox ?? vi.fn(async () => true);
     const items = options.items ?? [queueRow('q1', '提交推送'), queueRow('q2', '把耗时的都砍掉哦')];
+    let pending = options.pending ?? null;
     const chat = {
       inbox: () => items,
-      pendingInboxAdmission: () => null,
+      pendingInboxAdmission: () => pending,
       active: () => true,
       queueBusy: () => '',
       sending: () => false,
@@ -505,14 +583,22 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
       measure: vi.fn(async () => ({ pagePosition: { x: 10, y: 100 }, bounds: { size: { width: 340, height: 120 } } })),
       scrollTo: vi.fn(),
     });
-    items.forEach((item, index) => {
+    (pending ? [...items, pending] : items).forEach((item, index) => {
       const row = nodes.find(n => n.props.testID === `queue-row-${item.id}`)!;
       row.props.ref({
         measure: vi.fn(async () => ({ pagePosition: { x: 16, y: 104 + index * 36 * (options.zoom?.() ?? 1) }, bounds: { size: { width: 328, height: 32 } } })),
       });
     });
+    effects.forEach(run => run());
     return {
       nodes,
+      admitPending() {
+        if (!pending) throw new Error('No pending row');
+        // The keyed row stays mounted when the server confirms the same ID.
+        items.push({ ...pending });
+        pending = null;
+        effects.forEach(run => run());
+      },
       reorderInbox,
       hapticsImpact,
       find: (id: string) => nodes.find(n => n.props.testID === id)!,
@@ -606,6 +692,20 @@ describe('NativeChatQueue PC & Mobile drag-to-reorder UI', () => {
     previewWrapper.props.onResponderRelease(pointer(158, 'touch', 0));
     expect(f.reorderInbox).toHaveBeenCalledTimes(2);
     expect(f.reorderInbox).toHaveBeenLastCalledWith('q1', 'q2');
+    f.dispose();
+  });
+
+  it('Android: reorders immediately after admission without remounting the pending row', async () => {
+    const f = mountQueue({ os: 'android', desktop: false, items: [queueRow('q1', 'A')], pending: queueRow('q2', 'B') });
+    const handle = f.find('queue-reorder-q2').props;
+    expect(handle.onStartShouldSetResponder()).toBe(false);
+    f.admitPending();
+    expect(handle.onStartShouldSetResponder()).toBe(true);
+    handle.onTouchStartCapture(pointer(156, 'touch'));
+    handle.onResponderMove(pointer(120, 'touch'));
+    handle.onResponderRelease(pointer(120, 'touch', 0));
+    await flush();
+    expect(f.reorderInbox).toHaveBeenCalledExactlyOnceWith('q2', 'q1');
     f.dispose();
   });
 

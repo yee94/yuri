@@ -3,6 +3,7 @@ import { shake } from 'radashi';
 import {
   batch,
   cleanup,
+  Clipboard,
   computed,
   createMotion,
   effect,
@@ -133,7 +134,7 @@ import {
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { DesktopChatEmptyState, DesktopConnectingState } from './desktop-illustrations';
+import { DesktopChatEmptyState, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
 import { createDesktopComposerController } from './desktop-composer-controller';
 import { createNextPrompt } from './chat-next-prompt';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -6044,70 +6045,63 @@ export function DesktopChat(props: DesktopChatProps) {
               </If>
 
               <If when={!preview.loading && preview.kind === 'unsupported'}>
-                <View style={{ padding: 36, alignItems: 'center', gap: 10 }}>
-                  <Icon name="file-text" size={28} color={p().mutedForeground} />
-                  <Text style={{ fontSize: 13, color: p().mutedForeground, textAlign: 'center' }}>
-                    {preview.error || t('assistants.contact.attachment.loadFailed')}
-                  </Text>
-                  <If
-                    when={
-                      !!preview.localPath &&
-                      isDesktopLocalMachineConnection(app.connection(), props.target.remote)
-                    }
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
-                      <Button
-                        testID="desktop-assistant-preview-open-system-app"
-                        style={{
-                          height: 30,
-                          paddingHorizontal: 12,
-                          borderRadius: 8,
-                          backgroundColor: p().buttonSolid,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: p().buttonSolidHover }}
-                        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                        onPress={() => {
-                          if (!preview.localPath) return;
-                          void native('desktop.openInApp', { path: preview.localPath }).catch(() => {
-                            desktopShowToast(t('sidebarFilesTree.toast.operationFailed'), 'error');
-                          });
-                        }}
-                      >
-                        <Text style={{ fontSize: 12, color: p().foreground }}>
-                          {t('filesView.binary.openSystemApp')}
-                        </Text>
-                      </Button>
-                      <Button
-                        testID="desktop-assistant-preview-reveal"
-                        style={{
-                          height: 30,
-                          paddingHorizontal: 12,
-                          borderRadius: 8,
-                          borderWidth: 1,
-                          borderColor: p().border,
-                          backgroundColor: p().card,
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: p().hover }}
-                        onPress={() => {
-                          if (!preview.localPath) return;
-                          void native('desktop.revealInFolder', { path: preview.localPath }).catch(() => {
-                            desktopShowToast(t('sidebarFilesTree.toast.revealFailed'), 'error');
-                          });
-                        }}
-                      >
-                        <Text style={{ fontSize: 12, color: p().foreground }}>
-                          {t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder')}
-                        </Text>
-                      </Button>
-                    </View>
-                  </If>
-                </View>
+                <If
+                  when={!!preview.localPath}
+                  else={() => (
+                    <DesktopFilePreviewError
+                      message={preview.error || t('assistants.contact.attachment.loadFailed')}
+                      style={{ flex: 0, minHeight: 220 }}
+                    />
+                  )}
+                >
+                  {() => {
+                    const localOpen = isDesktopLocalMachineConnection(app.connection(), props.target.remote);
+                    const copyPath = () => {
+                      if (!preview.localPath) return;
+                      void Clipboard.writeText(preview.localPath)
+                        .then(() => desktopShowToast(t('sidebarFilesTree.toast.pathCopied'), 'success'))
+                        .catch(() => desktopShowToast(t('sidebarFilesTree.toast.copyFailed'), 'error'));
+                    };
+                    return (
+                      <DesktopFileNonPreviewable
+                        badge={localOpen ? 'external' : 'download'}
+                        description={t(localOpen ? 'filesView.binary.desktopDescription' : 'filesView.binary.description')}
+                        primaryLabel={localOpen ? t('filesView.binary.openSystemApp') : t('sidebarFilesTree.menu.copyPath')}
+                        primaryTestID={localOpen ? 'desktop-assistant-preview-open-system-app' : 'desktop-assistant-preview-copy-path'}
+                        onPrimary={
+                          localOpen
+                            ? () => {
+                                if (!preview.localPath) return;
+                                void native('desktop.openInApp', { path: preview.localPath }).catch(() => {
+                                  desktopShowToast(t('sidebarFilesTree.toast.operationFailed'), 'error');
+                                });
+                              }
+                            : copyPath
+                        }
+                        secondaryLabel={
+                          localOpen
+                            ? t(platform.os === 'windows' ? 'common.revealPath.fileExplorer' : 'common.revealPath.finder')
+                            : undefined
+                        }
+                        secondaryTestID={localOpen ? 'desktop-assistant-preview-reveal' : undefined}
+                        onSecondary={
+                          localOpen
+                            ? () => {
+                                if (!preview.localPath) return;
+                                void native('desktop.revealInFolder', { path: preview.localPath }).catch(() => {
+                                  desktopShowToast(t('sidebarFilesTree.toast.revealFailed'), 'error');
+                                });
+                              }
+                            : undefined
+                        }
+                        tertiaryLabel={localOpen ? t('sidebarFilesTree.menu.copyPath') : undefined}
+                        tertiaryTestID={localOpen ? 'desktop-assistant-preview-copy-path' : undefined}
+                        onTertiary={localOpen ? copyPath : undefined}
+                        style={{ flex: 0, paddingVertical: 32 }}
+                      />
+                    );
+                  }}
+                </If>
               </If>
             </View>
           );
