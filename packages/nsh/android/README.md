@@ -68,7 +68,8 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight`、`setMaterialBackgroundScale` | 已定位，未在触摸路径上启用光照或取样缩放。 |
 | `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索按住时融合，松开、取消或切后台分离。失败时回到独立玻璃。 |
 | `setLiquidFusionScaleX/Y`、`setLiquidFusionLightParams`、`setLiquidFusionShadowParams`、`setLiquidFusionSmoothRatio`、`setLiquidFusionCornerSmoothTransition`、`setLiquidFusionSuperEllipseTransition` | 发现了形状缩放、光影和连续圆角参数。当前没有适配各 ROM 的可靠数组和默认值证据，保留系统预设。 |
-| `setGlassEffectLensRefraction`、`setGlassEffectDispersion`、`setGlassEffectDispersionSaturation`、`setLiquidGlassRimLight`、`enableMaterialG2Style` | 额外折射、色散、传感器边光和圆角开关。未确认优于已有取样参数，避免加重小字重影或高光。 |
+| `setGlassEffectLensRefraction`、`setGlassEffectDispersion` | 仅在底栏交互透镜中启用。原生视图缺少接口或调用失败时，回退到选中底板横移。 |
+| `setGlassEffectDispersionSaturation`、`setLiquidGlassRimLight`、`enableMaterialG2Style` | 未启用额外色散饱和度、传感器边光和圆角开关。 |
 | `setMaterialMaskColor`、`setMaterialColorGain`、`setMaterialGradient`、`setVibrancyEffect` | 颜色与蒙版控制需要针对主题验证。保留现有文字对比度与菜单底色。 |
 | `VLiquidSpringAnimationHelper`、`TouchLightEffectDelegate` | 所查固件中构造与触摸入口标记为 `BLOCKED`。系统应用的整套物理弹簧及点触光未接入。菜单开合使用 NSH 过渡，融合进度由 Android 驱动。 |
 
@@ -77,6 +78,10 @@ Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`android-glass/origin-os/VivoMaterial.java` 沿用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.08、折射强度 100、范围 42 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。顶栏背景单独使用系统渐变模糊，从底边的零强度逐渐过渡到距顶部 38% 处的完整强度。
 
 `glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+
+### OriginOS 底栏滑块
+
+`glassSlider` 仅在 OriginOS 的独立透镜接口可用且启用动效时发布为真。底板在按钮下，透镜在按钮上。按下时在透镜上绑定一次应用内容材质，60 ms 内进入折射和色散，折射强度和范围为 32、38，透镜折射为 48。按压目标为横向 1.32、纵向 1.35，横拖速度按 500 dp/s 归一化。松手 40 ms 内消退折射，80 ms 后开始恢复选中底色，200 ms 后清除透镜材质。回弹期间仅更新视图属性，失焦、解绑和厂商接口失败时清理。`GlassMotion` 只保留一个待执行的帧回调，静止时休眠。JVM 用例覆盖时序和调用次数，实际材质及帧耗时需在同一台 vivo 手机上对照通讯录验证。
 
 ## 布局
 

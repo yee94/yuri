@@ -6,7 +6,7 @@ start=${2:?startX}
 end=${3:?endX}
 y=${4:?tabCenterY}
 adb=${ADB:-adb}
-case "$pkg" in com.android.contacts|com.bbk.appstore|com.yee94.yuri.nsh) ;; *) exit 2 ;; esac
+case "$pkg" in com.android.contacts|com.bbk.appstore|com.yee94.yuri.nsh|com.yee94.yuri.tabfixture|com.yee94.yuri.navfixture) ;; *) exit 2 ;; esac
 for x in "$start" "$end" "$y"; do case "$x" in ''|*[!0-9]*) exit 2 ;; esac; done
 foreground() {
     "$adb" shell dumpsys window | grep 'mCurrentFocus=' | grep -Fq " $pkg/" || {
@@ -20,7 +20,8 @@ for i in 1 2 3 4 5; do
     foreground
     "$adb" shell dumpsys gfxinfo "$pkg" reset >/dev/null
     "$adb" shell input swipe "$start" "$y" "$end" "$y" 450
-    sleep 0.6
+    # Include the full one-second slider spring before resetting frame history.
+    sleep 1.1
     foreground
     "$adb" shell dumpsys gfxinfo "$pkg" framestats > "$work/$i"
     next=$start; start=$end; end=$next
@@ -35,6 +36,6 @@ awk -v pkg="$pkg" '
     {times[NR]=$1; late+=$2; hz[$3]++}
     END {
         if (!NR) { print "No usable frame deadlines for",pkg; exit 1 }
-        print pkg, NR,"frames, p95(ms)",times[int(.95*NR+.999)],"late(%)",100*late/NR
+        print pkg, NR,"frames, median(ms)",times[int((NR+1)/2)],"p95(ms)",times[int(.95*NR+.999)],"max(ms)",times[NR],"late(%)",100*late/NR
         for (rate in hz) print rate,"Hz",hz[rate],"frames"
     }' "$work/samples"

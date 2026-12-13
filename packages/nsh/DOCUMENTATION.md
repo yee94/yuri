@@ -134,7 +134,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `connection-editor*.ts*` / `ios/connection-editor.swift` | 已保存连接提供一个编辑入口，同页显示名称和地址，使用导航栏保存和脏稿离页保护。改名仅写元数据，替换地址沿用原生重新授权和版本检查 |
 | `blocking.tsx` / `blocking-card.tsx` / `permission-card.tsx` / `permission-model.ts` | `QuestionCard` 与 `PermissionCard` 共用的双层托盘、顶栏、内层分组卡、细分隔线、可展开内联输入行与 `GlassButton` 胶囊底栏原语（`blocking-card.tsx`）；原生权限确认卡（工具徽章、按工具分流的命令/Diff/代码/请求预览与备注草稿）、条件表单、输入校验和答案提交 |
 | `Icon.tsx` | 将现有 Yuri 图标路径绘制为 NSH 原生 SVG 图片 |
-| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和选择面板以主题实底回退。启用原生动效时，底栏第一个子视图是忽略触摸的选中底板，`GlassMotion` 负责横拖跟手和外壳回弹，松手才切换页面。iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
+| `glass-surface.ts` / `native-tab-bar.tsx` | Android 浮动控件、Tab 和选择面板以主题实底回退。启用原生动效时，底栏第一个子视图是选中底板，支持 `glassSlider` 时最后一个子视图是同尺寸透镜，两者都忽略触摸。`GlassMotion` 负责横拖和外壳回弹，`OriginSlider` 共用帧回调驱动透镜，松手才切换页面。iOS 使用系统 TabBar。内容末尾按实测 bar 高度留白 |
 | `state.ts` | 按 Host 与页面生命周期隔离的服务端快照、聊天同步、发送与重试 |
 | `notification-root-core.ts` / `notification-global-admission.ts` | 保留 APNs 原控制器的设置、live admission 与 launch 恢复；失败分别按 settings、live eventID、launch receipt 所有，成功只清自身失败。后台配置和投递失败留在控制器状态内，通知设置中的主动操作使用 Toast |
 | `notification-core.ts` | Host 未保存 `nativeNotificationsEnabled` 时默认开启。应用在前台收到已连接 Host 的开启配置后，若系统尚未询问，会自动发起系统授权。已有开关值、系统授权决定和各事件的通知配置继续生效。 |
