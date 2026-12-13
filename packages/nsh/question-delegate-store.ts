@@ -219,7 +219,7 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     return !!v && v.key === key() && (!v.epoch || v.epoch === data()?.snapshot.epoch);
   };
   const startedAt = Date.now();
-  const isDisabled = () => data()?.snapshot.enabled === false || request()?.state === 'disabled';
+  const isDisabled = (live = request()) => data()?.snapshot.enabled === false || live?.state === 'disabled';
   cleanup(retainQuestionDelegate(rt));
 
   async function pause(retry = false) {
@@ -227,26 +227,19 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     const current = holds()[id];
     if (claimed() || current?.pausePending || (!retry && current?.pauseFailed)) return;
     const live = request();
-    if (data()?.snapshot.enabled === false || live?.state === 'disabled') {
-      if (id in holds()) patchHold(id, { pausePending: false, pauseFailed: false });
-      if (retry) refreshQuestionDelegate(rt);
-      return;
-    }
-    if (isQuestionDelegateLocked(live)) {
+    if (isDisabled(live) || isQuestionDelegateLocked(live)) {
       if (retry) refreshQuestionDelegate(rt);
       return;
     }
     patchHold(id, { interacted: true, pausePending: true, pauseFailed: false });
+    const pending = holds()[id];
     const result = await pauseRequest(
       { requestID: question().id, sessionID: live?.sessionID || question().sessionID, directory: live?.directory || '' },
       rt,
     );
-    if (id in holds()) {
-      patchHold(id, {
-        pausePending: false,
-        ...(result === 'failed' ? { pauseFailed: true } : { pauseFailed: false }),
-      });
-    }
+    // A disabled or settled snapshot may have retired this attempt while it was in flight.
+    if (holds()[id] !== pending) return;
+    patchHold(id, { pausePending: false, pauseFailed: result === 'failed' });
   }
 
   // A pause that found no counting request retries once the Host lists this question as counting.
@@ -259,7 +252,8 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     if (pendingPause()) untracked(() => { void pause(); });
   });
   effect(() => {
-    if (request()?.state === 'settled') untracked(() => discardHold(key()));
+    const live = request();
+    if (live?.state === 'settled' || isDisabled(live)) untracked(() => discardHold(key()));
   });
 
   return {
@@ -279,7 +273,7 @@ export function createQuestionDelegation(question: () => QuestionRequest) {
     deadline: () => questionDelegateDeadline(data(), request(), startedAt),
     delayMs: () => data()?.snapshot.delayMs ?? QUESTION_DELEGATE_DELAY_MS,
     busy: () => !!hold()?.pausePending,
-    interaction: () => { if (!claimed() && !held() && !isDisabled()) void pause(); },
+    interaction: () => { if (!held()) void pause(); },
     retry: (retryPause: boolean) => { if (retryPause) void pause(true); else refreshQuestionDelegate(rt); },
     submissionClaimed: () => { claim.set({ key: key(), epoch: data()?.snapshot.epoch }); refreshQuestionDelegate(rt); },
     settled: () => discardHold(key()),

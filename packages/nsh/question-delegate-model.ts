@@ -58,14 +58,9 @@ export function autoRepliedRequests(previous: QuestionDelegateData | undefined, 
 }
 
 /** `disabled` means no countdown is running; `claimed` and `not_found` are answered by the following refresh. */
-export const questionDelegatePauseResult = (outcome: unknown): QuestionDelegatePauseResult =>
-  outcome === 'error'
-    ? 'failed'
-    : outcome === 'disabled'
-      ? 'disabled'
-      : outcome === 'claimed'
-        ? 'claimed'
-        : outcome === 'not_found'
-          ? 'not_found'
-          : 'paused';
+export function questionDelegatePauseResult(outcome: unknown): QuestionDelegatePauseResult {
+  if (outcome === 'error') return 'failed';
+  if (outcome === 'disabled' || outcome === 'claimed' || outcome === 'not_found') return outcome;
+  return 'paused';
+}
 export const questionDelegatePauseFailure = (error: unknown): QuestionDelegatePauseResult => record(error).status === 404 ? 'not_found' : isQuestionSubmissionClaimed(error) ? 'claimed' : 'failed';
