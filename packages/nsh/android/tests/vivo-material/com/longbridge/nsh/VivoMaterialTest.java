@@ -203,6 +203,8 @@ public final class VivoMaterialTest {
         for (int t = 130 + interval; t < 900; t += interval) frames.step(t);
         check(Math.abs(lens.sx - 1.32f) < .0001 && Math.abs(lens.sy - 1.35f) < .0001 && plate.opacity == 0 && bar.sx == 1.03f, "slider and shell have independent scales");
         check(lens.lens == 48 && lens.dispersion == 1 && lens.calls.contains("glass:32.0,38.0") && frames.pending == null, "held optics settle and sleep");
+        check(lens.edge == .79f && lens.rimWidth == 4 && lens.highlightWidth == 0, "light lens keeps the OriginUI rim after refraction changes");
+        int writes = lens.rimWrites;
         int calls = lens.calls.size();
         for (int t = 901; t <= 1400; t++) {
             motion.touch(new MotionEvent(2, 66 + (t - 900) % 300, 1, t));
@@ -210,6 +212,7 @@ public final class VivoMaterialTest {
         }
         frames.step(1401);
         check(lens.calls.size() == calls && lens.tx == 200 && plate.tx == lens.tx, "500 moves translate both layers without rebinding or recomputing optics");
+        check(lens.rimWrites == writes, "steady drag does not reset edge lighting");
         check(lens.sx > 1.32f && lens.sy < 1.35f, "horizontal speed stretches and compresses the lens");
         motion.touch(new MotionEvent(1, 266, 1, 1410));
         check(android.view.VelocityTracker.active == 0, "release recycles the velocity tracker immediately");
@@ -228,6 +231,18 @@ public final class VivoMaterialTest {
         frames.step(2790);
         motion.reset();
         check(plate.opacity == 1 && lens.sx == 1 && frames.pending == null, "focus loss restores both layers");
+        AndroidGlass.update(bar, decor, true, 0xff000000, 6);
+        motion = bar.glassMotion;
+        motion.touch(new MotionEvent(0, 298, 1, 2800));
+        frames.step(2890);
+        check(lens.edge == .79f && lens.highlight > 0 && lens.highlightWidth < lens.rimWidth && bar.edge == .12f, "narrow dark highlight only on the lens");
+        motion.reset();
+        lens.rejectRim = true;
+        motion.touch(new MotionEvent(0, 298, 1, 2900));
+        frames.step(2980);
+        check(plate.opacity > 0 && lens.lens == 48, "unavailable rim retains visible selection and lens");
+        motion.reset();
+        lens.rejectRim = false;
         lens.rejectLens = true;
         motion.touch(new MotionEvent(0, 298, 1, 3000));
         motion.touch(new MotionEvent(2, 66, 1, 3100));

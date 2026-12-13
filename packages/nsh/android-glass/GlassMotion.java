@@ -22,7 +22,7 @@ final class GlassMotion implements Choreographer.FrameCallback {
     private boolean sliding;
     private long lastFrame;
 
-    static GlassMotion attach(View view, boolean editor, AndroidGlass.Provider provider) {
+    static GlassMotion attach(View view, boolean editor, AndroidGlass.Provider provider, boolean dark) {
         // Only the plate behind the editor scales. Its parent owns touch delivery.
         if (!(view instanceof Box box)) return null;
         Box owner = box;
@@ -31,13 +31,14 @@ final class GlassMotion implements Choreographer.FrameCallback {
             owner = parent;
         }
         if (owner.glassMotion != null) return null;
-        return owner.glassMotion = new GlassMotion(owner, view, editor, provider);
+        OriginSlider slider = !editor && AndroidGlass.supportsSlider(provider) ? new OriginSlider(dark) : null;
+        return owner.glassMotion = new GlassMotion(owner, view, editor, slider);
     }
 
-    private GlassMotion(Box owner, View surface, boolean editor, AndroidGlass.Provider provider) {
+    private GlassMotion(Box owner, View surface, boolean editor, OriginSlider slider) {
         this.owner = owner;
         this.surface = surface;
-        slider = !editor && AndroidGlass.supportsSlider(provider) ? new OriginSlider() : null;
+        this.slider = slider;
         dragLimit = editor ? 0 : 4 * surface.getResources().getDisplayMetrics().density;
         pressScale = editor ? .015f : .03f;
     }
