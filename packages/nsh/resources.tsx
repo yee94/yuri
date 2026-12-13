@@ -20,6 +20,7 @@ import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { createNativeMediaSaver } from './native-media-save';
+import { mediaSaveProgressRingSvgDataUri, parseResourceProgressEvent } from './native-media-save-core';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
@@ -232,6 +233,13 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   }) : undefined;
   const guiIntent = () => { const f = fs(); if (!f) throw new Error('resource_path_required'); return { directory: f.directory, path: f.path, ...(f.sessionId === undefined ? {} : { sessionId: f.sessionId }) }; };
   const cancelRead = () => { const req = readID; readID = undefined; if (req) void native('resources.cancel', { requestId: req }).catch(() => {}); };
+  const transfer = signal<number | null | undefined>(undefined);
+  const savedLease = signal('');
+  let stopProgress: (() => void) | undefined;
+  const clearProgress = () => {
+    stopProgress?.(); stopProgress = undefined;
+    transfer.set(undefined);
+  };
   const closeMarkdownMedia = () => { const m = markdownMedia; return m ? (m.closing ??= (m.lease ? native('resources.close', { lease: m.lease }).then(() => native('resources.release', { lease: m.lease })) : native('resources.cancel', { requestId: m.requestId })).then(() => { markdownMedia = undefined; }).catch(c => { m.closing = undefined; throw c; })) : undefined; };
   const watcher = props.kind === 'file' ? createResourceWatcher({ current: active, identity: sourceKey, available: () => !state.busy() && !state.inlineTicket(), stat: () => statFile(props.path), read: readContent, failed: cause => setState('error', String(cause)) }) : undefined;
 
@@ -239,7 +247,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (retired) return Promise.resolve();
     if (retirement) return retirement;
     readAuthority = false; guiAwaitingAppearance = null; if (alive()) setState({ mediaActive: false, busy: false });
-    watcher?.dispose(); fence.cancel(); cancelRead(); const lease = cleanupLease;
+    watcher?.dispose(); fence.cancel(); cancelRead(); clearProgress(); const lease = cleanupLease;
     return retirement = Promise.resolve().then(async () => {
       await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), closeMarkdownMedia(), lease ? native('resources.close', { lease }) : undefined, speech?.state().messageID === viewerOwner ? speech.stop('lifecycle') : undefined]);
       if (lease) await native('resources.release', { lease });
@@ -283,7 +291,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     const scope = JSON.stringify([app.connection()?.id, app.runtimeScope(), epoch(), sourceKey()]), visible = active();
     untracked(() => {
       if (visible && lastVisible && scope === loadedScope) return;
-      lastVisible = visible; guiCycle++; watcher?.pause(); fence.cancel(); cancelRead(); setState('busy', false);
+      lastVisible = visible; guiCycle++; watcher?.pause(); fence.cancel(); cancelRead(); clearProgress(); setState('busy', false);
       if (scope !== loadedScope && visible) { loadedScope = scope; watcher?.reset(); void closeMarkdownMedia()?.catch(() => {}); const prev = state.content(); cleanupLease = undefined; setState({ content: null, source: false }); closeLease(prev?.lease, true); }
       if (!visible) { guiAwaitingAppearance = null; const onErr = (c: unknown) => { if (alive()) setState('error', String(c)); }; void gui?.close(true).catch(onErr); void webPreview?.close().catch(onErr); void closeMarkdownMedia()?.catch(() => {}); closeLease(state.content()?.lease); return; }
       if (props.kind === 'file' && resourceWatchable(props.path)) watcher?.start();
@@ -304,21 +312,42 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
 
   const canSystemPreview = () => { const v = state.content(); return !!v && resourceCanPreview(v); }, playback = () => state.content()?.kind === 'video' || state.content()?.kind === 'audio';
   const sheetMarkdown = () => !!sheetClose && state.content()?.kind === 'text' && markdown();
-  const sheetAnchored = () => !!sheet.owner && (playback() || markdown());
+  const binary = () => state.content()?.kind === 'binary';
+  const sheetAnchored = () => !!sheet.owner && (playback() || markdown() || binary());
   const mediaActionsDisabled = () => state.busy() || (sheetAnchored() && !sheet.ready());
   const runFenced = async (work: () => Promise<void>, onError: (cause: unknown) => void, onFinally?: () => void) => { const valid = fence.begin(); setState({ busy: true, error: '' }); try { await work(); } catch (cause) { if (valid() && active()) onError(cause); } finally { onFinally?.(); if (valid()) setState('busy', false); } };
   async function perform(action: string, owner?: ResourceHtmlDialog) {
-    if (!active() || state.busy() || !state.content() || contentSource !== sourceKey()) return;
+    const content = state.content();
+    if (!active() || state.busy() || !content || contentSource !== sourceKey()) return;
     const presenter = owner ? presentationKey(owner) : sheetAnchored() ? sheet.owner : undefined;
     if (owner ? (state.presenterReady() !== presenter || htmlController?.state().dialog?.generation !== owner.generation || !htmlController.state().dialog?.open) : (!!presenter && !sheet.ready())) return;
     void htmlController?.setPresentationPending(true);
-    const contentKind = state.content()?.kind;
-    const args = { lease: state.content()?.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) };
-    await runFenced(() => (playback() || sheetMarkdown() ? native<{ completed?: boolean } | null>('resources.present', args, { timeout: 0 }) : native<{ completed?: boolean } | null>('resources.present', args)).then(res => {
+    const contentKind = content.kind;
+    const args = { lease: content.lease, action, ...(presenter ? { presentationOwner: presenter } : {}) };
+    const downloading = contentKind === 'binary' && (action === 'save' || action === 'share');
+    const unsubscribe: (() => void) | undefined = downloading ? host.on('resources.progress', payload => {
+      if (stopProgress !== unsubscribe) return;
+      const event = parseResourceProgressEvent(payload);
+      if (event?.lease === args.lease) transfer.set(event.percent);
+    }) : undefined;
+    if (downloading) {
+      stopProgress = unsubscribe;
+      transfer.set(null);
+      if (action === 'save') savedLease.set('');
+    }
+    await runFenced(() => (playback() || sheetMarkdown() || downloading ? native<{ completed?: boolean } | null>('resources.present', args, { timeout: 0 }) : native<{ completed?: boolean } | null>('resources.present', args)).then(res => {
+      if (downloading && stopProgress === unsubscribe && action === 'save' && res?.completed && active()) savedLease.set(args.lease);
       if (action === 'save' && !platform.desktop && (contentKind === 'image' || contentKind === 'video') && res && res.completed === true && active()) {
         setState('speechNotice', { kind: 'success', title: t(contentKind === 'image' ? 'chat.image.actions.saveSuccess' : 'filesView.editor.saved') });
       }
-    }), cause => { if (playback() || sheetMarkdown()) notifyError(); else setState('error', String(cause)); }, () => { void htmlController?.setPresentationPending(false); });
+    }), cause => {
+      if (downloading && action === 'save') notifyError('filesView.toast.saveFailed');
+      else if (downloading || playback() || sheetMarkdown()) notifyError();
+      else setState('error', String(cause));
+    }, () => {
+      if (downloading && stopProgress === unsubscribe) clearProgress();
+      void htmlController?.setPresentationPending(false);
+    });
   }
   const previewHTML = (href?: string) => { const file = fs(); if (file && webPreview && active() && !state.busy()) void runFenced(() => webPreview.present({ directory: file.directory, ...(href === undefined ? { path: file.path } : { href }) }).then(() => {}), () => setState('error', t('mobile.files.error.readUnavailable'))); };
   async function openMarkdownMedia(media: { path: string } | NativeMediaSource) {
@@ -340,7 +369,11 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
 
   const previewHeader = (controls: JSX.Element) => <View class="min-h-14 px-4 flex-row items-center gap-2">{props.onClose ? <ActionBtn testID="session-resource-back" label={t(fs() ? 'header.actions.backAria' : 'mobile.surface.closeAria')} icon={fs() ? 'arrow-left' : 'close'} size={18} onPress={() => { void back(); }} /> : null}<Text class="flex-1 min-w-0 text-foreground" style={titleStyle('uiHeader')}>{name()}</Text>{controls}{sheetClose ? <ActionBtn testID="session-resource-close" label={t('mobile.surface.closeAria')} icon="close" size={18} onPress={sheetClose} /> : null}</View>;
   const showGuiAction = () => usesGuiPreview() && (state.guiState().matched || (sheetClose ? state.guiState().failed && !html() : state.guiState().preparing || state.guiState().failed));
-  const saveShare = (disabled: () => boolean, owner?: ResourceHtmlDialog) => <><ActionBtn testID={owner ? 'resource-html-save' : undefined} class={owner ? navigationIconActionClass('group') : undefined} disabled={disabled()} label={t('sessions.scheduledTasks.editor.actions.save')} icon="download" onPress={() => { void perform('save', owner); }} /><ActionBtn testID={owner ? 'resource-html-share' : undefined} class={owner ? navigationIconActionClass('group') : undefined} disabled={disabled()} label={t('sessions.sidebar.session.menu.share')} icon="share-2" onPress={() => { void perform('share', owner); }} /></>;
+  const saved = () => binary() && savedLease() === state.content()?.lease;
+  const saveShare = (disabled: () => boolean, owner?: ResourceHtmlDialog) => <>
+    <ActionBtn testID={owner ? 'resource-html-save' : 'resource-save'} class={owner ? navigationIconActionClass('group') : undefined} disabled={disabled()} label={t(saved() ? 'filesView.editor.saved' : 'sessions.scheduledTasks.editor.actions.save')} icon={saved() ? 'check' : 'download'} onPress={() => { void perform('save', owner); }} />
+    <ActionBtn testID={owner ? 'resource-html-share' : undefined} class={owner ? navigationIconActionClass('group') : undefined} disabled={disabled()} label={t('sessions.sidebar.session.menu.share')} icon="share-2" onPress={() => { void perform('share', owner); }} />
+  </>;
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center gap-2">{saveShare(() => state.busy() || !state.content() || state.presenterReady() !== presentationKey(owner), owner)}</View>
     : <View testID="resource-inline-actions" class="flex-row shrink-0 items-center gap-2">
       <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} file buttonClass={sheetIconAction()} iconSize={18} current={canReadAloud} /> : null}</If>
@@ -402,7 +435,16 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       {state.content()?.kind === 'svg' ? <View class="flex-1"><ResourceSVGImage testID="resource-svg-image" class="w-full h-64" config={{ lease: state.content()!.lease, expectedHost, active: active() && contentSource === sourceKey() }} /></View> : null}
       <If when={playback() && canSystemPreview()}><View class="flex-1 items-center justify-center"><Button testID="resource-media-preview" class={`size-14 rounded-full items-center justify-center bg-secondary ${mobilePressClass('icon')} disabled:opacity-40`} accessibilityLabel={t('mobile.files.media.playAria')} disabled={mediaActionsDisabled()} onPress={() => void perform('preview')}><Icon name="play" size={26} /></Button></View></If>
       <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error" message={sheetClose ? t('mobile.files.error.readUnavailable') : state.error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
-      {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}><Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text></View> : null}
+      {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}>
+        <If when={transfer() !== undefined} else={<Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text>}>
+          <View testID="resource-binary-progress" class="items-center gap-2">
+            <View class={transfer() === null && !reduceMotion() ? 'animate-spin' : undefined}>
+              <Image accessible={false} fadeDuration={0} style={{ width: 36, height: 36 }} src={mediaSaveProgressRingSvgDataUri(transfer() ?? null, token('foreground'), 36)} />
+            </View>
+            <Text class="text-foreground">{transfer() == null ? t('filesView.state.loading') : `${transfer()}%`}</Text>
+          </View>
+        </If>
+      </View> : null}
     </If>
     <If when={!!state.inlineTicket() || guiLoading()}>
       <Each of={state.inlineTicket() ? [state.inlineTicket()!] : []}>{ticket => <GuiPreviewContent testID="resource-gui-inline" ticket={ticket()} class="flex-1" />}</Each>

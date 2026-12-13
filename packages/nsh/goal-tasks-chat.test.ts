@@ -52,7 +52,7 @@ const receipt = (pause = 0, resume = 0, clear = 0, objective = 0, prompt = 0) =>
 
 /** Bundles only the synthetic Host; the test target is the unmodified production App. */
 function runApp(steps: string[], options: { modelID?: string; modelName?: string; variant?: string; failGoalRead?: boolean; failGoalCommand?: boolean; failSpeechPrepare?: boolean } = {}) {
-  const driver = prepareInteractionEngineDriver(cwd, 'App.tsx', 'tests/goal-tasks-chat-host.js', steps, options);
+  const driver = prepareInteractionEngineDriver(cwd, 'App.tsx', 'tests/goal-tasks-chat-host.js', steps, options, { platform: 'android', width: 390, height: 844 });
   try {
     const fixture = driver.bundleHost();
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', fixture], {
@@ -152,11 +152,13 @@ describe('production App Goal/Tasks/Changes (headless engine, not UIKit or real 
       `await app.waitFor(${JSON.stringify(`text:${receipt()}`)});`,
       'await app.press("id:chat-goal-panel-toggle");',
       'await app.waitUntil(() => !app.shows("id:chat-goal-panel"));',
+      'await app.wait(350);',
       'await app.press("id:chat-goal-details");',
       `await app.waitFor(${JSON.stringify(`text:${receipt(1)}`)});`,
       'expect(app.shows("text:Paused")).toBe(true);',
       'await app.press("id:chat-goal-panel-close");',
       'await app.waitUntil(() => !app.shows("id:chat-goal-panel"));',
+      'await app.wait(350);',
       'await app.press("id:chat-goal-toggle");',
       'await app.waitFor("text:Active");',
       'await app.press("id:chat-goal-details");',
@@ -300,7 +302,7 @@ describe('Goal/Tasks synthetic Host contract (no NSH engine)', () => {
 
   test('rejects unconfirmed or non-exact notification configurations and all five other capabilities with observable faults', () => {
     const host = createHost(), hostID = host.call('connection.list').selected;
-    const configuration = notificationConfiguration(hostID, {}, 'en');
+    const configuration = notificationConfiguration(hostID, { nativeNotificationsEnabled: false }, 'en');
     let rejected = 0;
     const reject = (name: string, input: unknown) => {
       expect(() => host.call(name, input)).toThrow('Goal fixture rejected'); rejected++;
@@ -410,7 +412,7 @@ describe('Goal/Tasks fixture real createChat state (no NSH engine)', () => {
       await Promise.all([state.refresh(), appearance.refresh()]); await flush();
       expect(state.app.online()).toBe(true);
       expect(root.state()).toEqual({ ready: true, refreshing: false, error: null, recovery: 'unsupported' });
-      expect(transport.confirmed()?.preferences).toEqual({});
+      expect(transport.confirmed()?.preferences).toEqual({ nativeNotificationsEnabled: false });
       expect(stateHarness.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && input.path === '/api/config/settings')).toEqual([
         ['runtime.request', { path: '/api/config/settings', method: 'GET', expectedHost: state.app.runtimeScope() }],
         ['runtime.request', { path: '/api/config/settings', method: 'GET', expectedHost: state.app.runtimeScope() }],
@@ -442,9 +444,9 @@ describe('Goal/Tasks fixture real createChat state (no NSH engine)', () => {
     expect(chatPage).toContain('const hasComposerContent = computed(dispatch.hasComposerContent)');
     expect(chatPage).toContain('hasContent={hasComposerContent()}');
     const dispatchController = readFileSync(path.join(cwd, 'chat-dispatch-controller.ts'), 'utf8');
-    expect(dispatchController).toContain('const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || inputMode() === \'normal\' && deps.conversationQuotes().length > 0');
+    expect(dispatchController).toContain('const hasComposerContent = () => !!chat.draft().trim() || !!chat.attachments().length || (inputMode() === \'normal\' && deps.conversationQuotes().length > 0)');
     const send = readFileSync(path.join(cwd, 'composer-send.tsx'), 'utf8');
-    expect(send).toContain('const showStop = () => props.canAbort && !props.hasContent && !!props.onStop;');
+    expect(send).toContain('const showStop = () => props.canAbort && !props.hasContent && !!props.onStop');
     expect(send).toContain('<If when={showStop()}');
   });
   test.each([

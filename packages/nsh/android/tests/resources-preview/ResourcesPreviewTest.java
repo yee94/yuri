@@ -20,6 +20,7 @@ public final class ResourcesPreviewTest {
 
     public static void main(String[] args) throws Exception {
         mediaPolicy();
+        binaryDownload();
         canonicalFiles();
         previewScopeAdmission();
         loopbackAdmission();
@@ -309,6 +310,22 @@ public final class ResourcesPreviewTest {
         expectInvalid("project icon HTML response", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(200, "text/html", bytes, Map.of())));
         expectInvalid("project icon redirect response", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(302, "image/png", bytes, Map.of())));
         expectInvalid("project icon byte cap", () -> ResourceBridge.ProjectIcon.imageSource(new HostLease.RawResponse(200, "image/png", new byte[ResourceBridge.ProjectIcon.LIMIT + 1], Map.of())));
+    }
+
+    private static void binaryDownload() throws Exception {
+        FakeLease lease = new FakeLease();
+        long size = 30L * 1024 * 1024;
+        ResourceMediaSource.Read probe = (path, start, end) -> {
+            check("binary preview only probes one byte", start == 0 && end == 0);
+            return CompletableFuture.completedFuture(new HostLease.RawResponse(206, "application/octet-stream",
+                new byte[1], Map.of("content-range", "bytes 0-0/" + size)));
+        };
+        ResourceMediaSource apk = ResourceMediaSource.open(lease, "/work/build.apk", size, probe, true);
+        check("binary download retains full size", apk.size == size);
+        try {
+            ResourceMediaSource.open(lease, "/work/build.apk", size, probe);
+            check("binary cannot enter the media player", false);
+        } catch (java.io.IOException expected) { check("binary rejected by player", true); }
     }
 
     private static void mediaPolicy() {

@@ -341,7 +341,7 @@ describe('DirectResourcePreview contract', () => {
 });
 
 describe('headless NSH engine direct preview integration', () => {
-  it('opens MP4 and PNG directly from SessionResourceSheet and ResourcesBrowser without intermediate sheets', () => {
+  it('shows binary download progress in ResourcePreview and opens MP4 and PNG directly', () => {
     const temporary = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'direct-resource-preview-'));
     const entry = path.join(temporary, 'fixture.tsx');
     const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
@@ -349,17 +349,24 @@ describe('headless NSH engine direct preview integration', () => {
 import { host, mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { SessionResourceSheet } from ${JSON.stringify(path.join(root, 'resource-navigation.tsx'))};
-import { ResourcesBrowser } from ${JSON.stringify(path.join(root, 'resources.tsx'))};
+import { ResourcePreview, ResourcesBrowser } from ${JSON.stringify(path.join(root, 'resources.tsx'))};
 import { app } from ${JSON.stringify(path.join(root, 'state.ts'))};
 
 const scope = { hostID: 'fixture', lease: '00000000-0000-4000-8000-000000000001' };
 
 function Fixture() {
-  const mode = signal<'home' | 'browser'>('home');
+  const mode = signal<'home' | 'browser' | 'apk'>('home');
   const activePath = signal<string | null>(null);
   const events = signal<string[]>([]);
   const log = (value: string) => events.set([...events(), value]);
   const originalCall = host.call;
+  const originalOn = host.on;
+  let progress: ((value: unknown) => void) | undefined;
+  host.on = (name, listener) => {
+    if (name !== 'resources.progress') return originalOn(name, listener);
+    progress = listener;
+    return () => { progress = undefined; };
+  };
   host.available = () => true;
   host.call = async <T,>(name: string, data?: unknown, options?: { timeout?: number }): Promise<T> => {
     const input = (data ?? {}) as Record<string, unknown>;
@@ -373,6 +380,7 @@ function Fixture() {
     if (name === 'resources.read') {
       const filePath = String(input.path ?? '');
       log('read:' + filePath);
+      if (filePath.endsWith('.apk')) return { kind: 'binary', preview: 'unsupported', lease: 'apk', size: 1024 } as T;
       if (filePath.endsWith('.png')) return { kind: 'image', lease: 'lease:' + filePath, thumbnail: ${JSON.stringify(pixel)}, width: 64, height: 64, size: 256 } as T;
       if (filePath.endsWith('unsupported.webm')) return { kind: 'video', preview: 'unsupported', lease: 'lease:' + filePath, size: 512 } as T;
       if (filePath.endsWith('.mp4')) return { kind: 'video', preview: 'avkit', lease: 'lease:' + filePath, size: 1024 } as T;
@@ -380,6 +388,10 @@ function Fixture() {
     }
     if (name === 'resources.present') {
       log('present:' + String(input.lease) + ':' + String(input.action) + ':' + String(options?.timeout));
+      if (input.lease === 'apk') {
+        progress?.({ lease: 'apk', received: 0, total: 1024 });
+        return new Promise<T>(() => {});
+      }
       return { completed: false } as T;
     }
     if (name === 'resources.release') {
@@ -394,6 +406,9 @@ function Fixture() {
     <View class="flex-1 bg-background p-4 gap-2">
       <Button testID="open-mp4" onPress={() => activePath.set('/work/v6.mp4')}><Text>Open MP4</Text></Button>
       <Button testID="open-png" onPress={() => activePath.set('/work/shot.png')}><Text>Open PNG</Text></Button>
+      <Button testID="open-apk" onPress={() => mode.set('apk')}><Text>Open APK</Text></Button>
+      <Button testID="next-chunk" onPress={() => progress?.({ lease: 'apk', received: 384, total: 1024 })}><Text>Next chunk</Text></Button>
+      <If when={mode() === 'apk'}><ResourcePreview directory="/work" path="/work/build.apk" expectedHost={scope} onClose={() => mode.set('home')} /></If>
       <Button testID="open-unsupported" onPress={() => activePath.set('/work/unsupported.webm')}><Text>Open Unsupported</Text></Button>
       <Button testID="open-browser" onPress={() => mode.set('browser')}><Text>Open Browser</Text></Button>
       <Text testID="events">{events().join('|')}</Text>
@@ -439,6 +454,16 @@ mount(Fixture);
           'await app.waitFor("id:resource-preview-unavailable");',
           'await app.press("id:session-resource-close");',
           'await app.waitFor("id:session-resource-sheet", { state: "gone" });',
+          'await app.press("id:open-apk");',
+          'await app.waitFor("id:resource-preview-unavailable");',
+          'await app.press("id:resource-save");',
+          'await app.waitFor("id:resource-binary-progress");',
+          'await app.waitFor("text:0%");',
+          'await app.press("id:next-chunk");',
+          'await app.waitFor("text:38%");',
+          'expect(app.shows("id:resource-preview-unavailable")).toBe(false);',
+          'await app.press("id:session-resource-back");',
+          'await app.waitFor("id:resource-binary-progress", { state: "gone" });',
           // 4. ResourcesBrowser: tapping MP4 and PNG directly previews without leaving the file list.
           'await app.press("id:open-browser");',
           'await app.waitFor("text:demo.mp4");',

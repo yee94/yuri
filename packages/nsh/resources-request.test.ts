@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { bindContactAttachmentRead, bindResourceRead, bindResourceStat } from './resources-request';
 import { createResourceWatcher } from './resources-watcher';
 import * as resourcesModel from './resources-model';
+import * as mediaSave from './native-media-save-core';
 import type { ContactAttachment } from './model';
 import * as scopeModule from './runtime-scope';
 import { bindResourceWebPreview, resourceWebPreviewIntent } from './resource-web-preview';
@@ -102,6 +103,7 @@ function fixture(preloaded?: Record<string, unknown>, os = 'ios', whitelist: rea
     './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRasterImage' },
     './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' },
     './native-image-preview': { NativeContentImage: 'NativeContentImage' },
+    './native-media-save-core': mediaSave,
     './native-media-save': { createNativeMediaSaver: () => async () => 'saved' },
     './Icon': { Icon: 'Icon' },
     './resource-html-viewer': { ResourceHtmlViewer: 'HTMLViewer' },
@@ -625,7 +627,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
   let serial = 0;
 
   const guiCaptures: Array<{ expectedHost: scopeModule.RuntimeScope; appearanceScope: { hostID: string; generation: number; url: string }; close: ReturnType<typeof vi.fn>; finish: (result: { closed: true; matched: boolean }) => void; reject: (error: Error) => void }> = [];
-  const call = vi.fn(async (name: string) => {
+  const call = vi.fn(async (name: string): Promise<unknown> => {
     if (name === 'resources.read') return { kind: 'text', lease: `read-${++serial}`, text: 'source body', size: 11 };
     return true;
   });
@@ -676,7 +678,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
     './mobile-press-motion': { mobilePressClass: () => '' },
     nsh: {
       signal: makeSignal, computed: (fn: () => unknown) => fn, cleanup, effect, untracked,
-      lifecycle: appLifecycle, colorScheme: () => 'dark', locale: () => 'zh-CN', token: () => '#888888',
+      lifecycle: appLifecycle, reduceMotion: () => false, colorScheme: () => 'dark', locale: () => 'zh-CN', token: () => '#888888',
       host: { on: (name: string, fn: (value: unknown) => void) => {
         const set = eventListeners.get(name) ?? new Set();
         set.add(fn); eventListeners.set(name, set);
@@ -731,6 +733,7 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
     './resource-raster-presentation': { ResourceRasterPresentation: 'NativeRasterImage' },
     './direct-resource-preview': { DirectResourcePreview: 'DirectResourcePreview' },
     './native-image-preview': { NativeContentImage: 'NativeContentImage' },
+    './native-media-save-core': mediaSave,
     './native-media-save': { createNativeMediaSaver: () => async () => 'saved' },
     './Icon': { Icon: 'Icon' },
     './resource-html-viewer': { ResourceHtmlViewer: 'HTMLViewer' },
@@ -810,10 +813,60 @@ function reactiveResourceFixture(whitelist: readonly string[] = ['eficy']) {
   }
 
   return {
-    exports, renderTree, receipt, connection, generation, appLifecycle, appearanceCurrent, appearanceError, guiFactory, guiCaptures, call,
+    exports, renderTree, receipt, connection, generation, appLifecycle, appearanceCurrent, appearanceError, guiFactory, guiCaptures, call, eventListeners,
     dispose() { for (const stop of rootCleanups.splice(0).reverse()) stop(); },
   };
 }
+
+test('iOS binary sheet waits for its own presenter before starting a long download', async () => {
+  const f = fixture({ kind: 'binary', lease: 'apk', preview: 'unsupported', size: 400 });
+  const root = f.mount({ path: '/fixture/build.apk', sheetClose: vi.fn() });
+  const save = button(f, root, 'sessions.scheduledTasks.editor.actions.save');
+  save();
+  expect(f.call).not.toHaveBeenCalled();
+  const anchor = f.nodes(root).filter(node => node.type === 'If').flatMap(node => node.children)
+    .filter(child => typeof child === 'function').map(mount => mount()).find(node => node?.type === 'HTMLPresentationAnchor');
+  (anchor.props.onReady as (event: unknown) => void)(anchor.props.config);
+  save(); await flush();
+  expect(f.call.mock.calls).toContainEqual(['resources.present', { lease: 'apk', action: 'save', presentationOwner: 'fixture-read-id' }, { timeout: 0 }]);
+});
+
+test('binary save tracks only its own lease, clears on cancel and allows retry', async () => {
+  const f = reactiveResourceFixture();
+  let finish!: (value: { completed: boolean }) => void;
+  f.call.mockImplementation(async name => {
+    if (name === 'resources.read') return { kind: 'binary', lease: 'apk', size: 400, preview: 'unsupported' };
+    if (name === 'resources.present') return new Promise(resolve => { finish = resolve; });
+    return true;
+  });
+  try {
+    const root = f.exports.ResourcePreview({ directory: '/fixture', path: '/fixture/build.apk', expectedHost: scope() });
+    f.renderTree(root); await flush();
+    const tree = () => f.renderTree(root);
+    const press = () => (tree().find(n => n.props.accessibilityLabel === 'sessions.scheduledTasks.editor.actions.save')!.props.onPress as () => void)();
+    press();
+    const listeners = f.eventListeners.get('resources.progress')!;
+    expect(listeners.size).toBe(1);
+    const progress = (lease: string) => listeners.forEach(fn => fn({ lease, received: 160, total: 400 }));
+    progress('other');
+    expect(tree().some(n => n.children.includes('40%'))).toBe(false);
+    progress('apk');
+    expect(tree().some(n => n.children.includes('40%'))).toBe(true);
+    finish({ completed: false }); await flush();
+    expect(listeners.size).toBe(0);
+    expect(tree().some(n => n.props.testID === 'resource-binary-progress')).toBe(false);
+    press();
+    finish({ completed: true }); await flush();
+    expect(tree().some(n => n.props.accessibilityLabel === 'filesView.editor.saved')).toBe(true);
+    expect(listeners.size).toBe(0);
+    const share = tree().find(n => n.props.accessibilityLabel === 'sessions.sidebar.session.menu.share')!;
+    (share.props.onPress as () => void)();
+    expect(listeners.size).toBe(1);
+    f.appLifecycle.set('background');
+    expect(listeners.size).toBe(0);
+    finish({ completed: false }); await flush();
+  } finally { f.dispose(); }
+});
 
 test('resumableHost GUI resource sheet survives background suspension and waits for appearance rebind before reopening preview', async () => {
   const f = reactiveResourceFixture(['eficy']);

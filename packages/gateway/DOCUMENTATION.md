@@ -4,6 +4,8 @@
 
 ## File previews
 
+`/api/fs/raw` returns the same weak ETag on full and partial responses for an unchanged file. Native downloads compare it across ranges to detect changes in size, modification time or change time.
+
 `/api/fs/stat` and `/api/fs/raw` allow exact-path previews of images, audio, video and PDFs outside project roots. The gateway checks the canonical target's extension after resolving symlinks and keeps Host private data protected. Raw SVG responses are sandboxed. This exception does not authorize directory traversal, search, text reads, `/api/fs/serve` sibling resources or writes.
 
 ## Entrypoints & Core

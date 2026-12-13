@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { expect, test, vi } from 'vitest';
 import { createResourceHtmlViewer, type ResourceHtmlViewerController } from './resource-html-viewer-state';
 import * as model from './resources-model';
+import * as mediaSave from './native-media-save-core';
 import * as requests from './resources-request';
 import * as scopes from './runtime-scope';
 import { createResourceWatcher } from './resources-watcher';
@@ -155,6 +156,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
       require: (id: string) => { if (id === './appearance-colors') return modules.nsh; if (!(id in modules)) throw Error('Unexpected production import: ' + id); return modules[id]; } });
     return exports as T;
   }
+  modules['./native-media-save-core'] = mediaSave;
   modules['./mobile-press-motion'] = evaluate('mobile-press-motion.ts');
   modules['./navigation-actions'] = evaluate('navigation-actions.ts');
   modules['./resource-html-viewer'] = evaluate('resource-html-viewer.tsx');

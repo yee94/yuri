@@ -1426,7 +1426,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const goalCore = createGoalController(
     { sessionID: isSession ? target.id : '', directory: target.directory },
     { get: scope => goalTransport().get(scope), command: (scope, cmd) => goalTransport().command(scope, cmd) },
-    () => !remote && isSession && !!operationLane.scope && (firstSendCurrent() || pub.active() && foreground()) && referenceCurrent(),
+    () => isSession && !!operationLane.scope && (firstSendCurrent() || pub.active() && foreground()) && referenceCurrent(),
     () => priv.goalRevision.set(++goalNotice),
   );
   const goalState = () => { priv.goalRevision(); const s = goalCore.state(); return current() && (pub.sending() || historyBusy()) ? { ...s, busy: true } : s; };
@@ -1447,7 +1447,7 @@ export function createChat(target: ChatTarget, dependencies: {
     },
     /** Observe once from the primary Chat; no new effect, socket or safety poll. */
     observe() {
-      if (remote || !isSession) return () => {};
+      if (!isSession) return () => {};
       if (++goalObservers === 1) void goalCore.refresh();
       let observing = true;
       return () => { if (observing) { observing = false; if (!--goalObservers) goalCore.invalidateRead(); } };
@@ -2344,7 +2344,7 @@ export function createChat(target: ChatTarget, dependencies: {
   }
 
   async function send(options: SendOptions = {}, retryPending = false, goalAction?: 'pause' | 'resume' | 'clear', lane = operationLane) {
-    const request = lane.request, curr = () => laneCurrent(lane), fg = () => laneForeground(lane), refCurr = () => curr() && app.connection()?.id === connectionID;
+    const request = lane.request, curr = () => laneCurrent(lane), fg = () => laneForeground(lane), refCurr = () => curr() && chatConnection()?.id === connectionID;
     const retained = retryPending && firstSendLease?.inputID === pendingSend()?.id ? firstSendLease : undefined;
     const retainedCurrent = () => !!retained && retained === firstSendLease && firstSendCurrent();
     const canDispatch = () => retained ? curr() && retainedCurrent() : fg();
@@ -2357,17 +2357,24 @@ export function createChat(target: ChatTarget, dependencies: {
     const goalArm = { ...(options.goalArm ?? goalCore.captureArm()) }, quotes = isSession && options.inputMode !== 'shell' ? options.quotes ?? [] : [];
     const pendingModelWrite = dependencies.pendingModelWrite?.(), rejectSend = (msg: string) => { pub.error.set(msg); return false; };
     try {
-      const capturedDraft = options.onDraftCaptured && durable.status() === 'ready' && !retryPending && !pendingSend()
+      const capturedDraft = options.onDraftCaptured && durable.status() === 'ready' && !retryPending && (!pendingSend() || pendingSend()?.command?.name === 'goal')
         ? { revision: durable.draftRevision(), document: referenceSnapshot(), files: attachments().map(f => ({ ...f })) } : undefined;
       if (durable.status() !== 'ready' || retryPending) await durable.whenReady();
       if (!curr()) return false;
       if (queueEdit()) return rejectSend('队列编辑尚未确认取消，不能重复发送');
       submission = pendingSend();
+      // A Goal has no idempotency key. Only a distinct, explicit send may supersede its journal.
+      if (!retryPending && !goalAction && submission?.command?.name === 'goal') {
+        const next = normalizeSlash(capturedDraft?.document.text ?? draft()).trim();
+        if (next && next !== normalizeSlash(submission.text).trim() && !goalArm.armed) {
+          submission = null;
+          goalArmCapture = undefined;
+        }
+      }
       if (!retryPending && submission && !submission.uncertain && submission.files.some(isLocalFile) && !durable.matches(submission.text, submission.files, submission.references?.references)) {
         // Attachment preparation can fail before prompt dispatch. An edited draft may start a fresh send.
         pendingSend.set(null); submission = null;
       }
-      if (remote && goalAction) return rejectSend('remote_chat_action_unavailable');
       const newInput = !submission;
       editMessageID = !goalAction && newInput && isSession ? pub.stagedEdit() : null;
       if (newInput && !(isSession && !priv.parentAuthority().fresh ? await admitNewInput(lane) : checkSendAdmission())) return false;
@@ -2381,7 +2388,7 @@ export function createChat(target: ChatTarget, dependencies: {
           : { id: id(), text: capturedDraft?.document.text ?? draft(), files: capturedDraft?.files ?? attachments().map(f => ({ ...f })), delivery: editMessageID ? 'steer' : (pub.busy() || pub.compactionBarrier()) && (options.steerAfterAdmit && pub.busy() || dependencies.followUpBehavior?.() !== 'steer') ? 'queue' : 'steer', uncertain: false, inputMode: options.inputMode ?? 'normal', references: capturedDraft?.document ?? referenceSnapshot() };
         const literal = normalizeSlash(submission.text), invocation = slashCommand(literal), tokenEnd = /^\s*\/\u2003?[^\s]+/.exec(submission.text)?.[0].length ?? 0;
         const authoredToken = !submission.references!.references.some(r => r.start < tokenEnd && r.end > submission!.text.indexOf('/'));
-        const goalPlan = remote || goalAction || !goalArm.armed && !authoredToken ? null : planGoalSubmission({ text: literal, armed: goalArm.armed, objectiveOverride: goalArm.objectiveOverride, inputMode: submission.inputMode, sessionKind: target.kind });
+        const goalPlan = goalAction || !goalArm.armed && !authoredToken ? null : planGoalSubmission({ text: literal, armed: goalArm.armed, objectiveOverride: goalArm.objectiveOverride, inputMode: submission.inputMode, sessionKind: target.kind });
         if (goalPlan?.kind === 'invalid') return rejectSend(t('chat.goal.toast.actionFailed'));
         if (goalPlan?.kind === 'command' && (goalArm.armed || authoredToken)) {
           submission = { ...submission, command: { name: 'goal', text: goalPlan.command.text }, ...(goalArm.armed && goalArm.objectiveOverride?.trim() ? { preparedText: goalArm.objectiveOverride.trim() } : {}) };
@@ -2548,7 +2555,7 @@ export function createChat(target: ChatTarget, dependencies: {
     } catch (failure) {
       if (curr()) {
         const status = record(failure).status;
-        if (submission && pendingSend()) {
+        if (submission && pendingSend()?.id === submission.id) {
           if (editMessageID && !editCommitted && !dispatched) pendingSend.set(null);
           else if (!historyFailed && typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) pendingSend.set(retained ? { ...submission, uncertain: false } : null);
           else pendingSend.set({ ...submission, uncertain: dispatched || submission.uncertain });
@@ -2849,7 +2856,7 @@ export function createChat(target: ChatTarget, dependencies: {
       failed: f => { fail(f); if (remoteLease?.isRevoked()) retireAuthority(); },
       state: state => untracked(() => {
         nativeStreamReady = state === 'live'; streamDisconnected = !nativeStreamReady; pub.streamState.set(state);
-        if (nativeStreamReady) { publishStream(); schedule(); retryFailedActivity(); } else { liveRevision++; blockingRevision++; }
+        if (nativeStreamReady) { publishStream(); schedule(); refreshGoalIfObserved(); retryFailedActivity(); } else { liveRevision++; blockingRevision++; }
       }),
     }) : undefined;
     const stopRemoteObservation = remote && lane.scope && remoteLease ? observeRemoteEvents(lane.scope, remote, {

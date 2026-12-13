@@ -69,7 +69,7 @@ export function createHost(options = {}, player) {
     }
     if (name === 'runtime.stream') {
       if (!input || input.expectedHost?.hostID !== hostID || input.expectedHost?.lease !== runtimeScope.lease) return reject('stream lease');
-      if ((input.key === 'global' && input.path === '/api/yuri/events') || (input.key === 'chat' && input.path === `/api/event?${scope}`)) return true;
+      if ((input.key === 'global' && input.path === '/api/yuri/events') || (input.key === 'chat' && [`/api/event?${scope}`, `/api/event?${scope}&includeReasoning=false`].includes(input.path))) return true;
       return reject('stream scope');
     }
     if (name === 'appearance.reset') return { revision: ++appearanceRevision };
@@ -96,6 +96,7 @@ export function createHost(options = {}, player) {
       notificationLease ??= 'goal-tasks-memory-notification-lease';
       return { lease: notificationLease };
     }
+    if (['deepLink.ready', 'notification.external.peek', 'plugins.preview.present', 'plugins.preview.close'].includes(name)) return null;
     if (name !== 'runtime.request') return reject(`native ${name}`);
     const { path, method = 'GET', body } = input;
     try { requireInteractionScope(input, runtimeScope); }
@@ -148,13 +149,13 @@ export function createHost(options = {}, player) {
     }
     if (path === '/api/config/settings') {
       settingsReads++;
-      return ok({ projects: [{ id: 'p1', name: 'Native workspace', path: directory }], usageDropdownProviders: [], magpieHiddenProviders: [] });
+      return ok({ nativeNotificationsEnabled: false, projects: [{ id: 'p1', name: 'Native workspace', path: directory }], usageDropdownProviders: [], magpieHiddenProviders: [] });
     }
     if (path === '/api/config/themes') return ok({ themes: [] });
     if (path === '/api/yuri/session-unread') return { status: 404, body: {} };
     if (path === '/api/hosts') return ok({ supported: false, hosts: [], projects: [] });
     if (path === '/api/shell?location%5Bdirectory%5D=%2Fworkspace%2Fproject') return ok({ data: [] });
-    if (/^\/api\/usage\/analytics\?range=24h&groupBy=provider&tzOffsetMinutes=-?\d+$/.test(path)) {
+    if (/^\/api\/usage\/analytics\?range=(24h|today)&groupBy=provider&tzOffsetMinutes=-?\d+$/.test(path)) {
       return ok({ summary: { costUsd: 0, totalTokens: 0 }, buckets: [], heatmap: [], providers: [], meta: { emptyReason: 'no_opencode_db' } });
     }
     if (path === '/api/debug/location') return ok([{ directory }]);

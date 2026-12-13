@@ -502,6 +502,23 @@ describe('production Goal send and durable resource safety', () => {
     const beforeRetry = requests().length; expect(await restored.retrySend()).toBe(false); expect(requests()).toHaveLength(beforeRetry);
     expect(commands()).toHaveLength(1); expect(restored.draft()).toBe('New draft'); expect(restored.pendingSend()?.uncertain).toBe(true);
   });
+  it('lets an explicitly changed draft replace an unknown Goal without replaying it', async () => {
+    const { chat } = await chatOwner(); const normal = handle;
+    handle = (path, method, body) => {
+      if (path.includes('/command?')) throw new Error('lost ack');
+      if (path.includes('/prompt?')) return { id: (body as { id: string }).id, sessionID: 's' };
+      return normal(path, method, body);
+    };
+    chat.setDraftText('/goal Old objective');
+    expect(await chat.send()).toBe(false);
+    expect(await chat.send()).toBe(false);
+    chat.setDraftText('New question');
+    expect(await chat.retrySend()).toBe(false);
+    expect(await chat.send()).toBe(true);
+    expect(commands()).toHaveLength(1);
+    expect(requests().filter(r => r.path.includes('/prompt?')).map(r => r.body.text)).toEqual(['New question']);
+    expect(chat.pendingSend()).toBeNull();
+  });
   it('ACK followed by failed Goal RPC read consumes only the confirmed submission and never resends command', async () => {
     const { chat } = await chatOwner(true); const normal = handle;
     handle = (path, method, body) => { if (path.startsWith('/api/rpc/')) throw new Error('read offline'); return normal(path, method, body); };

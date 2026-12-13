@@ -1114,7 +1114,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
         private CompletableFuture<RawResponse> readMediaRange(String path, long start, long end, RemoteTarget target, String directoryQuery) {
             CompletableFuture<RawResponse> result = new CompletableFuture<>();
-            if (start < 0 || end < start || end - start >= 1024 * 1024 || !path.startsWith("/")) {
+            if (start < 0 || end < start || end - start >= 1024 * 1024 || !RuntimeHostText.isAbsoluteHostPath(path)) {
                 result.completeExceptionally(RuntimeHostScopeFailure.stale());
                 return result;
             }

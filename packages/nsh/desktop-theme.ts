@@ -839,7 +839,10 @@ export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.comp
       ...(!p.dark ? { borderColor: desktopColorWithAlpha(p.foreground, 0.12) } : {}),
       backgroundColor: 'transparent',
       glassEffect: 'regular',
-      glassTintColor: desktopColorWithAlpha(p.composerSurface, p.dark ? 0.28 : 0.36),
+      // Light composer surfaces match the canvas, so add contrast before tinting the glass.
+      glassTintColor: p.dark
+        ? desktopColorWithAlpha(p.composerSurface, 0.28)
+        : desktopColorWithAlpha(mixDesktopColor(p.composerSurface, p.foreground, 0.90), 0.48),
       backdropFilter: 'blur(30px) saturate(1.5)',
       boxShadow: p.dark
         ? '0 12px 36px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.20)'

@@ -16,7 +16,7 @@ function run(steps: string[], options?: { promoteSteer?: boolean; firstSend?: bo
       'await app.waitFor("id:chat-goal-row");',
     ]),
     ...steps,
-  ], options);
+  ], options, { platform: 'android', width: 390, height: 844 });
   try {
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', driver.testFile, '--web-host', driver.bundleHost()], { cwd: directory, encoding: 'utf8', timeout: 60_000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
@@ -109,7 +109,9 @@ test('production App starts the steer flight on delayed delivery and preserves t
     'await app.waitFor("text:Steer queued input");',
     'expect(app.count("text:Steer queued input")).toBe(1);',
     'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
-    'await app.keyboard.press("x");',
+    'await app.waitFor("id:composer-resize-handle");',
+    'expect(app.value("id:composer")).toBe("Draft stays active");',
+    'await app.type("id:composer", "x");',
     'expect(app.value("id:composer")).toBe("Draft stays activex");',
   ], { promoteSteer: true });
 }, 75_000);
@@ -158,17 +160,17 @@ test('production App previews the selected starter and opens its new session wit
 
 test('production App keeps three queue items and an unrelated draft isolated from Goal pause/resume/clear', () => {
   run([
+    'await app.press("id:compact-edit");',
+    'await app.waitFor("id:composer-resize-handle");',
     'await app.type("id:composer", "Unrelated draft stays untouched");',
     'await app.press("id:chat-goal-toggle");',
     'await app.waitFor("text:Paused");',
-    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'expect(app.shows("id:queue-edit-q-recover")).toBe(true);',
     'await app.press("id:chat-goal-toggle");',
     'await app.waitFor("text:Active");',
     'await app.press("id:queue-steer-q-steer");',
     'await app.waitFor("id:queue-steering-q-steer");',
-    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'await app.waitUntil(() => app.enabled("id:queue-remove-q-remove"));',
     'await app.press("id:queue-remove-q-remove");',
@@ -183,7 +185,6 @@ test('production App keeps three queue items and an unrelated draft isolated fro
     'await app.waitUntil(() => !app.shows("id:chat-goal-row") && !app.shows("id:chat-goal-panel"));',
     'expect(app.shows("id:queue-edit-q-recover")).toBe(true);',
     'expect(app.shows("id:queue-steering-q-steer")).toBe(true);',
-    'if (app.shows("id:compact-edit")) await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Unrelated draft stays untouched");',
     'expect(app.count("id:chat-queue-goal-divider")).toBe(0);',
     ...receipt('delete=0 remove=2 steer=1 prompt=0'),

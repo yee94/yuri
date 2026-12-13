@@ -17,7 +17,7 @@ final class ResourceMediaSource {
     private final Read read;
     private final String etag;
 
-    private ResourceMediaSource(HostLease transport, String path, long size, HostLease.RawResponse head, Read read) throws IOException {
+    private ResourceMediaSource(HostLease transport, String path, long size, HostLease.RawResponse head, Read read, boolean binary) throws IOException {
         this.transport = transport;
         this.path = path;
         this.size = size;
@@ -25,8 +25,9 @@ final class ResourceMediaSource {
         this.read = read;
         this.etag = head.header("etag");
         validate(head, 0, 0);
-        String kind = ResourceMediaPolicy.kind(path, mime, false, false);
-        if ((!kind.equals("audio") && !kind.equals("video")) || mime.toLowerCase(java.util.Locale.ROOT).startsWith("text/html")) {
+        String kind = ResourceMediaPolicy.kind(path, mime, binary, false);
+        boolean accepted = binary ? kind.equals("binary") : kind.equals("audio") || kind.equals("video");
+        if (!accepted || mime.toLowerCase(java.util.Locale.ROOT).startsWith("text/html")) {
             throw new IOException("Invalid media type");
         }
     }
@@ -36,8 +37,12 @@ final class ResourceMediaSource {
     }
 
     static ResourceMediaSource open(HostLease transport, String path, long size, Read read) throws IOException {
+        return open(transport, path, size, read, false);
+    }
+
+    static ResourceMediaSource open(HostLease transport, String path, long size, Read read, boolean binary) throws IOException {
         if (size <= 0 || !transport.isCurrent()) throw new IOException("Invalid media source");
-        return new ResourceMediaSource(transport, path, size, await(read.range(path, 0, 0)), read);
+        return new ResourceMediaSource(transport, path, size, await(read.range(path, 0, 0)), read, binary);
     }
 
     private byte[] validate(HostLease.RawResponse response, long start, long end) throws IOException {

@@ -249,12 +249,13 @@ enum ResourceMediaPolicy {
     let etag: String?
     let read: Read
 
-    static func open(path: String, size: Int64, read: @escaping Read) async throws -> Self {
+    static func open(path: String, size: Int64, binary: Bool = false, read: @escaping Read) async throws -> Self {
         guard size > 0 else { throw RuntimeHostScopeFailure.invalid }
         let head = try await read(path, 0, 0)
         let source = Self(path: path, size: size, mime: head.mime, etag: head.etag, read: read)
         _ = try source.validate(head, start: 0, end: 0)
-        guard ["video", "audio"].contains(ResourceMediaPolicy.kind(path: path, mime: head.mime)),
+        let kind = ResourceMediaPolicy.kind(path: path, mime: head.mime, binary: binary)
+        guard binary ? kind == "binary" : ["video", "audio"].contains(kind),
               !head.mime.lowercased().hasPrefix("text/html") else { throw RuntimeHostScopeFailure.invalid }
         return source
     }
@@ -663,20 +664,24 @@ import NativeShell
                 }
             }
         }
-        if request.contact == nil, ["video", "audio"].contains(initialKind), remoteRead != nil || (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit {
+        let binaryDownload = initialKind == "binary" && (metadata["size"] as? Int64 ?? 0) > 0 && (remoteRead != nil || captureMedia != nil)
+        if request.contact == nil, binaryDownload || (["video", "audio"].contains(initialKind) && (remoteRead != nil || (metadata["size"] as? Int64 ?? 0) > ResourceMediaPolicy.binaryLimit)) {
             guard let size = metadata["size"] as? Int64, let rangeRead = try remoteRead ?? captureMedia?(request.expectedHost) else { throw RuntimeHostScopeFailure.invalid }
-            let source = try await ResourceMediaSource.open(path: path, size: size, read: rangeRead)
-            let loader = ResourceMediaLoader(source)
-            let asset = loader.asset()
-            defer { loader.cancel(); asset.cancelLoading() }
-            let playable = (try? await withTaskCancellationHandler(operation: { try await asset.load(.isPlayable) }, onCancel: { asset.cancelLoading() })) == true
+            let source = try await ResourceMediaSource.open(path: path, size: size, binary: binaryDownload, read: rangeRead)
+            var playable = false
+            if !binaryDownload {
+                let loader = ResourceMediaLoader(source)
+                let asset = loader.asset()
+                defer { loader.cancel(); asset.cancelLoading() }
+                playable = (try? await withTaskCancellationHandler(operation: { try await asset.load(.isPlayable) }, onCancel: { asset.cancelLoading() })) == true
+                if let error = loader.failure { throw error }
+            }
             try Task.checkCancellation()
-            if let error = loader.failure { throw error }
             guard scope == generation, transport.isCurrent() else { throw CancellationError() }
             guard leases.count < 32 else { throw failure("打开文件过多，请关闭部分预览后重试") }
             let key = UUID().uuidString
             let url = folder.appendingPathComponent(key, isDirectory: true).appendingPathComponent((path as NSString).lastPathComponent)
-            let kind = ResourceMediaPolicy.kind(path: path, mime: source.mime)
+            let kind = ResourceMediaPolicy.kind(path: path, mime: source.mime, binary: binaryDownload)
             let preview = playable ? "avkit" : "unsupported"
             leases[key] = Lease(url: url, current: transport.isCurrent, expectedHost: request.expectedHost, kind: kind, preview: preview,
                                 asset: nil, sourcePath: path, mime: source.mime, contact: nil, transport: nil, media: source, remoteMedia: remoteRead != nil)

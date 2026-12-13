@@ -214,7 +214,7 @@ export function Chat(props: ChatPageProps) {
     return nativeTurnHeaderMessage(row, { active: row.isLastTurn && (chat.busy() || row.turn?.completionDisposition === 'active'), composer: chosen, session: chosen, agent: text(sel.agent) || undefined });
   };
   const uncertainGoal = () => { const p = chat.pendingSend(); return !!(p?.uncertain && p.command?.name === 'goal'); };
-  const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
+  const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
 
   // 1. Facade: optimistic dispatch, send flight, admission, queue animations, slash commands, references.
   dispatch = createChatDispatchController({

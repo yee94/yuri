@@ -383,7 +383,10 @@ export function createFsService({ config, native, settings, now = () => Date.now
 
     const raw = route(async (ctx) => {
       const { filePath, stats } = await readTarget(ctx, 'raw');
-      const headers: Record<string, string> = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      const headers: Record<string, string> = {
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+        ETag: `W/"${stats.size}-${stats.mtimeMs}-${stats.ctimeMs}"`,
+      };
       if (mimeFor(filePath) === 'image/svg+xml') headers['Content-Security-Policy'] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
       if (ctx.query.get('download') === 'true') {
         const name = path.basename(filePath);
