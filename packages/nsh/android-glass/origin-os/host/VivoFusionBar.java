@@ -1,5 +1,7 @@
 package com.longbridge.nsh;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
 import android.view.View;
@@ -68,19 +70,28 @@ public final class VivoFusionBar extends View implements NshComponent {
         active = true;
         try {
             if (!Boolean.TRUE.equals(enable.invoke(this, 1, true, true))) { fallback(); return; }
-            progress = joined ? 1 : 0;
+            progress = 0;
             updateShapes();
+            if (joined) animateJoin();
+            else if (dark) post(this::notifySeparated);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { fallback(); }
+    }
+
+    private void notifySeparated() {
+        if (active && !disposed && !joined && progress == 0) events.emit("separated", Map.of());
     }
 
     private void animateJoin() {
         if (!active) return;
-        if (animation != null) animation.cancel();
+        stopAnimation();
         animation = ValueAnimator.ofFloat(progress, joined ? 1 : 0);
         animation.setDuration(joined ? 90 : 160);
         animation.addUpdateListener(a -> {
             progress = (float) a.getAnimatedValue();
             updateShapes();
+        });
+        if (!joined) animation.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator animator) { notifySeparated(); }
         });
         animation.start();
     }
@@ -100,8 +111,15 @@ public final class VivoFusionBar extends View implements NshComponent {
         post(() -> { if (!disposed) events.emit("unavailable", Map.of()); });
     }
 
+    private void stopAnimation() {
+        if (animation == null) return;
+        animation.removeAllListeners();
+        animation.cancel();
+        animation = null;
+    }
+
     private void release() {
-        if (animation != null) { animation.cancel(); animation = null; }
+        stopAnimation();
         if (!active) return;
         active = false;
         try { enable.invoke(this, 1, true, false); }

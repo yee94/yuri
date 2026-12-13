@@ -227,7 +227,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   return <NavPage title={label()} headerVisible={false} class="flex-1 bg-background" fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
     <View style={{ paddingTop: safeArea().top }}>
       <View class="mb-1.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
-        <View class="flex-row items-center gap-[9px]" {...(fusion.enabled() ? fusion.touch : {})}>
+        <View class="flex-row items-center gap-[9px]" {...(fusion.available() ? fusion.touch : {})}>
         <GlassFusionPlate fusion={fusion} />
         <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class={`size-11 rounded-full items-center justify-center ${mobilePressClass('icon')}`} style={material()} onPress={props.onBack}><Icon name="arrow-left-s" size={20} /></Button></If>
         {hasNativeSearch ? <NativeProjectsSearch ref={n => { nativeInput = n; }} class="h-11 flex-1 min-w-0" active={active()} dark={colorScheme() === 'dark'} hint={hint()} label={label()} onChange={e => { if (active()) changeInput(e.value); }} onSubmit={submitSearch} />
