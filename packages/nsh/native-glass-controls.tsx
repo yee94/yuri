@@ -2,7 +2,7 @@ import { host, nativeComponent, platform, Text, View } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { desktopGlassPillStyle } from './desktop-theme';
-import { androidFlatSurface } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, vivoGlass } from './glass-surface';
 import { Icon } from './Icon';
 import type { IconName } from '../ui/src/components/icon/icons';
 
@@ -30,16 +30,17 @@ export function GlassButton(props: {
   }
   const desktop = platform?.desktop === true;
   const macDesktop = desktop && platform?.os === 'macos';
+  const glass = () => platform.os === 'android' && vivoGlass() && !props.prominent;
   const displayIcon = (): IconName | undefined => props.busy ? 'loader-4' : props.icon;
   const capsuleStyle = () => ({
     ...(props.prominent
       ? { backgroundColor: token('primary'), ...(macDesktop ? { borderCurve: 'continuous' as const } : {}) }
       : macDesktop
         ? desktopGlassPillStyle(999)
-        : { backgroundColor: token('secondary'), ...androidFlatSurface() }),
+        : glass() ? {} : { backgroundColor: token('secondary'), ...androidFlatSurface() }),
     ...(props.busy ? { opacity: 0.72 } : {}),
   });
-  return <Button testID={props.testID} class={desktop ? 'h-8 justify-center hover:opacity-85 active:opacity-75 disabled:opacity-40' : 'h-11 justify-center active:opacity-80 disabled:opacity-40'} disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
+  return <Button testID={props.testID} class={desktop ? 'h-8 justify-center hover:opacity-85 active:opacity-75 disabled:opacity-40' : 'h-11 justify-center active:opacity-80 disabled:opacity-40'} style={glass() ? { ...androidFloatingSurface(), borderRadius: 999 } : undefined} disabled={props.disabled} onPress={() => { if (!props.busy) props.onPress(); }}>
     <View class={desktop ? 'h-7 px-3 rounded-full flex-row items-center gap-1' : 'h-9 px-3.5 rounded-full flex-row items-center gap-1'} style={capsuleStyle()}>
       <If when={displayIcon()}>{icon => <Icon name={icon()} size={desktop ? 13 : 14} color={String(token(props.prominent ? 'primary-foreground' : 'foreground'))} />}</If>
       <Text class={desktop ? (props.prominent ? 'text-xs font-semibold text-primary-foreground' : 'text-xs font-semibold text-foreground') : (props.prominent ? 'text-sm font-semibold text-primary-foreground' : 'text-sm font-semibold text-foreground')} style={{ numberOfLines: 1 }}>{props.label}</Text>
@@ -60,7 +61,7 @@ export function GlassSteps(props: { testID: string; label: string; steps: GlassS
     </View>;
   }
   return <View testID={props.testID} role="tablist" accessibilityLabel={props.label} class="shrink flex-row p-0.5 rounded-full bg-secondary"
-    style={platform.os === 'android' ? { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
+    style={platform.os === 'android' ? vivoGlass() ? androidFloatingSurface() : { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
     <Each of={props.steps} key={step => step.id}>{step => {
       const selected = () => props.selected === step().id;
       const icon = () => step().done ? 'check' as const : step().icon;

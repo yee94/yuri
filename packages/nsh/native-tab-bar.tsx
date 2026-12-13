@@ -87,7 +87,7 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
   };
   return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
-    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && !reduceMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
       onLayout={e => { if (width() !== e.bounds.size.width) { cancel(); width.set(e.bounds.size.width); } }}
       panActivation={ready() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
       onTouchStartCapture={e => {

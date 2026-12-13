@@ -1,7 +1,7 @@
 import { colorScheme, computed, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, vivoGlass, vivoMenuMotion } from './glass-surface';
 import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
@@ -63,10 +63,10 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
   return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={4} margin={8} class="self-start max-w-full"
     popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
-      ...(platform.os === 'android' ? androidMenuSurface() : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
-      ...(platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
+      ...(platform.os === 'android' ? androidMenuSurface(props.align === 'end' ? 'top right' : 'top left', open()) : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
+      ...(vivoMenuMotion() ? {} : platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
     }}
-    popupStartingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
+    popupStartingClass={vivoMenuMotion() ? 'opacity-0 scale-75' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={vivoMenuMotion() ? 'opacity-0 scale-90' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
     onOpenChange={e => { initialIndex = 0; open.set(e.open && props.menu.active); }} onOpen={() => moveFocus(initialIndex, initialIndex === 0 ? 1 : -1)} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
     trigger={<View ref={n => { trigger = n; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label} accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['down', 'up']}
       onKeyDown={e => { if (!props.menu.active || open() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return; initialIndex = e.key === 'ArrowDown' ? 0 : props.menu.options.length - 1; open.set(true); }} class={triggerClass()}

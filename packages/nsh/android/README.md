@@ -46,6 +46,22 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 ## vivo 应用内玻璃
 
+### OriginOS 7 接口与使用范围
+
+| 系统能力 | 客户端使用位置与限制 |
+| --- | --- |
+| `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏、搜索和菜单使用应用内采样。保持独立实底回退。 |
+| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 仅在深色底板上降低不透明度与高光。文字和图标独立。 |
+| `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight` | `VivoContact` 按下时请求原生光照，移动时更新偏移，松开时关闭。偏移原点和可见强度需在不同 ROM 真机上核对。 |
+| `setMaterialBackgroundScale` | 接触期间请求轻微放大底板取样，松开恢复 1。只改变取样，不缩放文本或命中区域。 |
+| `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索使用多形状融合。底栏外壳按住时试用单形状轮廓，跟随横向触点，失败后保留独立玻璃。 |
+| `setLiquidFusionScaleX/Y`、`setLiquidFusionLightParams`、`setLiquidFusionShadowParams`、`setLiquidFusionSmoothRatio`、`setLiquidFusionCornerSmoothTransition`、`setLiquidFusionSuperEllipseTransition` | 发现了形状缩放、光影和连续圆角参数。当前没有适配各 ROM 的可靠数组和默认值证据，保留系统预设。 |
+| `setGlassEffectLensRefraction`、`setGlassEffectDispersion`、`setGlassEffectDispersionSaturation`、`setLiquidGlassRimLight`、`enableMaterialG2Style` | 额外折射、色散、传感器边光和圆角开关。未确认优于已有取样参数，避免加重小字重影或高光。 |
+| `setMaterialMaskColor`、`setMaterialColorGain`、`setMaterialGradient`、`setVibrancyEffect` | 颜色与蒙版控制需要针对主题验证。保留现有文字对比度与菜单底色。 |
+| `VLiquidSpringAnimationHelper`、`TouchLightEffectDelegate` | 所查固件中构造与触摸入口标记为 `BLOCKED`。系统应用的整套物理弹簧及点触光未接入。菜单开合使用 NSH 过渡，融合进度由 Android 驱动。 |
+
+`Box.dispatchTouchEvent` 只观察已经分派的事件。`regular interactive` 用于底栏和输入底板。不可触摸的输入底板挂到直接父容器，编辑、附件、发送和语音按钮共用底板。普通玻璃控件只响应自身或子控件的触摸。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。光照、取样放大和轮廓可独立失败，取消、多指、离开边界、窗口失焦及解绑时复位。减少动态效果时保留静态材质。
+
 `appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）支持原生材质。底栏选中胶囊跟随手指，松手后切换页面。减少动态效果时关闭放大和弹簧动画。
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`scripts/android/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`VivoGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。

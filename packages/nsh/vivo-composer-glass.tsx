@@ -7,6 +7,6 @@ export function VivoComposerGlass(props: { visible: boolean }) {
   if (platform.os !== 'android') return null;
   return <If when={vivoGlass() && props.visible && lifecycle() === 'active'}>
     <View testID="vivo-composer-lens" accessible={false} accessibilityElementsHidden class="absolute inset-0"
-      style={{ ...androidChatComposerSurface(), pointerEvents: 'none' }} />
+      style={{ ...androidChatComposerSurface(), glassEffect: 'regular interactive', pointerEvents: 'none' }} />
   </If>;
 }

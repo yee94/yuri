@@ -58,7 +58,7 @@ final class VivoMaterial {
         return false;
     }
 
-    private static Method optional(String name, Class<?>... types) {
+    static Method optional(String name, Class<?>... types) {
         try { return View.class.getMethod(name, types); }
         catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) { return null; }
     }

@@ -27,6 +27,29 @@ public class View {
     public void invalidate() {}
     public int width;
     public int height;
+    public View parent;
+    public View getParent() { return parent; }
+    public boolean lit, shaping, refuseShape, rejectLight;
+    public int updates;
+    public float scale = 1f, glowX, shapeLeft;
+    public void setMaterialBackgroundScale(float value) { scale = value; }
+    public void setGlassEffectTimelineEnable(boolean enable) { lit = enable; }
+    public void setGlassEffectTimelineLight(int color, float x, float y, float radius) {
+        if (rejectLight) throw new UnsupportedOperationException();
+        if (!lit) throw new AssertionError("light before activation");
+        glowX = x;
+        updates++;
+    }
+    public boolean setLiquidFusionEnabled(int type, boolean material, boolean enabled) {
+        if (type != 1 || !material) throw new AssertionError("unexpected fusion mode");
+        shaping = enabled;
+        return true;
+    }
+    public boolean setLiquidFusionParams(float k, int count, float[] shapes) {
+        if (shapes.length != 15 || !shaping || count != 1) throw new AssertionError("invalid outline");
+        shapeLeft = shapes[0];
+        return !refuseShape;
+    }
     public Resources resources = new Resources();
     public boolean materialResult = true;
     public boolean regionThrows;

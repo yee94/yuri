@@ -1,4 +1,4 @@
-import { colorScheme, effect, host, platform, signal, token, type ViewStyle } from 'nsh';
+import { colorScheme, effect, host, platform, reduceMotion, signal, token, type ViewStyle } from 'nsh';
 
 export const vivoGlass = signal(false);
 const scrolling = signal(false);
@@ -61,13 +61,17 @@ export function androidFloatingSurface(fill?: string): ViewStyle {
   return { ...androidFlatSurface(fill), ...(vivoGlass() ? vivoGlassFinish() : androidRaisedEdge()) };
 }
 
-export function androidMenuSurface(): ViewStyle {
+export const vivoMenuMotion = () => platform.os === 'android' && vivoGlass() && !reduceMotion();
+
+export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open = false): ViewStyle {
   if (platform.os !== 'android') return {};
   const card = token('card');
   const fill = colorScheme() === 'dark'
     ? `color-mix(in srgb, ${card} 94%, ${token('foreground')})`
     : `color-mix(in srgb, ${card} 36%, ${token('background')})`;
-  return androidFloatingSurface(fill);
+  const surface = androidFloatingSurface(fill);
+  if (!origin || !vivoMenuMotion()) return surface;
+  return { ...surface, transformOrigin: origin, transitionProperty: 'opacity, transform', transitionDuration: open ? 210 : 140, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 }
 
 /** `NSGlassEffectView` arrived in macOS 26; earlier systems ignore `glassEffect` and need a painted fill. */
