@@ -1,6 +1,6 @@
 import { colorScheme, effect, host, platform, signal, token, type ViewStyle } from 'nsh';
 
-export const vivoGlass = signal(false);
+export const androidGlass = signal(platform.os === 'android' && host?.params?.xiaomiGlass === true);
 const scrolling = signal(false);
 const navigating = signal(false);
 
@@ -43,9 +43,9 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** Native Android checks the complete OriginOS method set before reducing the fallback fill. */
-export function vivoGlassFinish(): ViewStyle {
-  return platform.os === 'android' && vivoGlass() ? { glassEffect: 'regular' } : {};
+/** Native Android applies the vendor material before reducing the fallback fill. */
+export function androidGlassFinish(): ViewStyle {
+  return platform.os === 'android' && androidGlass() ? { glassEffect: 'regular' } : {};
 }
 
 export function androidFlatSurface(fill?: string): ViewStyle {
@@ -58,7 +58,7 @@ export function androidFlatSurface(fill?: string): ViewStyle {
 
 export function androidFloatingSurface(fill?: string): ViewStyle {
   if (platform.os !== 'android') return {};
-  return { ...androidFlatSurface(fill), ...(vivoGlass() ? vivoGlassFinish() : androidRaisedEdge()) };
+  return { ...androidFlatSurface(fill), ...(androidGlass() ? androidGlassFinish() : androidRaisedEdge()) };
 }
 
 export function androidMenuSurface(): ViewStyle {

@@ -12,7 +12,7 @@ import { nativeAgentPaletteTokens } from './appearance';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { ChatHeaderPopup } from './chat-header-popup';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, androidGlass } from './glass-surface';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { headerFadeStyle } from './outer-header';
 import { VivoFusionPlate, type createVivoFusion } from './vivo-fusion';
@@ -38,7 +38,7 @@ export function ChatHeaderBack(props: { grouped?: boolean; onPress: () => void }
 export function ChatHeaderTitle(props: { title: string; subtitle?: string; contextRatio?: number; open: boolean; grouped?: boolean; disabled?: boolean; onPress: () => void }) {
   const ios = platform.os === 'ios', android = platform.os === 'android', h = android ? androidChatHeaderLayout.button : 44;
   return <Button testID="chat-header-details" class={`items-center justify-center ${mobilePressClass('control')}`} style={{ width: chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right), maxWidth: '100%', height: h, borderRadius: h / 2, ...(android ? (props.grouped ? {} : androidFloatingSurface()) : ios ? { glassEffect: 'regular', backdropFilter: 'blur(20px)' } : { backgroundColor: token('secondary'), borderWidth: 1, borderColor: token('border') }) }} accessibilityLabel={props.title} accessibilityHint={t('mobile.header.openMetadataAria')} accessibilityValue={props.subtitle ? { text: props.subtitle } : undefined} accessibilityState={{ expanded: props.open }} disabled={props.disabled} onPress={() => { chatPressFeedback(); props.onPress(); }}>
-    <View class="w-full min-w-0" style={{ paddingHorizontal: contextRingInset + contextRingSize + 8, pointerEvents: 'none' }}><Text testID="chat-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 15, lineHeight: 18, numberOfLines: 1 }}>{props.title}</Text><If when={!!props.subtitle}><Text testID="chat-header-subtitle" class={android && vivoGlass() ? 'text-foreground text-center' : 'text-muted-foreground text-center'} style={{ fontSize: android && vivoGlass() ? 12 : 11, lineHeight: 14, numberOfLines: 1 }}>{props.subtitle}</Text></If></View>
+    <View class="w-full min-w-0" style={{ paddingHorizontal: contextRingInset + contextRingSize + 8, pointerEvents: 'none' }}><Text testID="chat-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 15, lineHeight: 18, numberOfLines: 1 }}>{props.title}</Text><If when={!!props.subtitle}><Text testID="chat-header-subtitle" class={android && androidGlass() ? 'text-foreground text-center' : 'text-muted-foreground text-center'} style={{ fontSize: android && androidGlass() ? 12 : 11, lineHeight: 14, numberOfLines: 1 }}>{props.subtitle}</Text></If></View>
     <Image src={contextRing(props.contextRatio ?? 0)} fadeDuration={0} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', right: contextRingInset, width: contextRingSize, height: contextRingSize, top: (h - contextRingSize) / 2, pointerEvents: 'none' }} />
   </Button>;
 }

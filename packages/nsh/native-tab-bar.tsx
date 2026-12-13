@@ -40,7 +40,7 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
   return <TabAvatarImage index={props.index} title={props.title} png={png()} deselected={props.deselected === true} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, pointerEvents: 'none' }} accessible={false} />;
 }
 
-export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
+export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
   if (platform.os === 'ios') {
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     const avatarIndex = () => props.avatar?.index ?? -1, detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
@@ -55,7 +55,7 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
   }
   const bar = androidFloatingTabBar;
   const width = signal(0), drag = signal<number | null>(null), held = signal(false);
-  const enabled = () => platform.os === 'android' && props.vivo === true && props.items.length > 0;
+  const enabled = () => platform.os === 'android' && props.nativeGlass === true && props.items.length > 0;
   const slot = () => Math.max(0, width() - 2 * bar.padding) / Math.max(1, props.items.length);
   const ready = () => enabled() && slot() > 0;
   const position = () => drag() ?? props.selectedIndex;

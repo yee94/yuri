@@ -22,6 +22,7 @@ import android.window.SplashScreenView;
 
 import com.longbridge.nsh.NshView;
 import com.longbridge.nsh.VivoFusionBar;
+import com.longbridge.nsh.XiaomiMaterial;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -86,7 +87,7 @@ public final class MainActivity extends Activity {
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
-                "vivoFusion", VivoFusionBar.install(nsh)));
+                "vivoFusion", VivoFusionBar.install(nsh), "xiaomiGlass", XiaomiMaterial.supported(nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {

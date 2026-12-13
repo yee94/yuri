@@ -130,16 +130,18 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the style record width stable. Bit 0 remains the continuous-corner flag, bit 1 requests native glass.
   const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
-  for (const name of ['VivoGlass.java', 'VivoMaterial.java']) {
+  for (const name of ['AndroidGlass.java', 'VivoMaterial.java', 'XiaomiMaterial.java']) {
     edit(`${androidJava}/${name}`, null, readFileSync(new URL(`./android/${name}`, import.meta.url), 'utf8'));
   }
   edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',
     'e.int(i32::from(radii.continuous) | (i32::from(s.glass_effect != nsh_core::GlassEffect::None) << 1));');
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'boolean nativeGlass = (b.getInt() & 2) != 0;');
   edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, 0);', `decor.setBackdrop(v, 0);
-            if (nativeGlass || decor.vivoGlass != null) VivoGlass.update(v, decor, nativeGlass, background);`);
+            if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background);`);
   edit(`${androidJava}/Decor.java`, '    Backdrop backdrop;', `    Backdrop backdrop;
-    VivoGlass vivoGlass;`);
+    AndroidGlass androidGlass;`);
+  edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clip && !byLayer',
+    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.xiaomi)) && !byLayer');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];
@@ -1513,7 +1515,7 @@ if (platform === 'android') {
   edit(decor, '        drawOuterShadows(canvas, b);', `        drawOuterShadows(canvas, b);
         // Retain a theme tint for contrast. The original fill remains intact for synchronous fallback.
         int fill = this.fill;
-        if (vivoGlass != null && vivoGlass.active) fill = (fill & 0x00ffffff) | ((Color.alpha(fill) / 4) << 24);`);
+        if (androidGlass != null && androidGlass.active) fill = (fill & 0x00ffffff) | ((Color.alpha(fill) / (androidGlass.xiaomi ? 2 : 4)) << 24);`);
 }
 const sourceHash = createHash('sha256').update(JSON.stringify([version, nshRevision, archiveHash, patches])).digest('hex');
 if (command === '--source-hash') {

@@ -264,8 +264,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
-            --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · vivo 玻璃体验版" \
-            --notes "Yuri Native 完整客户端，vivo Android ARM64 独立体验版（构建 $YURI_NSH_RELEASE_BUILD）。修正亮色模式下底栏选中项误用深色材质的问题，顶栏加号改用浅底深图标。包含深色高光调整、顶栏与搜索按住粘连松手分离、附件菜单展开收起动画。此包不接收 OTA 更新。" \
+            --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · 小米与 vivo 玻璃体验版" \
+            --notes "Yuri Native 完整客户端，Android ARM64 独立体验版（构建 $YURI_NSH_RELEASE_BUILD）。基于玻璃体验版 Beta.9，为支持 HyperOS 原生柔光玻璃接口的小米、Redmi 和 POCO 手机增加实验性适配，实际效果待真机确认。保留 vivo 的 OriginOS 材质，其他机型沿用普通 Android 样式。此包不接收 OTA 更新。" \
             "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android-arm64.apk"
 
   distribute:

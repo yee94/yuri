@@ -4,7 +4,7 @@ import android.os.Build;
 import android.view.View;
 
 final class Decor {
-    VivoGlass vivoGlass;
+    AndroidGlass androidGlass;
     float[] radii = { 24, 24, 24, 24 };
 }
 
@@ -136,37 +136,37 @@ public final class VivoMaterialTest {
         reset();
         View bar = view(320, 48);
         Decor decor = new Decor();
-        VivoGlass.update(bar, decor, true, -1);
-        check(!decor.vivoGlass.active && bar.calls.isEmpty(), "wait for attachment");
+        AndroidGlass.update(bar, decor, true, -1);
+        check(!decor.androidGlass.active && bar.calls.isEmpty(), "wait for attachment");
         bar.attached = true;
         bar.attach.onViewAttachedToWindow(bar);
-        check(decor.vivoGlass.active && bar.calls.size() == 5, "activate on attach");
+        check(decor.androidGlass.active && bar.calls.size() == 5, "activate on attach");
         for (int i = 0; i < 500; i++) {
-            VivoGlass.update(bar, decor, true, -1);
+            AndroidGlass.update(bar, decor, true, -1);
             bar.layout.onLayoutChange(bar, 0, i, 320, i + 48, 0, i - 1, 320, i + 47);
         }
         check(bar.calls.size() == 5, "scrolling and unchanged styles do not reapply");
-        VivoGlass.update(bar, decor, true, 0xff000000);
+        AndroidGlass.update(bar, decor, true, 0xff000000);
         check(bar.calls.get(5).equals("material:411,1"), "dark app theme");
         bar.height = 36;
         bar.layout.onLayoutChange(bar, 0, 0, 320, 36, 0, 0, 320, 48);
         check(bar.calls.get(11).endsWith("36.0,r=18.0"), "resize refreshes bounds");
         bar.regionThrows = true;
         decor.radii[0] = 12;
-        VivoGlass.update(bar, decor, true, 0xff000000);
-        check(!decor.vivoGlass.active, "failed geometry restores fallback");
+        AndroidGlass.update(bar, decor, true, 0xff000000);
+        check(!decor.androidGlass.active, "failed geometry restores fallback");
         bar.regionThrows = false;
         bar.iterationThrows = true;
-        VivoGlass.update(bar, decor, true, 0xff000000);
-        check(!decor.vivoGlass.active && bar.calls.get(bar.calls.size()-1).equals("clear"), "iteration failure rolls back");
+        AndroidGlass.update(bar, decor, true, 0xff000000);
+        check(!decor.androidGlass.active && bar.calls.get(bar.calls.size()-1).equals("clear"), "iteration failure rolls back");
         bar.iterationThrows = false;
-        VivoGlass.update(bar, decor, true, 0xff000000);
-        check(decor.vivoGlass.active, "same-size recovery after a failed preset");
+        AndroidGlass.update(bar, decor, true, 0xff000000);
+        check(decor.androidGlass.active, "same-size recovery after a failed preset");
         bar.attach.onViewDetachedFromWindow(bar);
         bar.attach.onViewAttachedToWindow(bar);
-        check(decor.vivoGlass.active, "reattach retries");
-        VivoGlass.update(bar, decor, false, -1);
-        check(bar.layout == null && bar.attach == null && decor.vivoGlass == null
+        check(decor.androidGlass.active, "reattach retries");
+        AndroidGlass.update(bar, decor, false, -1);
+        check(bar.layout == null && bar.attach == null && decor.androidGlass == null
                 && bar.calls.get(bar.calls.size() - 1).equals("clear"), "recycling drops material and observers");
         System.out.println("VivoMaterialTest passed (" + checks + " checks)");
     }

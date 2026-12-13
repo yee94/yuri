@@ -25,7 +25,7 @@ import {
   type WheelEvent,
 } from 'nsh';
 import { colorScheme } from './appearance-colors';
-import { hasMacGlass, vivoGlassFinish } from './glass-surface';
+import { hasMacGlass, androidGlassFinish } from './glass-surface';
 import type { GestureResponderEvent, JSX, TouchPoint } from 'nsh/types';
 import { Button, Dialog } from 'nsh/base';
 import { windowsCaption } from './windows-caption';
@@ -269,7 +269,7 @@ function mediaViewerGlassSurface(radius: number, variant: 'regular' | 'clear' = 
         borderWidth: 0.75,
         borderColor: 'rgba(255, 255, 255, 0.16)',
         borderTopColor: 'rgba(255, 255, 255, 0.26)',
-        ...vivoGlassFinish(),
+        ...androidGlassFinish(),
       };
 }
 

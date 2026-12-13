@@ -1,5 +1,5 @@
 import { colorScheme, nativeComponent, token, type ViewStyle } from 'nsh';
-import { androidFlatSurface, androidFloatingSurface, vivoGlass } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 
 export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready: Record<never, never> }>('yuri.session.composer.glass', { props: [], events: ['ready'] });
 
@@ -10,7 +10,7 @@ export const nativeAutocompleteSurface: ViewStyle = { glassEffect: 'regular', bo
 /** A separate native plate owns both the material and its opaque Android fallback. */
 export function androidChatComposerSurface(separatePlate = false): ViewStyle {
   const background = token('background'), dark = colorScheme() === 'dark';
-  if (vivoGlass()) {
+  if (androidGlass()) {
     return {
       ...(separatePlate ? { backgroundColor: 'transparent' } : androidFloatingSurface()),
       borderRadius: nativeComposerSurface.borderRadius,

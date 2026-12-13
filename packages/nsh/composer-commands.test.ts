@@ -3,12 +3,13 @@ import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-co
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
-import { androidFlatSurface, androidFloatingSurface, vivoGlass } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 
 const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android' } } }));
 const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
 
 vi.mock('nsh', () => ({
+  host: { params: {} },
   colorScheme: () => appearance.scheme,
   nativeComponent: () => () => null,
   platform: appearance.platform,
@@ -66,7 +67,7 @@ test('each surface owns native Liquid Glass with transparent content contract', 
 });
 
 test('vivo requests a single native plate with opaque fallback and leaves project cards opaque', () => {
-  vivoGlass.set(true);
+  androidGlass.set(true);
   try {
     for (const scheme of ['dark', 'light']) {
       appearance.scheme = scheme;
@@ -81,7 +82,7 @@ test('vivo requests a single native plate with opaque fallback and leaves projec
       expect(androidFloatingSurface('#dedede').backgroundColor).toBe('#dedede');
       expect(androidFlatSurface().backgroundColor).toBe('#232323');
     }
-  } finally { vivoGlass.set(false); appearance.scheme = 'dark'; }
+  } finally { androidGlass.set(false); appearance.scheme = 'dark'; }
 });
 
 test('Android composer stays flat with the mobile Web solid background in both themes', () => {

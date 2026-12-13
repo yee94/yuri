@@ -1,14 +1,14 @@
 import { mount, setColorScheme, signal, Text, View } from 'nsh';
 import { Button, Input } from 'nsh/base';
-import { androidFloatingSurface, vivoGlass } from '../../glass-surface';
+import { androidFloatingSurface, androidGlass } from '../../glass-surface';
 import { androidChatComposerSurface } from '../../composer-surface';
-import { VivoComposerGlass } from '../../vivo-composer-glass';
+import { AndroidComposerGlass } from '../../android-composer-glass';
 import { Icon } from '../../Icon';
 import { NativeComposerAttachmentMenu } from '../../composer-attachment-menu';
 import { createVivoFusion } from '../../vivo-fusion';
 
 const draft = signal(''), expanded = signal(false), dark = signal(true), selected = signal('');
-vivoGlass.set(true);
+androidGlass.set(true);
 setColorScheme('dark');
 mount(() => {
   const fusion = createVivoFusion();
@@ -22,7 +22,7 @@ mount(() => {
   <View class="flex-1" />
   <Text>{selected()}</Text>
   <View class="mb-16 px-3 flex-row items-center gap-2" style={{ ...androidChatComposerSurface(true), height: expanded() ? 132 : 48 }}>
-    <VivoComposerGlass visible />
+    <AndroidComposerGlass visible />
     <NativeComposerAttachmentMenu testID="attach" disabled={false} onSelect={kind => selected.set(kind)} />
     <Input testID="draft" class="flex-1 text-foreground android:placeholder:text-foreground/70" style={{ backgroundColor: 'transparent', borderWidth: 0 }} value={draft()} onChange={e => draft.set(e.value)} placeholder="发消息，按住说话" />
     <Icon name="mic" size={18} />

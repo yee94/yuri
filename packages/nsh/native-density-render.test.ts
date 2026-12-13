@@ -28,7 +28,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
     if (id === './desktop-theme') return {};
-    if (id === './glass-surface') return { vivoGlass: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
+    if (id === './glass-surface') return { androidGlass: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
@@ -53,7 +53,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
-    if (id === './vivo-composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
+    if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
       const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });
@@ -142,7 +142,7 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
 it('vivo tabs track a horizontal drag without navigating until release and cancel cleanly', () => {
   const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
   const onChange = vi.fn();
-  const render = (vivo: boolean) => (NativeTabBar({ vivo, selectedIndex: 0, onChange, onHeight: vi.fn(),
+  const render = (nativeGlass: boolean) => (NativeTabBar({ nativeGlass, selectedIndex: 0, onChange, onHeight: vi.fn(),
     items: Array.from({ length: 4 }, () => ({ title: 'Tab', icon: 'folder', glyph: 'folder' as const })),
   }) as Node).children[0] as Node;
   const track = render(true).props as Record<string, (...args: unknown[]) => unknown>;

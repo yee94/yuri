@@ -1,5 +1,5 @@
 import { colorScheme, effect, host, lifecycle, nativeComponent, platform, reduceMotion, signal } from 'nsh';
-import { vivoGlass } from './glass-surface';
+import { androidGlass } from './glass-surface';
 
 const NativeFusion = nativeComponent<{ dark: boolean; joined: boolean; titleWidth: number }, { unavailable: object }>(
   'yuri.vivo.fusion', { props: ['dark', 'joined', 'titleWidth'], events: ['unavailable'] },
@@ -8,7 +8,7 @@ const NativeFusion = nativeComponent<{ dark: boolean; joined: boolean; titleWidt
 /** A rejected shape only retires this row. Its controls resume their independent native materials. */
 export function createVivoFusion() {
   const rejected = signal(false);
-  const enabled = () => platform.os === 'android' && vivoGlass() && host.params.vivoFusion === true && !reduceMotion() && !rejected();
+  const enabled = () => platform.os === 'android' && androidGlass() && host.params.vivoFusion === true && !reduceMotion() && !rejected();
   const held = signal(false);
   const release = () => held.set(false);
   effect(() => { if (!enabled() || lifecycle() !== 'active') release(); });

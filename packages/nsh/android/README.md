@@ -44,13 +44,17 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
 
-## vivo 应用内玻璃
+## 小米与 vivo 应用内玻璃
+
+`AndroidGlass` 负责同一块底板的挂载、尺寸、主题与解绑。小米、Redmi、POCO 手机仅在 `XiaomiMaterial.supported` 找齐 HyperOS 扩展方法时声明 `host.params.xiaomiGlass`。控件共用 `androidGlass`，液态融合单独检查 `vivoFusion`。小米仅在有尺寸且硬件加速的 View 上使用原生 `setMiGlass`，圆角由 NSH 的 outline 提供。光学槽位参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，亮暗配色和强度为待实测的应用参数。
+
+客户端关闭窗口模糊传递，保留一半主题底色保护文字。调用异常或明确返回 false 时关闭材质和模糊并恢复实底。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序对比原图、应用内配置和开启窗口传递的参考配置，需在真机观察滚动细线、壁纸穿透和切回前台的表现。
 
 `appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）支持原生材质。底栏选中胶囊跟随手指，松手后切换页面。减少动态效果时关闭放大和弹簧动画。
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`scripts/android/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`VivoGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。
 
-`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。深色材质可选调用系统透明度和内沿光照接口，降低底板与边缘亮度。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `VivoComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。深色材质可选调用系统透明度和内沿光照接口，降低底板与边缘亮度。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 ## 布局
 

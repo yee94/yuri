@@ -61,4 +61,14 @@ public class View {
         if (iterationThrows) throw new IllegalStateException("iteration");
     }
     public void clearMaterial() { calls.add("clear"); }
+    public boolean rejectGlass;
+    public float[] optics;
+    public void setPassWindowBlurEnabled(boolean pass) { calls.add("window:" + pass); }
+    public void setMiViewBlurMode(int mode) { calls.add("view:" + mode); }
+    public void setMiBackgroundBlurMode(int mode) { calls.add("background:" + mode); }
+    public void setMiBackgroundBlurRadius(int r) { calls.add("radius:" + r); }
+    public void setMiViewMaterialType(int type) { calls.add("type:" + type); }
+    public void setMiGlassSdfMaxSize(float w, float h) { calls.add("size:" + w + "," + h); }
+    public void setMiGlassBlurRadius(int small, int big) { calls.add("blur:" + small + "," + big); }
+    public boolean setMiGlass(float[] params) { optics = params; return !rejectGlass; }
 }

@@ -8,7 +8,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
-import { androidFlatSurface, androidFloatingSurface, vivoGlass } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
@@ -213,7 +213,7 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const pattern = computed(() => searchPattern(input())), timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
   const markColor = computed(() => { const hex = nativeAppearance.current()?.webTheme?.[colorScheme()]?.colors.primary.base?.match(/^#([\da-f]{6})$/i)?.[1]; return hex ? `#${hex}47` : String(token('accent')); });
   const marked = (v: string) => searchMarks(v, pattern(), markColor());
-  const glass = () => platform.os === 'android' && vivoGlass();
+  const glass = () => platform.os === 'android' && androidGlass();
   const fusion = createVivoFusion();
   const material = computed(() => fusion.enabled() ? undefined : glass() ? androidFloatingSurface() : platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
   const selectedAction = computed(() => glass() ? { ...androidFloatingSurface(token('accent')) } : undefined);

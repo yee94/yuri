@@ -1,7 +1,7 @@
 import { colorScheme, computed, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, androidGlass } from './glass-surface';
 import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
@@ -41,7 +41,7 @@ export const OuterHeaderAction = (props: Pick<ButtonProps, 'testID' | 'accessibi
   <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress} class={`${headerActionClass} disabled:opacity-40`} style={{ ...headerActionFrame, ...headerActionStyle(), ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')}>{props.children}</Button>;
 
 export const OuterHeaderAddMenu = (props: { menu: HeaderMenu }) => {
-  const lightGlass = () => platform.os === 'android' && vivoGlass() && colorScheme() === 'light';
+  const lightGlass = () => platform.os === 'android' && androidGlass() && colorScheme() === 'light';
   return <OuterHeaderMenu menu={props.menu} align="end" triggerClass={`${headerActionClass} focus-visible:ring-2 focus-visible:ring-ring`} triggerStyle={{ ...headerActionFrame, ...headerActionStyle(!lightGlass()), opacity: props.menu.active ? 1 : .4 }}
     renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={lightGlass() ? token('foreground') : token('background')} /></View>} />;
 };

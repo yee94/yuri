@@ -13,7 +13,7 @@ import { t } from './i18n';
 import { deviceAppearance, loadDeviceAppearance } from './device-appearance';
 import type { TextViewStyles } from 'nsh/base';
 import { nativeLayoutDensity } from './native-density';
-import { vivoGlass } from './glass-surface';
+import { androidGlass } from './glass-surface';
 import { sameRuntimeScope } from './runtime-scope';
 import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './native-font-projection';
 
@@ -133,7 +133,7 @@ export function NativeAppearanceSync() {
     ...readers(request),
     reset: async scope => {
       const reply = await native<{ revision: number; vivoTabs?: boolean }>('appearance.reset', { hostID: scope?.hostID ?? null });
-      vivoGlass.set(platform.os === 'android' && reply.vivoTabs === true);
+      androidGlass.set(platform.os === 'android' && (reply.vivoTabs === true || host.params.xiaomiGlass === true));
       return reply.revision;
     },
     apply: (scope, revision, a) => native('appearance.apply', { hostID: scope.hostID, revision, mode: a.mode, cssVars: a.cssVars, fonts: a.fonts }),

@@ -3,8 +3,8 @@ import { Button } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
-import { vivoGlass } from './glass-surface';
-import { VivoComposerGlass } from './vivo-composer-glass';
+import { androidGlass } from './glass-surface';
+import { AndroidComposerGlass } from './android-composer-glass';
 import { nativeDensity } from './appearance';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
@@ -121,11 +121,11 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   const scrim = () => { const total = height() + 16, rgb = String(token('background')).slice(0, 7), at = (o: number) => `${Math.min(100, o / total * 100).toFixed(2)}%`; return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}99 ${at(16)}, ${rgb}e6 ${at(40)}, ${rgb}e6 100%)`; };
   const outer = () => nativeDensity().chat.composerOuter;
   return <View testID="chat-composer-chrome" class={fullscreen() ? 'bg-background' : undefined} accessibilityElementsHidden={props.covered} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: props.fullscreenTop, zIndex: fullscreen() ? 1 : undefined, opacity: props.covered ? 0 : undefined, pointerEvents: props.covered ? 'none' : fullscreen() ? 'auto' : 'box-none' }} onLayout={({ bounds }) => { if (!fullscreen() && bounds.size.height > 0) { height.set(bounds.size.height); props.onHeight?.(bounds.size.height); } }}>
-    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && vivoGlass() ? undefined : scrim() }} />
+    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && androidGlass() ? undefined : scrim() }} />
     <View class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ ...outer(), ...(fullscreen() ? { paddingLeft: outer().paddingHorizontal + safeArea().left, paddingRight: outer().paddingHorizontal + safeArea().right } : {}), paddingBottom: props.bottomPadding, pointerEvents: 'box-none' }}>
       <View testID="chat-composer-accessories" class="flex-col" accessibilityElementsHidden={fullscreen() || dockOpacity() < 1} style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>{props.accessories}</View>
       <View ref={n => { slot = n; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>
-        <VivoComposerGlass visible={props.active !== false && !fullscreen() && !props.covered && !props.voiceHeld} />
+        <AndroidComposerGlass visible={props.active !== false && !fullscreen() && !props.covered && !props.voiceHeld} />
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()} class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>{props.children}</View>
         <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()} style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>
           {props.compact}

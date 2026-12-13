@@ -4,29 +4,31 @@ import android.graphics.Color;
 import android.view.View;
 
 /** Bound only to opted-in decorations. Never sample content or call the OEM API during draw. */
-final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+final class AndroidGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
     private final Decor decor;
     private boolean dark;
     private int width, height;
     private float radius;
     boolean active;
 
-    private VivoGlass(Decor decor) { this.decor = decor; }
+    final boolean xiaomi;
+    private AndroidGlass(Decor decor, boolean xiaomi) { this.decor = decor; this.xiaomi = xiaomi; }
 
     static void update(View view, Decor decor, boolean requested, int background) {
-        VivoGlass glass = decor.vivoGlass;
+        AndroidGlass glass = decor.androidGlass;
         if (!requested) {
             if (glass != null) {
                 view.removeOnLayoutChangeListener(glass);
                 view.removeOnAttachStateChangeListener(glass);
                 glass.reset(view);
-                decor.vivoGlass = null;
+                decor.androidGlass = null;
             }
             return;
         }
         if (glass == null) {
-            if (!VivoMaterial.supported()) return;
-            decor.vivoGlass = glass = new VivoGlass(decor);
+            boolean xiaomi = XiaomiMaterial.supported(view);
+            if (!xiaomi && !VivoMaterial.supported()) return;
+            decor.androidGlass = glass = new AndroidGlass(decor, xiaomi);
             view.addOnLayoutChangeListener(glass);
             view.addOnAttachStateChangeListener(glass);
         }
@@ -44,7 +46,7 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
         width = height = 0;
         if (active) {
             active = false;
-            VivoMaterial.clear(view);
+            if (xiaomi) XiaomiMaterial.clear(view); else VivoMaterial.clear(view);
             view.invalidate();
         }
     }
@@ -57,7 +59,8 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
         }
         float r = Math.min(decor.radii[0], Math.min(w, h) / 2f);
         if (width == w && height == h && radius == r) return;
-        boolean applied = VivoMaterial.apply(view, dark, r);
+        if (xiaomi && (!(r > 0) || !XiaomiMaterial.supported(view))) { reset(view); return; }
+        boolean applied = xiaomi ? XiaomiMaterial.apply(view, dark, r) : VivoMaterial.apply(view, dark, r);
         width = applied ? w : 0;
         height = applied ? h : 0;
         radius = r;

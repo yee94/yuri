@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { vivoGlass } from './glass-surface';
+import { androidGlass } from './glass-surface';
 import { lifecycle, platform, reduceMotion, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -20,7 +20,7 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const disc = () => androidExpanded() || androidCompact() ? 24 * nativeControlScale : props.filledWhenDisabled ? Math.max(26, geometry().disc) : geometry().disc;
   const hitSlop = () => androidExpanded() ? { top: 2, bottom: 2, right: 5 } : androidCompact() ? { top: 4, bottom: 4, right: 5 } : props.filledWhenDisabled ? { left: 3, right: 5 } : geometry().hitSlop;
   const sendClass = () => `size-8 rounded-full items-center justify-center ${mobilePressClass('icon')}`;
-  const discClass = () => `size-6 rounded-full bg-foreground items-center justify-center${platform.os === 'android' && vivoGlass() ? ' glass' : ''}`;
+  const discClass = () => `size-6 rounded-full bg-foreground items-center justify-center${platform.os === 'android' && androidGlass() ? ' glass' : ''}`;
   const buttons = <If when={props.dictation ? props.hasContent || showStop() || showLoading() : !androidCompact() || !props.disabled || showLoading() || props.canAbort} else={props.dictation ? <View style={target()} /> : undefined}>
     <If when={showStop()} else={<Button testID={id('send')} class={showLoading() ? sendClass() : `${sendClass()} ${filledWhenDisabled() ? 'disabled:opacity-50' : 'disabled:opacity-40'}`} style={target()} hitSlop={hitSlop()} disabled={props.disabled || props.inFlight} onPress={() => { if (!props.disabled && !props.inFlight) { chatPressFeedback(); props.onPress(); } }} accessibilityLabel={t(showLoading() ? 'chat.chatInput.actions.sendingMessageAria' : 'chat.chatInput.actions.sendMessageAria')}>
       <If when={filledWhenDisabled() || !props.disabled || showLoading()} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>

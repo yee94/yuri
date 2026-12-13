@@ -17,7 +17,7 @@ import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDe
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
-import { observeAndroidGlassMotion, vivoGlass } from './glass-surface';
+import { observeAndroidGlassMotion, androidGlass } from './glass-surface';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
 import { createNativeGuiAppsSource } from './gui-apps-native';
 import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
@@ -126,7 +126,7 @@ function Home(props: { guiApps?: GuiAppsController }) {
     <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} /></If>
     <If when={homeSurface().phase === 'connected'}><HomeReveal>
       <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-      <NativeTabBar testID="main-tabs" vivo={vivoGlass()} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
+      <NativeTabBar testID="main-tabs" nativeGlass={androidGlass()} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
         avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
         trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
         items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />
