@@ -1,6 +1,6 @@
 import { mobilePressClass } from './mobile-press-motion';
 import { unique } from 'radashi';
-import { cleanup, computed, effect, host, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, host, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Canvas, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
 import { Button, Editor, Input, type EditorProps, type EditorRef } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
@@ -20,7 +20,7 @@ import { ResourceSVGImage } from './resource-svg';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { NativeContentImage } from './native-image-preview';
 import { createNativeMediaSaver } from './native-media-save';
-import { mediaSaveProgressRingSvgDataUri, parseResourceProgressEvent } from './native-media-save-core';
+import { parseResourceProgressEvent } from './native-media-save-core';
 import { Icon } from './Icon';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
@@ -437,11 +437,25 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
       <If when={blockingReadError()}><NativeFilePreviewUnavailable error testID="resource-preview-read-error" message={sheetClose ? t('mobile.files.error.readUnavailable') : state.error()} retry={sheetClose ? () => { void load(); } : undefined} /></If>
       {previewUnavailable() ? <View class={sheetClose ? 'flex-1 items-center justify-center px-6' : ''}>
         <If when={transfer() !== undefined} else={<Text testID="resource-preview-unavailable" class="text-muted-foreground">{t(sheetClose ? 'filesView.binary.description' : 'mobile.files.error.readUnavailable')}</Text>}>
-          <View testID="resource-binary-progress" class="items-center gap-2">
+          <View testID="resource-binary-progress" class="w-full items-center gap-2">
             <View class={transfer() === null && !reduceMotion() ? 'animate-spin' : undefined}>
-              <Image accessible={false} fadeDuration={0} style={{ width: 36, height: 36 }} src={mediaSaveProgressRingSvgDataUri(transfer() ?? null, token('foreground'), 36)} />
+              <Canvas accessible={false} style={{ width: 36, height: 36 }} draw={cx => {
+                const percent = transfer() ?? 25, start = -Math.PI / 2;
+                cx.strokeStyle = token('foreground');
+                cx.lineWidth = 3.75;
+                cx.lineCap = 'round';
+                cx.globalAlpha = 0.25;
+                cx.beginPath();
+                cx.arc(18, 18, 13.5, 0, 2 * Math.PI);
+                cx.stroke();
+                cx.globalAlpha = 1;
+                if (percent === 0) return;
+                cx.beginPath();
+                cx.arc(18, 18, 13.5, start, start + 2 * Math.PI * percent / 100);
+                cx.stroke();
+              }} />
             </View>
-            <Text class="text-foreground">{transfer() == null ? t('filesView.state.loading') : `${transfer()}%`}</Text>
+            <Text class="w-full text-center text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{transfer() == null ? t('filesView.state.loading') : `${transfer()}%`}</Text>
           </View>
         </If>
       </View> : null}

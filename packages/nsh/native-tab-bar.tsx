@@ -98,7 +98,7 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
       <If when={showPlate()}><View accessible={false} style={{ position: 'absolute', pointerEvents: 'none', top: bar.padding, left: bar.padding + props.selectedIndex * slotWidth(), width: slotWidth(), height: bar.tabHeight, borderRadius: bar.tabHeight / 2, backgroundColor: token('accent') }} /></If>
       {props.items.map((item, index) => {
         const highlighted = () => props.selectedIndex === index;
-        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor(), highlighted() ? selectedColor() : undefined)) : undefined);
+        const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
         return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
           style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
           activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}

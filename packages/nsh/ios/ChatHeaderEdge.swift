@@ -1,23 +1,10 @@
 import UIKit
 import NativeShell
 
-/// Owns the centered title capsule and the page-background fade under the transparent navigation bar.
-/// The transcript hides UIKit's scroll edge effect so the page owns a single gradual blur.
+/// The bar stays clear. UIKit diffuses the scrolling content behind its controls.
 @MainActor enum NativeChatHeaderEdge {
     static func install(on surface: NshAppView) {
         surface.register(component: "yuri.chat.headerEdge") { ChatHeaderEdgeOwner(context: $0) }
-    }
-}
-
-/// The fade follows the navigation bar's collapse (`ChatHeaderCollapse`), so Web's header-owned fade goes with the header.
-@MainActor enum NativeChatHeaderFade {
-    private static let fades = NSMapTable<UINavigationBar, UIView>.weakToWeakObjects()
-    static func register(_ fade: UIView, for bar: UINavigationBar) { fades.setObject(fade, forKey: bar) }
-    /// Call inside the animation block that moves the bar.
-    static func mirror(bar: UINavigationBar, progress: CGFloat) {
-        guard let fade = fades.object(forKey: bar) else { return }
-        fade.transform = CGAffineTransform(translationX: 0, y: -(bar.bounds.height + 32) * progress)
-        fade.alpha = 1 - progress
     }
 }
 
@@ -27,65 +14,10 @@ import NativeShell
     override func layoutSubviews() { super.layoutSubviews(); changed?() }
 }
 
-@MainActor private final class HeaderGradientView: UIView {
-    override class var layerClass: AnyClass { CAGradientLayer.self }
-}
-
-@MainActor private final class HeaderEdgeFadeView: UIView {
-    private let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    private let blurMask = HeaderGradientView()
-    private let tint = HeaderGradientView()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        addSubview(blur)
-        addSubview(tint)
-        NotificationCenter.default.addObserver(self, selector: #selector(updateTransparency),
-            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
-        updateTransparency()
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func updateTransparency() {
-        blur.isHidden = UIAccessibility.isReduceTransparencyEnabled
-    }
-
-    func update(color: UIColor, hold: CGFloat) {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        defer { CATransaction.commit() }
-        tint.frame = bounds
-        let locations: [NSNumber] = [0, NSNumber(value: Double(hold / bounds.height)), 1]
-        let gradient = tint.layer as! CAGradientLayer
-        gradient.colors = [color.cgColor, color.cgColor, color.withAlphaComponent(0).cgColor]
-        gradient.locations = locations
-        // Keep text diffused behind the controls, then soften the transition into the transcript.
-        let blurHeight = bounds.height + 10
-        let blurHold = hold + (bounds.height - hold) * 0.65
-        let blurStops: [NSNumber] = [0, NSNumber(value: Double(blurHold / blurHeight)), 1]
-        let mask = blurMask.layer as! CAGradientLayer
-        let size = CGSize(width: bounds.width, height: blurHeight)
-        guard blur.bounds.size != size || mask.locations != blurStops else { return }
-        blur.frame = CGRect(origin: .zero, size: size)
-        blurMask.frame = blur.bounds
-        mask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        mask.locations = blurStops
-        // UIKit copies the mask internally. Reapply it after changing its geometry.
-        blur.mask = blurMask
-    }
-}
-
 @MainActor private final class ChatHeaderEdgeOwner: NSObject, NshComponent {
-    /// Points over which the page background fades out below the navigation bar.
-    private static let fadeLength: CGFloat = 28
-    /// Web `--yuri-mobile-header-fade`: the background at 85%, not opaque.
-    private static let fadeOpacity: CGFloat = 0.85
     private static let transcriptID = "transcript"
-    private static let hiddenEdgeScrollIDs: Set<String> = [transcriptID, "new-session-scroll"]
     private let anchor = HeaderEdgeAnchorView(frame: .zero)
-    private let fade = HeaderEdgeFadeView(frame: .zero)
+    private var edgeInteraction: UIInteraction?
     private let context: NshComponentContext
     private let titleButton = UIButton(type: .system)
     private let title = UILabel()
@@ -94,7 +26,6 @@ import NativeShell
     private let contextFill = CAShapeLayer()
     private var titleWidth: CGFloat = 0
     var view: UIView { anchor }
-    private var color = ""
     /// Assistant chats draw Web's own taller header scrim, so only the scroll-edge effect is switched off there.
     private var showsFade = true
 
@@ -157,8 +88,14 @@ import NativeShell
 
     func setProp(_ name: String, _ value: Any?) {
         switch name {
-        case "color": color = value as? String ?? ""; apply()
-        case "fade": showsFade = value as? Bool ?? true; apply()
+        case "scrollReady":
+            // The list ref may arrive before the native mount transaction has finished.
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        case "fade":
+            showsFade = value as? Bool ?? true
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
         case "title": title.text = value as? String; titleButton.accessibilityLabel = title.text; apply()
         case "titleColor": title.textColor = themeColor(value as? String ?? "") ?? .label
         case "subtitle":
@@ -204,10 +141,11 @@ import NativeShell
         }
         guard anchor.window != nil, let owner, let root = owner.viewIfLoaded,
               let navigation = owner.navigationController, navigation.topViewController === owner else {
-            fade.removeFromSuperview(); titleButton.removeFromSuperview(); return
+            detachEdge(); titleButton.removeFromSuperview(); return
         }
-        hideScrollEdgeEffect(in: root, inside: false, isTranscript: false)
         let bar = navigation.navigationBar
+        if showsFade { keepTransparent(owner.navigationItem) }
+        configureEdge(in: root, bar: bar)
         let menuItem = owner.navigationItem.rightBarButtonItem
         if #available(iOS 26, *), let menuItem, !menuItem.hidesSharedBackground {
             // The MenuButton supplies its own circular glass; the shared background would stack a second circle.
@@ -226,30 +164,6 @@ import NativeShell
         } else {
             titleButton.removeFromSuperview()
         }
-        guard showsFade else { fade.removeFromSuperview(); return }
-        keepTransparent(owner.navigationItem)
-        let solid = root.safeAreaInsets.top
-        guard solid > 0, root.bounds.width > 0 else { fade.removeFromSuperview(); return }
-        let safeTop = root.window?.safeAreaInsets.top ?? 0
-        let total: CGFloat, hold: CGFloat
-        if #available(iOS 26, *), titleButton.superview === bar {
-            // Keep the status bar shaded, then expose the transcript at the glass controls' lower edge.
-            total = solid
-            hold = min(safeTop, max(0, solid - bar.bounds.height))
-        } else {
-            total = solid + Self.fadeLength
-            hold = min(total, safeTop + total * 0.35)
-        }
-        let base = (themeColor(color) ?? .systemBackground).withAlphaComponent(Self.fadeOpacity)
-        // Keep the bar controls above the scrim. The collapse moves both together.
-        if fade.superview !== root { fade.transform = bar.transform; fade.alpha = bar.alpha; root.addSubview(fade) }
-        else if root.subviews.last !== fade { root.bringSubviewToFront(fade) }
-        NativeChatHeaderFade.register(fade, for: bar)
-        let identity = fade.transform
-        fade.transform = .identity
-        fade.frame = CGRect(x: 0, y: 0, width: root.bounds.width, height: total)
-        fade.transform = identity
-        fade.update(color: base, hold: hold)
     }
 
     // Keep overrides local to this page, including compact scroll-edge transitions.
@@ -265,22 +179,39 @@ import NativeShell
         }
     }
 
-    /// Only the transcript list and new-session scroll: sheets and other scroll views keep the system look.
-    private func hideScrollEdgeEffect(in view: UIView, inside: Bool, isTranscript: Bool) {
-        let nowTranscript = isTranscript || view.accessibilityIdentifier == Self.transcriptID
-        let inside = inside || nowTranscript || view.accessibilityIdentifier.map({ Self.hiddenEdgeScrollIDs.contains($0) }) == true
-        if inside, let scroll = view as? UIScrollView {
-            if nowTranscript {
-                // A tap anywhere on the header (the bar's glass button capsule included) otherwise starts UIKit's animated
-                // "scroll to top", which the chat must never do: its history is read from the bottom.
-                scroll.scrollsToTop = false
-            }
-            if #available(iOS 26.0, *) {
-                // A list laid out upside down puts its visual top on the scroll view's bottom edge.
-                let flipped = scroll.transform.d < 0 || scroll.layer.affineTransform().d < 0
-                if flipped { scroll.bottomEdgeEffect.isHidden = true } else { scroll.topEdgeEffect.isHidden = true }
-            }
+    private func detachEdge() {
+        if let edgeInteraction { edgeInteraction.view?.removeInteraction(edgeInteraction) }
+        edgeInteraction = nil
+    }
+
+    // Stop at the outer scroll view. Code blocks and sheets own their own edges.
+    private func pageScroll(in view: UIView, target: String? = nil) -> (UIScrollView, String)? {
+        let id = view.accessibilityIdentifier
+        let target = target ?? (id == Self.transcriptID || id == "new-session-scroll" ? id : nil)
+        if let target, let scroll = view as? UIScrollView { return (scroll, target) }
+        for child in view.subviews {
+            if let scroll = pageScroll(in: child, target: target) { return scroll }
         }
-        for child in view.subviews { hideScrollEdgeEffect(in: child, inside: inside, isTranscript: nowTranscript) }
+        return nil
+    }
+
+    private func configureEdge(in root: UIView, bar: UINavigationBar) {
+        guard let (scroll, id) = pageScroll(in: root) else { detachEdge(); return }
+        // A tap anywhere on the header (the bar's glass button capsule included) otherwise starts UIKit's animated
+        // "scroll to top", which the chat must never do: its history is read from the bottom.
+        if id == Self.transcriptID { scroll.scrollsToTop = false }
+        guard #available(iOS 26, *) else { return }
+        // A list laid out upside down puts its visual top on the scroll view's bottom edge.
+        let flipped = scroll.transform.d < 0 || scroll.layer.affineTransform().d < 0
+        let effect = flipped ? scroll.bottomEdgeEffect : scroll.topEdgeEffect
+        if effect.style != .soft { effect.style = .soft }
+        if effect.isHidden == showsFade { effect.isHidden = !showsFade }
+        guard showsFade else { detachEdge(); return }
+        let interaction = edgeInteraction as? UIScrollEdgeElementContainerInteraction ?? UIScrollEdgeElementContainerInteraction()
+        if interaction.scrollView !== scroll { interaction.scrollView = scroll }
+        let edge: UIRectEdge = flipped ? .bottom : .top
+        if interaction.edge != edge { interaction.edge = edge }
+        if interaction.view !== bar { bar.addInteraction(interaction) }
+        edgeInteraction = interaction
     }
 }

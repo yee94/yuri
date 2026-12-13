@@ -250,10 +250,9 @@ export function mountAssistantAvatarRenderer(doc: Document, uid: string, recipe:
 const path = (points: Point[]) => points.length ? `M${points.map(([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`).join('L')}Z` : '';
 
 /** Pure export: works in server/SSR as well as browser/native PNG generation. */
-export function assistantAvatarSvg(seed: string | undefined, eyeColor?: AvatarEyeColor, bodyColor?: string): string {
+export function assistantAvatarSvg(seed: string | undefined, eyeColor?: AvatarEyeColor): string {
   const recipe = resolveAssistantAvatar(seed);
   const model = assistantAvatarStillModel(recipe, eyeColor), board = assistantAvatarArtboard(recipe);
-  if (bodyColor && /^#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(bodyColor)) model.inkPaint = bodyColor;
   const start = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="${board.viewBox}">`;
   if (model.mode === 'sphere') return `${start}<path d="${model.bodyD}" fill="${model.inkPaint}" fill-rule="evenodd"/>${model.eyesD ? `<path d="${model.eyesD}" fill="${model.spotPaint}"/>` : ''}</svg>`;
   const eyes = model.eyesPts.map(path).join('');
