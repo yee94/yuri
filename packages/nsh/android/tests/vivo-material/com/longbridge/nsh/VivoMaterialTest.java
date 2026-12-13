@@ -8,8 +8,9 @@ import android.view.Choreographer;
 final class Box extends View {
     GlassMotion glassMotion;
     int pointerEvents;
-    Box first;
-    View getChildAt(int index) { return index == 0 ? first : null; }
+    Box first, last;
+    int getChildCount() { return last == null ? 1 : 6; }
+    View getChildAt(int index) { return index == 0 ? first : index == 5 ? last : null; }
 }
 
 final class Decor {
@@ -177,8 +178,63 @@ public final class VivoMaterialTest {
         header.width++;
         AndroidGlass.update(header, toolbar, true, 0, 10);
         check(!toolbar.androidGlass.hasHeaderBlur() && header.calls.get(header.calls.size() - 1).equals("clear"), "toolbar failure restores fallback");
-        for (int interval : new int[]{8, 11, 16}) checkMotion(interval);
+        for (int interval : new int[]{8, 11, 16}) {
+            checkMotion(interval);
+            checkSlider(interval);
+        }
         System.out.println("VivoMaterialTest passed (" + checks + " checks)");
+    }
+
+    private static void checkSlider(int interval) {
+        Box bar = new Box(), plate = bar.first = new Box(), lens = bar.last = new Box();
+        bar.width = 480; bar.height = 96; bar.attached = true;
+        for (Box child : new Box[]{plate, lens}) {
+            child.parent = bar; child.pointerEvents = 1; child.attached = true;
+            child.width = 116; child.height = 80; child.left = 8;
+        }
+        Decor decor = new Decor();
+        AndroidGlass.update(bar, decor, true, -1, 6);
+        GlassMotion motion = bar.glassMotion;
+        Choreographer frames = Choreographer.getInstance();
+        check(lens.calls.isEmpty(), "idle tabs allocate no active lens");
+        motion.touch(new MotionEvent(0, 66, 1, 100));
+        frames.step(130);
+        check(lens.lens == 24 && plate.opacity == .5f && lens.sx > 1 && lens.sy > lens.sx, "independent lens enters above the fading block");
+        for (int t = 130 + interval; t < 900; t += interval) frames.step(t);
+        check(Math.abs(lens.sx - 1.32f) < .0001 && Math.abs(lens.sy - 1.35f) < .0001 && plate.opacity == 0 && bar.sx == 1.03f, "slider and shell have independent scales");
+        check(lens.lens == 48 && lens.dispersion == 1 && lens.calls.contains("glass:32.0,38.0") && frames.pending == null, "held optics settle and sleep");
+        int calls = lens.calls.size();
+        for (int t = 901; t <= 1400; t++) {
+            motion.touch(new MotionEvent(2, 66 + (t - 900) % 300, 1, t));
+            if (t % interval == 0) frames.step(t);
+        }
+        frames.step(1401);
+        check(lens.calls.size() == calls && lens.tx == 200 && plate.tx == lens.tx, "500 moves translate both layers without rebinding or recomputing optics");
+        check(lens.sx > 1.32f && lens.sy < 1.35f, "horizontal speed stretches and compresses the lens");
+        motion.touch(new MotionEvent(1, 266, 1, 1410));
+        check(android.view.VelocityTracker.active == 0, "release recycles the velocity tracker immediately");
+        plate.left = lens.left = 240;
+        frames.step(1430);
+        check(lens.lens == 24 && lens.tx == plate.tx && lens.tx < 0, "halfway through refraction fade the slot update preserves position");
+        frames.step(1450);
+        check(lens.lens == 0 && plate.opacity == 0, "40 ms refraction ends before block returns");
+        frames.step(1590);
+        check(plate.opacity == .5f, "80 ms delay and 200 ms restoration");
+        frames.step(1690);
+        check(plate.opacity == 1 && lens.calls.get(lens.calls.size()-1).equals("clear"), "retire optics as soon as block is opaque");
+        for (int t = 1690 + interval; t < 2600; t += interval) frames.step(t);
+        check(plate.sx == 1 && plate.sy == 1 && lens.tx == 0 && frames.pending == null, "release clamps and sleeps");
+        motion.touch(new MotionEvent(0, 298, 1, 2700));
+        frames.step(2790);
+        motion.reset();
+        check(plate.opacity == 1 && lens.sx == 1 && frames.pending == null, "focus loss restores both layers");
+        lens.rejectLens = true;
+        motion.touch(new MotionEvent(0, 298, 1, 3000));
+        motion.touch(new MotionEvent(2, 66, 1, 3100));
+        frames.step(3110);
+        check(plate.opacity == 1 && plate.tx == -232 && decor.androidGlass.active && lens.calls.get(lens.calls.size()-1).equals("clear"), "partial lens failure preserves shell and drag");
+        check(android.view.VelocityTracker.active == 0, "failure and focus loss recycle trackers");
+        bar.attach.onViewDetachedFromWindow(bar);
     }
 
     private static void checkMotion(int interval) {

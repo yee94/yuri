@@ -7,9 +7,6 @@ import java.lang.reflect.Method;
 
 /** OriginUI VToolbar's content-only gradient blur, without a solid mask or a glass rim. */
 final class OriginHeader {
-    private static final Method customize = VivoMaterial.optional("setMaterialCustomized",
-            float.class, float.class, int.class, float.class, int.class, int.class, float.class, int.class,
-            int.class, float.class, int.class, float.class, int.class);
     private static final Method gradient = VivoMaterial.optional("setMaterialGradientAdd", Bundle.class);
     private static final Bundle stops = stops();
 
@@ -29,11 +26,11 @@ final class OriginHeader {
     }
 
     static boolean apply(View view, Method material, Method region) {
-        if (customize == null || gradient == null) return false;
+        if (VivoMaterial.customize == null || gradient == null) return false;
         try {
             if (Boolean.TRUE.equals(material.invoke(view, 0, 1)) && !Boolean.FALSE.equals(region.invoke(view,
                     new RectF(0, 0, view.getWidth(), view.getHeight()), 0f))) {
-                customize.invoke(view, .05f, .4f, 0, 0f, 0, 0, 0f, 0, 0, 0f, 0, 1f, 0);
+                VivoMaterial.customize.invoke(view, .05f, .4f, 0, 0f, 0, 0, 0f, 0, 0, 0f, 0, 1f, 0);
                 gradient.invoke(view, stops);
                 return true;
             }
