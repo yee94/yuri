@@ -74,6 +74,9 @@ function textViews(file: string) {
       task: () => ({ execution: { prompt: 'task `inline`\n```ts\nconst task = 1\n```' } }),
       exec: () => ({ prompt: 'task `inline`\n```ts\nconst task = 1\n```' }),
       prefix: () => 'tool-shell-inspector',
+      formatted: () => '{"status":"ok"}', full: () => true, body: () => 'Result `inline`',
+      color: () => nativeAppearance.current()?.cssVars.light.foreground,
+      style: () => ({ ...nativeChatTextStyle('assistant'), color: nativeAppearance.current()?.cssVars.light.foreground }),
       turn: () => ({ question: 'Question `inline`', quotes: [], answer: 'BTW `inline`\n```ts\nconst btw = 1\n```' }), nativeBtwQuestion,
        props: { target: { kind: 'session', id: 's', directory: '/work' }, card: { summary: 'summary `inline`', error: {} }, job: { id: 'job-fixture', status: 'failed' },
         parsed: { cleanBody: '{"status":"ok"}', rawOutput: 'raw `output`', isJson: true }, command: 'echo ok', codeLanguage: 'bash', current: () => true,
@@ -127,7 +130,7 @@ const stableProps = (props: Record<string, unknown>) => JSON.parse(JSON.stringif
 it('discovers every production TextView, including import aliases, and explicitly accounts for all code and literal consumers', () => {
   expect(Object.fromEntries(consumers.map(({ file, renders }) => [file, renders.length]))).toEqual({
     'application.tsx': 1, 'chat-btw.tsx': 2, 'desktop-btw.tsx': 2, 'desktop-prompt-navigator.tsx': 2,
-    'desktop-schedules.tsx': 1, 'desktop-workbench.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1,
+    'desktop-schedules.tsx': 1, 'desktop-workbench.tsx': 1, 'resources.tsx': 1, 'schedules.tsx': 1, 'schedules-run-view.tsx': 2,
     'search-output-inspector.tsx': 1, 'settings-archive.tsx': 2, 'settings-collections.tsx': 1,
     'settings-plugin-runtime.tsx': 1, 'settings-skill-files.tsx': 1, 'setup-tour.tsx': 1,
     'transcript-body.tsx': 6, 'transcript-tools.tsx': 3, 'message-text.tsx': 3, 'message-mermaid.tsx': 1,
@@ -154,6 +157,10 @@ it.each([50, 100, 200])('every actual code TextView uses %i%% code size while pr
       if (file === 'resources.tsx') {
         expect(styles.tableScroll, file).toEqual(nativeMarkdownTableStyles().tableScroll);
         expect(props.style, file).toBeUndefined();
+      } else if (file === 'schedules-run-view.tsx' && !props.document) {
+        expect(styles).toEqual(nativeTranscriptMarkdownStyles('assistant'));
+      } else if (['schedules-run-view.tsx', 'desktop-schedules.tsx', 'settings-collections.tsx', 'settings-skill-files.tsx'].includes(file)) {
+        expect(styles).toEqual({ ...nativeCodeTextViewStyles(), root: { color: nativeAppearance.current()?.cssVars.light.foreground } });
       } else if (rawInspectorFiles.has(file)) {
         expect(Object.keys(styles), file).toEqual(['codeBlockCode']);
       } else if (!['chat-btw.tsx', 'desktop-btw.tsx', 'transcript-body.tsx', 'transcript-tools.tsx'].includes(file)) {

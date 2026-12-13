@@ -441,11 +441,12 @@ function windowsGlassFill(surface: keyof typeof windowsGlassOpacity, state: 'res
 /**
  * Native macOS 26 Liquid Glass (`NSGlassEffectView`) floating popover surface,
  * with graceful frosted vibrancy fallback on older macOS and Windows.
- * Dark mode uses borderless `regular` glass; Light mode matches Apple Notes' pure luminous white
- * `clear` glass with a whisper-thin rim and clean ambient lift (avoiding muddy grey scrims).
+ * The panel can span both images and text. Paint a contrast layer above the
+ * glass, independent of the system tint AppKit applies behind the panel.
  */
 export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
-  const dark = desktopScheme() === 'dark';
+  const palette = desktopPalette();
+  const dark = palette.dark;
   return platform.os === 'android'
     ? { borderRadius: radius }
     : hasMacGlass()
@@ -453,10 +454,9 @@ export function desktopGlassPopoverStyle(radius = 16): ViewStyle {
           borderRadius: radius,
           borderCurve: 'continuous' as const,
           borderWidth: dark ? 0 : 0.5,
-          ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
-          backgroundColor: 'transparent',
-          glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
+          ...(!dark ? { borderColor: desktopColorWithAlpha(palette.foreground, 0.12) } : {}),
+          backgroundColor: desktopColorWithAlpha(palette.background, dark ? 0.68 : 0.82),
+          glassEffect: 'clear',
           backdropFilter: 'blur(28px) saturate(1.5)',
           boxShadow: dark
             ? '0 18px 44px rgba(0, 0, 0, 0.36), 0 2px 10px rgba(0, 0, 0, 0.18)'
@@ -548,8 +548,7 @@ export function desktopGlassPillStyle(radius = 999): ViewStyle {
           borderWidth: dark ? 0 : 0.5,
           ...(!dark ? { borderColor: 'rgba(0, 0, 0, 0.055)' } : {}),
           backgroundColor: 'transparent',
-          glassEffect: dark ? 'regular' : 'clear',
-          ...(!dark ? { glassTintColor: 'rgba(255, 255, 255, 0.74)' } : {}),
+          glassEffect: 'regular',
           backdropFilter: 'blur(22px) saturate(1.5)',
           boxShadow: dark
             ? '0 10px 28px rgba(0, 0, 0, 0.30), 0 1px 4px rgba(0, 0, 0, 0.16)'
@@ -686,8 +685,7 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
 
 /**
  * Floating inset macOS 26 Liquid Glass sidebar card (`NSGlassEffectView`),
- * matching Apple Notes: airy bright `#F9F9F9` floating surface over the unified white canvas
- * with soft ambient shadow in Light Mode, and borderless dark `regular` glass in Dark Mode.
+ * with a subtle tint and contact shadow to separate it from the workspace.
  */
 export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   const p = desktopPalette();
@@ -695,17 +693,15 @@ export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
-      borderWidth: p.dark ? 0 : 0.5,
-      ...(!p.dark ? { borderColor: 'rgba(0, 0, 0, 0.05)' } : {}),
+      borderWidth: 0,
       backgroundColor: 'transparent',
-      glassEffect: p.dark ? 'regular' : 'clear',
-      glassTintColor: p.dark
-        ? desktopColorWithAlpha(p.sidebar, 0.48)
-        : 'rgba(249, 249, 249, 0.94)',
+      glassEffect: 'regular',
+      glassTintColor: desktopColorWithAlpha(p.sidebar, 0.48),
       backdropFilter: 'blur(28px) saturate(1.5)',
+      // The split panel clips the light shadow 10pt from the right edge.
       boxShadow: p.dark
         ? '0 6px 22px rgba(0, 0, 0, 0.22), 0 1px 3px rgba(0, 0, 0, 0.14)'
-        : '0 2px 10px rgba(0, 0, 0, 0.05), 0 0.5px 1.5px rgba(0, 0, 0, 0.03)',
+        : '0 2px 8px rgba(0, 0, 0, 0.065), 0 1px 2px rgba(0, 0, 0, 0.055)',
     };
   }
   return {
@@ -726,7 +722,7 @@ export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
  * Floating macOS 26 Liquid Glass toolbar capsule for header title pills,
  * grouped header actions, and collapsed titlebar controls.
  * Never paints an opaque `backgroundColor` over `NSGlassEffectView`; selected/open
- * states switch native `glassEffect` + `glassTintColor` instead.
+ * states tint the same glass. AppKit resolves the material from the window appearance.
  */
 export function desktopGlassToolbarCapsuleStyle(
   radius = 999,
@@ -738,16 +734,11 @@ export function desktopGlassToolbarCapsuleStyle(
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
-      borderWidth: 0,
+      borderWidth: p.dark ? 0 : 0.5,
+      ...(!p.dark ? { borderColor: desktopColorWithAlpha(p.foreground, 0.14) } : {}),
       backgroundColor: 'transparent',
-      glassEffect: p.dark || active ? 'regular' : 'clear',
-      glassTintColor: p.dark
-        ? active
-          ? 'rgba(255, 255, 255, 0.14)'
-          : undefined
-        : active
-          ? 'rgba(255, 255, 255, 0.64)'
-          : 'rgba(255, 255, 255, 0.84)',
+      glassEffect: 'regular',
+      glassTintColor: active ? (p.dark ? 'rgba(255, 255, 255, 0.14)' : desktopGlassActiveFill()) : undefined,
       backdropFilter: 'blur(24px) saturate(1.5)',
       boxShadow: p.dark
         ? '0 4px 16px rgba(0, 0, 0, 0.24), 0 1px 3px rgba(0, 0, 0, 0.14)'
@@ -785,9 +776,7 @@ export function desktopGlassToolbarCapsuleHoverStyle(active = false): ViewStyle 
         ? active
           ? 'rgba(255, 255, 255, 0.18)'
           : 'rgba(255, 255, 255, 0.09)'
-        : active
-          ? 'rgba(255, 255, 255, 0.58)'
-          : 'rgba(255, 255, 255, 0.72)',
+        : active ? desktopGlassActiveFill() : desktopGlassHoverFill(),
     };
   }
   return { backgroundColor: active ? desktopGlassActiveFill() : desktopGlassHoverFill() };
@@ -800,7 +789,7 @@ export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
   if (hasMacGlass()) {
     return {
       glassEffect: 'regular',
-      glassTintColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.54)',
+      glassTintColor: dark ? 'rgba(255, 255, 255, 0.16)' : desktopGlassActiveFill(),
       transform: [{ scale: 0.97 }],
     };
   }
@@ -812,7 +801,6 @@ export function desktopGlassToolbarCapsuleActiveStyle(): ViewStyle {
  * and engaged controls inside glass toolbar capsules (replaces flat gray `backgroundColor` blocks).
  */
 export function desktopGlassSelectionStyle(selected: boolean, radius = 10): ViewStyle {
-  const dark = desktopScheme() === 'dark';
   if (!selected) {
     return {
       borderRadius: radius,
@@ -821,13 +809,14 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
     };
   }
   if (hasMacGlass()) {
+    const p = desktopPalette();
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
       borderWidth: 0,
       backgroundColor: 'transparent',
-      glassEffect: 'regular',
-      glassTintColor: dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.36)',
+      glassEffect: p.dark ? 'regular' : 'clear',
+      glassTintColor: p.dark ? 'rgba(255, 255, 255, 0.12)' : desktopColorWithAlpha(p.buttonSolidHover, 0.84),
       backdropFilter: 'blur(18px) saturate(1.4)',
     };
   }
@@ -847,12 +836,10 @@ export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.comp
       borderRadius: radius,
       borderCurve: 'continuous' as const,
       borderWidth: p.dark ? 0 : 0.5,
-      ...(!p.dark ? { borderColor: 'rgba(0, 0, 0, 0.06)' } : {}),
+      ...(!p.dark ? { borderColor: desktopColorWithAlpha(p.foreground, 0.12) } : {}),
       backgroundColor: 'transparent',
-      glassEffect: p.dark ? 'regular' : 'clear',
-      glassTintColor: p.dark
-        ? desktopColorWithAlpha(p.composerSurface, 0.28)
-        : 'rgba(255, 255, 255, 0.94)',
+      glassEffect: 'regular',
+      glassTintColor: desktopColorWithAlpha(p.composerSurface, p.dark ? 0.28 : 0.36),
       backdropFilter: 'blur(30px) saturate(1.5)',
       boxShadow: p.dark
         ? '0 12px 36px rgba(0, 0, 0, 0.36), 0 2px 8px rgba(0, 0, 0, 0.20)'
@@ -919,7 +906,7 @@ export function desktopGlassTaskCardStyle(active: boolean, radius = 8): ViewStyl
     borderRadius: radius,
     ...curve,
     borderWidth: 0,
-    backgroundColor: desktopColorWithAlpha(p.sidebarInk, 0.06),
+    backgroundColor: desktopColorWithAlpha(p.sidebarInk, !p.dark && hasMacGlass() ? 0.09 : 0.06),
   };
 }
 
@@ -927,7 +914,7 @@ export function desktopGlassTaskCardStyle(active: boolean, radius = 8): ViewStyl
 export function desktopGlassTaskCardHoverBg(active: boolean): string {
   const p = desktopPalette();
   if (active) {
-    return desktopColorWithAlpha(p.sidebarInk, p.dark ? 0.08 : 0.075);
+    return desktopColorWithAlpha(p.sidebarInk, p.dark ? 0.08 : hasMacGlass() ? 0.11 : 0.075);
   }
   return desktopColorWithAlpha(p.sidebarInk, 0.04);
 }
@@ -1063,16 +1050,15 @@ export function desktopIconButtonStyle(
     if (hasMacGlass()) {
       return {
         ...circleBase,
-        borderWidth: 0,
+        borderWidth: dark ? 0 : 0.5,
+        ...(!dark ? { borderColor: desktopColorWithAlpha(p.foreground, 0.14) } : {}),
         backgroundColor: 'transparent',
-        glassEffect: dark || active ? 'regular' : 'clear',
+        glassEffect: 'regular',
         glassTintColor: dark
           ? active
             ? 'rgba(255, 255, 255, 0.16)'
             : 'rgba(255, 255, 255, 0.06)'
-          : active
-            ? 'rgba(255, 255, 255, 0.68)'
-            : 'rgba(255, 255, 255, 0.86)',
+          : active ? desktopGlassActiveFill() : undefined,
         backdropFilter: 'blur(24px) saturate(1.5)',
         boxShadow: dark
           ? '0 2px 8px rgba(0, 0, 0, 0.24), 0 0.5px 2px rgba(0, 0, 0, 0.14)'
@@ -1154,9 +1140,7 @@ export function desktopIconButtonHoverStyle(
           ? active
             ? 'rgba(255, 255, 255, 0.20)'
             : 'rgba(255, 255, 255, 0.12)'
-          : active
-            ? 'rgba(255, 255, 255, 0.58)'
-            : 'rgba(255, 255, 255, 0.72)',
+          : active ? desktopGlassActiveFill() : desktopGlassHoverFill(),
       };
     }
     return {

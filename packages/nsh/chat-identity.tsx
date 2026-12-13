@@ -1,4 +1,4 @@
-import { computed, Image, reduceMotion, Text, token, View } from 'nsh';
+import { computed, effect, Image, reduceMotion, signal, Text, token, untracked, View, type ViewRef } from 'nsh';
 import { getModelBrandLogoCandidates, resolveModelBrand } from '../ui/src/lib/modelBrand';
 import gpt from './assets/model-icons/gpt.svg';
 import claude from './assets/model-icons/claude.svg';
@@ -59,5 +59,25 @@ export function nativeAgentAccent(name?: string) {
 export const AGENT_CYCLE_LABEL_HOLD_MS = 1000;
 
 export function NativeAgentCycleLabel(props: { testID?: string; agent: string; label: string; visible: boolean }) {
-  return <View testID={props.visible ? props.testID : undefined} accessibilityElementsHidden={!props.visible} style={{ maxWidth: props.visible ? 160 : 0, opacity: props.visible ? 1 : 0, overflow: 'hidden', transitionProperty: 'all', transitionDuration: reduceMotion() ? 0 : 280, transitionTimingFunction: 'ease-in-out' }}><Text class="text-xs pl-1 pr-0.5" style={{ color: nativeAgentAccent(props.agent), numberOfLines: 1 }}>{props.label}</Text></View>;
+  const open = signal(untracked(() => props.visible));
+  let slot: ViewRef | null = null;
+  effect(() => {
+    const next = props.visible;
+    if (next === untracked(open)) return;
+    if (!untracked(reduceMotion)) slot?.animateLayout({ type: 'easeOut', duration: 280 });
+    open.set(next);
+  });
+
+  return <View
+    ref={node => { slot = node; }}
+    testID={open() ? props.testID : undefined}
+    accessibilityElementsHidden={!open()}
+    style={{ flexDirection: 'row', width: open() ? undefined : 0, overflow: 'hidden' }}
+  >
+    <Text class="text-xs pl-1 pr-0.5" style={{
+      flexShrink: 0, maxWidth: 160, numberOfLines: 1, color: nativeAgentAccent(props.agent),
+      opacity: open() ? 1 : 0, transitionProperty: 'opacity',
+      transitionDuration: reduceMotion() ? 0 : 180, transitionTimingFunction: 'ease-in-out',
+    }}>{props.label}</Text>
+  </View>;
 }

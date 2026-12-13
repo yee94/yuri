@@ -98,7 +98,11 @@ if (!prebuilt && process.platform === 'win32') {
     process.exit(0);
   }
 }
-if (!prebuilt) execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
+if (!prebuilt) {
+  const { stageWindowAppearance } = await import('../desktop/window-appearance/stage.mjs');
+  sdkArgs.push(...stageWindowAppearance(env, sdkArgs));
+  execFileSync('cargo', [...cargoArgs, ...sdkArgs], { cwd: desktopDir, env, stdio: 'inherit' });
+}
 
 const profile = release ? 'release' : 'debug';
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';

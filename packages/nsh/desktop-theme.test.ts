@@ -111,6 +111,45 @@ function loadDesktopTheme(options: {
 }
 
 describe('desktop-theme Electron theme projection', () => {
+  test('selected services rows, tabs and toolbar controls keep the window glass material through presses', () => {
+    let mode: 'light' | 'dark' = 'light';
+    const { api } = loadDesktopTheme({ scheme: 'dark', desktop: {
+      mode: () => mode, scheme: () => mode, saveMode: async () => {},
+    } });
+    for (const variant of ['light', 'dark', 'light'] as const) {
+      mode = variant;
+      expect(api.desktopGlassPopoverStyle()).toMatchObject({
+        glassEffect: 'clear',
+        backgroundColor: api.desktopColorWithAlpha(api.desktopPalette().background, variant === 'dark' ? 0.68 : 0.82),
+      });
+      expect(api.desktopGlassSelectionStyle(true).glassEffect).toBe(variant === 'light' ? 'clear' : 'regular');
+      expect(api.desktopGlassSelectionStyle(true).glassTintColor).toBe(
+        variant === 'light' ? 'rgba(232, 232, 232, 0.84)' : 'rgba(255, 255, 255, 0.12)',
+      );
+      const sidebar = api.desktopGlassSidebarStyle();
+      expect(sidebar).toMatchObject({ glassEffect: 'regular', backgroundColor: 'transparent', borderWidth: 0 });
+      expect(sidebar.glassTintColor).toBe(api.desktopColorWithAlpha(api.desktopPalette().sidebar, 0.48));
+      if (variant === 'light') {
+        expect(api.desktopGlassTaskCardStyle(true).backgroundColor).toBe(api.desktopColorWithAlpha(api.desktopPalette().sidebarInk, 0.09));
+        expect(api.desktopGlassTaskCardHoverBg(true)).toBe(api.desktopColorWithAlpha(api.desktopPalette().sidebarInk, 0.11));
+      }
+      const composer = api.desktopGlassComposerStyle();
+      expect(composer).toMatchObject({ glassEffect: 'regular', backgroundColor: 'transparent',
+        glassTintColor: api.desktopColorWithAlpha(api.desktopPalette().composerSurface, variant === 'dark' ? 0.28 : 0.36) });
+      expect(api.desktopGlassPillStyle(24).glassTintColor).toBeUndefined();
+      for (const style of [api.desktopGlassToolbarCapsuleStyle(),
+        api.desktopGlassPillStyle(), api.desktopIconButtonStyle('glass')]) {
+        expect(style).toMatchObject({ glassEffect: 'regular', backgroundColor: 'transparent' });
+        if (variant === 'light') expect(style.glassTintColor).toBeUndefined();
+      }
+      for (const style of [api.desktopGlassToolbarCapsuleStyle(14, { active: true }),
+        api.desktopGlassToolbarCapsuleActiveStyle(), api.desktopIconButtonStyle('glass', 'md', { active: true })]) {
+        expect(style.glassEffect).toBe('regular');
+        if (variant === 'light') expect(style.glassTintColor).toBe(api.desktopGlassActiveFill());
+      }
+      expect(api.desktopGlassSelectionStyle(false).glassEffect).toBeUndefined();
+    }
+  });
   test.each(['light', 'dark'] as const)('Windows %s in-window surfaces keep blur and stable toolbar opacity', scheme => {
     const { api } = loadDesktopTheme({ os: 'windows', scheme, inWindowOverlays: true });
     for (const [surface, alpha] of [

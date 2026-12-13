@@ -22,6 +22,7 @@ import {
   PROMPT_NAV_GUTTER_WIDTH_PX,
   PROMPT_NAV_MAX_VISIBLE_TICKS,
   PROMPT_NAV_PANEL_HIDE_DELAY_MS,
+  PROMPT_NAV_TICK_FOCUS_WIDTH_PX,
   PROMPT_NAV_TICK_OVERSCAN,
   PROMPT_NAV_TICK_PITCH_PX,
   resolvePromptCarouselDirection,
@@ -100,8 +101,8 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
   const isNarrowGutter = computed(() =>
     resolvePromptNarrowGutter(props.viewportWidth(), props.maxColumnWidth(), props.workStatusReserve?.() ?? 0),
   );
-  const gutterWidth = computed(() =>
-    isNarrowGutter() ? PROMPT_NAV_GUTTER_NARROW_WIDTH_PX : PROMPT_NAV_GUTTER_WIDTH_PX,
+  const hitWidth = computed(() =>
+    isNarrowGutter() && highlightedIndex() === null ? PROMPT_NAV_GUTTER_NARROW_WIDTH_PX : PROMPT_NAV_GUTTER_WIDTH_PX,
   );
 
   const activeIndex = computed(() => {
@@ -483,7 +484,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
             testID="desktop-prompt-navigator-gutter"
             style={{
               position: 'relative',
-              width: gutterWidth(),
+              width: hitWidth(),
               height: gutterHeight(),
               overflow: 'visible',
             }}
@@ -492,13 +493,13 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
             onPress={handleGutterPress}
             onWheel={handleWheel}
           >
-            {/* Clipped tick tape */}
+            {/* Clip the scrolling tape vertically without cropping the wave to the idle hit area. */}
             <View
               style={{
                 position: 'absolute',
                 top: 0,
                 left: 0,
-                right: 0,
+                width: PROMPT_NAV_GUTTER_WIDTH_PX,
                 bottom: 0,
                 overflow: 'hidden',
                 pointerEvents: 'none',
@@ -547,9 +548,11 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
                           style={{
                             height: 2,
                             borderRadius: 1,
-                            width: tickWidth(),
+                            width: PROMPT_NAV_TICK_FOCUS_WIDTH_PX,
+                            transformOrigin: '0% 50%',
+                            transform: [{ scaleX: tickWidth() / PROMPT_NAV_TICK_FOCUS_WIDTH_PX }],
                             backgroundColor: tickColor(),
-                            transitionProperty: 'width, background-color',
+                            transitionProperty: 'transform, background-color',
                             transitionDuration: reduceMotion() ? '0ms' : '180ms',
                             transitionTimingFunction: 'ease-out',
                           }}
@@ -605,7 +608,7 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
                     testID="desktop-prompt-navigator-preview"
                     style={{
                       position: 'absolute',
-                      left: gutterWidth() + 12,
+                      left: PROMPT_NAV_GUTTER_WIDTH_PX + 12,
                       top: previewCardTop(),
                       width: previewCardWidth(),
                       borderRadius: 12,

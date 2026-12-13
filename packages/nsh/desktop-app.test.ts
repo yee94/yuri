@@ -10,9 +10,11 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
+  const imagePath = path.join(temp, 'shot.png');
+  if (options?.pasteImage) writeFileSync(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
@@ -115,6 +117,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       };
       return {
         call(name, input) {
+          if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
+          if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
           if (name === 'runtime.stream' && String(input.key).startsWith('chat:')) chatStream = input;
           if (starPrompt && name === 'desktop.githubStar') {
@@ -379,6 +383,12 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               ses_desk_run: { type: 'running' },
               ...(pinnedSessions ? { ses_pin_yuri: { type: 'running' } } : {}),
             } };
+          } else if (longHistoryCount && p.startsWith('/api/session/ses_desk_run/message')) {
+            body = { complete: true, data: [
+              { id: 'run_usr_2', type: 'user', text: 'Active navigation prompt' },
+              { id: 'run_ast_1', type: 'assistant', parentID: 'run_usr_1', finish: 'stop', content: [{ type: 'text', text: 'First reply' }] },
+              { id: 'run_usr_1', type: 'user', text: 'First prompt' },
+            ] };
           } else if (p.startsWith('/api/session/ses_desk_1/message')) {
             const olderTurns = [];
             for (let i = longHistoryCount; i >= 1; i--) {
@@ -498,7 +508,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             body = { data: { text: 'Run the regression tests' } };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
             sent = true;
-            sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text });
+            sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text, files: input.body.files });
             const suggest = input.body.text === 'Check the implementation';
             if ((starPrompt || suggest) && chatStream) {
               const { key, ownerID, expectedHost } = chatStream;
@@ -938,6 +948,7 @@ mount(() => {
             `import { expect, open, test } from "nsh/test";
 test("steps", async () => {
   const app = await open(${JSON.stringify(entryPath)}, { platform: ${JSON.stringify(options?.platform ?? 'macos')}, width: 1280, height: 800, network: "live", urlScheme: ${JSON.stringify(options?.urlScheme)}${options?.clock ? ', clock: {}' : ''} });
+  const TEST_IMAGE_PATH = ${JSON.stringify(imagePath)};
   ${steps}
 });
 `,
@@ -962,6 +973,76 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('outgoing image captions and About controls follow the window palette', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      await app.press('Desktop smoke session');
+      await app.waitFor('Welcome to Yuri Desktop NSH');
+      for (const mode of ['dark', 'light']) {
+        await app.press('id:desktop-sidebar-brand-button');
+        const button = 'id:settings-general-theme-mode-' + mode;
+        await app.waitFor(button);
+        await app.press(button);
+        await app.waitUntil(() => app.viewStyle('id:desktop-app-root')?.backgroundColor === (mode === 'light' ? '#ffffffff' : '#1a1a1aff'));
+        await app.press('id:desktop-settings-nav-about');
+        await app.waitFor('id:about-feedback');
+        const ink = mode === 'light' ? '#212121ff' : '#dededeff';
+        expect(app.spanStyle('id:about-brand-name >> text:Yuri').color).toBe(ink);
+        for (const action of ['about-feedback', 'about-client-check', 'about-clear-cache']) {
+          expect(app.viewStyle('id:' + action)?.backgroundColor).toBe(mode === 'light' ? '#0000000b' : '#ffffff11');
+        }
+        await app.press('id:desktop-settings-close');
+        await app.waitFor('id:desktop-settings-window', { state: 'gone' });
+      }
+      const input = 'id:desktop-composer-input';
+      await app.paste(input, { files: [TEST_IMAGE_PATH] });
+      await app.waitFor('id:desktop-composer-attachments');
+      await app.type(input, '这些地方还有残留啊');
+      await app.press('id:desktop-composer-send');
+      await app.waitFor('id:user-attachments-bubble');
+      await app.waitFor('id:session-send-flight', { state: 'gone' });
+      const caption = 'id:user-attachments-bubble >> text:这些地方还有残留啊';
+      await app.waitFor('Desktop reply received');
+      expect(app.spanStyle(caption).color).toBe('#212121ff');
+      expect(app.viewStyle('id:user-attachments-bubble').effectiveOpacity).toBe(1);
+      await app.setColorScheme('dark');
+      expect(app.spanStyle(caption).color).toBe('#212121ff');
+      expect(app.viewStyle('id:user-attachments-bubble').backgroundColor).toBe('#f4f4f7ff');
+      await app.keyboard.press('mod+/');
+      await app.waitUntil(() => app.spanStyle(caption).color === '#dededeff');
+      await app.setColorScheme('light');
+      expect(app.spanStyle(caption).color).toBe('#dededeff');
+      await app.press('id:desktop-nav-assistants');
+      await app.waitFor('id:desktop-assistants-create');
+      await app.press('id:desktop-assistants-create');
+      await app.waitFor('id:bot-editor-scroll');
+      const avatar = app.spanStyle('id:bot-editor-scroll >> text:Avatar >> nth=0');
+      const random = app.spanStyle('id:bot-editor-scroll >> text:Generate a random avatar');
+      expect(avatar.color).toBe(random.color);
+    `, { platform: 'macos', localConnection: true, promptDelayMs: 1800, pasteImage: true });
+  }, 30000);
+  test('services popover selections follow the window appearance when reopened', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Desktop smoke session');
+      for (const mode of ['light', 'dark', 'light']) {
+        await app.press('id:desktop-sidebar-brand-button');
+        const button = 'id:settings-general-theme-mode-' + mode;
+        await app.waitFor(button);
+        await app.press(button);
+        await app.waitUntil(() => app.viewStyle('id:desktop-app-root')?.backgroundColor === (mode === 'light' ? '#ffffffff' : '#1a1a1aff'));
+        await app.press('id:desktop-settings-close');
+        await app.waitFor('id:desktop-settings-window', { state: 'gone' });
+        await app.press('id:desktop-header-host-button');
+        await app.waitFor('id:desktop-services-row-local');
+        for (const id of ['desktop-header-host-button', 'desktop-services-tab-instance', 'desktop-services-row-local']) {
+          expect(app.viewStyle('id:' + id)?.backgroundColor).toBe(mode === 'light' ? '#00000013' : '#ffffff1c');
+        }
+        await app.keyboard.press('escape');
+        await app.waitFor('id:desktop-services-popover', { state: 'gone' });
+      }
+    `, { platform: 'macos', localConnection: true, configSyncDemo: true });
+  }, 30000);
+
   test('the Git sidebar and reopened model picker follow the workspace through opposite color modes', () => {
     runDesktopSmoke(`
       await app.waitFor('Desktop smoke session');
@@ -1886,6 +1967,12 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-composer-change-index.ts");
       await app.press("id:desktop-composer-change-index.ts");
       await app.waitFor("id:desktop-native-diff-view");
+      for (const background of ['#ffffffff', '#1a1a1aff']) {
+        await app.keyboard.press('mod+/');
+        await app.waitUntil(() => app.viewStyle('id:desktop-app-root')?.backgroundColor === background);
+        expect(app.shows('id:desktop-native-diff-view')).toBe(true);
+        expect(app.shows('id:desktop-composer-card')).toBe(true);
+      }
       await app.press("id:desktop-composer-changes");
       await app.press("id:desktop-composer-changes-commit");
       await app.waitFor("id:desktop-git-sidebar");
@@ -1969,6 +2056,38 @@ describe('Yuri NSH Desktop PC client', () => {
       await assertFlight("id:assistant-send-flight", "hello bot flight");
       await assertFlight("id:assistant-send-flight", "second bot flight");
     `, { platform: 'macos', clock: true });
+  }, 60_000);
+
+  test('prompt navigation gives the wave and preview the same space in narrow and wide panes', () => {
+    runDesktopSmoke(`
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      const gutter = "id:desktop-prompt-navigator-gutter";
+      const preview = "id:desktop-prompt-navigator-preview";
+      await app.waitFor(gutter);
+      const checkPreview = async (width, idleWidth) => {
+        await app.setViewport(width, 800);
+        await app.waitUntil(() => app.layout(gutter).width === idleWidth);
+        await app.hover(gutter);
+        await app.waitFor(preview);
+        expect(app.layout(gutter).width).toBe(28);
+        expect(app.layout(preview).x - app.layout(gutter).x).toBe(40);
+        await app.hover("id:desktop-composer-input");
+        await app.waitFor(preview, { state: "gone" });
+      };
+      await checkPreview(1900, 28);
+      await checkPreview(1100, 12);
+      await app.press("id:desktop-session-row-ses_desk_run");
+      await app.waitFor("Active navigation prompt");
+      await app.waitFor("id:desktop-composer-stop");
+      await app.waitFor(gutter);
+      await checkPreview(1100, 12);
+      await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-stop", { state: "gone" });
+      await app.waitFor(gutter);
+      await checkPreview(1100, 12);
+    `, { platform: 'macos', longHistoryCount: 8 });
   }, 60_000);
 
   test('runs native send-flight animation after snapping to bottom from detached older history', () => {

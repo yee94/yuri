@@ -1,5 +1,6 @@
 import { cleanup, effect, lifecycle, openUrl, platform, reduceMotion, Scroll, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
+import { settingsPalette } from './settings-controls';
 import { YuriMark } from './branding';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -170,7 +171,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   };
 
   return <View class="flex-1"><Scroll testID="about-scroll" ref={scroll} onScroll={navigation.onScroll} class="flex-1" contentStyle={settingsPageContent()} onScrollDragEnd={settingsPullToRefresh(() => { if (props.active !== false && !refreshing()) void controller.refresh(showHost()); })}>
-    <View class="items-center gap-4"><YuriMark pixelSize={72} decorative testID="about-brand-mark" /><Text class="text-base font-semibold text-foreground">Yuri</Text></View>
+    <View class="items-center gap-4"><YuriMark pixelSize={72} decorative testID="about-brand-mark" /><Text testID="about-brand-name" class="text-base font-semibold" style={{ color: settingsPalette().label }}>Yuri</Text></View>
     <SettingsGroup testID="about-versions">
       <SettingsRow label={t('settings.yuri.about.field.clientVersion')} testID="about-client-version-row"><View testID="about-client-version" class="shrink min-w-0"><SettingsValue numeric>{clientLabel()}</SettingsValue></View></SettingsRow>
       <If when={showHost()}><SettingsRow label={t('settings.yuri.about.field.instanceYuriVersion')} separated>
@@ -191,8 +192,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
         <SettingsTarget id="about.feedback" target={props.target} onReveal={navigation.reveal}><AboutAction testID="about-feedback" label={t('settings.yuri.about.actions.submitFeedback')} icon="question" onPress={() => { void openAboutLink(`${githubUrl}/issues/new`); }} /></SettingsTarget>
         <SettingsTarget id="about.check-updates" target={props.target} onReveal={navigation.reveal}><AboutAction testID={client.offer() ? 'about-client-apply' : 'about-client-check'} label={client.actionLabel()} active={pageCurrent()} icon={client.busy() ? 'loader' : client.phase() === 'ready' ? 'refresh' : client.offer() ? 'download' : 'refresh'} disabled={client.phase() === 'checking' || client.phase() === 'restarting' || !pageCurrent()} onPress={() => { void client.pressUpdate(); }} /></SettingsTarget>
       </View></SettingsRow>
-      <If when={client.showUnsupported()}><SettingsRow separated layout="stacked"><Text testID="about-client-unsupported" class="text-sm text-muted-foreground">{t('settings.nsh.about.clientUnsupported')}</Text></SettingsRow></If>
-      <If when={client.phase() === 'ready' || client.phase() === 'restarting' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class="text-sm text-muted-foreground">{client.status()}</Text></SettingsRow></If>
+      <If when={client.showUnsupported()}><SettingsRow separated layout="stacked"><Text testID="about-client-unsupported" class="text-sm" style={{ color: settingsPalette().secondaryLabel }}>{t('settings.nsh.about.clientUnsupported')}</Text></SettingsRow></If>
+      <If when={client.phase() === 'ready' || client.phase() === 'restarting' || client.phase() === 'checkFailed'}><SettingsRow separated layout="stacked"><Text class="text-sm" style={{ color: settingsPalette().secondaryLabel }}>{client.status()}</Text></SettingsRow></If>
       <SettingsTarget id="about.beta-updates" target={props.target} onReveal={navigation.reveal}><SettingsToggleRow testID="about-beta-toggle" label={t('settings.yuri.about.betaUpdates.label')} description={t('settings.yuri.about.betaUpdates.description')} separated checked={client.channel() === 'beta'} disabled={!client.channel() || client.busy() || client.phase() === 'ready' || s.about().updateBusy || !pageCurrent()} onChange={e => { void client.changeChannel(e); }} /></SettingsTarget>
       <SettingsTarget id="about.diagnostics" target={props.target} onReveal={navigation.reveal}>
         <If when={!!s.about().diagnostics.value} else={() => <SettingsRow separated label={t('settings.yuri.about.diagnostics.label')}><SettingsValue>{unknown()}</SettingsValue></SettingsRow>}>
@@ -204,7 +205,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
           <SettingsRow label={t('settings.yuri.about.diagnostics.export')} separated><AboutAction testID="about-export" label={t(s.about().exporting ? 'settings.yuri.about.diagnostics.exporting' : 'settings.yuri.about.diagnostics.export')} disabled={s.about().exporting || s.about().diagnosticsBusy || s.about().diagnostics.value?.enabled !== true || !(props.dependencies?.hostID ?? app.connection()?.id) || !pageCurrent()} onPress={() => { void controller.exportDiagnostics(); }} /></SettingsRow>
         </SettingsTarget>
       </If>
-      <If when={s.about().exportOutcome === 'shared'}><SettingsRow separated layout="stacked"><Text testID="about-export-success" class="text-sm text-muted-foreground">{t(s.about().exportEventCount === 0 ? 'settings.yuri.about.diagnostics.toast.empty' : 'settings.yuri.about.diagnostics.toast.exported')}</Text></SettingsRow></If>
+      <If when={s.about().exportOutcome === 'shared'}><SettingsRow separated layout="stacked"><Text testID="about-export-success" class="text-sm" style={{ color: settingsPalette().secondaryLabel }}>{t(s.about().exportEventCount === 0 ? 'settings.yuri.about.diagnostics.toast.empty' : 'settings.yuri.about.diagnostics.toast.exported')}</Text></SettingsRow></If>
       <SettingsTarget id="about.clear-cache" target={props.target} onReveal={navigation.reveal}>
         <SettingsRow separated label={t('settings.yuri.visual.transcriptCache.label')}>
           <AboutAction testID="about-clear-cache" label={t('settings.yuri.visual.transcriptCache.action')} disabled={s.cacheBusy() || !pageCurrent()} onPress={() => { void requestCacheClear(); }} />
@@ -212,8 +213,8 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
       </SettingsTarget>
     </SettingsGroup>
     <View class="items-center gap-3">
-      <Button class={platform?.desktop === true ? 'h-8 px-2.5 rounded-md flex-row items-center justify-center gap-1.5 hover:bg-accent' : 'min-h-9 flex-row items-center justify-center gap-1.5'} onPress={() => { void openAboutLink(githubUrl); }}><Icon name="github-fill" size={20} /><Text class="text-muted-foreground">GitHub</Text></Button>
-      <Text class="text-sm text-center text-muted-foreground">{t('aboutDialog.footerNote')}</Text>
+      <Button class={platform?.desktop === true ? 'h-8 px-2.5 rounded-md flex-row items-center justify-center gap-1.5' : 'min-h-9 flex-row items-center justify-center gap-1.5'} hoverStyle={{ backgroundColor: settingsPalette().rowHover }} onPress={() => { void openAboutLink(githubUrl); }}><Icon name="github-fill" size={20} color={settingsPalette().label} /><Text style={{ color: settingsPalette().secondaryLabel }}>GitHub</Text></Button>
+      <Text class="text-sm text-center" style={{ color: settingsPalette().secondaryLabel }}>{t('aboutDialog.footerNote')}</Text>
     </View>
   </Scroll>
     <SettingsErrorToast testID={s.about().exportOutcome === 'failed' ? 'about-export-error' : 'about-error'} title={s.about().exportOutcome === 'failed' ? t('settings.yuri.about.diagnostics.toast.failed') : s.about().diagnosticsFailed ? t('settings.nsh.about.preferenceFailed') : lifetime.error() || (failedVersion() ? t('settings.nsh.about.versionFailed') : null)} />

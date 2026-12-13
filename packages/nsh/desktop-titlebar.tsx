@@ -1269,6 +1269,7 @@ export function DesktopHeader(props: {
     () => (desktopState.workStatusPanelEnabled() && workStatusFits()) || desktopState.workStatusOverlayOpen(),
   );
 
+  const toolbarInk = () => isMac() && !p().dark ? p().foreground : p().mutedForeground;
   const iconBtnStyle = (pressed = false) => ({
     width: 28,
     height: 28,
@@ -1303,7 +1304,7 @@ export function DesktopHeader(props: {
     const size = 18, strokeWidth = 2, r = (size - strokeWidth) / 2, c = 2 * Math.PI * r;
     const offset = c * (1 - progressPct / 100);
     const track = p().dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(0, 0, 0, 0.16)';
-    const stroke = p().dark ? '#A0A0A0' : p().mutedForeground;
+    const stroke = p().dark ? '#A0A0A0' : toolbarInk();
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 ${size} ${size}"><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${track}" stroke-width="${strokeWidth}"/><circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${stroke}" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${size / 2} ${size / 2})"/></svg>`;
     return `data:image/svg+xml,${encodeURIComponent(svg)}`;
   });
@@ -1600,7 +1601,7 @@ export function DesktopHeader(props: {
               hoverStyle={header.moreMenuOpen() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
               activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             >
-              <Icon name="more-2" size={17} color={p().mutedForeground} />
+              <Icon name="more-2" size={17} color={toolbarInk()} />
             </View>
           }
         >
@@ -1729,7 +1730,7 @@ export function DesktopHeader(props: {
             activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             onPress={() => desktopToggleWorkStatus(workStatusFits())}
           >
-            <Icon name="settings-2" size={16} color={workStatusSelected() ? p().foreground : p().mutedForeground} />
+            <Icon name="settings-2" size={16} color={workStatusSelected() ? p().foreground : toolbarInk()} />
           </Button>
         </If>
 
@@ -1783,10 +1784,10 @@ export function DesktopHeader(props: {
             >
               <If when={showHostButton()}>
                 <View style={{ width: 28, height: 26, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name={hostButtonIcon()} size={20} color={p().mutedForeground} />
+                  <Icon name={hostButtonIcon()} size={20} color={toolbarInk()} />
                 </View>
                 <View style={{ width: 12, height: 26, alignItems: 'center', justifyContent: 'center' }}>
-                  <Icon name="arrow-down-s" size={10} color={p().mutedForeground} />
+                  <Icon name="arrow-down-s" size={10} color={toolbarInk()} />
                 </View>
               </If>
             </View>
@@ -1806,7 +1807,7 @@ export function DesktopHeader(props: {
           activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
           onPress={desktopToggleContextPanel}
         >
-          <Icon name="folder-3" size={16} color={desktopState.contextPanelOpen() ? p().foreground : p().mutedForeground} />
+          <Icon name="folder-3" size={16} color={desktopState.contextPanelOpen() ? p().foreground : toolbarInk()} />
         </Button>
 
         {/* 7. GitHub account avatar / multi-account switcher */}
@@ -1857,6 +1858,7 @@ function DesktopServicesPopover(props: {
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const activeTab = () => desktopState.servicesTab();
+  const detailInk = () => isMac() ? desktopColorWithAlpha(p().foreground, 0.78) : p().mutedForeground;
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
 
@@ -2084,12 +2086,12 @@ function DesktopServicesPopover(props: {
             hoverStyle={activeTab() === id ? undefined : { backgroundColor: desktopGlassHoverFill() }}
             onPress={() => desktopState.servicesTab.set(id)}
           >
-            <Icon name={icon} size={14} color={activeTab() === id ? p().foreground : p().mutedForeground} />
+            <Icon name={icon} size={14} color={activeTab() === id ? p().foreground : detailInk()} />
             <Text
               style={{
                 fontSize: 12.5,
                 fontWeight: activeTab() === id ? '500' : '400',
-                color: activeTab() === id ? p().foreground : p().mutedForeground,
+                color: activeTab() === id ? p().foreground : detailInk(),
               }}
             >
               {label}
@@ -2127,6 +2129,7 @@ function DesktopServicesPopover(props: {
                     });
                   return (
                     <View
+                      testID={`desktop-services-row-${conn().id}`}
                       style={{
                         ...desktopGlassSelectionStyle(selected(), 10),
                         flexDirection: 'row',
@@ -2180,7 +2183,7 @@ function DesktopServicesPopover(props: {
                         <Icon
                           name={connIcon()}
                           size={18}
-                          color={selected() && app.online() ? p().foreground : p().mutedForeground}
+                          color={selected() && app.online() ? p().foreground : detailInk()}
                         />
                         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                           <Text
@@ -2195,7 +2198,7 @@ function DesktopServicesPopover(props: {
                             {label()}
                           </Text>
                           <If when={!!connectionDetail()}>
-                            <Text style={{ fontSize: 11, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                            <Text style={{ fontSize: 11, color: detailInk(), numberOfLines: 1, textOverflow: 'ellipsis' }}>
                               {connectionDetail()}
                             </Text>
                           </If>
@@ -2242,7 +2245,7 @@ function DesktopServicesPopover(props: {
                           openNewDesktopWindow({ connectionId: conn().id });
                         }}
                       >
-                        <Icon name="external-link" size={13} color={p().mutedForeground} />
+                        <Icon name="external-link" size={13} color={detailInk()} />
                       </Button>
                     </View>
                   );
@@ -2261,7 +2264,7 @@ function DesktopServicesPopover(props: {
               activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
               onPress={() => desktopOpenAddConnection()}
             >
-              <Icon name="add" size={14} color={p().mutedForeground} />
+              <Icon name="add" size={14} color={detailInk()} />
               <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
                 {t('desktopHostSwitcher.actions.addInstance')}
               </Text>
@@ -2276,7 +2279,7 @@ function DesktopServicesPopover(props: {
                 desktopOpenSettings({ page: 'instances' });
               }}
             >
-              <Icon name="settings-3" size={14} color={p().mutedForeground} />
+              <Icon name="settings-3" size={14} color={detailInk()} />
             </Button>
           </View>
         </View>

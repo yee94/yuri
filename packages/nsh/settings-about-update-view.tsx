@@ -66,6 +66,7 @@ function renderUpdateNotes(notes: () => string) {
 }
 
 export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' | 'download' | 'question'; disabled?: boolean; active?: boolean; testID?: string; onPress(): void }) {
+  if (platform?.desktop) return <SettingsActionButton {...props} compact spinning={props.icon === 'loader'} />;
   return <Button testID={props.testID} disabled={props.disabled} onPress={props.onPress} class={`${settingsActionCompact} shrink flex-row gap-1.5 disabled:opacity-50`}>
     <If when={props.icon}>{icon => icon() === 'loader'
       ? <SettingsSpinner active={props.active} size={platform?.desktop === true ? 14 : 16} icon="loader" color={settingsPalette().label} class="shrink-0" />

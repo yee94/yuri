@@ -597,7 +597,7 @@ function DesktopZoomViewport(props: {
         ...(props.backgroundColor ? { backgroundColor: props.backgroundColor() } : {}),
       }}
     >
-      <View testID={props.testID} style={contentStyle()}>
+      <View testID={props.testID} class={desktopPalette().dark ? 'group/yuri-window-dark' : 'group/yuri-window-light'} style={contentStyle()}>
         {props.children}
       </View>
     </Scroll>

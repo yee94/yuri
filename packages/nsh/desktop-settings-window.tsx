@@ -48,6 +48,7 @@ import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
   desktopButtonStyle,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
@@ -258,6 +259,7 @@ function DesktopSettingsWindowBody(props: {
 }) {
   const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
+  const navSelection = () => p().dark ? desktopGlassActiveFill() : desktopColorWithAlpha(p().foreground, 0.10);
   const [ui, setUi] = createStore({
     search: '',
     editingConnectionId: null as string | null,
@@ -437,7 +439,7 @@ function DesktopSettingsWindowBody(props: {
             <View
               style={{
                 flex: 1,
-                backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.16)' : 'rgba(0, 0, 0, 0.025)',
+                backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : desktopColorWithAlpha(p().foreground, 0.045),
                 borderRightWidth: 0.5,
                 borderRightColor: desktopGlassDividerColor(),
                 flexDirection: 'column',
@@ -458,7 +460,7 @@ function DesktopSettingsWindowBody(props: {
                 height: 28,
                 borderRadius: 8,
                 borderWidth: 0,
-                backgroundColor: desktopGlassInsetFill(),
+                backgroundColor: p().dark ? desktopGlassInsetFill() : desktopColorWithAlpha(p().foreground, 0.065),
                 paddingHorizontal: 8,
                 flexDirection: 'row',
                 alignItems: 'center',
@@ -560,10 +562,10 @@ function DesktopSettingsWindowBody(props: {
                               flexDirection: 'row',
                               alignItems: 'center',
                               gap: 8,
-                              backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
+                              backgroundColor: selected() ? navSelection() : 'transparent',
                               ...DESKTOP_BTN_TRANSITION,
                             }}
-                            hoverStyle={{ backgroundColor: selected() ? desktopGlassActiveFill() : desktopGlassHoverFill() }}
+                            hoverStyle={{ backgroundColor: selected() ? navSelection() : desktopGlassHoverFill() }}
                             onPress={() => {
                               if (item().page === 'shortcuts') {
                                 setUi({
@@ -614,7 +616,7 @@ function DesktopSettingsWindowBody(props: {
 
           {/* Right Content Pane */}
           <ResizablePanel minSize={360}>
-            <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
+            <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.10)' : desktopColorWithAlpha(p().foreground, 0.025) }}>
               <View style={{ flex: 1, minHeight: 0, flexDirection: 'column' }}>
                 <If when={ui.editingConnectionId() !== null}>
                   <Each of={ui.editingConnectionId() ? [ui.editingConnectionId()!] : []} key={id => id}>

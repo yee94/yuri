@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, platform, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
@@ -190,20 +190,6 @@ export function NativeMessageText(props: TextViewProps & {
     mergedOptionsCache.set(incoming, next);
     return next;
   });
-  let prevStyles: { linkColor: string; primaryColor: string; incoming: TextViewProps['styles']; result: TextViewProps['styles'] } | undefined;
-  const styles = computed(() => {
-    const { markdown, primary } = themeColors();
-    const linkColor = markdown?.link || primary.base;
-    const primaryColor = primary.base;
-    const incoming = props.styles;
-    if (prevStyles && prevStyles.linkColor === linkColor && prevStyles.primaryColor === primaryColor && prevStyles.incoming === incoming) {
-      return prevStyles.result;
-    }
-    // WebView paints `li::marker` in solid `primary.base`, ignoring the theme's translucent `listMarker`.
-    const result = { link: { color: linkColor }, ...incoming, listMarker: [{ color: primaryColor }, incoming?.listMarker] };
-    prevStyles = { linkColor, primaryColor, incoming, result };
-    return result;
-  });
   let prevExtensions: { incoming: TextViewProps['extensions']; result: MarkdownExtension[] } | undefined;
   const extensions = computed(() => {
     const incoming = props.extensions;
@@ -220,6 +206,23 @@ export function NativeMessageText(props: TextViewProps & {
     const source = props.markdown ?? '';
     return buildMessageReferenceParts(source, props.referenceContext)
       ? decorateNativeMessageDocument(TextView.parse(source, options(), extensions()), props.referenceContext) : undefined;
+  });
+  let prevStyles: { linkColor: string; primaryColor: string; incoming: TextViewProps['styles']; inlineViews: boolean; result: TextViewProps['styles'] } | undefined;
+  const styles = computed(() => {
+    const { markdown, primary } = themeColors();
+    const linkColor = markdown?.link || primary.base;
+    const primaryColor = primary.base;
+    const incoming = props.styles;
+    const inlineViews = platform?.os === 'macos' && !!referenceDocument();
+    if (prevStyles && prevStyles.linkColor === linkColor && prevStyles.primaryColor === primaryColor && prevStyles.incoming === incoming && prevStyles.inlineViews === inlineViews) {
+      return prevStyles.result;
+    }
+    // WebView paints `li::marker` in solid `primary.base`, ignoring the theme's translucent `listMarker`.
+    const result: TextViewProps['styles'] = { link: { color: linkColor }, ...incoming, listMarker: [{ color: primaryColor }, incoming?.listMarker] };
+    // On AppKit an unclipped paragraph with an inline view can lose its entire text layer.
+    if (inlineViews) result.paragraph = [incoming?.paragraph, { overflow: 'hidden' }];
+    prevStyles = { linkColor, primaryColor, incoming, inlineViews, result };
+    return result;
   });
   const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
   const indexed = computed(() => tracking() && props.markdown
