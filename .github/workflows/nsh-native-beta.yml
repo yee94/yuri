@@ -265,7 +265,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
             --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · vivo 玻璃体验版" \
-            --notes "Yuri Native 完整客户端，Android ARM64 独立体验版（构建 $YURI_NSH_RELEASE_BUILD）。保留 OriginOS 原生内容材质和模糊迭代 4，减弱顶栏遮罩，补齐全局搜索按钮，输入框展开收起共用玻璃底板。会话顶栏和全局搜索试用 vivo LiquidFusion，由 Android 动画驱动，系统不支持时退回独立材质。融合效果待 vivo 真机确认。此包不接收 OTA 更新。" \
+            --notes "Yuri Native 完整客户端，Android ARM64 独立体验版（构建 $YURI_NSH_RELEASE_BUILD）。恢复会话顶栏渐隐遮罩，放大并提亮副标题，减少正文透出。全局搜索仅为选中分类保留玻璃底板，移除清除和删除按钮的玻璃背景。搜索框与返回键仅在焦点切换时短暂融合。保留 OriginOS 原生内容材质和模糊迭代 4。此包不接收 OTA 更新。" \
             "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android-arm64.apk"
 
   distribute:

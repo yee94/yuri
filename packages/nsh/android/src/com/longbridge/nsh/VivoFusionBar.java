@@ -68,7 +68,7 @@ public final class VivoFusionBar extends View implements NshComponent {
         active = true;
         try {
             if (!Boolean.TRUE.equals(enable.invoke(this, 1, true, true))) { fallback(); return; }
-            progress = joined ? 1 : 0;
+            progress = titleWidth > 0 && joined ? 1 : 0;
             updateShapes();
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) { fallback(); }
     }
@@ -76,8 +76,10 @@ public final class VivoFusionBar extends View implements NshComponent {
     private void animateJoin() {
         if (!active) return;
         if (animation != null) animation.cancel();
-        animation = ValueAnimator.ofFloat(progress, joined ? 1 : 0);
-        animation.setDuration(joined ? 160 : 240);
+        // Search stays focused while typing. Only bridge the gap during the transition.
+        boolean search = titleWidth == 0;
+        animation = search ? ValueAnimator.ofFloat(progress, 1, 0) : ValueAnimator.ofFloat(progress, joined ? 1 : 0);
+        animation.setDuration(search ? 320 : joined ? 160 : 240);
         animation.addUpdateListener(a -> {
             progress = (float) a.getAnimatedValue();
             updateShapes();
