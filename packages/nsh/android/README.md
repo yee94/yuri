@@ -52,11 +52,15 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 同机对照时固定刷新率，预热同一组相邻标签，在每个应用前台分别执行 `sh android/tests/compare-glass.sh 包名 起点X 终点X 底栏中心Y`。通讯录、应用商店和 Yuri 的包名分别为 `com.android.contacts`、`com.bbk.appstore` 和 `com.yee94.yuri.nsh`。保持相同横移距离，比较五次滑动的帧间隔分布、耗时 P95 和超出截止时间的比例。启动 Yuri 时传 `--ez yuri.glassMotion false` 可对照关闭按压动效的表现。不同刷新率或不完整的帧记录不能证明性能持平。
 
-### HyperOS 柔光玻璃
+### HyperOS 柔光玻璃与渐变模糊
 
-小米、Redmi、POCO 手机仅在 `XiaomiMaterial.supported` 找齐 HyperOS 扩展方法时声明 `host.params.androidGlass`。控件共用 `androidGlass`，液态融合单独检查 `glassFusion`。小米仅在有尺寸且硬件加速的 View 上使用原生 `setMiGlass`，圆角由 NSH 的 outline 提供。光学槽位参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，亮暗配色和强度为待实测的应用参数。
+小米、Redmi、POCO 手机（最小宽度小于 600 dp）在 `XiaomiMaterial.supported` 找到原生模糊接口且系统未关闭高级材质（`persist.sys.background_blur_supported`、`Settings.Secure.background_blur_enable`、`material_style`，带 3 秒 TTL 缓存）时声明 `host.params.androidGlass`。控件共用 `androidGlass`，液态融合仍仅由 `glassFusion` 控制。圆角由 NSH 的硬件 outline 提供，非顶栏控件要求圆角半径大于 0。
 
-客户端关闭窗口模糊传递，保留一半主题底色保护文字。调用异常或明确返回 false 时关闭材质和模糊并恢复实底。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序对比原图、应用内配置和开启窗口传递的参考配置，需在真机观察滚动细线、壁纸穿透和切回前台的表现。
+- **双材质路径**：支持 HyperOS 4 Bionics 接口（`setMiViewMaterialType` / `setMiGlassSdfMaxSize` / `setMiGlassBlurRadius` / `setMiGlass`）且系统未切至经典模式时，走柔光玻璃路径——按屏幕密度换算物理像素模糊半径（small `16 dp`、big `40 dp`），使用 42 槽光学参数（参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，深色清零固定白内层并降低方向光高光以兼顾 50% 主题底色下的可读性），并可选启用 `setMiBackgroundBlurEnhanceFlag(8192, 12288)` 圆角增强。无柔光玻璃接口或系统选用 `material_style == 0` 时，自动走 Classic 原生高斯模糊（`setMiBackgroundBlurRadius` 按 `32 dp` 换算并启用 `(4096, 12288)` 增强）。
+- **渐进式顶栏模糊**：`HyperHeader` 在 `setMiBackgroundBlurType` 与 `setBackgroundGradientBlurParams` 可用时声明 `host.params.headerBlur`，以无色模式从顶部 `min(18 dp, 0.45h, 120 px)` 线性渐变为底部 0 模糊，调用失败自动回退原渐隐遮罩。
+- **底栏原生透镜滑块**：`HyperSlider` 在 Bionics 柔光玻璃可用且启用动效时声明 `host.params.glassSlider`。静止不绑定材质，按下时单次绑定清透高折射玻璃并开启硬件圆角裁剪，复用单份 42 槽数组在 60 ms 内淡入折射（深色柔化边光），横拖期间仅更新视图位移与缩放，松手 40 ms 消退折射、280 ms 清理材质并恢复底板与裁剪状态。
+
+客户端始终关闭窗口模糊传递，保留一半主题底色保护文字。调用异常或明确返回 false 时成对清理材质、模糊与增强标记并恢复实底（不向 `setMiGlass` 传空数组）。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序 `MiProbe` 展示接口就绪状态与当前模式，对比原图、应用内配置和开启窗口传递的参考配置，真机效果及帧耗时仍需在小米手机上实测。
 
 ### OriginOS 7 接口与使用范围
 

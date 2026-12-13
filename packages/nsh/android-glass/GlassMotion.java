@@ -12,7 +12,7 @@ final class GlassMotion implements Choreographer.FrameCallback, View.OnLayoutCha
     private final Choreographer frames = Choreographer.getInstance();
     private final Box owner;
     private final View surface;
-    private final OriginSlider slider;
+    private final GlassSlider slider;
     private final float dragLimit, pressScale;
     private final Spring translation = new Spring(), press = new Spring();
     private boolean tracking, scheduled;
@@ -35,11 +35,11 @@ final class GlassMotion implements Choreographer.FrameCallback, View.OnLayoutCha
             owner = parent;
         }
         if (owner.glassMotion != null) return null;
-        OriginSlider slider = !editor && AndroidGlass.supportsSlider(provider) ? new OriginSlider(dark) : null;
+        GlassSlider slider = editor ? null : AndroidGlass.createSlider(provider, view, dark);
         return owner.glassMotion = new GlassMotion(owner, view, editor, slider);
     }
 
-    private GlassMotion(Box owner, View surface, boolean editor, OriginSlider slider) {
+    private GlassMotion(Box owner, View surface, boolean editor, GlassSlider slider) {
         this.owner = owner;
         this.surface = surface;
         this.slider = slider;

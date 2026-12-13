@@ -90,8 +90,8 @@ public final class MainActivity extends Activity {
         boolean origin = glass == AndroidGlass.Provider.ORIGIN_OS;
         boolean motion = glass != null && (getIntent() == null || getIntent().getBooleanExtra("yuri.glassMotion", true));
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
-                "androidGlass", glass != null, "glassMotion", motion, "headerBlur", origin,
-                "glassSlider", motion && AndroidGlass.supportsSlider(glass),
+                "androidGlass", glass != null, "glassMotion", motion, "headerBlur", AndroidGlass.supportsHeaderBlur(glass),
+                "glassSlider", motion && AndroidGlass.supportsSlider(glass, nsh),
                 "glassFusion", origin && motion && VivoFusionBar.install(nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);

@@ -130,7 +130,7 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
   const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
-  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'origin-os/OriginSlider.java', 'hyper-os/XiaomiMaterial.java']) {
+  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'GlassSlider.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'origin-os/OriginSlider.java', 'hyper-os/XiaomiMaterial.java', 'hyper-os/HyperHeader.java', 'hyper-os/HyperSlider.java']) {
     edit(`${androidJava}/${path.basename(source)}`, null, readFileSync(new URL(`../android-glass/${source}`, import.meta.url), 'utf8'));
   }
   edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',
@@ -152,7 +152,7 @@ if (platform === 'ios') {
   edit(`${androidJava}/Decor.java`, '        drawGradients(canvas, b);',
     '        if (androidGlass == null || !androidGlass.hasHeaderBlur()) drawGradients(canvas, b);');
   edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clip && !byLayer',
-    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.provider.clipOutline)) && !byLayer');
+    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.provider.clipOutline && !androidGlass.hasHeaderBlur())) && !byLayer');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];

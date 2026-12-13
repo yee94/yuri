@@ -25,6 +25,8 @@ final class OriginHeader {
         return values;
     }
 
+    static boolean supported() { return VivoMaterial.supported() && VivoMaterial.customize != null && gradient != null; }
+
     static boolean apply(View view, Method material, Method region) {
         if (VivoMaterial.customize == null || gradient == null) return false;
         try {

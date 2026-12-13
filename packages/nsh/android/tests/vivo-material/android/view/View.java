@@ -15,7 +15,9 @@ public class View {
         void onViewAttachedToWindow(View v);
         void onViewDetachedFromWindow(View v);
     }
-    public boolean attached;
+    public boolean attached, clipToOutline;
+    public boolean getClipToOutline() { return clipToOutline; }
+    public void setClipToOutline(boolean clip) { clipToOutline = clip; }
     public View parent;
     public float tx, sx = 1, sy = 1;
     public float opacity = 1, lens, dispersion;
@@ -109,5 +111,26 @@ public class View {
     public void setMiViewMaterialType(int type) { calls.add("type:" + type); }
     public void setMiGlassSdfMaxSize(float w, float h) { calls.add("size:" + w + "," + h); }
     public void setMiGlassBlurRadius(int small, int big) { calls.add("blur:" + small + "," + big); }
-    public boolean setMiGlass(float[] params) { optics = params; return !rejectGlass; }
+    public int glassWrites;
+    public boolean setMiGlass(float[] params) {
+        if (params == null || params.length != 42) throw new AssertionError("setMiGlass needs 42 slots");
+        optics = params; glassWrites++; calls.add("glass42");
+        return !rejectGlass;
+    }
+    public float[] gradientBlur;
+    public boolean rejectBlurType, rejectGradientBlur, rejectEnhance;
+    public void setMiBackgroundBlurEnhanceFlag(int flag, int mask) {
+        if (rejectEnhance) throw new UnsupportedOperationException();
+        calls.add("enhance:" + flag + "," + mask);
+    }
+    public void clearMiBackgroundBlendColor() { calls.add("blend:clear"); }
+    public void setMiBackgroundBlurType(int type) {
+        calls.add("btype:" + type);
+        if (rejectBlurType && type != 0) throw new UnsupportedOperationException();
+    }
+    public void setBackgroundGradientBlurParams(float[] params, int mode) {
+        if (rejectGradientBlur) throw new UnsupportedOperationException();
+        gradientBlur = params;
+        calls.add("gradblur:" + mode);
+    }
 }

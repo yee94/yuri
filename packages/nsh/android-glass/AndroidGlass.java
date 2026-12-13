@@ -14,7 +14,7 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         },
         HYPER_OS(2, true) {
             boolean apply(View v, boolean dark, float r, boolean header) {
-                return !header && XiaomiMaterial.apply(v, dark, r);
+                return header ? XiaomiMaterial.applyHeader(v) : XiaomiMaterial.apply(v, dark, r);
             }
             void clear(View v) { XiaomiMaterial.clear(v); }
         };
@@ -37,8 +37,26 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         return null;
     }
 
+    public static boolean supportsHeaderBlur(Provider provider) {
+        if (provider == Provider.ORIGIN_OS) return OriginHeader.supported();
+        if (provider == Provider.HYPER_OS) return HyperHeader.supported();
+        return false;
+    }
+
     public static boolean supportsSlider(Provider provider) {
-        return provider == Provider.ORIGIN_OS && OriginSlider.supported();
+        return supportsSlider(provider, null);
+    }
+
+    public static boolean supportsSlider(Provider provider, View view) {
+        if (provider == Provider.ORIGIN_OS) return OriginSlider.supported();
+        if (provider == Provider.HYPER_OS) return HyperSlider.supported(view);
+        return false;
+    }
+
+    static GlassSlider createSlider(Provider provider, View view, boolean dark) {
+        if (provider == Provider.ORIGIN_OS && OriginSlider.supported()) return new OriginSlider(dark);
+        if (provider == Provider.HYPER_OS && HyperSlider.supported(view)) return new HyperSlider(dark);
+        return null;
     }
 
     final Provider provider;
@@ -101,10 +119,11 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
             return;
         }
         float r = Math.min(decor.radii[0], Math.min(w, h) / 2f);
-        if (provider(view) != provider || (provider.clipOutline && !(r > 0))) { reset(view); return; }
+        boolean header = motionFlags == 8;
+        if (provider(view) != provider || (!header && provider.clipOutline && !(r > 0))) { reset(view); return; }
         if (width == w && height == h && radius == r) return;
         if (motion != null) { motion.detach(); motion = null; }
-        boolean applied = provider.apply(view, dark, r, motionFlags == 8);
+        boolean applied = provider.apply(view, dark, r, header);
         if (applied && (motionFlags & 4) != 0) motion = GlassMotion.attach(view, (motionFlags & 8) != 0, provider, dark);
         width = applied ? w : 0;
         height = applied ? h : 0;

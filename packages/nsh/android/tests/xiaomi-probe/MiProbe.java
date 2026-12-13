@@ -40,6 +40,8 @@ public final class MiProbe extends Activity {
         setContentView(scroll);
         label("小米柔光玻璃  ·  1.0", 22);
         label(Build.BRAND + "  " + Build.MODEL + "   Android " + Build.VERSION.RELEASE, 14);
+        label("接口  模糊=" + XiaomiMaterial.hasBlurApi() + "  柔光玻璃=" + XiaomiMaterial.hasGlassApi()
+                + "  渐变模糊顶栏=" + HyperHeader.supported(), 13);
         label("观察线条经过胶囊边缘时是否弯曲、消失，是否透出桌面壁纸。调用完成只代表系统没有报错。", 15);
         LinearLayout buttons = new LinearLayout(this);
         root.addView(buttons);
@@ -97,7 +99,8 @@ public final class MiProbe extends Activity {
             bg.setCornerRadius(plate.getHeight()/2f);
             plate.setBackground(bg);
             String error = XiaomiMaterial.configure(plate, dark, plate.getHeight()/2f, i == 1);
-            results[i].setText((i == 0 ? "B   " : "C   ") + (error == null ? "调用完成，请观察条纹" : "无法启用 · " + error));
+            String mode = XiaomiMaterial.isBionicsActive(plate) ? "柔光玻璃" : "经典模糊";
+            results[i].setText((i == 0 ? "B   " : "C   ") + (error == null ? mode + " · 调用完成，请观察条纹" : "无法启用 · " + error));
             if (error != null) bg.setColor(dark ? 0xff242424 : 0xffeeeeee);
         }
     }

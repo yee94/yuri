@@ -9,7 +9,7 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 
 /** OriginUI VSlider geometry and SliderMaterialStrategy optics. Driven by the bar's frame clock. */
-final class OriginSlider {
+final class OriginSlider implements GlassSlider {
     private static final MethodHandle GLASS = setter("setGlassEffectCustomized", float.class, float.class);
     private static final MethodHandle LENS = setter("setGlassEffectLensRefraction", float.class);
     private static final MethodHandle DISPERSION = setter("setGlassEffectDispersion", float.class);
@@ -38,7 +38,7 @@ final class OriginSlider {
         highlightEnabled = dark && HIGHLIGHT != null;
     }
 
-    void begin(Box bar, View selection, MotionEvent e) {
+    @Override public void begin(Box bar, View selection, MotionEvent e) {
         if (failed || selection == null || bar.getChildCount() < 3) return;
         View last = bar.getChildAt(bar.getChildCount() - 1);
         if (!(last instanceof Box lens) || lens.pointerEvents != 1 || last == selection
@@ -56,7 +56,7 @@ final class OriginSlider {
         optics(0, 0);
     }
 
-    void move(MotionEvent e) {
+    @Override public void move(MotionEvent e) {
         if (tracker == null) return;
         tracker.addMovement(e);
         if (e.getEventTime() <= lastMove) return;
@@ -68,7 +68,7 @@ final class OriginSlider {
         lastMove = e.getEventTime();
     }
 
-    void release(long time) {
+    @Override public void release(long time) {
         if (overlay == null) return;
         stopTracking();
         up = time;
@@ -100,7 +100,7 @@ final class OriginSlider {
         }
     }
 
-    boolean frame(long now, float x) {
+    @Override public boolean frame(long now, float x) {
         if (overlay == null) return false;
         if (!overlay.isAttachedToWindow() || block.getParent() != overlay.getParent()) { reset(); return false; }
         long time = now / 1_000_000L;
@@ -185,7 +185,7 @@ final class OriginSlider {
         velocity = 0;
     }
 
-    void reset() {
+    @Override public void reset() {
         if (overlay == null) return;
         stopTracking();
         clearOptics();
