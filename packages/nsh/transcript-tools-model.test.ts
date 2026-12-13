@@ -309,6 +309,7 @@ describe('production native tool projection', () => {
       require: (id: string) => {
         if (id === 'nsh') return { cleanup: () => {}, computed: (fn: () => unknown) => fn, createMotion: () => ({ opacity: signal(1), play: async () => {}, stop: () => {} }), effect: () => {}, lifecycle: () => 'active', platform: { os: 'android', desktop: false }, reduceMotion: () => false, safeArea: () => ({ top: 0, bottom: 0 }), Scroll: 'Scroll', signal, Text: 'Text', token: (k: string) => k, untracked: (fn: () => unknown) => fn(), View: 'View', windowSize: () => ({ width: 390, height: 844 }) };
         if (id === 'nsh/base') return { Button: 'Button', TextView: 'TextView' };
+        if (id === './appearance-colors') return { token: (key: string) => key };
         if (id === './kit') return { createActive: (fn: () => boolean) => fn, createInterval: () => {}, createStore: <T extends Record<string, unknown>>(init: T) => [Object.fromEntries(Object.keys(init).map(k => [k, () => init[k]])), Object.assign(() => {}, { reset: () => {} })] };
         if (id === './chat-haptics') return { chatPressFeedback: () => {} };
         if (id === './i18n') return { t: (k: string) => k };

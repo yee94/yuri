@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, platform, signal, Text, untracked, View, type JSX, type ViewRef } from 'nsh';
+import { cleanup, computed, effect, keymap, platform, signal, Text, untracked, View, type JSX, type ViewRef } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, Input, type InputProps } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
@@ -8,7 +8,10 @@ import type { createNativeReferenceKeyboard } from './composer-reference-keyboar
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { NativeComposerInlineChips } from './native-composer-inline-chips';
+import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';
+import { compactComposerParts } from './composer-inline-chips';
+import { NativeAgentAvatar } from './agent-avatar';
+import { nativeQuoteBorderColor } from './message-text';
 import { NativeComposerSpellcheck } from './native-composer-spellcheck';
 import { NativeInputMetadata } from './native-input-metadata';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
@@ -27,6 +30,24 @@ const mobileShellGlow = () => (
           : '0 0 8px rgba(217, 119, 6, 0.44), 0 0 2px rgba(217, 119, 6, 0.56)',
       }
 );
+
+export function CompactComposerPreview(props: { text: string; references: readonly NativeReference[]; attachments: readonly Attachment[]; quotes: readonly string[] }) {
+  const parts = computed(() => compactComposerParts(props.text, props.references, props.attachments, props.quotes, chipColors()));
+  return <View class="flex-row items-center gap-1 overflow-hidden" style={{ pointerEvents: 'none' }}>
+    <Each of={parts()}>{part => <View class="flex-row items-center min-w-0 gap-1" style={{
+      flexShrink: part().overflow ? 0 : 1,
+      ...(part().icon ? { minWidth: 16 } : {}),
+      ...(part().quote ? { borderLeftWidth: 2, borderLeftColor: nativeQuoteBorderColor(), paddingLeft: 5, paddingRight: 4, paddingVertical: 2, backgroundColor: token('muted') } : {}),
+    }}>
+      <If when={!!part().icon}>
+        <If when={part().icon === 'ai-agent'} else={<Icon name={part().icon!} size={13} color={part().color} />}>
+          <NativeAgentAvatar name={part().label} size={13} radius={2.5} fallback={<Icon name="ai-agent" size={13} color={part().color} />} />
+        </If>
+      </If>
+      <Text style={{ numberOfLines: 1, fontSize: 14, flexShrink: 1, color: part().color ?? token(part().quote ? 'muted-foreground' : 'foreground') }}>{part().label}</Text>
+    </View>}</Each>
+  </View>;
+}
 
 /** Keep the editor and hold-to-talk responder reachable through the hint text. */
 export function MobilePromptHint(props: { compact?: boolean; text: string; onAccept?: () => void }) {

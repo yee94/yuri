@@ -15,6 +15,7 @@ test.each(['file', 'session'] as const)('production Chat sends a confirmed %s re
     const steps = [
       'await app.waitFor("text:Native conversation");',
       'await app.press("text:Native conversation");',
+      'await app.press("id:compact-edit");',
       'await app.waitFor("id:composer");',
       'expect(app.shows("id:reference-picker")).toBe(false);',
       ...(kind === 'session' ? [
@@ -33,6 +34,14 @@ test.each(['file', 'session'] as const)('production Chat sends a confirmed %s re
         'expect(app.value("id:composer")).toContain("@src/native.ts");',
       ]),
       'expect(app.shows("id:reference-picker")).toBe(false);',
+      'const draft = app.value("id:composer");',
+      'await app.drag("id:transcript", { x: 0, y: 180 });',
+      `await app.waitFor("id:compact-edit >> text:${kind === 'session' ? 'Previous conversation' : 'src/native.ts'}");`,
+      'expect(app.shows("id:compact-edit >> text:Read")).toBe(true);',
+      'await app.press("id:compact-latest");',
+      'await app.waitUntil(() => !app.shows("id:compact-latest"));',
+      'await app.press("id:compact-edit");',
+      'expect(app.value("id:composer")).toBe(draft);',
       'await app.press("id:send");',
       'await app.waitFor("text:Message accepted by native transport");',
       'expect(app.value("id:composer")).toBe("");',

@@ -2,6 +2,8 @@ import { referenceKinds, type NativeReference, type ReferenceKind } from './comp
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import type { Theme } from '../ui/src/types/theme';
 import { attachmentCitationRanges } from './composer-attachments';
+import { nativeAttachmentImage } from './attachment-presentation';
+import { stripComposerTriggerIconSlot, stripComposerTriggerIconSlotsForPlainText } from '../ui/src/composer/inline-visual';
 import type { Attachment } from './model';
 
 /** The Web composer's inline reference icons, drawn inside the trigger run. */
@@ -69,6 +71,44 @@ export function buildInlineChips(input: {
   if (!input.text || !input.attachments?.length) return chips;
   return [...chips, ...attachmentCitationRanges(input.text, input.attachments).filter(r => r.end <= length && !chips.some(c => c.start < r.end && c.end > r.start)).map(r => ({ ...r, color: primary }))].sort((a, b) => a.start - b.start).slice(0, 64);
 }
+type PreviewPart = { label: string; icon?: InlineChipIcon; color?: string; quote?: boolean; overflow?: boolean };
+
+/** Preserve UTF-16 ranges until after slicing. Only the collapsed row limits visible chips. */
+export function compactComposerParts(text: string, references: readonly NativeReference[], attachments: readonly Attachment[], quotes: readonly string[], colors: InlineChipColors): PreviewPart[] {
+  const chips = buildInlineChips({ text, textLength: text.length, references, attachments, colors });
+  const label = (chip: NativeInlineChip) => chip.kind === 'paste' ? text.slice(chip.start, chip.end)
+    : stripComposerTriggerIconSlot(text.slice(chip.start + 1, chip.kind === 'attachment' ? chip.end - 1 : chip.end));
+  const cited = new Set(chips.filter(c => c.kind === 'attachment').map(c => label(c).trim().toLowerCase()));
+  const detached = attachments.filter(file => !cited.has(file.name.trim().toLowerCase()));
+  const parts: PreviewPart[] = [];
+  const total = quotes.length + detached.length + chips.length;
+  let shown = 0, cursor = 0;
+  const addText = (end: number) => {
+    const value = text.slice(cursor, end).trim();
+    if (value) parts.push({ label: stripComposerTriggerIconSlotsForPlainText(value).replace(/[\r\n]+/g, ' ') });
+  };
+  for (const quote of quotes) {
+    if (shown === 3) break;
+    parts.push({ label: quote.replace(/\s+/g, ' '), quote: true });
+    shown++;
+  }
+  for (const file of detached) {
+    if (shown === 3) break;
+    parts.push({ label: file.name, icon: nativeAttachmentImage(file) ? 'file-image' : 'attachment-2', color: colors.primary });
+    shown++;
+  }
+  for (const chip of chips) {
+    if (shown === 3) break;
+    addText(chip.start);
+    parts.push({ label: label(chip), icon: chip.kind === 'paste' ? undefined : chip.icon, color: chip.color });
+    cursor = chip.end;
+    shown++;
+  }
+  if (shown < total) parts.push({ label: `+${total - shown}`, overflow: true });
+  else addText(text.length);
+  return parts;
+}
+
 export const buildInlineChipConfig = (input: {
   ownerID: string;
   inputID: string;

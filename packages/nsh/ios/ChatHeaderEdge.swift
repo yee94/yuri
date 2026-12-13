@@ -188,9 +188,16 @@ import NativeShell
         guard showsFade else { fade.removeFromSuperview(); return }
         let solid = root.safeAreaInsets.top
         guard solid > 0, root.bounds.width > 0 else { fade.removeFromSuperview(); return }
-        let total = solid + Self.fadeLength
-        // Web: `linear-gradient(fade 0%, fade calc(safe-area-top + 35%), transparent 100%)` over safe-top + bar + 1.75rem.
-        let hold = min(total, (root.window?.safeAreaInsets.top ?? 0) + total * 0.35)
+        let safeTop = root.window?.safeAreaInsets.top ?? 0
+        let total: CGFloat, hold: CGFloat
+        if #available(iOS 26, *), titleButton.superview === bar {
+            // Keep the status bar shaded, then expose the transcript at the glass controls' lower edge.
+            total = solid
+            hold = min(safeTop, max(0, solid - bar.bounds.height))
+        } else {
+            total = solid + Self.fadeLength
+            hold = min(total, safeTop + total * 0.35)
+        }
         let base = themeColor(color, alpha: Self.fadeOpacity) ?? .systemBackground
         // Keep the bar controls above the scrim. The collapse moves both together.
         if fade.superview !== root { fade.transform = bar.transform; fade.alpha = bar.alpha; root.addSubview(fade) }

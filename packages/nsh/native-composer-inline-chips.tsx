@@ -24,7 +24,7 @@ const Registration = nativeComponent<{
 
 export const desktopUsesInlineChips = () => platform.os === 'macos' || platform.os === 'windows';
 
-function chipColors(): InlineChipColors {
+export function chipColors(): InlineChipColors {
   const scheme = colorScheme(), dark = scheme === 'dark';
   const webTheme = nativeAppearance.current()?.webTheme?.[scheme];
   const matched = webTheme && (!webTheme.metadata?.variant || webTheme.metadata.variant === scheme) ? webTheme : undefined;

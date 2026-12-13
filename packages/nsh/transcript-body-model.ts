@@ -244,7 +244,13 @@ function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {
   for (let i = 0; i < parts.length;) {
     const part = parts[i]!, tool = toolNameOf(part);
     if (tool && isProcessGroupTool(tool)) { const g = collectConsecutiveProcessTools(parts, i, toolNameOf), proj = g.items.map(p => p.projection); result.push({ kind: 'process', key: `process:${part.key}`, parts: g.items, active: isProcessGroupActive({ parts: proj, hasFollowingOtherType: successor[g.end]!, isTurnLive: live }), counts: summarizeProcessTools(proj.map(p => p.type === 'tool' ? p.tool : '')), diffs: summarizeUsedToolDiffs(proj) }); i = g.end; }
-    else if (tool && isSkillGroupTool(tool)) { const g = collectConsecutiveSkillTools(parts, i, toolNameOf); result.push({ kind: 'skill', key: `skill:${part.key}`, parts: g.items, active: g.items.some(e => isToolPartActive(e.projection)), names: summarizeSkillNames(g.items.map(e => getSkillNameFromToolPart(e.projection))) }); i = g.end; }
+    else if (tool && isSkillGroupTool(tool)) {
+      const g = collectConsecutiveSkillTools(parts, i, toolNameOf);
+      result.push(g.items.length === 1 ? { kind: 'part', key: part.key, part } : {
+        kind: 'skill', key: `skill:${part.key}`, parts: g.items, active: g.items.some(e => isToolPartActive(e.projection)), names: summarizeSkillNames(g.items.map(e => getSkillNameFromToolPart(e.projection))),
+      });
+      i = g.end;
+    }
     else if (isTaskPart(part)) { let end = i + 1; while (end < parts.length && isTaskPart(parts[end]!)) end++; result.push(end - i > 1 ? { kind: 'agents', key: `agents:${part.key}`, parts: parts.slice(i, end) } : { kind: 'part', key: part.key, part }); i = end; }
     else { result.push({ kind: 'part', key: part.key, part }); i++; }
   }

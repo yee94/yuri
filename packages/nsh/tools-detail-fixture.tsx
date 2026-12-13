@@ -111,11 +111,17 @@ function Fixture() {
     { id: '3', content: 'Cancelled item', status: 'cancelled' },
   ] } } };
   const current = signal(true);
+  const deferredSkill = signal<Row>({ id: 'deferred', name: 'skill', slim: true, state: { status: 'completed', input: { id: 'fixture-skill' } } });
+  let attempts = 0;
   const openedChat = signal('');
   const openedFile = signal('');
   const toastError = signal('');
   const target = { kind: 'session' as const, id: 'fixture', title: 'Fixture', directory: '/fixture' };
   return <View class="flex-1 bg-background px-3 py-4">
+    <NativeToolRow tool={deferredSkill()} target={target} current={current} materializeTool={async () => {
+      if (++attempts === 1) throw new Error('fixture unavailable');
+      deferredSkill.set({ ...skill, id: 'deferred' });
+    }} />
     <NativeToolRow tool={tool()} target={target} current={current} />
     <NativeToolRow tool={jsonShell} target={target} current={current} />
     <NativeToolRow tool={logShell} target={target} current={current} />
