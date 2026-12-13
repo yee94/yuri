@@ -130,27 +130,29 @@ if (platform === 'ios') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
   const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
-  for (const name of ['VivoGlass.java', 'VivoMaterial.java', 'VivoMotion.java', 'OriginHeader.java']) {
-    edit(`${androidJava}/${name}`, null, readFileSync(new URL(`../origin-os/android/${name}`, import.meta.url), 'utf8'));
+  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'hyper-os/XiaomiMaterial.java']) {
+    edit(`${androidJava}/${path.basename(source)}`, null, readFileSync(new URL(`../android-glass/${source}`, import.meta.url), 'utf8'));
   }
   edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',
     'e.int(i32::from(radii.continuous) | (i32::from(s.glass_effect != nsh_core::GlassEffect::None) << 1) | (i32::from(s.glass_interactive) << 2) | (i32::from(s.glass_effect == nsh_core::GlassEffect::Clear) << 3));');
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
   edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, 0);', `decor.setBackdrop(v, 0);
-            if (nativeGlass || decor.vivoGlass != null) VivoGlass.update(v, decor, nativeGlass, background, glassFlags);`);
+            if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background, glassFlags);`);
   edit(`${androidJava}/Box.java`, '    final Decor decor = new Decor();', `    final Decor decor = new Decor();
-    VivoMotion vivoMotion;
+    GlassMotion glassMotion;
 
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (!focused && vivoMotion != null) vivoMotion.reset();
+        if (!focused && glassMotion != null) glassMotion.reset();
     }`);
   edit(`${androidJava}/Box.java`, '        boolean handled = dispatchTouch(e);', `        boolean handled = dispatchTouch(e);
-        if (vivoMotion != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) vivoMotion.touch(e);`);
+        if (glassMotion != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) glassMotion.touch(e);`);
   edit(`${androidJava}/Decor.java`, '    Backdrop backdrop;', `    Backdrop backdrop;
-    VivoGlass vivoGlass;`);
+    AndroidGlass androidGlass;`);
   edit(`${androidJava}/Decor.java`, '        drawGradients(canvas, b);',
-    '        if (vivoGlass == null || !vivoGlass.hasHeaderBlur()) drawGradients(canvas, b);');
+    '        if (androidGlass == null || !androidGlass.hasHeaderBlur()) drawGradients(canvas, b);');
+  edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clip && !byLayer',
+    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.provider.clipOutline)) && !byLayer');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];
@@ -1524,7 +1526,7 @@ if (platform === 'android') {
   edit(decor, '        drawOuterShadows(canvas, b);', `        drawOuterShadows(canvas, b);
         // Retain a theme tint for contrast. The original fill remains intact for synchronous fallback.
         int fill = this.fill;
-        if (vivoGlass != null && vivoGlass.active) fill = (fill & 0x00ffffff) | ((Color.alpha(fill) / 4) << 24);`);
+        if (androidGlass != null && androidGlass.active) fill = (fill & 0x00ffffff) | ((Color.alpha(fill) / androidGlass.provider.fillDivisor) << 24);`);
 }
 const sourceHash = createHash('sha256').update(JSON.stringify([version, nshRevision, archiveHash, patches])).digest('hex');
 if (command === '--source-hash') {

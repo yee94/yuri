@@ -21,6 +21,7 @@ import android.view.WindowManager;
 import android.window.SplashScreenView;
 
 import com.longbridge.nsh.NshView;
+import com.longbridge.nsh.AndroidGlass;
 import com.longbridge.nsh.VivoFusionBar;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -85,9 +86,12 @@ public final class MainActivity extends Activity {
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
         NativeSwitch.install(nsh);
-        boolean originMotion = AppearanceBridge.vivoPhone(nsh) && (getIntent() == null || getIntent().getBooleanExtra("yuri.vivoMotionTrial", true));
+        AndroidGlass.Provider glass = AndroidGlass.provider(nsh);
+        boolean origin = glass == AndroidGlass.Provider.ORIGIN_OS;
+        boolean motion = glass != null && (getIntent() == null || getIntent().getBooleanExtra("yuri.glassMotion", true));
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
-                "vivoMotionTrial", originMotion, "vivoFusion", originMotion && VivoFusionBar.install(nsh)));
+                "androidGlass", glass != null, "glassMotion", motion, "headerBlur", origin,
+                "glassFusion", origin && motion && VivoFusionBar.install(nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {

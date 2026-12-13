@@ -1,5 +1,19 @@
 import { expect, open, test } from 'nsh/test';
 
+test('short settings menu opens at its trigger and commits a choice before reopening', async () => {
+  const app = await open('./App.tsx', { platform: 'android', storage: {} });
+  try {
+    for (const name of ['First', 'Second']) {
+      await app.press('id:setting');
+      await app.waitFor('text:First');
+      expect(Math.abs(app.layout('text:First').y - app.layout('id:setting').y) < 100).toBe(true);
+      await app.press(`text:${name}`);
+      await app.waitFor('text:First', { state: 'gone' });
+      expect(app.shows(`text:${name.toLowerCase()}`)).toBe(true);
+    }
+  } finally { app.dispose(); }
+});
+
 test('attachment menu reopens above the trigger without replacing the draft', async () => {
   const app = await open('./App.tsx', { platform: 'android', storage: {} });
   try {
@@ -16,10 +30,10 @@ test('attachment menu reopens above the trigger without replacing the draft', as
   } finally { app.dispose(); }
 });
 
-test('the vivo lens stays behind the editable field across expansion', async () => {
+test('the Android glass plate stays behind the editable field across expansion', async () => {
   const app = await open('./App.tsx', { platform: 'android', storage: {} });
   try {
-    const lens = 'id:vivo-composer-lens';
+    const lens = 'id:android-composer-lens';
     const height = app.layout(lens).height;
     await app.type('id:draft', 'Yuri');
     await app.press('id:toggle');

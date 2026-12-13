@@ -7,7 +7,7 @@ import { Icon } from './Icon';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
-import { androidMenuSurface, vivoGlass } from './glass-surface';
+import { androidMenuSurface, androidGlass } from './glass-surface';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -179,7 +179,7 @@ export function NativeActionSheetHost() {
         </Button>
       </View>
       <Scroll class="flex-1" contentClass="flex-col" contentStyle={{ gap: sectionGap, paddingHorizontal: inset, paddingBottom: inset + safeArea().bottom }}>
-        <Each of={groups()} key={g => g[0]?.id ?? ''}>{group => <View class="flex-col rounded-2xl overflow-hidden bg-muted" style={platform.os === 'android' && vivoGlass() ? androidMenuSurface() : undefined}>
+        <Each of={groups()} key={g => g[0]?.id ?? ''}>{group => <View class="flex-col rounded-2xl overflow-hidden bg-muted" style={platform.os === 'android' && androidGlass() ? androidMenuSurface() : undefined}>
           <Each of={group()} key={i => i.id}>{(item, idx) => {
             const destructive = () => item().role === 'destructive';
             return <Button

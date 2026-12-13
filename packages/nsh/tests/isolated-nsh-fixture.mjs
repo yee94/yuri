@@ -30,7 +30,7 @@ export function stageIsolatedNshRoot(root, temporary) {
   if (existsSync(assetsDir)) {
     cpSync(assetsDir, path.join(appDir, 'assets'), { recursive: true });
   }
-  for (const folder of ['kit', 'origin-os']) {
+  for (const folder of ['kit', 'android-glass']) {
     const source = path.join(root, folder);
     if (!existsSync(source)) continue;
     mkdirSync(path.join(appDir, folder), { recursive: true });

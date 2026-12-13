@@ -6,7 +6,7 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /** Transform an existing material surface. These two opt-in views have no other transform owner. */
-final class VivoMotion implements Choreographer.FrameCallback {
+final class GlassMotion implements Choreographer.FrameCallback {
     private static final double DECAY = .55 * Math.sqrt(800);
     private static final double FREQUENCY = Math.sqrt(800 - DECAY * DECAY);
     private final Choreographer frames = Choreographer.getInstance();
@@ -18,7 +18,7 @@ final class VivoMotion implements Choreographer.FrameCallback {
     private float downX;
     private long lastFrame;
 
-    static VivoMotion attach(View view, boolean editor) {
+    static GlassMotion attach(View view, boolean editor) {
         // Only the plate behind the editor scales. Its parent owns touch delivery.
         if (!(view instanceof Box box)) return null;
         Box owner = box;
@@ -26,11 +26,11 @@ final class VivoMotion implements Choreographer.FrameCallback {
             if (!(view.getParent() instanceof Box parent)) return null;
             owner = parent;
         }
-        if (owner.vivoMotion != null) return null;
-        return owner.vivoMotion = new VivoMotion(owner, view, editor);
+        if (owner.glassMotion != null) return null;
+        return owner.glassMotion = new GlassMotion(owner, view, editor);
     }
 
-    private VivoMotion(Box owner, View surface, boolean editor) {
+    private GlassMotion(Box owner, View surface, boolean editor) {
         this.owner = owner;
         this.surface = surface;
         dragLimit = editor ? 0 : 4 * surface.getResources().getDisplayMetrics().density;
@@ -96,7 +96,7 @@ final class VivoMotion implements Choreographer.FrameCallback {
 
     void detach() {
         reset();
-        if (owner.vivoMotion == this) owner.vivoMotion = null;
+        if (owner.glassMotion == this) owner.glassMotion = null;
     }
 
     // Closed-form underdamped step preserves velocity across reversals and variable frame intervals.

@@ -8,8 +8,8 @@ import { t } from './i18n';
 import { createSelectKeyboard } from './select-keyboard';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
-import { androidFloatingSurface, vivoGlass } from './glass-surface';
-import { OriginSettingsMenu } from './origin-os/settings-menu';
+import { androidFloatingSurface, androidGlass } from './glass-surface';
+import { AndroidSettingsMenu } from './android-settings-menu';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -28,8 +28,8 @@ type SelectFocusSource = 'sync' | 'sync-reset' | 'up' | 'down' | 'home' | 'end' 
 /** Mobile choices use the shared sheet; desktop choices stay anchored as native Select / Popover dropdowns. */
 export function NativeSelect(props: NativeSelectProps & { settingsMenu?: boolean }) {
   if (platform.os === 'android' && props.settingsMenu) {
-    return <If when={vivoGlass() && !props.searchable && !props.searchResults && !props.listHeader && !!props.items?.length && props.items.length <= 8 && !props.items.some(i => i.group)}
-      else={<StandardSelect {...props} />}><OriginSettingsMenu {...props} /></If>;
+    return <If when={androidGlass() && !props.searchable && !props.searchResults && !props.listHeader && !!props.items?.length && props.items.length <= 8 && !props.items.some(i => i.group)}
+      else={<StandardSelect {...props} />}><AndroidSettingsMenu {...props} /></If>;
   }
   return StandardSelect(props);
 }

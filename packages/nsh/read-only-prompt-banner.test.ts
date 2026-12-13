@@ -65,8 +65,8 @@ function loadBannerModule(os: 'ios' | 'android') {
         };
       }
       if (id === 'nsh/base') return { Button: 'Button' };
-      if (id === './glass-surface') return { vivoGlass: () => false };
-      if (id === './origin-os/composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
+      if (id === './glass-surface') return { androidGlass: () => false };
+      if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
       if (id === './composer-surface') {
         return {
           nativeComposerSurface: iosSurface,

@@ -1,7 +1,7 @@
 import { colorScheme, computed, effect, platform, reduceMotion, safeArea, Scroll, signal, Text, token, View, windowSize, type JSX, type ScrollEvent, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, MenuButton, Popover, type ButtonProps } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass, vivoMotion } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, androidGlass, androidGlassMotion, androidHeaderBlur } from './glass-surface';
 import { projectHomeControl } from './projects-presentation';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { mobileTabHeader, mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
@@ -24,7 +24,7 @@ export const headerFadeStyle = (total: number, safeTop = 0, fadeColor?: string, 
   if (supportsMaskImage) return { backgroundColor: color, maskImage: headerFadeMask(total, safeTop) };
   // The native decoration suppresses this fallback only after the OEM toolbar blur succeeds.
   return { backgroundImage: headerFadeGradient(color, total, safeTop, solidSafeTop),
-    ...(platform.os === 'android' && vivoGlass() ? { glassEffect: 'clear' as const } : {}) };
+    ...(platform.os === 'android' && androidHeaderBlur() ? { glassEffect: 'clear' as const } : {}) };
 };
 
 type HeaderMenu = { label: string; testID: string; active: boolean; options: readonly { testID: string; label: string; accessibilityLabel?: string; icon: IconName; symbol: string; selected?: boolean; disabled?: boolean; onSelect: () => void }[] };
@@ -44,7 +44,7 @@ export const OuterHeaderAction = (props: Pick<ButtonProps, 'testID' | 'accessibi
   <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress} class={`${headerActionClass} disabled:opacity-40`} style={{ ...headerActionFrame, ...headerActionStyle(), ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')}>{props.children}</Button>;
 
 export const OuterHeaderAddMenu = (props: { menu: HeaderMenu }) => {
-  const lightGlass = () => platform.os === 'android' && vivoGlass() && colorScheme() === 'light';
+  const lightGlass = () => platform.os === 'android' && androidGlass() && colorScheme() === 'light';
   return <OuterHeaderMenu menu={props.menu} align="end" triggerClass={`${headerActionClass} focus-visible:ring-2 focus-visible:ring-ring`} triggerStyle={{ ...headerActionFrame, ...headerActionStyle(!lightGlass()), opacity: props.menu.active ? 1 : .4 }}
     renderTrigger={(open, duration) => <View style={{ transform: [{ rotate: open ? '45deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="add" size={20} color={lightGlass() ? token('foreground') : token('background')} /></View>} />;
 };
@@ -67,9 +67,9 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
     popupClass={platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
       ...(platform.os === 'android' ? androidMenuSurface(props.align === 'end' ? 'top right' : 'top left', open()) : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
-      ...(vivoMotion() ? {} : platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
+      ...(androidGlassMotion() ? {} : platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
     }}
-    popupStartingClass={vivoMotion() ? 'opacity-0 scale-75' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={vivoMotion() ? 'opacity-0 scale-90' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
+    popupStartingClass={androidGlassMotion() ? 'opacity-0 scale-75' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'} popupEndingClass={androidGlassMotion() ? 'opacity-0 scale-90' : platform.desktop ? DESKTOP_GLASS_POPOVER_FADE_CLASS : 'opacity-0 scale-95'}
     onOpenChange={e => { initialIndex = 0; open.set(e.open && props.menu.active); }} onOpen={() => moveFocus(initialIndex, initialIndex === 0 ? 1 : -1)} onClose={() => { if (props.menu.active && !open()) trigger?.focus(); }}
     trigger={<View ref={n => { trigger = n; }} testID={props.menu.testID} role="button" accessibilityLabel={props.menu.label} accessibilityState={{ expanded: open(), disabled: !props.menu.active }} focusable={props.menu.active} captureKeys={['down', 'up']}
       onKeyDown={e => { if (!props.menu.active || open() || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return; initialIndex = e.key === 'ArrowDown' ? 0 : props.menu.options.length - 1; open.set(true); }} class={triggerClass()}

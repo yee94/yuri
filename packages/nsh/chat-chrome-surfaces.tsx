@@ -3,8 +3,8 @@ import { Button } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
 import { androidChatComposerSurface, nativeComposerSurface } from './composer-surface';
-import { vivoGlass } from './glass-surface';
-import { VivoComposerGlass } from './origin-os/composer-glass';
+import { androidGlass } from './glass-surface';
+import { AndroidComposerGlass } from './android-composer-glass';
 import { nativeDensity } from './appearance';
 import { resolveContextPanelSessionExecution } from '../ui/src/components/layout/contextPanelSessionExecution';
 import { NativeAgentAvatar, NativeModelLogo } from './chat-identity';
@@ -108,7 +108,7 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   effect(() => {
     const next = props.expanded;
     if (next === untracked(shown)) return;
-    if (!untracked(reduceMotion) && !untracked(fullscreen) && !(platform.os === 'android' && untracked(vivoGlass))) { slot?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); clipped.set(true); clearTimeout(unclip); unclip = setTimeout(() => clipped.set(false), 400); }
+    if (!untracked(reduceMotion) && !untracked(fullscreen) && !(platform.os === 'android' && untracked(androidGlass))) { slot?.animateLayout({ type: 'spring', stiffness: 576, damping: 48, mass: 1 }); clipped.set(true); clearTimeout(unclip); unclip = setTimeout(() => clipped.set(false), 400); }
     shown.set(next);
   });
   cleanup(() => clearTimeout(unclip));
@@ -131,11 +131,11 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
     return liquidGlass && !fullscreen() ? { ...spacing, paddingTop: 6 } : spacing;
   };
   return <View testID="chat-composer-chrome" class={fullscreen() ? 'bg-background' : undefined} accessibilityElementsHidden={props.covered} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: props.fullscreenTop, zIndex: fullscreen() ? 1 : undefined, opacity: props.covered ? 0 : undefined, pointerEvents: props.covered ? 'none' : fullscreen() ? 'auto' : 'box-none' }} onLayout={({ bounds }) => { if (!fullscreen() && bounds.size.height > 0) { height.set(bounds.size.height); props.onHeight?.(bounds.size.height); } }}>
-    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: liquidGlass ? 0 : -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && vivoGlass() ? undefined : scrim() }} />
+    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: liquidGlass ? 0 : -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && androidGlass() ? undefined : scrim() }} />
     <View class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ ...outer(), ...(fullscreen() ? { paddingLeft: outer().paddingHorizontal + safeArea().left, paddingRight: outer().paddingHorizontal + safeArea().right } : {}), paddingBottom: props.bottomPadding, pointerEvents: 'box-none' }}>
       <View testID="chat-composer-accessories" class="flex-col" accessibilityElementsHidden={fullscreen() || dockOpacity() < 1} style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>{props.accessories}</View>
       <View ref={n => { slot = n; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>
-        <VivoComposerGlass visible={props.active !== false && !fullscreen() && !props.covered && !props.voiceHeld} />
+        <AndroidComposerGlass visible={props.active !== false && !fullscreen() && !props.covered && !props.voiceHeld} />
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()} class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>{props.children}</View>
         <View testID="chat-composer-compact" class="flex-row items-center gap-1 px-2" accessibilityElementsHidden={editorVisible()} style={{ ...material(), ...nativeDensity().chat.compact, ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}), ...previewHidden() }}>
           {props.compact}

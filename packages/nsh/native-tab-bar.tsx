@@ -2,7 +2,7 @@ import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas,
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
-import { androidFloatingSurface, vivoMotion } from './glass-surface';
+import { androidFloatingSurface, androidGlassMotion } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
@@ -40,7 +40,7 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
   return <TabAvatarImage index={props.index} title={props.title} png={png()} deselected={props.deselected === true} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, pointerEvents: 'none' }} accessible={false} />;
 }
 
-export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
+export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
   if (platform.os === 'ios') {
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     const avatarIndex = () => props.avatar?.index ?? -1, detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
@@ -56,7 +56,7 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
   const bar = androidFloatingTabBar;
   // Only commit a horizontal swipe on release. No animated overlay or move subscription.
   let width = 0, dragging = false, blocked = false, suppressUntil = 0;
-  const enabled = () => platform.os === 'android' && props.vivo === true && props.items.length > 0;
+  const enabled = () => platform.os === 'android' && props.nativeGlass === true && props.items.length > 0;
   const cancel = () => {
     if (dragging) suppressUntil = performance.now() + 80;
     blocked = true;
@@ -64,7 +64,7 @@ export function NativeTabBar(props: { testID?: string; vivo?: boolean; items: Na
   };
   return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
-    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && vivoMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && androidGlassMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
       panActivation={enabled() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
       onLayout={e => { if (width !== e.bounds.size.width) { cancel(); width = e.bounds.size.width; } }}
       onTouchStartCapture={e => {

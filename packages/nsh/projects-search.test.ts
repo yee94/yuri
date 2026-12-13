@@ -23,7 +23,7 @@ beforeEach(() => {
   const exports = {}, imports: Record<string, unknown> = { nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model, './state': scope.state, './page-operations': scope.operations, './projects-search-core': core,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': sessionWorktreeMetadata, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
     './navigation-page': {}, './mobile-press-motion': { mobilePressClass: () => '' },
-    './origin-os/fusion': {}, './glass-surface': { vivoGlass: () => false, androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
+    './android-glass/fusion': {}, './glass-surface': { androidGlass: () => false, androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
   };
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, console }); module = exports as typeof module;
 });

@@ -27,9 +27,9 @@ const presets = {
 };
 
 // OriginUI VButton's press scale, driven by the existing native style transition.
-const vivoButton = pressPreset(1.07, 1, 500, 25, 0.7);
+const glassButton = pressPreset(1.07, 1, 500, 25, 0.7);
 function motionFor(preset: MobilePressPreset) {
-  if (preset !== 'row' && preset !== 'card' && platform.os === 'android' && host.params?.vivoMotionTrial === true) return vivoButton;
+  if (preset !== 'row' && preset !== 'card' && platform.os === 'android' && host.params?.glassMotion === true) return glassButton;
   return presets[preset];
 }
 

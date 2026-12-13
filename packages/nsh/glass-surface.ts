@@ -1,6 +1,7 @@
 import { colorScheme, effect, host, platform, reduceMotion, signal, token, type ViewStyle } from 'nsh';
 
-export const vivoGlass = signal(false);
+export const androidGlass = signal(platform.os === 'android' && host?.params?.androidGlass === true);
+export const androidHeaderBlur = () => androidGlass() && host.params?.headerBlur === true;
 const scrolling = signal(false);
 const navigating = signal(false);
 
@@ -43,9 +44,9 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** Native Android checks the complete OriginOS method set before reducing the fallback fill. */
-export function vivoGlassFinish(): ViewStyle {
-  return platform.os === 'android' && vivoGlass() ? { glassEffect: 'regular' } : {};
+/** Native Android applies the vendor material before reducing the fallback fill. */
+export function androidGlassFinish(): ViewStyle {
+  return platform.os === 'android' && androidGlass() ? { glassEffect: 'regular' } : {};
 }
 
 export function androidFlatSurface(fill?: string): ViewStyle {
@@ -58,10 +59,10 @@ export function androidFlatSurface(fill?: string): ViewStyle {
 
 export function androidFloatingSurface(fill?: string): ViewStyle {
   if (platform.os !== 'android') return {};
-  return { ...androidFlatSurface(fill), ...(vivoGlass() ? vivoGlassFinish() : androidRaisedEdge()) };
+  return { ...androidFlatSurface(fill), ...(androidGlass() ? androidGlassFinish() : androidRaisedEdge()) };
 }
 
-export const vivoMotion = () => platform.os === 'android' && vivoGlass() && host.params?.vivoMotionTrial === true && !reduceMotion();
+export const androidGlassMotion = () => platform.os === 'android' && androidGlass() && host.params?.glassMotion === true && !reduceMotion();
 
 export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open = false): ViewStyle {
   if (platform.os !== 'android') return {};
@@ -70,7 +71,7 @@ export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open =
     ? `color-mix(in srgb, ${card} 94%, ${token('foreground')})`
     : `color-mix(in srgb, ${card} 36%, ${token('background')})`;
   const surface = androidFloatingSurface(fill);
-  if (!origin || !vivoMotion()) return surface;
+  if (!origin || !androidGlassMotion()) return surface;
   return { ...surface, transformOrigin: origin, transitionProperty: 'opacity, transform', transitionDuration: open ? 210 : 140, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 }
 

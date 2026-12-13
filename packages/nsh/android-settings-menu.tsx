@@ -1,17 +1,17 @@
 import { Scroll, signal, Text, token, View, windowSize } from 'nsh';
 import { Button, Popover } from 'nsh/base';
-import { Icon } from '../Icon';
-import { androidMenuSurface, vivoMotion } from '../glass-surface';
-import type { NativeSelectProps } from '../native-select';
+import { Icon } from './Icon';
+import { androidMenuSurface, androidGlassMotion } from './glass-surface';
+import type { NativeSelectProps } from './native-select';
 
 /** Short, non-searchable Settings choices. Keep the setting itself controlled by its page. */
-export function OriginSettingsMenu(props: NativeSelectProps) {
+export function AndroidSettingsMenu(props: NativeSelectProps) {
   const open = signal(false), shown = () => open() && !props.disabled;
   return <Popover class={props.class} open={shown()} placement="bottom" align="end" offset={4} margin={8}
     closeOnEscape closeOnPressOutside onOpen={props.onOpen} onClose={props.onClose}
     onOpenChange={e => { open.set(e.open && !props.disabled); props.onOpenChange?.({ ...e, open: shown() }); }}
     popupClass="rounded-2xl p-1" popupStyle={{ ...androidMenuSurface('top right', shown()), width: Math.min(276, windowSize().width - 32) }}
-    popupStartingClass={vivoMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={vivoMotion() ? 'opacity-0 scale-90' : undefined}
+    popupStartingClass={androidGlassMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={androidGlassMotion() ? 'opacity-0 scale-90' : undefined}
     trigger={<View testID={props.testID} role="combobox" disabled={props.disabled} accessibilityLabel={props.accessibilityLabel ?? undefined}
       accessibilityState={{ expanded: shown(), disabled: props.disabled }} focusStyle={props.focusStyle} hoverStyle={props.hoverStyle}>{props.trigger}</View>}>
     <Scroll role="listbox" style={{ maxHeight: windowSize().height * .46 }} keyboardShouldPersistTaps="always">

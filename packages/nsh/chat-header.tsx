@@ -12,10 +12,10 @@ import { nativeAgentPaletteTokens } from './appearance';
 import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { ChatHeaderPopup } from './chat-header-popup';
-import { androidFloatingSurface, androidMenuSurface, vivoGlass, vivoMotion } from './glass-surface';
+import { androidFloatingSurface, androidMenuSurface, androidGlass, androidGlassMotion } from './glass-surface';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { headerFadeStyle } from './outer-header';
-import { VivoFusionPlate, type createVivoFusion } from './origin-os/fusion';
+import { GlassFusionPlate, type createGlassFusion } from './android-glass/fusion';
 
 const circle = 'rounded-full bg-secondary border border-border items-center justify-center active:bg-accent';
 const circleSize = { width: chatHeaderLayout.button, height: chatHeaderLayout.button }, contextRingSize = 20, contextRingInset = 10;
@@ -38,13 +38,13 @@ export function ChatHeaderBack(props: { grouped?: boolean; onPress: () => void }
 export function ChatHeaderTitle(props: { title: string; subtitle?: string; contextRatio?: number; open: boolean; grouped?: boolean; disabled?: boolean; onPress: () => void }) {
   const ios = platform.os === 'ios', android = platform.os === 'android', h = android ? androidChatHeaderLayout.button : 44;
   return <Button testID="chat-header-details" class={`items-center justify-center ${mobilePressClass('control')}`} style={{ width: chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right), maxWidth: '100%', height: h, borderRadius: h / 2, ...(android ? (props.grouped ? {} : androidFloatingSurface()) : ios ? { glassEffect: 'regular', backdropFilter: 'blur(20px)' } : { backgroundColor: token('secondary'), borderWidth: 1, borderColor: token('border') }) }} accessibilityLabel={props.title} accessibilityHint={t('mobile.header.openMetadataAria')} accessibilityValue={props.subtitle ? { text: props.subtitle } : undefined} accessibilityState={{ expanded: props.open }} disabled={props.disabled} onPress={() => { chatPressFeedback(); props.onPress(); }}>
-    <View class="w-full min-w-0" style={{ paddingHorizontal: contextRingInset + contextRingSize + 8, pointerEvents: 'none' }}><Text testID="chat-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 15, lineHeight: 18, numberOfLines: 1 }}>{props.title}</Text><If when={!!props.subtitle}><Text testID="chat-header-subtitle" class={android && vivoGlass() ? 'text-foreground text-center' : 'text-muted-foreground text-center'} style={{ fontSize: android && vivoGlass() ? 12 : 11, lineHeight: 14, numberOfLines: 1 }}>{props.subtitle}</Text></If></View>
+    <View class="w-full min-w-0" style={{ paddingHorizontal: contextRingInset + contextRingSize + 8, pointerEvents: 'none' }}><Text testID="chat-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 15, lineHeight: 18, numberOfLines: 1 }}>{props.title}</Text><If when={!!props.subtitle}><Text testID="chat-header-subtitle" class={android && androidGlass() ? 'text-foreground text-center' : 'text-muted-foreground text-center'} style={{ fontSize: android && androidGlass() ? 12 : 11, lineHeight: 14, numberOfLines: 1 }}>{props.subtitle}</Text></If></View>
     <Image src={contextRing(props.contextRatio ?? 0)} fadeDuration={0} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', right: contextRingInset, width: contextRingSize, height: contextRingSize, top: (h - contextRingSize) / 2, pointerEvents: 'none' }} />
   </Button>;
 }
 
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; fusion?: ReturnType<typeof createVivoFusion>; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; fusion?: ReturnType<typeof createGlassFusion>; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
   const android = platform.os === 'android', layout = android ? androidChatHeaderLayout : chatHeaderLayout;
   const grouped = () => props.fusion?.enabled() === true;
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
@@ -54,7 +54,7 @@ export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element
     <If when={android}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', ...headerFadeStyle(fadeHeight(), safeArea().top) }} /></If>
     <View testID="chat-header-row" {...(grouped() ? props.fusion?.touch : {})} class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>
       <If when={grouped()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, top: (layout.contentHeight - layout.button) / 2, height: layout.button, pointerEvents: 'none' }}>
-        <VivoFusionPlate fusion={props.fusion!} titleWidth={chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right)} />
+        <GlassFusionPlate fusion={props.fusion!} titleWidth={chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right)} />
       </View></If>
       <View class="items-start justify-center" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderBack grouped={grouped()} onPress={props.onBack} /></View>
       <View class="flex-1 min-w-0 items-center justify-center" style={{ pointerEvents: 'box-none' }}>{props.title}</View>
@@ -84,7 +84,7 @@ export function ChatHeaderActions(props: { native?: boolean; grouped?: boolean; 
   const rowStyle = () => ({ height: 46, ...(android && mobilePressTransition('row')) });
   return <View class="flex-row items-center shrink-0" style={{ height: size() }}>
     {systemMenu ? <MenuButton testID="chat-header-options" class={buttonClass()} style={buttonSize()} disabled={!current()} accessibilityLabel={t('mobile.menu.titleAria')} items={workspaceItems().map(i => ({ id: i.id, label: i.label, icon: i.symbol, ...('checked' in i ? { checked: i.checked, disabled: i.disabled } : {}) }))} onSelect={({ id }) => { const i = workspaceItems().find(o => o.id === id); if (i && current() && !('disabled' in i && i.disabled)) { chatPressFeedback(); select(i.id); } }}><Icon name="more-2" size={20} /></MenuButton> :
-    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={e => props.onError?.(e)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass={android ? 'rounded-2xl' : 'bg-card rounded-2xl border border-border'} popupStartingClass={vivoMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={vivoMotion() ? 'opacity-0 scale-90' : undefined} popupStyle={{ width: 220, ...(android ? androidMenuSurface('top right', menu()) : { backdropFilter: 'blur(20px)' }) }} onOpenChange={e => { if (current()) menu.set(e.open); }} trigger={onPress => <Button onPress={() => { if (current()) { chatPressFeedback(); onPress?.(); } }} disabled={!current()} testID="chat-header-options" class={buttonClass()} style={buttonSize()} activeStyle={android ? mobilePressActiveStyle('icon') : undefined} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
+    <ChatHeaderPopup native={props.native} anchorID="chat-header-options" current={current} onError={e => props.onError?.(e)} open={menu()} placement="bottom" align="end" offset={8} margin={16} popupClass={android ? 'rounded-2xl' : 'bg-card rounded-2xl border border-border'} popupStartingClass={androidGlassMotion() ? 'opacity-0 scale-75' : undefined} popupEndingClass={androidGlassMotion() ? 'opacity-0 scale-90' : undefined} popupStyle={{ width: 220, ...(android ? androidMenuSurface('top right', menu()) : { backdropFilter: 'blur(20px)' }) }} onOpenChange={e => { if (current()) menu.set(e.open); }} trigger={onPress => <Button onPress={() => { if (current()) { chatPressFeedback(); onPress?.(); } }} disabled={!current()} testID="chat-header-options" class={buttonClass()} style={buttonSize()} activeStyle={android ? mobilePressActiveStyle('icon') : undefined} accessibilityLabel={t('mobile.menu.titleAria')}><Icon name="more-2" size={20} /></Button>}>
       <Each of={workspaceItems()} key={i => i.id}>{(item, idx) => {
         const disabled = () => item().id === 'auto-read' && !props.autoRead?.available, selected = () => item().id === 'auto-read' && props.autoRead?.preferred, press = () => { if (!disabled()) { chatPressFeedback(); select(item().id); } };
         const rowClass = 'px-4 flex-row items-center gap-3 disabled:opacity-60' + (android ? '' : ' active:bg-accent') + (idx() === 0 ? '' : ' border-t border-border/30');

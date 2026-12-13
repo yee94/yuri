@@ -1,6 +1,6 @@
 import { cleanup, context, effect, Image, lifecycle, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
-import { hasMacGlass, vivoGlassFinish } from './glass-surface';
+import { hasMacGlass, androidGlassFinish } from './glass-surface';
 import { AlertDialog, Button, Editor, Input, type InputProps, type SelectItem } from 'nsh/base';
 import { createInterval, createPullToRefresh, createScopeLane, createStore, createTimeout, createToastSignal, queryClient, type QueryKey } from './kit';
 export { createInterval, createStore, createTimeout };
@@ -301,7 +301,7 @@ export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
   return {
     height: 44, borderRadius: 22, paddingHorizontal: 14, gap: 8, borderWidth: 0.5,
     backgroundColor: platform.os === 'android' ? palette.androidSearchFill : palette.searchFill, borderColor: palette.searchBorder,
-    ...(platform.os === 'android' ? vivoGlassFinish() : { borderCurve: 'continuous' as const, ...(platform.os === 'macos' && !hasMacGlass() ? {} : { backdropFilter: 'blur(20px) saturate(180%)' }),
+    ...(platform.os === 'android' ? androidGlassFinish() : { borderCurve: 'continuous' as const, ...(platform.os === 'macos' && !hasMacGlass() ? {} : { backdropFilter: 'blur(20px) saturate(180%)' }),
       boxShadow: dark ? 'inset 0 1px 0 rgba(255, 255, 255, 0.14)' : 'inset 0 1px 0 rgba(255, 255, 255, 0.92), 0 4px 14px -4px rgba(0, 0, 0, 0.06)' }),
     ...(focused ? { outlineColor: token('ring'), outlineWidth: 2 } : {}),
   };

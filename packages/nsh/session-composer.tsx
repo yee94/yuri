@@ -6,7 +6,7 @@ import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
-import { VivoComposerGlass } from './origin-os/composer-glass';
+import { AndroidComposerGlass } from './android-composer-glass';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -118,7 +118,7 @@ export function NativeSessionComposer(props: {
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
     <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={surfaceStyle()}>
-      <VivoComposerGlass visible={props.active && !props.sharedGlass && !props.resized} />
+      <AndroidComposerGlass visible={props.active && !props.sharedGlass && !props.resized} />
       {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />

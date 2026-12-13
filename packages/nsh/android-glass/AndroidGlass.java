@@ -4,33 +4,67 @@ import android.graphics.Color;
 import android.view.View;
 
 /** Bound only to opted-in decorations. Never sample content or call the OEM API during draw. */
-final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnAttachStateChangeListener {
+    public enum Provider {
+        ORIGIN_OS(4, false) {
+            boolean apply(View v, boolean dark, float r, boolean header) {
+                return header ? VivoMaterial.applyHeader(v) : VivoMaterial.apply(v, dark, r);
+            }
+            void clear(View v) { VivoMaterial.clear(v); }
+        },
+        HYPER_OS(2, true) {
+            boolean apply(View v, boolean dark, float r, boolean header) {
+                return !header && XiaomiMaterial.apply(v, dark, r);
+            }
+            void clear(View v) { XiaomiMaterial.clear(v); }
+        };
+
+        final int fillDivisor;
+        final boolean clipOutline;
+        Provider(int fillDivisor, boolean clipOutline) {
+            this.fillDivisor = fillDivisor;
+            this.clipOutline = clipOutline;
+        }
+        abstract boolean apply(View view, boolean dark, float radius, boolean header);
+        abstract void clear(View view);
+    }
+
+    public static Provider provider(View view) {
+        int width = view.getResources().getConfiguration().smallestScreenWidthDp;
+        if (width <= 0 || width >= 600) return null;
+        if (VivoMaterial.supported()) return Provider.ORIGIN_OS;
+        if (XiaomiMaterial.supported(view)) return Provider.HYPER_OS;
+        return null;
+    }
+
+    final Provider provider;
     private final Decor decor;
     private boolean dark;
     private int motionFlags;
-    private VivoMotion motion;
+    private GlassMotion motion;
     private int width, height;
     private float radius;
     boolean active;
 
     boolean hasHeaderBlur() { return active && motionFlags == 8; }
 
-    private VivoGlass(Decor decor) { this.decor = decor; }
+    private AndroidGlass(Decor decor, Provider provider) { this.decor = decor; this.provider = provider; }
 
     static void update(View view, Decor decor, boolean requested, int background, int flags) {
-        VivoGlass glass = decor.vivoGlass;
+        AndroidGlass glass = decor.androidGlass;
         if (!requested) {
             if (glass != null) {
                 view.removeOnLayoutChangeListener(glass);
                 view.removeOnAttachStateChangeListener(glass);
                 glass.reset(view);
-                decor.vivoGlass = null;
+                decor.androidGlass = null;
             }
             return;
         }
         if (glass == null) {
-            if (!VivoMaterial.supported()) return;
-            decor.vivoGlass = glass = new VivoGlass(decor);
+            Provider selected = provider(view);
+            if (selected == null) return;
+            decor.androidGlass = glass = new AndroidGlass(decor, selected);
             view.addOnLayoutChangeListener(glass);
             view.addOnAttachStateChangeListener(glass);
         }
@@ -39,7 +73,8 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
                 ? (view.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                     == android.content.res.Configuration.UI_MODE_NIGHT_YES
                 : Color.luminance(background) < 0.18f;
-        if (glass.dark != dark || glass.motionFlags != (flags & 12)) glass.width = 0;
+        if (glass.motionFlags != (flags & 12)) glass.reset(view);
+        if (glass.dark != dark) glass.width = 0;
         glass.motionFlags = flags & 12;
         glass.dark = dark;
         if (view.isAttachedToWindow()) glass.sync(view);
@@ -50,7 +85,7 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
         width = height = 0;
         if (active) {
             active = false;
-            VivoMaterial.clear(view);
+            provider.clear(view);
             view.invalidate();
         }
     }
@@ -62,10 +97,11 @@ final class VivoGlass implements View.OnLayoutChangeListener, View.OnAttachState
             return;
         }
         float r = Math.min(decor.radii[0], Math.min(w, h) / 2f);
+        if (provider(view) != provider || (provider.clipOutline && !(r > 0))) { reset(view); return; }
         if (width == w && height == h && radius == r) return;
         if (motion != null) { motion.detach(); motion = null; }
-        boolean applied = motionFlags == 8 ? VivoMaterial.applyHeader(view) : VivoMaterial.apply(view, dark, r);
-        if (applied && (motionFlags & 4) != 0) motion = VivoMotion.attach(view, (motionFlags & 8) != 0);
+        boolean applied = provider.apply(view, dark, r, motionFlags == 8);
+        if (applied && (motionFlags & 4) != 0) motion = GlassMotion.attach(view, (motionFlags & 8) != 0);
         width = applied ? w : 0;
         height = applied ? h : 0;
         radius = r;

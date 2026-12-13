@@ -2,7 +2,7 @@ import { host, nativeComponent, platform, Text, View } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { desktopGlassPillStyle } from './desktop-theme';
-import { androidFlatSurface, androidFloatingSurface, vivoGlass } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 import { Icon } from './Icon';
 import type { IconName } from '../ui/src/components/icon/icons';
 
@@ -30,7 +30,7 @@ export function GlassButton(props: {
   }
   const desktop = platform?.desktop === true;
   const macDesktop = desktop && platform?.os === 'macos';
-  const glass = () => platform.os === 'android' && vivoGlass() && !props.prominent;
+  const glass = () => platform.os === 'android' && androidGlass() && !props.prominent;
   const displayIcon = (): IconName | undefined => props.busy ? 'loader-4' : props.icon;
   const capsuleStyle = () => ({
     ...(props.prominent
@@ -61,7 +61,7 @@ export function GlassSteps(props: { testID: string; label: string; steps: GlassS
     </View>;
   }
   return <View testID={props.testID} role="tablist" accessibilityLabel={props.label} class="shrink flex-row p-0.5 rounded-full bg-secondary"
-    style={platform.os === 'android' ? vivoGlass() ? androidFloatingSurface() : { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
+    style={platform.os === 'android' ? androidGlass() ? androidFloatingSurface() : { borderWidth: 0.5, borderColor: `color-mix(in srgb, ${token('border')} 55%, transparent)` } : undefined}>
     <Each of={props.steps} key={step => step.id}>{step => {
       const selected = () => props.selected === step().id;
       const icon = () => step().done ? 'check' as const : step().icon;

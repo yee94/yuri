@@ -7,7 +7,7 @@ on:
       - .github/actions/nsh-release-toolchain/**
       - .github/workflows/nsh-toolchain-cache.yml
       - packages/nsh/scripts/build-ota-sdk.mjs
-      - packages/nsh/origin-os/android/**
+      - packages/nsh/android-glass/**
       - packages/nsh/scripts/nsh-toolchain.mjs
   workflow_dispatch:
     inputs:
