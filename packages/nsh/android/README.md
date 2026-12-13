@@ -83,7 +83,7 @@ Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）
 
 `glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
-OriginOS 会话顶栏和搜索框的深色控件静止时各自使用原生玻璃。按下时将材质交给融合层，原生分离动画结束后恢复独立材质。浅色保留常驻融合。切页期间使用主题底色和顶栏渐隐，普通滚动不切换材质。
+OriginOS 会话顶栏和搜索框的深色控件静止时各自使用原生玻璃，浅色保留常驻融合。按下至原生分离动画结束期间，控件和连接处共用融合层，前景控件不再单独铺底色。分离后恢复各自的静止样式。切页期间使用主题底色和顶栏渐隐，普通滚动不切换材质。
 
 ### OriginOS 底栏滑块
 
