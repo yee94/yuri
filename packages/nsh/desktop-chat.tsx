@@ -789,7 +789,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
-  const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
+  const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
   const statusPopovers = createNativeChatStatusPopovers();
 
   function estimateInitialColumnWidth(): number | undefined {

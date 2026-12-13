@@ -253,10 +253,6 @@ public final class ResourceBridge {
         }
     }
 
-    private static boolean isAbsoluteHostPath(String path) {
-        return path.startsWith("/") || path.matches("[A-Za-z]:/.*");
-    }
-
     private static final class ReadRequest {
         final String path;
         final String requestID;
@@ -288,7 +284,7 @@ public final class ResourceBridge {
             String path = null;
             if (projectIcon == null) {
                 path = media != null ? media.path : contact != null ? "/" + contact.name : ResourceJson.text(value.get("path"));
-                if (path == null || !isAbsoluteHostPath(path) || path.contains("\\") || RuntimeHostText.hasControl(path)) {
+                if (path == null || !RuntimeHostText.isAbsoluteHostPath(path) || path.contains("\\") || RuntimeHostText.hasControl(path)) {
                     throw ResourceFailure.invalid();
                 }
                 for (String part : path.split("/", -1)) if (part.equals(".") || part.equals("..")) throw ResourceFailure.invalid();
@@ -322,7 +318,7 @@ public final class ResourceBridge {
                 String path = ResourceJson.text(source.get("path")), directory = ResourceJson.text(source.get("directory"));
                 Object target = source.get("target");
                 if (!source.keySet().equals(Set.of("kind", "name", "path", "directory", "target")) || path == null || directory == null
-                        || !isAbsoluteHostPath(directory) || directory.contains("\\") || RuntimeHostText.hasControl(directory)
+                        || !RuntimeHostText.isAbsoluteHostPath(directory) || directory.contains("\\") || RuntimeHostText.hasControl(directory)
                         || java.util.Arrays.stream(directory.split("/", -1)).anyMatch(part -> part.equals(".") || part.equals(".."))
                         || !path.startsWith(directory.endsWith("/") ? directory : directory + "/") || ResourceJson.object(target) == null) throw ResourceFailure.invalid();
                 return new LinkedMedia(path, "", null, null, directory, target);
@@ -1995,11 +1991,13 @@ public final class ResourceBridge {
         }
         int limit = ResourceMediaPolicy.readLimit(request.path, initialKind);
         Double declaredSize = ResourceJson.number(metadata.get("size"));
-        if (request.contact == null && (initialKind.equals("video") || initialKind.equals("audio"))
-                && (remote != null || declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT)) {
+        boolean binaryDownload = initialKind.equals("binary") && declaredSize != null && declaredSize > 0;
+        boolean rangedMedia = (initialKind.equals("video") || initialKind.equals("audio"))
+                && (remote != null || declaredSize != null && declaredSize > ResourceMediaPolicy.BINARY_LIMIT);
+        if (request.contact == null && (binaryDownload || rangedMedia)) {
             if (declaredSize == null || declaredSize <= 0 || declaredSize != Math.floor(declaredSize) || declaredSize > 9007199254740991d) throw ResourceFailure.invalid();
             return readMediaRange(path, declaredSize.longValue(), metadata, request.expectedHost, scope, transport, task,
-                remote != null ? remote::range : transport::readMediaRange, remote != null);
+                remote != null ? remote::range : transport::readMediaRange, remote != null, binaryDownload);
         }
         if (declaredSize != null && declaredSize > limit) {
             throw new ResourceFailure("limit", "文件超过原生预览限制：文本 1 MB，HTML 8 MiB，其他文件 25 MiB；未下载文件");
@@ -2120,15 +2118,12 @@ public final class ResourceBridge {
         }
     }
 
-    private Map<String, Object> readMediaRange(String path, long size, Map<String, Object> metadata,
-                                                RuntimeHostScope expectedHost, int scope, HostLease transport, CompletableFuture<?> task,
-                                                ResourceMediaSource.Read read, boolean remote) throws Exception {
-        ResourceMediaSource media = ResourceMediaSource.open(transport, path, size, read);
-        String preview;
+    private String probePlayback(ResourceMediaSource media, CompletableFuture<?> task) throws Exception {
         try (ResourceMediaSource.Reader reader = media.reader()) {
             task.whenComplete((value, failure) -> { if (task.isCancelled()) reader.close(); });
             if (task.isCancelled()) throw ResourceFailure.stale();
             MediaExtractor extractor = new MediaExtractor();
+            String preview;
             try {
                 extractor.setDataSource(reader);
                 preview = extractor.getTrackCount() > 0 ? "avkit" : "unsupported";
@@ -2138,7 +2133,15 @@ public final class ResourceBridge {
                 extractor.release();
             }
             if (reader.failure != null) throw reader.failure;
+            return preview;
         }
+    }
+
+    private Map<String, Object> readMediaRange(String path, long size, Map<String, Object> metadata,
+                                                RuntimeHostScope expectedHost, int scope, HostLease transport, CompletableFuture<?> task,
+                                                ResourceMediaSource.Read read, boolean remote, boolean binary) throws Exception {
+        ResourceMediaSource media = ResourceMediaSource.open(transport, path, size, read, binary);
+        String preview = binary ? "unsupported" : probePlayback(media, task);
         String key = UUID.randomUUID().toString();
         Lease lease = new Lease();
         lease.file = new File(new File(folder, key), path.substring(path.lastIndexOf('/') + 1));

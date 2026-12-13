@@ -59,10 +59,10 @@ function App() {
       <Button testID="reasoning-off" onPress={() => nativeAppearance.showReasoningTraces.set(false)}><Text>Hide reasoning</Text></Button>
       <Button testID="summary-mode" onPress={() => preference({ activityRenderMode: 'summary' })}><Text>Summary mode</Text></Button>
       <Button testID="live-mode" onPress={() => preference({ chatRenderMode: 'live' })}><Text>Live mode</Text></Button>
-      <Button testID="skills" onPress={() => replace([user, { id: 'skills', type: 'assistant', finish: 'tool-calls', content: ['alpha', 'beta', 'gamma', 'delta'].map(name => ({ type: 'tool', id: name, name: 'skill', state: { status: 'completed', input: { name } } })) }, last])}><Text>Skills</Text></Button>
+      <Button testID="skills" onPress={() => replace([user, { id: 'skills', type: 'assistant', finish: 'tool-calls', content: ['alpha', 'beta', 'gamma', 'delta'].map(name => ({ type: 'tool', id: name, name: 'skill', state: { status: 'completed', input: { id: name }, output: `# Preview ${name}` } })) }, last])}><Text>Skills</Text></Button>
       <Button testID="skills-language" onPress={() => language.set(language() === 'zh-CN' ? 'zh-TW' : 'zh-CN')}><Text>Skill language</Text></Button>
       <Button testID="tool-spacing" onPress={() => replace([user, { id: 'spacing', type: 'assistant', finish: 'tool-calls', content: [
-        { type: 'tool', id: 'review', name: 'skill', state: { status: 'completed', input: { name: 'review' } } },
+        { type: 'tool', id: 'review', name: 'skill', state: { status: 'completed', input: { name: 'review' }, output: '# Review instructions' } },
         tool('first-read'),
         { type: 'tool', id: 'running-shell', name: 'bash', state: { status: 'running', input: { command: 'pwd' } } },
         { type: 'tool', id: 'question', name: 'question', state: { status: 'completed', input: {} } },

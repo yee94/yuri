@@ -9,6 +9,13 @@ test('skill with only an ID opens its returned Markdown in a sheet and can reope
     input: [
       'await app.waitFor("id:tool-expand-loaded-skill");',
       'expect(app.shows("id:tool-skill-markdown")).toBe(false);',
+      'const next = app.layout("id:tool-expand-literal-shell");',
+      'await app.press("id:tool-expand-deferred"); await app.waitFor("id:tool-skill-retry");',
+      'expect(app.layout("id:tool-expand-literal-shell")).toEqual(next);',
+      'expect(app.texts().join(" ")).not.toContain("Id: fixture-skill");',
+      'await app.press("id:tool-skill-retry"); await app.waitFor("id:tool-skill-markdown");',
+      'expect(app.texts().join(" ")).toContain("Fixture skill heading");',
+      'await app.press("id:tool-skill-close"); await app.waitFor("id:tool-skill-markdown", { state: "gone" });',
       'const skillRow = app.layout("id:tool-expand-loaded-skill"), nextRow = app.layout("id:tool-session-ses_sub_1");',
       'await app.press("id:tool-expand-loaded-skill");',
       'await app.waitFor("id:tool-skill-markdown");',

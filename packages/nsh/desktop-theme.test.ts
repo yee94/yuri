@@ -135,7 +135,9 @@ describe('desktop-theme Electron theme projection', () => {
       }
       const composer = api.desktopGlassComposerStyle();
       expect(composer).toMatchObject({ glassEffect: 'regular', backgroundColor: 'transparent',
-        glassTintColor: api.desktopColorWithAlpha(api.desktopPalette().composerSurface, variant === 'dark' ? 0.28 : 0.36) });
+        glassTintColor: variant === 'dark'
+          ? api.desktopColorWithAlpha(api.desktopPalette().composerSurface, 0.28)
+          : 'rgba(233, 233, 233, 0.48)' });
       expect(api.desktopGlassPillStyle(24).glassTintColor).toBeUndefined();
       for (const style of [api.desktopGlassToolbarCapsuleStyle(),
         api.desktopGlassPillStyle(), api.desktopIconButtonStyle('glass')]) {

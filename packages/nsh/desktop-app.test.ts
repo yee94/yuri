@@ -32,6 +32,17 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
     export function createHost(player) {
       let sent = false;
       const sentSessionUsers = [];
+      const goals = new Map();
+      function goalResponse(input) {
+        const p = input.path;
+        if (p.startsWith('/api/rpc/opencode.goal/get?')) return { status: 200, body: { output: goals.get(input.body.input.sessionID) ?? null } };
+        if (!p.startsWith('/api/session/') || !p.includes('/command?') || input.body?.name !== 'goal') return;
+        const sid = p.split('/')[3], text = input.body.text;
+        if (text === 'clear') goals.delete(sid);
+        else if (text === 'pause' || text === 'resume') goals.get(sid).status = text === 'pause' ? 'paused' : 'active';
+        else goals.set(sid, { id: 'g', objective: text, status: 'active', rounds: 1, maxRounds: 20, boot: 'test', updatedAt: Date.now() });
+        return { status: 204, body: null };
+      }
       const sentContactMessages = [];
       const createdSessions = [];
       const createdMessagesBySession = {};
@@ -194,6 +205,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               return { status: 403, body: {} };
             }
             const path = input.path;
+            const goal = goalResponse(input);
+            if (goal) return goal;
             if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
             if (mixedTaskOrder && path === '/api/yuri/session-index') return { status: 200, body: {
               available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow,
@@ -226,6 +239,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
           if (name !== 'runtime.request') return null;
 
           const p = input.path;
+          const goal = goalResponse(input);
+          if (goal) return goal;
           let body = {};
           if (remoteEnabled && p === '/api/hosts') {
             body = {
@@ -2021,6 +2036,47 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitUntil(() => app.value("id:desktop-composer-input") === "Run the regression tests");
       expect(app.shows("id:desktop-next-prompt-key")).toBe(false);
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test('desktop Goal controls follow the remote project and preserve the draft', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      const row = 'id:desktop-remote-session-remote-project-ses_remote';
+      await app.waitFor(row);
+      await app.press(row);
+      await app.waitFor('id:desktop-composer-input');
+      await app.type('id:desktop-composer-input', '/goal Verify remote');
+      await app.press('id:desktop-composer-send');
+      await app.waitFor('Verify remote');
+      await app.type('id:desktop-composer-input', 'Keep draft');
+      await app.press('id:chat-goal-toggle');
+      await app.waitFor('Paused');
+      await app.press('id:chat-goal-toggle');
+      await app.waitFor('Active');
+      await app.press('id:chat-goal-remove');
+      await app.waitFor('id:chat-goal-row', { state: 'gone' });
+      expect(app.value('id:desktop-composer-input')).toBe('Keep draft');
+    `, { mixedTaskOrder: true, platform: 'windows' });
+  }, 60_000);
+
+  test('desktop Goal sends from an existing chat and a new session', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.type("id:desktop-composer-input", "/goal Verify existing");
+      await app.press("id:desktop-composer-send");
+      await app.waitFor("Verify existing");
+      expect(app.value("id:desktop-composer-input")).toBe("");
+      await app.press("id:chat-goal-remove");
+      await app.waitFor("id:chat-goal-row", { state: "gone" });
+      await app.keyboard.press("mod+n");
+      await app.waitFor("id:desktop-new-session-input");
+      await app.type("id:desktop-new-session-input", "/goal Verify new");
+      await app.press("id:desktop-new-session-send-button");
+      await app.waitFor("Verify new");
+    `);
   }, 60_000);
 
   test('runs native send-flight animation on outgoing messages in both session and assistant chats', () => {

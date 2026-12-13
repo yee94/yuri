@@ -346,7 +346,7 @@ describe('createDesktopFirstSendController + real createChat', () => {
     expect(silentCase.results).toEqual([{ kind: 'failed', silent: true }]);
   });
 
-  it('resets chat.sending() in state.ts even if runtime readiness dips during an in-flight send', async () => {
+  it('keeps Goal bound across window switches and resets sending after a runtime readiness dip', async () => {
     const state = await import('./state');
     await state.loadConnections();
 
@@ -379,7 +379,8 @@ describe('createDesktopFirstSendController + real createChat', () => {
       refresh: async () => {},
       subscribeEvents: () => () => {},
     } as const;
-    const unregister = state.registerActiveHostRuntimeResolver(() => activeRuntime as unknown as import('./state').ActiveHostRuntime);
+    let focused = true;
+    const unregister = state.registerActiveHostRuntimeResolver(() => focused ? activeRuntime as unknown as import('./state').ActiveHostRuntime : null);
 
     try {
       const chat = state.createChat(target);
@@ -389,6 +390,13 @@ describe('createDesktopFirstSendController + real createChat', () => {
 
       const gate = deferred<unknown>();
       const prev = handle;
+      focused = false;
+      state.app.connection.set({ ...conn, id: 'other-window' });
+      chat.setDraftText('/goal Verify bound window');
+      expect(await chat.send()).toBe(true);
+      expect(harness.call).toHaveBeenCalledWith('runtime.request', expect.objectContaining({ expectedHost: scope, body: expect.objectContaining({ name: 'goal', text: 'Verify bound window' }) }));
+      state.app.connection.set(conn);
+      focused = true;
       handle = (p, m, b) => (p.includes('/prompt?') ? gate.promise : prev(p, m, b));
       chat.setDraftText('Transient dip test');
       const flight = chat.send();

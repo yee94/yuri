@@ -66,6 +66,8 @@ test('production native queue edit preserves files and exposes floating toast re
     'await app.press("id:queue-edit-q-edit");',
     'await app.waitFor("id:chat-toast-action");',
     'expect(app.count("id:queue-edit-recovery")).toBe(0);',
+    'expect(app.shows("id:compact-edit >> text:queued.txt")).toBe(true);',
+    'expect(app.shows("id:compact-edit >> text:Neutral editable input")).toBe(true);',
     'await app.press("id:compact-edit");',
     'expect(app.value("id:composer")).toBe("Neutral editable input");',
     'expect(app.texts()).toContain("queued.txt");',

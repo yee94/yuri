@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { buildInlineChipConfig, buildInlineChips, composerSkillColor, EMPTY_INLINE_CHIP_AVATARS, inlineChipColor, inlineChipIcon, reconcileInlineChipAvatars, referenceChipColors } from './composer-inline-chips';
+import { buildInlineChipConfig, buildInlineChips, compactComposerParts, composerSkillColor, EMPTY_INLINE_CHIP_AVATARS, inlineChipColor, inlineChipIcon, reconcileInlineChipAvatars, referenceChipColors } from './composer-inline-chips';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import type { NativeReference } from './composer-references';
 
@@ -15,6 +15,19 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const reference = (kind: NativeReference['kind'], label: string, start: number): NativeReference => ({
   kind, value: kind === 'session' ? 'ses_1' : kind === 'skill' ? 'skill-id' : `value-${kind}`,
   label, display: `@${label}`, start, end: start + label.length + 1,
+});
+
+test('compact preview keeps original offsets, removes reserved slots and avoids duplicate attachment cards', () => {
+  const text = '  👋 @\u2003deploy\n[\u2003photo.png] @plain';
+  const skill = reference('skill', '\u2003deploy', text.indexOf('@'));
+  const photo = { name: 'photo.png', uri: 'file:///photo.png', mime: 'image/png', image: true };
+  const colors = { primary: '#112233', skill: '#ff8800' };
+  const parts = compactComposerParts(text, [skill], [photo], [], colors);
+  expect(parts.map(p => p.label)).toEqual(['👋', 'deploy', 'photo.png', '@plain']);
+  expect(parts[1]).toMatchObject({ icon: 'book-open', color: colors.skill });
+  expect(parts[2]).toMatchObject({ icon: 'file-image', color: colors.primary });
+  expect(compactComposerParts('', [], [photo], ['first\nline'], colors).map(p => p.label)).toEqual(['first line', 'photo.png']);
+  expect(compactComposerParts('', [], [], ['a','b','c','d','e'], colors).map(p => p.label)).toEqual(['a','b','c','+2']);
 });
 
 test('projects durable references to trigger and label ranges without touching text', () => {

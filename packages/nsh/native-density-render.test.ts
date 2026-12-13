@@ -109,9 +109,9 @@ it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-hei
   const [, slot] = shell.children as [Node, Node];
   const [, editor, compact] = slot.children as [Node, Node, Node];
   expect(editor.children).toEqual(['same-editor']);
-  expect(scrim.props.style).toMatchObject({ top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff99 11.76%, #ffffffe6 29.41%, #ffffffe6 100%)' });
+  expect(scrim.props.style).toMatchObject({ top: 0, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff52 65%, #ffffffe6 100%)' });
   const style = compact.props.style as Record<string, unknown>;
-  expect(shell.props.style).toMatchObject({ paddingBottom: 29 });
+  expect(shell.props.style).toMatchObject({ paddingTop: 6, paddingBottom: 29 });
   expect(style.height).toBe(44); expect(style.width).toBeUndefined();
   expect(style.paddingHorizontal).toBeCloseTo(10 * Math.sqrt(padding / 100));
   expect(style.gap).toBeCloseTo(12 * Math.sqrt(padding / 100));

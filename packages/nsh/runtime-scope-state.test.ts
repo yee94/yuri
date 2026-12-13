@@ -177,7 +177,15 @@ it('uses the same remote authority for history, prompts, interrupt and content e
     id: remote.hostId, instanceId: remote.instanceId, scopeGeneration: remote.scopeGeneration, state: 'connected', generation: index ? 'wire-b' : 'wire-a',
   })) } : fallback(path, method, body);
   const subscription = deferred<{ id: string; channelId: string }>();
+  const goalCommands: unknown[] = [];
+  let goal: Record<string, unknown> | null = null;
   remoteHandler = ({ path, method, body, remoteTarget }) => {
+    if (path.startsWith('/api/rpc/opencode.goal/get?')) return { output: goal };
+    if (path.startsWith('/api/session/s/command?')) {
+      goalCommands.push([remoteTarget.hostId, body.name, body.text]);
+      goal = body.text === 'clear' ? null : { id: 'g', objective: 'Verify remote', status: body.text === 'pause' ? 'paused' : 'active', rounds: 1, maxRounds: 20, boot: 'fixture', updatedAt: 1 };
+      return null;
+    }
     if (path === '/subscriptions') {
       expect(method).toBe('POST'); expect(body).toEqual({ directory: target.directory, sessionId: target.id });
       return remoteTarget.hostId === remoteA.hostId ? subscription.promise : { id: 'lease-b', channelId: 'channel-b' };
@@ -217,7 +225,24 @@ it('uses the same remote authority for history, prompts, interrupt and content e
   expect(first.visibleMessages().map(message => message.text)).toEqual(['remote-a history', 'live']);
   expect(first.captureAttachment().current()).toBe(true);
   expect(first.historyActionStorageKey).toContain('remote-a');
+  const stopGoal = first.goal.observe(); await ticks();
+  first.setDraftText('/goal Verify remote');
+  expect(await first.send()).toBe(true); await ticks();
+  expect(first.goal.state().goal?.status).toBe('active');
+  const goalEvent = { type: 'rpc.opencode.goal.changed', data: { sessionID: target.id, goal: { ...first.goal.state().goal, rounds: 2 } } };
+  hostEvent(remoteB.hostId, goalEvent);
+  expect(first.goal.state().goal?.rounds).toBe(1);
+  hostEvent(remoteA.hostId, goalEvent);
+  expect(first.goal.state().goal?.rounds).toBe(2);
   first.setDraftText('remote draft');
+  expect(await first.goal.controller.toggle()).toBe('acknowledged'); await ticks();
+  expect(first.goal.state().goal?.status).toBe('paused');
+  expect(await first.goal.controller.toggle()).toBe('acknowledged'); await ticks();
+  expect(first.goal.state().goal?.status).toBe('active');
+  expect(await first.goal.controller.clear()).toBe('acknowledged'); await ticks();
+  expect(first.goal.state().goal).toBeNull();
+  expect(goalCommands).toEqual(['Verify remote', 'pause', 'resume', 'clear'].map(text => ['remote-a', 'goal', text]));
+  stopGoal();
   expect(await first.send({ prepare: async input => ({ text: `${input.text} compiled` }) })).toBe(true);
   await first.stop();
   first.setDraftText('unsent remote A'); await first.flushDraft();

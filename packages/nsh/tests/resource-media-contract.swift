@@ -62,6 +62,18 @@ import Foundation
         require((try? ProjectIconResource.imageSource(status: 302, mime: "image/png", data: data)) == nil, "project icon redirect response")
         require((try? ProjectIconResource.imageSource(status: 200, mime: "image/png", data: Data(count: ProjectIconResource.limit + 1))) == nil, "project icon byte cap")
         let size: Int64 = 27 * 1024 * 1024 + 19
+        var binaryReads = 0
+        let apk = try await ResourceMediaSource.open(path: "/fixture/build.apk", size: size, binary: true) { _, start, end in
+            binaryReads += 1
+            return (206, "application/octet-stream", "bytes \(start)-\(end)/\(size)", "apk", Data(count: Int(end - start + 1)))
+        }
+        require(binaryReads == 1, "binary preview only probes the file")
+        var downloaded: Int64 = 0
+        while downloaded < size {
+            let chunk = try await apk.bytes(at: downloaded)
+            downloaded += Int64(chunk.count)
+        }
+        require(downloaded == size && binaryReads == 29, "bounded binary download including final partial chunk")
         var reads: [String] = []
         var changed = false
         let media = try await ResourceMediaSource.open(path: "/fixture/clip.mp4", size: size) { path, start, end in

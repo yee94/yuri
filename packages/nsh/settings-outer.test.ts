@@ -4,8 +4,8 @@ import path from 'node:path';
 import { expect, test } from 'vitest';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
-function nativeTest(steps: string[]) {
-  const result = runSettingsEngineFixture(directory, 'settings-outer-test-app.tsx', 'tests/settings-outer-host.js', steps, 35_000, ['notification.status', 'notification.openSettings', 'notification.configure', 'connection.select']);
+function nativeTest(steps: string[], platform?: 'ios' | 'android') {
+  const result = runSettingsEngineFixture(directory, 'settings-outer-test-app.tsx', 'tests/settings-outer-host.js', steps, 35_000, ['notification.status', 'notification.openSettings', 'notification.configure', 'connection.select'], platform);
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }
@@ -143,6 +143,18 @@ test('built-in skills and supporting files remain readable without exposing writ
   ]);
 }, 45_000);
 
+test('Android notification settings keep event preferences without iOS permission and test actions', () => {
+  nativeTest([
+    'await app.press("text:Notifications");',
+    'await app.waitUntil(() => app.enabled("id:notification-enable-off"));',
+    'await app.waitFor("text:Notification Events");',
+    'expect(app.shows("id:notification-status")).toBe(false);',
+    'expect(app.shows("id:notification-settings")).toBe(false);',
+    'expect(app.shows("id:notification-test")).toBe(false);',
+    'expect(app.texts().join(" ").includes("iOS")).toBe(false);',
+  ], 'android');
+}, 45_000);
+
 test('native notification permission and immediate saves preserve Web focus and template settings', () => {
   nativeTest([
     'await app.waitFor("text:Notifications");',
@@ -188,7 +200,7 @@ test('native notification permission and immediate saves preserve Web focus and 
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\\"writes\\\":2")));',
     `const on = JSON.parse(app.texts().find(text => text.startsWith(${JSON.stringify('{"enabled":')})));`,
     'expect(on).toEqual({enabled:true,notificationMode:"hidden-only",template:"Preserved Web template",writes:2,configurations:3,authorization:"authorized"});',
-  ]);
+  ], 'ios');
 }, 45_000);
 
 test('back from the native model editor dismisses only its Sheet and discards the unsaved edit', () => {

@@ -117,11 +117,21 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   // Hide it immediately and keep its frame at the bottom of the slot.
   const previewHidden = (): ViewStyle => platform.os === 'android' || platform.os === 'ios' ? (editorVisible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : {}) : { display: editorVisible() ? 'none' : 'flex' };
   const dockOpacity = () => 1 - props.state.dock, dockStyle = () => ({ opacity: dockOpacity(), transitionProperty: 'opacity' as const, transitionDuration: reduceMotion() ? 0 : 180 });
-  // The 16pt overhang matches the List's inset above the dock, so the latest message stays unwashed at rest.
-  const scrim = () => { const total = height() + 16, rgb = String(token('background')).slice(0, 7), at = (o: number) => `${Math.min(100, o / total * 100).toFixed(2)}%`; return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}99 ${at(16)}, ${rgb}e6 ${at(40)}, ${rgb}e6 100%)`; };
-  const outer = () => nativeDensity().chat.composerOuter;
+  // Match the list inset. On iOS 26 the dock's own padding separates the glass from the last row.
+  const liquidGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  const scrim = () => {
+    const rgb = String(token('background')).slice(0, 7);
+    if (liquidGlass) return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}52 65%, ${rgb}e6 100%)`;
+    const total = height() + 16;
+    const at = (o: number) => `${Math.min(100, o / total * 100).toFixed(2)}%`;
+    return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}99 ${at(16)}, ${rgb}e6 ${at(40)}, ${rgb}e6 100%)`;
+  };
+  const outer = () => {
+    const spacing = nativeDensity().chat.composerOuter;
+    return liquidGlass && !fullscreen() ? { ...spacing, paddingTop: 6 } : spacing;
+  };
   return <View testID="chat-composer-chrome" class={fullscreen() ? 'bg-background' : undefined} accessibilityElementsHidden={props.covered} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, top: props.fullscreenTop, zIndex: fullscreen() ? 1 : undefined, opacity: props.covered ? 0 : undefined, pointerEvents: props.covered ? 'none' : fullscreen() ? 'auto' : 'box-none' }} onLayout={({ bounds }) => { if (!fullscreen() && bounds.size.height > 0) { height.set(bounds.size.height); props.onHeight?.(bounds.size.height); } }}>
-    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && vivoGlass() ? undefined : scrim() }} />
+    <View testID="composer-scrim" accessible={false} accessibilityElementsHidden style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', position: 'absolute', left: 0, right: 0, top: liquidGlass ? 0 : -16, bottom: 0, pointerEvents: 'none', backgroundImage: platform.os === 'android' && vivoGlass() ? undefined : scrim() }} />
     <View class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ ...outer(), ...(fullscreen() ? { paddingLeft: outer().paddingHorizontal + safeArea().left, paddingRight: outer().paddingHorizontal + safeArea().right } : {}), paddingBottom: props.bottomPadding, pointerEvents: 'box-none' }}>
       <View testID="chat-composer-accessories" class="flex-col" accessibilityElementsHidden={fullscreen() || dockOpacity() < 1} style={{ ...dockStyle(), display: fullscreen() ? 'none' : 'flex', pointerEvents: dockOpacity() < 1 ? 'none' : 'box-none' }}>{props.accessories}</View>
       <View ref={n => { slot = n; }} class={fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ pointerEvents: 'box-none', opacity: props.voiceHeld ? .02 : undefined, ...(clipped() ? { overflow: 'hidden' as const, borderRadius: nativeComposerSurface.borderRadius } : {}) }}>

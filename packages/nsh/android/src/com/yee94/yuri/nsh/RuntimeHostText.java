@@ -4,6 +4,10 @@ package com.yee94.yuri.nsh;
 public final class RuntimeHostText {
     private RuntimeHostText() {}
 
+    static boolean isAbsoluteHostPath(String path) {
+        return path.startsWith("/") || path.matches("[A-Za-z]:/.*");
+    }
+
     /** Foundation {@code CharacterSet.controlCharacters}: ISO controls plus format characters. */
     public static boolean isControl(int cp) {
         if (Character.isISOControl(cp)) return true;

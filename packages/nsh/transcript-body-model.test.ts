@@ -181,7 +181,8 @@ describe('native original-order turn body', () => {
     const skill = (id: string): Row => ({ id, type: 'tool', name: 'skill', state: { status: 'completed', input: { name: `input-${id}` }, metadata: { name: id } } });
     const row = nativeBodyRows([msg('skills', [skill('one'), skill('two'), skill('three'), skill('four'), tool('todo', 'completed', 'todowrite'), skill('five')], { finish: 'tool-calls' }), msg('final', [txt('final-body')])])[0]!;
     const plan = nativeBodyPlan(row);
-    expect(plan.activity.map(node => node.kind)).toEqual(['skill', 'part', 'skill']);
+    expect(plan.activity.map(node => node.kind)).toEqual(['skill', 'part', 'part']);
+    expect(plan.activity[2]).toMatchObject({ part: { source: { id: 'five' } } });
     const group = plan.activity[0]!;
     if (group.kind === 'skill') expect(group.names).toEqual({ visibleNames: ['one', 'two', 'three'], joinedVisible: 'one, two, three', hiddenCount: 1 });
     expect(order(plan.activity)).toEqual(['one', 'two', 'three', 'four', 'todo', 'five']);

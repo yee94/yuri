@@ -80,7 +80,7 @@ import { SessionResourceSheet } from './resource-navigation';
 import { directResourcePreviewKind, resolveResourcePath, resourceAbsolute, resourceKind, resourceParent, resourcePath, resourceWithin } from './resources-model';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
-import { MobilePromptHint, NativeSessionComposer } from './session-composer';
+import { CompactComposerPreview, MobilePromptHint, NativeSessionComposer } from './session-composer';
 import { createNextPrompt } from './chat-next-prompt';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './session-switcher';
@@ -116,6 +116,7 @@ export function Chat(props: ChatPageProps) {
   const Page = props.page ?? NavPage, pageRoute = props.pageRoute ?? props.route;
   const mode = createChatModeAdapter(props.target);
   const { isSession: session, isRemote: remote, usesAndroidSessionHeader: androidSession, usesIosNativeHeader: ios } = mode;
+  const sessionGlass = ios && Number.parseInt(platform.version, 10) >= 26;
   const nativeBotBack = !session && hasFixedNavigationBack();
   const isRouteOnTop = () => nav.routes().at(-1) === pageRoute;
   const operations = createPageOperations(isRouteOnTop, props.target.remote), current = operations.displayCurrent;
@@ -215,7 +216,7 @@ export function Chat(props: ChatPageProps) {
     return nativeTurnHeaderMessage(row, { active: row.isLastTurn && (chat.busy() || row.turn?.completionDisposition === 'active'), composer: chosen, session: chosen, agent: text(sel.agent) || undefined });
   };
   const uncertainGoal = () => { const p = chat.pendingSend(); return !!(p?.uncertain && p.command?.name === 'goal'); };
-  const goalEnabled = () => !remote && session && nativeAppearance.current()?.sessionGoalEnabled === true;
+  const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
 
   // 1. Facade: optimistic dispatch, send flight, admission, queue animations, slash commands, references.
   dispatch = createChatDispatchController({
@@ -384,6 +385,8 @@ export function Chat(props: ChatPageProps) {
   const composerDictation = { enabled: voice.voiceEnabled, recording: overlays.tapRecording, onPress: voice.pressDictation };
   const expandedComposerDictation = { ...composerDictation, disabled: () => !editorExpanded() || (!overlays.tapRecording() && (overlays.recording() || !voice.voiceCanStart(false))) };
   const previewDraft = computed(() => editorExpanded() ? '' : voice.composerText().trim() || dispatch.submittedText());
+  const richPreview = computed(() => !editorExpanded() && dispatch.inputMode() === 'normal' && !dispatch.displayingSubmittedDraft()
+    && !!(chat.references().length || dispatch.displayedAttachments().length || dispatch.displayedQuotes().length));
 
   // History focus reveal (deep-link messageID / timeline jump).
   const focusScope = () => JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, epoch(), props.target.kind, props.target.directory, props.target.id, chat.historyGeneration()]);
@@ -639,7 +642,7 @@ export function Chat(props: ChatPageProps) {
                 <If when={session}><SessionReplyMotionTail motion={replyMotion} enabled={!latestIsReply() || enteringSessionReplyKey === latestRowKey()} gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}><If when={pendingTailHeader()}>{row => <View style={postFlightRevealStyle()} accessibilityElementsHidden={hidesPostFlightChrome()}>{renderTurnHeader(row)}</View>}</If><If when={statusInListFooter()}>{renderReplyStatus()}</If></SessionReplyMotionTail></If>
                 <BlockingRequests chat={chat} delegation={session && !remote} onNotice={m => { if (operations.current()) setPageUi('toast', m); }} onAnswerFocusChange={f => setPageUi('focusedAnswers', prev => Math.max(0, prev + (f ? 1 : -1)))} />
                 <If when={!session}><SessionReplyMotionTail motion={replyMotion} enabled gap={0}><If when={chat.active() && chat.busy() && !chat.sending()}><AssistantProcessing bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} /></If></SessionReplyMotionTail></If>
-                <View testID="transcript-composer-inset" style={{ height: dispatch.sendFlight.composerInset() + 16 }} />
+                <View testID="transcript-composer-inset" style={{ height: dispatch.sendFlight.composerInset() + (sessionGlass && !readOnlyPrompt() ? 0 : 16) }} />
               </View>}
               onScrollDragStart={scroll.listHistoryEvents().onScrollDragStart} onScroll={scroll.listHistoryEvents().onScroll} onScrollEnd={scroll.listHistoryEvents().onScrollEnd} onMomentumEnd={scroll.listHistoryEvents().onMomentumEnd} onTouchStartCapture={scroll.listHistoryEvents().onTouchStart} onTouchEndCapture={scroll.listHistoryEvents().onTouchEnd} onTouchCancelCapture={scroll.listHistoryEvents().onTouchCancel} onLoadMore={scroll.listHistoryEvents().onLoadMore} onLoadMoreAtStart={scroll.listHistoryEvents().onLoadMoreAtStart} each={historyList.keys()} keyExtractor={k => k} keyboardDismissMode="interactive">
               {key => {
@@ -734,10 +737,14 @@ export function Chat(props: ChatPageProps) {
               <If when={dispatch.inputMode() === 'shell'}><View testID="compact-shell-badge" class="items-center justify-center rounded-md" style={{ width: 20, height: 20, backgroundColor: colorScheme() === 'dark' ? '#F59E0B' : '#D97706', ...(platform.os === 'android' ? {} : { boxShadow: colorScheme() === 'dark' ? '0 0 8px rgba(245, 158, 11, 0.54), 0 0 2px rgba(251, 191, 36, 0.70)' : '0 0 6px rgba(217, 119, 6, 0.42), 0 0 2px rgba(217, 119, 6, 0.52)' }), flexShrink: 0 }}><Icon name="terminal-box" size={12} strokeWidth={2.1} color={colorScheme() === 'dark' ? '#18181B' : '#FFFFFF'} /></View></If>
               <View class="flex-1 min-w-0">
                 <Button testID="compact-edit" class="min-h-11 justify-center" accessibilityLabel={voice.sessionComposerPlaceholder()} onPress={() => editCompactDraft()}>
-                  <View ref={v => { compactEditor = v; }}><Text class={previewDraft() ? 'text-foreground' : 'text-muted-foreground android:text-foreground/70'} style={{ numberOfLines: 1, fontSize: 14, ...(dispatch.inputMode() === 'shell' ? { fontFamily: 'monospace' } : {}) }}>{previewDraft() || (nextPrompt.text() ? '' : voice.sessionComposerPlaceholder())}</Text></View>
+                  <View ref={v => { compactEditor = v; }}>
+                    <If when={richPreview()} else={<Text class={previewDraft() ? 'text-foreground' : 'text-muted-foreground android:text-foreground/70'} style={{ numberOfLines: 1, fontSize: 14, ...(dispatch.inputMode() === 'shell' ? { fontFamily: 'monospace' } : {}) }}>{previewDraft() || (nextPrompt.text() ? '' : voice.sessionComposerPlaceholder())}</Text>}>
+                      <CompactComposerPreview text={voice.composerText()} references={chat.references()} attachments={dispatch.displayedAttachments()} quotes={dispatch.displayedQuotes()} />
+                    </If>
+                  </View>
                 </Button>
                 {renderVoiceTouch('compact-voice-hold')}
-                <If when={!!nextPrompt.text() && !previewDraft()}><MobilePromptHint compact text={nextPrompt.text()} onAccept={editSuggestedDraft} /></If>
+                <If when={!!nextPrompt.text() && !previewDraft() && !richPreview()}><MobilePromptHint compact text={nextPrompt.text()} onAccept={editSuggestedDraft} /></If>
               </View>
               <If when={scroll.chromeState().dock > 0}><Button testID="compact-latest" class="size-8 android:w-6 android:h-9 shrink-0 items-center justify-center" hitSlop={androidSession ? { top: 4, bottom: 4 } : undefined} accessibilityLabel={t('chat.scrollToBottom.aria')} onPress={scroll.resumeLatest}><Icon name="arrow-down-s" size={androidSession ? 18 : 20} /></Button></If>
               <NativeComposerSend testIDPrefix="compact-" compact active={statusCurrent()} dictation={composerDictation} inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
@@ -746,7 +753,7 @@ export function Chat(props: ChatPageProps) {
               <history.Indicator />
               <If when={!remote}>
                 <If when={!!backgroundWork}><NativeChatBackgroundWork directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
-                <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={nativeDensity().chat.status}>
+                <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={sessionGlass ? { ...nativeDensity().chat.status, paddingVertical: 0 } : nativeDensity().chat.status}>
                   <View class="flex-1 min-w-0"><NativeComposerChanges directory={props.target.directory} workspaceDirectories={workspaceDirectories()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'changes'} onExpandedChange={o => overlays.statusPopovers.changes(o)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(p, line, dir) => { overlays.statusPopovers.close(); void run(async () => openChatFile(p, dir ?? props.target.directory, line)); }} /></View>
                   <NativeComposerTasks todos={chat.tasks()} liveWorking={chat.busy()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'tasks'} onExpandedChange={o => overlays.statusPopovers.tasks(o)} />
                 </View>

@@ -230,6 +230,7 @@ describe('workspace read boundary', () => {
       const raw = await call('GET', `/api/fs/raw?${query}`, undefined, { range: 'bytes=0-2' });
       expect(raw.status).toBe(206);
       expect(raw.text).toBe('pre');
+      expect(raw.headers.get('etag')).toBeTruthy();
       if (name.endsWith('.svg')) expect(raw.headers.get('content-security-policy')).toContain('sandbox');
       expect((await call('POST', '/api/fs/write', { path: file, content: 'replace' })).status).toBe(403);
     }

@@ -61,7 +61,7 @@ export function SettingsNativeNotifications(props: {
         <SettingsToggleRow testID="notification-enable" label={enableLabel()} accessibilityLabel={t('settings.notifications.page.delivery.enableAria')}
           checked={props.enabled === true} disabled={disabled() || (!isDesktop() && !status() && !props.enabled)} onChange={next => { void enable(next); }} />
       </If>
-      <If when={!isDesktop()}>
+      <If when={platform.os === 'ios'}>
         <SettingsRow separated testID="notification-status" label={t('settings.notifications.native.status')}>
           <SettingsValue>{t(`settings.notifications.native.${status()?.authorization ?? 'unknown'}`)}</SettingsValue>
         </SettingsRow>

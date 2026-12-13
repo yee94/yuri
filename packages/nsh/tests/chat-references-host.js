@@ -26,9 +26,11 @@ export function createHost() {
       }
       if (sessionReference) sentReference = { id: input.body.id, type: 'user', text: input.body.text };
     }
-    if (name === 'runtime.request' && sentReference && input.path.startsWith('/api/session/ses_1/message')) {
+    if (name === 'runtime.request' && input.path.startsWith('/api/session/ses_1/message')) {
       const response = base.call(name, input);
-      return { ...response, body: { ...response.body, data: [...response.body.data, sentReference] } };
+      // Give the transcript enough scroll range to dismiss the editor by dragging.
+      const history = { id: 'msg_00', type: 'assistant', content: [{ type: 'text', text: 'Reference history. '.repeat(240) }] };
+      return { ...response, body: { ...response.body, data: [...response.body.data, sentReference ?? history] } };
     }
     return base.call(name, input);
   } };

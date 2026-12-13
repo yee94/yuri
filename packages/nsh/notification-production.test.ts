@@ -62,7 +62,7 @@ it('replaces only the Basic notification branch, saves each toggle immediately a
 it('keeps permission gating and native suppression in the actual production paths', () => {
   const ui = read('notification.tsx'), swift = read('ios/NotificationBridge.swift'), controls = read('settings-controls.tsx');
   expect(ui.indexOf('requestNotificationEnable(call)')).toBeLessThan(ui.indexOf('if (notificationAuthorized(nextStatus)) await props.onEnabledChange(true)'));
-  expect(ui).toContain('(!status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
+  expect(ui).toContain('(!isDesktop() && !status() && !props.enabled)'); expect(ui).toContain('!notificationAuthorized(status()!)');
   expect(ui).toContain('finally { if (alive && turn === actionTurn) { busy.set(false); props.onBusyChange?.(false); } }');
   expect(ui).toContain('<SettingsRow separated layout="stacked">');
   expect(controls).toContain("const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';");
