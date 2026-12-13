@@ -65,6 +65,7 @@ function loadBannerModule(os: 'ios' | 'android') {
         };
       }
       if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './glass-surface') return { vivoGlass: () => false };
       if (id === './vivo-composer-glass') return { VivoComposerGlass: 'VivoComposerGlass' };
       if (id === './composer-surface') {
         return {

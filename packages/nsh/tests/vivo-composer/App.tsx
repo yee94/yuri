@@ -15,8 +15,8 @@ mount(() => <View class="flex-1 bg-background px-3 pt-16 gap-6">
     <Button testID="toggle" class="rounded-full size-11 items-center justify-center" style={androidFloatingSurface()} onPress={() => expanded.set(!expanded())}><Text class="text-foreground">•••</Text></Button>
   </View>
   <View class="flex-1" />
-  <View class="mb-16 px-3 flex-row items-center gap-2" style={{ ...androidChatComposerSurface(), height: expanded() ? 132 : 48 }}>
-    <VivoComposerGlass visible compact={!expanded()} />
+  <View class="mb-16 px-3 flex-row items-center gap-2" style={{ ...androidChatComposerSurface(true), height: expanded() ? 132 : 48 }}>
+    <VivoComposerGlass visible />
     <Icon name="attachment-2" size={18} />
     <Input testID="draft" class="flex-1 text-foreground android:placeholder:text-foreground/70" style={{ backgroundColor: 'transparent', borderWidth: 0 }} value={draft()} onChange={e => draft.set(e.value)} placeholder="发消息，按住说话" />
     <Icon name="mic" size={18} />

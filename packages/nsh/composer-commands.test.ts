@@ -65,16 +65,19 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   }
 });
 
-test('vivo composer keeps a tinted fallback with a reflective edge and leaves project cards opaque', () => {
+test('vivo requests a single native plate with opaque fallback and leaves project cards opaque', () => {
   vivoGlass.set(true);
   try {
     for (const scheme of ['dark', 'light']) {
       appearance.scheme = scheme;
       const surface = androidChatComposerSurface();
-      expect(surface.backgroundImage).toContain('linear-gradient');
+      expect(surface).toMatchObject({ glassEffect: 'regular', backgroundColor: '#232323' });
+      expect(androidChatComposerSurface(true).backgroundColor).toBe('transparent');
+      expect(androidChatComposerSurface(true).glassEffect).toBeUndefined();
       expect(surface.borderColor).not.toBe('transparent');
       expect(surface.backdropFilter).toBe('none');
-      expect(androidFloatingSurface().backgroundImage).toBe(surface.backgroundImage);
+      expect(androidFloatingSurface().glassEffect).toBe('regular');
+      expect(androidFlatSurface().glassEffect).toBe('none');
       expect(androidFloatingSurface('#dedede').backgroundColor).toBe('#dedede');
       expect(androidFlatSurface().backgroundColor).toBe('#232323');
     }

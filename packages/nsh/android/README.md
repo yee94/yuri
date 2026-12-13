@@ -46,11 +46,11 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 ## vivo 应用内玻璃
 
-`appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）使用应用内拖动透镜，旧壳缺少该字段时使用常规点击底栏。选中胶囊用位移跟随手指，松手后切换页面。减少动态效果时关闭放大、折射和弹簧动画。
+`appearance.reset` 通过 `vivoTabs` 返回设备能力。Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）支持原生材质。底栏选中胶囊跟随手指，松手后切换页面。减少动态效果时关闭放大和弹簧动画。
 
-系统 `View.setMaterial` 在实机上可能显示桌面壁纸。页面、卡片与底栏保留主题底色，底栏着色器只在拖动时读取 `sample_content`，不访问窗口背后的图像。在 `packages/nsh` 运行 `nsh test tests/vivo-tabs/drag.test.tsx` 验证手势。
+`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`scripts/android/VivoMaterial.java` 使用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.001、折射强度 140、范围 60 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后降低底色透明通道。`VivoGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。
 
-`glass-surface.ts` 复用 `vivoTabs` 设备判断，给按钮、卡片、菜单和输入框绘制主题高光。卡片保留实底。`vivo-composer-glass.tsx` 将光学层放在编辑器背后，只有可见的紧凑输入框在静止时使用 `sample_backdrop` 读取应用内背景。滚动、导航和减少动态效果时只画边缘，展开编辑时不采样文字或光标。运行 `nsh test tests/vivo-composer/input.test.tsx` 验证输入与尺寸变化。
+`glass-surface.ts` 给悬浮按钮和菜单请求原生材质，项目卡片保留实底。`vivo-composer-glass.tsx` 把独立底板放在编辑器背后。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 ## 布局
 

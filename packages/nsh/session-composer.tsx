@@ -68,7 +68,7 @@ export function NativeSessionComposer(props: {
   const surfaceStyle = () => {
     const spacing = nativeDensity().chat.composerSurface;
     return {
-      ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
+      ...(platform.os === 'android' ? androidChatComposerSurface(!props.resized) : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
       paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
       ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),

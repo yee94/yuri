@@ -7,12 +7,12 @@ export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready:
 export const nativeComposerSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 24, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
 export const nativeAutocompleteSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 16, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
 
-/** The base paint remains legible while a lens mounts and on devices without GPU effects. */
-export function androidChatComposerSurface(): ViewStyle {
+/** A separate native plate owns both the material and its opaque Android fallback. */
+export function androidChatComposerSurface(separatePlate = false): ViewStyle {
   const background = token('background'), dark = colorScheme() === 'dark';
   if (vivoGlass()) {
     return {
-      ...androidFloatingSurface(`color-mix(in srgb, ${token('card')} 88%, transparent)`),
+      ...(separatePlate ? { backgroundColor: 'transparent' } : androidFloatingSurface()),
       borderRadius: nativeComposerSurface.borderRadius,
     };
   }

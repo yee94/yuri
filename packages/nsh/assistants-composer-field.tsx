@@ -22,7 +22,7 @@ export function AssistantComposerField(props: {
   return <View testID="bot-composer-row" class="min-h-11 flex-row items-center gap-2">
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}><ComposerGlass class="absolute inset-0" accessible={false} accessibilityElementsHidden style={{ pointerEvents: 'none' }} onReady={() => merged.set(true)} /></If>
     {props.attachment(merged)}
-    <View testID="bot-composer-field" class="min-h-11 flex-1 min-w-0 flex-row items-center pl-3 pr-1" style={merged() ? undefined : platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface}>
+    <View testID="bot-composer-field" class="min-h-11 flex-1 min-w-0 flex-row items-center pl-3 pr-1" style={merged() ? undefined : platform.os === 'android' ? androidChatComposerSurface(true) : nativeComposerSurface}>
       <VivoComposerGlass visible={props.glassVisible !== false} />
       <View class="flex-1 min-w-0" style={{ minHeight: props.submittedText ? editorHeight : undefined }} onLayout={({ bounds }) => { if (bounds.size.height > 0) editorHeight = bounds.size.height; }}>
         {/* The native editors use the font's natural line height. Measure it independently of the draft. */}

@@ -43,33 +43,22 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** App-local edge lighting. Keep the surface's own fill, especially for cards and menus. */
-export function vivoGlassFinish(raised = true): ViewStyle {
-  if (platform.os !== 'android' || !vivoGlass()) return {};
-  const dark = colorScheme() === 'dark', ink = token('foreground');
-  const light = dark ? ink : token('background');
-  const mix = (color: string, percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`;
-  return {
-    borderWidth: 0.75,
-    borderColor: mix(ink, raised ? 20 : 12),
-    borderTopColor: mix(ink, dark ? (raised ? 46 : 25) : 13),
-    borderBottomColor: mix(ink, dark ? 24 : 27),
-    backgroundImage: `linear-gradient(to bottom, ${mix(light, raised ? 21 : 9)}, ${mix(ink, raised ? 8 : 2)} ${raised ? 5 : 12}px, ${mix(ink, raised ? 5 : 1)} 66%, ${mix(light, raised ? 10 : 4)})`,
-  };
+/** Native Android checks the complete OriginOS method set before reducing the fallback fill. */
+export function vivoGlassFinish(): ViewStyle {
+  return platform.os === 'android' && vivoGlass() ? { glassEffect: 'regular' } : {};
 }
 
-export function androidFlatSurface(fill?: string, raised = false): ViewStyle {
+export function androidFlatSurface(fill?: string): ViewStyle {
   return platform.os !== 'android' ? {} : {
     backgroundColor: fill ?? token('card'), borderWidth: 0.5,
     borderColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`,
     glassEffect: 'none', backdropFilter: 'none',
-    ...vivoGlassFinish(raised),
   };
 }
 
 export function androidFloatingSurface(fill?: string): ViewStyle {
   if (platform.os !== 'android') return {};
-  return vivoGlass() ? androidFlatSurface(fill, true) : { ...androidFlatSurface(fill), ...androidRaisedEdge() };
+  return { ...androidFlatSurface(fill), ...(vivoGlass() ? vivoGlassFinish() : androidRaisedEdge()) };
 }
 
 export function androidMenuSurface(): ViewStyle {
