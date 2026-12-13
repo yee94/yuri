@@ -83,11 +83,11 @@ describe('question auto-delegate transitions', () => {
     expect(autoRepliedRequests(undefined, data({ requests: [settled] }))).toEqual([]);
   });
 
-  it('classifies pause outcomes the same way as Web', () => {
+  it('classifies pause outcomes and treats disabled as non-failure', () => {
     expect(questionDelegatePauseResult('paused')).toBe('paused');
     expect(questionDelegatePauseResult('ok')).toBe('paused');
     expect(questionDelegatePauseResult('error')).toBe('failed');
-    expect(questionDelegatePauseResult('disabled')).toBe('failed');
+    expect(questionDelegatePauseResult('disabled')).toBe('disabled');
     expect(questionDelegatePauseFailure({ status: 404 })).toBe('not_found');
     expect(questionDelegatePauseFailure({ status: 409, code: 'question_submission_claimed' })).toBe('claimed');
     expect(questionDelegatePauseFailure({ status: 409 })).toBe('failed');

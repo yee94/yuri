@@ -5,7 +5,7 @@ import { record, text } from './model';
 import { isQuestionSubmissionClaimed } from './question-model';
 
 export type QuestionDelegateRequest = QuestionAutoDelegateRequestSnapshot;
-export type QuestionDelegatePauseResult = 'paused' | 'not_found' | 'claimed' | 'failed';
+export type QuestionDelegatePauseResult = 'paused' | 'not_found' | 'claimed' | 'disabled' | 'failed';
 export type QuestionDelegateView = { countdown: boolean; status: I18nKey | null; alert: I18nKey | null; action: { label: I18nKey; retryPause: boolean } | null };
 
 export const QUESTION_DELEGATE_DELAY_MS = 30_000;
@@ -57,6 +57,10 @@ export function autoRepliedRequests(previous: QuestionDelegateData | undefined, 
   return next.snapshot.requests.filter(item => before.get(item.requestID)?.state !== 'settled' && item.state === 'settled' && item.submittedBy === 'auto' && item.resolution === 'replied');
 }
 
-/** Web treats `error`/`disabled` as a failed pause; `claimed` and `not_found` are answered by the following refresh. */
-export const questionDelegatePauseResult = (outcome: unknown): QuestionDelegatePauseResult => outcome === 'error' || outcome === 'disabled' ? 'failed' : outcome === 'claimed' ? 'claimed' : outcome === 'not_found' ? 'not_found' : 'paused';
+/** `disabled` means no countdown is running; `claimed` and `not_found` are answered by the following refresh. */
+export function questionDelegatePauseResult(outcome: unknown): QuestionDelegatePauseResult {
+  if (outcome === 'error') return 'failed';
+  if (outcome === 'disabled' || outcome === 'claimed' || outcome === 'not_found') return outcome;
+  return 'paused';
+}
 export const questionDelegatePauseFailure = (error: unknown): QuestionDelegatePauseResult => record(error).status === 404 ? 'not_found' : isQuestionSubmissionClaimed(error) ? 'claimed' : 'failed';
