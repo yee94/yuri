@@ -63,7 +63,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | 系统能力 | 客户端使用位置与限制 |
 | --- | --- |
 | `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏、搜索和菜单使用应用内采样。保持独立实底回退。 |
-| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 保留完整的模糊取样，深色只降低内沿高光。文字和图标独立。 |
+| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 保留完整的模糊取样。深色悬浮外壳降低边光，按下时的底栏透镜独立控制内沿光和窄高光。 |
 | `setMaterialCustomized`、`setMaterialGradientAdd` | 顶栏使用无色蒙版，模糊半径 0.05、饱和度 0.4，按通讯录 VToolbar 的纵向透明度参数向下减弱。调用失败保留原渐隐。 |
 | `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight`、`setMaterialBackgroundScale` | 已定位，未在触摸路径上启用光照或取样缩放。 |
 | `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索按住时融合，松开、取消或切后台分离。失败时回到独立玻璃。 |
@@ -82,6 +82,8 @@ Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）
 OriginOS 会话顶栏和搜索框的深色控件静止时各自使用原生玻璃。按下时将材质交给融合层，原生分离动画结束后恢复独立材质。浅色保留常驻融合。切页期间使用主题底色和顶栏渐隐，普通滚动不切换材质。
 
 ### OriginOS 底栏滑块
+
+滑块每次改变折射参数后，按 OriginUI 的顺序设置系统内沿光，再更新色散和透镜折射。内沿光峰值 0.79、宽度 4。深色额外叠加系统高光，峰值 0.45、宽度 2。两者跟随材质进入和消退，位置变化不会重设边光。若系统拒绝主边光，保留至少一半的选中底色。附加高光失败时仍保留主边光。
 
 `glassSlider` 仅在 OriginOS 的独立透镜接口可用且启用动效时发布为真。底板在按钮下，透镜在按钮上。按下时在透镜上绑定一次应用内容材质，60 ms 内进入折射和色散，折射强度和范围为 32、38，透镜折射为 48。按压目标为横向 1.32、纵向 1.35，横拖速度按 500 dp/s 归一化。松手 40 ms 内消退折射，80 ms 后开始恢复选中底色，200 ms 后清除透镜材质。回弹期间仅更新视图属性，失焦、解绑和厂商接口失败时清理。`GlassMotion` 只保留一个待执行的帧回调，静止时休眠。JVM 用例覆盖时序和调用次数，实际材质及帧耗时需在同一台 vivo 手机上对照通讯录验证。
 

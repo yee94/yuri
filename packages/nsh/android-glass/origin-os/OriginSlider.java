@@ -1,5 +1,6 @@
 package com.longbridge.nsh;
 
+import android.graphics.Color;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
@@ -12,6 +13,10 @@ final class OriginSlider {
     private static final MethodHandle GLASS = setter("setGlassEffectCustomized", float.class, float.class);
     private static final MethodHandle LENS = setter("setGlassEffectLensRefraction", float.class);
     private static final MethodHandle DISPERSION = setter("setGlassEffectDispersion", float.class);
+    private static final MethodHandle RIM = setter("setGlassEffectInnerStrokeLight", int.class, float.class,
+            float.class, float.class, float.class, int.class, float.class);
+    private static final MethodHandle HIGHLIGHT = setter("setGlassEffectHighInnerStrokeLight", float.class,
+            float.class, float.class, int.class);
 
     private static MethodHandle setter(String name, Class<?>... args) {
         try { return MethodHandles.publicLookup().findVirtual(View.class, name, MethodType.methodType(void.class, args)); }
@@ -22,11 +27,16 @@ final class OriginSlider {
         return GLASS != null && LENS != null && DISPERSION != null && VivoMaterial.customize != null;
     }
 
+    private boolean rimEnabled = RIM != null, highlightEnabled;
     private View block, overlay;
     private long down, up, lastMove;
     private VelocityTracker tracker;
     private float density, velocity, stretch, material, refraction, releaseMaterial, releaseX, releaseY, releaseRefraction;
     private boolean failed, bound;
+
+    OriginSlider(boolean dark) {
+        highlightEnabled = dark && HIGHLIGHT != null;
+    }
 
     void begin(Box bar, View selection, MotionEvent e) {
         if (failed || selection == null || bar.getChildCount() < 3) return;
@@ -137,9 +147,19 @@ final class OriginSlider {
         if (amount == material && lens == refraction) return;
         try {
             GLASS.invokeExact(overlay, 32f * lens, 38f * amount);
+            // SliderMaterialStrategy writes the rim after each changed glass profile.
+            // During ordinary translation the early return above skips all OEM calls.
+            if (rimEnabled) {
+                try { RIM.invokeExact(overlay, Color.WHITE, .79f * amount, .79f, -2f, 9f, 4, .32f); }
+                catch (Exception | LinkageError rejected) { rimEnabled = false; }
+            }
+            if (highlightEnabled) {
+                try { HIGHLIGHT.invokeExact(overlay, .45f * amount, .79f, 1f, 2); }
+                catch (Exception | LinkageError rejected) { highlightEnabled = false; }
+            }
             if (amount != material) DISPERSION.invokeExact(overlay, amount);
             if (lens != refraction) LENS.invokeExact(overlay, 48f * lens);
-            block.setAlpha(1 - amount);
+            block.setAlpha(1 - (rimEnabled ? 1f : .5f) * amount);
             material = amount;
             refraction = lens;
         } catch (Throwable error) {

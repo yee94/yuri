@@ -2,7 +2,6 @@ package com.longbridge.nsh;
 
 import android.content.res.Configuration;
 import android.content.res.Resources;
-import android.graphics.Color;
 import android.graphics.RectF;
 import android.os.Build;
 import android.view.View;
@@ -73,7 +72,6 @@ final class VivoMaterial {
             if (Boolean.TRUE.equals(setMaterial.invoke(view, 0, CONTENT_TYPE))
                     && !Boolean.FALSE.equals(setMaterialRegion.invoke(view, new RectF(0, 0, w, h), Math.min(w, h) * .5f))) {
                 customize.invoke(view, 0f, 0f, 0, 0f, 1, 0, 0f, 1, 0, 0f, 0, 1f, 0);
-                applyOptional(innerLight, view, Color.WHITE, .79f, .79f, -2f, 9f, 4, .32f);
                 return true;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { /* retain the selection block */ }

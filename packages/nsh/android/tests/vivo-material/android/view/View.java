@@ -63,12 +63,17 @@ public class View {
         calls.add("gradient:" + gradient.getFloat("gradientAddAlphaY0") + "," + gradient.getFloat("gradientAddAlphaY3"));
     }
     public float alpha = 1, edge = 1, highlight = 1;
+    public int rimWrites, rimWidth, highlightWidth;
+    public boolean rejectRim;
     public void setMaterialAlpha(float value) {
         if (alphaThrows) throw new IllegalStateException("alpha");
         alpha = value;
     }
-    public void setGlassEffectInnerStrokeLight(int color, float strength, float rotation, float left, float right, int width, float saturation) { edge = strength; }
-    public void setGlassEffectHighInnerStrokeLight(float strength, float rotation, float length, int width) { highlight = strength; }
+    public void setGlassEffectInnerStrokeLight(int color, float strength, float rotation, float left, float right, int width, float saturation) {
+        if (rejectRim) throw new UnsupportedOperationException();
+        edge = strength; rimWidth = width; rimWrites++;
+    }
+    public void setGlassEffectHighInnerStrokeLight(float strength, float rotation, float length, int width) { highlight = strength; highlightWidth = width; }
     public final List<String> calls = new ArrayList<>();
 
     public int getWidth() { return width; }
@@ -85,7 +90,11 @@ public class View {
         if (regionThrows) throw new IllegalStateException("region");
     }
     public void setMaterialBlurRadius(float radius) { calls.add("blur:" + radius); }
-    public void setGlassEffectCustomized(float intensity, float range) { calls.add("glass:" + intensity + "," + range); }
+    public void setGlassEffectCustomized(float intensity, float range) {
+        // Exercise ROMs where setting a new lens profile replaces its previous lighting.
+        if (parent != null) { edge = highlight = 0; rimWidth = highlightWidth = 0; }
+        calls.add("glass:" + intensity + "," + range);
+    }
     public void chooseMaterialBlurIteration(int level) {
         calls.add("iteration:" + level);
         if (iterationThrows) throw new IllegalStateException("iteration");
