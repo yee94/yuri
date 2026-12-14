@@ -6,7 +6,7 @@ import { parseQuestionOutput } from '../ui/src/sync/recover-pending-questions';
 import { isToolPartActive } from '../ui/src/components/chat/message/parts/toolRenderUtils';
 import { isTaskToolName, normalizeTaskToolName, normalizeTaskSummaryEntries, prepareTaskOutputForDisplay, readTaskSessionIdFromOutput, readTaskSessionIdFromRecord, resolveTaskAgentName } from '../ui/src/components/chat/message/parts/taskToolModel';
 import { formatShellCommandFirstLinePreview, readMetadataExitCode } from '../ui/src/components/chat/message/parts/shellOutputModel';
-import { getToolPartLineDiffTotals } from '../ui/src/components/chat/message/parts/toolDiffUtils';
+import { countWriteContentLines, getToolPartLineDiffTotals } from '../ui/src/components/chat/message/parts/toolDiffUtils';
 
 export type NativeToolFile = { path: string; patch: string; before?: string; after?: string; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
 export type NativeToolField = { key: string; value: string };
@@ -48,9 +48,11 @@ export const nativeToolDuration = (start: number | undefined, end: number | unde
 const fields = (v: unknown, p = ''): NativeToolField[] => v === null || ['string', 'number', 'boolean'].includes(typeof v) ? [{ key: p, value: String(v) }] : Array.isArray(v) ? v.flatMap((x, i) => fields(x, `${p}[${i}]`)) : Object.entries(record(v)).flatMap(([k, x]) => fields(x, p ? `${p}.${k}` : k));
 const inputFrom = (v: unknown): Row => { if (typeof v !== 'string') return record(v); try { return record(JSON.parse(v)); } catch { return {}; } };
 const patchText = (v: unknown) => text(v) || text(record(v).patch), fileStatus = (v: unknown): NativeToolFile['status'] => v === 'added' || v === 'deleted' || v === 'modified' || v === 'renamed' ? v : undefined;
-const toToolFile = (path: string, patch: string, src: Row, before?: string, after?: string): NativeToolFile => {
-  const status = fileStatus(src.status), b = before ?? (typeof src.before === 'string' ? src.before : undefined), a = after ?? (typeof src.after === 'string' ? src.after : undefined);
-  return { path, patch, ...(status ? { status } : {}), ...(b !== undefined ? { before: b } : {}), ...(a !== undefined ? { after: a } : {}), ...(typeof src.additions === 'number' ? { additions: src.additions } : {}), ...(typeof src.deletions === 'number' ? { deletions: src.deletions } : {}) };
+const CREATED_FILE_OUTPUT_PATTERN = /^Created file successfully(?::|\b)/i;
+const toToolFile = (path: string, patch: string, src: Row, before?: string, after?: string, fallbackStatus?: NativeToolFile['status'], fallbackAdditions?: number, fallbackDeletions?: number): NativeToolFile => {
+  const status = fileStatus(src.status) ?? fallbackStatus, b = before ?? (typeof src.before === 'string' ? src.before : undefined), a = after ?? (typeof src.after === 'string' ? src.after : undefined);
+  const additions = typeof src.additions === 'number' ? src.additions : fallbackAdditions, deletions = typeof src.deletions === 'number' ? src.deletions : fallbackDeletions;
+  return { path, patch, ...(status ? { status } : {}), ...(b !== undefined ? { before: b } : {}), ...(a !== undefined ? { after: a } : {}), ...(additions !== undefined ? { additions } : {}), ...(deletions !== undefined ? { deletions } : {}) };
 };
 export function nativeReadImagePath(path: string, directory: string): string | undefined {
   if (!path || /[\\/]$|^[\\/]{2}|[\u0000-\u001f\u007f]/.test(path)) return;
@@ -73,9 +75,16 @@ export function nativeToolDetails(tool: Row) {
   const state = record(tool.state), metadata = record(state.metadata ?? tool.metadata), norm = normalizeTaskToolName(tool.name || tool.tool), name = (norm === 'patch' ? 'apply_patch' : norm) || 'tool';
   const input = inputFrom(state.input), output = projectionToolOutput(state) ?? '', clock = tool.time === undefined ? record(state.time) : projectionToolTime(tool.time), task = isTaskToolName(name);
   const sessionID = task ? readTaskSessionIdFromRecord(metadata) ?? readTaskSessionIdFromRecord(state) ?? readTaskSessionIdFromRecord(input) ?? readTaskSessionIdFromRecord(tool.metadata) ?? readTaskSessionIdFromOutput(output) : undefined;
-  const fileDiff = record(metadata.filediff), path = FILE_PATH_TOOLS.has(name) ? (text(fileDiff.file) || text(input.path) || text(input.filePath) || text(input.file_path) || text(metadata.filePath) || text(metadata.file_path) || text(metadata.path)) : '';
+  const fileDiff = record(metadata.filediff), path = FILE_PATH_TOOLS.has(name) ? (text(fileDiff.file) || text(input.path) || text(input.filePath) || text(input.file_path) || text(metadata.filePath) || text(metadata.file_path) || text(metadata.filepath) || text(metadata.path)) : '';
   const files: NativeToolFile[] = list(metadata.files).flatMap(f => { const p = text(f.movePath) || text(f.relativePath) || text(f.filePath) || text(f.file); return p ? [toToolFile(p, patchText(f.patch) || patchText(f.diff), f)] : []; });
-  if (path && !files.length && DIFF_FILE_TOOLS.has(name)) files.push(toToolFile(path, patchText(fileDiff.patch) || patchText(fileDiff.diff) || patchText(metadata.patch) || patchText(metadata.diff), fileDiff, typeof fileDiff.before === 'string' ? fileDiff.before : name === 'edit' && typeof input.oldString === 'string' ? input.oldString : undefined, typeof fileDiff.after === 'string' ? fileDiff.after : name === 'edit' && typeof input.newString === 'string' ? input.newString : name === 'write' && typeof input.content === 'string' ? input.content : undefined));
+  if (path && !files.length && DIFF_FILE_TOOLS.has(name)) {
+    const isWrite = WRITE_TOOLS.has(name), writeContent = isWrite && typeof input.content === 'string' ? input.content : undefined;
+    const writeCreated = isWrite && text(state.status) === 'completed' && (metadata.exists === false || name === 'create' || CREATED_FILE_OUTPUT_PATTERN.test(output.trim()));
+    const before = typeof fileDiff.before === 'string' ? fileDiff.before : name === 'edit' && typeof input.oldString === 'string' ? input.oldString : writeCreated && writeContent !== undefined ? '' : undefined;
+    const after = typeof fileDiff.after === 'string' ? fileDiff.after : name === 'edit' && typeof input.newString === 'string' ? input.newString : writeContent;
+    const writeAdditions = writeCreated && writeContent !== undefined ? countWriteContentLines(input) : undefined;
+    files.push(toToolFile(path, patchText(fileDiff.patch) || patchText(fileDiff.diff) || patchText(metadata.patch) || patchText(metadata.diff), fileDiff, before, after, writeCreated ? 'added' : undefined, writeAdditions, writeAdditions !== undefined ? 0 : undefined));
+  }
   const line = READ_TOOLS.has(name) ? positiveLine(input.offset) : name === 'lsp' ? positiveLine(input.line) : WRITE_TOOLS.has(name) ? 1 : DIFF_FILE_TOOLS.has(name) ? firstChangedLineFromDiff(files[0]?.patch) : undefined, isShell = SHELL_TOOLS.has(name), isCodeExec = CODE_EXEC_TOOLS.has(name);
   return {
     name, task, slim: tool.slim === true, status: text(state.status), title: text(state.title), description: text(input.description) || text(metadata.description) || text(state.title),

@@ -192,8 +192,8 @@ function desktopDiffFontSize(): number {
   return 12;
 }
 
-function preferredDiffLayout(): 'unified' | 'split' {
-  return nativeDiffLayout(nativeAppearance.current()?.diffLayoutPreference, windowSize().width, false);
+function preferredDiffLayout(isNew = false): 'unified' | 'split' {
+  return nativeDiffLayout(nativeAppearance.current()?.diffLayoutPreference, windowSize().width, isNew);
 }
 
 function basename(filePath: string): string {
@@ -2459,13 +2459,6 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
 
   let userToggledLayout = false;
 
-  effect(() => {
-    const preferred = preferredDiffLayout();
-    if (!userToggledLayout) {
-      untracked(() => setUi('layout', preferred));
-    }
-  });
-
   // Resolve the active turn snapshot source: prefer the tab's pinned historical turn/tool
   // snapshot, falling back to the active session's latest diff-bearing turn for the same directory.
   const effectiveTurnSource = computed(() => {
@@ -2592,6 +2585,13 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
     if (isSingleFileView()) return files[0] ?? null;
     const path = ui.expandedPath();
     return path ? files.find(f => f.path === path) ?? null : null;
+  });
+
+  effect(() => {
+    const preferred = preferredDiffLayout(activeFileItem()?.isNew ?? false);
+    if (!userToggledLayout) {
+      untracked(() => setUi('layout', preferred));
+    }
   });
 
   const inlineTurnDiff = computed<HistoricalChange | null>(() => {

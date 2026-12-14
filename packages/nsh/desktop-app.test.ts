@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -61,6 +61,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const pinnedSessions = ${JSON.stringify(options?.pinnedSessions === true)};
       const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
       const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
+      const createdWriteTool = ${JSON.stringify(options?.createdWriteTool === true)};
       const configSyncApplies = [];
       let recentSearches = [];
       let qadRevision = 1;
@@ -423,7 +424,24 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   parentID: 'msg_user_1',
                   finish: 'stop',
                   snapshot: { start: 'snap_a', end: 'snap_b', files: ['snapshot-only.ts'] },
-                  content: [{ type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' }],
+                  content: [
+                    ...(createdWriteTool ? [{
+                      type: 'tool',
+                      id: 'tool_write_new',
+                      name: 'write',
+                      executed: true,
+                      state: {
+                        status: 'completed',
+                        input: {
+                          path: '/external/worktree/oauth.ts',
+                          content: 'export const oauth = true;\\nexport const scope = "read";\\n',
+                        },
+                        content: [{ type: 'text', text: 'Created file successfully: /external/worktree/oauth.ts' }],
+                        metadata: { truncated: false },
+                      },
+                    }] : []),
+                    { type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' },
+                  ],
                 },
                 {
                   id: 'msg_user_1',
@@ -3074,5 +3092,25 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-config-sync-dialog", { state: "gone" });
       await app.waitFor("id:desktop-settings-window");
     `, { platform: 'macos', localConnection: true, configSyncDemo: true });
+  }, 60_000);
+
+  test('previews a newly created external write tool file directly in the diff workbench without history unavailable error', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("Used");
+      await app.press("Used");
+      await app.waitFor("/external/worktree/oauth.ts");
+      await app.press("/external/worktree/oauth.ts");
+      await app.waitFor("id:desktop-diff-pane");
+      await app.waitFor("id:desktop-diff-file-header-/external/worktree/oauth.ts");
+      await app.waitFor("id:desktop-native-diff-view");
+      expect(app.shows("id:desktop-diff-preview-error")).toBe(false);
+      const visible = app.texts().join("\\n");
+      expect(visible).toContain("A");
+      expect(visible).toContain("+2");
+    `, { platform: 'macos', createdWriteTool: true });
   }, 60_000);
 });

@@ -356,7 +356,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
   function props(message: () => Message | undefined) {
     const lane = capture(), { current, request } = lane, scope = { key: `${input.key}:${lane.generation}`, current, busy: () => chat.busy() || chat.sending(), message };
     let acquired = false;
-    const release = () => { if (!acquired) return; acquired = false; if (!chat.messageScope || chat.messageScope.generation === lane.generation) chat.historyBusy?.set(false); if (releaseHistory === release) releaseHistory = undefined; };
+    const release = () => { if (!acquired) return; acquired = false; const ownsLock = releaseHistory === release; if (ownsLock) releaseHistory = undefined; if (ownsLock && (!chat.messageScope || chat.messageScope.generation === lane.generation)) chat.historyBusy?.set(false); };
     const applyDraft = async (draft: NativeEditDraft, strict: boolean) => {
       if ((!strict && chat.draftStatus() !== 'ready') || chat.sending() || chat.pendingSend() || chat.queueEdit()) { if (strict) throw new Error('消息正在发送或有待恢复操作，未覆盖草稿'); return; }
       const previous = historyDraftSnapshot(chat), references = (draft.references ?? []).map(r => ({ ...r, scope: { ...chat.referenceScope } }));
@@ -376,13 +376,13 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
       canEditDraft: () => chat.draftStatus() === 'ready' && !chat.pendingSend() && !chat.queueEdit(), onEditDraft: (d: NativeEditDraft) => applyDraft(d, true), onRevertDraft: (d: NativeEditDraft) => applyDraft(d, false),
       onOpenChat: (t: ChatTarget) => { if (current()) input.onOpenChat(t); }, onForkStage: (s: 'preparing' | 'copying' | 'opening' | null) => { if (s === null || current()) input.onForkStage?.(s); },
       onRevert: (v: NativeRevert | null) => { if (current()) { if (v) stagedEdit.set(null); revert.set(v); } }, onChanged: async () => { if (!current()) return; await refresh(lane); if (current()) await chat.load(); },
-      onPending: (v: boolean) => { if (!v) { if (current()) release(); return; } if (!current()) throw new Error('history_operation_stale'); chat.historyBusy?.set(true); acquired = true; releaseHistory = release; },
+      onPending: (v: boolean) => { if (!v) { release(); return; } if (!current()) throw new Error('history_operation_stale'); chat.historyBusy?.set(true); acquired = true; releaseHistory = release; },
       onUncertain: () => { if (current()) uncertain.set(true); }, onError: (f: unknown, kind: HistoryNoticeAction = 'history') => { if (current()) reportFailure(f, kind); },
     };
   }
   const revertedItems = () => { const marker = revert()?.messageID, rows = marker ? chat.messages() : [], start = marker ? rows.findIndex(m => m.id === marker) : -1; return start < 0 ? [] : rows.slice(start).filter(m => m.role === 'user' && (!m.projectionInfo?.nativeType || m.projectionInfo.nativeType === 'user')).map(m => ({ id: m.id, message: m, text: nativeUserCopyText(m) || t('chat.revertPopover.noTextContent') })); };
   const revertFileSummary = () => (revert()?.files ?? []).map(f => String(f.file || f.path || '')).filter(Boolean).join(', ');
-  const runBarAction = async (kind: 'redo' | 'fork', work: () => Promise<void>) => { const { current } = capture(); if (!current() || pending()) return; pending.set(true); try { await work(); } catch (f) { if (current()) reportFailure(f, kind); } finally { if (current()) pending.set(false); } };
+  const runBarAction = async (kind: 'redo' | 'fork', work: () => Promise<void>) => { const { current } = capture(), started = revision; if (!current() || pending()) return; pending.set(true); try { await work(); } catch (f) { if (current()) reportFailure(f, kind); } finally { if (alive && started === revision) pending.set(false); } };
   const tailActions = () => createTranscriptActions(props(() => undefined as unknown as Message));
   const Indicator = () => <>
     <If when={!committingEdit() && (!!revert() || uncertain())}><NativeRevertIndicator revert={revert} items={revertedItems} fileSummary={revertFileSummary} busy={() => pending() || chat.busy() || chat.sending()} collapsed={dockCollapsed} onToggleCollapsed={() => dockCollapsed.set(!dockCollapsed())} onRedo={() => { void runBarAction('redo', () => tailActions().redo()); }} onFork={item => { void runBarAction('fork', () => createTranscriptActions(props(() => item.message)).fork()); }} onRestore={messageID => { const items = revertedItems(), next = items[items.findIndex(i => i.id === messageID) + 1]; void runBarAction('redo', () => next ? tailActions().revertTo(next.id, true) : tailActions().redo()); }} /></If>

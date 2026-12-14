@@ -19,6 +19,6 @@ export function openNativeHistoryLane(key: string) {
   return {
     historyBusy,
     acquireSend() { if (closed || lane.source()) return null; const owner: Owner = { kind: 'send', token: {} }; lane.source.set(owner); return () => release(owner); },
-    close() { if (closed) return; closed = true; lane.users--; collect(); },
+    close() { if (closed) return; closed = true; if (historyOwner) { release(historyOwner); historyOwner = undefined; } lane.users--; collect(); },
   };
 }
