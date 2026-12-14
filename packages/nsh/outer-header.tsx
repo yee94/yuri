@@ -89,14 +89,15 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; tri
  * scroll container, never inside it. The title and the action cluster shrink as the page scrolls.
  * The scroll container overlaps the full header height and uses outerHeaderContentTop for its initial padding.
  */
-export function OuterHeader(props: { title: string; titleSize?: number; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; fadeColor?: string; solidSafeTop?: boolean; children?: JSX.Element }) {
+export function OuterHeader(props: { title: string; titleSize?: number; titlePrefix?: JSX.Element; titleMenu?: HeaderMenu; collapse: OuterHeaderCollapse; topInset?: number; fadeColor?: string; solidSafeTop?: boolean; children?: JSX.Element }) {
   const motion = computed(() => mobileTabHeaderMotion(props.collapse.progress(), reduceMotion())), topInset = () => props.topInset ?? 0, fadeHeight = () => topInset() + mobileTabHeader.fadeHeight;
   return <View testID="outer-header" style={{ height: outerHeaderHeight(topInset()), paddingTop: topInset() + mobileTabHeader.topPadding, zIndex: 2, pointerEvents: 'box-none' }}>
     <View testID="outer-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', opacity: motion().progress, ...headerFadeStyle(fadeHeight(), topInset(), props.fadeColor, props.solidSafeTop) }} />
     <View testID="outer-header-row" class="flex-row items-center" style={{ height: outerHeaderActionSize, transform: [{ translateY: motion().translateY }], paddingHorizontal: mobileTabHeader.inlinePadding, gap: mobileTabHeader.titleGap, pointerEvents: 'box-none' }}>
       <View testID="outer-header-title" class="flex-1 min-w-0 flex-col items-start" style={{ transform: [{ scale: motion().titleScale }], transformOrigin: 'left center' }}>
-        <If when={props.titleMenu} else={<Text role="header" class="max-w-full font-semibold text-foreground" style={headerTitleStyle(props.titleSize)}>{props.title}</Text>}>
+        <If when={props.titleMenu} else={<View class="max-w-full flex-row items-center gap-1.5">{props.titlePrefix}<Text role="header" class="max-w-full font-semibold text-foreground" style={headerTitleStyle(props.titleSize)}>{props.title}</Text></View>}>
           {menu => <OuterHeaderMenu menu={menu()} renderTrigger={(open, duration) => <>
+            {props.titlePrefix}
             <Text class="shrink font-semibold text-foreground" style={headerTitleStyle(props.titleSize)}>{props.title}</Text>
             <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }], transitionProperty: 'transform', transitionDuration: duration, transitionTimingFunction: 'ease-out' }}><Icon name="arrow-down-s" color={token('muted-foreground')} size={(props.titleSize ?? mobileTabHeader.titleSize) * .6} /></View>
           </>} />}

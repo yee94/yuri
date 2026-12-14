@@ -21,6 +21,7 @@ import { NativeCommandSuggestions } from './composer-controls';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
+import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -256,12 +257,21 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
   const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: windowSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
 
-  return <View class="flex-1">
+  return <View class="flex-1" style={{ position: 'relative' }}>
+    <DesktopChromeSlot
+      slot="workspace.backdrop"
+      active={current}
+      compact
+      containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+    />
     <NativeToast testID="new-session-action-notice" message={state.notice()} active={current()} />
     <If when={ownership.transferred() && !state.preview()} else={<>
       <View class="flex-1" ref={previewFlight.transcriptRef}>
         <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
+            <If when={hasActiveChromeSlot('welcome.hero') && keyboardFrame().height === 0}>
+              <View style={{ marginBottom: 12 }}><DesktopChromeSlot slot="welcome.hero" active={current} containerStyle={{ position: 'relative' }} /></View>
+            </If>
             <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
             <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
               if (!selectionEnabled() || state.pending() || state.recording() || state.attaching()) return;

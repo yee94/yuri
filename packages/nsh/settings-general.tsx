@@ -2,6 +2,7 @@ import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, un
 import { Button } from 'nsh/base';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
+import { guiPluginThemesForHost } from './chrome-decorations-catalog';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance, refreshNativeAppearance, saveNativeAppearanceMode } from './appearance';
@@ -262,7 +263,11 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
   }
 
   const themeItems = (variant: 'light' | 'dark') =>
-    [...new Map([...themes, ...s.customThemes()].map(theme => [theme.metadata.id, theme])).values()]
+    [...new Map([
+      ...themes,
+      ...s.customThemes(),
+      ...guiPluginThemesForHost(nativeAppearance.current()?.sourceHost?.hostID),
+    ].map(theme => [theme.metadata.id, theme])).values()]
       .filter(theme => theme.metadata.variant === variant)
       .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
       .map(({ metadata }) => {

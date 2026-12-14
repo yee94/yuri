@@ -1,0 +1,170 @@
+{
+  "metadata": {
+    "id": "christmas-dark",
+    "name": "初雪圣夜（限定）",
+    "description": "圣诞限定 · 纯黑玻璃、丝绒红莓与香槟金雪",
+    "version": "1.0.0",
+    "variant": "dark",
+    "tags": [
+      "dark",
+      "christmas",
+      "holly"
+    ]
+  },
+  "colors": {
+    "primary": {
+      "base": "#F26D7D",
+      "hover": "#FF8594",
+      "active": "#FFA3AE",
+      "foreground": "#141416",
+      "muted": "#F26D7D55",
+      "emphasis": "#FF8594"
+    },
+    "surface": {
+      "background": "#141416",
+      "foreground": "#F2F2F2",
+      "muted": "#1B1B1D",
+      "mutedForeground": "#9A9A9E",
+      "elevated": "#222224",
+      "elevatedForeground": "#F2F2F2",
+      "overlay": "#00000080",
+      "subtle": "#1E1E20"
+    },
+    "interactive": {
+      "border": "#383838",
+      "borderHover": "#D6D6D6",
+      "borderFocus": "#D2D2D2",
+      "selection": "#373737",
+      "selectionForeground": "#F1F1F1",
+      "focus": "#D2D2D2",
+      "focusRing": "#D2D2D2",
+      "cursor": "#F26D7D",
+      "hover": "#CBCBCB12",
+      "active": "#CBCBCB24"
+    },
+    "status": {
+      "error": "#FF7988",
+      "errorForeground": "#151515",
+      "errorBackground": "#FF798815",
+      "errorBorder": "#FF798860",
+      "warning": "#F0C674",
+      "warningForeground": "#151515",
+      "warningBackground": "#F0C67418",
+      "warningBorder": "#F0C67460",
+      "success": "#9BCCAA",
+      "successForeground": "#151515",
+      "successBackground": "#CBCBCB15",
+      "successBorder": "#CBCBCB60",
+      "info": "#F26D7D",
+      "infoForeground": "#141416",
+      "infoBackground": "#F26D7D18",
+      "infoBorder": "#F26D7D60"
+    },
+    "pr": {
+      "open": "#9BCCAA",
+      "draft": "#A8A8A8",
+      "blocked": "#E7BF7C",
+      "merged": "#ECA9AC",
+      "closed": "#FF7988"
+    },
+    "syntax": {
+      "base": {
+        "background": "#1E1E1E",
+        "foreground": "#F1F1F1",
+        "comment": "#A8A8A8",
+        "keyword": "#FF7988",
+        "string": "#CBCBCB",
+        "number": "#ECA9AC",
+        "function": "#D2D2D2",
+        "variable": "#F1F1F1",
+        "type": "#E7BF7C",
+        "operator": "#FF7988"
+      },
+      "tokens": {
+        "commentDoc": "#A8A8A8",
+        "punctuation": "#A8A8A8",
+        "variableLocal": "#F1F1F1",
+        "variableOther": "#F1F1F1",
+        "parameter": "#F1F1F1",
+        "stringEscape": "#CBCBCB",
+        "tagAttributeValue": "#CBCBCB",
+        "regex": "#CBCBCB",
+        "keywordImport": "#FF7988",
+        "storageModifier": "#FF7988",
+        "module": "#FF7988",
+        "tag": "#FF7988",
+        "jsxTag": "#FF7988",
+        "exception": "#FF7988",
+        "method": "#D2D2D2",
+        "functionCall": "#D2D2D2",
+        "macro": "#D2D2D2",
+        "url": "#D2D2D2",
+        "variableProperty": "#D2D2D2",
+        "variableGlobal": "#ECA9AC",
+        "constant": "#ECA9AC",
+        "boolean": "#ECA9AC",
+        "decorator": "#ECA9AC",
+        "label": "#ECA9AC",
+        "preprocessor": "#ECA9AC",
+        "class": "#E7BF7C",
+        "className": "#E7BF7C",
+        "interface": "#E7BF7C",
+        "struct": "#E7BF7C",
+        "enum": "#E7BF7C",
+        "typeParameter": "#E7BF7C",
+        "namespace": "#E7BF7C",
+        "tagAttribute": "#E7BF7C",
+        "key": "#E7BF7C"
+      },
+      "highlights": {
+        "diffAdded": "#9BCCAA",
+        "diffAddedBackground": "#CBCBCB15",
+        "diffRemoved": "#FF7988",
+        "diffRemovedBackground": "#FF798815",
+        "diffModified": "#D2D2D2",
+        "diffModifiedBackground": "#D2D2D215",
+        "lineNumber": "#A8A8A8",
+        "lineNumberActive": "#F1F1F1"
+      }
+    },
+    "markdown": {
+      "heading1": "#F1F1F1",
+      "heading2": "#F1F1F1",
+      "heading3": "#F1F1F1",
+      "heading4": "#F1F1F1",
+      "link": "#D2D2D2",
+      "linkHover": "#FF7988",
+      "inlineCode": "#E7BF7C",
+      "inlineCodeBackground": "#1E1E1E",
+      "blockquote": "#A8A8A8",
+      "blockquoteBorder": "#D6D6D6",
+      "listMarker": "#FF7988"
+    },
+    "chat": {
+      "userMessage": "#F1F1F1",
+      "userMessageBackground": "#292929",
+      "assistantMessage": "#F1F1F1",
+      "assistantMessageBackground": "#151515",
+      "timestamp": "#A8A8A8",
+      "divider": "#383838",
+      "composerSkill": "#CBCBCB",
+      "composerFrost": "#D6D1C9",
+      "sessionUnread": "#F26D7D"
+    },
+    "tools": {
+      "background": "#1B1B1B",
+      "border": "#383838",
+      "headerHover": "#373737",
+      "icon": "#CBCBCB",
+      "title": "#F1F1F1",
+      "description": "#A8A8A8",
+      "edit": {
+        "added": "#9BCCAA",
+        "addedBackground": "#CBCBCB15",
+        "removed": "#FF7988",
+        "removedBackground": "#FF798815",
+        "lineNumber": "#A8A8A8"
+      }
+    }
+  }
+}

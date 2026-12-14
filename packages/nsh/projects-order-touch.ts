@@ -19,11 +19,87 @@ export const sessionDragHandlers = (drag: ReturnType<typeof createProjectsSessio
   onResponderTerminate: () => drag?.cancel(), onResponderTerminationRequest: () => !drag?.claimed(key),
 });
 
+// NSH parks recycled/unbound virtualized <List> cells at y = -1e6 while Core::measure()
+// still returns their parked frame. Filter any cell parked that far above content origin.
+const PARKED_CELL_CONTENT_Y = -1e5;
+
+function frameMetricsValid(f: Frame): boolean {
+  return [f.x, f.y, f.width, f.height].every(Number.isFinite) && f.width > 0 && f.height > 0;
+}
+
+function framesOrdered(prev: Frame, next: Frame): boolean {
+  return next.y > prev.y && prev.y + prev.height - next.y <= .01;
+}
+
 function framesValid(frames: readonly Frame[]): boolean {
-  return frames.length >= 2 && !frames.some((f, i) => {
-    const p = frames[i - 1];
-    return ![f.x, f.y, f.width, f.height].every(Number.isFinite) || f.width <= 0 || f.height <= 0 || (!!p && (f.y <= p.y || p.y + p.height - f.y > .01));
-  });
+  return frames.length >= 2 && frames.every((f, i) => frameMetricsValid(f) && (i === 0 || framesOrdered(frames[i - 1]!, f)));
+}
+
+function isParkedCell(f: Frame, viewportTop: number, originOffset: number, scale: number): boolean {
+  return f.y - viewportTop + originOffset <= PARKED_CELL_CONTENT_Y * scale;
+}
+
+function selectPartialFrames(
+  frames: readonly Frame[],
+  anchorId: string,
+  viewportTop: number,
+  originOffset: number,
+  scale: number,
+): Frame[] {
+  const live = frames.filter(f => frameMetricsValid(f) && !isParkedCell(f, viewportTop, originOffset, scale));
+  const anchorIdx = live.findIndex(f => f.id === anchorId);
+  if (anchorIdx < 0) return [];
+  const own = live[anchorIdx]!;
+  const before: Frame[] = [];
+  let next = own;
+  for (let i = anchorIdx - 1; i >= 0; i--) {
+    const candidate = live[i]!;
+    if (framesOrdered(candidate, next)) {
+      before.push(candidate);
+      next = candidate;
+    }
+  }
+  before.reverse();
+  const after: Frame[] = [];
+  let prev = own;
+  for (let i = anchorIdx + 1; i < live.length; i++) {
+    const candidate = live[i]!;
+    if (framesOrdered(prev, candidate)) {
+      after.push(candidate);
+      prev = candidate;
+    }
+  }
+  return [...before, own, ...after];
+}
+
+function mergePartialFrames(
+  existing: readonly Frame[],
+  added: readonly Frame[],
+  indexById: ReadonlyMap<string, number>,
+  anchorId: string,
+): Frame[] {
+  const anchorIndex = indexById.get(anchorId) ?? 0;
+  const candidates = [...added].sort(
+    (a, b) => Math.abs((indexById.get(a.id) ?? 0) - anchorIndex) - Math.abs((indexById.get(b.id) ?? 0) - anchorIndex),
+  );
+  const merged = [...existing];
+  for (const candidate of candidates) {
+    const idx = indexById.get(candidate.id);
+    if (idx === undefined) continue;
+    let lo = 0, hi = merged.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((indexById.get(merged[mid]!.id) ?? 0) < idx) lo = mid + 1;
+      else hi = mid;
+    }
+    if (merged[lo]?.id === candidate.id) continue;
+    const prev = merged[lo - 1];
+    const next = merged[lo];
+    if ((!prev || framesOrdered(prev, candidate)) && (!next || framesOrdered(candidate, next))) {
+      merged.splice(lo, 0, candidate);
+    }
+  }
+  return merged;
 }
 
 /**
@@ -41,7 +117,7 @@ export function createProjectsSessionDrag(options: {
   onLift?: () => void;
   activation?: 'hold' | 'distance' | 'auto'; distancePx?: number; holdMs?: number; allowPartialGeometry?: boolean; computeShifts?: boolean | (() => boolean);
 }) {
-  type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
+  type Active = { serial: number; generation: number; id: string; finger: number; x: number; y: number; latestY: number; ids: string[]; mode: 'hold' | 'distance'; claimed: boolean; release?: () => void; frames?: Frame[]; measuredIds: Set<string>; skippedAt: Map<string, { offset: number; ref: unknown }>; measuringMissing: boolean; own?: Frame; viewport?: { top: number; height: number }; originOffset: number; over?: string; shifts: ReadonlyMap<string, number>; pendingScroll?: number; forward: boolean; backward: boolean };
   const activationMode = options.activation ?? 'hold', distancePx = options.distancePx ?? 8, holdMs = options.holdMs ?? 350, allowPartial = options.allowPartialGeometry === true;
   const shouldComputeShifts = () => typeof options.computeShifts === 'function' ? options.computeShifts() : (options.computeShifts ?? true);
   const runBatch = (fn: () => void) => (options.batch ? options.batch(fn) : fn());
@@ -97,22 +173,40 @@ export function createProjectsSessionDrag(options: {
     return { id, x: f.pagePosition.x, y: f.pagePosition.y + delta, width: f.bounds.size.width * scale, height: f.bounds.size.height * scale };
   }
   async function measureMissing(v: Active) {
-    if (!allowPartial || !v.frames || v.measuringMissing) return;
-    const pending = v.ids.filter(id => !v.measuredIds.has(id) && options.geometry.has(id));
+    if (!allowPartial || !v.frames || !v.viewport || v.measuringMissing) return;
+    const currentOffset = options.scroll.offset();
+    const pending: Array<{ id: string; ref: unknown }> = [];
+    for (const id of v.ids) {
+      if (v.measuredIds.has(id)) continue;
+      const ref = options.geometry.get(id);
+      if (!ref) continue;
+      const skipped = v.skippedAt.get(id);
+      if (skipped && skipped.offset === currentOffset && skipped.ref === ref) continue;
+      pending.push({ id, ref });
+    }
     if (pending.length === 0) return;
     v.measuringMissing = true;
     try {
-      const measured = await Promise.all(pending.map(id => measureFrame(id, v)));
-      if (!valid(v) || !v.frames) return;
-      const added = measured.filter((f): f is Frame => !!f && [f.x, f.y, f.width, f.height].every(Number.isFinite) && f.width > 0 && f.height > 0);
-      if (added.length === 0) return;
+      const measured = await Promise.all(pending.map(entry => measureFrame(entry.id, v)));
+      if (!valid(v) || !v.frames || !v.viewport) return;
+      const scale = options.pageScale?.() ?? 1;
+      const added = measured.filter(
+        (f): f is Frame => !!f && frameMetricsValid(f) && !isParkedCell(f, v.viewport!.top, v.originOffset, scale),
+      );
+      if (added.length === 0) {
+        for (const entry of pending) v.skippedAt.set(entry.id, { offset: currentOffset, ref: entry.ref });
+        return;
+      }
       const indexById = new Map(v.ids.map((id, i) => [id, i]));
-      const byId = new Map(v.frames.map(f => [f.id, f]));
-      for (const f of added) if (!byId.has(f.id)) byId.set(f.id, f);
-      const merged = [...byId.values()].sort((a, b) => (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0));
-      if (!framesValid(merged)) return;
+      const merged = mergePartialFrames(v.frames, added, indexById, v.id);
+      const acceptedIds = new Set(merged.map(f => f.id));
+      for (const entry of pending) {
+        if (acceptedIds.has(entry.id)) v.skippedAt.delete(entry.id);
+        else v.skippedAt.set(entry.id, { offset: currentOffset, ref: entry.ref });
+      }
+      if (merged.length === v.frames.length || !framesValid(merged)) return;
       v.frames = merged;
-      for (const f of added) v.measuredIds.add(f.id);
+      v.measuredIds = acceptedIds;
       v.own = merged.find(f => f.id === v.id) ?? v.own;
       v.over = undefined;
       project(v);
@@ -149,16 +243,30 @@ export function createProjectsSessionDrag(options: {
     try {
       const targetIds = allowPartial ? v.ids.filter(id => options.geometry.has(id)) : v.ids;
       if (allowPartial && (!targetIds.includes(v.id) || targetIds.length < 2)) return cancel();
+      const targetRefs = allowPartial ? targetIds.map(id => options.geometry.get(id)) : undefined;
       const [rawFrames, viewport] = await Promise.all([
         Promise.all(targetIds.map(id => measureFrame(id))),
         options.scroll.viewport(),
       ]);
       if (!valid(v)) { if (active === v) cancel(); return; }
-      const frames = rawFrames.filter((f): f is Frame => f !== null);
+      if (!viewport || viewport.height <= 0 || options.scroll.offset() !== v.originOffset) return cancel();
+      const nonNull = rawFrames.filter((f): f is Frame => f !== null);
+      const scale = options.pageScale?.() ?? 1;
+      const frames = allowPartial
+        ? selectPartialFrames(nonNull, v.id, viewport.top, v.originOffset, scale)
+        : nonNull;
       if (!allowPartial && frames.length !== targetIds.length) return cancel();
-      if (!viewport || viewport.height <= 0 || options.scroll.offset() !== v.originOffset || !framesValid(frames)) return cancel();
+      if (!framesValid(frames)) return cancel();
       v.frames = frames;
       v.measuredIds = new Set(frames.map(f => f.id));
+      if (allowPartial && targetRefs) {
+        for (let i = 0; i < targetIds.length; i++) {
+          const id = targetIds[i]!;
+          if (!v.measuredIds.has(id)) {
+            v.skippedAt.set(id, { offset: v.originOffset, ref: targetRefs[i] });
+          }
+        }
+      }
       v.own = frames.find(f => f.id === v.id);
       if (!v.own) return cancel();
       if (pendingDrop) return drop(v);
@@ -178,7 +286,7 @@ export function createProjectsSessionDrag(options: {
             : activationMode === 'auto'
               ? e.pointerType === 'touch' ? 'hold' : 'distance'
               : e.pointerType === 'mouse' ? 'distance' : 'hold';
-      const v: Active = active = { serial, generation: options.generation(), id, finger: e.identifier, x: e.pageX, y: e.pageY, latestY: e.pageY, ids, mode, claimed: false, measuredIds: new Set(), measuringMissing: false, originOffset: options.scroll.offset(), shifts: new Map(), forward: false, backward: false };
+      const v: Active = active = { serial, generation: options.generation(), id, finger: e.identifier, x: e.pageX, y: e.pageY, latestY: e.pageY, ids, mode, claimed: false, measuredIds: new Set(), skippedAt: new Map(), measuringMissing: false, originOffset: options.scroll.offset(), shifts: new Map(), forward: false, backward: false };
       if (mode === 'hold') hold = setTimeout(() => {
         if (!valid(v)) { if (active === v) cancel(); return; }
         if (options.holdMovePx) armedY = v.latestY;

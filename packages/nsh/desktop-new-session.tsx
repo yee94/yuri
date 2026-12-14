@@ -37,7 +37,7 @@ import { openDraft } from './drafts';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import { magicCommand } from './composer';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
-import { ChristmasBackdrop, ChristmasCottage, DesktopComposerHolly } from './desktop-illustrations';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
@@ -3466,8 +3466,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         backgroundColor: 'transparent',
       }}
     >
-      <If when={!!p().composerHolly && !miniChat}>
-        <ChristmasBackdrop active={isDraftActive} />
+      <If when={!miniChat}>
+        <DesktopChromeSlot
+          slot="workspace.backdrop"
+          active={isDraftActive}
+          containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+        />
       </If>
       <If when={launchTransitionActive()}>
         <View
@@ -3515,9 +3519,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               pointerEvents: launchTransitionActive() ? 'none' : 'auto',
             }}
           >
-            <If when={!!p().composerHolly && !miniChat}>
+            <If when={!miniChat}>
               <View style={{ position: 'absolute', top: -102, width: '100%', alignItems: 'center', pointerEvents: 'box-none' }}>
-                <ChristmasCottage active={isDraftActive} />
+                <DesktopChromeSlot slot="welcome.hero" active={isDraftActive} containerStyle={{ position: 'relative' }} />
               </View>
             </If>
             <Text
@@ -4768,9 +4772,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             </View>
           </View>
         </View>
-          <If when={!!p().composerHolly}>
-            <DesktopComposerHolly active={isDraftActive} />
-          </If>
+          <DesktopChromeSlot
+            slot="composer.frame"
+            active={isDraftActive}
+            containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2 }}
+          />
         </View>
 
         {/* Borderless Starter Prompts Row below composer + right-aligned '+' picker (1:1 with Electron DraftPresetChips) */}

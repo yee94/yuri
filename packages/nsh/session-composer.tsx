@@ -6,6 +6,8 @@ import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { mobileComposerFrostBorderStyle } from './desktop-theme';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -91,6 +93,7 @@ export function NativeSessionComposer(props: {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
       paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
+      ...(!props.shellMode ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
       ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };
   };
@@ -112,7 +115,7 @@ export function NativeSessionComposer(props: {
       ),
     );
   });
-  return <View class={resizedClass()}>
+  return <View class={resizedClass()} style={{ position: 'relative' }}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
@@ -179,5 +182,13 @@ export function NativeSessionComposer(props: {
         {props.children}
       </View>
     </View>
+    <If when={!props.resized && !props.shellMode}>
+      <DesktopChromeSlot
+        slot="composer.frame"
+        active={() => props.active}
+        compact
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2 }}
+      />
+    </If>
   </View>;
 }

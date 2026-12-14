@@ -1,0 +1,170 @@
+{
+  "metadata": {
+    "id": "christmas-light",
+    "name": "红莓初雪（限定）",
+    "description": "圣诞限定 · 纯白玻璃、丝绒红莓与香槟金雪",
+    "version": "1.0.0",
+    "variant": "light",
+    "tags": [
+      "light",
+      "christmas",
+      "holly"
+    ]
+  },
+  "colors": {
+    "primary": {
+      "base": "#C8233B",
+      "hover": "#AB1B31",
+      "active": "#8F1528",
+      "foreground": "#FFFFFF",
+      "muted": "#C8233B55",
+      "emphasis": "#AB1B31"
+    },
+    "surface": {
+      "background": "#FFFFFF",
+      "foreground": "#1C1C1E",
+      "muted": "#F6F6F7",
+      "mutedForeground": "#6C6C70",
+      "elevated": "#FFFFFF",
+      "elevatedForeground": "#1C1C1E",
+      "overlay": "#00000040",
+      "subtle": "#F2F2F4"
+    },
+    "interactive": {
+      "border": "#E4E4E4",
+      "borderHover": "#DADADA",
+      "borderFocus": "#484848",
+      "selection": "#E9E9E9",
+      "selectionForeground": "#202020",
+      "focus": "#484848",
+      "focusRing": "#484848",
+      "cursor": "#C8233B",
+      "hover": "#51515112",
+      "active": "#51515124"
+    },
+    "status": {
+      "error": "#B51F36",
+      "errorForeground": "#FFFFFF",
+      "errorBackground": "#B51F3615",
+      "errorBorder": "#B51F3660",
+      "warning": "#B87D1E",
+      "warningForeground": "#FFFFFF",
+      "warningBackground": "#B87D1E18",
+      "warningBorder": "#B87D1E60",
+      "success": "#336949",
+      "successForeground": "#FFFFFF",
+      "successBackground": "#51515115",
+      "successBorder": "#51515160",
+      "info": "#C8233B",
+      "infoForeground": "#FFFFFF",
+      "infoBackground": "#C8233B15",
+      "infoBorder": "#C8233B60"
+    },
+    "pr": {
+      "open": "#336949",
+      "draft": "#656565",
+      "blocked": "#875614",
+      "merged": "#924854",
+      "closed": "#B51F36"
+    },
+    "syntax": {
+      "base": {
+        "background": "#F8F8F8",
+        "foreground": "#202020",
+        "comment": "#656565",
+        "keyword": "#B51F36",
+        "string": "#515151",
+        "number": "#924854",
+        "function": "#484848",
+        "variable": "#202020",
+        "type": "#875614",
+        "operator": "#B51F36"
+      },
+      "tokens": {
+        "commentDoc": "#656565",
+        "punctuation": "#656565",
+        "variableLocal": "#202020",
+        "variableOther": "#202020",
+        "parameter": "#202020",
+        "stringEscape": "#515151",
+        "tagAttributeValue": "#515151",
+        "regex": "#515151",
+        "keywordImport": "#B51F36",
+        "storageModifier": "#B51F36",
+        "module": "#B51F36",
+        "tag": "#B51F36",
+        "jsxTag": "#B51F36",
+        "exception": "#B51F36",
+        "method": "#484848",
+        "functionCall": "#484848",
+        "macro": "#484848",
+        "url": "#484848",
+        "variableProperty": "#484848",
+        "variableGlobal": "#924854",
+        "constant": "#924854",
+        "boolean": "#924854",
+        "decorator": "#924854",
+        "label": "#924854",
+        "preprocessor": "#924854",
+        "class": "#875614",
+        "className": "#875614",
+        "interface": "#875614",
+        "struct": "#875614",
+        "enum": "#875614",
+        "typeParameter": "#875614",
+        "namespace": "#875614",
+        "tagAttribute": "#875614",
+        "key": "#875614"
+      },
+      "highlights": {
+        "diffAdded": "#336949",
+        "diffAddedBackground": "#51515115",
+        "diffRemoved": "#B51F36",
+        "diffRemovedBackground": "#B51F3615",
+        "diffModified": "#484848",
+        "diffModifiedBackground": "#48484815",
+        "lineNumber": "#656565",
+        "lineNumberActive": "#202020"
+      }
+    },
+    "markdown": {
+      "heading1": "#202020",
+      "heading2": "#202020",
+      "heading3": "#202020",
+      "heading4": "#202020",
+      "link": "#484848",
+      "linkHover": "#B51F36",
+      "inlineCode": "#875614",
+      "inlineCodeBackground": "#F8F8F8",
+      "blockquote": "#656565",
+      "blockquoteBorder": "#DADADA",
+      "listMarker": "#B51F36"
+    },
+    "chat": {
+      "userMessage": "#202020",
+      "userMessageBackground": "#F2F2F2",
+      "assistantMessage": "#202020",
+      "assistantMessageBackground": "#FFFFFF",
+      "timestamp": "#656565",
+      "divider": "#E4E4E4",
+      "composerSkill": "#515151",
+      "composerFrost": "#C9C1B6",
+      "sessionUnread": "#C8233B"
+    },
+    "tools": {
+      "background": "#F7F7F7",
+      "border": "#E4E4E4",
+      "headerHover": "#E9E9E9",
+      "icon": "#515151",
+      "title": "#202020",
+      "description": "#656565",
+      "edit": {
+        "added": "#336949",
+        "addedBackground": "#51515115",
+        "removed": "#B51F36",
+        "removedBackground": "#B51F3615",
+        "lineNumber": "#656565"
+      }
+    }
+  }
+}

@@ -8,6 +8,7 @@ import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { projectHomeGeometry } from './projects-presentation';
+import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
 
 export function ProjectsPagination(props: {
   showFewer: boolean; showMore: boolean; fewerTestID: string; moreTestID: string; onFewer: () => void; onMore: () => void;
@@ -30,8 +31,14 @@ function allDoneArtworkSource() {
 
 export function ProjectsTasksEmpty(props: { filtered?: boolean; onNewSession?: () => void; disabled?: boolean }) {
   const id = () => props.filtered ? 'projects-task-filtered-empty' : 'projects-task-all-done';
+  const festive = () => !props.filtered && hasActiveChromeSlot('sidebar.footer-corner');
   return <View testID={id()} class="items-center" style={{ paddingHorizontal: 24, paddingVertical: 64 }}>
-    <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />
+    <If
+      when={festive()}
+      else={() => <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />}
+    >
+      <DesktopChromeSlot slot="sidebar.footer-corner" active={() => true} scale={128 / 88} testID={`${id()}-diorama`} containerStyle={{ position: 'relative' }} />
+    </If>
     <Text class="text-center text-muted-foreground" style={{ marginTop: 12, fontSize: 14, lineHeight: 20 }}>{t(props.filtered ? 'mobile.tasks.empty.filtered' : 'mobile.tasks.empty.allDone')}</Text>
     <If when={!!props.onNewSession}><Button testID="projects-task-new-session" class="relative flex-row items-center justify-center gap-2 rounded-full overflow-hidden" style={{ marginTop: 20, minHeight: 40, paddingHorizontal: 20, ...mobilePressTransition('control') }} activeStyle={mobilePressActiveStyle('control')} accessibilityLabel={t('mobile.projects.menu.newChat')} disabled={props.disabled} onPress={() => { if (!props.disabled) props.onNewSession?.(); }}>
       <View class="absolute inset-0 rounded-full bg-foreground" style={{ opacity: .14, pointerEvents: 'none' }} /><Icon name="chat-new" size={16} /><Text class="text-foreground font-medium" style={{ fontSize: 14, lineHeight: 20 }}>{t('mobile.projects.menu.newChat')}</Text>

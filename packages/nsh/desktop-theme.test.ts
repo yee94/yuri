@@ -77,6 +77,9 @@ function loadDesktopTheme(options: {
         return theme && theme.metadata.variant === variant ? theme : undefined;
       },
     },
+    './chrome-decorations-catalog': {
+      activeChromeRim: () => undefined,
+    },
   };
 
   const sandbox = {
@@ -114,15 +117,16 @@ describe('desktop-theme Electron theme projection', () => {
   test('composer frost follows the window variant and ignores invalid colors', () => {
     const light = {
       ...carbonfoxLightRaw,
-      metadata: { ...carbonfoxLightRaw.metadata, tags: ['light', 'holly'] },
-      colors: { ...carbonfoxLightRaw.colors, primary: { ...carbonfoxLightRaw.colors.primary, base: '#C8233B' }, chat: { composerFrost: '#589EBB' } },
+      colors: { ...carbonfoxLightRaw.colors, primary: { ...carbonfoxLightRaw.colors.primary, base: '#C8233B' }, chat: { composerFrost: '#589EBB', sessionUnread: '#C8233B' } },
     } as Theme;
     const dark = { ...cursorDarkRaw, colors: { ...cursorDarkRaw.colors, chat: { composerFrost: 'invalid' } } } as Theme;
     const { api, setScheme } = loadDesktopTheme({ scheme: 'light', webTheme: { light, dark } });
     expect(api.desktopGlassComposerStyle()).toMatchObject({ glassEffect: 'regular', borderWidth: 1, borderColor: 'rgba(88, 158, 187, 0.5)' });
+    expect(api.mobileComposerFrostBorderStyle(24)).toEqual({ borderRadius: 24, borderWidth: 1, borderColor: 'rgba(88, 158, 187, 0.5)' });
     expect(api.desktopPalette().sessionUnread).toBe('#C8233B');
     setScheme('dark');
     expect(api.desktopGlassComposerStyle().borderWidth).toBe(0);
+    expect(api.mobileComposerFrostBorderStyle(24)).toEqual({});
     expect(api.desktopPalette().sessionUnread).toBe('#2E7CF6');
   });
 

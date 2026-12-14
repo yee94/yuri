@@ -6,6 +6,12 @@ import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
 import {
+  readGuiChromeDecorations,
+  type GuiChromeDecoration,
+} from '../ui/src/lib/gui-plugins/chrome-decorations';
+import { isValidTheme } from '../ui/src/contexts/theme-validation';
+import type { Theme } from '../ui/src/types/theme';
+import {
   readGuiAppCatalog,
   readGuiPluginCommandShortcuts,
   readGuiPreviewActions,
@@ -2695,6 +2701,8 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     hasWorkStatus: boolean;
     workStatusPluginIds: readonly string[];
     commandShortcuts?: readonly GuiPluginCommandShortcut[];
+    pluginThemes?: readonly Theme[];
+    chromeDecorations?: readonly GuiChromeDecoration[];
   }): void;
   onResize?(height: number): void;
   nativePreviewControls?: boolean;
@@ -2857,6 +2865,24 @@ export function createDesktopGuiPluginBridgeHandler(options: {
           throw new Error('GUI_PLUGIN_INVALID_INPUT');
         }
       }
+      let pluginThemes: readonly Theme[] | undefined;
+      if (payload.pluginThemes !== undefined) {
+        if (!Array.isArray(payload.pluginThemes) || payload.pluginThemes.length > 128) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+        const validThemes = payload.pluginThemes.filter(isValidTheme);
+        if (validThemes.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+        pluginThemes = Object.freeze(validThemes);
+      }
+      let chromeDecorations: readonly GuiChromeDecoration[] | undefined;
+      if (payload.chromeDecorations !== undefined) {
+        chromeDecorations = readGuiChromeDecorations(payload.chromeDecorations);
+        if (chromeDecorations.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+      }
       const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
       if (!hasWorkStatus) workStatusPluginIds = [];
       options.onCatalog?.({
@@ -2864,6 +2890,8 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         hasWorkStatus,
         workStatusPluginIds,
         ...(commandShortcuts !== undefined ? { commandShortcuts } : {}),
+        ...(pluginThemes !== undefined ? { pluginThemes } : {}),
+        ...(chromeDecorations !== undefined ? { chromeDecorations } : {}),
       });
       return true;
     }

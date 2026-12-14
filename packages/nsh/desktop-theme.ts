@@ -4,6 +4,7 @@ import { withBaseTextFloor } from '../ui/src/lib/theme/baseTextColors';
 import type { Theme } from '../ui/src/types/theme';
 import * as appearanceModule from './appearance';
 import { nativeAgentPaletteTokens, nativeAppearance } from './appearance';
+import { activeChromeRim } from './chrome-decorations-catalog';
 
 export type DesktopPalette = Readonly<{
   dark: boolean;
@@ -29,7 +30,6 @@ export type DesktopPalette = Readonly<{
   composerSurfaceHover: string;
   composerBorder: string;
   composerFrost?: string;
-  composerHolly?: boolean;
   workspaceSurface: string;
   workspaceRing: string;
   buttonSolid: string;
@@ -303,7 +303,6 @@ function resolveDesktopPaletteFromTheme(
   const buttonSolidHover = mixDesktopColor(background, foreground, dark ? 0.85 : 0.90);
 
   const primaryColor = normalizeDesktopColor(primary.base, base.primary);
-  const composerHolly = Array.isArray(theme.metadata.tags) && theme.metadata.tags.includes('holly');
 
   return {
     dark,
@@ -332,7 +331,6 @@ function resolveDesktopPaletteFromTheme(
     composerSurfaceHover,
     composerBorder: border,
     composerFrost: parseColorRgba(chat?.composerFrost) ? chat?.composerFrost : undefined,
-    composerHolly,
     workspaceSurface: dark ? mixDesktopColor(background, foreground, 0.96) : background,
     workspaceRing: border,
     buttonSolid,
@@ -343,7 +341,7 @@ function resolveDesktopPaletteFromTheme(
     error: normalizeDesktopColor(status.error, base.error),
     info: normalizeDesktopColor(status.info, base.info),
     voiceActive: base.voiceActive,
-    sessionUnread: composerHolly ? primaryColor : ELECTRON_SESSION_UNREAD_FILL,
+    sessionUnread: normalizeDesktopColor(chat?.sessionUnread, ELECTRON_SESSION_UNREAD_FILL),
     unreadBadge: base.unreadBadge,
   };
 }
@@ -690,16 +688,29 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
   };
 }
 
+function resolveActiveChromeRim(kind: 'composerRim' | 'sidebarRim') {
+  const appearance = nativeAppearance.current();
+  const dark = desktopScheme() === 'dark';
+  const variant = dark ? 'dark' : 'light';
+  const themeId = appearance?.webTheme?.[variant]?.metadata?.id ?? appearance?.themeIDs?.[variant];
+  const hostID = appearance?.sourceHost?.hostID;
+  return activeChromeRim(hostID, themeId, kind);
+}
+
 /**
  * Floating inset macOS 26 Liquid Glass sidebar card (`NSGlassEffectView`),
  * with a subtle tint and contact shadow to separate it from the workspace.
  */
 export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   const p = desktopPalette();
-  const frostBorder = p.composerHolly
+  const rim = resolveActiveChromeRim('sidebarRim');
+  const frostBorder = rim
     ? {
         borderWidth: 1,
-        borderColor: desktopColorWithAlpha(p.composerFrost ?? p.foreground, p.dark ? 0.16 : 0.28),
+        borderColor: desktopColorWithAlpha(
+          p.dark ? rim.dark : rim.light,
+          p.dark ? (rim.darkBorderAlpha ?? 0.16) : (rim.lightBorderAlpha ?? 0.28),
+        ),
       }
     : { borderWidth: 0 };
   if (hasMacGlass()) {
@@ -840,17 +851,36 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
 }
 
 /**
+ * Frost hairline border for mobile (iOS Liquid Glass / Android flat) composers when the
+ * active theme sets `colors.chat.composerFrost`, leaving glass/opaque materials intact.
+ */
+export function mobileComposerFrostBorderStyle(radius: number): ViewStyle {
+  const p = desktopPalette();
+  const rim = resolveActiveChromeRim('composerRim');
+  const ice = rim ? (p.dark ? rim.dark : rim.light) : p.composerFrost;
+  if (!ice) return {};
+  const alpha = p.dark ? (rim?.darkBorderAlpha ?? 0.34) : (rim?.lightBorderAlpha ?? 0.5);
+  return {
+    borderRadius: radius,
+    borderWidth: 1,
+    borderColor: desktopColorWithAlpha(ice, alpha),
+  };
+}
+
+/**
  * Floating macOS 26 Liquid Glass composer card for active chat and new-session draft.
  */
 export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
   const p = desktopPalette();
-  const ice = p.composerFrost;
+  const rim = resolveActiveChromeRim('composerRim');
+  const ice = rim ? (p.dark ? rim.dark : rim.light) : p.composerFrost;
   if (ice) {
     const snow = mixDesktopColor(ice, p.dark ? p.foreground : p.elevated, 0.28);
+    const alpha = p.dark ? (rim?.darkBorderAlpha ?? 0.34) : (rim?.lightBorderAlpha ?? 0.5);
     return {
       borderRadius: radius,
       borderWidth: 1,
-      borderColor: desktopColorWithAlpha(ice, p.dark ? 0.34 : 0.5),
+      borderColor: desktopColorWithAlpha(ice, alpha),
       boxShadow: p.dark
         ? `0 -1px 12px ${desktopColorWithAlpha(snow, 0.22)}, 0 12px 34px rgba(0, 0, 0, 0.40), 0 2px 8px rgba(0, 0, 0, 0.22)`
         : `0 -1px 10px ${desktopColorWithAlpha(ice, 0.24)}, 0 6px 24px rgba(0, 0, 0, 0.065), 0 1px 3px rgba(0, 0, 0, 0.04)`,

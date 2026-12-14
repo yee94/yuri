@@ -28,6 +28,7 @@ import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-mo
 import { createComposerOutsideTap } from './chat-chrome';
 import { NativeChatBackButton, NativeChatHeaderCollapse, NativeChatHeaderEdge } from './chat-chrome-native';
 import { NativeComposerChrome, NativeComposerResizeHandle, NativeReadOnlyPromptBanner } from './chat-chrome-surfaces';
+import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
 import { NativeComposerSelection } from './chat-composer-selection';
 import { createChatDispatchController, type ChatDispatchController } from './chat-dispatch-controller';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
@@ -591,6 +592,15 @@ export function Chat(props: ChatPageProps) {
     <Page title={session && !ios ? chat.title() : ''} hidesBottomBarWhenPushed animation={dispatch.enteringFromDraft() ? 'none' : undefined} headerTransparent headerShadowVisible={false} headerBackTitle="" headerClass="text-foreground tint-foreground" headerVisible={session && !androidSession && !overlays.voiceOverlayVisible()} headerBackVisible={false} popOnBack={!overlays.voiceOverlayVisible() && !sessionSheet.modal() && !infoModal()} popOnSwipe={!overlays.voiceOverlayVisible() && !sessionSheet.modal() && !infoModal()} onBackPress={() => { sessionSheet.close(); overlays.closeSessionInfo(); }} headerRight={session && !androidSession ? <ChatHeaderActions native target={props.target} current={headerCurrent} autoRead={voice.autoReadHeader()} onOptions={headerOptions} /> : undefined} header={session && !androidSession ? renderHeader() : undefined} class="flex-1 bg-background">
       <View class="flex-1">
         <If when={!session}><AssistantWallpaper /></If>
+        <If when={session}>
+          <DesktopChromeSlot
+            slot="workspace.backdrop"
+            active={() => chat.active() && statusCurrent()}
+            quiet
+            compact
+            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+          />
+        </If>
         <If when={ios || nativeBotBack}>
           <NativeChatBackButton label={t('header.actions.backAria')} ref={v => { iosBackButton = v; }} duration={overlays.voiceOverlayVisible() ? 0 : 180} progress={overlays.voiceOverlayVisible() ? 1 : session ? scroll.chromeState().dock : 0} topInset={session ? undefined : assistantNativeBackTopInset} onPress={() => {
             if (overlays.voiceOverlayVisible() || !liveChat()) return;
@@ -625,7 +635,7 @@ export function Chat(props: ChatPageProps) {
           </If>
           <If when={!coldHistoryError() && !openingHistory() && !chat.loading() && (chat.messagesResolved() || chat.historySeedShown()) && !hasTranscript() && !chat.more() && !chat.historyError() && !chat.revert() && !chat.historyRepairPending()}>
             <View testID="chat-empty" class={`flex-1 items-center justify-center ${session ? 'px-10' : 'px-6'}`} style={{ paddingBottom: mode.emptyStatePaddingBottom }}>
-              <If when={!session} else={<Text class="text-3xl text-foreground text-center" style={{ maxWidth: 300, letterSpacing: -1 }}>{t('chat.emptyState.draftTitleWithProject', { project: sessionProject()?.name || nameOf(props.target.directory) })}</Text>}>
+              <If when={!session} else={<View class="items-center"><If when={hasActiveChromeSlot('welcome.hero')}><View style={{ marginBottom: 14 }}><DesktopChromeSlot slot="welcome.hero" active={() => chat.active() && statusCurrent()} containerStyle={{ position: 'relative' }} /></View></If><Text class="text-3xl text-foreground text-center" style={{ maxWidth: 300, letterSpacing: -1 }}>{t('chat.emptyState.draftTitleWithProject', { project: sessionProject()?.name || nameOf(props.target.directory) })}</Text></View>}>
                 <View style={{ opacity: .9 }}><AssistantAvatar bot={contactBot()} size={48} active={chat.active()} testID="assistant-contact-empty-avatar" /></View>
                 <Text class="mt-5 text-center font-medium text-foreground" style={{ ...nativeChatTextStyle('uiHeader'), letterSpacing: -.2 }}>{t('assistants.conversation.emptyTitle', { name: text(contactBot().name) || props.target.title })}</Text>
                 <Text class="mt-2 max-w-xs text-center text-muted-foreground" style={{ ...nativeChatTextStyle('markdown'), lineHeight: 24, opacity: .8 }}>{t('assistants.contact.empty')}</Text>

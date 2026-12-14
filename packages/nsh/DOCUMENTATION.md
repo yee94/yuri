@@ -4,8 +4,8 @@
 
 ## Ownership
 
-桌面主题可用 `colors.chat.composerFrost` 指定冰霜色。`desktopGlassComposerStyle` 用它绘制柔光霜边和玻璃底色，未指定时沿用默认材质。
-`metadata.tags` 包含 `holly` 时，聊天和新会话输入框显示 `DesktopComposerHolly` 的蓬松积雪与银霜冬青红果金铃装饰；侧边栏显示顶部双相呼吸灯串、室内缓落微雪、品牌帽饰与底部暖光路灯驯鹿微景；标题胶囊显示红蝴蝶结金铃铛，任务空状态复用暖光雪景微缩图，新会话欢迎页显示带动态炊烟的雪夜小屋；`ChristmasBackdrop` 在普通聊天和新会话页面底部绘制三层 3D 拼豆动态背景。点击雪堆、冬青铃铛、侧栏灯串、底部微景或雪夜小屋会触发不抢焦点的局部粒子或轻跳动画，其余装饰与背景不参与布局和指针交互，原生动画遵循应用生命周期和减少动态效果设置。
+桌面与移动端主题可用 `colors.chat.composerFrost` 或插件 `yuri.chrome-decorations` 的 `chrome.composerRim` / `chrome.sidebarRim` 指定冰霜色。桌面端 `desktopGlassComposerStyle` 用它绘制柔光霜边和玻璃底色，移动端 `mobileComposerFrostBorderStyle` 仅叠加细霜描边且不覆盖 iOS 26 液态玻璃或 Android 实底，Shell 模式的琥珀色边框优先级高于霜边；未指定时沿用默认材质。
+`packages/ui/src/lib/gui-plugins/chrome-decorations.ts` 定义了跨端统一的声明式界面装饰契约 `yuri.chrome-decorations`（支持 `sidebar.brand-badge`、`sidebar.top-canopy`、`sidebar.backdrop`、`sidebar.footer-corner`、`titlebar.leading`、`composer.frame`、`workspace.backdrop`、`welcome.hero`、`empty.tasks` 九个标准槽位，以及受限 GPU 合成关键帧与 `playMotion` / `cycleState` 点击互动原语）。项目内置的圣诞限定皮肤（`packages/ui/src/lib/gui-plugins/builtin-christmas-skin.ts` + 预设主题 `初雪圣夜（限定）` / `红莓初雪（限定）`）与外部 GUI 插件共用同一套 `chrome-decorations-catalog.ts` 目录与 `DesktopChromeSlot` 原生渲染器（同时覆盖桌面端与移动端 `compact`/`scale` 适配；外部插件优先级高于内置皮肤）。未命中主题时零视图与动画开销，所有点击图层 `focusable={false}` 且不抢输入焦点，原生动画遵循应用生命周期和减少动态效果设置。
 
 桌面端 `desktop-host-pool.ts` 在每个 Host 内按 lease、事件路径（含目录与推理选项）和传输模式共享聊天流。每次激活独立登记订阅者，物理流以首个订阅者生成的 `chat:<ownerID>` 作为固定键。后加入的窗口接收已有 ready 状态，断线和重连按原票据分发。最后一个订阅者退出或 Host 退役才停止原生流。Relay SSE 读取任务退出时释放对应 HTTP 子流，保留同隧道内的其他订阅。
 

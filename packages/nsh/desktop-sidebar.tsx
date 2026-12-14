@@ -100,11 +100,9 @@ import {
 } from './desktop-theme';
 import {
   DesktopConnectingState,
-  DesktopSidebarFairyGarland,
-  DesktopSidebarFooterDiorama,
-  DesktopSidebarSnowfall,
   DesktopTasksAllDoneEmpty,
 } from './desktop-illustrations';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import {
@@ -1478,8 +1476,12 @@ function DesktopSidebarFooter() {
           <DesktopSidebarUpdateButton />
         </View>
       </If>
-      <If when={!!p().composerHolly && !hasClientUpdateOffer()}>
-        <DesktopSidebarFooterDiorama active={() => desktopState.sidebarOpen()} />
+      <If when={!hasClientUpdateOffer()}>
+        <DesktopChromeSlot
+          slot="sidebar.footer-corner"
+          active={() => desktopState.sidebarOpen()}
+          containerStyle={{ position: 'absolute', right: 8, bottom: 2, zIndex: 1 }}
+        />
       </If>
     </View>
   );
@@ -4579,7 +4581,7 @@ export function DesktopSidebar(props: {
     renderInlineRename: (session, fullWidth) => <DesktopInlineRenameInput session={session} fullWidth={fullWidth} />,
     renderSlotBadge: (slot, options) => <DesktopSessionSlotBadge slot={slot} {...options} />,
     renderRunElapsed: (startedAt, active) => (
-      <DesktopTaskRunElapsed startedAt={startedAt} active={active} color={() => p().composerHolly ? p().primary : p().info} />
+      <DesktopTaskRunElapsed startedAt={startedAt} active={active} color={() => p().info} />
     ),
   };
 
@@ -4639,13 +4641,17 @@ export function DesktopSidebar(props: {
           flexDirection: 'column',
         }}
       >
-      <If when={!!p().composerHolly}>
-        <DesktopSidebarSnowfall active={() => desktopState.sidebarOpen()} />
-      </If>
+      <DesktopChromeSlot
+        slot="sidebar.backdrop"
+        active={() => desktopState.sidebarOpen()}
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+      />
       <DesktopSidebarTopBar />
-      <If when={!!p().composerHolly}>
-        <DesktopSidebarFairyGarland active={() => desktopState.sidebarOpen()} />
-      </If>
+      <DesktopChromeSlot
+        slot="sidebar.top-canopy"
+        active={() => desktopState.sidebarOpen()}
+        containerStyle={{ position: 'relative', width: '100%', flexShrink: 0 }}
+      />
 
       <If when={desktopState.sidebarSearchOpen()}>
         <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}>

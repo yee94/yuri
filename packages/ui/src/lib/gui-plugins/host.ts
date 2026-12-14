@@ -23,6 +23,7 @@ import { createPreviewActions, PREVIEW_ACTIONS_CONTRACT, PreviewActionsContext }
 import type { toast } from 'sonner';
 import { GUI_PAGE_REGISTRY, GUI_PAGES_CONTRACT, guiPageKey, validateGuiPage, type GuiPage, type GuiPagesAPI } from './pages';
 import { GuiPluginAppearance, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY } from './appearance';
+import { GuiPluginChromeDecorations, GUI_CHROME_DECORATIONS_REGISTRY } from './chrome-decorations';
 import { guiCommandShortcutId, guiPageShortcutId, type GuiCommandShortcut, type YuriGuiCommand } from './command-shortcuts';
 import { GUI_WORK_STATUS_REGISTRY, GuiWorkStatusCatalog, createWorkStatusState, type GuiWorkStatusEntry, type GuiWorkStatusInput, type GuiWorkStatusMount } from './work-status';
 
@@ -93,6 +94,7 @@ function guardCleanups(owner: Owner | undefined, report: (error: unknown) => voi
 export class GuiPluginHost {
     readonly fileIcons = new GuiPluginFileIcons();
     readonly appearanceCatalog = new GuiPluginAppearance();
+    readonly chromeDecorations = new GuiPluginChromeDecorations();
     readonly workStatus = new GuiWorkStatusCatalog();
     private instances = new Map<string, Instance>();
     private listeners = new Set<() => void>();
@@ -227,6 +229,7 @@ export class GuiPluginHost {
                     try {
                         const inputs = (registry: string) => [...instance.contributions].filter((entry) => entry.registry === registry).map((entry) => entry.read()).filter((value) => value !== undefined);
                         this.appearanceCatalog.replace(instance.id, inputs(GUI_THEME_REGISTRY), inputs(GUI_BRANDING_REGISTRY), instance.native?.activation.capabilities?.dockIcon === true);
+                        this.chromeDecorations.replace(instance.id, inputs(GUI_CHROME_DECORATIONS_REGISTRY));
                     } catch (error) { untrack(() => this.fail(instance, error)); }
                 }));
                 if (!instance.controller.signal.aborted) runWithOwner(instance.owner!, () => createRenderEffect(() => {
@@ -257,6 +260,7 @@ export class GuiPluginHost {
         instance.contributions.clear(); instance.commands = []; instance.titlebarItems = []; instance.panels = []; instance.pages = []; instance.settings = []; instance.menus = [];
         this.fileIcons.remove(instance.id);
         this.appearanceCatalog.remove(instance.id);
+        this.chromeDecorations.remove(instance.id);
         this.workStatus.remove(instance.id);
         for (const entry of this.contracts.values()) if (entry.provider === instance) {
             entry.provider = undefined;
@@ -285,7 +289,7 @@ export class GuiPluginHost {
         this.ended = true;
         batch(() => { for (const id of [...this.instances.keys()]) this.uninstall(id); });
         this.viewExports.dispose();
-        this.files?.dispose(); this.fileIcons.dispose(); this.appearanceCatalog.dispose(); this.workStatus.dispose(); this.storage.dispose(); this.layouts.clear(); this.fileViews.clear(); this.contracts.clear(); this.listeners.clear();
+        this.files?.dispose(); this.fileIcons.dispose(); this.appearanceCatalog.dispose(); this.chromeDecorations.dispose(); this.workStatus.dispose(); this.storage.dispose(); this.layouts.clear(); this.fileViews.clear(); this.contracts.clear(); this.listeners.clear();
     }
 
     async setDockIcon(pluginId: string, image: string | null): Promise<void> {
@@ -425,7 +429,7 @@ export class GuiPluginHost {
                 }, getOwner() ?? instance.owner);
                 instance.contributions.add(contribution);
                 const iconsChanged = () => { if (registry.id === GUI_FILE_ICON_REGISTRY) instance.iconChanges[1]((value) => value + 1); };
-                const appearanceChanged = () => { if (registry.id === GUI_THEME_REGISTRY || registry.id === GUI_BRANDING_REGISTRY) instance.appearanceChanges[1]((value) => value + 1); };
+                const appearanceChanged = () => { if (registry.id === GUI_THEME_REGISTRY || registry.id === GUI_BRANDING_REGISTRY || registry.id === GUI_CHROME_DECORATIONS_REGISTRY) instance.appearanceChanges[1]((value) => value + 1); };
                 const workStatusChanged = () => { if (registry.id === GUI_WORK_STATUS_REGISTRY) instance.workStatusChanges[1]((value) => value + 1); };
                 untrack(iconsChanged);
                 untrack(appearanceChanged);
@@ -491,7 +495,7 @@ export class GuiPluginHost {
         const pages: GuiPage[] = [];
         const session = this.session[0]();
         for (const contribution of instance.contributions) {
-            if ([GUI_FILE_ICON_REGISTRY, GUI_PROVIDER_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
+            if ([GUI_FILE_ICON_REGISTRY, GUI_PROVIDER_ICON_REGISTRY, GUI_THEME_REGISTRY, GUI_BRANDING_REGISTRY, GUI_CHROME_DECORATIONS_REGISTRY, GUI_WORK_STATUS_REGISTRY].includes(contribution.registry)) continue;
             const value = contribution.read(); if (value === undefined) continue;
             if (contribution.registry === GUI_PAGE_REGISTRY) {
                 const page = validateGuiPage(value);

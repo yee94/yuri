@@ -1915,6 +1915,38 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'windows' });
   }, 60_000);
 
+  test('reorders macOS Tasks view sessions after switching sidebar views with recycled list cells', () => {
+    runDesktopSmoke(`
+      const first = 'id:desktop-session-row-ses_desk_1';
+      const second = 'id:desktop-session-row-ses_desk_run';
+      const fourth = 'id:desktop-session-row-ses_scroll_2';
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor(first);
+      await app.waitFor(fourth);
+      // Toggling Tasks -> Projects -> Tasks leaves spare recycled cells parked offscreen in <List>.
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-project-row-proj_1');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor(first);
+      await app.waitFor(fourth);
+
+      const downDistance = app.layout(fourth).y - app.layout(first).y;
+      expect(downDistance).toBeGreaterThan(8);
+      await app.dragAndHold(first, { y: downDistance }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(first).y > app.layout(fourth).y, { timeout: 1500 });
+
+      const upDistance = app.layout(second).y - app.layout(first).y;
+      expect(upDistance).toBeLessThan(-8);
+      await app.dragAndHold(first, { y: upDistance }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(first).y < app.layout(second).y, { timeout: 1500 });
+      expect(app.shows('Welcome to Yuri Desktop NSH')).toBe(false);
+    `, { platform: 'macos', extraSessionCount: 120 });
+  }, 60_000);
+
   test('leaves Windows caption buttons to the host across views and keeps Ctrl shortcuts', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);

@@ -99,27 +99,33 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
     './i18n': { t: (key: string) => key },
   };
 
-  const source = readFileSync(path.join(root, 'desktop-illustrations.tsx'), 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    fileName: 'desktop-illustrations.tsx',
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023,
-      jsx: ts.JsxEmit.React,
-      jsxFactory: 'jsx',
-    },
-  }).outputText;
-
-  const exports: Record<string, unknown> = {};
-  vm.runInNewContext(transpiled, {
-    exports,
-    jsx,
-    If: 'If',
-    require: (id: string) => {
-      if (!(id in modules)) throw new Error(`Unexpected import in desktop-illustrations.tsx: ${id}`);
-      return modules[id];
-    },
-  });
+  const loadTsx = (file: string) => {
+    const out: Record<string, unknown> = {};
+    const code = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
+      fileName: file,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2023,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: 'jsx',
+      },
+    }).outputText;
+    vm.runInNewContext(code, {
+      exports: out,
+      jsx,
+      If: 'If',
+      require: (id: string) => {
+        if (!(id in modules)) throw new Error(`Unexpected import in ${file}: ${id}`);
+        return modules[id];
+      },
+    });
+    return out;
+  };
+  modules['./desktop-chrome-slot'] = {
+    DesktopChromeSlot: 'DesktopChromeSlot',
+    hasActiveChromeSlot: () => false,
+  };
+  const exports = loadTsx('desktop-illustrations.tsx');
 
   return {
     mod: exports as typeof import('./desktop-illustrations'),
@@ -137,41 +143,6 @@ function decodeSvgDataUri(uri: unknown): string {
 }
 
 describe('desktop-illustrations artwork rendering', () => {
-  it('seasonal ornament stays static when hidden or reduced motion is enabled', () => {
-    for (const reduceMotion of [false, true]) {
-      const { mod, palette, motions, keyframesCalls } = loadDesktopIllustrations({ reduceMotion });
-      const render = (active: boolean) => collectNodes(mod.DesktopComposerHolly({ active: () => active }));
-      expect(render(true)).toHaveLength(0);
-      Object.assign(palette, { composerHolly: true });
-      expect(render(false).length).toBeGreaterThan(0);
-      expect(motions).toHaveLength(0);
-      const nodes = render(true);
-      expect(nodes.some(n => String(n.props.src).startsWith('data:image/png'))).toBe(true);
-      expect(motions.length > 0).toBe(!reduceMotion);
-
-      const garland = collectNodes(mod.DesktopSidebarFairyGarland({ active: () => true }));
-      const garlandRoot = garland.find(n => n.props.testID === 'desktop-sidebar-garland');
-      expect(garlandRoot).toBeDefined();
-      const diorama = collectNodes(mod.DesktopSidebarFooterDiorama({ active: () => true }));
-      const dioramaRoot = diorama.find(n => n.props.testID === 'desktop-sidebar-footer-diorama');
-      expect(dioramaRoot).toBeDefined();
-      expect(diorama.some(n => String(n.props.src).startsWith('data:image/png'))).toBe(true);
-      expect(keyframesCalls.length > 0).toBe(!reduceMotion);
-
-      const cottageNodes = collectNodes(mod.ChristmasCottage({ active: () => true }));
-      const cottageRoot = cottageNodes.find(n => n.props.testID === 'desktop-christmas-cottage');
-      const snowTrigger = nodes.find(n => n.props.testID === 'desktop-holly-snow-trigger');
-      const bellTrigger = nodes.find(n => n.props.testID === 'desktop-holly-bell-trigger');
-      const beforeClicks = motions.length;
-      (snowTrigger?.props.onPress as (() => void) | undefined)?.();
-      (bellTrigger?.props.onPress as (() => void) | undefined)?.();
-      (garlandRoot?.props.onPress as (() => void) | undefined)?.();
-      (dioramaRoot?.props.onPress as (() => void) | undefined)?.();
-      (cottageRoot?.props.onPress as (() => void) | undefined)?.();
-      expect(motions.length > beforeClicks).toBe(!reduceMotion);
-    }
-  });
-
   it('substitutes all theme tokens in DesktopFilePreviewError artwork for dark and light themes', () => {
     const darkCtx = loadDesktopIllustrations({ dark: true });
     const onRetry = vi.fn();

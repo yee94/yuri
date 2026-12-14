@@ -1,5 +1,6 @@
 import { colorScheme, effect, host, lifecycle, signal, Storage, untracked } from 'nsh';
 import { appearanceFromSettings, nativeAppearanceModePatch, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
+import { guiPluginThemesForHost, primeGuiPluginThemes, subscribeGuiPluginThemes } from './chrome-decorations-catalog';
 import { deviceAppearance, loadDeviceAppearance } from './device-appearance';
 import { runtimeEventFrom, type Row } from './model';
 import { settingsObject } from './settings-protocol';
@@ -75,7 +76,16 @@ export function createDesktopAppearance(windowId: string) {
           : undefined;
         const next: Row = { ...local, ...modePatch, ...patch };
         validateLocal(next);
-        const a = await appearanceFromSettings({ ...remote, ...next }, () => request('/api/config/themes'));
+        await primeGuiPluginThemes(sourceHost.hostID);
+        if (!valid()) throw new Error('Retired desktop appearance');
+        const loadAllThemes = async () => {
+          const payload = await request('/api/config/themes');
+          const hostThemes = payload && typeof payload === 'object' && Array.isArray((payload as { themes?: unknown }).themes)
+            ? (payload as { themes: unknown[] }).themes
+            : [];
+          return { themes: [...hostThemes, ...guiPluginThemesForHost(sourceHost.hostID)] };
+        };
+        const a = await appearanceFromSettings({ ...remote, ...next }, loadAllThemes);
         if (!valid()) throw new Error('Retired desktop appearance');
         const serialized = JSON.stringify(next);
         if (patch) await Storage.setItem(key, serialized);
@@ -159,10 +169,14 @@ export function createDesktopAppearance(windowId: string) {
         const event = runtimeEventFrom(payload);
         if (event?.key === 'global' && event.type === 'reconnected') void refresh();
       });
+      const stopThemes = subscribeGuiPluginThemes(changedHostID => {
+        if (changedHostID === conn.id) void refresh();
+      });
       return () => {
         binding = undefined; revision++; modeRevision++; pending.set(null); saving.set(false);
         clearInterval(timer);
         stop();
+        stopThemes();
       };
     });
   }

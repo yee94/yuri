@@ -135,7 +135,8 @@ import {
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { ChristmasBackdrop, DesktopChatEmptyState, DesktopComposerHolly, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
+import { DesktopChatEmptyState, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { createDesktopComposerController } from './desktop-composer-controller';
 import { createNextPrompt } from './chat-next-prompt';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -4126,8 +4127,13 @@ export function DesktopChat(props: DesktopChatProps) {
         flexDirection: 'column',
       }}
     >
-      <If when={!!p().composerHolly && !props.miniChat}>
-        <ChristmasBackdrop active={viewActive} quiet />
+      <If when={!props.miniChat}>
+        <DesktopChromeSlot
+          slot="workspace.backdrop"
+          active={viewActive}
+          quiet
+          containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+        />
       </If>
       <If when={ui.forkStage()}>
         {stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}
@@ -5584,9 +5590,11 @@ export function DesktopChat(props: DesktopChatProps) {
                       </If>
                     </View>
                   </View>
-                  <If when={!!p().composerHolly}>
-                    <DesktopComposerHolly active={viewActive} />
-                  </If>
+                  <DesktopChromeSlot
+                    slot="composer.frame"
+                    active={viewActive}
+                    containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2 }}
+                  />
                   <If when={chat.busy() && (canSendNow() || chat.sending())}>
                     <View
                       testID="desktop-composer-floating-send"

@@ -31,6 +31,7 @@ import {
 import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
 import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
 import { setProviderIcons } from './provider-icon-catalog';
+import { setChromeDecorationsCatalog } from './chrome-decorations-catalog';
 import { type GuiPluginWireRequest } from './gui-plugin-transport';
 import { Icon } from './Icon';
 import { effectiveLocale, t } from './i18n';
@@ -1297,6 +1298,7 @@ function DesktopGuiPluginCatalogProbeHost() {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
             setGuiFileWhitelist(scope.hostID, []);
             setProviderIcons(scope, app.runtimeScope);
+            setChromeDecorationsCatalog(scope, app.runtimeScope);
             setState({
               guiPluginPages: [],
               guiPluginShortcuts: [],
@@ -1338,6 +1340,7 @@ function DesktopGuiPluginCatalogProbeHost() {
               catalogSettled = true;
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
               setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
+              setChromeDecorationsCatalog(scope, app.runtimeScope, catalog.chromeDecorations, catalog.pluginThemes);
               setState({
                 guiPluginPages: catalog.apps,
                 guiPluginShortcuts: catalog.commandShortcuts ?? [],

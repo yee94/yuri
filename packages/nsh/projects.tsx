@@ -32,7 +32,8 @@ import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-mo
 import { NativeProjectIcon } from './projects-icon';
 import { nativeAppearance, nativeChatTextStyle, nativeDensity } from './appearance';
 import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction, OuterHeaderAddMenu, outerHeaderOverlap } from './outer-header';
-import { outerHeaderContentTop } from './outer-header-core';
+import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
+import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
 import { nativeProjectHomeSummaries } from './projects-summary';
 import { NativeWorktreeFields } from './projects-worktree-fields';
 import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
@@ -1454,8 +1455,20 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const cardMaterial = computed(() => android ? { ...androidFlatSurface(), borderRadius: geometry.radius } : projectHomeSurface(token('card'), dark()));
   const iconMaterial = computed(() => ({ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon }));
 
-  return <View class="flex-1 bg-background">
-    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={18} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
+  const garlandOpacity = () => Math.max(0, 1 - headerCollapse.progress() * 1.4);
+
+  return <View class="flex-1 bg-background" style={{ position: 'relative' }}>
+    <DesktopChromeSlot
+      slot="sidebar.backdrop"
+      active={() => props.active !== false && !ui.searching()}
+      containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+    />
+    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titlePrefix={hasActiveChromeSlot('titlebar.leading') ? <DesktopChromeSlot slot="titlebar.leading" /> : undefined} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={18} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
+    <If when={hasActiveChromeSlot('sidebar.top-canopy') && garlandOpacity() > 0.02}>
+      <View style={{ position: 'absolute', left: 0, right: 0, top: outerHeaderHeight(props.topInset) - 4, zIndex: 3, opacity: garlandOpacity(), pointerEvents: garlandOpacity() > 0.35 ? 'box-none' : 'none' }}>
+        <DesktopChromeSlot slot="sidebar.top-canopy" active={() => props.active !== false && !ui.searching()} containerStyle={{ position: 'relative', width: '100%' }} />
+      </View>
+    </If>
     <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={e => { scroll.onScroll(e); headerCollapse.onScroll(e); taskViewport.onScroll?.(e); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset), paddingBottom: props.bottomInset ?? 0 }} refreshing={pull.refreshing()} onRefresh={pull.trigger}>
       <View style={{ maxWidth: ui.homeView() === 'projects' ? 452 : undefined, width: '100%', alignSelf: 'center' }}>
         <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
@@ -1503,6 +1516,11 @@ export function ProjectsHome(props: ProjectsHomeProps) {
               </View>;
             }}</Each>
             <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}><View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}><View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View><Text role="header" class="text-center font-semibold text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="mt-1.5 max-w-xs text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class="mt-4 min-h-10 flex-row items-center justify-center gap-2 rounded-full bg-secondary px-5" style={mobilePressTransition('control')} activeStyle={mobilePressActiveStyle('control')} onPress={props.onAddProject}><Icon name="folder-add" size={16} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
+            <If when={hasActiveChromeSlot('sidebar.footer-corner')}>
+              <View class="items-center pt-4 pb-2" style={{ pointerEvents: 'box-none' }}>
+                <DesktopChromeSlot slot="sidebar.footer-corner" active={() => props.active !== false && !ui.searching()} scale={104 / 88} testID="projects-home-christmas-diorama" containerStyle={{ position: 'relative' }} />
+              </View>
+            </If>
           </View></If>
         </View>
       </View>
