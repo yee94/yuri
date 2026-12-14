@@ -207,13 +207,25 @@ export function NativeMessageText(props: TextViewProps & {
     return buildMessageReferenceParts(source, props.referenceContext)
       ? decorateNativeMessageDocument(TextView.parse(source, options(), extensions()), props.referenceContext) : undefined;
   });
+  const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
+  const hasInlineViewRisk = computed(() => {
+    if (platform?.os !== 'macos') return false;
+    if (referenceDocument() || props.document || props.renderCustom || tracking()) return true;
+    const source = props.markdown ?? '';
+    if (!source) return false;
+    const opts = options();
+    if (opts.math !== false && (source.includes('$') || source.includes('\\('))) return true;
+    if (source.includes('![')) return true;
+    if (opts.html !== false && /<img\b/i.test(source)) return true;
+    return false;
+  });
   let prevStyles: { linkColor: string; primaryColor: string; incoming: TextViewProps['styles']; inlineViews: boolean; result: TextViewProps['styles'] } | undefined;
   const styles = computed(() => {
     const { markdown, primary } = themeColors();
     const linkColor = markdown?.link || primary.base;
     const primaryColor = primary.base;
     const incoming = props.styles;
-    const inlineViews = platform?.os === 'macos' && !!referenceDocument();
+    const inlineViews = hasInlineViewRisk();
     if (prevStyles && prevStyles.linkColor === linkColor && prevStyles.primaryColor === primaryColor && prevStyles.incoming === incoming && prevStyles.inlineViews === inlineViews) {
       return prevStyles.result;
     }
@@ -224,7 +236,6 @@ export function NativeMessageText(props: TextViewProps & {
     prevStyles = { linkColor, primaryColor, incoming, inlineViews, result };
     return result;
   });
-  const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
   const indexed = computed(() => tracking() && props.markdown
     ? indexSpeechDocument(referenceDocument() ?? TextView.parse(props.markdown, options(), extensions()), props.markdown) : undefined);
   const passage = () => tracking() ? props.speech?.passage() : null;

@@ -320,6 +320,17 @@ export function stageWindowAppearance(env, args) {
     if !OPEN.with_borrow(Vec::is_empty) {
         follow();
     }`]]);
+    // Materializing leaves of a cell leaf (e.g. a bare TextView paragraph receiving an inline
+    // math/image/custom child view) must materialize the enclosing cell leaf into the NSView
+    // hierarchy first; otherwise its leaf NSViews are added to a detached NSView and disappear.
+    edit('nsh-platform-macos/src/view.rs', [[`    /// Makes its leaves child views again, in their order.
+    pub(crate) fn materialize_leaves(&self) {
+        self.compact_leaves();`, `    /// Makes its leaves child views again, in their order.
+    pub(crate) fn materialize_leaves(&self) {
+        if self.is_cell_leaf() {
+            self.materialize_cell();
+        }
+        self.compact_leaves();`]]);
   }
   if (dependency) writeFileSync(stamp, revision);
   return config;
