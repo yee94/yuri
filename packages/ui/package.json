@@ -1,6 +1,6 @@
 {
   "name": "@yuriai/ui",
-  "version": "0.4.3-beta.22",
+  "version": "0.4.3",
   "private": true,
   "type": "module",
   "scripts": {
