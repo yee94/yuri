@@ -70,7 +70,12 @@ function DesktopGlassSearch(props: {
       <Icon name="search" size={14} color={token('muted-foreground')} />
       <Input
         testID={props.testID}
-        ref={node => { input = node; }}
+        ref={node => {
+          input = node;
+          // Focus before AppKit moves the editor into the popover panel. Once
+          // there it can already be first responder without the panel owning keys.
+          if (useTextView && props.autoFocus) node?.focus();
+        }}
         autoFocus={props.autoFocus}
         multiline={useTextView}
         value={props.value}

@@ -106,6 +106,7 @@ import {
   desktopPalette,
   desktopStageOpaqueColor,
 } from './desktop-theme';
+import { ChristmasTitleCharm, DesktopSidebarBrandHat } from './desktop-illustrations';
 import { DesktopShortcutKbd } from './desktop-shortcuts';
 import {
   formatDesktopShortcutDisplay,
@@ -596,7 +597,12 @@ export function DesktopSidebarTopBar() {
             onPress={() => desktopOpenSettings({ page: 'general', target: 'appearance.sidebar-brand' })}
           >
             <If when={brand().showPortrait}>
-              <YuriMark pixelSize={15} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
+              <View style={{ position: 'relative', flexShrink: 0, width: 15, height: 15, alignItems: 'center', justifyContent: 'center' }}>
+                <YuriMark pixelSize={15} decorative testID="desktop-sidebar-brand-mark" style={{ flexShrink: 0 }} />
+                <If when={!!p().composerHolly}>
+                  <DesktopSidebarBrandHat />
+                </If>
+              </View>
             </If>
             <Each of={brand().tokens} key={item => item.id}>
               {item => (
@@ -1405,6 +1411,9 @@ export function DesktopHeader(props: {
               hoverStyle={desktopGlassToolbarCapsuleHoverStyle(desktopState.sessionSwitcherOpen())}
               activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             >
+              <If when={!!p().composerHolly}>
+                <ChristmasTitleCharm />
+              </If>
               <View style={{ ...headerTitleMotion.style, flexShrink: 1, minWidth: 0 }}>
                 <NativeShimmerText
                   active={headerTitleGenerating()}

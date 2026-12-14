@@ -135,7 +135,7 @@ import {
   desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
-import { DesktopChatEmptyState, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
+import { ChristmasBackdrop, DesktopChatEmptyState, DesktopComposerHolly, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
 import { createDesktopComposerController } from './desktop-composer-controller';
 import { createNextPrompt } from './chat-next-prompt';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -4126,6 +4126,9 @@ export function DesktopChat(props: DesktopChatProps) {
         flexDirection: 'column',
       }}
     >
+      <If when={!!p().composerHolly && !props.miniChat}>
+        <ChristmasBackdrop active={viewActive} quiet />
+      </If>
       <If when={ui.forkStage()}>
         {stage => <NativeForkProgress stage={stage} current={() => current() && chat.active()} />}
       </If>
@@ -5581,6 +5584,9 @@ export function DesktopChat(props: DesktopChatProps) {
                       </If>
                     </View>
                   </View>
+                  <If when={!!p().composerHolly}>
+                    <DesktopComposerHolly active={viewActive} />
+                  </If>
                   <If when={chat.busy() && (canSendNow() || chat.sending())}>
                     <View
                       testID="desktop-composer-floating-send"
@@ -5868,6 +5874,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   }}
                   testID="desktop-composer-input"
                   multiline
+                  scrollbar={false}
                   submitBehavior="submit"
                   caret={!dictation.active()}
                   disabled={readOnlyPrompt()}

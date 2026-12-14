@@ -111,6 +111,21 @@ function loadDesktopTheme(options: {
 }
 
 describe('desktop-theme Electron theme projection', () => {
+  test('composer frost follows the window variant and ignores invalid colors', () => {
+    const light = {
+      ...carbonfoxLightRaw,
+      metadata: { ...carbonfoxLightRaw.metadata, tags: ['light', 'holly'] },
+      colors: { ...carbonfoxLightRaw.colors, primary: { ...carbonfoxLightRaw.colors.primary, base: '#C8233B' }, chat: { composerFrost: '#589EBB' } },
+    } as Theme;
+    const dark = { ...cursorDarkRaw, colors: { ...cursorDarkRaw.colors, chat: { composerFrost: 'invalid' } } } as Theme;
+    const { api, setScheme } = loadDesktopTheme({ scheme: 'light', webTheme: { light, dark } });
+    expect(api.desktopGlassComposerStyle()).toMatchObject({ glassEffect: 'regular', borderWidth: 1, borderColor: 'rgba(88, 158, 187, 0.5)' });
+    expect(api.desktopPalette().sessionUnread).toBe('#C8233B');
+    setScheme('dark');
+    expect(api.desktopGlassComposerStyle().borderWidth).toBe(0);
+    expect(api.desktopPalette().sessionUnread).toBe('#2E7CF6');
+  });
+
   test('selected services rows, tabs and toolbar controls keep the window glass material through presses', () => {
     let mode: 'light' | 'dark' = 'light';
     const { api } = loadDesktopTheme({ scheme: 'dark', desktop: {

@@ -98,7 +98,13 @@ import {
   desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
-import { DesktopConnectingState, DesktopTasksAllDoneEmpty } from './desktop-illustrations';
+import {
+  DesktopConnectingState,
+  DesktopSidebarFairyGarland,
+  DesktopSidebarFooterDiorama,
+  DesktopSidebarSnowfall,
+  DesktopTasksAllDoneEmpty,
+} from './desktop-illustrations';
 import { DesktopSidebarTopBar } from './desktop-titlebar';
 import { locationSessionKey } from '../ui/src/lib/remote-projects/location';
 import {
@@ -1430,10 +1436,12 @@ function DesktopSidebarUpdateButton() {
 
 function DesktopSidebarFooter() {
   const { desktopOpenMainTab, desktopOpenSettings, desktopOpenShortcutsHelp, desktopState } = useDesktopWindowActions();
+  const p = () => desktopPalette();
   return (
     <View
       testID="desktop-sidebar-footer"
       style={{
+        position: 'relative',
         flexShrink: 0,
         flexDirection: 'row',
         alignItems: 'center',
@@ -1469,6 +1477,9 @@ function DesktopSidebarFooter() {
         <View style={{ marginLeft: 'auto', flexDirection: 'row', alignItems: 'center' }}>
           <DesktopSidebarUpdateButton />
         </View>
+      </If>
+      <If when={!!p().composerHolly && !hasClientUpdateOffer()}>
+        <DesktopSidebarFooterDiorama active={() => desktopState.sidebarOpen()} />
       </If>
     </View>
   );
@@ -4568,7 +4579,7 @@ export function DesktopSidebar(props: {
     renderInlineRename: (session, fullWidth) => <DesktopInlineRenameInput session={session} fullWidth={fullWidth} />,
     renderSlotBadge: (slot, options) => <DesktopSessionSlotBadge slot={slot} {...options} />,
     renderRunElapsed: (startedAt, active) => (
-      <DesktopTaskRunElapsed startedAt={startedAt} active={active} color={() => p().info} />
+      <DesktopTaskRunElapsed startedAt={startedAt} active={active} color={() => p().composerHolly ? p().primary : p().info} />
     ),
   };
 
@@ -4622,12 +4633,19 @@ export function DesktopSidebar(props: {
         style={{
           flex: 1,
           height: '100%',
+          position: 'relative',
           ...desktopGlassSidebarStyle(16),
           overflow: 'hidden',
           flexDirection: 'column',
         }}
       >
+      <If when={!!p().composerHolly}>
+        <DesktopSidebarSnowfall active={() => desktopState.sidebarOpen()} />
+      </If>
       <DesktopSidebarTopBar />
+      <If when={!!p().composerHolly}>
+        <DesktopSidebarFairyGarland active={() => desktopState.sidebarOpen()} />
+      </If>
 
       <If when={desktopState.sidebarSearchOpen()}>
         <View style={{ paddingHorizontal: 12, paddingBottom: 6 }}>

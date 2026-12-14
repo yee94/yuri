@@ -30,6 +30,7 @@ function collectNodes(value: unknown): TestNode[] {
 function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boolean }) {
   const dark = options?.dark ?? true;
   const reduced = options?.reduceMotion ?? false;
+  const motions: unknown[] = [];
   const keyframesCalls: Array<{ frames: number[]; opts: Record<string, unknown> }> = [];
   const palette = dark
     ? {
@@ -59,6 +60,7 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
 
   const modules: Record<string, unknown> = {
     nsh: {
+      createMotion: () => ({ style: {}, play: (frames: unknown) => motions.push(frames), stop: () => {} }),
       createAnimatedValue: (initial: number) => ({
         value: initial,
         set(next: number) {
@@ -75,6 +77,12 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
       lifecycle: () => 'active',
       reduceMotion: () => reduced,
       Scroll: 'Scroll',
+      signal: <T,>(initial: T) => {
+        let value = initial;
+        const fn = (() => value) as (() => T) & { set: (next: T) => void };
+        fn.set = (next: T) => { value = next; };
+        return fn;
+      },
       Text: 'Text',
       View: 'View',
     },
@@ -115,6 +123,7 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
 
   return {
     mod: exports as typeof import('./desktop-illustrations'),
+    motions,
     palette,
     keyframesCalls,
   };
@@ -128,6 +137,41 @@ function decodeSvgDataUri(uri: unknown): string {
 }
 
 describe('desktop-illustrations artwork rendering', () => {
+  it('seasonal ornament stays static when hidden or reduced motion is enabled', () => {
+    for (const reduceMotion of [false, true]) {
+      const { mod, palette, motions, keyframesCalls } = loadDesktopIllustrations({ reduceMotion });
+      const render = (active: boolean) => collectNodes(mod.DesktopComposerHolly({ active: () => active }));
+      expect(render(true)).toHaveLength(0);
+      Object.assign(palette, { composerHolly: true });
+      expect(render(false).length).toBeGreaterThan(0);
+      expect(motions).toHaveLength(0);
+      const nodes = render(true);
+      expect(nodes.some(n => String(n.props.src).startsWith('data:image/png'))).toBe(true);
+      expect(motions.length > 0).toBe(!reduceMotion);
+
+      const garland = collectNodes(mod.DesktopSidebarFairyGarland({ active: () => true }));
+      const garlandRoot = garland.find(n => n.props.testID === 'desktop-sidebar-garland');
+      expect(garlandRoot).toBeDefined();
+      const diorama = collectNodes(mod.DesktopSidebarFooterDiorama({ active: () => true }));
+      const dioramaRoot = diorama.find(n => n.props.testID === 'desktop-sidebar-footer-diorama');
+      expect(dioramaRoot).toBeDefined();
+      expect(diorama.some(n => String(n.props.src).startsWith('data:image/png'))).toBe(true);
+      expect(keyframesCalls.length > 0).toBe(!reduceMotion);
+
+      const cottageNodes = collectNodes(mod.ChristmasCottage({ active: () => true }));
+      const cottageRoot = cottageNodes.find(n => n.props.testID === 'desktop-christmas-cottage');
+      const snowTrigger = nodes.find(n => n.props.testID === 'desktop-holly-snow-trigger');
+      const bellTrigger = nodes.find(n => n.props.testID === 'desktop-holly-bell-trigger');
+      const beforeClicks = motions.length;
+      (snowTrigger?.props.onPress as (() => void) | undefined)?.();
+      (bellTrigger?.props.onPress as (() => void) | undefined)?.();
+      (garlandRoot?.props.onPress as (() => void) | undefined)?.();
+      (dioramaRoot?.props.onPress as (() => void) | undefined)?.();
+      (cottageRoot?.props.onPress as (() => void) | undefined)?.();
+      expect(motions.length > beforeClicks).toBe(!reduceMotion);
+    }
+  });
+
   it('substitutes all theme tokens in DesktopFilePreviewError artwork for dark and light themes', () => {
     const darkCtx = loadDesktopIllustrations({ dark: true });
     const onRetry = vi.fn();

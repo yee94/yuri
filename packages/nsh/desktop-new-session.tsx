@@ -37,6 +37,7 @@ import { openDraft } from './drafts';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import { magicCommand } from './composer';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
+import { ChristmasBackdrop, ChristmasCottage, DesktopComposerHolly } from './desktop-illustrations';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
@@ -3465,6 +3466,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         backgroundColor: 'transparent',
       }}
     >
+      <If when={!!p().composerHolly && !miniChat}>
+        <ChristmasBackdrop active={isDraftActive} />
+      </If>
       <If when={launchTransitionActive()}>
         <View
           accessible={false}
@@ -3511,6 +3515,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               pointerEvents: launchTransitionActive() ? 'none' : 'auto',
             }}
           >
+            <If when={!!p().composerHolly && !miniChat}>
+              <View style={{ position: 'absolute', top: -102, width: '100%', alignItems: 'center', pointerEvents: 'box-none' }}>
+                <ChristmasCottage active={isDraftActive} />
+              </View>
+            </If>
             <Text
               style={{
                 fontSize: miniChat ? 20 : 30,
@@ -4461,6 +4470,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             testID="desktop-new-session-input"
             autoFocus
             multiline
+            scrollbar={false}
             submitBehavior="submit"
             caret={!dictation.active()}
             disabled={draft.submitting()}
@@ -4758,6 +4768,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             </View>
           </View>
         </View>
+          <If when={!!p().composerHolly}>
+            <DesktopComposerHolly active={isDraftActive} />
+          </If>
         </View>
 
         {/* Borderless Starter Prompts Row below composer + right-aligned '+' picker (1:1 with Electron DraftPresetChips) */}

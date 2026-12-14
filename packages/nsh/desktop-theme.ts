@@ -28,6 +28,8 @@ export type DesktopPalette = Readonly<{
   composerSurface: string;
   composerSurfaceHover: string;
   composerBorder: string;
+  composerFrost?: string;
+  composerHolly?: boolean;
   workspaceSurface: string;
   workspaceRing: string;
   buttonSolid: string;
@@ -300,6 +302,9 @@ function resolveDesktopPaletteFromTheme(
   const buttonSolid = mixDesktopColor(background, foreground, dark ? 0.90 : 0.95);
   const buttonSolidHover = mixDesktopColor(background, foreground, dark ? 0.85 : 0.90);
 
+  const primaryColor = normalizeDesktopColor(primary.base, base.primary);
+  const composerHolly = Array.isArray(theme.metadata.tags) && theme.metadata.tags.includes('holly');
+
   return {
     dark,
     background,
@@ -316,7 +321,7 @@ function resolveDesktopPaletteFromTheme(
     hover,
     selection,
     selectionForeground,
-    primary: normalizeDesktopColor(primary.base, base.primary),
+    primary: primaryColor,
     primaryForeground: normalizeDesktopColor(primary.foreground, base.primaryForeground),
     focusRing: normalizeDesktopColor(interactive.focusRing, base.focusRing),
     userBubble: normalizeDesktopColor(
@@ -326,6 +331,8 @@ function resolveDesktopPaletteFromTheme(
     composerSurface,
     composerSurfaceHover,
     composerBorder: border,
+    composerFrost: parseColorRgba(chat?.composerFrost) ? chat?.composerFrost : undefined,
+    composerHolly,
     workspaceSurface: dark ? mixDesktopColor(background, foreground, 0.96) : background,
     workspaceRing: border,
     buttonSolid,
@@ -336,7 +343,7 @@ function resolveDesktopPaletteFromTheme(
     error: normalizeDesktopColor(status.error, base.error),
     info: normalizeDesktopColor(status.info, base.info),
     voiceActive: base.voiceActive,
-    sessionUnread: ELECTRON_SESSION_UNREAD_FILL,
+    sessionUnread: composerHolly ? primaryColor : ELECTRON_SESSION_UNREAD_FILL,
     unreadBadge: base.unreadBadge,
   };
 }
@@ -689,11 +696,17 @@ export function desktopSidebarSurfaceStyle(): ViewStyle {
  */
 export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   const p = desktopPalette();
+  const frostBorder = p.composerHolly
+    ? {
+        borderWidth: 1,
+        borderColor: desktopColorWithAlpha(p.composerFrost ?? p.foreground, p.dark ? 0.16 : 0.28),
+      }
+    : { borderWidth: 0 };
   if (hasMacGlass()) {
     return {
       borderRadius: radius,
       borderCurve: 'continuous' as const,
-      borderWidth: 0,
+      ...frostBorder,
       backgroundColor: 'transparent',
       glassEffect: 'regular',
       glassTintColor: desktopColorWithAlpha(p.sidebar, 0.48),
@@ -706,7 +719,7 @@ export function desktopGlassSidebarStyle(radius = 16): ViewStyle {
   }
   return {
     borderRadius: radius,
-    borderWidth: 0,
+    ...frostBorder,
     backgroundColor: p.sidebar,
     ...(platform.os === 'android'
       ? {}
@@ -831,6 +844,25 @@ export function desktopGlassSelectionStyle(selected: boolean, radius = 10): View
  */
 export function desktopGlassComposerStyle(radius: number = DESKTOP_GEOMETRY.composerRadius): ViewStyle {
   const p = desktopPalette();
+  const ice = p.composerFrost;
+  if (ice) {
+    const snow = mixDesktopColor(ice, p.dark ? p.foreground : p.elevated, 0.28);
+    return {
+      borderRadius: radius,
+      borderWidth: 1,
+      borderColor: desktopColorWithAlpha(ice, p.dark ? 0.34 : 0.5),
+      boxShadow: p.dark
+        ? `0 -1px 12px ${desktopColorWithAlpha(snow, 0.22)}, 0 12px 34px rgba(0, 0, 0, 0.40), 0 2px 8px rgba(0, 0, 0, 0.22)`
+        : `0 -1px 10px ${desktopColorWithAlpha(ice, 0.24)}, 0 6px 24px rgba(0, 0, 0, 0.065), 0 1px 3px rgba(0, 0, 0, 0.04)`,
+      ...(hasMacGlass() ? {
+        borderCurve: 'continuous' as const,
+        backgroundColor: 'transparent',
+        glassEffect: 'regular' as const,
+        glassTintColor: desktopColorWithAlpha(p.composerSurface, p.dark ? 0.30 : 0.52),
+        backdropFilter: 'blur(30px) saturate(1.5)',
+      } : { backgroundColor: mixDesktopColor(p.composerSurface, ice, 0.95) }),
+    };
+  }
   if (hasMacGlass()) {
     return {
       borderRadius: radius,

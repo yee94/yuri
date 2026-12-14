@@ -461,6 +461,7 @@ export function DesktopBtwTabContent(props: {
             }}
             testID="desktop-btw-input"
             multiline
+            scrollbar={false}
             autoFocus={props.active()}
             submitBehavior="submit"
             disabled={!props.active()}

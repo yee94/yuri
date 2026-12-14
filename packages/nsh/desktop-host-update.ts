@@ -12,6 +12,24 @@ let prepared: { id: string; offer: ClientUpdateOffer; expiresAt: number } | null
 
 export const desktopHostUpdateBusy = () => working || (prepared !== null && prepared.expiresAt > Date.now());
 
+/**
+ * NSH's `AppUpdate.shell` compares versions with `version_at_least`, which strips `-beta.N`
+ * prerelease suffixes and falsely marks newer same-core releases (e.g. `0.4.0-beta.60` ->
+ * `0.4.0-beta.66` or `0.4.0`) as already covered by the running OTA package. Re-check with
+ * full release ordering so only redundant same/older installer prompts are suppressed.
+ * Without a running OTA package nothing covers the offer on desktop (the installed app is the code).
+ */
+export function installerCoveredByRunningPackage(appUpdate: { version: string; shell?: boolean }): boolean {
+  if (!appUpdate.shell) return false;
+  const running = runningPackage()?.version;
+  if (!running) return host.params?.desktop !== true;
+  try {
+    return compareRelease(running, appUpdate.version) >= 0;
+  } catch {
+    return true;
+  }
+}
+
 export async function checkClientInstaller(options: Parameters<typeof checkForUpdate>[0]) {
   return checkedInstaller = await checkForUpdate(options);
 }
@@ -46,7 +64,7 @@ function sameRelease(actual: ReturnType<typeof releaseOf>, expected: Record<stri
 
 async function checkInstaller(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
   const update = await checkClientInstaller(appOptions(channel, locale));
-  return update?.canInstall ? { kind: 'installer', update } : null;
+  return update?.canInstall && !installerCoveredByRunningPackage(update) ? { kind: 'installer', update } : null;
 }
 
 async function checkPackage(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
