@@ -2101,6 +2101,7 @@ export function desktopOpenFileAtLocation(options: {
   line?: number;
   column?: number;
   title?: string;
+  remote?: RemoteRuntimeTarget;
   from?: DesktopCodeNavEntry;
 }) {
   if (!options.path) return;
@@ -2125,6 +2126,7 @@ export function desktopOpenFileAtLocation(options: {
     title: options.title || fileBaseTitle(options.path) || options.path,
     directory: options.directory,
     path: options.path,
+    ...(options.remote ? { remote: options.remote } : {}),
     ...(line !== undefined ? { targetLine: line, targetColumn: column, navigationKey: ++fileNavigationSeq } : {}),
   });
 }
@@ -2369,6 +2371,49 @@ export function subscribeDesktopShellLogRequests(
     if (!current) return;
     current.delete(listener);
     if (current.size === 0) desktopShellLogListeners.delete(windowId);
+  };
+}
+
+export type DesktopComposerPathInsert = Readonly<{
+  path: string;
+  directory?: boolean;
+}>;
+
+type DesktopComposerPathInsertListener = (entry: DesktopComposerPathInsert) => boolean;
+const desktopComposerPathInsertListeners = new Map<string, Set<DesktopComposerPathInsertListener>>();
+
+export function desktopInsertComposerPath(
+  entry: DesktopComposerPathInsert,
+  windowId?: string,
+): boolean {
+  const targetWindowId = windowId?.trim() || resolveDesktopWindowState().windowId;
+  const listeners = desktopComposerPathInsertListeners.get(targetWindowId);
+  if (!listeners || listeners.size === 0) return false;
+  for (const listener of [...listeners]) {
+    try {
+      if (listener(entry)) return true;
+    } catch {
+      // Isolate subscriber errors.
+    }
+  }
+  return false;
+}
+
+export function subscribeDesktopComposerPathInserts(
+  windowId: string,
+  listener: DesktopComposerPathInsertListener,
+): () => void {
+  let set = desktopComposerPathInsertListeners.get(windowId);
+  if (!set) {
+    set = new Set();
+    desktopComposerPathInsertListeners.set(windowId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = desktopComposerPathInsertListeners.get(windowId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) desktopComposerPathInsertListeners.delete(windowId);
   };
 }
 

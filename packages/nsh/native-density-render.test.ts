@@ -28,7 +28,8 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './appearance-core') return { nativeWebThemeForVariant: () => ({ colors: { primary: { base: 'theme-primary' } } }) };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
-    if (id === './desktop-theme') return {};
+    if (id === './desktop-theme') return { mobileComposerFrostBorderStyle: () => ({}) };
+    if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false };
     if (id === './glass-surface') return { androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };

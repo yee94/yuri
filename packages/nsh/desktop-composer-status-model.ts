@@ -77,9 +77,10 @@ export function createDesktopComposerChanges(options: Options) {
     const next = read();
     return next ? { count: total.count + next.count, insertions: total.insertions + next.insertions, deletions: total.deletions + next.deletions } : total;
   }, { count: 0, insertions: 0, deletions: 0 }));
-  const files = computed(() => !options.expanded() ? [] : [...owners].flatMap(([directory, owner]) => {
+  const groups = computed(() => !options.expanded() ? [] : [...owners].flatMap(([directory, owner]) => {
     const status = owner.snapshot();
-    return !status || status.isClean ? [] : extractGitChangedFiles(status.files, status.diffStats, directory).map(file => ({
+    if (!status || status.isClean) return [];
+    const repoFiles = extractGitChangedFiles(status.files, status.diffStats, directory).map(file => ({
       key: JSON.stringify([directory, file.relativePath]),
       directory,
       path: file.relativePath,
@@ -88,9 +89,21 @@ export function createDesktopComposerChanges(options: Options) {
       insertions: file.insertions,
       deletions: file.deletions,
     }));
+    if (repoFiles.length === 0) return [];
+    const repoSummary = summarizeGitChangedFiles(status.files, status.diffStats);
+    return [{
+      directory,
+      label: labels?.get(directory) ?? directory,
+      branch: status.current || '',
+      count: repoSummary.count,
+      insertions: repoSummary.insertions,
+      deletions: repoSummary.deletions,
+      files: repoFiles,
+    }];
   }));
+  const files = computed(() => groups().flatMap(group => group.files));
   const failed = computed(() => [...owners].filter(([, owner]) => !!owner.state().error).map(([directory]) => directory));
   const retry = () => { for (const directory of failed()) void owners.get(directory)!.reader.refresh(); };
 
-  return { workspace, directories, labels, summary, files, failed, refresh, retry };
+  return { workspace, directories, labels, summary, groups, files, failed, refresh, retry };
 }

@@ -596,4 +596,29 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       backgroundColor: '#fafafa',
     });
   } finally { desktopReady.dispose(); }
+
+  let expandedCommit = 0;
+  const desktopCollapsedCommit = await buildWorkspace({
+    isClean: false, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [{ path: 'src/app.ts', index: 'M', working_dir: ' ' }],
+    diffStats: { 'src/app.ts': { insertions: 4, deletions: 1 } },
+  }, [{ name: 'origin' }], { compact: true, bottomInset: 12, commitCollapsed: true, onExpandCommit: () => { expandedCommit += 1; } }, { platform: { os: 'macos', desktop: true } });
+  try {
+    expect(desktopCollapsedCommit.nodes.some(node => node.props.testID === 'changes-commit-card')).toBe(false);
+    const bar = desktopCollapsedCommit.nodes.find(node => node.props.testID === 'changes-commit-collapsed-bar')!;
+    expect(bar).toBeDefined();
+    expect(typeof bar.props.onPress).toBe('function');
+    (bar.props.onPress as () => void)();
+    expect(expandedCommit).toBe(1);
+  } finally { desktopCollapsedCommit.dispose(); }
+
+  const compactCleanInline = await buildWorkspace({
+    isClean: true, current: 'main', ahead: 0, behind: 0,
+    files: [],
+    diffStats: {},
+  }, [{ name: 'origin' }], { compact: true, hideCleanIllustration: true }, { platform: { os: 'macos', desktop: true } });
+  try {
+    expect(compactCleanInline.nodes.some(node => node.props.testID === 'changes-clean-inline')).toBe(true);
+    expect(compactCleanInline.nodes.some(node => node.type === 'DesktopGitCleanEmpty')).toBe(false);
+  } finally { compactCleanInline.dispose(); }
 });

@@ -139,17 +139,19 @@ const bottomSnowMistUri = svgUri(
 function buildGarlandUri(dark: boolean, phase: 'a' | 'b'): string {
   const wire = dark ? '#7E766A' : '#B6ADA0';
   const bulbs = [
-    { x: 22, y: 11, color: '#F6CF75', glow: '#FFE39E', group: 'a' },
-    { x: 56, y: 15, color: '#E84A5F', glow: '#FF8A9A', group: 'b' },
-    { x: 92, y: 12, color: '#FFF5DF', glow: '#FFF9EC', group: 'a' },
-    { x: 130, y: 7, color: '#F4C668', glow: '#FFE29C', group: 'b', star: true },
-    { x: 168, y: 12, color: '#E84A5F', glow: '#FF8A9A', group: 'a' },
-    { x: 204, y: 15, color: '#FFF5DF', glow: '#FFF9EC', group: 'b' },
-    { x: 238, y: 11, color: '#F6CF75', glow: '#FFE39E', group: 'a' },
+    { x: 34, y: 10, color: '#E84A5F', glow: '#FF8A9A', group: 'b' },
+    { x: 78, y: 14, color: '#F6CF75', glow: '#FFE39E', group: 'a' },
+    { x: 122, y: 15, color: '#E84A5F', glow: '#FF8A9A', group: 'b' },
+    { x: 166, y: 12, color: '#FFF5DF', glow: '#FFF9EC', group: 'a' },
+    { x: 210, y: 7, color: '#F4C668', glow: '#FFE29C', group: 'b', star: true },
+    { x: 254, y: 12, color: '#E84A5F', glow: '#FF8A9A', group: 'a' },
+    { x: 298, y: 15, color: '#FFF5DF', glow: '#FFF9EC', group: 'b' },
+    { x: 342, y: 14, color: '#F6CF75', glow: '#FFE39E', group: 'a' },
+    { x: 386, y: 10, color: '#FFF5DF', glow: '#FFF9EC', group: 'b' },
   ];
   const baseWire =
     phase === 'a'
-      ? `<path d="M-2 3Q64 20 130 6Q196 20 262 3" fill="none" stroke="${wire}" stroke-width="0.9" stroke-opacity="${dark ? 0.65 : 0.75}"/>`
+      ? `<path d="M-4 3Q104 22 210 6Q316 22 424 3" fill="none" stroke="${wire}" stroke-width="0.9" stroke-opacity="${dark ? 0.65 : 0.75}"/>`
       : '';
   const defs = bulbs
     .filter((b) => b.group === phase)
@@ -171,7 +173,7 @@ function buildGarlandUri(dark: boolean, phase: 'a' | 'b'): string {
           `<circle cx="${b.x - 0.6}" cy="${b.y + 3.8}" r="0.8" fill="#FFFFFF" opacity="0.85"/>`,
     )
     .join('');
-  return svgUri(260, 36, `<defs>${defs}</defs>${baseWire}${nodes}`, ' preserveAspectRatio="none"');
+  return svgUri(420, 36, `<defs>${defs}</defs>${baseWire}${nodes}`, ' preserveAspectRatio="xMidYMin slice"');
 }
 
 function buildSidebarSnowFieldUri(dark: boolean, layer: 0 | 1): string {

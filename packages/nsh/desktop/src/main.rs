@@ -248,6 +248,72 @@ fn main() -> ExitCode {
     app_icon::install();
     text_field_alignment::install();
     popup_panel_frame::install();
+    #[cfg(yuri_terminal_cell_press)]
+    {
+        let cell_press_host = host.clone();
+        nsh_base::set_terminal_cell_press_handler(std::sync::Arc::new(move |ev| {
+            let _ = cell_press_host.send(
+                "desktop.terminal.cellPress",
+                serde_json::json!({
+                    "termId": ev.term_id,
+                    "row": ev.row,
+                    "col": ev.col,
+                    "lineText": ev.line_text,
+                    "cellWidth": ev.cell_width,
+                    "lineHeight": ev.line_height,
+                    "positionX": ev.position_x,
+                    "positionY": ev.position_y,
+                    "pageX": ev.page_x,
+                    "pageY": ev.page_y,
+                    "clicks": ev.clicks,
+                    "platformMod": ev.platform_mod,
+                    "controlMod": ev.control_mod,
+                    "altMod": ev.alt_mod,
+                    "shiftMod": ev.shift_mod,
+                    "alternateScreen": ev.alternate_screen,
+                    "osc7Cwd": ev.osc7_cwd,
+                }),
+            );
+        }));
+        let cell_hover_host = host.clone();
+        nsh_base::set_terminal_cell_hover_handler(std::sync::Arc::new(move |ev| {
+            let _ = cell_hover_host.send(
+                "desktop.terminal.cellHover",
+                serde_json::json!({
+                    "termId": ev.term_id,
+                    "active": ev.active,
+                    "row": ev.row,
+                    "col": ev.col,
+                    "lineText": ev.line_text,
+                    "alternateScreen": ev.alternate_screen,
+                    "osc7Cwd": ev.osc7_cwd,
+                }),
+            );
+        }));
+        host.handle("desktop.terminal.setHoverLink", |call| {
+            let data = call.data();
+            let term_id = data.get("termId").and_then(JsonValue::as_u64).unwrap_or(0);
+            let span = data.get("span").and_then(|s| {
+                let row = s.get("row")?.as_u64()? as usize;
+                let start_col = s.get("startCol")?.as_u64()? as usize;
+                let end_col = s.get("endCol")?.as_u64()? as usize;
+                (end_col > start_col).then_some((row, start_col, end_col))
+            });
+            if term_id > 0 {
+                nsh_base::set_terminal_hover_link(term_id, span);
+            }
+            call.resolve(JsonValue::Bool(true));
+        });
+        host.handle("desktop.terminal.hoverModifier", |call| {
+            let active = call
+                .data()
+                .get("active")
+                .and_then(JsonValue::as_bool)
+                .unwrap_or(false);
+            nsh_base::trigger_terminal_hover_modifier(active);
+            call.resolve(JsonValue::Bool(true));
+        });
+    }
 
     let mut options = platform::AppOptions {
         app_id: app_id.clone(),

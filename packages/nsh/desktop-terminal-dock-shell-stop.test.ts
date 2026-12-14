@@ -6,6 +6,7 @@ import * as radashi from 'radashi';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import * as desktopShellLog from './desktop-shell-log';
+import * as desktopTerminalFileLink from './desktop-terminal-file-link';
 import { createTestNshRuntime } from './kit/test-signals';
 import * as model from './model';
 
@@ -186,12 +187,19 @@ const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
 describe('DesktopTerminalDock background shell stop lifecycle', () => {
   function mountDock(options: {
     shells: Array<{ id: string; command: string; output?: string; failDelete?: boolean; deferDelete?: boolean }>;
+    resolveTerminalPath?: (body: Record<string, unknown>) => Record<string, unknown>;
+    composerInsertAccepts?: boolean;
   }) {
     const rt = createTestNshRuntime();
     const { signal, computed, effect, untracked, batch } = rt;
     const cleanups: Array<() => void> = [];
     const runtimeSubscribers = new Set<(event: model.RuntimeEvent) => void>();
+    const hostListeners = new Map<string, Set<(payload: unknown) => void>>();
     const toasts: Array<{ title: string; kind: string }> = [];
+    const insertedPaths: Array<{ path: string; directory?: boolean }> = [];
+    const quotedTexts: string[] = [];
+    const openedFiles: Array<{ directory: string; path: string; line?: number; column?: number }> = [];
+    const hoverCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
     let openShellLog: ((req: { id: string; directory: string; command?: string }) => void) | null = null;
 
     const activeShells = new Map(
@@ -255,12 +263,30 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
           effect,
           host: {
             available: () => true,
-            on: () => () => {},
+            on: (name: string, fn: (payload: unknown) => void) => {
+              let set = hostListeners.get(name);
+              if (!set) {
+                set = new Set();
+                hostListeners.set(name, set);
+              }
+              set.add(fn);
+              return () => set?.delete(fn);
+            },
             call: async (name: string, params: Record<string, unknown>) => {
+              if (name === 'desktop.terminal.setHoverLink' || name === 'desktop.terminal.hoverModifier') {
+                hoverCalls.push({ name, params });
+                return true;
+              }
               if (name === 'terminal.create') return { sessionId: 'pty-1' };
               if (name !== 'runtime.request') return {};
               const reqPath = String(params.path ?? '');
               const method = String(params.method ?? 'GET').toUpperCase();
+              if (reqPath === '/api/terminal/resolve-path' && method === 'POST') {
+                const resBody = options.resolveTerminalPath
+                  ? options.resolveTerminalPath((params.body as Record<string, unknown>) ?? {})
+                  : { found: false, cwd: '/repo' };
+                return { status: 200, body: resBody };
+              }
               if (reqPath.startsWith('/api/shell?')) {
                 return {
                   status: 200,
@@ -328,6 +354,8 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
               };
             },
           },
+          Overlay: 'Overlay',
+          platform: { os: 'macos' },
           Scroll: 'Scroll',
           signal,
           Text: 'Text',
@@ -430,6 +458,15 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
       if (id === './desktop-state') {
         const actions = {
           desktopCurrentDirectory: () => '/repo',
+          desktopInsertComposerPath: (entry: { path: string; directory?: boolean }) => {
+            if (options.composerInsertAccepts === false) return false;
+            insertedPaths.push(entry);
+            return true;
+          },
+          desktopOpenFileAtLocation: (entry: { directory: string; path: string; line?: number; column?: number }) => {
+            openedFiles.push(entry);
+          },
+          desktopRevalidateGitStatus: () => {},
           desktopShowToast: (title: string, kind = 'info') => toasts.push({ title, kind }),
           desktopState: {
             bottomTerminalOpen,
@@ -452,6 +489,15 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
         };
         return { ...actions, useDesktopWindowActions: () => actions };
       }
+      if (id === './desktop-selection') {
+        return {
+          desktopAddConversationQuote: (quote: string) => {
+            quotedTexts.push(quote);
+            return true;
+          },
+        };
+      }
+      if (id === './desktop-terminal-file-link') return desktopTerminalFileLink;
       if (id === './desktop-theme') {
         return {
           desktopColorWithAlpha: (c: string) => c,
@@ -467,6 +513,8 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
             selection: '#333',
             hover: '#222',
             card: '#111',
+            elevated: '#181818',
+            dark: true,
             buttonSolid: '#333',
             buttonSolidHover: '#444',
             error: '#f00',
@@ -509,6 +557,13 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
       emitRuntimeEvent: (event: model.RuntimeEvent) => {
         for (const fn of runtimeSubscribers) fn(event);
       },
+      emitHostEvent: (name: string, payload: unknown) => {
+        for (const fn of hostListeners.get(name) ?? []) fn(payload);
+      },
+      insertedPaths,
+      quotedTexts,
+      openedFiles,
+      hoverCalls,
       activeShells,
       getInfoAfterDelete,
       toasts,
@@ -599,6 +654,226 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
     expect(recoveredBtn?.props.disabled).toBe(false);
     expect(h.textOf(String(recoveredBtn?.props.testID))).toContain('chat.workStatus.shell.stop');
     expect(h.toasts).toEqual([{ title: 'chat.workStatus.shell.stopFailed', kind: 'error' }]);
+    h.cleanup();
+  });
+
+  it('shows Add to chat + Open preview action pill when clicking a file in terminal output and dismisses on typing', async () => {
+    const h = mountDock({
+      shells: [],
+      resolveTerminalPath: reqBody => {
+        const candidates = Array.isArray(reqBody.candidates) ? reqBody.candidates : [];
+        const first = candidates[0] as { raw?: string; line?: number; column?: number; index?: number } | undefined;
+        if (first?.raw === 'packages/nsh/desktop-chat.tsx') {
+          return {
+            found: true,
+            cwd: '/repo',
+            path: '/repo/packages/nsh/desktop-chat.tsx',
+            relativePath: 'packages/nsh/desktop-chat.tsx',
+            kind: 'file',
+            candidateIndex: first.index ?? 0,
+            line: first.line,
+            column: first.column,
+          };
+        }
+        if (first?.raw === 'packages') {
+          return {
+            found: true,
+            cwd: '/repo',
+            path: '/repo/packages',
+            relativePath: 'packages',
+            kind: 'directory',
+            candidateIndex: first.index ?? 0,
+          };
+        }
+        return { found: false, cwd: '/repo' };
+      },
+    });
+
+    await settle(30);
+    const surface = h.findByTestIDPrefix('desktop-terminal-surface-');
+    expect(surface).toBeDefined();
+
+    // 0. Plain click without Command (macOS) does nothing
+    (surface?.props.onMouseUp as (e: unknown) => void)({
+      button: 'left',
+      pagePosition: { x: 240, y: 510 },
+    });
+    h.emitHostEvent('desktop.terminal.cellPress', {
+      row: 4,
+      col: 12,
+      lineText: 'packages/nsh/desktop-chat.tsx:42:7   README.md',
+      cellWidth: 8,
+      lineHeight: 18,
+      positionX: 96,
+      positionY: 10,
+      pageX: 240,
+      pageY: 510,
+      clicks: 1,
+      platformMod: false,
+      controlMod: false,
+      altMod: false,
+      shiftMod: false,
+      alternateScreen: false,
+      osc7Cwd: '/repo',
+    });
+    await settle(20);
+    expect(h.findByTestID('desktop-terminal-file-action-menu')).toBeUndefined();
+
+    // 1. Cmd+Click a file with :line:col -> shows both Add to chat and Open preview buttons
+    (surface?.props.onMouseUp as (e: unknown) => void)({
+      button: 'left',
+      pagePosition: { x: 240, y: 510 },
+    });
+    h.emitHostEvent('desktop.terminal.cellPress', {
+      row: 4,
+      col: 12,
+      lineText: 'packages/nsh/desktop-chat.tsx:42:7   README.md',
+      cellWidth: 8,
+      lineHeight: 18,
+      positionX: 96,
+      positionY: 10,
+      pageX: 240,
+      pageY: 510,
+      clicks: 1,
+      platformMod: true,
+      controlMod: false,
+      altMod: false,
+      shiftMod: false,
+      alternateScreen: false,
+      osc7Cwd: '/repo',
+    });
+    await settle(20);
+
+    const overlay = h.findByTestID('desktop-terminal-file-action-menu');
+    expect(overlay).toBeDefined();
+    expect(overlay?.props.anchor).toEqual({
+      origin: { x: 144, y: 500 },
+      size: { width: 34 * 8, height: 18 },
+    });
+    const addBtn = h.findByTestID('desktop-terminal-file-add-to-chat');
+    const previewBtn = h.findByTestID('desktop-terminal-file-open-preview');
+    expect(addBtn).toBeDefined();
+    expect(previewBtn).toBeDefined();
+
+    // Click Add to chat -> inserts composer file reference and dismisses pill
+    (addBtn?.props.onPress as () => void)();
+    expect(h.insertedPaths).toEqual([{ path: '/repo/packages/nsh/desktop-chat.tsx', directory: false }]);
+    expect(h.findByTestID('desktop-terminal-file-action-menu')).toBeUndefined();
+
+    // 2. Cmd+Click again and press Open preview -> opens right sidebar at 0-based line/column
+    (surface?.props.onMouseUp as (e: unknown) => void)({
+      button: 'left',
+      pagePosition: { x: 240, y: 510 },
+    });
+    h.emitHostEvent('desktop.terminal.cellPress', {
+      row: 4,
+      col: 12,
+      lineText: 'packages/nsh/desktop-chat.tsx:42:7   README.md',
+      cellWidth: 8,
+      lineHeight: 18,
+      positionX: 96,
+      positionY: 10,
+      pageX: 240,
+      pageY: 510,
+      clicks: 1,
+      platformMod: true,
+      controlMod: false,
+      altMod: false,
+      shiftMod: false,
+      alternateScreen: false,
+    });
+    await settle(20);
+    (h.findByTestID('desktop-terminal-file-open-preview')?.props.onPress as () => void)();
+    expect(h.openedFiles).toEqual([
+      {
+        directory: '/repo',
+        path: '/repo/packages/nsh/desktop-chat.tsx',
+        line: 41,
+        column: 6,
+      },
+    ]);
+    expect(h.findByTestID('desktop-terminal-file-action-menu')).toBeUndefined();
+
+    // 3. Cmd+Clicking a directory shows only Add to chat (no Open preview), and typing dismisses it
+    (surface?.props.onMouseUp as (e: unknown) => void)({
+      button: 'left',
+      pagePosition: { x: 160, y: 510 },
+    });
+    h.emitHostEvent('desktop.terminal.cellPress', {
+      row: 5,
+      col: 2,
+      lineText: 'packages   docs',
+      cellWidth: 8,
+      lineHeight: 18,
+      positionX: 16,
+      positionY: 10,
+      pageX: 160,
+      pageY: 510,
+      clicks: 1,
+      platformMod: true,
+      controlMod: false,
+      altMod: false,
+      shiftMod: false,
+      alternateScreen: false,
+    });
+    await settle(20);
+    expect(h.findByTestID('desktop-terminal-file-add-to-chat')).toBeDefined();
+    expect(h.findByTestID('desktop-terminal-file-open-preview')).toBeUndefined();
+
+    (surface?.props.onData as (e: { data: string }) => void)({ data: 'l' });
+    expect(h.findByTestID('desktop-terminal-file-action-menu')).toBeUndefined();
+
+    // 4. Alternate screen Cmd+Clicks (e.g. vim/tmux) are ignored
+    (surface?.props.onMouseUp as (e: unknown) => void)({
+      button: 'left',
+      pagePosition: { x: 160, y: 510 },
+    });
+    h.emitHostEvent('desktop.terminal.cellPress', {
+      row: 5,
+      col: 2,
+      lineText: 'packages   docs',
+      cellWidth: 8,
+      lineHeight: 18,
+      positionX: 16,
+      positionY: 10,
+      pageX: 160,
+      pageY: 510,
+      clicks: 1,
+      platformMod: true,
+      controlMod: false,
+      altMod: false,
+      shiftMod: false,
+      alternateScreen: true,
+    });
+    await settle(20);
+    expect(h.findByTestID('desktop-terminal-file-action-menu')).toBeUndefined();
+
+    // 5. Cmd hover underlines a resolved file token and clears on Cmd release
+    (surface?.props.onMouseMove as () => void)();
+    h.emitHostEvent('desktop.modifiers', { command: true, control: false });
+    expect(h.hoverCalls.at(-1)).toEqual({
+      name: 'desktop.terminal.hoverModifier',
+      params: { active: true },
+    });
+    h.emitHostEvent('desktop.terminal.cellHover', {
+      termId: 7,
+      active: true,
+      row: 4,
+      col: 12,
+      lineText: 'packages/nsh/desktop-chat.tsx:42:7   README.md',
+      alternateScreen: false,
+      osc7Cwd: '/repo',
+    });
+    await settle(20);
+    expect(h.hoverCalls.at(-1)).toEqual({
+      name: 'desktop.terminal.setHoverLink',
+      params: { termId: 7, span: { row: 4, startCol: 0, endCol: 34 } },
+    });
+    h.emitHostEvent('desktop.modifiers', { command: false, control: false });
+    expect(h.hoverCalls.slice(-2)).toEqual([
+      { name: 'desktop.terminal.setHoverLink', params: { termId: 7, span: null } },
+      { name: 'desktop.terminal.hoverModifier', params: { active: false } },
+    ]);
     h.cleanup();
   });
 });

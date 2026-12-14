@@ -185,6 +185,7 @@ import { parseLoopbackHttpUrl } from './desktop-browser-url';
 import {
   desktopComposerFocusTargetKey,
   desktopWorkStatusFits,
+  subscribeDesktopComposerPathInserts,
   useDesktopWindowState,
   type DesktopContextUsage,
   useDesktopWindowActions,
@@ -2861,6 +2862,15 @@ export function DesktopChat(props: DesktopChatProps) {
         else if (cmd === 'compact-session') void triggerCompactSession();
       }),
     );
+    if (!props.miniChat && !assistantSurface() && typeof subscribeDesktopComposerPathInserts === 'function') {
+      cleanup(
+        subscribeDesktopComposerPathInserts(effectiveWindowId, entry => {
+          if (!mounted() || !chat.active() || readOnlyPrompt()) return false;
+          if (desktopState.activeMainTab() !== 'chat') return false;
+          return Boolean(applyPastedPaths([{ path: entry.path, isDirectory: Boolean(entry.directory) }], composerSelection));
+        }),
+      );
+    }
   });
 
   let dispatchChatMessageRef: ((sendOpts?: SendOptions) => Promise<boolean>) | null = null;

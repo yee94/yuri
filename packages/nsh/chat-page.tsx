@@ -597,8 +597,8 @@ export function Chat(props: ChatPageProps) {
             slot="workspace.backdrop"
             active={() => chat.active() && statusCurrent()}
             quiet
-            compact
-            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+            scale={0.65}
+            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', opacity: 0.65 }}
           />
         </If>
         <If when={ios || nativeBotBack}>

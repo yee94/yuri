@@ -167,6 +167,7 @@ import {
   desktopState,
   desktopWorkStatusFits,
   runWithDesktopWindowState,
+  subscribeDesktopComposerPathInserts,
   useDesktopWindowState,
   type DesktopFirstSendHandoff,
   useDesktopWindowActions,
@@ -1791,6 +1792,15 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         }
       }),
     );
+    if (!miniChat && typeof subscribeDesktopComposerPathInserts === 'function') {
+      cleanup(
+        subscribeDesktopComposerPathInserts(ownerWindow.windowId, entry => {
+          if (!alive() || !isDraftActive() || draft.submitting()) return false;
+          if (desktopState.activeMainTab() !== 'chat') return false;
+          return Boolean(applyPastedPaths([{ path: entry.path, isDirectory: Boolean(entry.directory) }], draftSelection));
+        }),
+      );
+    }
   });
 
   function formatShortProjectPath(path: string): string {

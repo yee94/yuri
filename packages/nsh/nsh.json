@@ -167,7 +167,9 @@
       "desktop.ssh.upgrade",
       "desktop.ssh.retryUpdate",
       "desktop.browserProxy.resolve",
-      "desktop.browserProxy.release"
+      "desktop.browserProxy.release",
+      "desktop.terminal.setHoverLink",
+      "desktop.terminal.hoverModifier"
     ]
   }
 }

@@ -1,4 +1,5 @@
 import { guard } from 'radashi';
+import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -6,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { GatewayConfigData } from '../../core/config.ts';
 import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
-import { expandPath } from './fs-service.ts';
+import { canonicalize, expandPath, isWithin } from './fs-service.ts';
 import { body, fail, json, route } from './http.ts';
 
 export const TERMINAL_WS_PATH = '/api/terminal/ws';
@@ -114,6 +115,7 @@ interface TerminalSession {
 export interface TerminalServiceDeps {
   readonly config: GatewayConfigData;
   readonly spawner?: PtySpawner;
+  readonly resolveProcessCwd?: (pid: number) => Promise<string | null>;
   readonly maxSessions?: number;
   readonly idleTimeoutMs?: number;
   readonly now?: () => number;
@@ -523,10 +525,54 @@ async function defaultSpawnPty(options: PtySpawnOptions): Promise<PtyHandle> {
   throw fail(501, 'TERMINAL_PTY_UNAVAILABLE', `Failed to start terminal PTY: ${msg}`);
 }
 
+const PROCESS_CWD_CACHE_TTL_MS = 600;
+const MAX_RESOLVE_CANDIDATES = 12;
+const MAX_RESOLVE_RAW_LEN = 512;
+
+async function defaultResolveProcessCwd(pid: number): Promise<string | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (process.platform === 'linux') {
+    try {
+      const target = await fsp.readlink(`/proc/${pid}/cwd`);
+      return target && path.isAbsolute(target) ? target : null;
+    } catch {
+      return null;
+    }
+  }
+  if (process.platform === 'darwin') {
+    const lsofBin = fs.existsSync('/usr/sbin/lsof') ? '/usr/sbin/lsof' : 'lsof';
+    return await new Promise<string | null>((resolve) => {
+      execFile(
+        lsofBin,
+        ['-a', '-p', String(pid), '-d', 'cwd', '-Fn'],
+        { timeout: 1500, maxBuffer: 64 * 1024 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          for (const line of stdout.split(/\r?\n/)) {
+            if (line.startsWith('n') && line.length > 1) {
+              const candidate = line.slice(1).trim();
+              if (candidate && path.isAbsolute(candidate)) {
+                resolve(candidate);
+                return;
+              }
+            }
+          }
+          resolve(null);
+        },
+      );
+    });
+  }
+  return null;
+}
+
 export function createTerminalService(deps: TerminalServiceDeps) {
   const {
     config,
     spawner = defaultSpawnPty,
+    resolveProcessCwd = defaultResolveProcessCwd,
     maxSessions = MAX_TERMINAL_SESSIONS,
     idleTimeoutMs = TERMINAL_IDLE_TIMEOUT_MS,
     now = Date.now,
@@ -535,6 +581,7 @@ export function createTerminalService(deps: TerminalServiceDeps) {
   const runtimeName = typeof (globalThis as Record<string, unknown>).Bun === 'undefined' ? 'node' : 'bun';
   const sessions = new Map<string, TerminalSession>();
   const wsConnections = new Set<WsConnectionState>();
+  const processCwdCache = new Map<number, { cwd: string | null; expiresAt: number }>();
 
   const sendControl = (conn: WsConnectionState, payload: Record<string, unknown>): boolean => {
     if (conn.closed) return false;
@@ -1003,6 +1050,124 @@ export function createTerminalService(deps: TerminalServiceDeps) {
           }
         }
         return json({ success: true, killedCount });
+      }),
+    );
+
+    const isExistingDir = async (dirPath: string | undefined | null): Promise<string | null> => {
+      if (!dirPath || typeof dirPath !== 'string') return null;
+      const trimmed = dirPath.trim();
+      if (!trimmed || trimmed.includes('\0') || trimmed.length > MAX_RESOLVE_RAW_LEN) return null;
+      const expanded = expandPath(trimmed);
+      const st = await fsp.stat(expanded).catch(() => null);
+      return st?.isDirectory() ? expanded : null;
+    };
+
+    const getCachedProcessCwd = async (pid: number): Promise<string | null> => {
+      const ts = now();
+      const cached = processCwdCache.get(pid);
+      if (cached && cached.expiresAt > ts) return cached.cwd;
+      const resolved = await resolveProcessCwd(pid).catch(() => null);
+      const valid = await isExistingDir(resolved);
+      processCwdCache.set(pid, { cwd: valid, expiresAt: ts + PROCESS_CWD_CACHE_TTL_MS });
+      if (processCwdCache.size > 64) {
+        const oldest = processCwdCache.keys().next().value;
+        if (oldest !== undefined) processCwdCache.delete(oldest);
+      }
+      return valid;
+    };
+
+    const isHostPrivatePath = async (canonicalPath: string): Promise<boolean> => {
+      const fold = (value: string) => (process.platform === 'linux' ? value : value.toLowerCase());
+      const candidate = fold(canonicalPath);
+      const settingsCanonical = fold(await canonicalize(config.settingsPath));
+      if (candidate === settingsCanonical) return true;
+      const dataDirCanonical = fold(await canonicalize(config.dataDir));
+      if (!isWithin(dataDirCanonical, candidate)) return false;
+      const readableSubdirs = ['attachments', 'prompt-attachments', 'exports', 'uploads'];
+      for (const subdir of readableSubdirs) {
+        const root = fold(await canonicalize(path.join(config.dataDir, subdir)));
+        if (isWithin(root, candidate)) return false;
+      }
+      return true;
+    };
+
+    router.post(
+      '/api/terminal/resolve-path',
+      route(async (ctx) => {
+        const input = await body(ctx);
+        const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
+        const session = sessionId ? sessions.get(sessionId) : undefined;
+        const osc7Dir = await isExistingDir(typeof input.osc7Cwd === 'string' ? input.osc7Cwd : undefined);
+        const explicitCwd = await isExistingDir(typeof input.cwd === 'string' ? input.cwd : undefined);
+        const workspaceDir = await isExistingDir(
+          typeof input.workspaceDirectory === 'string' ? input.workspaceDirectory : undefined,
+        );
+
+        let activeCwd: string | null = null;
+        if (session && !session.exited) {
+          activeCwd = (await getCachedProcessCwd(session.pty.pid)) ?? osc7Dir ?? (await isExistingDir(session.cwd));
+        }
+        if (!activeCwd) {
+          activeCwd = osc7Dir ?? explicitCwd ?? workspaceDir ?? (await isExistingDir(config.opencodeWorkspaceDir));
+        }
+
+        const rawCandidates = Array.isArray(input.candidates) ? input.candidates.slice(0, MAX_RESOLVE_CANDIDATES) : [];
+        if (!activeCwd || rawCandidates.length === 0) {
+          return json({ found: false, cwd: activeCwd ?? '' });
+        }
+
+        const workspaceCanonical = workspaceDir ? await canonicalize(workspaceDir) : null;
+
+        for (let i = 0; i < rawCandidates.length; i += 1) {
+          const item = rawCandidates[i];
+          if (!item || typeof item !== 'object') continue;
+          const recordItem = item as Record<string, unknown>;
+          const raw = typeof recordItem.raw === 'string' ? recordItem.raw.trim() : '';
+          if (!raw || raw === '.' || raw === '..' || raw.includes('\0') || raw.length > MAX_RESOLVE_RAW_LEN) {
+            continue;
+          }
+          const isWindowsDrive = /^[a-zA-Z]:[\\/]/.test(raw);
+          const isUnc = raw.startsWith('\\\\');
+          const resolved =
+            raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\') || path.isAbsolute(raw) || isWindowsDrive || isUnc
+              ? expandPath(raw)
+              : path.resolve(activeCwd, raw);
+          const stats = await fsp.stat(resolved).catch(() => null);
+          if (!stats || (!stats.isFile() && !stats.isDirectory())) continue;
+
+          const canonicalTarget = await canonicalize(resolved);
+          if (await isHostPrivatePath(canonicalTarget)) continue;
+
+          const relativePath =
+            workspaceCanonical && isWithin(workspaceCanonical, canonicalTarget)
+              ? path.relative(workspaceCanonical, canonicalTarget).split(path.sep).join('/') || '.'
+              : resolved;
+          const rawLine = recordItem.line;
+          const rawColumn = recordItem.column;
+          const line =
+            typeof rawLine === 'number' && Number.isFinite(rawLine) && rawLine > 0 ? Math.floor(rawLine) : undefined;
+          const column =
+            typeof rawColumn === 'number' && Number.isFinite(rawColumn) && rawColumn > 0
+              ? Math.floor(rawColumn)
+              : undefined;
+          const candidateIndex =
+            typeof recordItem.index === 'number' && Number.isFinite(recordItem.index)
+              ? Math.floor(recordItem.index)
+              : i;
+
+          return json({
+            found: true,
+            cwd: activeCwd,
+            path: resolved,
+            relativePath,
+            kind: stats.isDirectory() ? 'directory' : 'file',
+            candidateIndex,
+            ...(line !== undefined ? { line } : {}),
+            ...(column !== undefined ? { column } : {}),
+          });
+        }
+
+        return json({ found: false, cwd: activeCwd });
       }),
     );
 

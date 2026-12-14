@@ -1,5 +1,5 @@
 import { shake } from 'radashi';
-import { batch, Clipboard, cleanup, computed, effect, host, Scroll, signal, Text, untracked, View } from 'nsh';
+import { batch, Clipboard, cleanup, computed, effect, host, Overlay, platform, Scroll, signal, Text, untracked, View } from 'nsh';
 import { Button, Popover, Terminal, type TerminalRef } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -7,6 +7,14 @@ import { createActive, createDebouncedCallback, createInterval, createKeySet, cr
 import { record, sessionWorkLifecycleEvent, text } from './model';
 import { app, sessionWork, subscribeRuntimeEvents } from './state';
 import { nativeAppearance } from './appearance';
+import { desktopAddConversationQuote } from './desktop-selection';
+import {
+  computeTerminalTokenAnchor,
+  extractTerminalPathCandidates,
+  type ResolvedTerminalFileTarget,
+  type TerminalCellHoverPayload,
+  type TerminalCellPressPayload,
+} from './desktop-terminal-file-link';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -18,6 +26,7 @@ import {
   desktopSpringTransition,
 } from './desktop-motion';
 import {
+  desktopInsertComposerPath,
   desktopRevalidateGitStatus,
   desktopTerminalScopeKey,
   hasPendingDesktopShellLogRequest,
@@ -98,6 +107,7 @@ function pathBasename(value: string): string {
 export function DesktopTerminalDock() {
   const {
     desktopCurrentDirectory,
+    desktopOpenFileAtLocation,
     desktopShowToast,
     desktopState,
     desktopToggleBottomTerminal,
@@ -142,6 +152,53 @@ export function DesktopTerminalDock() {
   let focusLostWhileReclaiming = false;
   const reclaimTimer = createTimeout();
   let suppressAutoFocusScope: string | null = null;
+  const fileActionMenu = signal<ResolvedTerminalFileTarget | null>(null);
+  let fileResolveSeq = 0;
+  let hoverResolveSeq = 0;
+  let lastHoveredTermId = 0;
+  let linkModifierDown = false;
+  let lastSurfaceMouseUp: { tabId: string; pageX: number; pageY: number; ts: number } | null = null;
+  let lastSurfaceHoveredTabId: string | null = null;
+  const hoverLinkCache = new Map<
+    string,
+    { span: { startCol: number; endCol: number } | null; expiresAt: number }
+  >();
+
+  function flushTerminalHoverVisual(tabId?: string | null) {
+    const id = tabId ?? untracked(activeId);
+    if (!id) return;
+    refs.get(id)?.write('');
+  }
+
+  function setNativeHoverLink(
+    termId: number,
+    span: { row: number; startCol: number; endCol: number } | null,
+    tabId?: string | null,
+  ) {
+    if (!termId || !host.available()) return;
+    void host
+      .call('desktop.terminal.setHoverLink', { termId, span })
+      .then(() => {
+        if (alive()) flushTerminalHoverVisual(tabId);
+      })
+      .catch(() => {});
+  }
+
+  function clearTerminalHoverLink() {
+    hoverResolveSeq += 1;
+    if (lastHoveredTermId > 0) {
+      const id = lastHoveredTermId;
+      lastHoveredTermId = 0;
+      setNativeHoverLink(id, null);
+    }
+  }
+
+  function dismissFileActionMenu() {
+    fileResolveSeq += 1;
+    if (untracked(fileActionMenu) !== null) {
+      fileActionMenu.set(null);
+    }
+  }
 
   // A tab handoff (close, switch, spawn) briefly leaves the dock without focus; hold the terminal-focused
   // state until the focus actually returns (`onFocusIn`), not for a fixed frame that a late `onFocusOut` can outlive.
@@ -552,6 +609,322 @@ export function DesktopTerminalDock() {
     }
   });
   cleanup(unsub);
+
+  function addTerminalFileToChat(target: ResolvedTerminalFileTarget) {
+    dismissFileActionMenu();
+    const inserted = desktopInsertComposerPath(
+      { path: target.path, directory: target.kind === 'directory' },
+      ownerWindowId,
+    );
+    if (!inserted) {
+      const label = target.line
+        ? `${target.relativePath}:${target.line}${target.column ? `:${target.column}` : ''}`
+        : target.relativePath;
+      desktopAddConversationQuote(label, undefined, { windowId: ownerWindowId });
+    }
+  }
+
+  function openTerminalFilePreview(target: ResolvedTerminalFileTarget) {
+    dismissFileActionMenu();
+    if (target.kind !== 'file') return;
+    const workspaceDir = untracked(directory) || target.cwd;
+    const activeChat = untracked(desktopState.activeChat);
+    const remote = activeChat?.kind === 'session' ? activeChat.remote : undefined;
+    desktopOpenFileAtLocation({
+      directory: target.cwd || workspaceDir,
+      path: target.path,
+      ...(remote ? { remote } : {}),
+      ...(target.line !== undefined
+        ? {
+            line: Math.max(0, target.line - 1),
+            column: target.column !== undefined ? Math.max(0, target.column - 1) : 0,
+          }
+        : {}),
+    });
+  }
+
+  function parseCellPressPayload(raw: unknown): TerminalCellPressPayload | null {
+    const obj = record(raw);
+    const lineText = text(obj.lineText);
+    const row = typeof obj.row === 'number' && Number.isFinite(obj.row) ? obj.row : -1;
+    const col = typeof obj.col === 'number' && Number.isFinite(obj.col) ? obj.col : -1;
+    const cellWidth = typeof obj.cellWidth === 'number' && Number.isFinite(obj.cellWidth) ? obj.cellWidth : 0;
+    const lineHeight = typeof obj.lineHeight === 'number' && Number.isFinite(obj.lineHeight) ? obj.lineHeight : 0;
+    const positionX = typeof obj.positionX === 'number' && Number.isFinite(obj.positionX) ? obj.positionX : 0;
+    const positionY = typeof obj.positionY === 'number' && Number.isFinite(obj.positionY) ? obj.positionY : 0;
+    const pageX = typeof obj.pageX === 'number' && Number.isFinite(obj.pageX) ? obj.pageX : 0;
+    const pageY = typeof obj.pageY === 'number' && Number.isFinite(obj.pageY) ? obj.pageY : 0;
+    const clicks = typeof obj.clicks === 'number' && Number.isFinite(obj.clicks) ? obj.clicks : 0;
+    if (row < 0 || col < 0 || !lineText || cellWidth <= 0 || lineHeight <= 0) return null;
+    return {
+      row,
+      col,
+      lineText,
+      cellWidth,
+      lineHeight,
+      positionX,
+      positionY,
+      pageX,
+      pageY,
+      clicks,
+      platformMod: obj.platformMod === true,
+      controlMod: obj.controlMod === true,
+      altMod: obj.altMod === true,
+      shiftMod: obj.shiftMod === true,
+      alternateScreen: obj.alternateScreen === true,
+      osc7Cwd: typeof obj.osc7Cwd === 'string' && obj.osc7Cwd.trim() ? obj.osc7Cwd.trim() : null,
+    };
+  }
+
+  const unsubCellPress = host.on('desktop.terminal.cellPress', raw => {
+    if (!alive()) return;
+    if (!untracked(desktopState.bottomTerminalOpen) || untracked(desktopState.activeMainTab) !== 'chat') return;
+    const payload = parseCellPressPayload(raw);
+    const hasLinkModifier =
+      payload !== null &&
+      (platform.os === 'macos'
+        ? payload.platformMod && !payload.controlMod && !payload.altMod && !payload.shiftMod
+        : payload.controlMod && !payload.platformMod && !payload.altMod && !payload.shiftMod);
+    if (!payload || payload.clicks !== 1 || payload.alternateScreen || !hasLinkModifier) {
+      dismissFileActionMenu();
+      return;
+    }
+    const stamp = lastSurfaceMouseUp;
+    const currentTab = untracked(activeTab);
+    if (
+      !stamp ||
+      !currentTab ||
+      stamp.tabId !== currentTab.id ||
+      Date.now() - stamp.ts > 500 ||
+      Math.abs(stamp.pageX - payload.pageX) > 3.5 ||
+      Math.abs(stamp.pageY - payload.pageY) > 3.5
+    ) {
+      return;
+    }
+    lastSurfaceMouseUp = null;
+
+    const candidates = extractTerminalPathCandidates(payload.lineText, payload.col);
+    if (candidates.length === 0) {
+      dismissFileActionMenu();
+      return;
+    }
+
+    const seq = ++fileResolveSeq;
+    const myEpoch = connEpoch;
+    const tabId = currentTab.id;
+    const workspaceDir = untracked(directory) || currentTab.directory;
+    const fallbackCwd =
+      currentTab.kind === 'shellLog'
+        ? currentTab.shellLog?.cwd || currentTab.directory
+        : currentTab.directory;
+
+    void hostRuntimeRequest('/api/terminal/resolve-path', 'POST', {
+      ...(currentTab.kind === 'pty' && currentTab.sessionId ? { sessionId: currentTab.sessionId } : {}),
+      cwd: fallbackCwd,
+      ...(payload.osc7Cwd ? { osc7Cwd: payload.osc7Cwd } : {}),
+      workspaceDirectory: workspaceDir,
+      candidates: candidates.map(c => ({
+        raw: c.raw,
+        index: c.index,
+        ...(c.line !== undefined ? { line: c.line } : {}),
+        ...(c.column !== undefined ? { column: c.column } : {}),
+      })),
+    })
+      .then(resultRaw => {
+        if (!alive() || myEpoch !== connEpoch || seq !== fileResolveSeq) return;
+        if (untracked(activeTab)?.id !== tabId) return;
+        const res = record(resultRaw);
+        if (res.found !== true || typeof res.path !== 'string' || !res.path) {
+          fileActionMenu.set(null);
+          return;
+        }
+        const matchedIndex =
+          typeof res.candidateIndex === 'number' && Number.isInteger(res.candidateIndex)
+            ? res.candidateIndex
+            : 0;
+        const matchedCandidate = candidates[matchedIndex] ?? candidates[0]!;
+        const anchor = computeTerminalTokenAnchor(payload, matchedCandidate);
+        const resolvedLine =
+          typeof res.line === 'number' && Number.isFinite(res.line) && res.line > 0
+            ? Math.floor(res.line)
+            : matchedCandidate.line;
+        const resolvedColumn =
+          typeof res.column === 'number' && Number.isFinite(res.column) && res.column > 0
+            ? Math.floor(res.column)
+            : matchedCandidate.column;
+        fileActionMenu.set({
+          tabId,
+          cwd: text(res.cwd) || fallbackCwd,
+          path: res.path,
+          relativePath: text(res.relativePath) || res.path,
+          displayLabel: matchedCandidate.display,
+          kind: res.kind === 'directory' ? 'directory' : 'file',
+          ...(resolvedLine !== undefined ? { line: resolvedLine } : {}),
+          ...(resolvedColumn !== undefined ? { column: resolvedColumn } : {}),
+          anchor,
+        });
+      })
+      .catch(() => {
+        if (alive() && seq === fileResolveSeq) {
+          fileActionMenu.set(null);
+        }
+      });
+  });
+  cleanup(unsubCellPress);
+
+  function parseCellHoverPayload(raw: unknown): TerminalCellHoverPayload | null {
+    const obj = record(raw);
+    const termId = typeof obj.termId === 'number' && Number.isFinite(obj.termId) ? obj.termId : 0;
+    const active = obj.active === true;
+    const row = typeof obj.row === 'number' && Number.isFinite(obj.row) ? obj.row : -1;
+    const col = typeof obj.col === 'number' && Number.isFinite(obj.col) ? obj.col : -1;
+    const lineText = text(obj.lineText);
+    if (termId <= 0) return null;
+    return {
+      termId,
+      active,
+      row,
+      col,
+      lineText,
+      alternateScreen: obj.alternateScreen === true,
+      osc7Cwd: typeof obj.osc7Cwd === 'string' && obj.osc7Cwd.trim() ? obj.osc7Cwd.trim() : null,
+    };
+  }
+
+  const unsubModifiers = host.on('desktop.modifiers', raw => {
+    if (!alive() || !host.available()) return;
+    const msg = record(raw);
+    const nextDown = platform.os === 'macos' ? msg.command === true : msg.control === true;
+    if (nextDown === linkModifierDown) return;
+    linkModifierDown = nextDown;
+    if (!nextDown) {
+      clearTerminalHoverLink();
+    }
+    if (
+      !nextDown ||
+      (untracked(desktopState.bottomTerminalOpen) &&
+        untracked(desktopState.activeMainTab) === 'chat' &&
+        lastSurfaceHoveredTabId !== null &&
+        lastSurfaceHoveredTabId === untracked(activeTab)?.id)
+    ) {
+      void host
+        .call('desktop.terminal.hoverModifier', { active: nextDown })
+        .then(() => {
+          if (alive() && !nextDown) flushTerminalHoverVisual();
+        })
+        .catch(() => {});
+    }
+  });
+  cleanup(unsubModifiers);
+
+  const unsubCellHover = host.on('desktop.terminal.cellHover', raw => {
+    if (!alive()) return;
+    const payload = parseCellHoverPayload(raw);
+    if (!payload) return;
+    if (!payload.active) {
+      if (lastHoveredTermId === payload.termId) {
+        hoverResolveSeq += 1;
+        lastHoveredTermId = 0;
+      }
+      return;
+    }
+    if (!untracked(desktopState.bottomTerminalOpen) || untracked(desktopState.activeMainTab) !== 'chat') return;
+    const currentTab = untracked(activeTab);
+    if (!currentTab || lastSurfaceHoveredTabId !== currentTab.id) return;
+
+    lastHoveredTermId = payload.termId;
+    if (payload.alternateScreen || payload.row < 0 || payload.col < 0 || !payload.lineText) {
+      hoverResolveSeq += 1;
+      setNativeHoverLink(payload.termId, null);
+      return;
+    }
+
+    const candidates = extractTerminalPathCandidates(payload.lineText, payload.col);
+    if (candidates.length === 0) {
+      hoverResolveSeq += 1;
+      setNativeHoverLink(payload.termId, null);
+      return;
+    }
+
+    const workspaceDir = untracked(directory) || currentTab.directory;
+    const fallbackCwd =
+      currentTab.kind === 'shellLog'
+        ? currentTab.shellLog?.cwd || currentTab.directory
+        : currentTab.directory;
+    const cacheKey = `${currentTab.id}\0${payload.osc7Cwd ?? fallbackCwd}\0${candidates.map(c => `${c.raw}:${c.startCol}-${c.endCol}`).join('|')}`;
+    const nowTs = Date.now();
+    const cached = hoverLinkCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowTs) {
+      hoverResolveSeq += 1;
+      setNativeHoverLink(
+        payload.termId,
+        cached.span
+          ? {
+              row: payload.row,
+              startCol: cached.span.startCol,
+              endCol: cached.span.endCol,
+            }
+          : null,
+      );
+      return;
+    }
+    if (cached) hoverLinkCache.delete(cacheKey);
+
+    const seq = ++hoverResolveSeq;
+    const myEpoch = connEpoch;
+    const tabId = currentTab.id;
+    const termId = payload.termId;
+
+    void hostRuntimeRequest('/api/terminal/resolve-path', 'POST', {
+      ...(currentTab.kind === 'pty' && currentTab.sessionId ? { sessionId: currentTab.sessionId } : {}),
+      cwd: fallbackCwd,
+      ...(payload.osc7Cwd ? { osc7Cwd: payload.osc7Cwd } : {}),
+      workspaceDirectory: workspaceDir,
+      candidates: candidates.map(c => ({
+        raw: c.raw,
+        index: c.index,
+        ...(c.line !== undefined ? { line: c.line } : {}),
+        ...(c.column !== undefined ? { column: c.column } : {}),
+      })),
+    })
+      .then(resultRaw => {
+        if (!alive() || myEpoch !== connEpoch || seq !== hoverResolveSeq) return;
+        if (untracked(activeTab)?.id !== tabId || lastSurfaceHoveredTabId !== tabId) return;
+        const res = record(resultRaw);
+        if (hoverLinkCache.size >= 128) {
+          const oldest = hoverLinkCache.keys().next().value;
+          if (oldest !== undefined) hoverLinkCache.delete(oldest);
+        }
+        if (res.found !== true || typeof res.path !== 'string' || !res.path) {
+          hoverLinkCache.set(cacheKey, { span: null, expiresAt: Date.now() + 2000 });
+          setNativeHoverLink(termId, null);
+          return;
+        }
+        const matchedIndex =
+          typeof res.candidateIndex === 'number' && Number.isInteger(res.candidateIndex)
+            ? res.candidateIndex
+            : 0;
+        const matchedCandidate = candidates[matchedIndex] ?? candidates[0]!;
+        hoverLinkCache.set(cacheKey, {
+          span: {
+            startCol: matchedCandidate.startCol,
+            endCol: matchedCandidate.endCol,
+          },
+          expiresAt: Date.now() + 3000,
+        });
+        setNativeHoverLink(termId, {
+          row: payload.row,
+          startCol: matchedCandidate.startCol,
+          endCol: matchedCandidate.endCol,
+        });
+      })
+      .catch(() => {
+        if (alive() && seq === hoverResolveSeq) {
+          setNativeHoverLink(termId, null);
+        }
+      });
+  });
+  cleanup(unsubCellHover);
 
   async function connectTab(localId: string, cwd: string) {
     const myEpoch = connEpoch;
@@ -1046,6 +1419,11 @@ export function DesktopTerminalDock() {
     if (lastConnKey && key !== lastConnKey) {
       connEpoch++;
       untracked(() => {
+        dismissFileActionMenu();
+        clearTerminalHoverLink();
+        hoverLinkCache.clear();
+        lastSurfaceMouseUp = null;
+        lastSurfaceHoveredTabId = null;
         clearScheduledWork();
         detachAllTabs();
         setDock.reset();
@@ -1073,6 +1451,15 @@ export function DesktopTerminalDock() {
     prevTerminalOpen = open;
     prevTerminalScope = scope;
     focusTimer.clear();
+    untracked(() => {
+      const currentMenu = fileActionMenu();
+      if (currentMenu && (!open || !visible || scopeChanged || currentMenu.tabId !== curId)) {
+        dismissFileActionMenu();
+      }
+      if (!open || !visible || scopeChanged || (lastSurfaceHoveredTabId && lastSurfaceHoveredTabId !== curId)) {
+        clearTerminalHoverLink();
+      }
+    });
     if (!open || !visible) {
       untracked(() => {
         suppressAutoFocusScope = null;
@@ -1155,6 +1542,11 @@ export function DesktopTerminalDock() {
   );
 
   cleanup(() => {
+    dismissFileActionMenu();
+    clearTerminalHoverLink();
+    hoverLinkCache.clear();
+    lastSurfaceMouseUp = null;
+    lastSurfaceHoveredTabId = null;
     endFocusReclaim();
     setDesktopTerminalFocused(false, ownerWindowId);
     clearScheduledWork();
@@ -2150,6 +2542,24 @@ export function DesktopTerminalDock() {
                         : { width: 2, backgroundColor: p().foreground }
                     }
                     style={{ flex: 1, backgroundColor: p().background }}
+                    onMouseMove={() => {
+                      lastSurfaceHoveredTabId = tab().id;
+                    }}
+                    onMouseLeave={() => {
+                      if (lastSurfaceHoveredTabId === tab().id) {
+                        lastSurfaceHoveredTabId = null;
+                        clearTerminalHoverLink();
+                      }
+                    }}
+                    onMouseUp={e => {
+                      if (e.button !== 'left') return;
+                      lastSurfaceMouseUp = {
+                        tabId: tab().id,
+                        pageX: e.pagePosition.x,
+                        pageY: e.pagePosition.y,
+                        ts: Date.now(),
+                      };
+                    }}
                     onTitleChange={e => {
                       if (isShellLog()) return;
                       const nextTitle = e.title?.trim();
@@ -2157,6 +2567,9 @@ export function DesktopTerminalDock() {
                       patchTabs(item => item.id === tab().id, { title: nextTitle });
                     }}
                     onData={e => {
+                      dismissFileActionMenu();
+                      clearTerminalHoverLink();
+                      hoverLinkCache.clear();
                       const current = tab();
                       if (
                         current.kind !== 'pty' ||
@@ -2177,6 +2590,7 @@ export function DesktopTerminalDock() {
                         .catch(() => {});
                     }}
                     onResize={e => {
+                      dismissFileActionMenu();
                       const current = tab();
                       if (current.kind !== 'pty') return;
                       scheduleResize(current.id, current.sessionId, e.cols, e.rows);
@@ -2189,6 +2603,101 @@ export function DesktopTerminalDock() {
         </Each>
       </View>
       </View>
+
+      <If when={fileActionMenu() !== null}>
+        <Overlay
+          testID="desktop-terminal-file-action-menu"
+          anchor={fileActionMenu()?.anchor ?? { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } }}
+          placement="top"
+          align="center"
+          offset={8}
+          margin={8}
+          onCancel={dismissFileActionMenu}
+          onPressOutside={dismissFileActionMenu}
+        >
+          <View
+            testID="desktop-terminal-file-action-pill"
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 2,
+              padding: 2,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: p().border,
+              backgroundColor: p().elevated,
+              ...(platform.os === 'android'
+                ? {}
+                : {
+                    boxShadow: p().dark
+                      ? '0 4px 14px rgba(0, 0, 0, 0.40), 0 1px 3px rgba(0, 0, 0, 0.24)'
+                      : '0 4px 12px rgba(0, 0, 0, 0.10), 0 1px 2px rgba(0, 0, 0, 0.06)',
+                  }),
+            }}
+          >
+            <Button
+              testID="desktop-terminal-file-add-to-chat"
+              accessibilityLabel={t('chat.textSelection.actions.addToChat')}
+              style={{
+                height: 24,
+                paddingHorizontal: 8,
+                borderRadius: 6,
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 5,
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: p().hover }}
+              activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+              onPress={() => {
+                const current = untracked(fileActionMenu);
+                if (current) addTerminalFileToChat(current);
+              }}
+            >
+              <Icon name="chat-3" size={12} color={p().mutedForeground} />
+              <Text style={{ fontSize: 12, color: p().foreground, lineHeight: 16 }}>
+                {t('chat.textSelection.actions.addToChat')}
+              </Text>
+            </Button>
+
+            <If when={fileActionMenu()?.kind === 'file'}>
+              <View
+                accessible={false}
+                style={{
+                  width: 1,
+                  height: 12,
+                  backgroundColor: p().border,
+                  flexShrink: 0,
+                }}
+              />
+              <Button
+                testID="desktop-terminal-file-open-preview"
+                accessibilityLabel={t('chat.messageBody.actions.openPreview')}
+                style={{
+                  height: 24,
+                  paddingHorizontal: 8,
+                  borderRadius: 6,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: p().hover }}
+                activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                onPress={() => {
+                  const current = untracked(fileActionMenu);
+                  if (current) openTerminalFilePreview(current);
+                }}
+              >
+                <Icon name="eye" size={12} color={p().mutedForeground} />
+                <Text style={{ fontSize: 12, color: p().foreground, lineHeight: 16 }}>
+                  {t('chat.messageBody.actions.openPreview')}
+                </Text>
+              </Button>
+            </If>
+          </View>
+        </Overlay>
+      </If>
     </View>
   );
 }

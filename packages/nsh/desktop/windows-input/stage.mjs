@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { patchNshBaseTerminalCellPress } from '../terminal-cell-press/stage.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktop = path.dirname(here);
@@ -9,6 +10,7 @@ const name = 'nsh-platform-windows';
 
 // Override the locked Windows host and terminal bindings in a private build copy.
 export function stageWindowsInput(env, args = []) {
+  env.YURI_TERMINAL_CELL_PRESS = '1';
   const metadata = JSON.parse(execFileSync('cargo', ['metadata', '--format-version=1',
     '--filter-platform=x86_64-pc-windows-msvc', ...(args.length ? [] : ['--locked']), ...args], { cwd: desktop, env, maxBuffer: 64 << 20 }));
   const source = metadata.packages.find(pkg => pkg.name === name);
@@ -46,6 +48,7 @@ export function stageWindowsInput(env, args = []) {
       ? `git = "${dependency[1]}", rev = "${dependency[2]}"`
       : `path = "${path.join(root, 'crates', dep).replaceAll('\\', '/')}"`, base);
   }
+  patchNshBaseTerminalCellPress(base, { root, dependency });
   // The native Paste role synthesizes Ctrl+V for the focused input. Copy and
   // Select All still target the selectable rows under the pointer.
   replace('src/term/mod.rs', '            rows.selectable(true)', `            rows.selectable(true)

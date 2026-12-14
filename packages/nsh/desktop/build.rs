@@ -33,6 +33,11 @@ fn embed_windows_icon() {
 }
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(yuri_terminal_cell_press)");
+    println!("cargo:rerun-if-env-changed=YURI_TERMINAL_CELL_PRESS");
+    if env::var("YURI_TERMINAL_CELL_PRESS").as_deref() == Ok("1") {
+        println!("cargo::rustc-cfg=yuri_terminal_cell_press");
+    }
     println!("cargo:rerun-if-changed=native/macos_remote_desktop.m");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
