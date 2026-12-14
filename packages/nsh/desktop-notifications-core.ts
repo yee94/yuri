@@ -25,6 +25,7 @@ export interface DesktopNotificationRoute {
 
 export interface DesktopHostNotificationSettings {
   enabled: boolean;
+  schedule?: boolean;
   mode: 'always' | 'hidden-only';
 }
 
@@ -217,7 +218,7 @@ export function createDesktopNotificationController(deps: DesktopNotificationCon
 
   return {
     setHostSettings(connectionId: string, next: DesktopHostNotificationSettings) {
-      hostSettings.set(connectionId, { enabled: next.enabled, mode: next.mode });
+      hostSettings.set(connectionId, { ...next });
       if (next.enabled) deps.onEnabled?.();
     },
     getHostSettings(connectionId: string): DesktopHostNotificationSettings | undefined {

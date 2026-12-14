@@ -33,6 +33,7 @@ import {
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
   insertPastedPaths,
+  isRemoteDesktopPasteTarget,
   planDesktopPaste,
   splicePastedText,
   stagePastedAttachments,
@@ -229,7 +230,7 @@ import {
   resolveActivePromptTurnId,
 } from './desktop-prompt-navigator-core';
 import { sameAttachment } from './drafts';
-import { feedbackErrorKey } from './error-feedback';
+import { feedbackDiagnosticCode, feedbackErrorKey } from './error-feedback';
 import { NativeForkProgress, type NativeForkStage } from './fork-progress';
 import { createNativeHistoryFocus } from './history-focus';
 import { createNativeHistoryList } from './history-list';
@@ -1848,7 +1849,7 @@ export function DesktopChat(props: DesktopChatProps) {
       raw === t('chat.chatInput.toast.queueOperationStatusUnknown')
     ) return;
     const notice = resolveDesktopChatErrorNotice(raw);
-    if (notice) showActionToast(notice, 'error', { description: raw.match(/^HTTP [45]\d{2}\b/)?.[0] });
+    if (notice) showActionToast(notice, 'error', { description: feedbackDiagnosticCode(raw) });
   }
 
   let lastNotifiedChatError = '';
@@ -3601,7 +3602,8 @@ export function DesktopChat(props: DesktopChatProps) {
 
   async function handlePasteAttachment(event: PasteEvent) {
     const scope = app.runtimeScope();
-    const plan = planDesktopPaste(event);
+    const remotePaste = isRemoteDesktopPasteTarget(untracked(app.connection), props.target.remote);
+    const plan = planDesktopPaste(event, { remote: remotePaste });
     if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!readOnlyPrompt()) {
         if (plan.textToInsert) {
@@ -3668,7 +3670,7 @@ export function DesktopChat(props: DesktopChatProps) {
     const operation = chat.captureOperation();
     let adopted = false;
     try {
-      const result = await stagePastedAttachments(event, scope);
+      const result = await stagePastedAttachments(event, scope, undefined, plan);
       if (!operation.current()) {
         discardStagedResults(result.staged, scope);
         return;

@@ -67,6 +67,11 @@ export interface NotificationsOptions {
 type Body = Record<string, unknown>;
 const bag = (value: unknown): Body => (value && typeof value === 'object' ? (value as Body) : {});
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
+function scheduledTaskKey(session: SessionMeta): string | undefined {
+  const task = bag(bag(session.metadata?.yuri).scheduledTask);
+  if (str(task.taskID)) return JSON.stringify([str(task.projectId), task.taskID]);
+  return session.title?.startsWith('[Scheduled] ') ? 'legacy' : undefined;
+}
 
 const sessionIdOf = (event: CanonicalEvent): string => {
   const body = event.properties;
@@ -402,8 +407,7 @@ const makeNotifications = (
       // Questions, permissions and errors do not depend on ancestry, so a failed lookup still notifies.
       const session = await loadSession(id).catch((): SessionMeta | null => meta.get(id) ?? (kind === 'ready' ? null : {}));
       if (!session || HIDDEN_TITLES.has(session.title ?? '')) return;
-      const taskID = str(bag(bag(session.metadata?.yuri).scheduledTask).taskID);
-      const scheduled = terminal && (taskID || session.title?.startsWith('[Scheduled] '));
+      const scheduled = terminal && scheduledTaskKey(session);
       if (settings[scheduled ? 'notifyOnScheduledTasks' : setting] === false) return;
       await notify({
         title,
@@ -438,6 +442,7 @@ const makeNotifications = (
       unread.observe({
         id,
         directory: session.directory || event.directory,
+        scheduledTaskKey: scheduledTaskKey(session),
         kind,
         eventAt: typeof event.properties.created === 'number' ? event.properties.created : 0,
         sequence: typeof sequence === 'number' ? sequence : 0,

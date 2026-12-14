@@ -572,7 +572,7 @@ function createDesktopHostPool() {
     let refreshFlight: Promise<void> | undefined;
     let liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
     let activeWork: ReturnType<typeof createSessionWork> | undefined;
-    const attention = createProjectsAttention();
+    const attention = createProjectsAttention(false);
     let activeAttention: ReturnType<typeof createProjectsAttentionSource> | undefined;
     let activeAttentionScope: string | undefined;
     let activeStreamScope: RuntimeScope | null = null;

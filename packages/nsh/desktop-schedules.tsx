@@ -85,7 +85,8 @@ import {
   settingsPalette,
   settingsType,
 } from './settings-controls';
-import { app } from './state';
+import { app, epoch } from './state';
+import { resolveActiveProjectsAttention } from './desktop-host-pool';
 
 type Catalog = ReturnType<typeof createScheduledCatalog>;
 type MainTab = 'tasks' | 'history';
@@ -298,7 +299,14 @@ function InspectorCloseButton(props: { onPress: () => void; style?: ViewStyle; t
   );
 }
 
+type UnreadSchedules = () => Readonly<Record<string, string>>;
+
+function ScheduleUnreadDot() {
+  return <View accessibilityLabel={t('sessions.sidebar.session.status.unread')} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: desktopPalette().sessionUnread }} />;
+}
+
 function DesktopRunCard(props: {
+  unread: UnreadSchedules;
   run: ScheduledTaskRun;
   project?: Project;
   started: string;
@@ -343,6 +351,7 @@ function DesktopRunCard(props: {
       <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <If when={!!props.run.sessionId && !!props.unread()[props.run.sessionId]}><ScheduleUnreadDot /></If>
             <If when={!props.compact}>
               <Text
                 style={{
@@ -500,6 +509,7 @@ function DesktopRunCard(props: {
 }
 
 function DesktopHistoryListSection(props: {
+  unread: UnreadSchedules;
   identity?: TaskIdentity;
   compact?: boolean;
   active: () => boolean;
@@ -647,6 +657,7 @@ function DesktopHistoryListSection(props: {
       <Each of={groups()} key={group => group.head.id}>
         {group => (
           <DesktopRunCard
+            unread={props.unread}
             run={group().head}
             count={group().runs.length}
             project={projects().get(group().head.projectId)}
@@ -727,6 +738,7 @@ function DesktopHistoryListSection(props: {
 }
 
 function DesktopScheduleDetailInspector(props: {
+  unread: UnreadSchedules;
   item: Row;
   catalog: Catalog;
   active: () => boolean;
@@ -979,6 +991,7 @@ function DesktopScheduleDetailInspector(props: {
               {t('sessions.scheduledTasks.workspace.views.history')}
             </Text>
             <DesktopHistoryListSection
+              unread={props.unread}
               identity={taskIdentity(props.item)}
               compact
               active={props.active}
@@ -1014,6 +1027,18 @@ function DesktopSchedulesViewBody() {
   }
   const p = () => desktopPalette();
   const catalog = createScheduledCatalog();
+  const unread = signal<Readonly<Record<string, string>>>({});
+  const unreadTasks = computed(() => new Set(Object.values(unread())));
+  effect(() => {
+    app.runtimeScope();
+    const id = app.connection()?.id;
+    if (!id) { unread.set({}); return; }
+    const key = JSON.stringify([epoch(), id]);
+    const attention = resolveActiveProjectsAttention();
+    const sync = () => unread.set(attention.snapshot(key).scheduledBySession ?? {});
+    sync();
+    cleanup(attention.observe(key, sync));
+  });
   const active = () => catalog.current() && lifecycle() === 'active';
 
   const [state, setState] = createStore({
@@ -1922,6 +1947,7 @@ function DesktopSchedulesViewBody() {
 
                               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                                  <If when={unreadTasks().has(taskKey(item())) || !!unread()[text(task().lastSessionId)]}><ScheduleUnreadDot /></If>
                                   <Text
                                     style={{
                                       fontSize: 13.5,
@@ -2135,6 +2161,7 @@ function DesktopSchedulesViewBody() {
                 <Each of={[state.historyTask()]} key={item => (item ? taskKey(item) : 'global')}>
                   {filterTaskAccessor => (
                     <DesktopHistoryListSection
+                      unread={unread}
                       identity={filterTaskAccessor() ? taskIdentity(filterTaskAccessor()!) : undefined}
                       active={() => active() && state.tab() === 'history'}
                       refreshSignal={historyRefreshToken}
@@ -2331,6 +2358,7 @@ function DesktopSchedulesViewBody() {
               >
                 {itemAccessor => (
                   <DesktopScheduleDetailInspector
+                    unread={unread}
                     item={itemAccessor()}
                     catalog={catalog}
                     active={() => active() && !inspectedRuns()}

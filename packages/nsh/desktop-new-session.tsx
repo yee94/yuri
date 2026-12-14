@@ -7,6 +7,7 @@ import {
   DESKTOP_PASTE_MAX_BYTES,
   discardStagedResults,
   insertPastedPaths,
+  isRemoteDesktopPasteTarget,
   planDesktopPaste,
   splicePastedText,
   stagePastedAttachments,
@@ -1987,7 +1988,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   async function handlePasteAttachment(event: PasteEvent) {
     const currentLane = untracked(lane.lane);
-    const plan = planDesktopPaste(event);
+    const remotePaste = isRemoteDesktopPasteTarget(untracked(app.connection), untracked(remoteDraft));
+    const plan = planDesktopPaste(event, { remote: remotePaste });
     if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!draft.submitting()) {
         if (plan.textToInsert) {
@@ -2045,7 +2047,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     }
     if (!currentLane?.scope) return;
     try {
-      const result = await stagePastedAttachments(event, currentLane.scope);
+      const result = await stagePastedAttachments(event, currentLane.scope, undefined, plan);
       if (!alive() || !currentLane.current()) {
         discardStagedResults(result.staged, currentLane.scope);
         return;

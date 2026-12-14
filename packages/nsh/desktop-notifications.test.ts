@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createProjectsAttention } from './projects-attention';
+import { createProjectsAttention, createProjectsAttentionSource } from './projects-attention';
+import { registerNotificationCallOverride } from './notification-runtime';
 import type { HostRuntimeInstance } from './desktop-host-pool';
 
 const hoisted = vi.hoisted(() => {
@@ -132,7 +133,7 @@ vi.mock('./desktop-window-manager', () => ({
 }));
 
 vi.mock('./notification-runtime', () => ({
-  registerNotificationCallOverride: () => {},
+  registerNotificationCallOverride: vi.fn(),
 }));
 
 vi.mock('./runtime', () => ({
@@ -173,6 +174,54 @@ describe('desktop-notifications unread badge scope key', () => {
     epoch.set(3);
     await Promise.resolve();
     expect(Notifications.requestPermission).toHaveBeenCalledOnce();
+    stopHost();
+  });
+
+  it('never counts scheduled results in the Dock and shows their in-app dots only when enabled', async () => {
+    const attention = createProjectsAttention(false);
+    const lateSettings = Promise.withResolvers<object>();
+    const online = hoisted.signal(true);
+    let settings = Promise.resolve<object>({ notifyOnScheduledTasks: false });
+    const runtime = {
+      connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch: hoisted.signal(1), online,
+      attention, subscribeEvents: () => () => {}, captureHostRequest: () => () => settings,
+    } as unknown as HostRuntimeInstance;
+    const key = JSON.stringify([1, 'local']);
+    attention.activate(key);
+    installDesktopNotifications();
+    const stopHost = observeDesktopNotificationHost(runtime);
+    const row = { directory: '/repo', manual: false, hasError: false, revision: 1, unreadCount: 1 };
+    const source = createProjectsAttentionSource({ attention, sessions: () => [], syncUnread: true,
+      workSession: id => ({ id, directory: '/repo' }),
+      request: async path => path === '/api/yuri/session-unread' ? { revision: 1, sessions: {
+        task: { ...row, scheduledTaskKey: '["","t1"]' }, ordinary: row,
+      } } : path === '/api/yuri/session-unread/task' ? { revision: 2, sessions: { ordinary: row } } : [],
+    });
+    source.setActive(key, true);
+    source.accept(key, { key: 'global', type: 'session.execution.succeeded', body: { sessionID: 'task' } });
+    expect(hoisted.badges).toEqual([0]);
+    await vi.waitFor(() => expect(attention.snapshot(key).unseenBySession).toEqual({ ordinary: 1 }));
+    expect(hoisted.badges.at(-1)).toBe(1);
+    expect(attention.snapshot(key).scheduledBySession).toEqual({});
+    const configure = vi.mocked(registerNotificationCallOverride).mock.calls.at(-1)![0]!;
+    await configure('notification.configure', { hostID: 'local', enabled: true, events: ['schedule'] });
+    expect(hoisted.badges).toEqual([0, 1]);
+    expect(attention.snapshot(key).scheduledBySession).toEqual({ task: '["","t1"]' });
+    settings = lateSettings.promise;
+    online.set(false);
+    online.set(true);
+    await configure('notification.configure', { hostID: 'local', enabled: true, events: [] });
+    lateSettings.resolve({ notifyOnScheduledTasks: true });
+    await lateSettings.promise;
+    expect(hoisted.badges.at(-1)).toBe(1);
+    expect(attention.snapshot(key).scheduledBySession).toEqual({});
+    expect(attention.snapshot(key).unseenBySession).toEqual({ ordinary: 1 });
+    attention.setViewedSession(key, 'task');
+    await configure('notification.configure', { hostID: 'local', enabled: true, events: ['schedule'] });
+    expect(hoisted.badges).toEqual([0, 1]);
+    expect(attention.snapshot(key).scheduledBySession).toEqual({});
+    expect(attention.snapshot(key).unseenBySession).toEqual({ ordinary: 1 });
+    source.dispose();
     stopHost();
   });
 

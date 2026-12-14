@@ -4,6 +4,7 @@ import {
   createDesktopNotificationController,
   desktopTestNotificationCopy,
   mapDesktopPermissionStatus,
+  type DesktopHostNotificationSettings,
   type DesktopNotificationRoute,
 } from './desktop-notifications-core';
 import { desktopHostPool, runWithHostRuntime, type HostRuntimeInstance } from './desktop-host-pool';
@@ -113,11 +114,13 @@ function recomputeDesktopBadge(): void {
   if (!controller) return;
   let totalUnread = 0;
   for (const entry of observedHosts.values()) {
-    if (controller.getHostSettings(entry.runtime.connectionId)?.enabled === false) continue;
+    const settings = controller.getHostSettings(entry.runtime.connectionId);
+    if (settings?.enabled === false) continue;
     const scopeKey = attentionScopeKeyFor(entry.runtime);
     const snapshot = entry.runtime.attention.snapshot(scopeKey);
-    for (const count of Object.values(snapshot.unseenBySession)) {
-      if (count > 0) totalUnread += 1;
+    for (const id of Object.keys(snapshot.unseenBySession)) {
+      if (snapshot.scheduledBySession?.[id]) continue;
+      if (snapshot.unseenBySession[id] > 0) totalUnread += 1;
     }
   }
   controller.syncBadge(totalUnread);
@@ -131,25 +134,33 @@ function ensureAttentionSubscription(entry: ObservedHostEntry): void {
   entry.stopAttention = entry.runtime.attention.observe(nextScopeKey, recomputeDesktopBadge);
 }
 
+function applyDesktopSettings(connectionId: string, settings: DesktopHostNotificationSettings): void {
+  activeDesktopController?.setHostSettings(connectionId, settings);
+  observedHosts.get(connectionId)?.runtime.attention.setScheduledVisible(settings.enabled && settings.schedule === true);
+  recomputeDesktopBadge();
+}
+
 function notifyDesktopHostSettingsLoaded(connectionId: string, rawSettings: unknown): void {
   if (!activeDesktopController) return;
   const data = notificationObject(rawSettings);
   if (!data || data.ok === false || data.success === false) return;
-  activeDesktopController.setHostSettings(connectionId, {
+  applyDesktopSettings(connectionId, {
     enabled: data.nativeNotificationsEnabled === undefined || data.nativeNotificationsEnabled === true,
+    schedule: data.notifyOnScheduledTasks !== false,
     mode: data.notificationMode === 'always' ? 'always' : 'hidden-only',
   });
-  recomputeDesktopBadge();
 }
 
 async function syncDesktopHostNotificationSettings(runtime: HostRuntimeInstance): Promise<void> {
   const controller = activeDesktopController;
   if (!controller) return;
   const epoch = untracked(runtime.epoch);
+  const previous = controller.getHostSettings(runtime.connectionId);
   try {
     const req = runtime.captureHostRequest();
     const res = await req('/api/config/settings');
     if (activeDesktopController !== controller || observedHosts.get(runtime.connectionId)?.runtime !== runtime || untracked(runtime.epoch) !== epoch) return;
+    if (controller.getHostSettings(runtime.connectionId) !== previous) return;
     notifyDesktopHostSettingsLoaded(runtime.connectionId, res);
   } catch {
     // Keep prior confirmed settings on transient failure.
@@ -174,11 +185,11 @@ function createDesktopNotificationAdapter(): NotificationCall {
       const hostID = text(payload.hostID);
       if (hostID && activeDesktopController) {
         const existing = activeDesktopController.getHostSettings(hostID);
-        activeDesktopController.setHostSettings(hostID, {
+        applyDesktopSettings(hostID, {
           enabled: payload.enabled === true,
+          schedule: Array.isArray(payload.events) ? payload.events.includes('schedule') : existing?.schedule,
           mode: payload.mode === 'always' ? 'always' : (existing?.mode ?? 'hidden-only'),
         });
-        recomputeDesktopBadge();
       }
       return native('notification.configure', body, options);
     }

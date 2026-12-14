@@ -159,6 +159,18 @@ function appendUniquePathEntry(list: PastedPathEntry[], seen: Set<string>, entry
   list.push({ path: trimmed, isDirectory: entry.isDirectory });
 }
 
+export type DesktopPasteOptions = {
+  /** When true, pasted non-image files that carry substantive clipboard bytes are attached for upload instead of downgraded to local paths. */
+  remote?: boolean;
+};
+
+export function isRemoteDesktopPasteTarget(
+  connection: { transport?: string } | null | undefined,
+  remote?: unknown,
+): boolean {
+  return Boolean(remote) || connection?.transport === 'ssh' || connection?.transport === 'relay';
+}
+
 /**
  * Decides what text, file/directory paths, and image attachments should result when
  * `<Input pasteBehavior="report">` delegates clipboard handling to JS. Preventing default
@@ -168,8 +180,10 @@ function appendUniquePathEntry(list: PastedPathEntry[], seen: Set<string>, entry
  * Local files copied from Finder / Explorer default to path references; only raster images
  * within `DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES` (20 MiB) auto-attach as image attachments,
  * and oversized local files fall back to path references instead of showing an error toast.
+ * For remote targets, non-image files that already carry substantive clipboard bytes are attached
+ * for upload; URI-only entries without bytes are never forced into disk uploads.
  */
-export function planDesktopPaste(event: PasteEvent): DesktopPastePlan {
+export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOptions): DesktopPastePlan {
   const rawText = event.text ?? '';
   const validUris = (event.uris ?? []).filter((uri): uri is string => typeof uri === 'string' && uri.trim().length > 0);
   const rawFiles = event.files ?? [];
@@ -225,6 +239,7 @@ export function planDesktopPaste(event: PasteEvent): DesktopPastePlan {
 
   const attachFiles: File[] = [];
   const attachedFileNames = new Set<string>();
+  const attachedUris = new Set<string>();
   let hasAttachedRasterImageBytes = false;
 
   for (const file of rawFiles) {
@@ -259,6 +274,23 @@ export function planDesktopPaste(event: PasteEvent): DesktopPastePlan {
       continue;
     }
 
+    // Remote targets cannot read local file paths; keep substantive clipboard bytes for upload.
+    if (options?.remote) {
+      if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
+        if (attachFiles.length < MAX_PASTED_FILES) {
+          attachFiles.push(file);
+          const base = normalizeNameKey(file.name);
+          if (base) attachedFileNames.add(base);
+          if (matchedUri) attachedUris.add(matchedUri);
+          continue;
+        }
+      } else {
+        hasUnmatchedTooLarge = true;
+        if (matchedUri) attachedUris.add(matchedUri);
+        continue;
+      }
+    }
+
     // Non-raster file bytes: prefer the local file path whenever a URI is available.
     if (matchedUri) {
       forcedPathUris.add(matchedUri);
@@ -282,6 +314,9 @@ export function planDesktopPaste(event: PasteEvent): DesktopPastePlan {
   const candidateImageUris: string[] = [];
 
   for (const uri of validUris) {
+    if (attachedUris.has(uri)) {
+      continue;
+    }
     const base = basenameFromUri(uri);
     // Matches Electron ChatInput precedence: when clipboard already provides raster image bytes,
     // drop redundant accompanying image file URIs (e.g. Raycast/Windows CF_DIB + CF_HDROP)

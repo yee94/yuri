@@ -530,9 +530,11 @@ describe('notifications', () => {
     }
 
     const healed = await harness({ config: { dataDir }, notifications: { loadSession } });
+    healed.notifications.unread.backfillScheduledTasks(() => new Map([['root', '["p1","t1"]']]));
+    healed.notifications.unread.backfillScheduledTasks(() => { throw new Error('already migrated'); });
     const snapshot = (await (await healed.call('/api/yuri/session-unread')).json()) as any;
     expect(snapshot.revision).toBe(11369);
-    expect(snapshot.sessions.root).toMatchObject({ unreadCount: 1, revision: 11369, directory: '/repo' });
+    expect(snapshot.sessions.root).toMatchObject({ unreadCount: 1, revision: 11369, directory: '/repo', scheduledTaskKey: '["p1","t1"]' });
 
     const next = (await (
       await healed.call('/api/yuri/session-unread/root', {
@@ -630,6 +632,7 @@ describe('notifications', () => {
       await h.publish({ type: 'session.execution.succeeded', properties: { sessionID } });
     }
     await vi.waitFor(() => expect(delivered).toEqual([notifyOnCompletion ? 'root' : 'task']));
+    await vi.waitFor(() => expect(h.notifications.unread.snapshot().sessions.task).toMatchObject({ unreadCount: 1, scheduledTaskKey: '["","t1"]' }));
   });
 
   it('filters legacy scheduled failures but still asks for permission', async () => {
@@ -643,6 +646,7 @@ describe('notifications', () => {
       await h.publish({ type, properties: { sessionID: 'legacy', id: 'request' } });
     }
     await vi.waitFor(() => expect(delivered).toEqual(['permission']));
+    expect(h.notifications.unread.snapshot().sessions.legacy?.scheduledTaskKey).toBe('legacy');
   });
 
   it('applies the scheduled switch to assistant task results and the master switch to both', async () => {

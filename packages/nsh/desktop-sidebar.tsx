@@ -1586,6 +1586,7 @@ export function DesktopSidebar(props: {
   const collapsedProjectFlags = createSyncedKeySet();
   const runStartTimes = createKeyValueMap<number>();
   const localUnreadSessionIds = signal<ReadonlySet<string>>(EMPTY_ID_SET);
+  const hasUnreadSchedules = signal(false);
   const observedRunStarts = new Map<string, number>();
   const dirBranches = createKeyValueMap<string | null>();
   const dirBranchProbes = createDesktopDirBranchProbeQueue({
@@ -1716,6 +1717,7 @@ export function DesktopSidebar(props: {
     const att = attentionStore();
     if (!scopeKey) {
       localUnreadSessionIds.set(EMPTY_ID_SET);
+      hasUnreadSchedules.set(false);
       setSidebar({
         blockingByDirectory: {},
         foldersPayload: EMPTY_FOLDERS_PAYLOAD,
@@ -1728,6 +1730,7 @@ export function DesktopSidebar(props: {
     const syncAttentionSnapshot = () => {
       const snap = att.snapshot(scopeKey);
       localUnreadSessionIds.set(new Set(Object.keys(snap.unseenBySession)));
+      hasUnreadSchedules.set(!!snap.scheduledBySession && Object.keys(snap.scheduledBySession).length > 0);
       setSidebar('blockingByDirectory', snap.blockingByDirectory);
     };
     syncAttentionSnapshot();
@@ -4687,6 +4690,9 @@ export function DesktopSidebar(props: {
             color={desktopState.activeMainTab() === 'schedule' ? p().foreground : p().mutedForeground}
           />
           <Text style={navLabelStyle()}>{t('sessions.sidebar.header.actions.scheduledTasks')}</Text>
+          <If when={hasUnreadSchedules()}>
+            <View testID="desktop-nav-schedules-unread" accessibilityLabel={t('sessions.sidebar.session.status.unread')} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: p().sessionUnread }} />
+          </If>
         </Button>
 
         <If when={app.botsEnabled() || app.bots().length > 0}>

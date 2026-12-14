@@ -526,6 +526,32 @@ pub(crate) async fn perform_http_raw(
     .map_err(|e| format!("join_error: {e}"))?
 }
 
+fn extract_relay_request_headers(input: &Value) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    if let Some(content_type) = input["contentType"].as_str()
+        && !content_type.is_empty()
+        && !content_type.chars().any(|c| c.is_control())
+    {
+        headers.insert("content-type".into(), content_type.to_owned());
+    }
+    if let Some(extra) = input.get("headers").and_then(Value::as_object) {
+        for key in [
+            "x-yuri-mime",
+            "x-yuri-content-length",
+            "x-yuri-sha256",
+            "x-yuri-filename",
+        ] {
+            if let Some(value) = extra.get(key).and_then(Value::as_str)
+                && !value.is_empty()
+                && !value.chars().any(|c| c.is_control())
+            {
+                headers.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+    headers
+}
+
 pub(crate) async fn relay_host_request(
     connection: &SavedConnection,
     tunnel: RelayTunnel,
@@ -540,10 +566,7 @@ pub(crate) async fn relay_host_request(
         return Err(invalid());
     }
     let body = input["body"].as_str().map(|s| STANDARD.decode(s)).transpose().map_err(|_| invalid())?;
-    let mut headers = HashMap::new();
-    if let Some(content_type) = input["contentType"].as_str() {
-        headers.insert("content-type".into(), content_type.to_owned());
-    }
+    let headers = extract_relay_request_headers(input);
     let timeout = if verb == "GET" { 15 } else { 300 };
     let (status, content_type, bytes) = perform_http_bytes(
         connection, Some(tunnel), path, verb, body, headers, timeout,
@@ -2539,22 +2562,44 @@ pub fn register(
                                 guess_mime(&entry.path).to_owned()
                             }
                         });
+                    let remote_target = args.get("remoteTarget").filter(|v| !v.is_null());
+                    let remote_host_id = remote_target
+                        .and_then(|v| v.get("hostId"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     let (bytes, name, mime) = match tokio::task::spawn_blocking(move || {
-                        let meta = std::fs::metadata(&read_path).map_err(|_| "attachment_read_failed")?;
-                        if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
-                            return Err("attachment_too_large");
+                        let meta = std::fs::metadata(&read_path).map_err(|e| {
+                            ("attachment_read_failed", format!("metadata:{:?}", e.kind()))
+                        })?;
+                        if meta.len() == 0 {
+                            return Err(("attachment_empty", "empty_file".to_owned()));
                         }
-                        let raw_bytes = std::fs::read(&read_path).map_err(|_| "attachment_read_failed")?;
+                        if meta.len() > RESOURCE_BINARY_LIMIT as u64 {
+                            return Err(("attachment_too_large", format!("size:{}", meta.len())));
+                        }
+                        let raw_bytes = std::fs::read(&read_path).map_err(|e| {
+                            ("attachment_read_failed", format!("read:{:?}", e.kind()))
+                        })?;
                         Ok(transcode_heic_to_jpeg_if_needed(&read_path, raw_bytes, raw_name, raw_mime))
                     })
                     .await
                     {
                         Ok(Ok(tuple)) => tuple,
-                        Ok(Err(e)) => {
-                            call.reject(e);
+                        Ok(Err((code, detail))) => {
+                            eprintln!(
+                                "[attachments] uploadStagedAttachment local read failed: code={code} detail={detail} remote={} host_id={}",
+                                remote_target.is_some(),
+                                remote_host_id.as_deref().unwrap_or(&conn.id),
+                            );
+                            call.reject(code);
                             return;
                         }
-                        Err(_) => {
+                        Err(e) => {
+                            eprintln!(
+                                "[attachments] uploadStagedAttachment read task failed: err={e} remote={} host_id={}",
+                                remote_target.is_some(),
+                                remote_host_id.as_deref().unwrap_or(&conn.id),
+                            );
                             call.reject("attachment_read_failed");
                             return;
                         }
@@ -2564,17 +2609,36 @@ pub fn register(
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(random_uuid);
-                    if bytes.is_empty() || bytes.len() > RESOURCE_BINARY_LIMIT {
+                    if bytes.is_empty() {
+                        eprintln!(
+                            "[attachments] uploadStagedAttachment empty bytes after transcode: remote={} host_id={}",
+                            remote_target.is_some(),
+                            remote_host_id.as_deref().unwrap_or(&conn.id),
+                        );
+                        call.reject("attachment_empty");
+                        return;
+                    }
+                    if bytes.len() > RESOURCE_BINARY_LIMIT {
+                        eprintln!(
+                            "[attachments] uploadStagedAttachment too large after transcode: size={} remote={} host_id={}",
+                            bytes.len(),
+                            remote_target.is_some(),
+                            remote_host_id.as_deref().unwrap_or(&conn.id),
+                        );
                         call.reject("attachment_too_large");
                         return;
                     }
                     let size = bytes.len();
                     let digest = sha256_hex(&bytes);
                     let mut extra = HashMap::new();
-                    let upload_path = if let Some(remote_target) = args.get("remoteTarget").filter(|v| !v.is_null()) {
+                    let upload_path = if let Some(remote_target) = remote_target {
                         let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
                             Ok(pair) => pair,
                             Err(e) => {
+                                eprintln!(
+                                    "[attachments] uploadStagedAttachment invalid remoteTarget: code={e} host_id={}",
+                                    remote_host_id.as_deref().unwrap_or(&conn.id),
+                                );
                                 call.reject(e);
                                 return;
                             }
@@ -2607,7 +2671,14 @@ pub fn register(
                             let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
                             let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
                             if !ok || resp_sha != digest || resp_size != size {
-                                call.reject("attachment_upload_failed");
+                                eprintln!(
+                                    "[attachments] uploadStagedAttachment verification failed: status={status} ok={ok} sha_match={} size_match={} remote={} host_id={}",
+                                    resp_sha == digest,
+                                    resp_size == size,
+                                    remote_target.is_some(),
+                                    remote_host_id.as_deref().unwrap_or(&conn.id),
+                                );
+                                call.reject("attachment_upload_failed:verify");
                                 return;
                             }
                             match file_uri_from_host_path(host_path) {
@@ -2617,10 +2688,42 @@ pub fn register(
                                     "mime": mime,
                                     "size": size,
                                 })),
-                                Err(e) => call.reject(e),
+                                Err(e) => {
+                                    eprintln!(
+                                        "[attachments] uploadStagedAttachment invalid host path: code={e} remote={} host_id={}",
+                                        remote_target.is_some(),
+                                        remote_host_id.as_deref().unwrap_or(&conn.id),
+                                    );
+                                    call.reject(e);
+                                }
                             }
                         }
-                        _ => call.reject("attachment_upload_failed"),
+                        Ok((status, ct, resp_bytes)) => {
+                            let decoded = decode_response_body(&ct, &resp_bytes);
+                            let remote_code = decoded
+                                .get("code")
+                                .or_else(|| decoded.get("error"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            eprintln!(
+                                "[attachments] uploadStagedAttachment http failed: status={status} remote_code={remote_code} remote={} host_id={}",
+                                remote_target.is_some(),
+                                remote_host_id.as_deref().unwrap_or(&conn.id),
+                            );
+                            if status == 413 || remote_code == "attachment_too_large" {
+                                call.reject("attachment_too_large");
+                            } else {
+                                call.reject(format!("attachment_upload_failed:HTTP {status}"));
+                            }
+                        }
+                        Err(e) => {
+                            eprintln!(
+                                "[attachments] uploadStagedAttachment transport failed: err={e} remote={} host_id={}",
+                                remote_target.is_some(),
+                                remote_host_id.as_deref().unwrap_or(&conn.id),
+                            );
+                            call.reject("attachment_upload_failed:network");
+                        }
                     }
                 }
             },
@@ -5324,5 +5427,41 @@ mod tests {
         assert!(!super::is_session_message_page_path("/api/session/ses_123/message/msg_1"));
         assert!(!super::is_session_message_page_path("/api/session//message"));
         assert!(!super::is_session_message_page_path("/api/session/ses_123"));
+    }
+
+    #[test]
+    fn relay_request_headers_allowlist_forwards_attachment_metadata_only() {
+        let headers = super::extract_relay_request_headers(&json!({
+            "contentType": "text/markdown",
+            "headers": {
+                "x-yuri-mime": "text/markdown",
+                "x-yuri-content-length": "42",
+                "x-yuri-sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "x-yuri-filename": "onboarding.md",
+                "authorization": "Bearer secret-should-drop",
+                "cookie": "yuri_ui=secret-should-drop",
+                "x-yuri-target-instance": "should-drop",
+            }
+        }));
+        assert_eq!(headers.get("content-type").map(String::as_str), Some("text/markdown"));
+        assert_eq!(headers.get("x-yuri-mime").map(String::as_str), Some("text/markdown"));
+        assert_eq!(headers.get("x-yuri-content-length").map(String::as_str), Some("42"));
+        assert_eq!(
+            headers.get("x-yuri-sha256").map(String::as_str),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(headers.get("x-yuri-filename").map(String::as_str), Some("onboarding.md"));
+        assert!(!headers.contains_key("authorization"));
+        assert!(!headers.contains_key("cookie"));
+        assert!(!headers.contains_key("x-yuri-target-instance"));
+
+        let sanitized = super::extract_relay_request_headers(&json!({
+            "contentType": "text/plain\r\nX-Injected: 1",
+            "headers": {
+                "x-yuri-filename": "bad\nname.md",
+                "x-yuri-sha256": ""
+            }
+        }));
+        assert!(sanitized.is_empty());
     }
 }

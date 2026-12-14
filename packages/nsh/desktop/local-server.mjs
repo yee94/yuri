@@ -551,10 +551,16 @@ export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rp
           const url = new URL(request.url);
           if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
           const body = request.body ? Buffer.from(await request.arrayBuffer()).toString('base64') : null;
+          const headers = {};
+          for (const name of ['x-yuri-mime', 'x-yuri-content-length', 'x-yuri-sha256', 'x-yuri-filename']) {
+            const value = request.headers.get(name);
+            if (value) headers[name] = value;
+          }
           request.signal.throwIfAborted();
           const result = await rpc.call('relayRequest', {
             hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search,
             verb: request.method, contentType: request.headers.get('content-type'), body,
+            ...(Object.keys(headers).length ? { headers } : {}),
           }, request.method === 'GET' ? 15_000 : 300_000);
           request.signal.throwIfAborted();
           return new Response(result.body ? Buffer.from(result.body, 'base64') : null, {

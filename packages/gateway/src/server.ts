@@ -1893,6 +1893,7 @@ export async function startGatewayServer(
 
   runtimeSupervisorRef = services.supervisor;
   assistantsServicesRef = services.assistants;
+  services.notifications.unread.backfillScheduledTasks(services.assistants.scheduledTasks.sessionTaskKeys);
   pluginHostRef = services.pluginHost;
   nativeEngineRef = services.nativeEngine;
   const projectRegistry = makeProjectRegistry(() => {

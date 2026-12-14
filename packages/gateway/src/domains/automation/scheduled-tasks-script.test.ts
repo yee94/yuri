@@ -394,6 +394,7 @@ describe('scheduled script tasks', () => {
     expect(service.getRun('run_script')).toMatchObject({ status: 'error', error: 'interrupted', errorCode: 'interrupted', finishedAt: 5_000 });
     expect(service.getRun('run_adhoc')).toMatchObject({ status: 'error', error: 'interrupted' });
     expect(service.getRun('run_session')).toMatchObject({ status: 'error', error: 'interrupted', sessionId: 'ses_1' });
+    expect(service.sessionTaskKeys(['ses_1']).get('ses_1')).toBe('["p1","t_sess"]');
     expect(service.get(task.taskId, 'p1').task.state).toMatchObject({ lastStatus: 'error', lastError: 'interrupted' });
     expect(await service.recoverInterruptedScriptRuns()).toBe(0);
   });

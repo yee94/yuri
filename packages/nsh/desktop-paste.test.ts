@@ -517,11 +517,62 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
     const chatSource = readFileSync(path.join(dir, 'desktop-chat.tsx'), 'utf8');
     const newSessionSource = readFileSync(path.join(dir, 'desktop-new-session.tsx'), 'utf8');
     // Desktop chat paste/pick must not pass assistantID to upload eagerly before send.
-    expect(chatSource).toContain('await stagePastedAttachments(event, scope)');
+    expect(chatSource).toContain('await stagePastedAttachments(event, scope, undefined, plan)');
     expect(chatSource).not.toContain('stagePastedAttachments(event, scope, assistantCtx)');
     expect(chatSource).toContain('onContactPreview: stage');
     // Desktop new-session hands off staged local-attachment files to DesktopChat + state.ts instead of blocking on upload.
     expect(newSessionSource).not.toContain("native('runtime.uploadStagedAttachment'");
     expect(newSessionSource).toContain('firstSend: handoff');
+  });
+
+  it('attaches substantive non-image clipboard bytes for remote targets without forcing URI-only local files to upload', () => {
+    const mdFile = makeFakeFile('onboarding.md', 'text/markdown', new Uint8Array([35, 32, 72, 105]));
+    const withBytesAndUri = makePasteEvent({
+      files: [mdFile],
+      uris: ['file:///Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md'],
+      text: 'onboarding.md',
+    });
+
+    // Local session keeps local path reference precedence.
+    expect(planDesktopPaste(withBytesAndUri, { remote: false })).toMatchObject({
+      hasFiles: false,
+      attachFiles: [],
+      pathsToInsert: [{ path: '/Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md', isDirectory: false }],
+    });
+
+    // Remote session keeps substantive clipboard bytes for upload and drops the unreachable local URI.
+    expect(planDesktopPaste(withBytesAndUri, { remote: true })).toMatchObject({
+      hasFiles: true,
+      hasTooLarge: false,
+      attachFiles: [mdFile],
+      pathsToInsert: [],
+      candidateImageUris: [],
+    });
+
+    // URI-only non-image clipboard entries have no substantive bytes and never force disk uploads on remote targets.
+    const uriOnly = makePasteEvent({
+      uris: ['file:///Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md'],
+      text: 'onboarding.md',
+    });
+    expect(planDesktopPaste(uriOnly, { remote: true })).toMatchObject({
+      hasFiles: false,
+      attachFiles: [],
+      candidateImageUris: [],
+      pathsToInsert: [{ path: '/Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md', isDirectory: false }],
+    });
+
+    // Oversized non-image bytes on remote target report tooLarge instead of falling back to an unreadable local path.
+    const hugeMd = makeFakeFile('huge.md', 'text/markdown', new Uint8Array([1]), DESKTOP_PASTE_MAX_BYTES + 1);
+    expect(
+      planDesktopPaste(
+        makePasteEvent({ files: [hugeMd], uris: ['file:///Users/demo/huge.md'], text: 'huge.md' }),
+        { remote: true },
+      ),
+    ).toMatchObject({
+      hasFiles: false,
+      hasTooLarge: true,
+      attachFiles: [],
+      pathsToInsert: [],
+    });
   });
 });
