@@ -988,6 +988,27 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('switches from a saved light palette to the default dark palette in General settings', () => {
+    runDesktopSmoke(`
+      const key = 'desktop-appearance-v1.main.desktop-fixture-transport';
+      const restored = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos', width: 1280, height: 800, network: 'live',
+        storage: { [key]: JSON.stringify({ codeFontSize: 100, editorFontSize: 13, useSystemTheme: false,
+          themeVariant: 'light', lightThemeId: 'jetbrains-light', themeId: 'jetbrains-light' }) },
+      });
+      await restored.waitFor('id:desktop-sidebar-brand-button');
+      await restored.press('id:desktop-sidebar-brand-button');
+      await restored.waitFor('id:settings-general-theme-mode-dark');
+      const saved = () => JSON.parse(restored.storage()[key]);
+      await restored.press('id:settings-general-theme-mode-dark');
+      await restored.waitUntil(() => saved().themeVariant === 'dark');
+      expect(restored.viewStyle('id:desktop-app-root').backgroundColor).toBe('#1a1a1aff');
+      await restored.press('id:settings-general-theme-mode-system');
+      await restored.waitUntil(() => saved().useSystemTheme === true);
+      expect(saved().lightThemeId).toBe('jetbrains-light');
+    `, { platform: 'macos', localConnection: true });
+  }, 30000);
+
   test('outgoing image captions and About controls follow the window palette', () => {
     runDesktopSmoke(`
       await app.waitFor('Desktop smoke session');
@@ -1705,6 +1726,15 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.keyboard.press("m");
       await app.waitFor("id:desktop-model-picker-modal");
       await app.waitFor("id:model-search");
+      await app.keyboard.press("escape");
+      // Reopen while the previous popover is still fading out.
+      await app.keyboard.press("ctrl+x");
+      await app.keyboard.press("m");
+      await app.wait(50);
+      await app.waitFor("id:model-search");
+      await app.keyboard.press("g");
+      await app.waitUntil(() => app.value("id:model-search") === "g");
+      expect(app.value("id:desktop-composer-input")).toBe("hi");
       await app.keyboard.press("escape");
       await app.waitFor("id:desktop-model-picker-modal", { state: "gone" });
       await app.wait(220);

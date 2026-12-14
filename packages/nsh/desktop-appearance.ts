@@ -1,5 +1,5 @@
 import { colorScheme, effect, host, lifecycle, signal, Storage, untracked } from 'nsh';
-import { appearanceFromSettings, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
+import { appearanceFromSettings, nativeAppearanceModePatch, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
 import { deviceAppearance, loadDeviceAppearance } from './device-appearance';
 import { runtimeEventFrom, type Row } from './model';
 import { settingsObject } from './settings-protocol';
@@ -66,7 +66,14 @@ export function createDesktopAppearance(windowId: string) {
           remote = Object.fromEntries(behavior.map(field => [field, settings[field]]));
           showReasoningTraces.set(settings.showReasoningTraces === true);
         }
-        const next = { ...local, ...patch };
+        // Resolve both palettes inside the write queue so a previous selection
+        // cannot become the legacy themeId fallback for the opposite variant.
+        const variant = patch?.themeVariant;
+        const appearance = patch && 'useSystemTheme' in patch ? current() : null;
+        const modePatch = appearance && (variant === 'light' || variant === 'dark')
+          ? nativeAppearanceModePatch(appearance, patch?.useSystemTheme ? 'system' : variant, variant)
+          : undefined;
+        const next: Row = { ...local, ...modePatch, ...patch };
         validateLocal(next);
         const a = await appearanceFromSettings({ ...remote, ...next }, () => request('/api/config/themes'));
         if (!valid()) throw new Error('Retired desktop appearance');

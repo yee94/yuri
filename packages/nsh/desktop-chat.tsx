@@ -5357,6 +5357,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       }}
                       testID="desktop-composer-input"
                       multiline
+                      scrollbar={false}
                       submitBehavior="submit"
                       caret={!dictation.active()}
                       disabled={readOnlyPrompt()}

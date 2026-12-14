@@ -1,5 +1,5 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
-import { cleanup, Clipboard, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, untracked, View, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, Clipboard, computed, effect, keymap, List, Overlay, platform, safeArea, signal, Scroll, Text, untracked, View, type InputRef, type ListRef, type ScrollEvent, type ScrollRef, type ViewRef } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, Input } from 'nsh/base';
 import { NavPage } from './navigation-page';
@@ -45,6 +45,15 @@ function DesktopGlassSearch(props: {
   // AppKit's single-line field editor belongs to its window. Use a view-owned editor
   // so the search keeps keyboard focus when NSH moves the popover into its panel.
   const useTextView = platform.os === 'macos';
+  // Reopening during the exit transition reuses the mounted input. Native
+  // autoFocus only runs on mount, so reclaim focus on reactivation.
+  let input: InputRef | null = null;
+  let wasActive = props.autoFocus;
+  effect(() => {
+    const active = props.autoFocus;
+    if (active && !wasActive) input?.focus();
+    wasActive = active;
+  });
   return (
     <View
       style={{
@@ -61,6 +70,7 @@ function DesktopGlassSearch(props: {
       <Icon name="search" size={14} color={token('muted-foreground')} />
       <Input
         testID={props.testID}
+        ref={node => { input = node; }}
         autoFocus={props.autoFocus}
         multiline={useTextView}
         value={props.value}

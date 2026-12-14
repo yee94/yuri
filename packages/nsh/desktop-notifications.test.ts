@@ -159,7 +159,7 @@ describe('desktop-notifications unread badge scope key', () => {
     const readSettings = vi.fn(async () => settings);
     const runtime = {
       connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch, online: hoisted.signal(true),
-      attention: createProjectsAttention(), subscribeEvents: () => () => {}, captureHostRequest: () => readSettings,
+      sessions: hoisted.signal([]), attention: createProjectsAttention(), subscribeEvents: () => () => {}, captureHostRequest: () => readSettings,
     } as unknown as HostRuntimeInstance;
 
     installDesktopNotifications();
@@ -184,7 +184,7 @@ describe('desktop-notifications unread badge scope key', () => {
     let settings = Promise.resolve<object>({ notifyOnScheduledTasks: false });
     const runtime = {
       connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch: hoisted.signal(1), online,
-      attention, subscribeEvents: () => () => {}, captureHostRequest: () => () => settings,
+      sessions: hoisted.signal([{ id: 'ordinary' }, { id: 'task' }]), attention, subscribeEvents: () => () => {}, captureHostRequest: () => () => settings,
     } as unknown as HostRuntimeInstance;
     const key = JSON.stringify([1, 'local']);
     attention.activate(key);
@@ -231,7 +231,7 @@ describe('desktop-notifications unread badge scope key', () => {
     const epoch = hoisted.signal(1);
     const runtime = {
       connectionId: 'local', connection: hoisted.signal({ id: 'local' }), epoch, online: hoisted.signal(true),
-      attention, subscribeEvents: () => () => {}, captureHostRequest: () => async () => settings,
+      sessions: hoisted.signal([{ id: 'ses_3' }]), attention, subscribeEvents: () => () => {}, captureHostRequest: () => async () => settings,
     } as unknown as HostRuntimeInstance;
     const key = JSON.stringify([1, 'local']);
     attention.activate(key);
@@ -256,12 +256,14 @@ describe('desktop-notifications unread badge scope key', () => {
     const epochSig = hoisted.signal(1);
     const connSig = hoisted.signal({ id: 'local', url: 'http://127.0.0.1:3456', label: 'Local' });
     const onlineSig = hoisted.signal(false);
+    const sessions = hoisted.signal([{ id: 'ses_1' }, { id: 'ses_2' }, { id: 'ses_3', archivedAt: 1 }]);
 
     const runtime = {
       connectionId: 'local',
       connection: connSig,
       epoch: epochSig,
       online: onlineSig,
+      sessions,
       attention,
       subscribeEvents: () => () => {},
       captureHostRequest: () => async () => ({}),
@@ -277,6 +279,10 @@ describe('desktop-notifications unread badge scope key', () => {
     // Initial observation sees existing unread session under JSON.stringify([1, 'local'])
     // (installDesktopNotifications emits 0 before any host is attached, then 1 on attach)
     expect(hoisted.badges).toEqual([0, 1]);
+    attention.markSessionUnread(key1, 'missing');
+    expect(hoisted.badges).toEqual([0, 1]);
+    attention.markSessionUnread(key1, 'ses_3');
+    expect(hoisted.badges).toEqual([0, 1]);
 
     // Live unread changes propagate to Dock/Taskbar badge
     attention.markSessionUnread(key1, 'ses_2');
@@ -284,15 +290,21 @@ describe('desktop-notifications unread badge scope key', () => {
 
     attention.markSessionViewed(key1, 'ses_1');
     expect(hoisted.badges).toEqual([0, 1, 2, 1]);
+    sessions.set([{ id: 'ses_1' }, { id: 'ses_2' }, { id: 'ses_3' }]);
+    expect(hoisted.badges.at(-1)).toBe(2);
+    sessions.set([{ id: 'ses_1' }, { id: 'ses_2' }]);
+    expect(hoisted.badges.at(-1)).toBe(1);
+    attention.markSessionViewed(key1, 'ses_3');
+    sessions.set([{ id: 'ses_1' }, { id: 'ses_2' }, { id: 'ses_3' }]);
 
     // Epoch rotation re-subscribes under JSON.stringify([2, 'local'])
     const key2 = JSON.stringify([2, 'local']);
     attention.activate(key2);
     epochSig.set(2);
-    expect(hoisted.badges).toEqual([0, 1, 2, 1, 0]);
+    expect(hoisted.badges).toEqual([0, 1, 2, 1, 2, 1, 0]);
 
     attention.markSessionUnread(key2, 'ses_3');
-    expect(hoisted.badges).toEqual([0, 1, 2, 1, 0, 1]);
+    expect(hoisted.badges).toEqual([0, 1, 2, 1, 2, 1, 0, 1]);
 
     stopHost();
     disposeNotifications();

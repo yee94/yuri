@@ -30,6 +30,8 @@ interface ObservedHostEntry {
   stopEvents: () => void;
   stopAttention: (() => void) | null;
   attentionScopeKey: string;
+  badgeSessions?: ReturnType<HostRuntimeInstance['sessions']>;
+  badgeSessionIds?: ReadonlySet<string>;
 }
 
 let activeDesktopController: DesktopController | null = null;
@@ -118,8 +120,17 @@ function recomputeDesktopBadge(): void {
     if (settings?.enabled === false) continue;
     const scopeKey = attentionScopeKeyFor(entry.runtime);
     const snapshot = entry.runtime.attention.snapshot(scopeKey);
+    const sessions = untracked(entry.runtime.sessions);
+    if (entry.badgeSessions !== sessions) {
+      entry.badgeSessions = sessions;
+      const ids = new Set<string>();
+      for (const session of sessions) {
+        if (!session.parentID && !(session.archivedAt && session.archivedAt > 0)) ids.add(session.id);
+      }
+      entry.badgeSessionIds = ids;
+    }
     for (const id of Object.keys(snapshot.unseenBySession)) {
-      if (snapshot.scheduledBySession?.[id]) continue;
+      if (!entry.badgeSessionIds?.has(id) || snapshot.scheduledBySession?.[id]) continue;
       if (snapshot.unseenBySession[id] > 0) totalUnread += 1;
     }
   }
@@ -318,6 +329,12 @@ export function installDesktopNotifications(): () => void {
         if (online) void syncDesktopHostNotificationSettings(entry.runtime);
       });
     }
+    untracked(recomputeDesktopBadge);
+  });
+
+  effect(() => {
+    observedHostsVersion();
+    for (const { runtime } of observedHosts.values()) runtime.sessions();
     untracked(recomputeDesktopBadge);
   });
 
