@@ -1,20 +1,20 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.3-beta.20",
+  "version": "0.4.3-beta.21",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.3-beta.20"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.3-beta.21"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     }
   },
   "package": {
-    "version": "0.4.3-beta.20",
-    "build": 1215,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/42/bundles/yuri-nsh-beta-1215.nshpkg",
-    "sha256": "460535d975b1766f0df0b5387845b144f84f0c2bad095a992078e594b7a30073",
-    "size": 23485301,
+    "version": "0.4.3-beta.21",
+    "build": 1216,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/42/bundles/yuri-nsh-beta-1216.nshpkg",
+    "sha256": "86573595b170bd8b3fa5f3f43d06ab0957dd3580e033ea56ca5c51b488dfd02e",
+    "size": 23487252,
     "minRuntime": "0.9.0"
   }
 }
