@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeDesktopSessionHoverOffset,
+  DESKTOP_SIDEBAR_ROW_HORIZONTAL_INSET,
   redactDesktopHostLabel,
   resolveDesktopHostLabel,
   resolveDesktopSessionHoverModel,
@@ -196,5 +198,51 @@ describe('desktop-session-hover-core', () => {
     expect(remote.pathLines).toEqual(['/srv/app', '/srv/shared']);
     expect(remote.branchDisplay).toBe('release/1.0');
     expect(remote.model).toEqual({ providerID: 'openai', id: 'gpt-5.4', label: 'GPT-5.4' });
+  });
+
+  it('computes zoom-aware hover card offsets for patched and unpatched desktop hosts', () => {
+    const sidebarWidth = 260;
+    const rowWidth = sidebarWidth - DESKTOP_SIDEBAR_ROW_HORIZONTAL_INSET;
+
+    // 100% zoom: both patched and unpatched hosts use the same clearance past the sidebar border.
+    expect(computeDesktopSessionHoverOffset({ zoomFactor: 1, sidebarWidth, scaledOverlayAnchors: true })).toBe(14);
+    expect(computeDesktopSessionHoverOffset({ zoomFactor: 1, sidebarWidth, scaledOverlayAnchors: false })).toBe(14);
+
+    // 120% zoom: patched hosts already scale trigger width in nsh-core; unpatched hosts compensate for rowWidth * (z - 1).
+    const patchedZoomIn = computeDesktopSessionHoverOffset({
+      zoomFactor: 1.2,
+      sidebarWidth,
+      scaledOverlayAnchors: true,
+    });
+    const unpatchedZoomIn = computeDesktopSessionHoverOffset({
+      zoomFactor: 1.2,
+      sidebarWidth,
+      scaledOverlayAnchors: false,
+    });
+    expect(patchedZoomIn).toBe(17);
+    expect(unpatchedZoomIn).toBe(Math.round(rowWidth * 0.2 + 14 * 1.2));
+    // Verify both land at the same root-view x (within 1pt rounding).
+    const localX = 18;
+    const patchedX = localX * 1.2 + rowWidth * 1.2 + patchedZoomIn;
+    const unpatchedX = localX * 1.2 + rowWidth + unpatchedZoomIn;
+    expect(Math.abs(patchedX - unpatchedX)).toBeLessThanOrEqual(1);
+    expect(patchedX).toBeGreaterThan((sidebarWidth - 10) * 1.2);
+
+    // 80% zoom: unpatched hosts use negative compensation to cancel the oversized unscaled trigger width.
+    const patchedZoomOut = computeDesktopSessionHoverOffset({
+      zoomFactor: 0.8,
+      sidebarWidth,
+      scaledOverlayAnchors: true,
+    });
+    const unpatchedZoomOut = computeDesktopSessionHoverOffset({
+      zoomFactor: 0.8,
+      sidebarWidth,
+      scaledOverlayAnchors: false,
+    });
+    expect(patchedZoomOut).toBe(11);
+    const patchedOutX = localX * 0.8 + rowWidth * 0.8 + patchedZoomOut;
+    const unpatchedOutX = localX * 0.8 + rowWidth + unpatchedZoomOut;
+    expect(Math.abs(patchedOutX - unpatchedOutX)).toBeLessThanOrEqual(1);
+    expect(patchedOutX).toBeGreaterThan((sidebarWidth - 10) * 0.8);
   });
 });

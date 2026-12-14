@@ -180,7 +180,11 @@ import {
 import { cachedCatalogFor } from './desktop-model-catalog';
 import { nativeUserCopyText } from './transcript-body-model';
 import { resolveDesktopSessionHoverModel, type DesktopSessionHoverModel } from './desktop-session-hover-core';
-import { createSessionHoverCardController, DesktopSessionHoverCard } from './desktop-session-hover';
+import {
+  createSessionHoverCardController,
+  DesktopSessionHoverCard,
+  dismissActiveSessionHoverCard,
+} from './desktop-session-hover';
 import { createSettingsClientUpdate, hasClientUpdateOffer } from './settings-client-update';
 
 type MenuIconName = keyof typeof iconSpriteData;
@@ -2843,6 +2847,12 @@ export function DesktopSidebar(props: {
     });
   });
 
+  effect(() => {
+    desktopState.zoomFactor();
+    desktopState.sidebarView();
+    untracked(dismissActiveSessionHoverCard);
+  });
+
   cleanup(() => {
     flushPendingSessionOrderWrites();
     if (pendingScrollRowRaf !== undefined) {
@@ -4929,8 +4939,16 @@ export function DesktopSidebar(props: {
         }}
         scrollable={!sidebarDrag.dragging()}
         scrollEventThrottle={16}
-        onScroll={sidebarDrag.onScroll}
-        onScrollDragStart={sidebarDrag.onScrollDragStart}
+        onScroll={e => {
+          if (Math.abs(Math.max(0, e.offset.y) - sidebarDrag.scrollOffset()) > 0.5) {
+            dismissActiveSessionHoverCard();
+          }
+          sidebarDrag.onScroll(e);
+        }}
+        onScrollDragStart={() => {
+          dismissActiveSessionHoverCard();
+          sidebarDrag.onScrollDragStart();
+        }}
         onTouchStartCapture={sidebarDrag.onListTouchStartCapture}
         style={{ flex: 1, width: '100%' }}
         contentStyle={{ paddingHorizontal: 10, paddingBottom: 8 }}
@@ -5178,7 +5196,11 @@ export function DesktopSidebar(props: {
               contentStyle={{ paddingBottom: 4 }}
               scrollEventThrottle={16}
               onScroll={e => {
-                settledScrollOffset = Math.max(0, e.offset.y);
+                const next = Math.max(0, e.offset.y);
+                if (Math.abs(next - settledScrollOffset) > 0.5) {
+                  dismissActiveSessionHoverCard();
+                }
+                settledScrollOffset = next;
               }}
               estimatedItemSize={DESKTOP_SETTLED_ROW_STEP}
               each={settledListMotion.entries()}

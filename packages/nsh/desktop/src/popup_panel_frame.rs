@@ -306,3 +306,103 @@ pub use macos::install;
 
 #[cfg(not(target_os = "macos"))]
 pub fn install() {}
+
+#[cfg(all(test, yuri_scaled_overlay_anchors))]
+mod overlay_anchor_zoom_tests {
+    use nsh_core::geometry::{Points, Size, point, px};
+    use nsh_core::overlay::{Align, OverlayAnchor, Placement};
+    use nsh_core::{ApproxTextEngine, Core, Op, OverlayProp, Prop, ROOT_ID, Style, StylePatch, StyleValue, Tag};
+
+    fn style_op(id: u32, pairs: &[(&str, StyleValue<'_>)]) -> Op {
+        let mut style = Box::<Style>::default();
+        let mut patch = StylePatch::default();
+        for &(k, v) in pairs {
+            patch.set(&mut style, k, v).unwrap();
+        }
+        Op::SetStyle { id, style, patch }
+    }
+
+    #[test]
+    fn anchored_overlays_scale_trigger_bounds_under_scroll_zoom() {
+        let mut c = Core::new(
+            ApproxTextEngine,
+            Size::new(Points(1280.0), Points(800.0)),
+        );
+        let n = StyleValue::Number;
+        for (id, tag, parent, style) in [
+            (2, Tag::Scroll, ROOT_ID, &[("width", n(1280.0)), ("height", n(800.0))][..]),
+            (5, Tag::View, 2, &[("marginLeft", n(10.0)), ("width", n(240.0)), ("height", n(200.0))][..]),
+            (
+                3,
+                Tag::View,
+                5,
+                &[
+                    ("marginTop", n(40.0)),
+                    ("marginLeft", n(10.0)),
+                    ("width", n(200.0)),
+                    ("height", n(50.0)),
+                    ("paddingLeft", n(8.0)),
+                    ("paddingRight", n(8.0)),
+                ][..],
+            ),
+            (4, Tag::View, 3, &[("width", n(184.0)), ("height", n(30.0))][..]),
+            (6, Tag::Overlay, 3, &[("width", n(280.0)), ("height", n(160.0))][..]),
+            (7, Tag::Overlay, 3, &[("width", n(280.0)), ("height", n(160.0))][..]),
+            (8, Tag::Overlay, 3, &[("width", n(280.0)), ("height", n(160.0))][..]),
+        ] {
+            c.apply(Op::Create { id, tag }).unwrap();
+            c.apply(style_op(id, style)).unwrap();
+            c.apply(Op::Insert {
+                parent,
+                child: id,
+                before: None,
+            })
+            .unwrap();
+        }
+        for (id, anchor) in [
+            (6, OverlayAnchor::Node(3)),
+            (7, OverlayAnchor::Content(3)),
+            (8, OverlayAnchor::Beside { node: 3, edges: 5 }),
+        ] {
+            c.apply(Op::SetProp {
+                id,
+                prop: Prop::Overlay(OverlayProp::Anchor(anchor)),
+            })
+            .unwrap();
+            c.apply(Op::SetProp {
+                id,
+                prop: Prop::Overlay(OverlayProp::Placement(Placement::Right)),
+            })
+            .unwrap();
+            c.apply(Op::SetProp {
+                id,
+                prop: Prop::Overlay(OverlayProp::Align(Align::Start)),
+            })
+            .unwrap();
+            c.apply(Op::SetProp {
+                id,
+                prop: Prop::Overlay(OverlayProp::Offset(px(8.0))),
+            })
+            .unwrap();
+        }
+        let _ = c.commit();
+        // Unzoomed baseline: trigger x=20..220 (edges x=10..250).
+        assert_eq!(c.measure(6).unwrap().page, point(px(228.0), px(40.0)));
+        assert_eq!(c.measure(7).unwrap().page, point(px(228.0), px(40.0)));
+        assert_eq!(c.measure(8).unwrap().page, point(px(258.0), px(40.0)));
+
+        // Zoom in 1.2x: trigger visual x=24..264, y=48 (edges x=12..300).
+        c.set_zoom(2, 1.2);
+        let _ = c.commit();
+        assert_eq!(c.measure(6).unwrap().page, point(px(272.0), px(48.0)));
+        assert_eq!(c.measure(7).unwrap().page, point(px(272.0), px(48.0)));
+        assert_eq!(c.measure(8).unwrap().page, point(px(308.0), px(48.0)));
+
+        // Zoom out 0.8x: trigger visual x=16..176, y=32 (edges x=8..200).
+        c.set_zoom(2, 0.8);
+        let _ = c.commit();
+        assert_eq!(c.measure(6).unwrap().page, point(px(184.0), px(32.0)));
+        assert_eq!(c.measure(7).unwrap().page, point(px(184.0), px(32.0)));
+        assert_eq!(c.measure(8).unwrap().page, point(px(208.0), px(32.0)));
+    }
+}

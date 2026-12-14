@@ -146,6 +146,10 @@ fn main() -> ExitCode {
         JsonValue::Bool(platform::YURI_IN_WINDOW_OVERLAYS),
     );
     params.insert("devMode".into(), JsonValue::Bool(is_dev));
+    params.insert(
+        "scaledOverlayAnchors".into(),
+        JsonValue::Bool(cfg!(yuri_scaled_overlay_anchors)),
+    );
     params.insert("draftStorage".into(), JsonValue::Bool(true));
     params.insert("openCodeInstaller".into(), JsonValue::Bool(true));
     params.insert(

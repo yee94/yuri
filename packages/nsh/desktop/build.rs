@@ -33,6 +33,11 @@ fn embed_windows_icon() {
 }
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(yuri_scaled_overlay_anchors)");
+    println!("cargo:rerun-if-env-changed=YURI_SCALED_OVERLAY_ANCHORS");
+    if env::var("YURI_SCALED_OVERLAY_ANCHORS").as_deref() == Ok("1") {
+        println!("cargo::rustc-cfg=yuri_scaled_overlay_anchors");
+    }
     println!("cargo::rustc-check-cfg=cfg(yuri_terminal_cell_press)");
     println!("cargo:rerun-if-env-changed=YURI_TERMINAL_CELL_PRESS");
     if env::var("YURI_TERMINAL_CELL_PRESS").as_deref() == Ok("1") {

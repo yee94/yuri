@@ -2699,6 +2699,79 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('zoomed sidebar hover detail card never overlaps session rows or blocks clicking adjacent sessions', () => {
+    runDesktopSmoke(`
+      const zoomed = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos',
+        width: 1280,
+        height: 800,
+        network: 'live',
+        storage: {
+          'yuri.nsh.desktop.layout.v1': JSON.stringify({
+            sidebarWidth: 260,
+            sidebarView: 'tasks',
+            zoomFactor: 1.2,
+          }),
+        },
+      });
+      await zoomed.waitFor("id:desktop-sidebar");
+      await zoomed.waitFor("id:desktop-session-row-ses_desk_1");
+      await zoomed.waitFor("id:desktop-session-row-ses_desk_run");
+
+      await zoomed.hover("id:desktop-session-row-ses_desk_1");
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_1");
+
+      const sidebar = zoomed.layout("id:desktop-sidebar");
+      const row1 = zoomed.layout("id:desktop-session-row-ses_desk_1");
+      const row2 = zoomed.layout("id:desktop-session-row-ses_desk_run");
+      const card = zoomed.layout("id:desktop-session-hover-details-ses_desk_1");
+      const row1VisualRight = row1.x + row1.width * 1.2;
+      const sidebarGlassRight = (sidebar.width - 10) * 1.2;
+      const cardOuterLeft = card.x - 12;
+      expect(cardOuterLeft).toBeGreaterThanOrEqual(row1VisualRight);
+      expect(cardOuterLeft).toBeGreaterThanOrEqual(sidebarGlassRight);
+
+      // Clicking the right side of the adjacent row below while the hover card is open
+      // must hit the session row directly (never occluded by the hover card) and dismiss the card.
+      const row2RightX = row2.x + row2.width * 1.2 - 12;
+      expect(row2RightX).toBeLessThan(cardOuterLeft);
+      await zoomed.press("id:desktop-session-row-ses_desk_run", {
+        position: { x: Math.max(4, row2.width - 8), y: Math.max(2, row2.height / 2) },
+      });
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_1", { state: "gone" });
+
+      // Scrolling the sidebar list immediately dismisses an open hover detail card.
+      await zoomed.hover("id:desktop-session-row-ses_desk_run");
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_run");
+      await zoomed.scroll("id:desktop-sidebar-list", 80);
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_run", { state: "gone" });
+
+      // Zoomed out (80%) also keeps the hover card cleanly outside the sidebar border without a huge gap.
+      const zoomedOut = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos',
+        width: 1280,
+        height: 800,
+        network: 'live',
+        storage: {
+          'yuri.nsh.desktop.layout.v1': JSON.stringify({
+            sidebarWidth: 260,
+            sidebarView: 'tasks',
+            zoomFactor: 0.8,
+          }),
+        },
+      });
+      await zoomedOut.waitFor("id:desktop-session-row-ses_desk_1");
+      await zoomedOut.hover("id:desktop-session-row-ses_desk_1");
+      await zoomedOut.waitFor("id:desktop-session-hover-details-ses_desk_1");
+      const outSidebar = zoomedOut.layout("id:desktop-sidebar");
+      const outCard = zoomedOut.layout("id:desktop-session-hover-details-ses_desk_1");
+      const outGlassRight = (outSidebar.width - 10) * 0.8;
+      const outCardOuterLeft = outCard.x - 12;
+      expect(outCardOuterLeft).toBeGreaterThanOrEqual(outGlassRight);
+      expect(outCardOuterLeft - outGlassRight).toBeLessThan(20);
+    `, { platform: 'macos', extraSessionCount: 18 });
+  }, 60_000);
+
   test('shows inline Git changes at Windows scaled desktop widths and switches to a popover on narrow windows', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
