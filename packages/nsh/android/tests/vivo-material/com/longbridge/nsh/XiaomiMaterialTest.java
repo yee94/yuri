@@ -60,7 +60,79 @@ public final class XiaomiMaterialTest {
         header();
         for (int interval : new int[] { 8, 11, 16 }) slider(interval);
         sliderClassic();
+        menuMorph();
         System.out.println(Build.BRAND + " material checks passed (" + checks + " checks)");
+    }
+
+    private static void menuMorph() {
+        system(null, null, null, null);
+        GlassMenuMorph.resetForTesting();
+        Box root = new Box();
+        root.width = 1080; root.height = 2400; root.attached = true;
+        check(AndroidGlass.supportsMenuMorph(AndroidGlass.Provider.HYPER_OS, root), "HyperOS supports native menu morph");
+        check(!AndroidGlass.supportsMenuMorph(AndroidGlass.Provider.ORIGIN_OS, root), "OriginOS menu morph stays isolated on Xiaomi");
+
+        // Static Bionics menu glass uses richer blur (20/48 dp -> 40/96 px at density 2) and never passes window blur.
+        View staticMenu = view(360, 240);
+        check(XiaomiMaterial.applyMenu(staticMenu, true, 48f), "HyperOS Bionics applyMenu succeeds");
+        check(staticMenu.calls.contains("blur:40,96") && staticMenu.calls.contains("size:360.0,240.0")
+                && !staticMenu.calls.contains("window:true") && noVivo(staticMenu.calls),
+                "HyperOS menu uses richer blur and stays isolated: " + staticMenu.calls);
+
+        // In-place HyperOS Bionics spring expansion directly on popup View with live 42-slot optical pulse.
+        Box button = new Box();
+        button.layout(952, 120, 1040, 208);
+        button.windowX = 952; button.windowY = 120;
+        root.addView(button, 0);
+
+        Box popup = new Box();
+        popup.layout(620, 120, 1040, 560);
+        popup.setAnchor(button, 952, 120, 88, 88);
+        root.addView(popup, 1);
+
+        Decor menuDecor = new Decor();
+        menuDecor.radii = new float[] { 48, 48, 48, 48 };
+        Choreographer frames = Choreographer.getInstance();
+        AndroidGlass.update(popup, menuDecor, true, 0xff161616, 18); // bit 1 + bit 4 (menu)
+        check(menuDecor.androidGlass.active && !menuDecor.androidGlass.suppressesFill() && !menuDecor.androidGlass.suppressesBorder(),
+                "HyperOS menu binds Bionics immediately and keeps 50% theme tint");
+        check(root.children.size() == 2 && popup.calls.contains("blur:40,96") && noVivo(popup.calls),
+                "in-place HyperOS morph adds no unmanaged View to root");
+        check(popup.sx < 1f && popup.sy < 1f && frames.pending != null, "open spring starts scaled on popup itself");
+
+        frames.step(100);
+        frames.step(200);
+        check(popup.glassWrites >= 2 && popup.optics[32] > 3.2f && popup.opacity > 0f && button.opacity == 0f,
+                "mid-open pulses Bionics refraction, reveals popup, and hides covered button");
+        frames.step(400);
+        check(popup.opacity == 1f && popup.sx == 1f && popup.sy == 1f && near(popup.optics[32], 3.2f)
+                && button.opacity == 0f && frames.pending == null,
+                "settle restores resting Bionics refraction, keeps covered button hidden, and sleeps");
+
+        // Detaching popup restores covered trigger immediately and clears material.
+        root.removeView(popup);
+        popup.attach.onViewDetachedFromWindow(popup);
+        check(button.opacity == 1f && root.children.size() == 1 && endsWith(popup.calls, CLEAR) && frames.pending == null,
+                "dismiss restores covered trigger and clears HyperOS material with zero stale Views");
+
+        // Classic blur HyperOS (material_style == 0) expands in-place with zero setMiGlass calls.
+        system(null, null, 0, null);
+        Box classicPopup = new Box();
+        classicPopup.layout(620, 120, 1040, 480);
+        classicPopup.setAnchor(button, 952, 120, 88, 88);
+        root.addView(classicPopup, 1);
+        Decor classicDecor = new Decor();
+        classicDecor.radii = new float[] { 48, 48, 48, 48 };
+        AndroidGlass.update(classicPopup, classicDecor, true, 0xff161616, 18);
+        check(classicDecor.androidGlass.active && classicPopup.glassWrites == 0 && classicPopup.calls.contains("radius:72"),
+                "classic mode binds stronger Gaussian blur without setMiGlass");
+        frames.step(2000);
+        frames.step(2140);
+        check(classicPopup.glassWrites == 0 && classicPopup.sx > 0.42f, "classic frames expand smoothly without calling setMiGlass");
+        GlassMenuMorph.abortActive();
+        check(button.opacity == 1f && root.children.size() == 2 && frames.pending == null, "abort restores trigger and sleeps");
+        root.removeView(classicPopup);
+        system(null, null, null, null);
     }
 
     private static void isolation() {
@@ -79,6 +151,7 @@ public final class XiaomiMaterialTest {
         check(!HyperHeader.supported() && !HyperSlider.supported(v) && !HyperSlider.supported(null)
                 && !XiaomiMaterial.hasBlurApi() && !XiaomiMaterial.hasGlassApi(), "no vendor API bound");
         check(!AndroidGlass.supportsHeaderBlur(AndroidGlass.Provider.HYPER_OS) && !AndroidGlass.supportsSlider(AndroidGlass.Provider.HYPER_OS, v)
+                && !AndroidGlass.supportsMenuMorph(AndroidGlass.Provider.HYPER_OS, v)
                 && AndroidGlass.createSlider(AndroidGlass.Provider.HYPER_OS, v, false) == null, "provider flags are false");
         XiaomiMaterial.clear(v);
         check(v.calls.isEmpty(), "clear is a no-op");

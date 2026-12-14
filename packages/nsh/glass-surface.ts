@@ -79,6 +79,7 @@ export function androidFloatingSurface(fill?: string): ViewStyle {
 }
 
 export const androidGlassMotion = () => platform.os === 'android' && androidGlass() && host.params?.glassMotion === true && !reduceMotion();
+export const androidMenuMorph = () => platform.os === 'android' && androidGlass() && host.params?.menuMorph === true && !reduceMotion();
 
 export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open = false): ViewStyle {
   if (platform.os !== 'android') return {};
@@ -86,8 +87,10 @@ export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open =
   const fill = colorScheme() === 'dark'
     ? `color-mix(in srgb, ${card} 94%, ${token('foreground')})`
     : `color-mix(in srgb, ${card} 36%, ${token('background')})`;
-  const surface = androidFloatingSurface(fill);
+  // `glassTintColor: 'transparent'` signals the native menu glass surface without altering iOS/macOS or fallback fill.
+  const surface: ViewStyle = { ...androidFloatingSurface(fill), ...(androidGlass() ? { glassTintColor: 'transparent' } : {}) };
   if (!origin || !androidGlassMotion()) return surface;
+  if (androidMenuMorph() && open) return { ...surface, transformOrigin: origin };
   return { ...surface, transformOrigin: origin, transitionProperty: 'opacity, transform', transitionDuration: open ? 210 : 140, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 }
 

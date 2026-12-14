@@ -22,6 +22,7 @@ import android.window.SplashScreenView;
 
 import com.longbridge.nsh.NshView;
 import com.longbridge.nsh.AndroidGlass;
+import com.longbridge.nsh.GlassMenuMorph;
 import com.longbridge.nsh.VivoFusionBar;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -89,10 +90,12 @@ public final class MainActivity extends Activity {
         AndroidGlass.Provider glass = AndroidGlass.provider(nsh);
         boolean origin = glass == AndroidGlass.Provider.ORIGIN_OS;
         boolean motion = glass != null && (getIntent() == null || getIntent().getBooleanExtra("yuri.glassMotion", true));
+        GlassMenuMorph.setEnabled(motion);
         nsh.setParams(Map.of("draftStorage", true, "nativeSwitch", true, "runtimeReload", true,
                 "androidGlass", glass != null, "glassMotion", motion, "headerBlur", AndroidGlass.supportsHeaderBlur(glass),
                 "glassSlider", motion && AndroidGlass.supportsSlider(glass, nsh),
-                "glassFusion", origin && motion && VivoFusionBar.install(nsh)));
+                "glassFusion", origin && motion && VivoFusionBar.install(nsh),
+                "menuMorph", motion && AndroidGlass.supportsMenuMorph(glass, nsh)));
         nsh.handle("deepLink.ready", (input, reply) -> {
             reply.resolve(true);
             main.post(() -> {

@@ -2,15 +2,27 @@ package com.longbridge.nsh;
 
 import android.os.Build;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.view.Choreographer;
 
-final class Box extends View {
+final class Box extends ViewGroup {
     GlassMotion glassMotion;
     int pointerEvents;
     Box first, last;
-    int getChildCount() { return last == null ? 1 : 6; }
-    View getChildAt(int index) { return index == 0 ? first : index == 5 ? last : null; }
+    View anchorView;
+    float anchorX, anchorY, anchorW, anchorH;
+    boolean hasAnchor;
+    void setAnchor(View view, float x, float y, float w, float h) {
+        anchorView = view; anchorX = x; anchorY = y; anchorW = w; anchorH = h;
+        hasAnchor = w > 0 && h > 0;
+    }
+    static void placeChild(View child, int l, int t, int r, int b) { child.layout(l, t, r, b); }
+    @Override public int getChildCount() { return last != null ? 6 : !children.isEmpty() ? children.size() : 1; }
+    @Override public View getChildAt(int index) {
+        if (!children.isEmpty()) return children.get(index);
+        return index == 0 ? first : index == 5 ? last : null;
+    }
 }
 
 final class Decor {
@@ -183,7 +195,91 @@ public final class VivoMaterialTest {
             checkSlider(interval);
             checkTap(interval);
         }
+        checkMenuGlassAndMorph();
         System.out.println("VivoMaterialTest passed (" + checks + " checks)");
+    }
+
+    private static void checkMenuGlassAndMorph() {
+        OriginMenuMorph.resetForTesting();
+        check(OriginMenuMorph.supported(), "OriginOS menu morph supported when material is supported");
+
+        // Verified 409/411 menu glass with richer blur (0.10), deeper refraction (135/54), and dark rim (0.28).
+        View menuLight = view(360, 240);
+        check(VivoMaterial.applyMenu(menuLight, false, 48f), "light menu apply succeeds");
+        check(menuLight.calls.contains("material:409,1") && menuLight.calls.contains("blur:0.1")
+                && menuLight.calls.contains("glass:135.0,54.0"), "light menu uses 409 with deeper blur and refraction");
+        check(menuLight.rimWrites == 0 && menuLight.alpha == 1f, "light menu keeps full alpha");
+
+        View menuDark = view(360, 240);
+        check(VivoMaterial.applyMenu(menuDark, true, 48f), "dark menu apply succeeds");
+        check(menuDark.calls.contains("material:411,1") && menuDark.edge == 0.28f && menuDark.rimWidth == 2,
+                "dark menu uses 411 with crisp 0.28 rim");
+
+        View menuRejected = view(360, 240);
+        menuRejected.materialResult = false;
+        check(!VivoMaterial.applyMenu(menuRejected, true, 48f), "rejected menu returns false");
+        check(menuRejected.calls.get(menuRejected.calls.size() - 1).equals("clear"), "rejected menu rolls back");
+
+        // Regular L1 button does not suppress fill/border; OriginOS menu suppresses opaque fill and border.
+        Box pill = new Box();
+        pill.width = 88; pill.height = 88; pill.attached = true;
+        Decor pillDecor = new Decor();
+        AndroidGlass.update(pill, pillDecor, true, 0xff111111, 2);
+        check(pillDecor.androidGlass.active && !pillDecor.androidGlass.suppressesFill() && !pillDecor.androidGlass.suppressesBorder(),
+                "L1 button keeps theme tint and border");
+
+        // In-place OriginOS menu spring expansion on the popup's own glass View (zero extra Views in root).
+        Box root = new Box();
+        root.width = 1080; root.height = 2400; root.attached = true;
+        Box button = new Box();
+        button.layout(952, 120, 1040, 208);
+        button.windowX = 952; button.windowY = 120;
+        root.addView(button, 0);
+
+        Box popup = new Box();
+        popup.layout(620, 120, 1040, 560);
+        popup.setAnchor(button, 952, 120, 88, 88);
+        root.addView(popup, 1);
+
+        Decor menuDecor = new Decor();
+        menuDecor.radii = new float[]{48, 48, 48, 48};
+        Choreographer frames = Choreographer.getInstance();
+        AndroidGlass.update(popup, menuDecor, true, 0xff111111, 18); // bit 1 (nativeGlass) + bit 4 (menu)
+        check(menuDecor.androidGlass.active && menuDecor.androidGlass.suppressesFill() && menuDecor.androidGlass.suppressesBorder(),
+                "OriginOS menu binds 411 immediately and suppresses opaque fill/border");
+        check(root.children.size() == 2, "in-place morph adds no unmanaged View to root");
+        check(popup.calls.contains("material:411,1") && popup.sx < 1f && popup.sy < 1f && frames.pending != null,
+                "open spring starts scaled on popup itself");
+
+        frames.step(100);
+        frames.step(180);
+        check(popup.opacity > 0f && button.opacity == 0f, "mid-open fades popup in and hides covered button");
+        frames.step(400);
+        check(popup.opacity == 1f && popup.sx == 1f && popup.sy == 1f && button.opacity == 0f && frames.pending == null,
+                "settle restores popup scale/alpha, keeps covered button hidden, and sleeps");
+
+        // Detaching popup restores covered trigger cleanly and sleeps.
+        root.removeView(popup);
+        popup.attach.onViewDetachedFromWindow(popup);
+        check(button.opacity == 1f && root.children.size() == 1 && frames.pending == null,
+                "dismiss restores covered trigger immediately with zero stale Views");
+
+        // Non-covered text trigger keeps its own visibility throughout open & close.
+        Box titleTrigger = new Box();
+        titleTrigger.layout(32, 120, 260, 200);
+        titleTrigger.windowX = 32; titleTrigger.windowY = 120;
+        root.addView(titleTrigger, 1);
+        Box dropdown = new Box();
+        dropdown.layout(32, 212, 420, 440);
+        dropdown.setAnchor(titleTrigger, 32, 120, 228, 80);
+        root.addView(dropdown, 2);
+        Decor dropDecor = new Decor();
+        AndroidGlass.update(dropdown, dropDecor, true, 0xff111111, 18);
+        frames.step(500);
+        frames.step(600);
+        check(titleTrigger.opacity == 1f && dropDecor.androidGlass.active, "non-covered title menu stays visible while morphing");
+        GlassMenuMorph.abortActive();
+        check(frames.pending == null && titleTrigger.opacity == 1f, "abort cleans up active morph cleanly");
     }
 
     private static void checkTap(int interval) {

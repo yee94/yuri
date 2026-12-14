@@ -63,6 +63,33 @@ final class VivoMaterial {
         return resolve() && !isTablet(view) && OriginHeader.apply(view, setMaterial, setMaterialRegion);
     }
 
+    /** OriginOS popup menu glass: uses verified 409/411 translucent glass with richer blur, deeper edge refraction and crisp rim. */
+    static boolean applyMenu(View v, boolean dark, float radiusPx) {
+        if (v == null || !resolve() || isTablet(v)) return false;
+        int width = v.getWidth();
+        int height = v.getHeight();
+        if (width <= 0 || height <= 0) return false;
+        float radius = clampRadius(radiusPx, width, height);
+        try {
+            if (Boolean.TRUE.equals(setMaterial.invoke(v, dark ? STYLE_DARK : STYLE_LIGHT, CONTENT_TYPE))
+                    && !Boolean.FALSE.equals(setMaterialRegion.invoke(v, new RectF(0f, 0f, width, height), radius))) {
+                blurRadius.invoke(v, .10f);
+                refraction.invoke(v, 135f, 54f);
+                iteration.invoke(v, 4);
+                applyOptional(materialAlpha, v, 1f);
+                if (dark) {
+                    applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.28f, 0f, 1f, 1f, 2, 0.5f);
+                    applyOptional(highLight, v, 0f, 0f, 1f, 1);
+                }
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) {
+            // A partial material must not replace the fallback menu paint.
+        }
+        clear(v);
+        return false;
+    }
+
     static boolean beginSlider(View view) {
         if (!resolve() || !view.isHardwareAccelerated()) return false;
         int w = view.getWidth(), h = view.getHeight();

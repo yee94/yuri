@@ -23,8 +23,8 @@ function transpile(filename: string) {
 
 const nativeActionMenuCode = transpile('native-action-menu.tsx');
 
-function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows'; desktop?: boolean; scheme?: 'light' | 'dark' } = {}) {
-  const platform = { os: options.os ?? (options.desktop ? 'macos' : 'ios'), desktop: options.desktop ?? false };
+function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows'; desktop?: boolean; scheme?: 'light' | 'dark'; version?: string; androidGlass?: boolean; menuMorph?: boolean } = {}) {
+  const platform = { os: options.os ?? (options.desktop ? 'macos' : 'ios'), desktop: options.desktop ?? false, version: options.version ?? '0.0' };
   const scheme = options.scheme ?? 'dark';
   const cleanups: Array<() => void> = [];
   const haptics = vi.fn();
@@ -47,6 +47,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
     cleanup: (fn: () => void) => cleanups.push(fn),
     colorScheme: () => scheme,
     computed: <T,>(fn: () => T) => fn,
+    effect: (fn: () => void) => fn(),
     platform,
     safeArea: () => ({ top: 44, bottom: 34, left: 0, right: 0 }),
     Scroll: 'Scroll',
@@ -61,7 +62,9 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
   const nshBase = {
     Button: 'Button',
     Menu: 'Menu',
+    MenuButton: 'MenuButton',
     MenuItem: 'MenuItem',
+    Popover: 'Popover',
   };
 
   const nshMobile = {
@@ -83,7 +86,12 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './native-sheet') return { androidSheetGrabberHeight: 24, NativeSheet: 'NativeSheet' };
-      if (id === './glass-surface') return { androidGlass: () => false };
+      if (id === './glass-surface') return {
+        androidGlass: () => options.androidGlass === true,
+        androidGlassMotion: () => options.androidGlass === true,
+        androidMenuMorph: () => options.menuMorph === true,
+        androidMenuSurface: () => ({ glassEffect: 'regular', glassTintColor: 'transparent' }),
+      };
       if (id === './mobile-press-motion') return { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) };
       if (id === './desktop-theme') {
         return {
@@ -297,6 +305,65 @@ describe('native-action-menu', () => {
 
     expect(onSelect).toHaveBeenCalledWith('delete');
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    expect(mod.hasNativeActionSheet()).toBe(false);
+  });
+
+  it('renders native UIKit MenuButton with SF Symbols and inline destructive section on real iOS', () => {
+    const mod = loadActionMenu({ os: 'ios', desktop: false, version: '26.0' });
+    const onSelect = vi.fn();
+    const tree = renderTree(
+      mod.NativeActionMenuButton({
+        testID: 'session-more',
+        title: 'Session',
+        accessibilityLabel: 'Session actions',
+        items: [
+          { id: 'rename', label: 'Rename', icon: 'edit' },
+          { id: 'pin', label: 'Pin', icon: 'pushpin' },
+          { id: 'delete', label: 'Delete', icon: 'delete-bin', role: 'destructive' },
+        ],
+        onSelect,
+      }),
+    );
+
+    const buttons = findNodes(tree, n => n.type === 'MenuButton');
+    expect(buttons).toHaveLength(1);
+    const items = buttons[0].props.items as Array<Record<string, unknown>>;
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ inline: true, items: [{ id: 'rename', icon: 'pencil' }, { id: 'pin', icon: 'pin' }] });
+    expect(items[1]).toMatchObject({ inline: true, items: [{ id: 'delete', icon: 'trash', destructive: true }] });
+
+    (buttons[0].props.onSelect as (e: { id: string }) => void)({ id: 'delete' });
+    expect(onSelect).toHaveBeenCalledWith('delete');
+    expect(mod.hasNativeActionSheet()).toBe(false);
+  });
+
+  it('renders anchored glass Popover with coverOffset on Android glass devices', () => {
+    const mod = loadActionMenu({ os: 'android', desktop: false, androidGlass: true, menuMorph: true });
+    const onSelect = vi.fn();
+    const tree = renderTree(
+      mod.NativeActionMenuButton({
+        testID: 'session-more',
+        title: 'Session',
+        accessibilityLabel: 'Session actions',
+        items: [
+          { id: 'rename', label: 'Rename', icon: 'edit' },
+          { id: 'delete', label: 'Delete', icon: 'delete-bin', role: 'destructive' },
+        ],
+        onSelect,
+      }),
+    );
+
+    const popovers = findNodes(tree, n => n.type === 'Popover');
+    expect(popovers).toHaveLength(1);
+    expect(popovers[0].props.offset).toBe(-36);
+    expect(popovers[0].props.popupClass).toContain('rounded-[24px]');
+    expect(popovers[0].props.popupStartingClass).toBeUndefined();
+    expect(popovers[0].props.popupEndingClass).toBe('opacity-0 scale-90');
+
+    const rows = findNodes(tree, n => n.props.testID === 'session-more-item-rename');
+    expect(rows).toHaveLength(1);
+    (rows[0].props.onPress as () => void)();
+    expect(onSelect).toHaveBeenCalledWith('rename');
     expect(mod.hasNativeActionSheet()).toBe(false);
   });
 

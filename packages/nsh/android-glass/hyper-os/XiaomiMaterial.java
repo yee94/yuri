@@ -199,6 +199,65 @@ public final class XiaomiMaterial {
         return configure(view, dark, radius, false) == null;
     }
 
+    /** Elevated menu surface: richer Bionics soft-glass blur/refraction or stronger Classic blur. */
+    static boolean applyMenu(View view, boolean dark, float radius) {
+        if (!supported(view) || !view.isHardwareAccelerated() || !view.isAttachedToWindow()) return false;
+        int w = view.getWidth(), h = view.getHeight();
+        if (w <= 0 || h <= 0 || !(radius > 0)) return false;
+        float density = view.getResources().getDisplayMetrics().density;
+        optional(view, API.pass, false);
+        if (isBionicsActive(view)) {
+            int small = clamp(Math.round(20f * density), 28, 112), big = clamp(Math.round(48f * density), 56, 240);
+            float[] params = new float[42];
+            fillMenuOptics(params, dark, w, h, radius, density, 0f);
+            if (call(view, API.backgroundMode, 1)
+                    && call(view, API.viewMode, 1)
+                    && blend(view)
+                    && call(view, API.material, 1)
+                    && call(view, API.size, (float) w, (float) h)
+                    && call(view, API.blur, small, big)
+                    && call(view, API.glass, params)) {
+                optional(view, API.enhance, ENHANCE_GLASS, ENHANCE_MASK);
+                return true;
+            }
+        } else {
+            int bg = clamp(Math.round(36f * density), 48, 220);
+            if (call(view, API.backgroundMode, 1)
+                    && call(view, API.viewMode, 1)
+                    && blend(view)
+                    && (API.material == null || call(view, API.material, 0))
+                    && call(view, API.radius, bg)) {
+                optional(view, API.enhance, ENHANCE_BLUR, ENHANCE_MASK);
+                return true;
+            }
+        }
+        clear(view);
+        return false;
+    }
+
+    /** Fill a reused 42-slot array for menu glass; energy in [0, 1] boosts refraction/rim during morph. */
+    static void fillMenuOptics(float[] out, boolean dark, float w, float h, float radius, float density, float energy) {
+        float edge = Math.min(28f * density, Math.min(radius, Math.min(w, h) * .45f));
+        float thickness = Math.min(30f * density, Math.min(radius, Math.min(w, h) * .48f));
+        float[] base = optics(dark, edge, thickness);
+        System.arraycopy(base, 0, out, 0, 42);
+        // Slightly fuller rim & optical shimmer while the menu expands or retracts.
+        out[24] = base[24] + (dark ? .14f : .12f) * energy;
+        out[28] = base[28] + (dark ? .22f : .18f) * energy;
+        out[29] = base[29] + (dark ? .12f : .10f) * energy;
+        out[32] = base[32] + .65f * energy;
+    }
+
+    /** Update live SDF bounds and 42-slot optics on an active Bionics morph plate. */
+    static boolean updateMenuMorph(View view, boolean bionics, boolean dark, float w, float h,
+            float radius, float[] params, float energy) {
+        if (!bionics) return true;
+        if (API == null || !API.hasGlass || params == null || params.length != 42 || w <= 0 || h <= 0) return false;
+        float density = view.getResources().getDisplayMetrics().density;
+        fillMenuOptics(params, dark, w, h, radius, density, energy);
+        return call(view, API.size, w, h) && call(view, API.glass, params);
+    }
+
     static boolean applyHeader(View view) {
         return HyperHeader.apply(view);
     }

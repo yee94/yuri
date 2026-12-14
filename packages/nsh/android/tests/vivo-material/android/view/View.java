@@ -1,5 +1,6 @@
 package android.view;
 
+import android.content.Context;
 import android.content.res.Resources;
 import android.graphics.RectF;
 
@@ -8,6 +9,40 @@ import java.util.List;
 
 /** Test double for the vivo-patched android.view.View material surface. */
 public class View {
+    public static final int IMPORTANT_FOR_ACCESSIBILITY_NO = 2;
+    public View() {}
+    public View(Context context) {}
+    public Context getContext() { return new Context(); }
+    public int backgroundColor;
+    public void setBackgroundColor(int color) { backgroundColor = color; }
+    public ViewOutlineProvider outlineProvider;
+    public final android.graphics.Outline lastOutline = new android.graphics.Outline();
+    public int outlineInvalidations;
+    public void setOutlineProvider(ViewOutlineProvider provider) { outlineProvider = provider; }
+    public void invalidateOutline() {
+        outlineInvalidations++;
+        if (outlineProvider != null) outlineProvider.getOutline(this, lastOutline);
+    }
+    public void setImportantForAccessibility(int mode) {}
+    public void setWillNotDraw(boolean willNotDraw) {}
+    protected void onDetachedFromWindow() {}
+    public float pivotX, pivotY;
+    public void setPivotX(float x) { pivotX = x; }
+    public void setPivotY(float y) { pivotY = y; }
+    public float getScaleX() { return sx; }
+    public float getScaleY() { return sy; }
+    public int top;
+    public int getTop() { return top; }
+    public int windowX, windowY;
+    public void getLocationInWindow(int[] out) { out[0] = windowX; out[1] = windowY; }
+    public void layout(int l, int t, int r, int b) { left = l; top = t; width = r - l; height = b - t; }
+    public final List<Runnable> posted = new ArrayList<>();
+    public void postOnAnimation(Runnable action) { posted.add(action); }
+    public void flushPosted() {
+        List<Runnable> copy = new ArrayList<>(posted);
+        posted.clear();
+        for (Runnable r : copy) r.run();
+    }
     public interface OnLayoutChangeListener {
         void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob);
     }
@@ -132,5 +167,30 @@ public class View {
         if (rejectGradientBlur) throw new UnsupportedOperationException();
         gradientBlur = params;
         calls.add("gradblur:" + mode);
+    }
+    public boolean g2Style, g2Algorithm;
+    public void enableMaterialG2Style(boolean enabled) { g2Style = enabled; calls.add("g2:" + enabled); }
+    public void setG2AlgorithmEnabled(boolean enabled) { g2Algorithm = enabled; calls.add("g2alg:" + enabled); }
+    public boolean fusionEnabled, rejectFusion;
+    public float fusionK, fusionSmooth;
+    public int fusionCount, fusionUpdates;
+    public float[] fusionShapes;
+    public boolean setLiquidFusionEnabled(int contentType, boolean isMaterial, boolean enabled) {
+        if (rejectFusion) return false;
+        fusionEnabled = enabled;
+        calls.add("fusion:" + contentType + "," + isMaterial + "," + enabled);
+        return true;
+    }
+    public boolean setLiquidFusionParams(float k, int count, float[] shapes) {
+        if (rejectFusion) return false;
+        fusionK = k;
+        fusionCount = count;
+        fusionShapes = shapes == null ? null : shapes.clone();
+        fusionUpdates++;
+        return true;
+    }
+    public boolean setLiquidFusionSmoothRatio(float ratio) {
+        fusionSmooth = ratio;
+        return true;
     }
 }

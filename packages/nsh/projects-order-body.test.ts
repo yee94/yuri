@@ -47,6 +47,10 @@ function mount(scope: string) {
       context.React.createElement('View', { ref: props.slotRef, style: props.style?.() }, props.children),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
     showNativeActionSheet: vi.fn(async () => ({ action: null })),
+    supportsAnchoredActionMenu: () => false,
+    NativeActionMenuButton: 'NativeActionMenuButton',
+    buildSessionMenuItems: () => [],
+    toActionMenuItems: () => [],
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,
   });

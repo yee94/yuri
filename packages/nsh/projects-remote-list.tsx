@@ -3,7 +3,7 @@ import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Ove
 import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
-import { showNativeActionSheet } from './native-action-menu';
+import { NativeActionMenuButton, showNativeActionSheet, supportsAnchoredActionMenu, type NativeActionMenuItem } from './native-action-menu';
 import { Icon } from './Icon';
 import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
@@ -339,22 +339,23 @@ export function RemoteProjectCard(props: {
     });
   const runGuarded = async (work: () => Promise<void>, errorKey: Parameters<typeof t>[0] = 'common.unavailable') => { setUi({ pending: true, notice: null }); try { await work(); } catch { if (props.list.current()) setUi('notice', { kind: 'error', title: t(errorKey) }); } finally { setUi('pending', false); } };
 
-  async function openProjectMenu() {
-    const draft = props.list.draft(props.entry.key); if (ui.pending() || !props.list.current()) return;
-    Haptics.impact('light');
-    const entry = props.entry, closeProject = props.list.captureProjectClose(entry), trees = draft ? state().paths.filter(dir => props.list.worktree(entry.key, dir)) : [];
-    const { action } = await showSheet(label(), [
-      ...(draft && props.onNewRemoteSession ? [{ id: 'new-session', label: t('sessions.sidebar.project.actions.newSession') }, { id: 'worktree', label: t('sessions.sidebar.project.actions.newWorktree') }] : []),
-      ...(trees.length ? [{ id: 'worktrees', label: t('mobile.projectEdit.worktreesTitle') }] : []), ...(draft ? [{ id: 'folder', label: t('remoteProjects.newFolder') }] : []),
-      { id: 'sync', label: t('sessions.sidebar.project.actions.syncSessions') }, ...(draft ? [{ id: 'edit', label: t('sessions.sidebar.project.actions.edit') }] : []),
-      ...(draft && props.onRemoteFiles ? [{ id: 'files', label: t('mobile.menu.files') }] : []), ...(draft && props.onRemoteChanges ? [{ id: 'changes', label: t('mobile.menu.changes') }] : []),
-      ...(draft && project().paths ? [{ id: 'paths', label: t('workspace.paths.sectionTitle') }] : []),
-      ...(props.projectMove?.up ? [{ id: 'move-up', label: t('mobile.sessions.moveUpAria', { label: label() }) }] : []),
-      ...(props.projectMove?.down ? [{ id: 'move-down', label: t('mobile.sessions.moveDownAria', { label: label() }) }] : []),
-      ...(draft && rows().length ? [{ id: 'select', label: t('sessions.sidebar.header.actions.selectSessions') }] : []),
-      { id: 'close', label: t('sessions.sidebar.project.actions.closeProject'), role: 'destructive' },
-    ]);
-    if (!props.list.current() || entry.key !== props.entry.key || ui.pending()) return;
+  const buildProjectMenuItemsList = (): NativeActionMenuItem[] => {
+    const draft = props.list.draft(props.entry.key), trees = draft ? state().paths.filter(dir => props.list.worktree(props.entry.key, dir)) : [];
+    return [
+      ...(draft && props.onNewRemoteSession ? [{ id: 'new-session', label: t('sessions.sidebar.project.actions.newSession'), icon: 'chat-new' as const }, { id: 'worktree', label: t('sessions.sidebar.project.actions.newWorktree'), icon: 'git-branch' as const }] : []),
+      ...(trees.length ? [{ id: 'worktrees', label: t('mobile.projectEdit.worktreesTitle'), icon: 'node-tree' as const }] : []), ...(draft ? [{ id: 'folder', label: t('remoteProjects.newFolder'), icon: 'folder-add' as const }] : []),
+      { id: 'sync', label: t('sessions.sidebar.project.actions.syncSessions'), icon: 'refresh' as const }, ...(draft ? [{ id: 'edit', label: t('sessions.sidebar.project.actions.edit'), icon: 'edit' as const }] : []),
+      ...(draft && props.onRemoteFiles ? [{ id: 'files', label: t('mobile.menu.files'), icon: 'folder' as const }] : []), ...(draft && props.onRemoteChanges ? [{ id: 'changes', label: t('mobile.menu.changes'), icon: 'git-branch' as const }] : []),
+      ...(draft && project().paths ? [{ id: 'paths', label: t('workspace.paths.sectionTitle'), icon: 'folder-open' as const }] : []),
+      ...(props.projectMove?.up ? [{ id: 'move-up', label: t('mobile.sessions.moveUpAria', { label: label() }), icon: 'arrow-up' as const }] : []),
+      ...(props.projectMove?.down ? [{ id: 'move-down', label: t('mobile.sessions.moveDownAria', { label: label() }), icon: 'arrow-down' as const }] : []),
+      ...(draft && rows().length ? [{ id: 'select', label: t('sessions.sidebar.header.actions.selectSessions'), icon: 'checkbox-circle' as const }] : []),
+      { id: 'close', label: t('sessions.sidebar.project.actions.closeProject'), icon: 'close' as const, role: 'destructive' as const },
+    ];
+  };
+  async function runProjectMenuAction(action: string | null) {
+    if (!action || ui.pending() || !props.list.current()) return;
+    const entry = props.entry, draft = props.list.draft(entry.key), closeProject = props.list.captureProjectClose(entry), trees = draft ? state().paths.filter(dir => props.list.worktree(entry.key, dir)) : [];
     if (action === 'sync') return runGuarded(() => props.list.reconnect(props.entry), 'remoteProjects.host-unavailable');
     if (action === 'move-up' || action === 'move-down') return props.projectMove?.move(action === 'move-up' ? -1 : 1);
     if (action === 'close') { const ok = await confirmAction(t('sessions.sidebar.project.actions.closeProject'), t('mobile.projects.closeConfirmMessage', { title: label() }), 'close', t('mobile.sessions.confirmRemoveProject')); if (ok.action === 'close' && entry.key === props.entry.key && props.list.current() && !ui.pending()) await runGuarded(closeProject); return; }
@@ -362,6 +363,14 @@ export function RemoteProjectCard(props: {
     if (action === 'new-session') void newSessionInWorkspace(cur); else if (action === 'files') props.onRemoteFiles?.(cur); else if (action === 'changes') props.onRemoteChanges?.(cur);
     else if (action === 'worktree') setUi('worktree', cur); else if (action === 'worktrees') void chooseWorktree(trees, cur.remote); else if (action === 'folder') editFolder(cur);
     else if (action === 'edit' || action === 'paths') setUi('editingProject', { draft: cur, section: action === 'edit' ? 'identity' : 'paths' }); else if (action === 'select') setUi('selection', new Set());
+  }
+  async function openProjectMenu() {
+    if (ui.pending() || !props.list.current()) return;
+    Haptics.impact('light');
+    const entry = props.entry;
+    const { action } = await showNativeActionSheet({ title: label(), items: buildProjectMenuItemsList() });
+    if (!props.list.current() || entry.key !== props.entry.key || ui.pending()) return;
+    await runProjectMenuAction(action);
   }
   const selectedRows = computed(() => { const s = ui.selection(); return s?.size ? rows().filter(r => s.has(sessionKey(r))) : []; });
   const toggleSelected = (r: Parameters<RemoteList['open']>[1]) => { const k = sessionKey(r), next = new Set(ui.selection()); if (next.has(k)) next.delete(k); else next.add(k); setUi('selection', next); };
@@ -395,18 +404,20 @@ export function RemoteProjectCard(props: {
       if (selected.some(r => rem.has(sessionKey(r)))) { await props.list.refresh(); throw new Error('Remote bulk action failed'); }
     });
   }
-  async function openSessionMenu(row: SessionRow, resolve = () => props.list.open(props.entry.key, row)) {
-    const target = resolve(); if (!target || ui.pending()) return;
-    Haptics.impact('light');
+  const buildSessionMenuItemsList = (row: SessionRow, resolve = () => props.list.open(props.entry.key, row)): NativeActionMenuItem[] => {
+    const target = resolve();
+    const candidates = folders(target?.directory ?? row.directory);
+    return [
+      { id: 'rename', label: t('sessions.sidebar.session.menu.rename'), icon: 'edit' as const },
+      ...(!row.archived ? [{ id: 'pin', label: t(pinned().has(row.id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin'), icon: pinned().has(row.id) ? ('unpin' as const) : ('pushpin' as const) }, { id: 'unread', label: t(unread(row.id)?.unreadCount ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread'), icon: unread(row.id)?.unreadCount ? ('mail-open' as const) : ('mail' as const) }, ...(candidates.length ? [{ id: 'folder', label: t('sessions.sidebar.folders.moveToFolder'), icon: 'folder' as const }] : [])] : []),
+      { id: 'archive', label: t(row.archived ? 'sessions.sidebar.session.menu.unsettle' : 'sessions.sidebar.bulkActions.archive'), icon: row.archived ? ('undo-2' as const) : ('archive' as const), ...(row.archived ? {} : { separated: true }) },
+      { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), icon: 'delete-bin' as const, role: 'destructive' as const },
+    ];
+  };
+  async function runSessionMenuAction(row: SessionRow, action: string | null, resolve = () => props.list.open(props.entry.key, row)) {
+    const target = resolve(); if (!action || !target || ui.pending()) return;
     const isCur = () => { const v = resolve(); return v?.sessionId === target.sessionId && v.directory === target.directory && sameTarget(v, target); };
     const path = `/api/session/${encodeURIComponent(target.sessionId)}?${query(target.directory)}`, candidates = folders(target.directory);
-    const { action } = await showSheet(target.title, [
-      { id: 'rename', label: t('sessions.sidebar.session.menu.rename') },
-      ...(!row.archived ? [{ id: 'pin', label: t(pinned().has(row.id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin') }, { id: 'unread', label: t(unread(row.id)?.unreadCount ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread') }, ...(candidates.length ? [{ id: 'folder', label: t('sessions.sidebar.folders.moveToFolder') }] : [])] : []),
-      { id: 'archive', label: t(row.archived ? 'sessions.sidebar.session.menu.unsettle' : 'sessions.sidebar.bulkActions.archive') },
-      { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' },
-    ]);
-    if (!isCur() || ui.pending()) return;
     if (action === 'rename') edit(t('sessions.sidebar.session.menu.rename'), target.title,
       title => { if (isCur()) void mutate(target, path, 'PATCH', { title }); },
       () => {
@@ -422,13 +433,26 @@ export function RemoteProjectCard(props: {
     else if (action === 'pin' || action === 'unread' || action === 'archive') runTaskAction(row, action === 'unread' ? 'read' : action === 'archive' ? (row.archived ? 'restore' : 'settle') : 'pin', target);
     else if (action === 'delete') { const ok = await confirmAction(t('sessions.sidebar.dialogs.deleteSession.title'), t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: target.title }), 'delete', t('sessions.sidebar.dialogs.deleteSession.titleAction')); if (ok.action === 'delete' && isCur()) void mutate(target, path, 'DELETE'); }
   }
+  async function openSessionMenu(row: SessionRow, resolve = () => props.list.open(props.entry.key, row)) {
+    const target = resolve(); if (!target || ui.pending()) return;
+    Haptics.impact('light');
+    const isCur = () => { const v = resolve(); return v?.sessionId === target.sessionId && v.directory === target.directory && sameTarget(v, target); };
+    const { action } = await showNativeActionSheet({ title: target.title, items: buildSessionMenuItemsList(row, resolve) });
+    if (!isCur() || ui.pending()) return;
+    await runSessionMenuAction(row, action, resolve);
+  }
+  const folderMenuItems: NativeActionMenuItem[] = [{ id: 'rename', label: t('sessions.sidebar.session.menu.rename'), icon: 'edit' }, { id: 'add', label: t('sessions.sidebar.folderItem.newSubfolder'), icon: 'folder-add' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), icon: 'delete-bin', role: 'destructive' }];
+  function runFolderMenuAction(dir: string, folder: Folder, action: string | null) {
+    const draft = props.list.draft(props.entry.key, dir); if (!action || !draft || ui.pending()) return;
+    if (action === 'rename') editFolder(draft, folder); else if (action === 'add') editFolder(draft, undefined, folder.id);
+    else if (action === 'delete') void changeFolders(draft.remote, p => { const list = p.foldersMap[dir] ?? [], rem = new Set([folder.id]); for (let prev = 0; prev !== rem.size;) { prev = rem.size; for (const i of list) if (i.parentId && rem.has(i.parentId)) rem.add(i.id); } p.foldersMap[dir] = list.filter(i => !rem.has(i.id)); p.collapsedFolderIds = p.collapsedFolderIds.filter(fid => !rem.has(fid)); });
+  }
   async function openFolderMenu(dir: string, folder: Folder) {
     const draft = props.list.draft(props.entry.key, dir); if (!draft || ui.pending()) return;
     Haptics.impact('light');
-    const { action } = await showSheet(folder.name, [{ id: 'rename', label: t('sessions.sidebar.session.menu.rename') }, { id: 'add', label: t('sessions.sidebar.folderItem.newSubfolder') }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }]);
+    const { action } = await showNativeActionSheet({ title: folder.name, items: folderMenuItems });
     if (!sameTarget(props.list.draft(props.entry.key)?.remote, draft.remote) || ui.pending()) return;
-    if (action === 'rename') editFolder(draft, folder); else if (action === 'add') editFolder(draft, undefined, folder.id);
-    else if (action === 'delete') void changeFolders(draft.remote, p => { const list = p.foldersMap[dir] ?? [], rem = new Set([folder.id]); for (let prev = 0; prev !== rem.size;) { prev = rem.size; for (const i of list) if (i.parentId && rem.has(i.parentId)) rem.add(i.id); } p.foldersMap[dir] = list.filter(i => !rem.has(i.id)); p.collapsedFolderIds = p.collapsedFolderIds.filter(fid => !rem.has(fid)); });
+    runFolderMenuAction(dir, folder, action);
   }
   function openTarget(target: RemoteProjectSessionTarget) {
     const draft = props.list.draft(props.entry.key, target.directory); if (!draft || !sameTarget(draft.remote, target)) return;
@@ -474,7 +498,9 @@ export function RemoteProjectCard(props: {
           <View style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
         </View>
         <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={16} color={muted()} /></Button></If>
-        <Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={16} color={muted()} /></Button>
+        <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={16} color={muted()} /></Button>}>
+          <NativeActionMenuButton testID={`projects-remote-menu-${project().id}`} title={label()} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} coverOffset={-dimensions().action} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={buildProjectMenuItemsList()} onSelect={action => { void runProjectMenuAction(action); }}><Icon name="more-2" size={16} color={muted()} /></NativeActionMenuButton>
+        </If>
       </View>
       <If when={!!ui.selection()}><View class="flex-row flex-wrap items-center gap-2 px-3">
         <Text class="text-muted-foreground">{t('sessions.sidebar.bulkActions.selectedCount', { count: selectedRows().length })}</Text>
@@ -505,15 +531,21 @@ export function RemoteProjectCard(props: {
                       <If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>
                     </Button>
                   </View>
-                  <If when={!ui.selection()}><Button class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
+                  <If when={!ui.selection()}>
+                    <If when={supportsAnchoredActionMenu()} else={<Button class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button>}>
+                      <NativeActionMenuButton title={title()} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={-36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={14} color={muted()} /></NativeActionMenuButton>
+                    </If>
+                  </If>
                 </View>
-                <If when={!ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} /></If>
+                <If when={!ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} menuItems={buildSessionMenuItemsList} onMenuSelect={runSessionMenuAction} /></If>
                 <If when={idx() < treeMotion.entries().length - 1 || showFewer() || showMore()}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
               </View>}>
                 <View class="flex-row items-center" style={{ minHeight: dimensions().rowHeight, paddingLeft: inset(), paddingRight: dimensions().headerInset }}>
                   <Button class="flex-1 flex-row items-center gap-2" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || ui.pending()} onPress={() => { const d = props.list.draft(props.entry.key, node().directory), fid = folder().id; if (!d) return; Haptics.impact('light'); void changeFolders(d.remote, p => { p.collapsedFolderIds = p.collapsedFolderIds.includes(fid) ? p.collapsedFolderIds.filter(i => i !== fid) : [...p.collapsedFolderIds, fid]; }); }}><View style={projectChevronStyle(!collapsed())}><Icon name="arrow-down-s" size={15} color={muted()} /></View><Text class="text-foreground" style={{ numberOfLines: 1 }}>{folder().name}</Text></Button>
                   <If when={!!props.onNewRemoteSession}><Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.folderItem.newSessionAria', { folderName: folder().name })} onPress={() => { const d = props.list.draft(props.entry.key, node().directory); if (!d) return; Haptics.impact('light'); props.onNewRemoteSession?.({ ...d, folderId: folder().id }); }}><Icon name="add" size={15} color={muted()} /></Button></If>
-                  <Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} onPress={() => { void openFolderMenu(node().directory, folder()); }}><Icon name="more-2" size={15} color={muted()} /></Button>
+                  <If when={supportsAnchoredActionMenu()} else={<Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} onPress={() => { void openFolderMenu(node().directory, folder()); }}><Icon name="more-2" size={15} color={muted()} /></Button>}>
+                    <NativeActionMenuButton title={folder().name} class="size-8 items-center justify-center rounded-full" coverOffset={-32} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} items={folderMenuItems} onSelect={action => runFolderMenuAction(node().directory, folder(), action)}><Icon name="more-2" size={15} color={muted()} /></NativeActionMenuButton>
+                  </If>
                 </View>
               </If>
               </SessionListAnimatedRow>;
@@ -534,7 +566,7 @@ export function RemoteProjectCard(props: {
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },
         ]);
         if (props.compact) return <View class="flex-row items-center gap-2 px-3" style={{ minHeight: dimensions().rowHeight, ...mobilePressTransition('row') }} role="button" accessible accessibilityState={{ disabled: !state().online }} activeStyle={mobilePressActiveStyle('row')} onPress={() => openSession(row())} onLongPress={() => { void openSessionMenu(row()); }}><View class="flex-1 min-w-0"><NativeShimmerText active={titleGenerating()} text={row().title || t('mobile.sessions.untitled')} class="text-foreground" shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, color: token('foreground') }} current={() => state().online} /><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{label()} · {hostLabel()}</Text></View><Icon name={pinned().has(row().id) ? 'pushpin' : 'computer'} size={13} color={muted()} /></View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
@@ -592,7 +624,7 @@ function RemoteWorktreeRemovalSheet(props: { list: RemoteList; projectKey: strin
   </NativeSheet>;
 }
 
-function RemoteSessionChildren(props: { target: () => RemoteProjectSessionTarget | undefined; list: RemoteList; depth: number; onOpen: (t: RemoteProjectSessionTarget) => void; onMenu: (row: ReturnType<typeof readRemoteSessionPage>['rows'][number], resolve: () => RemoteProjectSessionTarget | undefined) => Promise<void> }) {
+function RemoteSessionChildren(props: { target: () => RemoteProjectSessionTarget | undefined; list: RemoteList; depth: number; onOpen: (t: RemoteProjectSessionTarget) => void; onMenu: (row: ReturnType<typeof readRemoteSessionPage>['rows'][number], resolve: () => RemoteProjectSessionTarget | undefined) => Promise<void>; menuItems?: (row: ReturnType<typeof readRemoteSessionPage>['rows'][number], resolve: () => RemoteProjectSessionTarget | undefined) => NativeActionMenuItem[]; onMenuSelect?: (row: ReturnType<typeof readRemoteSessionPage>['rows'][number], action: string | null, resolve: () => RemoteProjectSessionTarget | undefined) => Promise<void> }) {
   const [st, setSt] = createStore({ opened: false, busy: false, failed: false, rows: [] as ReturnType<typeof readRemoteSessionPage>['rows'], next: null as string | null });
   let reqId = 0, loadedFor: RemoteProjectSessionTarget | undefined; cleanup(() => { reqId++; });
   const currentRows = () => { const t = props.target(); return t && loadedFor?.sessionId === t.sessionId && loadedFor.directory === t.directory && sameTarget(loadedFor, t) ? st.rows() : []; };
@@ -612,7 +644,7 @@ function RemoteSessionChildren(props: { target: () => RemoteProjectSessionTarget
     <If when={st.opened() && !!props.target()}>
       <Each of={currentRows()} key={r => r.id}>{row => {
         const child = () => { const p = props.target(); return p ? { ...p, sessionId: row().id, directory: row().directory, title: row().title } : undefined; };
-        return <View><View class="flex-row items-center"><Button class="min-h-9 min-w-0 flex-1 px-3" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} onPress={() => { const t = child(); if (t) props.onOpen(t); }}><Text class="text-foreground" style={{ numberOfLines: 1 }}>{row().title || t('sessions.sidebar.session.untitled')}</Text></Button><Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void props.onMenu(row(), child); }}><Icon name="more-2" size={14} color={muted()} /></Button></View><If when={row().hasChildren !== false}><RemoteSessionChildren target={child} list={props.list} depth={1} onOpen={props.onOpen} onMenu={props.onMenu} /></If></View>;
+        return <View><View class="flex-row items-center"><Button class="min-h-9 min-w-0 flex-1 px-3" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} onPress={() => { const t = child(); if (t) props.onOpen(t); }}><Text class="text-foreground" style={{ numberOfLines: 1 }}>{row().title || t('sessions.sidebar.session.untitled')}</Text></Button><If when={supportsAnchoredActionMenu() && props.menuItems && props.onMenuSelect} else={<Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void props.onMenu(row(), child); }}><Icon name="more-2" size={14} color={muted()} /></Button>}><NativeActionMenuButton title={row().title || t('sessions.sidebar.session.untitled')} class="size-8 items-center justify-center rounded-full" coverOffset={-32} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={props.menuItems!(row(), child)} onSelect={action => { void props.onMenuSelect!(row(), action, child); }}><Icon name="more-2" size={14} color={muted()} /></NativeActionMenuButton></If></View><If when={row().hasChildren !== false}><RemoteSessionChildren target={child} list={props.list} depth={1} onOpen={props.onOpen} onMenu={props.onMenu} menuItems={props.menuItems} onMenuSelect={props.onMenuSelect} /></If></View>;
       }}</Each>
       <If when={st.failed() || !!st.next()}><Button class="min-h-8 px-3" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} disabled={st.busy()} onPress={() => { Haptics.impact('light'); void load(!!st.next()); }}><Text class="text-muted-foreground">{t(st.failed() ? 'remoteProjects.retry' : 'remoteProjects.showMore')}</Text></Button></If>
     </If>
