@@ -7,6 +7,7 @@
   'settings.yuri.keyboardShortcuts.search.recordKeys': '按下按鍵進行搜尋',
   'settings.yuri.keyboardShortcuts.empty': '沒有符合的指令',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': '同時被 {actions} 使用',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut} 為系統保留快捷鍵，無法綁定',
   'settings.yuri.keyboardShortcuts.context.terminal': '終端機取得焦點時',
   'settings.yuri.keyboardShortcuts.edit.aria': '編輯「{action}」的快速鍵',
   'settings.yuri.keyboardShortcuts.edit.hint': '按下新的快速鍵組合，Enter 儲存，Esc 取消。',

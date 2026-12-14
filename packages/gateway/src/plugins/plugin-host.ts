@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Context, Effect, Layer } from 'effect';
+import { CanonicalEventBus } from '../core/event-bus.ts';
 import {
   errorToHttpResponse,
   GatewayHttpError,
@@ -30,6 +31,7 @@ import {
   CAPABLE_HEADER,
   preparePluginGuiRequest,
   projectPluginGuiResponse,
+  REVISION_HEADER,
   RUNTIME_INSTANCE_HEADER,
 } from './gui-response.ts';
 import {
@@ -180,7 +182,34 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
     YuriPluginHost,
     Effect.gen(function* () {
       const supervisor = yield* RuntimeSupervisor;
+      const bus = yield* CanonicalEventBus;
       const plugins = new Map<string, YuriPlugin>();
+      const observedGuiRevisions = new Map<string, string>();
+      const observeGuiRevision = (scopeKey: string, pluginId: string, response: Response) => {
+        if (response.status !== 200) return response;
+        const revision = response.headers.get(REVISION_HEADER);
+        if (!revision) return response;
+        const previous = observedGuiRevisions.get(scopeKey);
+        if (previous === revision) return response;
+        if (previous === undefined && observedGuiRevisions.size >= 256) {
+          const oldest = observedGuiRevisions.keys().next().value;
+          if (oldest !== undefined) observedGuiRevisions.delete(oldest);
+        }
+        observedGuiRevisions.set(scopeKey, revision);
+        if (previous !== undefined) {
+          const event = {
+            type: 'yuri:plugins-changed' as const,
+            properties: { source: 'gui.revision', pluginId, occurredAt: Date.now() },
+            persist: false,
+          };
+          if (bus.publishSync) {
+            bus.publishSync(event);
+          } else {
+            Effect.runFork(bus.publish(event));
+          }
+        }
+        return response;
+      };
       const pluginTools = new Map<string, { enabled: boolean; tools: Map<string, YuriPluginTool> }>();
       let activeTools: readonly YuriPluginTool[] = [];
       const refreshTools = () => {
@@ -322,12 +351,13 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             if (!clientCapable) return degraded('L1_SILENT_DEGRADED', pluginId, 'client-not-gui-capable');
             if (!native.gui) return degraded('L2_YURI_NATIVE', pluginId, 'no-gui-bundle');
             const bundle = { ...native.gui, options: native.gui.options ?? {} };
-            return yield* Effect.promise(() =>
+            const projected = yield* Effect.promise(() =>
               projectPluginGuiResponse(
                 Response.json({ location: { directory: ctx.query.get('location[directory]') ?? '' }, data: bundle }),
                 prepared.revision,
               ),
             );
+            return observeGuiRevision(`yuri-native\0${pluginId}`, pluginId, projected);
           }
           if (!clientCapable) return degraded('L1_SILENT_DEGRADED', pluginId, 'client-not-gui-capable');
 
@@ -361,7 +391,8 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             yield* Effect.promise(async () => upstream.body?.cancel());
             return degraded('L1_SILENT_DEGRADED', pluginId, 'gui_bundle_unavailable');
           }
-          return yield* Effect.promise(() => projectPluginGuiResponse(upstream, prepared.revision));
+          const projected = yield* Effect.promise(() => projectPluginGuiResponse(upstream, prepared.revision));
+          return observeGuiRevision(`${instance.id}\0${pluginId}`, pluginId, projected);
         });
 
       const listRegistry = async (ctx: RouteContext): Promise<Response> => {

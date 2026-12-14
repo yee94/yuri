@@ -28,7 +28,7 @@ import {
   type GuiPreviewActionWire,
   type GuiWorkStatusWireInput,
 } from './gui-plugin-preview';
-import { observeGuiPluginLiveRefresh } from './gui-live-refresh';
+import { notifyGuiPluginsChanged, observeGuiPluginLiveRefresh } from './gui-live-refresh';
 import { primeGuiFileWhitelist, setGuiFileWhitelist } from './gui-file-hints';
 import { setProviderIcons } from './provider-icon-catalog';
 import { setChromeDecorationsCatalog } from './chrome-decorations-catalog';
@@ -333,7 +333,9 @@ async function ensureDesktopGuiServerInfo(): Promise<DesktopGuiServerInfo> {
   return serverInfoFlight;
 }
 
-const desktopGuiWireCache = createDesktopGuiWireCache();
+const desktopGuiWireCache = createDesktopGuiWireCache({
+  onBundleRevisionChanged: scope => notifyGuiPluginsChanged(scope),
+});
 const desktopGuiSwrCache = createDesktopGuiSwrCache();
 const desktopGuiWorkStatusHeightCache = createDesktopGuiWorkStatusHeightCache();
 

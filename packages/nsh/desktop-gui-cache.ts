@@ -314,12 +314,14 @@ export function createDesktopGuiWireCache(options?: {
   maxHosts?: number;
   maxEntriesPerLease?: number;
   maxTotalBytes?: number;
+  onBundleRevisionChanged?: (scope: RuntimeScope, route: string) => void;
 }): DesktopGuiWireCache {
   const ttlMs = options?.ttlMs ?? DEFAULT_FRESH_TTL_MS;
   const now = options?.now ?? Date.now;
   const maxHosts = options?.maxHosts ?? MAX_HOSTS;
   const maxEntriesPerLease = options?.maxEntriesPerLease ?? MAX_ENTRIES_PER_LEASE;
   const maxTotalBytes = options?.maxTotalBytes ?? MAX_TOTAL_BYTES;
+  const onBundleRevisionChanged = options?.onBundleRevisionChanged;
 
   const hosts = new Map<string, HostBucket>();
   const inflight = new Map<string, Promise<DesktopGuiWireResponse>>();
@@ -475,6 +477,7 @@ export function createDesktopGuiWireCache(options?: {
           }
         }
 
+        const prevRevisionToken = existing?.revisionToken;
         const bytes = entrySize(resolved, code);
         putEntry(scope, wire.route, {
           response: resolved,
@@ -483,6 +486,14 @@ export function createDesktopGuiWireCache(options?: {
           revisionToken,
           code,
         });
+        if (
+          kind === 'bundle' &&
+          prevRevisionToken &&
+          revisionToken &&
+          prevRevisionToken !== revisionToken
+        ) {
+          onBundleRevisionChanged?.(scope, wire.route);
+        }
         return resolved;
       })();
 

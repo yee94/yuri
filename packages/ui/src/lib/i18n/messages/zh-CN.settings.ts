@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': '按下按键进行搜索',
   'settings.yuri.keyboardShortcuts.empty': '没有匹配的命令',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': '同时被 {actions} 使用',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut} 为系统保留快捷键，无法绑定',
   'settings.yuri.keyboardShortcuts.context.terminal': '终端获得焦点时',
   'settings.yuri.keyboardShortcuts.edit.aria': '编辑“{action}”的快捷键',
   'settings.yuri.keyboardShortcuts.edit.hint': '按下新的快捷键组合，回车保存，Esc 取消。',

@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': 'Pesquisar pressionando teclas',
   'settings.yuri.keyboardShortcuts.empty': 'Nenhum comando correspondente',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': 'Também usado por {actions}',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut} é reservado pelo sistema e não pode ser atribuído',
   'settings.yuri.keyboardShortcuts.context.terminal': 'Quando o terminal está em foco',
   'settings.yuri.keyboardShortcuts.edit.aria': 'Editar atalho de {action}',
   'settings.yuri.keyboardShortcuts.edit.hint': 'Pressione a nova combinação de teclas. Enter para salvar, Esc para cancelar.',

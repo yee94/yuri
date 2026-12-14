@@ -54,7 +54,7 @@ type YuriCommand = GuiCommand & {
 export default Plugin.define({
   setup(ctx) {
     ctx.add(Registry.define("yuri.page"), {
-      id: "board", title: "Session board", bind: "mod+m",
+      id: "board", title: "Session board", bind: "mod+shift+m",
       render: () => document.createElement("section"),
     })
     const pages = ctx.use(Contract.define<{ open(id: string): boolean }>("yuri.pages"))
@@ -75,7 +75,7 @@ export default Plugin.define({
 
 - `yuri.page.bind` and `Command.page` are Yuri declarative extensions; other hosts ignore them. When a plugin registers a legacy `Command.bind` without `page` or `scope`, NSH Desktop falls back to matching a `yuri.page` with the same ID (or the plugin's sole page) and dispatches non-page commands only into an already-mounted foreground page WebView.
 - `priority` is Yuri-only and finite; higher wins. Built-in defaults have priority 0 and win ties, so a positive value can override them. Explicit user mappings (`shortcutOverrides`) always win over developer priority. Equal-priority plugins resolve by stable command identity, not asynchronous loading order.
-- `mod` means Command on macOS desktop (NSH Desktop / Electron), Ctrl elsewhere (browsers keep their existing platform matcher). Electron menu overrides require an updated desktop installer; browser/OS/editor shortcuts intercepted before the page remain outside plugin control.
+- `mod` means Command on macOS desktop (NSH Desktop / Electron), Ctrl elsewhere (browsers keep their existing platform matcher). Electron menu overrides require an updated desktop installer; browser/OS/editor shortcuts intercepted before the page remain outside plugin control. On NSH Desktop, OS-reserved keystrokes cannot be bound (`Cmd+Q`, `Cmd+H`, `Cmd+Opt+H`, `Cmd+M`, and `Ctrl+Cmd+F` on macOS; `Ctrl+Q`, `Alt+F4`, and `F11` on Windows/Linux)—prefer cross-platform chords such as `mod+shift+<key>` or `mod+alt+<key>`.
 - Keep `enabled` reactive when command availability changes. `hidden` hides only the palette entry. `scope` limits focus to a CSS selector; unmodified keys yield to text fields unless `editable:true`. A synchronous `run()` return of `false` declines the key; asynchronous completion cannot undo event consumption.
 - Already-consumed events, IME, terminal-owned keys, active leader follow-ups, Escape interruption, and desktop `Cmd+Q` quit confirmation retain host ownership. Prefer declarative commands over document listeners. Disabling, replacing, failing or unloading a plugin revokes its bindings without affecting other plugins.
 

@@ -121,6 +121,8 @@ interface DesktopShortcutRegistryModule {
   normalizeDesktopCombo: (combo: string) => string;
   formatDesktopShortcutDisplay: (combo: string, mac?: boolean) => string;
   shortcutComboToNshKeystroke: (combo: string) => string | null;
+  isDesktopReservedShortcutCombo: (combo: string, mac?: boolean) => boolean;
+  safeBindDesktopKeymap: (keystroke: string | null, handler: () => void, options?: Record<string, unknown>) => () => void;
   getEffectiveDesktopShortcutCombos: (
     actionId: string | { id: string; defaultCombo: string; defaultAliases?: readonly string[]; label: string; context?: 'terminal' },
     overrides?: Record<string, string>,
@@ -160,7 +162,10 @@ interface DesktopShortcutRegistryModule {
   resetAllDesktopShortcutBindings: () => void;
 }
 
-function loadDesktopShortcuts(os: 'macos' | 'windows' | 'linux' = 'macos') {
+function loadDesktopShortcuts(
+  os: 'macos' | 'windows' | 'linux' = 'macos',
+  options?: { bindImpl?: (keystroke: string, handler: () => void, opts?: Record<string, unknown>) => () => void },
+) {
   const makeSignal = <T,>(initial: T): SignalBox<T> => {
     let value = initial;
     const fn = (() => value) as SignalBox<T>;
@@ -190,7 +195,7 @@ function loadDesktopShortcuts(os: 'macos' | 'windows' | 'linux' = 'macos') {
     lifecycle: makeSignal<'active' | 'inactive' | 'background'>('active'),
     platform: { os, desktop: true },
     keymap: {
-      bind: () => () => {},
+      bind: options?.bindImpl ?? (() => () => {}),
       label: (k: string) => k,
     },
     Storage: {
@@ -219,6 +224,7 @@ function loadDesktopShortcuts(os: 'macos' | 'windows' | 'linux' = 'macos') {
   };
 
   vm.runInNewContext(compiledRegistrySource, {
+    console,
     exports: registryExports,
     require(id: string) {
       if (id === 'nsh') return nshMock;
@@ -2000,6 +2006,47 @@ describe('desktop zoom shortcuts & state persistence', () => {
     registry.resetDesktopShortcutBinding(pluginAction.id);
     expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual(['mod+m']);
     registry.resetAllDesktopShortcutBindings();
+  });
+
+  it('identifies OS-reserved shortcuts, blocks saving them, and warns once when keymap.bind rejects a combo', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { registry } = loadDesktopShortcuts('macos', {
+      bindImpl: (keystroke) => {
+        if (keystroke === 'mod+m') throw new TypeError('keymap.bind: "mod+m" cannot be bound: it minimizes the window');
+        return () => {};
+      },
+    });
+
+    // macOS reserved combos mirror nsh_core::keymap::Keystroke::reserved(Os::MacOs)
+    expect(registry.isDesktopReservedShortcutCombo('mod+m', true)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+q', true)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+h', true)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+alt+h', true)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+ctrl+f', true)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+shift+m', true)).toBe(false);
+    expect(registry.isDesktopReservedShortcutCombo('mod+k', true)).toBe(false);
+
+    // Windows / Linux reserved combos mirror nsh_core::keymap::Keystroke::reserved(Os::Windows | Os::Linux)
+    expect(registry.isDesktopReservedShortcutCombo('ctrl+q', false)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+q', false)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('alt+f4', false)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('f11', false)).toBe(true);
+    expect(registry.isDesktopReservedShortcutCombo('mod+m', false)).toBe(false);
+
+    // Applying a reserved combo is rejected without mutating overrides or stripping peers.
+    const paletteAction = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'open_command_palette')!;
+    registry.applyDesktopShortcutBinding(paletteAction, 'mod+m', 0);
+    expect(registry.desktopShortcutOverrides()).toEqual({});
+
+    // safeBindDesktopKeymap logs a deduplicated warning on rejection instead of failing silently.
+    const unbind1 = registry.safeBindDesktopKeymap('mod+m', () => {});
+    const unbind2 = registry.safeBindDesktopKeymap('mod+m', () => {});
+    expect(typeof unbind1).toBe('function');
+    expect(typeof unbind2).toBe('function');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain('mod+m');
+    expect(warn.mock.calls[0]?.[0]).toContain('minimizes the window');
+    warn.mockRestore();
   });
 
   it('declares desktop.pickDirectory in nsh.json host capability allowlist', () => {

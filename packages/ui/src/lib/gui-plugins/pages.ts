@@ -9,7 +9,7 @@ export interface GuiPage {
     readonly id: string;
     readonly title: string;
     readonly icon?: IconName;
-    /** Optional default global keyboard shortcut (e.g. `mod+m`) that opens or toggles this page natively in NSH. */
+    /** Optional default global keyboard shortcut (e.g. `mod+shift+m`) that opens or toggles this page natively in NSH. */
     readonly bind?: string;
     render(): JSX.Element;
 }

@@ -702,6 +702,41 @@ export function shortcutComboToNshKeystroke(combo: DesktopShortcutCombo): string
   return [...mods, key].join('+');
 }
 
+/**
+ * Returns whether a normalized shortcut combo is reserved by the OS/NSH runtime
+ * (mirrors `nsh_core::keymap::Keystroke::reserved`) and therefore cannot be bound.
+ */
+export function isDesktopReservedShortcutCombo(
+  combo: DesktopShortcutCombo,
+  mac = isDesktopMac(),
+): boolean {
+  if (!combo || isDesktopUnassignedShortcut(combo)) return false;
+  const parsed = parseDesktopShortcut(combo);
+  const key = parsed.key.toLowerCase();
+  if (!key) return false;
+  const mod = parsed.modifiers.has('mod');
+  const ctrl = parsed.modifiers.has('ctrl');
+  const alt = parsed.modifiers.has('alt') || parsed.modifiers.has('option');
+  const shift = parsed.modifiers.has('shift');
+
+  if (mac) {
+    if (shift) return false;
+    if (key === 'q') return mod && !ctrl && !alt;
+    if (key === 'h') return mod && !ctrl;
+    if (key === 'm') return mod && !ctrl && !alt;
+    if (key === 'f') return mod && ctrl && !alt;
+    return false;
+  }
+
+  if (shift) return false;
+  if (key === 'q') return (ctrl || mod) && !alt;
+  if (key === 'f4') return alt && !ctrl && !mod;
+  if (key === 'f11') return !ctrl && !mod && !alt;
+  return false;
+}
+
+const warnedKeymapBindFailures = new Set<string>();
+
 /** Safely binds a keystroke with NSH `keymap.bind`, ignoring platform-reserved or unsupported combos. */
 export function safeBindDesktopKeymap(
   keystroke: string | null,
@@ -711,7 +746,16 @@ export function safeBindDesktopKeymap(
   if (!keystroke) return () => {};
   try {
     return keymap.bind(keystroke, handler, options);
-  } catch {
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    const dedupeKey = `${keystroke}\0${reason}`;
+    if (!warnedKeymapBindFailures.has(dedupeKey)) {
+      if (warnedKeymapBindFailures.size >= 128) warnedKeymapBindFailures.clear();
+      warnedKeymapBindFailures.add(dedupeKey);
+      if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+        console.warn(`[desktop-shortcuts] failed to bind "${keystroke}": ${reason}`);
+      }
+    }
     return () => {};
   }
 }
@@ -894,6 +938,7 @@ export function applyDesktopShortcutBinding(
   const prev = untracked(desktopShortcutOverrides);
   const normalized = normalizeDesktopCombo(combo);
   const remove = isDesktopUnassignedShortcut(normalized);
+  if (!remove && isDesktopReservedShortcutCombo(normalized)) return;
   const conflicts = remove
     ? []
     : findDesktopShortcutConflicts(action, normalized, prev, isDesktopMac(), extraActions);

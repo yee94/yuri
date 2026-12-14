@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': 'キーを押して検索',
   'settings.yuri.keyboardShortcuts.empty': '一致するコマンドはありません',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': '{actions} でも使用中',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut} はシステムで予約されているため割り当てできません',
   'settings.yuri.keyboardShortcuts.context.terminal': 'ターミナルにフォーカスがあるとき',
   'settings.yuri.keyboardShortcuts.edit.aria': '「{action}」のショートカットを編集',
   'settings.yuri.keyboardShortcuts.edit.hint': '新しいキーの組み合わせを押してください。Enter で保存、Esc でキャンセル。',

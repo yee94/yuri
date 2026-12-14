@@ -73,6 +73,7 @@ import {
   getCustomizableDesktopShortcutActions,
   getEffectiveDesktopShortcutCombos,
   guiPluginShortcutToDesktopAction,
+  isDesktopReservedShortcutCombo,
   isDesktopShortcutCustomized,
   normalizeDesktopCombo,
   nshKeyEventToShortcutCombo,
@@ -1025,6 +1026,7 @@ function DesktopShortcutsSettingsPane() {
     action: DesktopShortcutAction;
     label: string;
     combos: DesktopShortcutCombo[];
+    reservedCombos: DesktopShortcutCombo[];
     customized: boolean;
     conflictLabels: string[];
     searchText: string;
@@ -1035,6 +1037,7 @@ function DesktopShortcutsSettingsPane() {
     const extraActions = pluginActions();
     return actions().map(action => {
       const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
+      const reservedCombos = combos.filter(combo => isDesktopReservedShortcutCombo(combo));
       const conflicts = new Map<string, DesktopShortcutAction>();
       for (const combo of combos) {
         for (const other of findDesktopShortcutConflicts(action, combo, overrides, undefined, extraActions)) {
@@ -1046,6 +1049,7 @@ function DesktopShortcutsSettingsPane() {
         action,
         label,
         combos,
+        reservedCombos,
         customized: isDesktopShortcutCustomized(action, overrides),
         conflictLabels: [...conflicts.values()].map(labelOf),
         searchText: [label, action.label, action.id, action.pluginId ?? '', ...combos.map(shortcutComboSearchText)]
@@ -1263,9 +1267,13 @@ function DesktopShortcutsSettingsPane() {
               const row = () => rowAccessor();
               const isEditing = () => state.editing()?.id === row().action.id;
               const draft = () => (isEditing() ? state.editing()?.draft ?? null : null);
+              const draftReserved = () => {
+                const d = draft();
+                return !!d && isDesktopReservedShortcutCombo(d);
+              };
               const draftConflicts = () => {
                 const d = draft();
-                if (!d) return [];
+                if (!d || isDesktopReservedShortcutCombo(d)) return [];
                 return findDesktopShortcutConflicts(
                   row().action,
                   d,
@@ -1277,6 +1285,7 @@ function DesktopShortcutsSettingsPane() {
               const canSave = () => {
                 const cur = state.editing();
                 if (!cur || cur.id !== row().action.id || !cur.draft) return false;
+                if (isDesktopReservedShortcutCombo(cur.draft)) return false;
                 return normalizeDesktopCombo(cur.draft) !== normalizeDesktopCombo(row().combos[cur.index] ?? '');
               };
 
@@ -1305,6 +1314,13 @@ function DesktopShortcutsSettingsPane() {
                       <If when={row().action.context === 'terminal'}>
                         <Text style={{ fontSize: 11, color: p().mutedForeground }}>
                           {t('settings.yuri.keyboardShortcuts.context.terminal')}
+                        </Text>
+                      </If>
+                      <If when={!isEditing() && row().reservedCombos.length > 0}>
+                        <Text style={{ fontSize: 11, color: p().warning }}>
+                          {t('settings.yuri.keyboardShortcuts.reserved.system', {
+                            shortcut: row().reservedCombos.map(combo => formatDesktopShortcutDisplay(combo)).join(', '),
+                          })}
                         </Text>
                       </If>
                       <If when={!isEditing() && row().conflictLabels.length > 0}>
@@ -1529,6 +1545,13 @@ function DesktopShortcutsSettingsPane() {
                       <Text style={{ fontSize: 11, color: p().mutedForeground }}>
                         {t('settings.yuri.keyboardShortcuts.edit.hint')}
                       </Text>
+                      <If when={draftReserved()}>
+                        <Text style={{ fontSize: 11, color: p().warning }}>
+                          {t('settings.yuri.keyboardShortcuts.reserved.system', {
+                            shortcut: formatDesktopShortcutDisplay(draft()!),
+                          })}
+                        </Text>
+                      </If>
                       <If when={draftConflicts().length > 0}>
                         <Text style={{ fontSize: 11, color: p().warning }}>
                           {t('settings.yuri.keyboardShortcuts.conflict.alsoUsedBy', {
