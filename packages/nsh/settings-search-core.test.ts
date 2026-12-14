@@ -25,6 +25,7 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(ids.has('appearance.editor-font-size')).toBe(true);
     expect(ids.has('appearance.spacing-density')).toBe(true);
     expect(ids.has('chat.follow-up-behavior')).toBe(true);
+    expect(ids.has('chat.render-mode')).toBe(true);
     expect(ids.has('chat.reasoning-traces')).toBe(true);
     expect(ids.has('chat.subagent-read-only-banner')).toBe(true);
     expect(ids.has('chat.question-auto-delegate')).toBe(true);

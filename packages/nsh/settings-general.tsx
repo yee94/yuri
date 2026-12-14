@@ -483,6 +483,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
   const themeMode = () => desktop?.mode() ?? nativeAppearanceModeFromSettings(s.settings());
   const monoFont = () => text(s.settings().monoFont) || DEFAULT_MONO_FONT;
   const followUp = () => (text(s.settings().followUpBehavior) === 'steer' ? 'steer' : 'queue');
+  const renderMode = () => (text(s.settings().chatRenderMode) === 'live' ? 'live' : 'sorted');
   const showReasoning = () => s.settings().showReasoningTraces === true;
   const allowSubagentPrompt = () => deviceChatPreferences()?.allowPromptingSubagentSessions === true;
   const questionAutoDelegate = () => s.settings().questionAutoDelegateEnabled !== false;
@@ -804,6 +805,26 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
                   { value: 'queue', title: t('settings.yuri.visual.option.followUpBehavior.queue.label') },
                 ]}
                 onChange={next => { void patchConfig({ followUpBehavior: next }, true); }}
+              />
+            </SettingsRow>
+          </SettingsTarget>
+
+          <SettingsTarget id="chat.render-mode" target={props.target} onReveal={navigation.reveal}>
+            <SettingsRow
+              separated
+              label={t('settings.yuri.visual.section.chatRenderMode')}
+              description={t(`settings.yuri.visual.option.chatRenderMode.${renderMode()}.description`)}
+            >
+              <SettingsPreferenceSegments
+                testID="settings-general-render-mode"
+                label={t('settings.yuri.visual.section.chatRenderModeAria')}
+                value={renderMode()}
+                disabled={busy()}
+                items={[
+                  { value: 'sorted', title: t('settings.yuri.visual.option.chatRenderMode.sorted.label') },
+                  { value: 'live', title: t('settings.yuri.visual.option.chatRenderMode.live.label') },
+                ]}
+                onChange={next => { void patchConfig({ chatRenderMode: next }, true); }}
               />
             </SettingsRow>
           </SettingsTarget>
