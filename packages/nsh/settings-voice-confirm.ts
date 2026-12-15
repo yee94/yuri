@@ -1,4 +1,10 @@
-import { parseSpeechSettings, speechSecretFields, type SpeechSettings } from '../ui/src/lib/voice/speechSettings';
+import {
+  parseAsrProviders,
+  parseSpeechSettings,
+  speechSecretFields,
+  type AsrProviderInfo,
+  type SpeechSettings,
+} from '../ui/src/lib/voice/speechSettings';
 import { settingsBasicFields } from './settings-basics-core';
 import { settingsObject, type SettingsRequest } from './settings-protocol';
 import type { VoiceTestConfirmation, VoiceTestKind } from './settings-voice-test-core';
@@ -6,7 +12,13 @@ import type { VoiceTestConfirmation, VoiceTestKind } from './settings-voice-test
 type Draft = Record<string, unknown>;
 type Pending = { patch: Draft; edits: Record<string, number>; revision: number; acknowledged: boolean };
 type Lane = { send: SettingsRequest; current: () => boolean };
-export type SettingsVoiceConfirmationState = { data: Draft; changes: Draft; draftRevision: number; ready: boolean };
+export type SettingsVoiceConfirmationState = {
+  data: Draft;
+  changes: Draft;
+  draftRevision: number;
+  ready: boolean;
+  sttProviders?: readonly AsrProviderInfo[];
+};
 const path = '/api/voice/settings', fields = settingsBasicFields('voice');
 const configured = (key: string) => key === 'apiKey' ? 'configured' : `${key}Configured`;
 // Public responses never supply editable credentials. Reject pasted mask/help text,
@@ -27,16 +39,18 @@ export function createSettingsVoiceConfirmation(input: {
   const fail = (code: string): never => { throw new Error(code); };
   const read = async (captured: Lane) => {
     const seq = ++readSequence;
-    const full = parseSpeechSettings(settingsObject(await captured.send(path)));
-    return current(captured) && seq === readSequence ? full : null;
+    const raw = settingsObject(await captured.send(path));
+    const full = parseSpeechSettings(raw);
+    const sttProviders = parseAsrProviders(raw.sttProviders);
+    return current(captured) && seq === readSequence ? { full, sttProviders } : null;
   };
-  const apply = (full: SpeechSettings, confirmed: Pending | null) => {
+  const apply = (full: SpeechSettings, confirmed: Pending | null, sttProviders?: readonly AsrProviderInfo[]) => {
     const changes = { ...state.changes }, data: Draft = {};
     for (const f of fields) data[f.key] = speechSecretFields.has(f.key) ? '' : full[f.key as keyof SpeechSettings];
     if (confirmed) for (const k of Object.keys(confirmed.patch)) if (edits[k] === confirmed.edits[k]) delete changes[k];
     // Newer input wins even if it happens to equal a previous submitted value.
     Object.assign(data, changes);
-    state = { ...state, data, changes, ready: true }; input.changed(state);
+    state = { ...state, data, changes, ready: true, ...(sttProviders ? { sttProviders } : {}) }; input.changed(state);
   };
   const snapshotPatch = (): Draft => {
     const patch = { ...state.changes };
@@ -65,7 +79,7 @@ export function createSettingsVoiceConfirmation(input: {
     async load() {
       const captured = lane; if (!captured || !current(captured) || busy) return;
       const flight = {}; busy = flight;
-      try { const full = await read(captured); if (full) apply(full, null); } finally { if (busy === flight) busy = null; }
+      try { const loaded = await read(captured); if (loaded) apply(loaded.full, null, loaded.sttProviders); } finally { if (busy === flight) busy = null; }
     },
     async confirm(_kind: VoiceTestKind): Promise<VoiceTestConfirmation | null> {
       const captured = lane; if (!captured || !current(captured) || busy || !state.ready) return null;
@@ -92,10 +106,11 @@ export function createSettingsVoiceConfirmation(input: {
             if (!current(captured) || turn !== generation) return null;
           }
         }
-        const tx = pending, full = await read(captured);
-        if (!full || turn !== generation) return null;
+        const tx = pending, loaded = await read(captured);
+        if (!loaded || turn !== generation) return null;
+        const { full, sttProviders } = loaded;
         if (tx && !matches(full, tx)) fail('voice-save-unconfirmed');
-        apply(full, tx); pending = null;
+        apply(full, tx, sttProviders); pending = null;
         return rev !== state.draftRevision || tx && tx.revision !== state.draftRevision || Object.keys(state.changes).length ? null : { settings: full, draftRevision: state.draftRevision };
       } finally { if (busy === flight) busy = null; }
     },

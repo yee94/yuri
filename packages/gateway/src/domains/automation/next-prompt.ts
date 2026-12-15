@@ -8,13 +8,42 @@ import { isVisibleSession } from '../sessions/session-index.ts';
 import { AutomationOwner, type AutoPolicyOwner } from './owner.ts';
 import { AutomationPorts, type AutomationPortsData } from './ports.ts';
 
-const prediction = `Predict the single message the USER is most likely to type next, in their language and style. Prefer a concrete unfinished part of their stated goal. Return only one short line of plain text, at most 100 characters. Do not answer as the assistant, call tools, invent tasks, choose between unresolved alternatives, grant permission or suggest commands. If the task is done, the next step is unclear or the result would be generic, return <NONE>.`;
+const prediction = `Predict the single short message the USER is most likely to type next, in their language and style. Whenever a sensible follow-up exists, give one concrete suggestion: an unfinished part of their goal, the most likely option the assistant just offered (such as verifying, testing, running, committing, pushing, deploying, or inspecting), or the natural next step for the work just completed. Return only one concise line of plain text with no quotes, markdown, or prefixes, at most 100 characters. Do not answer as the assistant, call tools, grant permission, or output slash/shell commands. Return <NONE> only when there is genuinely no useful next step.`;
 
-function cleanSuggestion(raw: string) {
-  const value = raw.trim();
-  if (!value || value.length > 100 || /[\r\n\u2028\u2029]|<none>/i.test(value)) return '';
-  if (/^[!/@`#>{\["“]|^[-*•]\s|^\d+[.)、]\s*/.test(value)) return '';
-  return /^(?:继续|好的?|谢谢|可以|ok|thanks|continue|yes)[.!。！]?$/i.test(value) ? '' : value;
+const QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['‘', '’'],
+  ['「', '」'],
+];
+
+function stripOuterQuotes(raw: string): string {
+  let value = raw.trim();
+  for (;;) {
+    const pair = QUOTE_PAIRS.find(([open, close]) => {
+      if (value.length < open.length + close.length || !value.startsWith(open) || !value.endsWith(close)) return false;
+      const inner = value.slice(open.length, value.length - close.length);
+      return !inner.includes(close);
+    });
+    if (!pair) return value;
+    value = value.slice(pair[0].length, value.length - pair[1].length).trim();
+  }
+}
+
+type SuggestionOutcome =
+  | { readonly outcome: 'ok'; readonly text: string }
+  | { readonly outcome: 'empty' | 'none' | 'too_long' | 'multiline' | 'unsafe_prefix' | 'generic'; readonly text: '' };
+
+function inspectSuggestion(raw: string): SuggestionOutcome {
+  const value = stripOuterQuotes(raw);
+  if (!value) return { outcome: 'empty', text: '' };
+  if (/<none>/i.test(value)) return { outcome: 'none', text: '' };
+  if (/[\r\n\u2028\u2029]/.test(value)) return { outcome: 'multiline', text: '' };
+  if (value.length > 100) return { outcome: 'too_long', text: '' };
+  if (/^[!/@`#>{\["“]|^[-*•]\s|^\d+[.)、]\s*/.test(value)) return { outcome: 'unsafe_prefix', text: '' };
+  if (/^(?:继续|好的?|谢谢|可以|ok|thanks|continue|yes)[.!。！]?$/i.test(value)) return { outcome: 'generic', text: '' };
+  return { outcome: 'ok', text: value };
 }
 
 const events = new Set([
@@ -34,19 +63,45 @@ function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwn
   const turns = new Map<string, Turn>();
   const generate = async (id: string, turn: Turn, event: CanonicalEvent) => {
     const upstream = ports.upstream;
-    if (!upstream || !owner.tryClaim()) return;
+    if (!upstream) return;
+    if (!owner.tryClaim()) {
+      console.info(`[next-prompt] session=${id} outcome=not_owner`);
+      return;
+    }
+    const startedAt = Date.now();
     const path = `/session/${encodeURIComponent(id)}`;
     const result = await upstream(path);
-    if (!result.ok || !isPlainObject(result.body)) return;
+    if (!result.ok || !isPlainObject(result.body)) {
+      console.warn(`[next-prompt] session=${id} stage=session_get status=${result.status} elapsedMs=${Date.now() - startedAt}`);
+      return;
+    }
     const session = isPlainObject(result.body.data) ? result.body.data : result.body;
     if (session.id !== id || session.parentID || !isVisibleSession(session) ||
       (isPlainObject(session.time) && session.time.archived)) return;
-    if (turns.get(id) !== turn || !owner.holdsClaim()) return;
+    if (turns.get(id) !== turn || !owner.holdsClaim()) {
+      console.info(`[next-prompt] session=${id} outcome=superseded elapsedMs=${Date.now() - startedAt}`);
+      return;
+    }
     const response = await upstream(`${path}/generate`, { method: 'POST', body: { prompt: prediction } });
-    if (turns.get(id) !== turn || !owner.holdsClaim() || !response.ok || !isPlainObject(response.body)) return;
+    const elapsedMs = Date.now() - startedAt;
+    if (turns.get(id) !== turn || !owner.holdsClaim()) {
+      console.info(`[next-prompt] session=${id} outcome=superseded elapsedMs=${elapsedMs}`);
+      return;
+    }
+    if (!response.ok || !isPlainObject(response.body)) {
+      console.warn(`[next-prompt] session=${id} stage=generate status=${response.status} elapsedMs=${elapsedMs}`);
+      return;
+    }
     const data = response.body.data;
-    if (!isPlainObject(data) || typeof data.text !== 'string') return;
-    turn.text = cleanSuggestion(data.text);
+    if (!isPlainObject(data) || typeof data.text !== 'string') {
+      console.warn(`[next-prompt] session=${id} stage=generate outcome=invalid_payload elapsedMs=${elapsedMs}`);
+      return;
+    }
+    const inspected = inspectSuggestion(data.text);
+    console.info(
+      `[next-prompt] session=${id} outcome=${inspected.outcome} rawLen=${data.text.trim().length} textLen=${inspected.text.length} elapsedMs=${elapsedMs}`,
+    );
+    turn.text = inspected.text;
     if (!turn.text) return;
     const directory = isPlainObject(session.location) ? session.location.directory : session.directory;
     await Effect.runPromise(bus.publish({
@@ -74,7 +129,12 @@ function makeNextPrompt(bus: CanonicalEventBusService, owner: Pick<AutoPolicyOwn
     turns.delete(id);
     turns.set(id, turn);
     if (turns.size > 10_000) turns.delete(turns.keys().next().value!);
-    if (succeeded) void generate(id, turn, event).catch(() => { /* Optional suggestion. */ });
+    if (succeeded) {
+      void generate(id, turn, event).catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(`[next-prompt] session=${id} outcome=error message=${message}`);
+      });
+    }
   }
   return { handleEvent, snapshot: (id: string) => ({ text: turns.get(id)?.text ?? '' }), dispose: () => turns.clear() };
 }

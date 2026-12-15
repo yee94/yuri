@@ -19,7 +19,7 @@ import { createQuotaService, type QuotaServiceDeps } from './quota.ts';
 import { createRemoteDesktopService } from './remote-desktop.ts';
 import { createSmallModelService, type SmallModelDeps } from './small-model.ts';
 import { createUsageAnalyticsStore, resolveOpenCodeDbSources, type UsageAnalyticsStore } from './usage-analytics.ts';
-import { createVoiceService } from './voice.ts';
+import { createVoiceService, type VoiceDeps } from './voice.ts';
 
 const PROMPT_ID = /^[a-z0-9._-]{1,160}$/;
 const MAX_PROMPT_LENGTH = 200_000;
@@ -137,6 +137,9 @@ export interface OpsServiceDeps {
   readonly currentVersion?: string;
   readonly serverId?: () => Promise<string> | string;
   readonly checkForUpdates?: (query: Record<string, string>) => Promise<unknown>;
+  readonly onSpeechSettingsChanged?: () => void;
+  readonly voiceConfigLocations?: VoiceDeps['configLocations'];
+  readonly initialAsrPlugins?: VoiceDeps['initialAsrPlugins'];
 }
 
 export function createOpsService(deps: OpsServiceDeps) {
@@ -148,7 +151,16 @@ export function createOpsService(deps: OpsServiceDeps) {
     dataDir: config.dataDir, home, env, fetchImpl, settings,
     readCredentials: deps.readCredentials, readProviderConfigs: deps.readProviderConfigs,
   });
-  const voice = createVoiceService({ dataDir: config.dataDir, desktop: config.runtime === 'desktop', env, fetchImpl });
+  const voice = createVoiceService({
+    dataDir: config.dataDir,
+    desktop: config.runtime === 'desktop',
+    env,
+    fetchImpl,
+    home,
+    configLocations: deps.voiceConfigLocations,
+    initialAsrPlugins: deps.initialAsrPlugins,
+    onSpeechSettingsChanged: deps.onSpeechSettingsChanged,
+  });
   const remoteDesktop = createRemoteDesktopService({ config });
   const configSync = createConfigSyncReceiver({
     home,
@@ -307,6 +319,7 @@ export function createOpsService(deps: OpsServiceDeps) {
     register,
     close,
     quota,
+    voice,
     prompts,
     configSync,
     smallModel,

@@ -13,13 +13,13 @@ const namespace = 'http://www.w3.org/2000/svg';
 const elements = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath', 'mask', 'use', 'title', 'desc']);
 const extensionKey = (value: string) => value.trim().replace(/^\./, '').toLowerCase();
 
-function image(source: unknown, previous: Map<string, Image>): Image {
+function image(source: unknown, previous: Map<string, Image>, maxBytes = 16 * 1024): Image {
     if (typeof source !== 'string') throw new Error('GUI file icon requires SVG text');
     const cached = previous.get(source);
     if (cached) return cached;
-    if (source.length > 16 * 1024) throw new Error('GUI file icon SVG exceeds 16 KiB');
+    if (source.length > maxBytes) throw new Error('GUI file icon SVG exceeds 16 KiB');
     const bytes = new TextEncoder().encode(source).byteLength;
-    if (bytes > 16 * 1024) throw new Error('GUI file icon SVG exceeds 16 KiB');
+    if (bytes > maxBytes) throw new Error('GUI file icon SVG exceeds 16 KiB');
     if (!/^\s*<svg[\s>]/.test(source) || /<!|<\?/.test(source)) throw new Error('Invalid GUI file icon SVG');
     const document = new DOMParser().parseFromString(source, 'image/svg+xml');
     const root = document.documentElement;
@@ -40,8 +40,8 @@ function image(source: unknown, previous: Map<string, Image>): Image {
     return result;
 }
 
-export function validateGuiSvg(source: unknown): string {
-    return image(source, new Map()).uri;
+export function validateGuiSvg(source: unknown, maxBytes = 16 * 1024): string {
+    return image(source, new Map(), maxBytes).uri;
 }
 
 /** Window-owned, bounded icon index; subscriptions are independent of host snapshots. */

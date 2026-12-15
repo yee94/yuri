@@ -7,7 +7,9 @@ export const GUI_THEME_REGISTRY = 'yuri.theme';
 export const GUI_BRANDING_REGISTRY = 'yuri.branding';
 export type GuiBranding = Readonly<{
     key: string; pluginId: string; title: string; native: boolean;
+    whenThemeIds?: readonly string[];
     logo?: { dark: string; light: string };
+    wordmark?: { dark: string; light: string };
     dockIcon?: { dark: string; light: string };
 }>;
 type GuiAppearanceSnapshot = Readonly<{ themes: Theme[]; branding: readonly GuiBranding[] }>;
@@ -61,6 +63,24 @@ function png(value: unknown): string {
     return value;
 }
 
+const BRAND_RASTER_RE = /^data:image\/(?:png;base64,iVBORw0KGgo|webp;base64,UklGR)[A-Za-z0-9+/]*={0,2}$/;
+
+function brandAsset(value: unknown): string {
+    if (typeof value === 'string' && value.length <= 512 * 1024 && BRAND_RASTER_RE.test(value)) return value;
+    return validateGuiSvg(value, 64 * 1024);
+}
+
+function brandVariant(raw: unknown): { dark: string; light: string } {
+    if (typeof raw === 'string') {
+        const uri = brandAsset(raw);
+        return { dark: uri, light: uri };
+    }
+    const value = object(raw);
+    const dark = brandAsset(value.dark ?? value.svg ?? value.png ?? value.webp);
+    const lightSource = value.light ?? value.lightSvg ?? value.lightPng ?? value.lightWebp;
+    return { dark, light: lightSource === undefined ? dark : brandAsset(lightSource) };
+}
+
 /** A host-scoped catalog; unrelated sessions and host snapshots never republish it. */
 export class GuiPluginAppearance {
     private plugins = new Map<string, { themes: Theme[]; branding: GuiBranding[]; signature: string; bytes: number }>();
@@ -102,13 +122,27 @@ export class GuiPluginAppearance {
         });
         const branding = brandInputs.map((input): GuiBranding => {
             const { value, key, title } = identity(input, 'brand');
-            if (value.logo === undefined && value.dockIcon === undefined) throw new Error('Branding requires a logo or Dock icon');
-            const logo = value.logo === undefined ? undefined : object(value.logo);
+            if (value.logo === undefined && value.wordmark === undefined && value.dockIcon === undefined) {
+                throw new Error('Branding requires a logo, wordmark, or Dock icon');
+            }
+            let whenThemeIds: readonly string[] | undefined;
+            if (value.whenThemeIds !== undefined) {
+                if (!Array.isArray(value.whenThemeIds) || value.whenThemeIds.length === 0 || value.whenThemeIds.length > 32) {
+                    throw new Error('Invalid branding whenThemeIds');
+                }
+                whenThemeIds = Object.freeze(value.whenThemeIds.map((tid: unknown) => {
+                    if (typeof tid !== 'string' || !tid.trim() || tid.length > 256) throw new Error('Invalid branding whenThemeId');
+                    return tid;
+                }));
+            }
+            const logo = value.logo === undefined ? undefined : brandVariant(value.logo);
+            const wordmark = value.wordmark === undefined ? undefined : brandVariant(value.wordmark);
             const dock = value.dockIcon === undefined ? undefined : object(value.dockIcon);
-            const darkLogo = logo ? validateGuiSvg(logo.svg) : undefined;
             const darkPng = dock ? png(dock.png) : undefined;
             return Object.freeze({ key, pluginId, title, native,
-                logo: darkLogo ? { dark: darkLogo, light: logo?.lightSvg === undefined ? darkLogo : validateGuiSvg(logo.lightSvg) } : undefined,
+                ...(whenThemeIds ? { whenThemeIds } : {}),
+                ...(logo ? { logo } : {}),
+                ...(wordmark ? { wordmark } : {}),
                 dockIcon: darkPng ? { dark: darkPng, light: dock?.lightPng === undefined ? darkPng : png(dock.lightPng) } : undefined,
             });
         });

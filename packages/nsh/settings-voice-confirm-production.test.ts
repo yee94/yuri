@@ -104,8 +104,10 @@ async function productionFixture(initialActive = true) {
       DESKTOP_BUTTON_ACTIVE_STYLE: {},
       desktopButtonHoverStyle: () => ({}),
       desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (color: string) => color,
       desktopGlassDividerColor: () => 'rgba(0,0,0,0.08)',
-      desktopPalette: () => ({ dark: false, foreground: '#111111', primary: '#2E7CF6' }),
+      desktopGlassInsetFill: () => 'rgba(0,0,0,0.045)',
+      desktopPalette: () => ({ dark: false, foreground: '#111111', mutedForeground: '#666666', primary: '#2E7CF6', error: '#D93025', warning: '#B25E00', success: '#1E8E3E' }),
     },
     './desktop-illustrations': {
       buildDesktopDictationRingArtworkUri: () => 'data:image/svg+xml,',
@@ -427,4 +429,84 @@ test('reactive lane replacement preserves new secret edits and rejects an old de
   expect((await h.confirm('tts'))!.draftRevision).toBe(2);
   expect(h.wire.filter(call => call.method === 'PUT').map(call => call.body)).toEqual([{ apiKey: 'synthetic-old' }, { apiKey: 'synthetic-new' }]);
   expect(h.rejectedAdmissions).toEqual([]); await h.dispose();
+});
+
+test('desktop plugin ASR provider opens Microphone Test as idle and completes start -> partial -> finish', async () => {
+  const h = await productionFixture();
+  h.settings.sttProvider = 'plugin:opencode-plugin-asr:wetype';
+  h.capabilities(() => ({
+    supported: true,
+    device: true,
+    host: true,
+    providers: ['local', 'openai-compatible', 'volcengine', 'plugin:*'],
+    pluginProviders: true,
+    maximumSeconds: 60,
+    maximumBytes: 1_920_000,
+    streaming: true,
+  }));
+  // Re-run capability discovery with the updated desktop plugin:* capabilities.
+  await h.setForeground(false);
+  await h.setForeground(true);
+  h.mountTester();
+  await h.press('settings-voice-asr-open');
+  const primary = h.button('settings-voice-asr-primary');
+  expect(primary.props.disabled).toBe(false);
+  expect(h.button('settings-voice-asr-unsupported').props.message).toBeNull();
+  await h.press('settings-voice-asr-primary');
+  const startCall = h.nativeCalls.find(call => call.name === 'voiceRecognition.start');
+  expect(startCall?.input).toMatchObject({ provider: 'plugin:opencode-plugin-asr:wetype' });
+  h.emit('voiceRecognition.partial', { owner: startCall!.input.owner, revision: startCall!.input.revision, text: '你好世界' });
+  await flush();
+  await h.press('settings-voice-asr-primary');
+  expect(h.nativeCalls.some(call => call.name === 'voiceRecognition.finish')).toBe(true);
+  expect(h.rejectedAdmissions).toEqual([]);
+  await h.dispose();
+});
+
+test('legacy native capabilities without plugin:* mark plugin ASR test unsupported with clear unavailable feedback', async () => {
+  const h = await productionFixture();
+  h.settings.sttProvider = 'plugin:opencode-plugin-asr:wetype';
+  h.mountTester();
+  await h.press('settings-voice-asr-open');
+  expect(h.button('settings-voice-asr-primary').props.disabled).toBe(true);
+  expect(h.button('settings-voice-asr-unsupported').props.message).toEqual({
+    kind: 'info',
+    title: 'settings.voice.volcengine.asrTest',
+    description: 'common.unavailable',
+  });
+  await h.dispose();
+});
+
+test('unavailable IME ASR plugin is disabled in sttProvider selector and shows install/refresh guidance', async () => {
+  const h = await productionFixture();
+  h.get(async () => ({
+    ...h.settings,
+    apiKey: '********',
+    sttProviders: [
+      {
+        id: 'plugin:opencode-plugin-asr:wetype',
+        name: '微信输入法',
+        source: 'plugin',
+        pluginId: 'opencode-plugin-asr',
+        streaming: true,
+        available: false,
+        configured: true,
+        reason: '当前宿主电脑未安装微信输入法，请先安装后重试',
+        installUrl: 'https://z.weixin.qq.com/',
+      },
+    ],
+  }));
+  await h.setForeground(false);
+  await h.setForeground(true);
+  const select = h.button('settings-basics-sttProvider');
+  const items = select.props.items as Array<{ value: string; title: string; disabled?: boolean }>;
+  const wetypeItem = items.find(i => i.value === 'plugin:opencode-plugin-asr:wetype');
+  expect(wetypeItem).toEqual({
+    value: 'plugin:opencode-plugin-asr:wetype',
+    title: '微信输入法 (common.unavailable)',
+    disabled: true,
+  });
+  expect(h.button('settings-voice-plugin-install-plugin:opencode-plugin-asr:wetype')).toBeTruthy();
+  expect(h.button('settings-voice-plugin-refresh-plugin:opencode-plugin-asr:wetype')).toBeTruthy();
+  await h.dispose();
 });

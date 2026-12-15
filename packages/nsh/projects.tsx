@@ -1562,7 +1562,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
 
   const garlandOpacity = () => Math.max(0, 1 - headerCollapse.progress() * 1.4);
 
-  return <View class="flex-1 bg-background" style={{ position: 'relative' }}>
+  return <View class={hasActiveChromeSlot('window.backdrop') ? 'flex-1' : 'flex-1 bg-background'} style={{ position: 'relative' }}>
     <DesktopChromeSlot
       slot="sidebar.backdrop"
       active={() => props.active !== false && !ui.searching()}

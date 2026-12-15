@@ -1,5 +1,10 @@
 import { effect, signal, untracked } from 'nsh';
-import type { SpeechSettings as HostSpeechSettings } from '../ui/src/lib/voice/speechSettings';
+import {
+  isPluginSttProvider,
+  isValidSttProvider,
+  parseAsrProviders,
+  type SpeechSettings as HostSpeechSettings,
+} from '../ui/src/lib/voice/speechSettings';
 import { record } from './model';
 import { createReadSWR } from './read-swr';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -47,7 +52,7 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         const data = record(await retrySpeechSettingsRead(() => operation.request('/api/voice/settings'), valid));
         if (!valid()) return false;
         const cached = snapshot()?.find(val => sameRuntimeScope(val.scope, expected));
-        const p = data.sttProvider, dictation = typeof data.dictationEnabled === 'boolean' && (p === 'local' || p === 'volcengine' || p === 'openai-compatible') ? (data.dictationEnabled ? p : null) : undefined;
+        const p = data.sttProvider, dictation = typeof data.dictationEnabled === 'boolean' && isValidSttProvider(p) ? (data.dictationEnabled ? p : null) : undefined;
         let playback: SpeechSettings | undefined;
         try { playback = speechSettings({ visible: data.showMessageTTSButtons, provider: data.voiceProvider, mode: data.ttsInputMode }); }
         catch { /* Dictation can still use its independently confirmed settings. */ }
@@ -56,6 +61,9 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
         if (dictation === undefined && !playback) return true;
         const prevPb = cached?.playback;
         if (playback && prevPb?.visible === playback.visible && prevPb.provider === playback.provider && prevPb.mode === playback.mode) playback = prevPb;
+        const pluginProviderMeta = dictation && isPluginSttProvider(dictation)
+          ? parseAsrProviders(data.sttProviders).find(item => item.id === dictation)
+          : undefined;
         const dictationConfigured =
           dictation === undefined
             ? cached?.dictationConfigured
@@ -65,7 +73,9 @@ export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | un
                 ? (typeof data.configured === 'boolean' ? data.configured : undefined)
                 : dictation === 'openai-compatible'
                   ? (typeof data.sttServerUrl === 'string' ? data.sttServerUrl.trim().length > 0 : undefined)
-                  : true;
+                  : isPluginSttProvider(dictation)
+                    ? (pluginProviderMeta ? pluginProviderMeta.available && pluginProviderMeta.configured : true)
+                    : true;
         const playbackConfigured = playback
           ? playback.provider === 'volcengine'
             ? (typeof data.configured === 'boolean' ? data.configured : undefined)

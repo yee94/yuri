@@ -1,0 +1,2638 @@
+import { signal, computed, component, batch } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  ChevronUp,
+  ChevronDown,
+  ChevronLeft,
+  ChevronsUp,
+  ArrowUp,
+  ArrowDown,
+  Sun,
+  Moon,
+  Sparkles,
+  Play,
+  RotateCcw,
+  Plus,
+  Mic,
+  MoreHorizontal,
+  Check,
+  Terminal,
+  FileCode2,
+  Layers,
+  Hand,
+  SlidersHorizontal,
+  Eye,
+  Compass,
+  GripVertical,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type HandleVariant = 'edge-ear' | 'morph-pill' | 'turn-scrubber';
+type TriggerPolicy = 'smart' | 'eager' | 'edge-whisper';
+type PhoneTheme = 'dark' | 'light';
+type ScrollDir = 'up' | 'down' | 'idle';
+type HandlePhase = 'hidden' | 'whisper' | 'expanded' | 'compact' | 'scrubbing';
+
+type TurnBlock =
+  | { kind: 'p'; text: string }
+  | { kind: 'h'; text: string }
+  | { kind: 'code'; lang: string; title: string; code: string }
+  | { kind: 'list'; items: string[] }
+  | { kind: 'callout'; label: string; text: string }
+  | { kind: 'metrics'; items: { label: string; value: string; delta: string }[] };
+
+type TurnData = {
+  index: number;
+  time: string;
+  userPrompt: string;
+  shortTitle: string;
+  screenLength: string;
+  model: string;
+  blocks: TurnBlock[];
+};
+
+const TURNS: readonly TurnData[] = [
+  {
+    index: 0,
+    time: '20:04',
+    userPrompt: '旧会话冷打开时，底部列表为什么偶尔会闪一下再贴底？',
+    shortTitle: '冷打开底部闪动原因',
+    screenLength: '1.1 屏',
+    model: 'Claude Sonnet 4',
+    blocks: [
+      {
+        kind: 'p',
+        text: '排查下来有两个叠加原因：首帧窗口只拿到 20 条记录时，`initialScrollAtEnd` 会先按预估高度定位；紧接着补页把更早的 40 条插入头部，如果此时没有在 commit 前锁住可视锚点，底部就会出现一次 1~2 帧的位移抖动。',
+      },
+      {
+        kind: 'list',
+        items: [
+          '冷打开首帧：`historyDisplayable()` 提前放行正文，不阻塞首屏渲染。',
+          '补页合并：走 `beforeOlderHistoryCommit` 保持阅读锚点，避免内容把尾行顶走。',
+          '尾行高度：开场补页期间关闭弹簧补偿，直接采用实测高度。',
+        ],
+      },
+      {
+        kind: 'callout',
+        label: '定位结论',
+        text: '问题不在列表本身，而在首帧预估高度与补页 commit 抢占同一个滚动写入通道。',
+      },
+    ],
+  },
+  {
+    index: 1,
+    time: '20:07',
+    userPrompt: '那 nsh-core 里 follow_end 的补丁具体怎么改，才不会双倍回滚？',
+    shortTitle: 'nsh-core follow_end 补丁',
+    screenLength: '2.1 屏',
+    model: 'Claude Sonnet 4',
+    blocks: [
+      {
+        kind: 'p',
+        text: '核心是把 `own_end()` 基线保留在单次布局事务里，并且禁止 `anchor_end` 在尚未完成真实高度测量前发出负向 `ScrollBy`。下面是最关键的三处改动：',
+      },
+      { kind: 'h', text: '1. 保留原 own_end() 基线' },
+      {
+        kind: 'code',
+        lang: 'rust',
+        title: 'nsh-core/src/list.rs',
+        code: `pub fn enable_follow_end(&mut self, baseline: f32) {
+  self.follow_end = true;
+  if self.own_end_baseline.is_none() {
+    self.own_end_baseline = Some(baseline.max(0.0));
+  }
+  self.pending_tail_measure = self.has_unmeasured_tail();
+}`,
+      },
+      { kind: 'h', text: '2. 未测量尾行先等待 layout 回调' },
+      {
+        kind: 'p',
+        text: '如果刚 append 了新的流式气泡但高度还是 0，立刻滚到底部会把视口停在旧坐标。等到下一次 `commit_measured_row` 收到真实高度后再执行一次贴底即可，彻底消除二次回弹。',
+      },
+      {
+        kind: 'code',
+        lang: 'rust',
+        title: 'nsh-core/src/anchor.rs',
+        code: `let delta = target_end - current_offset;
+// 禁止发负向 ScrollBy，避免与惯性衰减叠加成双倍回滚
+if delta > 0.5 && !self.pending_tail_measure {
+  commands.push(ScrollCommand::ScrollBy(delta));
+}`,
+      },
+      { kind: 'h', text: '3. 回归验证点' },
+      {
+        kind: 'list',
+        items: [
+          '短会话首次发消息：自然停在顶部，不强行拉到底部。',
+          '长会话冷打开：零闪烁直达最新回复底部。',
+          '空闲展开工具调用折叠块：收起按钮保持在原视口位置，不被卷走。',
+          '键盘弹起或输入区增高：跟底状态下同步平滑上推，无跳帧。',
+        ],
+      },
+    ],
+  },
+  {
+    index: 2,
+    time: '20:11',
+    userPrompt: 'Android 端没有 iOS 26 原生 glassEffect，浮层和输入条材质怎么保持同一套设计语言？',
+    shortTitle: 'Android 与 iOS 液态玻璃适配',
+    screenLength: '2.3 屏',
+    model: 'Claude Sonnet 4',
+    blocks: [
+      {
+        kind: 'p',
+        text: '策略上保持「上层交互与几何完全一致，材质留在适配层」。iOS 26+ 使用原生 `glassEffect: regular`，Android 不自绘高开销动态模糊，而是通过精确校准的半透实底 + `0.5pt` 顶部高光细边还原同样的轻盈层次。',
+      },
+      {
+        kind: 'metrics',
+        items: [
+          { label: 'iOS 26 帧耗', value: '0.4 ms', delta: '原生合成' },
+          { label: 'Android 帧耗', value: '0.3 ms', delta: '零离屏模糊' },
+          { label: '圆角半径', value: '24 pt', delta: '连续曲率' },
+        ],
+      },
+      { kind: 'h', text: '分层材质映射表' },
+      {
+        kind: 'list',
+        items: [
+          '主输入条与浮层胶囊：iOS 26 使用 `glassEffect: regular`；Android 使用 `androidFloatingSurface()`（#1E1E22 / 94% + 0.5pt 细描边）。',
+          '滚动离底缩略态：两端共享 `chat-chrome.ts` 的进度曲线，保证停靠距离和收起节奏完全对齐。',
+          '边缘辅助手柄：iOS 26 呈现折射高光与动态饱和度；Android 使用微抬升雾面胶囊 + 顶部 1px 镜面线。',
+        ],
+      },
+      {
+        kind: 'code',
+        lang: 'ts',
+        title: 'packages/nsh/composer-surface.ts',
+        code: `export function floatingHandleSurface(os: 'ios' | 'android', dark: boolean) {
+  if (os === 'ios') {
+    return { glassEffect: 'regular' as const, borderRadius: 22 };
+  }
+  return {
+    backgroundColor: dark ? 'rgba(30, 31, 36, 0.94)' : 'rgba(255, 255, 255, 0.94)',
+    borderWidth: 0.5,
+    borderColor: dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.10)',
+    borderRadius: 22,
+  };
+}`,
+      },
+      {
+        kind: 'callout',
+        label: '性能红线',
+        text: 'Android 列表滚动中严禁逐帧驱动 backdrop-filter 或 JS 弹簧改布局，所有入场只操作 `transform` 和 `opacity`。',
+      },
+    ],
+  },
+  {
+    index: 3,
+    time: '20:14',
+    userPrompt: '顺便帮我查一下流式输出结束瞬间为什么偶尔掉帧，把根因和修复方案都列一下。',
+    shortTitle: '流式结束掉帧根因与修复',
+    screenLength: '2.8 屏',
+    model: 'Claude Sonnet 4',
+    blocks: [
+      {
+        kind: 'p',
+        text: '抓取了真机 120Hz Trace，掉帧集中在 `stream.finish` 后的 18ms 内，呈现一个单帧 24ms 的尖峰。并不是 Markdown 渲染本身慢，而是三个动作在同一帧里同步触发了全量重排：',
+      },
+      {
+        kind: 'metrics',
+        items: [
+          { label: '优化前尖峰', value: '24.6 ms', delta: '掉 2 帧' },
+          { label: '优化后耗时', value: '5.1 ms', delta: '稳 120fps' },
+          { label: '重排次数', value: '3 → 1', delta: '合并提交' },
+        ],
+      },
+      { kind: 'h', text: '根因拆解' },
+      {
+        kind: 'list',
+        items: [
+          '1. Footer 操作栏瞬间插入：流式结束时复制/重试/耗时栏从 `height: 0` 突然变为 `34pt`，触发整张列表重新计算底部锚点。',
+          '2. 语法高亮全量重解析：最后一段代码块在流式态用轻量 lexer，结束态瞬间切到完整高亮并重建所有 span。',
+          '3. 变更摘要卡片同步测量：改动文件列表在同一个 microtask 里展开，再次触发 `layoutSubviews`。',
+        ],
+      },
+      { kind: 'h', text: '无损优化方案' },
+      {
+        kind: 'code',
+        lang: 'ts',
+        title: 'packages/nsh/session-reply-motion.ts',
+        code: `// 1. Footer 预留稳定高度槽位，结束时仅淡入内容，零高度跳变
+const footerStyle = computed(() => ({
+  minHeight: 32,
+  opacity: finished() ? 1 : 0,
+  transform: [{ translateY: finished() ? 0 : 4 }],
+  transitionProperty: 'opacity, transform',
+  transitionDuration: 180,
+}));
+
+// 2. 代码块沿用增量 token 缓存，不再推倒重建已提交行
+function finalizeCodeFence(block: CodeBlockState) {
+  if (block.dirtyFromLine >= block.lines.length) return block.tokens;
+  return patchTokensFrom(block.tokens, block.lines, block.dirtyFromLine);
+}`,
+      },
+      { kind: 'h', text: '交互体感收益' },
+      {
+        kind: 'p',
+        text: '改完之后，用户哪怕正在向上滑动回看前面的回复，流式在底部收尾时也不会产生任何卡顿或拉扯感。滚动宁可匀速柔和，也绝不在流式结束的瞬间掉帧。',
+      },
+      {
+        kind: 'callout',
+        label: '顺手收益',
+        text: '因为 Footer 高度稳定了，后续做「跳到上一轮」锚点计算时，每一轮的顶部坐标也更稳，不会在流式刚结束时漂移 30pt。',
+      },
+    ],
+  },
+  {
+    index: 4,
+    time: '20:17',
+    userPrompt: '很好，整理一份本次改动上线前的完整自检清单、边界场景和回滚预案。',
+    shortTitle: '上线前完整自检与边界清单',
+    screenLength: '3.1 屏',
+    model: 'Claude Sonnet 4',
+    blocks: [
+      {
+        kind: 'p',
+        text: '下面这份清单覆盖了构建、真机滚动验证、长会话边界场景和发布回滚。你可以按顺序勾选执行，重点关注第 2 节里的「超长回复回翻」和「多轮连续跳转」场景：',
+      },
+      { kind: 'h', text: '一、编译与静态校验' },
+      {
+        kind: 'code',
+        lang: 'bash',
+        title: 'Workspace Validation',
+        code: `bun run --cwd packages/nsh nsh:check
+bunx vitest run --project @yuriai/nsh
+cargo clippy --manifest-path packages/nsh/desktop/Cargo.toml --all-targets -- -D warnings`,
+      },
+      { kind: 'h', text: '二、移动端长对话真实体验验收' },
+      {
+        kind: 'list',
+        items: [
+          '在 3 屏以上的长 AI 回复底部开始向上滑动：确认上滑位移过阈值后，右下角液态玻璃手柄自然滑出，不遮挡正文阅读。',
+          '轻点一次手柄：应顺滑定位到当前长回复对应的提问气泡顶部，并给出柔和的抵达高亮反馈，不跳过本轮问题。',
+          '连续轻点 2~3 次：每次点击自动续期停留时间，一路流畅跳回第 3 轮、第 2 轮、第 1 轮。',
+          '停手阅读超过 2.6 秒：手柄自动优雅收起，恢复沉浸阅读视野；不反复闪现。',
+          '离底后转为向下滑动：手柄平滑翻转方向提示向下/回到底部，避免右下角堆叠两个悬浮按钮。',
+          '深色 / 浅色外观切换：液态玻璃边缘高光与箭头对比度在代码块和纯色背景上都清晰可读。',
+        ],
+      },
+      { kind: 'h', text: '三、极端边界场景核对' },
+      {
+        kind: 'list',
+        items: [
+          '单轮短会话（总高不足 1.4 屏）：手柄全程保持静默不出现。',
+          '流式输出进行中用户上滑回看：手柄只负责定位历史轮次，不强行抢回跟底状态。',
+          '系统开启「减弱动态效果」：关闭弹性位移缩放，改用 140ms 柔和淡入淡出，跳转保持即时清晰。',
+          '左手/右手单手握持：点击热区不小于 44×44pt，位于底部紧凑输入条上方安全区，不与语音/发送钮误触。',
+        ],
+      },
+      { kind: 'h', text: '四、OTA 灰度与回滚策略' },
+      {
+        kind: 'p',
+        text: '本次改动全部位于 NSH TS 交互层与既有原生玻璃材质属性，无需抬升原生壳底线，可通过 `nsh-beta/v*` 先发 Beta OTA 在真机跑一轮 24 小时自用验证。如果发现滚动意图误判，可在设置实验开关中一键关闭，或直接回退上一个 OTA manifest。',
+      },
+      {
+        kind: 'callout',
+        label: '👉 试试看',
+        text: '你现在正停在第 5 轮超长回复的底部。试着在手机屏幕里往上滑动一段距离，看看右下角的液态玻璃手柄怎么出现、怎么带你一键回到上一轮！',
+      },
+    ],
+  },
+];
+
+type VariantMeta = {
+  id: HandleVariant;
+  name: string;
+  tag: string;
+  tagline: string;
+  feel: string;
+  gesture: string;
+};
+
+const VARIANTS: readonly VariantMeta[] = [
+  {
+    id: 'edge-ear',
+    name: '方案 A · 液态玻璃耳柄',
+    tag: '推荐 · 最像手柄',
+    tagline: '紧贴右边缘探出的半嵌式玻璃拉手，单手拇指弧线一触即达',
+    feel: '像物理书签 / 实体拉耳贴边生长，只占 46px 宽度，绝不遮挡正文核心排版。',
+    gesture: '上滑唤出 → 点一下跳上一轮 → 连点逐轮回溯 → 下滑自动翻转向下',
+  },
+  {
+    id: 'morph-pill',
+    name: '方案 B · 液态变形胶囊',
+    tag: '零学习成本',
+    tagline: '初次浮现展开为「↑ 上一轮」语义胶囊，1.2 秒后液态坍缩为极简圆钮',
+    feel: '首次出现时文字直接说明用途，随即收束成带进度环的 44pt 玻璃球，兼顾引导与克制。',
+    gesture: '上滑展开提示 → 1.2s 自动坍缩成圆钮 → 下滑变形为「↓ 回到底部」',
+  },
+  {
+    id: 'turn-scrubber',
+    name: '方案 C · 双段磁吸摇杆',
+    tag: '可点可拖 · 长会话利器',
+    tagline: '竖向双区玻璃拨杆 + 轮次刻度点，轻点逐轮跳、按住上下拖直达任意轮',
+    feel: '把「上一轮 / 下一轮」和「跨多轮快速定位」融进一枚玻璃摇杆，拖动时弹出轮次预览泡。',
+    gesture: '点上半区跳上一轮 · 点下半区跳下一轮 · 按住手柄上下拖动实时预览跳转',
+  },
+];
+
+type PolicyMeta = {
+  id: TriggerPolicy;
+  name: string;
+  badge: string;
+  rule: string;
+};
+
+const POLICIES: readonly PolicyMeta[] = [
+  {
+    id: 'smart',
+    name: '智能长文意图',
+    badge: '推荐',
+    rule: '连续上滑 ≥ 88px 且深处长回复内（距本轮提问 > 240px）才唤出；停手 2.6s 自动收起，连点自动续期。',
+  },
+  {
+    id: 'eager',
+    name: '轻滑即显',
+    badge: '高灵敏对比',
+    rule: '只要上滑 ≥ 34px 就立刻弹出（不校验回复长度）；可直观对比「太灵敏是否打扰阅读」。',
+  },
+  {
+    id: 'edge-whisper',
+    name: '常驻微光边耳',
+    badge: '常驻把手态',
+    rule: '离底时右边缘常驻一条 6px 玻璃微光边条；上滑或轻触边条即展开完整手柄，永远找得到。',
+  },
+];
+
+// --- Reactive State (Module-level Eficy Signals) ---
+const activeVariant = signal<HandleVariant>('edge-ear');
+const triggerPolicy = signal<TriggerPolicy>('smart');
+const phoneTheme = signal<PhoneTheme>('dark');
+
+const scrollTopSig = signal<number>(0);
+const scrollHeightSig = signal<number>(1);
+const clientHeightSig = signal<number>(1);
+const scrollDir = signal<ScrollDir>('idle');
+const upwardTravel = signal<number>(0);
+const downwardTravel = signal<number>(0);
+const activeTurnIdx = signal<number>(TURNS.length - 1);
+const depthIntoTurn = signal<number>(0);
+const composerDocked = signal<boolean>(false);
+
+const handlePhase = signal<HandlePhase>('hidden');
+const handleDirection = signal<'up' | 'down'>('up');
+const dwellProgress = signal<number>(0); // 1 -> 0 countdown
+const highlightedTurn = signal<number | null>(null);
+const arrivalBanner = signal<string>('');
+const hapticPulseSeq = signal<number>(0);
+const demoPlaying = signal<boolean>(false);
+
+// Plan C Scrubber state
+const scrubbing = signal<boolean>(false);
+const scrubTargetTurn = signal<number>(TURNS.length - 1);
+
+// --- DOM References & Internal Controllers ---
+let scrollEl: HTMLDivElement | null = null;
+const turnEls = new Map<number, HTMLDivElement>();
+let initializedScroll = false;
+let lastScrollTop = 0;
+let isProgrammaticJump = false;
+let animFrameId: number | null = null;
+
+let dwellTimeout: ReturnType<typeof setTimeout> | null = null;
+let dwellInterval: ReturnType<typeof setInterval> | null = null;
+let morphTimeout: ReturnType<typeof setTimeout> | null = null;
+let highlightTimeout: ReturnType<typeof setTimeout> | null = null;
+let bannerTimeout: ReturnType<typeof setTimeout> | null = null;
+let idleDirTimeout: ReturnType<typeof setTimeout> | null = null;
+let demoTimers: ReturnType<typeof setTimeout>[] = [];
+
+function clearDemoTimers() {
+  for (const t of demoTimers) clearTimeout(t);
+  demoTimers = [];
+  demoPlaying.value = false;
+}
+
+function clearDwellTimers() {
+  if (dwellTimeout) { clearTimeout(dwellTimeout); dwellTimeout = null; }
+  if (dwellInterval) { clearInterval(dwellInterval); dwellInterval = null; }
+  if (morphTimeout) { clearTimeout(morphTimeout); morphTimeout = null; }
+}
+
+function getTurnTop(index: number): number {
+  if (!scrollEl) return 0;
+  const el = turnEls.get(index);
+  if (!el) return 0;
+  const containerRect = scrollEl.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  return Math.max(0, elRect.top - containerRect.top + scrollEl.scrollTop);
+}
+
+function computeScrollGeometry() {
+  if (!scrollEl) return;
+  const st = scrollEl.scrollTop;
+  const sh = scrollEl.scrollHeight;
+  const ch = scrollEl.clientHeight;
+  const distBottom = Math.max(0, sh - st - ch);
+
+  // Determine which turn covers the focal reading band (120px below top of viewport)
+  const focalY = st + 120;
+  let current = 0;
+  for (let i = 0; i < TURNS.length; i++) {
+    const top = getTurnTop(i);
+    if (top <= focalY) current = i;
+  }
+  const currentTop = getTurnTop(current);
+  const depth = Math.max(0, st + 76 - currentTop);
+
+  batch(() => {
+    scrollTopSig.value = Math.round(st);
+    scrollHeightSig.value = Math.max(1, Math.round(sh));
+    clientHeightSig.value = Math.max(1, Math.round(ch));
+    activeTurnIdx.value = current;
+    depthIntoTurn.value = Math.round(depth);
+    composerDocked.value = distBottom > 56;
+  });
+}
+
+function restingPhase(): HandlePhase {
+  if (triggerPolicy.value === 'edge-whisper') {
+    const isLong = scrollHeightSig.value > clientHeightSig.value * 1.4;
+    if (isLong) return 'whisper';
+  }
+  return 'hidden';
+}
+
+function scheduleDwell(durationMs: number) {
+  clearDwellTimers();
+  const start = Date.now();
+  dwellProgress.value = 1;
+
+  // For Plan B (morph-pill), show expanded hint for 1.2s then smoothly morph to compact orb
+  if (activeVariant.value === 'morph-pill' && handlePhase.value === 'expanded') {
+    morphTimeout = setTimeout(() => {
+      if (handlePhase.value === 'expanded' && !scrubbing.value) {
+        handlePhase.value = 'compact';
+      }
+    }, 1250);
+  }
+
+  dwellInterval = setInterval(() => {
+    if (scrubbing.value) return;
+    const left = Math.max(0, durationMs - (Date.now() - start));
+    dwellProgress.value = left / durationMs;
+    if (left <= 0 && dwellInterval) {
+      clearInterval(dwellInterval);
+      dwellInterval = null;
+    }
+  }, 50);
+
+  dwellTimeout = setTimeout(() => {
+    if (scrubbing.value) return;
+    clearDwellTimers();
+    dwellProgress.value = 0;
+    handlePhase.value = restingPhase();
+  }, durationMs);
+}
+
+function wakeHandle(dir: 'up' | 'down', preferExpanded = true) {
+  const dwellMs = triggerPolicy.value === 'eager' ? 2400 : 2700;
+  const nextPhase: HandlePhase =
+    activeVariant.value === 'morph-pill'
+      ? preferExpanded
+        ? 'expanded'
+        : 'compact'
+      : 'expanded';
+
+  batch(() => {
+    handleDirection.value = dir;
+    handlePhase.value = nextPhase;
+  });
+  scheduleDwell(dwellMs);
+}
+
+function smoothScrollTo(targetTop: number, durationMs = 420, onDone?: () => void) {
+  if (!scrollEl) return;
+  if (animFrameId !== null) {
+    cancelAnimationFrame(animFrameId);
+    animFrameId = null;
+  }
+  const el = scrollEl;
+  const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+  const clampedTarget = Math.max(0, Math.min(maxScroll, targetTop));
+  const startTop = el.scrollTop;
+  const diff = clampedTarget - startTop;
+
+  if (Math.abs(diff) < 2) {
+    isProgrammaticJump = false;
+    computeScrollGeometry();
+    onDone?.();
+    return;
+  }
+
+  isProgrammaticJump = true;
+  const startTime = performance.now();
+
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startTime) / durationMs);
+    // Quintic ease-out for native iOS spring-like glide
+    const eased = 1 - Math.pow(1 - t, 4);
+    el.scrollTop = startTop + diff * eased;
+    lastScrollTop = el.scrollTop;
+    computeScrollGeometry();
+
+    if (t < 1) {
+      animFrameId = requestAnimationFrame(step);
+    } else {
+      animFrameId = null;
+      isProgrammaticJump = false;
+      lastScrollTop = el.scrollTop;
+      computeScrollGeometry();
+      onDone?.();
+    }
+  };
+
+  animFrameId = requestAnimationFrame(step);
+}
+
+function flashTurnArrival(turnIndex: number, label: string) {
+  if (highlightTimeout) clearTimeout(highlightTimeout);
+  if (bannerTimeout) clearTimeout(bannerTimeout);
+
+  batch(() => {
+    highlightedTurn.value = turnIndex;
+    arrivalBanner.value = label;
+    hapticPulseSeq.value += 1;
+  });
+
+  highlightTimeout = setTimeout(() => {
+    highlightedTurn.value = null;
+  }, 950);
+
+  bannerTimeout = setTimeout(() => {
+    arrivalBanner.value = '';
+  }, 1500);
+}
+
+// Compute what the NEXT upward jump would target (Smart Anchor Rule)
+const nextUpTarget = computed(() => {
+  const idx = activeTurnIdx.value;
+  const depth = depthIntoTurn.value;
+  // If deep inside current turn's long AI reply (> 130px below its user bubble), jump to this turn's prompt first!
+  if (depth > 130) {
+    return {
+      turnIndex: idx,
+      sameTurnStart: true,
+      label: `本轮提问`,
+      shortBadge: `第 ${idx + 1} 轮`,
+      canJump: true,
+    };
+  }
+  if (idx > 0) {
+    return {
+      turnIndex: idx - 1,
+      sameTurnStart: false,
+      label: `上一轮`,
+      shortBadge: `第 ${idx} 轮`,
+      canJump: true,
+    };
+  }
+  return {
+    turnIndex: 0,
+    sameTurnStart: false,
+    label: `已在首轮`,
+    shortBadge: `1/${TURNS.length}`,
+    canJump: false,
+  };
+});
+
+const distanceFromBottom = computed(() =>
+  Math.max(0, scrollHeightSig.value - scrollTopSig.value - clientHeightSig.value)
+);
+
+function jumpPreviousTurn() {
+  const target = nextUpTarget.value;
+  if (!target.canJump) {
+    flashTurnArrival(0, '已到达第 1 轮对话顶部');
+    wakeHandle('up', false);
+    return;
+  }
+  const dest = Math.max(0, getTurnTop(target.turnIndex) - 72);
+  // Keep handle alive for chained rapid taps!
+  wakeHandle('up', activeVariant.value === 'edge-ear');
+  smoothScrollTo(dest, 420, () => {
+    flashTurnArrival(
+      target.turnIndex,
+      target.sameTurnStart
+        ? `已回到第 ${target.turnIndex + 1} 轮提问`
+        : `已跳至上一轮 · 第 ${target.turnIndex + 1} 轮`
+    );
+  });
+}
+
+function jumpNextTurnOrBottom(forceBottom = false) {
+  if (!scrollEl) return;
+  if (forceBottom || activeTurnIdx.value >= TURNS.length - 1) {
+    const maxScroll = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    hapticPulseSeq.value += 1;
+    smoothScrollTo(maxScroll, 440, () => {
+      batch(() => {
+        upwardTravel.value = 0;
+        downwardTravel.value = 0;
+        arrivalBanner.value = '已回到最新回复底部';
+      });
+      if (bannerTimeout) clearTimeout(bannerTimeout);
+      bannerTimeout = setTimeout(() => { arrivalBanner.value = ''; }, 1300);
+      clearDwellTimers();
+      dwellProgress.value = 0;
+      handlePhase.value = restingPhase();
+    });
+    return;
+  }
+  const nextIdx = Math.min(TURNS.length - 1, activeTurnIdx.value + 1);
+  const dest = Math.max(0, getTurnTop(nextIdx) - 72);
+  wakeHandle('down', activeVariant.value === 'edge-ear');
+  smoothScrollTo(dest, 400, () => {
+    flashTurnArrival(nextIdx, `已跳至下一轮 · 第 ${nextIdx + 1} 轮`);
+  });
+}
+
+function jumpToTurnExact(index: number) {
+  const dest = Math.max(0, getTurnTop(index) - 72);
+  smoothScrollTo(dest, 360, () => {
+    flashTurnArrival(index, `已定位到第 ${index + 1} 轮 · ${TURNS[index].shortTitle}`);
+  });
+}
+
+function handleUserScroll() {
+  if (!scrollEl) return;
+  if (isProgrammaticJump) {
+    computeScrollGeometry();
+    return;
+  }
+
+  const currentTop = scrollEl.scrollTop;
+  const delta = currentTop - lastScrollTop;
+  lastScrollTop = currentTop;
+
+  computeScrollGeometry();
+
+  if (Math.abs(delta) < 0.5) return;
+
+  if (idleDirTimeout) clearTimeout(idleDirTimeout);
+  idleDirTimeout = setTimeout(() => {
+    scrollDir.value = 'idle';
+  }, 220);
+
+  const policy = triggerPolicy.value;
+
+  if (delta < 0) {
+    // Scrolling UP (towards previous turns)
+    const nextUp = upwardTravel.value + Math.abs(delta);
+    batch(() => {
+      scrollDir.value = 'up';
+      upwardTravel.value = Math.round(nextUp);
+      if (nextUp > 18) downwardTravel.value = 0;
+    });
+
+    const deepInReply = depthIntoTurn.value > 240;
+    const canWakeSmart = nextUp >= 88 && (deepInReply || (activeTurnIdx.value > 0 && nextUp >= 150));
+    const canWakeEager = nextUp >= 34;
+    const canWakeWhisper = nextUp >= 72;
+
+    if (
+      (policy === 'smart' && canWakeSmart) ||
+      (policy === 'eager' && canWakeEager) ||
+      (policy === 'edge-whisper' && canWakeWhisper)
+    ) {
+      const alreadyVisibleUp =
+        handleDirection.value === 'up' &&
+        (handlePhase.value === 'expanded' || handlePhase.value === 'compact');
+      wakeHandle('up', !alreadyVisibleUp);
+    } else if (handlePhase.value === 'expanded' || handlePhase.value === 'compact') {
+      // Keep renewing dwell while actively scrolling
+      scheduleDwell(policy === 'eager' ? 2400 : 2700);
+    }
+  } else {
+    // Scrolling DOWN (towards newer / bottom)
+    const nextDown = downwardTravel.value + delta;
+    batch(() => {
+      scrollDir.value = 'down';
+      downwardTravel.value = Math.round(nextDown);
+      if (nextDown > 22) upwardTravel.value = 0;
+    });
+
+    if (distanceFromBottom.value < 44) {
+      // Reached bottom -> cleanly retract
+      clearDwellTimers();
+      dwellProgress.value = 0;
+      handlePhase.value = restingPhase();
+      return;
+    }
+
+    const downThreshold = policy === 'eager' ? 60 : 120;
+    if (nextDown >= downThreshold && distanceFromBottom.value > 220) {
+      const alreadyVisibleDown =
+        handleDirection.value === 'down' &&
+        (handlePhase.value === 'expanded' || handlePhase.value === 'compact');
+      wakeHandle('down', !alreadyVisibleDown);
+    }
+  }
+}
+
+function attachScrollContainer(el: HTMLDivElement | null) {
+  scrollEl = el;
+  if (!el) return;
+  if (!initializedScroll) {
+    initializedScroll = true;
+    requestAnimationFrame(() => {
+      if (!scrollEl) return;
+      const bottom = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+      scrollEl.scrollTop = bottom;
+      lastScrollTop = bottom;
+      computeScrollGeometry();
+      handlePhase.value = restingPhase();
+    });
+  }
+}
+
+// --- One-click Demo Choreographies ---
+function simulateUpwardSwipe() {
+  clearDemoTimers();
+  if (!scrollEl) return;
+  // If user is near top, place them deep inside Turn 5 first so they feel the real case
+  if (scrollEl.scrollTop < 600) {
+    const bottom = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    scrollEl.scrollTop = bottom;
+    lastScrollTop = bottom;
+    computeScrollGeometry();
+  }
+  const el = scrollEl;
+  const start = el.scrollTop;
+  const target = Math.max(0, start - 190);
+  const startTime = performance.now();
+  const duration = 360;
+
+  // Drive genuine scroll ticks (without programmatic lock) so the real trigger engine wakes up!
+  const tick = (now: number) => {
+    const p = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - Math.pow(1 - p, 3);
+    el.scrollTop = start + (target - start) * eased;
+    handleUserScroll();
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function playMultiJumpDemo() {
+  clearDemoTimers();
+  if (!scrollEl) return;
+  demoPlaying.value = true;
+  const bottom = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+  scrollEl.scrollTop = bottom;
+  lastScrollTop = bottom;
+  computeScrollGeometry();
+
+  demoTimers.push(setTimeout(() => simulateUpwardSwipe(), 150));
+  demoTimers.push(setTimeout(() => jumpPreviousTurn(), 950));
+  demoTimers.push(setTimeout(() => jumpPreviousTurn(), 1950));
+  demoTimers.push(setTimeout(() => jumpPreviousTurn(), 2950));
+  demoTimers.push(setTimeout(() => { demoPlaying.value = false; }, 3700));
+}
+
+function switchVariant(v: HandleVariant) {
+  activeVariant.value = v;
+  // Preview immediately when switching variants so the user sees the new handle right away
+  wakeHandle(handleDirection.value, true);
+}
+
+function switchPolicy(p: TriggerPolicy) {
+  triggerPolicy.value = p;
+  if (p === 'edge-whisper' && handlePhase.value === 'hidden') {
+    handlePhase.value = 'whisper';
+  } else if (p !== 'edge-whisper' && handlePhase.value === 'whisper') {
+    handlePhase.value = 'hidden';
+  }
+}
+
+// --- Plan C Pointer Scrubbing ---
+let scrubStartY = 0;
+let scrubMoved = false;
+let scrubOriginTurn = 0;
+let scrubCaptured = false;
+
+function onScrubPointerDown(e: any) {
+  scrubStartY = e.clientY;
+  scrubMoved = false;
+  scrubCaptured = false;
+  scrubOriginTurn = activeTurnIdx.value;
+  scrubTargetTurn.value = activeTurnIdx.value;
+}
+
+function onScrubPointerMove(e: any) {
+  if (scrubStartY === 0) return;
+  const dy = e.clientY - scrubStartY;
+  if (!scrubMoved && Math.abs(dy) > 8) {
+    scrubMoved = true;
+    if (!scrubCaptured) {
+      scrubCaptured = true;
+      try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}
+    }
+    clearDwellTimers();
+    batch(() => {
+      scrubbing.value = true;
+      handlePhase.value = 'scrubbing';
+    });
+  }
+  if (!scrubMoved) return;
+  // Map every 26px of vertical drag to 1 turn step
+  const steps = Math.round(dy / 26);
+  const next = Math.max(0, Math.min(TURNS.length - 1, scrubOriginTurn + steps));
+  if (next !== scrubTargetTurn.value) {
+    scrubTargetTurn.value = next;
+    hapticPulseSeq.value += 1;
+  }
+}
+
+function onScrubPointerUp(e: any) {
+  if (scrubStartY === 0) return;
+  const wasScrubbing = scrubMoved;
+  const chosen = scrubTargetTurn.value;
+  scrubStartY = 0;
+  scrubMoved = false;
+  if (scrubCaptured) {
+    scrubCaptured = false;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch {}
+  }
+
+  if (wasScrubbing) {
+    batch(() => {
+      scrubbing.value = false;
+      handlePhase.value = 'expanded';
+    });
+    jumpToTurnExact(chosen);
+    scheduleDwell(2600);
+  }
+}
+
+// --- Liquid Glass Material Helper ---
+function glassMaterialStyle(dark: boolean, elevated = false) {
+  return {
+    background: dark
+      ? elevated
+        ? 'linear-gradient(155deg, rgba(255,255,255,0.20) 0%, rgba(255,255,255,0.08) 48%, rgba(255,255,255,0.14) 100%)'
+        : 'linear-gradient(155deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.06) 52%, rgba(255,255,255,0.11) 100%)'
+      : elevated
+        ? 'linear-gradient(155deg, rgba(255,255,255,0.88) 0%, rgba(246,248,255,0.68) 52%, rgba(255,255,255,0.82) 100%)'
+        : 'linear-gradient(155deg, rgba(255,255,255,0.82) 0%, rgba(245,247,252,0.62) 52%, rgba(255,255,255,0.78) 100%)',
+    backdropFilter: 'blur(26px) saturate(195%)',
+    WebkitBackdropFilter: 'blur(26px) saturate(195%)',
+    border: dark
+      ? '0.75px solid rgba(255,255,255,0.24)'
+      : '0.75px solid rgba(255,255,255,0.85)',
+    boxShadow: dark
+      ? 'inset 0 1px 0.5px rgba(255,255,255,0.34), inset 1px 0 0.5px rgba(255,255,255,0.16), 0 12px 30px rgba(0,0,0,0.46), 0 2px 6px rgba(0,0,0,0.28)'
+      : 'inset 0 1px 1px rgba(255,255,255,0.96), inset 0 -1px 1px rgba(15,23,42,0.05), 0 10px 28px rgba(15,23,42,0.14), 0 2px 6px rgba(15,23,42,0.07)',
+  };
+}
+
+// --- Liquid Glass Handle Renderer (3 Variants) ---
+const LiquidGlassHandle = component(() => {
+  const variant = activeVariant.value;
+  const phase = handlePhase.value;
+  const dir = handleDirection.value;
+  const dark = phoneTheme.value === 'dark';
+  const target = nextUpTarget.value;
+  const idx = activeTurnIdx.value;
+  const docked = composerDocked.value;
+  const isScrub = scrubbing.value;
+  const scrubIdx = scrubTargetTurn.value;
+  const dwell = dwellProgress.value;
+  const pulse = hapticPulseSeq.value;
+
+  const visible = phase !== 'hidden';
+  const isWhisper = phase === 'whisper';
+  const isCompact = phase === 'compact';
+  const bottomOffset = docked ? 78 : 114;
+
+  const inkPrimary = dark ? '#F5F7FA' : '#111827';
+  const inkMuted = dark ? 'rgba(235,240,248,0.68)' : 'rgba(17,24,39,0.58)';
+  const accent = dark ? '#60A5FA' : '#007AFF';
+
+  // --- VARIANT A: LIQUID EDGE EAR (Right-edge docked glass pull tab) ---
+  if (variant === 'edge-ear') {
+    const showDown = dir === 'down' && distanceFromBottom.value > 180;
+    const onEarClick = () => {
+      if (isWhisper) {
+        wakeHandle('up', true);
+        return;
+      }
+      if (showDown) {
+        jumpNextTurnOrBottom(true);
+      } else {
+        jumpPreviousTurn();
+      }
+    };
+
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          right: 0,
+          bottom: bottomOffset,
+          zIndex: 30,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          pointerEvents: visible ? 'auto' : 'none',
+          transform: !visible
+            ? 'translate3d(68px, 0, 0) scale(0.92)'
+            : isWhisper
+              ? 'translate3d(0, 0, 0)'
+              : 'translate3d(0, 0, 0)',
+          opacity: visible ? 1 : 0,
+          transition: 'transform 360ms cubic-bezier(0.22, 1.22, 0.36, 1), opacity 220ms ease, bottom 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
+        {/* Subtle floating micro-label only during first arrival/active up state */}
+        {!isWhisper && visible && (
+          <div
+            style={{
+              ...glassMaterialStyle(dark, false),
+              borderRadius: 999,
+              padding: '4px 10px',
+              fontSize: 11,
+              fontWeight: 600,
+              color: inkPrimary,
+              letterSpacing: '-0.01em',
+              whiteSpace: 'nowrap',
+              pointerEvents: 'none',
+              opacity: dwell > 0.58 ? 0.96 : 0,
+              transform: dwell > 0.58 ? 'translate3d(0,0,0) scale(1)' : 'translate3d(10px,0,0) scale(0.92)',
+              transition: 'opacity 260ms ease, transform 280ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            {showDown ? '回到底部' : `${target.label} · ${target.shortBadge}`}
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={onEarClick}
+          className="yuri-glass-press"
+          aria-label={showDown ? '回到底部' : '跳转到上一轮对话'}
+          style={{
+            ...glassMaterialStyle(dark, true),
+            borderRight: 'none',
+            borderRadius: isWhisper ? '10px 0 0 10px' : '24px 0 0 24px',
+            width: isWhisper ? 10 : 50,
+            height: isWhisper ? 46 : 62,
+            padding: 0,
+            cursor: 'pointer',
+            position: 'relative',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 2,
+            color: inkPrimary,
+            transformOrigin: 'right center',
+            transition: 'transform 180ms cubic-bezier(0.22, 1.24, 0.36, 1), width 320ms cubic-bezier(0.22, 1.24, 0.36, 1), height 320ms cubic-bezier(0.22, 1.24, 0.36, 1), border-radius 280ms ease',
+          }}
+        >
+          {/* Specular optical rim glint */}
+          <span
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: 'inherit',
+              background: dark
+                ? 'radial-gradient(circle at 18% 18%, rgba(255,255,255,0.34), transparent 56%)'
+                : 'radial-gradient(circle at 18% 18%, rgba(255,255,255,0.95), transparent 58%)',
+              pointerEvents: 'none',
+            }}
+          />
+
+          {/* Tactile edge rib */}
+          <span
+            style={{
+              position: 'absolute',
+              right: isWhisper ? 3 : 4,
+              top: '50%',
+              transform: 'translateY(-50%)',
+              width: 2.5,
+              height: isWhisper ? 20 : 18,
+              borderRadius: 99,
+              background: dark ? 'rgba(255,255,255,0.32)' : 'rgba(15,23,42,0.20)',
+            }}
+          />
+
+          {!isWhisper && (
+            <>
+              <span
+                key={`ear-icon-${showDown ? 'd' : 'u'}-${pulse}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingRight: 4,
+                  animation: 'yuriPop 260ms cubic-bezier(0.22, 1.3, 0.36, 1)',
+                }}
+              >
+                {showDown ? (
+                  <ArrowDown size={19} strokeWidth={2.3} />
+                ) : (
+                  <ChevronsUp size={19} strokeWidth={2.3} />
+                )}
+              </span>
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: inkMuted,
+                  paddingRight: 4,
+                  lineHeight: 1,
+                }}
+              >
+                {showDown ? '最新' : `${idx + 1}/${TURNS.length}`}
+              </span>
+            </>
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  // --- VARIANT B: MORPHING GLASS PILL (Expanded hint -> Liquid orb with progress ring) ---
+  if (variant === 'morph-pill') {
+    const showDown = dir === 'down' && distanceFromBottom.value > 180;
+    const expandedPill = !isCompact && !isWhisper;
+    const ringCircumference = 2 * Math.PI * 20;
+    const progressRatio = (idx + 1) / TURNS.length;
+
+    const onPillClick = () => {
+      if (isWhisper) {
+        wakeHandle('up', true);
+        return;
+      }
+      if (showDown) jumpNextTurnOrBottom(true);
+      else jumpPreviousTurn();
+    };
+
+    return (
+      <div
+        style={{
+          position: 'absolute',
+          right: isWhisper ? 0 : 14,
+          bottom: bottomOffset,
+          zIndex: 30,
+          pointerEvents: visible ? 'auto' : 'none',
+          transform: !visible
+            ? 'translate3d(0, 22px, 0) scale(0.76)'
+            : 'translate3d(0, 0, 0) scale(1)',
+          opacity: visible ? 1 : 0,
+          transition: 'transform 340ms cubic-bezier(0.22, 1.25, 0.36, 1), opacity 220ms ease, bottom 280ms ease, right 280ms ease',
+        }}
+      >
+        <button
+          type="button"
+          onClick={onPillClick}
+          className="yuri-glass-press"
+          aria-label={showDown ? '回到底部' : '上一轮对话'}
+          style={{
+            ...glassMaterialStyle(dark, true),
+            height: isWhisper ? 42 : 46,
+            width: isWhisper ? 10 : expandedPill ? 142 : 46,
+            borderRadius: isWhisper ? '10px 0 0 10px' : 999,
+            borderRight: isWhisper ? 'none' : undefined,
+            padding: isWhisper ? 0 : expandedPill ? '0 14px 0 11px' : 0,
+            cursor: 'pointer',
+            position: 'relative',
+            overflow: 'hidden',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: expandedPill ? 'flex-start' : 'center',
+            gap: 8,
+            color: inkPrimary,
+            transition:
+              'width 380ms cubic-bezier(0.22, 1.18, 0.36, 1), padding 320ms ease, border-radius 280ms ease',
+          }}
+        >
+          {/* Optical specular caustic */}
+          <span
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: dark
+                ? 'radial-gradient(ellipse at 25% 15%, rgba(255,255,255,0.30), transparent 62%)'
+                : 'radial-gradient(ellipse at 25% 15%, rgba(255,255,255,0.95), transparent 62%)',
+              pointerEvents: 'none',
+            }}
+          />
+
+          {/* Subtle circular turn-progress arc in compact orb mode */}
+          {!expandedPill && !isWhisper && (
+            <svg
+              width={46}
+              height={46}
+              viewBox="0 0 46 46"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                transform: 'rotate(-90deg)',
+                pointerEvents: 'none',
+              }}
+            >
+              <circle
+                cx={23}
+                cy={23}
+                r={20}
+                fill="none"
+                stroke={dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)'}
+                strokeWidth={1.6}
+              />
+              <circle
+                cx={23}
+                cy={23}
+                r={20}
+                fill="none"
+                stroke={accent}
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringCircumference * (1 - progressRatio)}
+                style={{ transition: 'stroke-dashoffset 360ms ease' }}
+              />
+            </svg>
+          )}
+
+          {!isWhisper && (
+            <>
+              <span
+                key={`pill-icon-${showDown ? 'd' : 'u'}-${pulse}`}
+                style={{
+                  width: 24,
+                  height: 24,
+                  borderRadius: 999,
+                  flexShrink: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: expandedPill
+                    ? dark
+                      ? 'rgba(255,255,255,0.14)'
+                      : 'rgba(15,23,42,0.07)'
+                    : 'transparent',
+                  animation: 'yuriPop 240ms ease',
+                }}
+              >
+                {showDown ? (
+                  <ArrowDown size={15} strokeWidth={2.3} />
+                ) : (
+                  <ArrowUp size={15} strokeWidth={2.3} />
+                )}
+              </span>
+
+              {expandedPill && (
+                <span
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    lineHeight: 1.15,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <span style={{ fontSize: 12.5, fontWeight: 650, letterSpacing: '-0.01em' }}>
+                    {showDown ? '回到底部' : target.label}
+                  </span>
+                  <span style={{ fontSize: 10, color: inkMuted, fontWeight: 500 }}>
+                    {showDown ? '回到最新回复' : `${target.shortBadge} · 点按直达`}
+                  </span>
+                </span>
+              )}
+            </>
+          )}
+        </button>
+      </div>
+    );
+  }
+
+  // --- VARIANT C: DUAL-ZONE LIQUID TURN SCRUBBER (Tap up/down + Hold & drag scrub) ---
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        right: isWhisper ? 0 : 12,
+        bottom: bottomOffset - 6,
+        zIndex: 30,
+        display: 'flex',
+        alignItems: 'center',
+        gap: 10,
+        pointerEvents: visible ? 'auto' : 'none',
+        transform: !visible
+          ? 'translate3d(48px, 0, 0) scale(0.88)'
+          : 'translate3d(0, 0, 0) scale(1)',
+        opacity: visible ? 1 : 0,
+        transition:
+          'transform 340ms cubic-bezier(0.22, 1.24, 0.36, 1), opacity 220ms ease, bottom 280ms ease, right 280ms ease',
+      }}
+    >
+      {/* Floating Liquid Glass Turn Preview Bubble during scrub */}
+      <div
+        style={{
+          ...glassMaterialStyle(dark, true),
+          borderRadius: 18,
+          padding: '9px 13px',
+          width: 196,
+          pointerEvents: 'none',
+          opacity: isScrub ? 1 : 0,
+          transform: isScrub
+            ? 'translate3d(0, 0, 0) scale(1)'
+            : 'translate3d(14px, 0, 0) scale(0.92)',
+          transition: 'opacity 180ms ease, transform 240ms cubic-bezier(0.22, 1.2, 0.36, 1)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+          <span style={{ fontSize: 11, fontWeight: 700, color: accent }}>
+            第 {scrubIdx + 1} / {TURNS.length} 轮
+          </span>
+          <span style={{ fontSize: 10, color: inkMuted }}>
+            {TURNS[scrubIdx].screenLength}
+          </span>
+        </div>
+        <div
+          style={{
+            fontSize: 12.5,
+            fontWeight: 600,
+            color: inkPrimary,
+            lineHeight: 1.35,
+            overflow: 'hidden',
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
+          }}
+        >
+          {TURNS[scrubIdx].shortTitle}
+        </div>
+        <div style={{ fontSize: 10, color: inkMuted, marginTop: 4 }}>
+          松手立即跳转到该轮提问
+        </div>
+      </div>
+
+      {/* Vertical Dual-Zone Liquid Glass Handle */}
+      {isWhisper ? (
+        <button
+          type="button"
+          onClick={() => wakeHandle('up', true)}
+          aria-label="展开轮次手柄"
+          style={{
+            ...glassMaterialStyle(dark, true),
+            borderRight: 'none',
+            borderRadius: '10px 0 0 10px',
+            width: 10,
+            height: 54,
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <span
+            style={{
+              width: 2.5,
+              height: 24,
+              borderRadius: 99,
+              background: dark ? 'rgba(255,255,255,0.34)' : 'rgba(15,23,42,0.22)',
+            }}
+          />
+        </button>
+      ) : (
+        <div
+          onPointerDown={onScrubPointerDown}
+          onPointerMove={onScrubPointerMove}
+          onPointerUp={onScrubPointerUp}
+          onPointerCancel={onScrubPointerUp}
+          style={{
+            ...glassMaterialStyle(dark, true),
+            width: isScrub ? 46 : 42,
+            height: isScrub ? 118 : 106,
+            borderRadius: 999,
+            position: 'relative',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '5px 0',
+            touchAction: 'none',
+            userSelect: 'none',
+            cursor: isScrub ? 'grabbing' : 'grab',
+            transition: 'width 200ms ease, height 220ms cubic-bezier(0.22, 1.25, 0.36, 1)',
+          }}
+        >
+          {/* Top Zone: Jump Up */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!scrubMoved) jumpPreviousTurn();
+            }}
+            aria-label="上一轮"
+            className="yuri-zone-btn"
+            style={{
+              width: 34,
+              height: 30,
+              borderRadius: 999,
+              border: 'none',
+              background: 'transparent',
+              color: target.canJump ? inkPrimary : inkMuted,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              opacity: target.canJump ? 1 : 0.4,
+            }}
+          >
+            <ChevronUp size={17} strokeWidth={2.4} />
+          </button>
+
+          {/* Center Live Turn Dot Rail */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 3.5,
+              padding: '2px 0',
+            }}
+          >
+            {TURNS.map((t) => {
+              const active = (isScrub ? scrubIdx : idx) === t.index;
+              return (
+                <span
+                  key={t.index}
+                  style={{
+                    width: active ? 5 : 3.5,
+                    height: active ? 11 : 3.5,
+                    borderRadius: 99,
+                    background: active
+                      ? accent
+                      : dark
+                        ? 'rgba(255,255,255,0.28)'
+                        : 'rgba(15,23,42,0.22)',
+                    boxShadow: active ? `0 0 8px ${accent}` : 'none',
+                    transition: 'all 220ms cubic-bezier(0.22, 1.2, 0.36, 1)',
+                  }}
+                />
+              );
+            })}
+          </div>
+
+          {/* Bottom Zone: Jump Next / Bottom */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!scrubMoved) jumpNextTurnOrBottom(false);
+            }}
+            aria-label="下一轮或回到底部"
+            className="yuri-zone-btn"
+            style={{
+              width: 34,
+              height: 30,
+              borderRadius: 999,
+              border: 'none',
+              background: 'transparent',
+              color: distanceFromBottom.value > 24 ? inkPrimary : inkMuted,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              opacity: distanceFromBottom.value > 24 ? 1 : 0.35,
+            }}
+          >
+            <ChevronDown size={17} strokeWidth={2.4} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// --- Realistic Mobile Chat Message Renderer ---
+const TurnView = component(({ turn }: { turn: TurnData }) => {
+  const dark = phoneTheme.value === 'dark';
+  const isHighlighted = highlightedTurn.value === turn.index;
+
+  const fg = dark ? '#F2F4F8' : '#14171F';
+  const muted = dark ? 'rgba(226,232,240,0.60)' : 'rgba(20,23,31,0.55)';
+  const userBg = dark ? '#242731' : '#EBF2FF';
+  const userBorder = isHighlighted
+    ? dark
+      ? 'rgba(96,165,250,0.85)'
+      : 'rgba(0,122,255,0.75)'
+    : dark
+      ? 'rgba(255,255,255,0.08)'
+      : 'rgba(0,122,255,0.14)';
+  const codeBg = dark ? '#111319' : '#F3F5F9';
+  const cardBg = dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.035)';
+  const borderSubtle = dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.08)';
+
+  return (
+    <div
+      ref={(el) => {
+        if (el) turnEls.set(turn.index, el);
+        else turnEls.delete(turn.index);
+      }}
+      style={{
+        paddingTop: turn.index === 0 ? 12 : 20,
+        paddingBottom: 14,
+        borderTop: turn.index === 0 ? 'none' : `1px solid ${borderSubtle}`,
+      }}
+    >
+      {/* Subtle Turn Timestamp Anchor */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          marginBottom: 10,
+          padding: '0 2px',
+        }}
+      >
+        <span
+          style={{
+            fontSize: 10.5,
+            fontWeight: 600,
+            color: isHighlighted ? (dark ? '#93C5FD' : '#007AFF') : muted,
+            letterSpacing: '0.02em',
+            transition: 'color 260ms ease',
+          }}
+        >
+          第 {turn.index + 1} 轮 · {turn.time}
+        </span>
+        <span style={{ fontSize: 10, color: muted }}>回复约 {turn.screenLength}</span>
+      </div>
+
+      {/* User Prompt Bubble */}
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 14 }}>
+        <div
+          style={{
+            maxWidth: '88%',
+            background: userBg,
+            color: fg,
+            borderRadius: '18px 18px 5px 18px',
+            padding: '10px 13px',
+            fontSize: 13.5,
+            lineHeight: 1.48,
+            fontWeight: 500,
+            border: `1px solid ${userBorder}`,
+            boxShadow: isHighlighted
+              ? dark
+                ? '0 0 0 3px rgba(96,165,250,0.22), 0 8px 24px rgba(59,130,246,0.26)'
+                : '0 0 0 3px rgba(0,122,255,0.18), 0 8px 20px rgba(0,122,255,0.14)'
+              : 'none',
+            transform: isHighlighted ? 'scale(1.012)' : 'scale(1)',
+            transition: 'all 320ms cubic-bezier(0.22, 1.2, 0.36, 1)',
+          }}
+        >
+          {turn.userPrompt}
+        </div>
+      </div>
+
+      {/* Assistant Identity Header */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 7,
+          marginBottom: 8,
+        }}
+      >
+        <span
+          style={{
+            width: 20,
+            height: 20,
+            borderRadius: 7,
+            background: dark
+              ? 'linear-gradient(145deg, rgba(255,255,255,0.16), rgba(255,255,255,0.06))'
+              : 'linear-gradient(145deg, #1E293B, #0F172A)',
+            color: '#FFFFFF',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Sparkles size={11} />
+        </span>
+        <span style={{ fontSize: 12, fontWeight: 600, color: fg }}>Yuri</span>
+        <span style={{ fontSize: 11, color: muted }}>· {turn.model}</span>
+      </div>
+
+      {/* Rich Long AI Reply Blocks */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+        {turn.blocks.map((block, i) => {
+          if (block.kind === 'p') {
+            return (
+              <p
+                key={i}
+                style={{
+                  margin: 0,
+                  fontSize: 13.5,
+                  lineHeight: 1.65,
+                  color: dark ? 'rgba(241,245,249,0.88)' : 'rgba(15,23,42,0.86)',
+                }}
+              >
+                {block.text}
+              </p>
+            );
+          }
+          if (block.kind === 'h') {
+            return (
+              <div
+                key={i}
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: 700,
+                  color: fg,
+                  marginTop: 4,
+                  letterSpacing: '-0.01em',
+                }}
+              >
+                {block.text}
+              </div>
+            );
+          }
+          if (block.kind === 'list') {
+            return (
+              <div
+                key={i}
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                  padding: '10px 12px',
+                  borderRadius: 14,
+                  background: cardBg,
+                  border: `0.5px solid ${borderSubtle}`,
+                }}
+              >
+                {block.items.map((item, j) => (
+                  <div
+                    key={j}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 8,
+                      fontSize: 12.8,
+                      lineHeight: 1.55,
+                      color: dark ? 'rgba(241,245,249,0.84)' : 'rgba(15,23,42,0.82)',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: 99,
+                        marginTop: 7,
+                        flexShrink: 0,
+                        background: dark ? 'rgba(148,163,184,0.65)' : 'rgba(71,85,105,0.55)',
+                      }}
+                    />
+                    <span>{item}</span>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          if (block.kind === 'code') {
+            return (
+              <div
+                key={i}
+                style={{
+                  borderRadius: 14,
+                  overflow: 'hidden',
+                  background: codeBg,
+                  border: `0.75px solid ${borderSubtle}`,
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '7px 11px',
+                    borderBottom: `0.5px solid ${borderSubtle}`,
+                    fontSize: 10.5,
+                    color: muted,
+                  }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 600 }}>
+                    <FileCode2 size={12} />
+                    {block.title}
+                  </span>
+                  <span style={{ textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                    {block.lang}
+                  </span>
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '10px 11px',
+                    fontSize: 11.2,
+                    lineHeight: 1.55,
+                    overflowX: 'auto',
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    color: dark ? '#D4DCF0' : '#1E293B',
+                  }}
+                >
+                  {block.code}
+                </pre>
+              </div>
+            );
+          }
+          if (block.kind === 'metrics') {
+            return (
+              <div
+                key={i}
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                  gap: 7,
+                }}
+              >
+                {block.items.map((m, j) => (
+                  <div
+                    key={j}
+                    style={{
+                      padding: '9px 10px',
+                      borderRadius: 13,
+                      background: cardBg,
+                      border: `0.5px solid ${borderSubtle}`,
+                    }}
+                  >
+                    <div style={{ fontSize: 10, color: muted }}>{m.label}</div>
+                    <div
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 700,
+                        color: fg,
+                        marginTop: 2,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {m.value}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: 10,
+                        color: dark ? '#60A5FA' : '#007AFF',
+                        marginTop: 2,
+                      }}
+                    >
+                      {m.delta}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          }
+          return (
+            <div
+              key={i}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 13,
+                background: dark ? 'rgba(96,165,250,0.10)' : 'rgba(0,122,255,0.07)',
+                border: dark
+                  ? '0.5px solid rgba(96,165,250,0.24)'
+                  : '0.5px solid rgba(0,122,255,0.18)',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  color: dark ? '#93C5FD' : '#0066D6',
+                  marginBottom: 3,
+                }}
+              >
+                {block.label}
+              </div>
+              <div
+                style={{
+                  fontSize: 12.5,
+                  lineHeight: 1.5,
+                  color: dark ? 'rgba(241,245,249,0.88)' : 'rgba(15,23,42,0.84)',
+                }}
+              >
+                {block.text}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+});
+
+// --- Realistic iPhone 16 Pro Viewport ---
+const MobilePhoneStage = component(() => {
+  const dark = phoneTheme.value === 'dark';
+  const docked = composerDocked.value;
+  const banner = arrivalBanner.value;
+  const idx = activeTurnIdx.value;
+
+  const screenBg = dark ? '#0D0E12' : '#F6F7FA';
+  const fg = dark ? '#F5F7FA' : '#111827';
+  const muted = dark ? 'rgba(235,240,248,0.58)' : 'rgba(17,24,39,0.52)';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
+      {/* Outer Titanium iPhone Chassis */}
+      <div
+        style={{
+          width: 374,
+          height: 752,
+          borderRadius: 52,
+          padding: 10,
+          background: dark
+            ? 'linear-gradient(155deg, #32353E 0%, #191B20 42%, #262932 100%)'
+            : 'linear-gradient(155deg, #D9DDE5 0%, #B8BEC9 48%, #CFD4DD 100%)',
+          boxShadow:
+            '0 32px 72px rgba(0,0,0,0.55), inset 0 1px 1px rgba(255,255,255,0.32)',
+          position: 'relative',
+          flexShrink: 0,
+        }}
+      >
+        {/* Inner Display Screen */}
+        <div
+          style={{
+            width: '100%',
+            height: '100%',
+            borderRadius: 42,
+            background: screenBg,
+            position: 'relative',
+            overflow: 'hidden',
+            display: 'flex',
+            flexDirection: 'column',
+            transition: 'background 260ms ease',
+          }}
+        >
+          {/* iOS Status Bar + Dynamic Island */}
+          <div
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 46,
+              zIndex: 40,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '8px 24px 0',
+              pointerEvents: 'none',
+            }}
+          >
+            <span style={{ fontSize: 13, fontWeight: 650, color: fg }}>9:41</span>
+            <div
+              style={{
+                width: 102,
+                height: 26,
+                borderRadius: 999,
+                background: '#000000',
+                boxShadow: '0 1px 4px rgba(0,0,0,0.35)',
+              }}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: fg }}>
+              <span>5G</span>
+              <span
+                style={{
+                  width: 21,
+                  height: 11,
+                  borderRadius: 3.5,
+                  border: `1px solid ${muted}`,
+                  padding: 1.5,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <span style={{ width: '78%', height: '100%', borderRadius: 1.5, background: fg }} />
+              </span>
+            </div>
+          </div>
+
+          {/* Floating Liquid Glass NavBar (Yuri NSH iOS 26 style) */}
+          <div
+            style={{
+              position: 'absolute',
+              top: 44,
+              left: 0,
+              right: 0,
+              zIndex: 35,
+              padding: '4px 14px 10px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              background: dark
+                ? 'linear-gradient(to bottom, rgba(13,14,18,0.92) 0%, rgba(13,14,18,0.68) 68%, rgba(13,14,18,0) 100%)'
+                : 'linear-gradient(to bottom, rgba(246,247,250,0.94) 0%, rgba(246,247,250,0.72) 68%, rgba(246,247,250,0) 100%)',
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              style={{
+                ...glassMaterialStyle(dark, false),
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: fg,
+              }}
+            >
+              <ChevronLeft size={17} />
+            </div>
+
+            <div
+              style={{
+                ...glassMaterialStyle(dark, false),
+                borderRadius: 999,
+                padding: '6px 14px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+              }}
+            >
+              <span style={{ fontSize: 12.5, fontWeight: 650, color: fg }}>
+                Yuri 列表滚动优化
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: muted,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {idx + 1}/{TURNS.length}
+              </span>
+            </div>
+
+            <div
+              style={{
+                ...glassMaterialStyle(dark, false),
+                width: 34,
+                height: 34,
+                borderRadius: 999,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: fg,
+              }}
+            >
+              <MoreHorizontal size={16} />
+            </div>
+          </div>
+
+          {/* Subtle Top Arrival Toast Pill (shows briefly on jump) */}
+          <div
+            style={{
+              position: 'absolute',
+              top: 94,
+              left: '50%',
+              transform: banner
+                ? 'translate3d(-50%, 0, 0) scale(1)'
+                : 'translate3d(-50%, -10px, 0) scale(0.92)',
+              opacity: banner ? 1 : 0,
+              zIndex: 36,
+              pointerEvents: 'none',
+              transition: 'all 240ms cubic-bezier(0.22, 1.2, 0.36, 1)',
+            }}
+          >
+            <div
+              style={{
+                ...glassMaterialStyle(dark, true),
+                borderRadius: 999,
+                padding: '5px 12px',
+                fontSize: 11,
+                fontWeight: 600,
+                color: fg,
+                whiteSpace: 'nowrap',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+              }}
+            >
+              <Check size={12} color={dark ? '#60A5FA' : '#007AFF'} />
+              <span>{banner || ' '}</span>
+            </div>
+          </div>
+
+          {/* Real Scrollable Multi-Turn Transcript */}
+          <div
+            ref={attachScrollContainer}
+            onScroll={handleUserScroll}
+            className="yuri-phone-scroll"
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              padding: '92px 16px 128px',
+              scrollBehavior: 'auto',
+              WebkitOverflowScrolling: 'touch',
+            }}
+          >
+            {TURNS.map((turn) => (
+              <TurnView key={turn.index} turn={turn} />
+            ))}
+          </div>
+
+          {/* THE STAR OF THE SHOW: Liquid Glass Turn Handle */}
+          <LiquidGlassHandle />
+
+          {/* Bottom Scrim + Yuri NSH Liquid Glass Composer (Reacts to Scroll Dock) */}
+          <div
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 25,
+              padding: '18px 14px 20px',
+              background: dark
+                ? 'linear-gradient(to bottom, rgba(13,14,18,0) 0%, rgba(13,14,18,0.72) 55%, rgba(13,14,18,0.96) 100%)'
+                : 'linear-gradient(to bottom, rgba(246,247,250,0) 0%, rgba(246,247,250,0.75) 55%, rgba(246,247,250,0.97) 100%)',
+              pointerEvents: 'none',
+            }}
+          >
+            <div
+              style={{
+                ...glassMaterialStyle(dark, false),
+                borderRadius: 26,
+                padding: docked ? '8px 12px' : '11px 13px',
+                pointerEvents: 'auto',
+                transition: 'padding 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+            >
+              {docked ? (
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <span
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: 999,
+                        background: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: muted,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Plus size={14} />
+                    </span>
+                    <span style={{ fontSize: 13, color: muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      继续向 Yuri 提问…（离底紧凑态）
+                    </span>
+                  </div>
+                  <span style={{ color: muted, display: 'flex' }}>
+                    <Mic size={15} />
+                  </span>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div style={{ fontSize: 13.5, color: muted, paddingLeft: 2 }}>
+                    输入消息，或直接向上滑体验液态手柄…
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span
+                        style={{
+                          width: 28,
+                          height: 28,
+                          borderRadius: 999,
+                          background: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.06)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: fg,
+                        }}
+                      >
+                        <Plus size={15} />
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          padding: '4px 9px',
+                          borderRadius: 999,
+                          background: dark ? 'rgba(255,255,255,0.08)' : 'rgba(15,23,42,0.06)',
+                          color: muted,
+                        }}
+                      >
+                        Sonnet 4
+                      </span>
+                    </div>
+                    <span
+                      style={{
+                        width: 30,
+                        height: 30,
+                        borderRadius: 999,
+                        background: dark ? '#F5F7FA' : '#111827',
+                        color: dark ? '#111827' : '#FFFFFF',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <ArrowUp size={15} strokeWidth={2.4} />
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Home Indicator */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 6,
+              left: '50%',
+              transform: 'translateX(-50%)',
+              width: 122,
+              height: 4.5,
+              borderRadius: 999,
+              background: dark ? 'rgba(255,255,255,0.32)' : 'rgba(15,23,42,0.26)',
+              zIndex: 45,
+              pointerEvents: 'none',
+            }}
+          />
+        </div>
+      </div>
+
+      {/* Quick Simulation Controls beneath Phone */}
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          gap: 8,
+          maxWidth: 390,
+        }}
+      >
+        <button
+          type="button"
+          onClick={simulateUpwardSwipe}
+          className="yuri-ctrl-chip"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '7px 12px',
+            borderRadius: 999,
+            border: '1px solid rgba(96,165,250,0.34)',
+            background: 'rgba(96,165,250,0.14)',
+            color: '#BFDBFE',
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: 'pointer',
+          }}
+        >
+          <Hand size={13} />
+          模拟长回复中上滑
+        </button>
+
+        <button
+          type="button"
+          onClick={playMultiJumpDemo}
+          disabled={demoPlaying.value}
+          className="yuri-ctrl-chip"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '7px 12px',
+            borderRadius: 999,
+            border: '1px solid rgba(255,255,255,0.14)',
+            background: 'rgba(255,255,255,0.06)',
+            color: '#E2E8F0',
+            fontSize: 12,
+            fontWeight: 600,
+            cursor: demoPlaying.value ? 'default' : 'pointer',
+            opacity: demoPlaying.value ? 0.55 : 1,
+          }}
+        >
+          <Play size={12} />
+          {demoPlaying.value ? '演示中…' : '自动演示连跳 3 轮'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            clearDemoTimers();
+            jumpNextTurnOrBottom(true);
+          }}
+          className="yuri-ctrl-chip"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '7px 11px',
+            borderRadius: 999,
+            border: '1px solid rgba(255,255,255,0.12)',
+            background: 'rgba(255,255,255,0.04)',
+            color: '#94A3B8',
+            fontSize: 12,
+            fontWeight: 500,
+            cursor: 'pointer',
+          }}
+        >
+          <RotateCcw size={12} />
+          回到底部
+        </button>
+      </div>
+    </div>
+  );
+});
+
+// --- Right Design Inspector & Telemetry Panel ---
+const DesignInspector = component(() => {
+  const variant = activeVariant.value;
+  const policy = triggerPolicy.value;
+  const phase = handlePhase.value;
+  const dir = scrollDir.value;
+  const upDist = upwardTravel.value;
+  const depth = depthIntoTurn.value;
+  const idx = activeTurnIdx.value;
+  const dwell = dwellProgress.value;
+  const target = nextUpTarget.value;
+  const activeMeta = VARIANTS.find((v) => v.id === variant)!;
+
+  const phaseLabel: Record<HandlePhase, string> = {
+    hidden: '隐藏（零打扰）',
+    whisper: '边缘微光待机',
+    expanded: '展开可点击',
+    compact: '坍缩圆钮态',
+    scrubbing: '磁吸拖动定位中',
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
+      {/* Section 1: 3 Liquid Glass Handle Proposals */}
+      <section className="yuri-panel">
+        <div className="yuri-panel-head">
+          <span className="yuri-panel-title">
+            <Layers size={14} color="#60A5FA" />
+            三种液态玻璃手柄形态（点击即时在左侧体验）
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {VARIANTS.map((item) => {
+            const selected = item.id === variant;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => switchVariant(item.id)}
+                style={{
+                  textAlign: 'left',
+                  padding: '11px 13px',
+                  borderRadius: 14,
+                  cursor: 'pointer',
+                  border: selected
+                    ? '1px solid rgba(96,165,250,0.58)'
+                    : '1px solid rgba(255,255,255,0.08)',
+                  background: selected
+                    ? 'linear-gradient(135deg, rgba(59,130,246,0.16), rgba(96,165,250,0.06))'
+                    : 'rgba(255,255,255,0.025)',
+                  transition: 'all 180ms ease',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 650, color: '#F8FAFC' }}>
+                    {item.name}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: selected ? 'rgba(96,165,250,0.22)' : 'rgba(255,255,255,0.07)',
+                      color: selected ? '#93C5FD' : '#94A3B8',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {item.tag}
+                  </span>
+                </div>
+                <div style={{ fontSize: 12, color: '#CBD5E1', marginTop: 4, lineHeight: 1.45 }}>
+                  {item.tagline}
+                </div>
+                {selected && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      paddingTop: 8,
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      fontSize: 11.5,
+                      color: '#94A3B8',
+                      lineHeight: 1.5,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div>
+                      <strong style={{ color: '#E2E8F0' }}>设计感：</strong>
+                      {item.feel}
+                    </div>
+                    <div>
+                      <strong style={{ color: '#E2E8F0' }}>手势链：</strong>
+                      {item.gesture}
+                    </div>
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Section 2: Appearance Timing Policy Lab */}
+      <section className="yuri-panel">
+        <div className="yuri-panel-head">
+          <span className="yuri-panel-title">
+            <SlidersHorizontal size={14} color="#60A5FA" />
+            什么时候出现？三种触发策略对比
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 7, marginBottom: 10 }}>
+          {POLICIES.map((p) => {
+            const active = p.id === policy;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => switchPolicy(p.id)}
+                style={{
+                  padding: '8px 9px',
+                  borderRadius: 11,
+                  border: active
+                    ? '1px solid rgba(96,165,250,0.55)'
+                    : '1px solid rgba(255,255,255,0.08)',
+                  background: active ? 'rgba(59,130,246,0.16)' : 'rgba(255,255,255,0.025)',
+                  color: active ? '#F8FAFC' : '#94A3B8',
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                  transition: 'all 160ms ease',
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 650 }}>{p.name}</div>
+                <div style={{ fontSize: 10, color: active ? '#93C5FD' : '#64748B', marginTop: 2 }}>
+                  {p.badge}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          style={{
+            fontSize: 12,
+            lineHeight: 1.55,
+            color: '#CBD5E1',
+            padding: '9px 11px',
+            borderRadius: 11,
+            background: 'rgba(255,255,255,0.03)',
+            border: '1px solid rgba(255,255,255,0.06)',
+          }}
+        >
+          {POLICIES.find((p) => p.id === policy)!.rule}
+        </div>
+      </section>
+
+      {/* Section 3: Real-time State Machine Telemetry */}
+      <section className="yuri-panel">
+        <div className="yuri-panel-head" style={{ justifyContent: 'space-between' }}>
+          <span className="yuri-panel-title">
+            <Eye size={14} color="#34D399" />
+            实时状态机遥测（在左机滚动即时刷新）
+          </span>
+          <span
+            style={{
+              fontSize: 10.5,
+              fontWeight: 600,
+              padding: '2px 8px',
+              borderRadius: 999,
+              background:
+                phase === 'expanded' || phase === 'compact' || phase === 'scrubbing'
+                  ? 'rgba(52,211,153,0.16)'
+                  : 'rgba(255,255,255,0.07)',
+              color:
+                phase === 'expanded' || phase === 'compact' || phase === 'scrubbing'
+                  ? '#6EE7B7'
+                  : '#94A3B8',
+            }}
+          >
+            {phaseLabel[phase]}
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 7 }}>
+          <div className="yuri-metric-box">
+            <div className="yuri-metric-label">当前轮次</div>
+            <div className="yuri-metric-val">
+              {idx + 1} / {TURNS.length}
+            </div>
+          </div>
+          <div className="yuri-metric-box">
+            <div className="yuri-metric-label">深入回复</div>
+            <div
+              className="yuri-metric-val"
+              style={{ color: depth > 240 ? '#6EE7B7' : '#E2E8F0' }}
+            >
+              {depth}px
+            </div>
+          </div>
+          <div className="yuri-metric-box">
+            <div className="yuri-metric-label">连续上滑</div>
+            <div
+              className="yuri-metric-val"
+              style={{ color: upDist >= 88 ? '#93C5FD' : '#E2E8F0' }}
+            >
+              {upDist}px
+            </div>
+          </div>
+          <div className="yuri-metric-box">
+            <div className="yuri-metric-label">滚动方向</div>
+            <div className="yuri-metric-val">
+              {dir === 'up' ? '↑ 上滑' : dir === 'down' ? '↓ 下滑' : '· 静止'}
+            </div>
+          </div>
+        </div>
+
+        {/* Dwell countdown bar & Next tap preview */}
+        <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#94A3B8' }}>
+            <span>
+              此时轻点将定位：<strong style={{ color: '#F1F5F9' }}>{target.label}（{target.shortBadge}）</strong>
+            </span>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+              自动收起 {dwell > 0 ? `${(dwell * 2.7).toFixed(1)}s` : '—'}
+            </span>
+          </div>
+          <div
+            style={{
+              height: 4,
+              borderRadius: 99,
+              background: 'rgba(255,255,255,0.08)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                height: '100%',
+                width: `${Math.round(dwell * 100)}%`,
+                background: 'linear-gradient(90deg, #60A5FA, #34D399)',
+                borderRadius: 99,
+                transition: 'width 60ms linear',
+              }}
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* Section 4: Key Interaction Rules */}
+      <section className="yuri-panel">
+        <div className="yuri-panel-head">
+          <span className="yuri-panel-title">
+            <Compass size={14} color="#F59E0B" />
+            关键细节设计：为什么这样比「一直常驻」更顺手
+          </span>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12, lineHeight: 1.55, color: '#CBD5E1' }}>
+          <div>
+            <strong style={{ color: '#F8FAFC' }}>1. 精准定义「上一轮」锚点：</strong>
+            身处第 5 轮超长回复底部时，首击先带你回到<strong>第 5 轮提问顶部</strong>（看清自己问了什么 + 回复开头）；若本轮提问已在视野内，再击即跳<strong>第 4 轮</strong>。既不跳过问题，也不卡原地。
+          </div>
+          <div>
+            <strong style={{ color: '#F8FAFC' }}>2. 上滑意图 + 停留宽限期：</strong>
+            微调阅读两行（&lt;88px）绝不弹出打扰；一旦确认用户在长回复里往上翻，手柄弹性滑出并停留 2.6 秒，给拇指从容点击的时间，连点每次续期。
+          </div>
+          <div>
+            <strong style={{ color: '#F8FAFC' }}>3. 单入口方向感知：</strong>
+            往上翻是「↑ 上一轮」，翻完想回去往下滑自动翻转为「↓ 回到底部 / 下一轮」，右下角永远只有一颗克制的液态玻璃控件，绝不堆叠双按钮。
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+});
+
+// --- Main Studio Root ---
+const App = component(() => {
+  const darkPhone = phoneTheme.value === 'dark';
+
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        background:
+          'radial-gradient(ellipse at 20% 0%, rgba(59,130,246,0.12) 0%, transparent 50%), radial-gradient(ellipse at 85% 100%, rgba(16,185,129,0.08) 0%, transparent 45%), #090A0E',
+        color: '#F8FAFC',
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", sans-serif',
+        padding: '18px 22px 28px',
+      }}
+    >
+      <style>{`
+        .yuri-phone-scroll::-webkit-scrollbar { width: 3px; }
+        .yuri-phone-scroll::-webkit-scrollbar-track { background: transparent; }
+        .yuri-phone-scroll::-webkit-scrollbar-thumb {
+          background: rgba(148, 163, 184, 0.22);
+          border-radius: 99px;
+        }
+        .yuri-glass-press:active {
+          transform: scale(0.92) !important;
+        }
+        .yuri-zone-btn:hover {
+          background: rgba(148, 163, 184, 0.16) !important;
+        }
+        .yuri-zone-btn:active {
+          transform: scale(0.88);
+        }
+        .yuri-ctrl-chip:hover {
+          filter: brightness(1.12);
+        }
+        .yuri-panel {
+          background: rgba(18, 20, 27, 0.82);
+          border: 1px solid rgba(255, 255, 255, 0.08);
+          border-radius: 18px;
+          padding: 14px 16px;
+          backdrop-filter: blur(18px);
+        }
+        .yuri-panel-head {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-bottom: 10px;
+        }
+        .yuri-panel-title {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          font-size: 12.5px;
+          font-weight: 700;
+          color: #E2E8F0;
+          letter-spacing: -0.01em;
+        }
+        .yuri-metric-box {
+          padding: 8px 10px;
+          border-radius: 11px;
+          background: rgba(255, 255, 255, 0.03);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .yuri-metric-label {
+          font-size: 10.5px;
+          color: #64748B;
+        }
+        .yuri-metric-val {
+          font-size: 14px;
+          font-weight: 700;
+          margin-top: 2px;
+          font-variant-numeric: tabular-nums;
+          color: #F1F5F9;
+        }
+        @keyframes yuriPop {
+          0% { transform: scale(0.76); opacity: 0.5; }
+          65% { transform: scale(1.1); opacity: 1; }
+          100% { transform: scale(1); opacity: 1; }
+        }
+        @media (max-width: 960px) {
+          .yuri-studio-grid {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
+
+      {/* Top Studio Header */}
+      <header
+        style={{
+          maxWidth: 1120,
+          margin: '0 auto 18px',
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+        }}
+      >
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <h1 style={{ margin: 0, fontSize: 19, fontWeight: 700, letterSpacing: '-0.02em' }}>
+              Yuri Mobile · 液态玻璃轮次跳转手柄
+            </h1>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: '2px 9px',
+                borderRadius: 999,
+                background: 'rgba(96,165,250,0.16)',
+                color: '#93C5FD',
+                border: '1px solid rgba(96,165,250,0.28)',
+              }}
+            >
+              可交互原型
+            </span>
+          </div>
+          <p style={{ margin: '4px 0 0', fontSize: 12.5, color: '#94A3B8' }}>
+            直接在左侧手机中向上滚动超长 AI 回复，体会三种液态玻璃手柄形态与出现时机。
+          </p>
+        </div>
+
+        {/* Phone Appearance Toggle */}
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            padding: 3,
+            borderRadius: 999,
+            background: 'rgba(255,255,255,0.06)',
+            border: '1px solid rgba(255,255,255,0.09)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => { phoneTheme.value = 'dark'; }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '5px 12px',
+              borderRadius: 999,
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: 12,
+              fontWeight: 600,
+              background: darkPhone ? 'rgba(255,255,255,0.15)' : 'transparent',
+              color: darkPhone ? '#FFFFFF' : '#94A3B8',
+            }}
+          >
+            <Moon size={13} />
+            深色手机
+          </button>
+          <button
+            type="button"
+            onClick={() => { phoneTheme.value = 'light'; }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '5px 12px',
+              borderRadius: 999,
+              border: 'none',
+              cursor: 'pointer',
+              fontSize: 12,
+              fontWeight: 600,
+              background: !darkPhone ? '#FFFFFF' : 'transparent',
+              color: !darkPhone ? '#0F172A' : '#94A3B8',
+            }}
+          >
+            <Sun size={13} />
+            浅色手机
+          </button>
+        </div>
+      </header>
+
+      {/* Main Two-Column Interactive Workspace */}
+      <main
+        className="yuri-studio-grid"
+        style={{
+          maxWidth: 1120,
+          margin: '0 auto',
+          display: 'grid',
+          gridTemplateColumns: '400px minmax(0, 1fr)',
+          gap: 24,
+          alignItems: 'start',
+        }}
+      >
+        <MobilePhoneStage />
+        <DesignInspector />
+      </main>
+    </div>
+  );
+});
+
+export default App;

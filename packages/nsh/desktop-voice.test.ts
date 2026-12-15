@@ -56,6 +56,7 @@ interface DesktopVoiceModule {
     disabled?: boolean;
     testID?: string;
     variant?: 'footer' | 'inline';
+    primarySize?: number;
   }) => MockVNode;
   mergeDictationTranscript: (base: string, transcript: string) => string;
   resolveDesktopDictationError: (cause: unknown) => { message: string; needsConfig: boolean };
@@ -69,6 +70,7 @@ interface DesktopVoiceModule {
     getInputBoxRef?: () => { measure: () => Promise<{ pagePosition: { x: number; y: number }; bounds: { size: { width: number; height: number } } } | null> } | null | undefined;
     surfaceActive?: () => boolean;
     onBeforeStart?: () => void;
+    preferPrimaryAction?: () => boolean;
     onError?: (message: string, meta?: { needsConfig?: boolean }) => void;
     onRecordingChange?: (recording: boolean) => void;
     blurInput?: () => void;
@@ -80,8 +82,9 @@ interface DesktopVoiceModule {
     heldMode: () => boolean;
     cursorPos: () => { x: number; y: number } | null;
     caretBounds: () => { x: number; y: number; height: number } | null;
-    transcriptPulse: () => number;
     heldCursorVisible: () => boolean;
+    captureReady: () => boolean;
+    selectedRange: () => { start: number; end: number } | undefined;
     enabled: () => boolean;
     configuredProvider: () => 'local' | 'volcengine' | 'openai-compatible' | null | undefined;
     recording: () => boolean;
@@ -89,6 +92,7 @@ interface DesktopVoiceModule {
     processing: () => boolean;
     loading: () => boolean;
     active: () => boolean;
+    primaryAction: () => boolean;
     start: (opts?: { held?: boolean }) => Promise<void>;
     finish: (opts?: { restoreFocus?: boolean }) => Promise<void>;
     cancel: () => void;
@@ -254,9 +258,11 @@ function loadDesktopVoice(options?: {
       return {
         DESKTOP_BTN_TRANSITION: {},
         DESKTOP_ICON_SPRING_ACTIVE_STYLE: { transform: [{ scale: 0.96 }] },
+        DESKTOP_SEND_ACTIVE_STYLE: { transform: [{ scale: 0.96 }] },
         DESKTOP_SOLID_ACTIVE_STYLE: {},
         DesktopSpinner: 'DesktopSpinner',
         desktopIconSpringHoverStyle: (bg?: string) => ({ backgroundColor: bg ?? 'rgba(255,255,255,0.06)' }),
+        desktopSendButtonHoverStyle: () => ({ opacity: 0.92 }),
         desktopSpringTransition: () => ({}),
       };
     }
@@ -264,6 +270,7 @@ function loadDesktopVoice(options?: {
       return {
         desktopColorWithAlpha: (color: string, alpha: number) => `${color}@${alpha}`,
         desktopGlassHoverFill: () => 'rgba(255,255,255,0.09)',
+        ELECTRON_LIGHT_PALETTE: { background: '#FFFFFF', foreground: '#212121' },
         desktopPalette: () => ({
           dark: true,
           foreground: '#DEDEDE',
@@ -425,6 +432,28 @@ describe('desktop-voice', () => {
   });
 
   describe('createDesktopDictation', () => {
+    it('keeps the microphone in its starting position while partial text updates the draft', async () => {
+      const env = loadDesktopVoice();
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({ getText: () => draft, setText: text => { draft = text; }, preferPrimaryAction: () => !draft.trim() });
+
+      expect(dictation.primaryAction()).toBe(true);
+      await dictation.start();
+      env.emitHost('voiceRecognition.partial', { text: 'streaming preview' });
+      expect(draft).toBe('streaming preview');
+      expect(dictation.selectedRange()).toEqual({ start: draft.length, end: draft.length });
+      env.emitHost('voiceRecognition.partial', { text: '转写更新🎙️' });
+      expect(draft).toBe('转写更新🎙️');
+      expect(dictation.selectedRange()).toEqual({ start: draft.length, end: draft.length });
+      expect(dictation.primaryAction()).toBe(true);
+      await dictation.finish();
+      expect(draft).toBe('final transcript');
+      expect(dictation.selectedRange()).toBeUndefined();
+      expect(dictation.primaryAction()).toBe(false);
+      draft = '';
+      expect(dictation.primaryAction()).toBe(true);
+    });
+
     it('merges partial transcripts, finishes with final transcript, and restores base on cancel', async () => {
       const env = loadDesktopVoice({
         nativeCall: async (name, input) => {
@@ -629,7 +658,7 @@ describe('desktop-voice', () => {
       env.dispose();
     });
 
-    it('tracks macOS window-level desktop.pointer hold, cursor follow outside input, release confirm, and caret pulse', async () => {
+    it('tracks macOS window-level desktop.pointer hold, cursor follow outside input, release confirm, and caret geometry', async () => {
       vi.useFakeTimers();
       const blurInput = vi.fn();
       const focusInput = vi.fn();
@@ -698,12 +727,11 @@ describe('desktop-voice', () => {
       expect(dictation.cursorPos()).toEqual({ x: 920, y: 120 });
       expect(dictation.status()).toBe('recording');
 
-      // Partial transcript updates caret pulse + caretBounds
+      // Partial transcription follows the native caret position.
       dictation.onCaretMove({ bounds: { origin: { x: 48, y: 4 }, size: { width: 2, height: 18 } } });
       expect(dictation.caretBounds()).toEqual({ x: 48, y: 4, height: 18 });
-      const pulseBefore = dictation.transcriptPulse();
       env.emitHost('voiceRecognition.partial', { text: '全局长按' });
-      expect(dictation.transcriptPulse()).toBe(pulseBefore + 1);
+      expect(draft).toBe('全局长按');
 
       // Release anywhere in the window confirms dictation and hides listening cursor
       env.emitHost('desktop.pointer', { phase: 'up', x: 920, y: 120 });
@@ -745,11 +773,16 @@ describe('desktop-voice', () => {
       expect(dictation.status()).toBe('starting');
       expect(dictation.heldCursorVisible()).toBe(true);
       expect(dictation.cursorPos()).toEqual({ x: 104, y: 22 });
+      expect(dictation.captureReady()).toBe(false);
+      env.emitHost('voiceRecognition.captureReady', {});
+      expect(dictation.captureReady()).toBe(true);
 
       env.emitHost('desktop.pointer', { phase: 'move', x: 550, y: 140 });
       expect(dictation.cursorPos()).toEqual({ x: 550, y: 140 });
       env.emitHost('desktop.pointer', { phase: 'up' });
       expect(dictation.heldCursorVisible()).toBe(false);
+      expect(dictation.captureReady()).toBe(false);
+      expect(env.nativeCalls.map(call => call.name)).toContain('voiceRecognition.stopCapture');
 
       ready({ ok: true });
       await flushMicrotasks();
@@ -853,8 +886,15 @@ describe('desktop-voice', () => {
       expect(attachInline.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
       expect(dictationInlineBtn.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
 
+      const primary = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
+      expect(findNode(primary, v => v.type === 'Button')?.props.style).toMatchObject({ width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF' });
+      expect(findNode(primary, v => v.type === 'Icon')?.props).toMatchObject({ name: 'mic', color: '#212121' });
+
       // Recording state uses voiceActive fill + primaryForeground inner glyph and suppresses hover wash
       await dictation.start();
+      const primaryRecording = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
+      expect(findNode(primaryRecording, v => v.type === 'Button')?.props.style).toMatchObject({ backgroundColor: '#3BCC80', opacity: 1 });
+      expect(findNode(primaryRecording, v => v.type === 'Icon')?.props.name).toBe('mic-fill');
       const recordingTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
       const recordingBtn = findNode(recordingTree, v => v.type === 'Button')!;
       const recordingIcon = findNode(recordingTree, v => v.type === 'NativeVoiceActivityIcon')!;
@@ -880,10 +920,10 @@ describe('desktop-voice', () => {
       expect(env.voice.desktopDictationRingStyle(false)).toEqual({});
       const activeRing = env.voice.desktopDictationRingStyle(true);
       expect(activeRing).toEqual({
-        outlineWidth: 1.5,
+        outlineWidth: 1,
         outlineStyle: 'solid',
-        outlineColor: '#3BCC80',
-        outlineOffset: -1.5,
+        outlineColor: '#3BCC80@0.56',
+        outlineOffset: -1,
       });
       expect(activeRing.borderWidth).toBeUndefined();
       expect(activeRing.padding).toBeUndefined();

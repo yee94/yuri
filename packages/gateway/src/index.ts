@@ -6,6 +6,7 @@ export * from './core/router.ts';
 export * from './core/sqlite.ts';
 export * from './core/types.ts';
 export * from './plugins/plugin-host.ts';
+export * from './domains/ops/asr-plugins.ts';
 export * from './runtime/supervisor.ts';
 export {
   startGatewayServer,

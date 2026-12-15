@@ -24,6 +24,7 @@ export type ChatVoiceDeps = {
   inputMode: Accessor<'normal' | 'shell'>; admissionState: Accessor<NewSessionAdmissionState>;
   displayingSubmittedDraft: () => boolean; displayedDraft: () => string; composerComposing: () => boolean; sendDisabled: () => boolean;
   sendDraft: () => void; cancelSendDispatch: () => void; editCompactDraft: () => void; canEditDraft: () => boolean;
+  blurComposer: () => void;
   focusEditor: (caret?: number) => void; referenceSelection: () => { start: number; end: number } | undefined;
   composerHeight: Accessor<number>; transcriptRef: Accessor<ListRef | null>; coldOpeningRows: Accessor<readonly NativeBodyRow[]>;
   indexOfRow: (key: string) => number | undefined; setFollowing: (value: boolean) => void; hasSessionResource: () => boolean;
@@ -64,7 +65,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const stopReply = () => { if (isSession) deps.cancelSendDispatch(); void run(chat.stop); };
   const voiceProvider = signal<SpeechSettings['sttProvider'] | null>(null);
   const voiceEnabled = () => voiceProvider() !== null && deps.inputMode() === 'normal';
-  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && (!hold || (chat.draft() === '' && !deps.composerComposing() && keyboardFrame().height === 0));
+  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (chat.draft() === '' && keyboardFrame().height === 0));
 
   let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>;
   const holdToTalk = createChatHoldToTalk({
@@ -124,11 +125,11 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     messageSpeech, speechFollow, autoReadScope, autoRead, autoReadHeader, voiceProvider, voiceEnabled, voiceCanStart, holdToTalk,
     voiceTouchVisible: () => holdToTalk.held() || (!deps.recording() && voiceCanStart(true)),
     voiceOverlayVisible: () => deps.recording() && !deps.tapRecording(),
-    composerText: () => deps.tapRecording() ? draftWithTranscript(deps.displayedDraft(), holdToTalk.caption().trim()) : deps.displayedDraft(),
+    inlineVoice: { owner: holdToTalk, visible: deps.tapRecording },
     voiceReadonly: () => deps.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     composerPlaceholder: () => t('chat.dictation.inputPlaceholder'),
     sessionComposerPlaceholder: () => deps.inputMode() === 'shell' ? t('chat.chatInput.placeholder.shell') : t('chat.dictation.inputPlaceholder'),
-    pressDictation: () => holdToTalk.toggle(),
+    pressDictation: () => { if (holdToTalk.startInline()) deps.blurComposer(); },
     attachmentPicker, chooseAttachment: (kind: 'images' | 'files') => { void run(() => attach(kind)); }, attach, stopReply,
   };
 }

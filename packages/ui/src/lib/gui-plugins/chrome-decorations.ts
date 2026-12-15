@@ -3,13 +3,16 @@ import { validateGuiSvg } from './file-icons';
 export const GUI_CHROME_DECORATIONS_REGISTRY = 'yuri.chrome-decorations';
 
 export const GUI_CHROME_SLOT_IDS = [
-    'sidebar.brand-badge',
+    'window.backdrop',
     'sidebar.top-canopy',
     'sidebar.backdrop',
     'sidebar.footer-corner',
+    'header.backdrop',
     'titlebar.leading',
+    'composer.backdrop',
     'composer.frame',
     'workspace.backdrop',
+    'panel.backdrop',
     'welcome.hero',
     'empty.tasks',
 ] as const;
@@ -28,6 +31,16 @@ export const GUI_CHROME_ANCHORS = [
 ] as const;
 
 export type GuiChromeAnchor = (typeof GUI_CHROME_ANCHORS)[number];
+export const GUI_CHROME_FITS = ['fill', 'contain', 'cover', 'tile'] as const;
+export type GuiChromeFit = (typeof GUI_CHROME_FITS)[number];
+export const GUI_CHROME_SEMANTIC_TOKENS = [
+    'foreground',
+    'mutedForeground',
+    'primary',
+    'border',
+    'background',
+] as const;
+export type GuiChromeSemanticToken = (typeof GUI_CHROME_SEMANTIC_TOKENS)[number];
 export type GuiChromeEasing = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
 export type GuiChromeDimension = number | string;
 
@@ -57,6 +70,23 @@ export type GuiChromeAssetVariant = Readonly<{
     light: string;
 }>;
 
+export type GuiChromeColorVariant = Readonly<{
+    dark: string;
+    light: string;
+}>;
+
+export type GuiChromeGradientVariant = Readonly<{
+    dark: string;
+    light: string;
+}>;
+
+export type GuiChromeBrandReplacement = Readonly<{
+    /** Full replacement for the primary brand mark (`YuriMark`). */
+    mark?: GuiChromeAssetVariant;
+    /** Optional full replacement for the brand wordmark (`YuriWordmark`). */
+    wordmark?: GuiChromeAssetVariant;
+}>;
+
 export type GuiChromeLayerAction =
     | Readonly<{
         type: 'playMotion';
@@ -70,7 +100,14 @@ export type GuiChromeLayerAction =
 
 export type GuiChromeLayer = Readonly<{
     id: string;
-    asset: GuiChromeAssetVariant;
+    asset?: GuiChromeAssetVariant;
+    fit?: GuiChromeFit;
+    tileWidth?: number;
+    tileHeight?: number;
+    tintColor?: GuiChromeColorVariant;
+    gradient?: GuiChromeGradientVariant;
+    fill?: GuiChromeColorVariant;
+    mask?: GuiChromeGradientVariant;
     anchor?: GuiChromeAnchor;
     x?: GuiChromeDimension;
     y?: GuiChromeDimension;
@@ -109,6 +146,7 @@ export type GuiChromeDecoration = Readonly<{
     id: string;
     title: string;
     whenThemeIds?: readonly string[];
+    brand?: GuiChromeBrandReplacement;
     chrome?: Readonly<{
         composerRim?: GuiChromeRimStyle;
         sidebarRim?: GuiChromeRimStyle;
@@ -116,19 +154,35 @@ export type GuiChromeDecoration = Readonly<{
     slots: Readonly<Partial<Record<GuiChromeSlotId, GuiChromeSlotSpec>>>;
 }>;
 
+export type GuiWireBranding = Readonly<{
+    key: string;
+    pluginId: string;
+    title: string;
+    whenThemeIds?: readonly string[];
+    logo?: GuiChromeAssetVariant;
+    wordmark?: GuiChromeAssetVariant;
+}>;
+
 const SLOT_SET = new Set<string>(GUI_CHROME_SLOT_IDS);
 const ANCHOR_SET = new Set<string>(GUI_CHROME_ANCHORS);
+const FIT_SET = new Set<string>(GUI_CHROME_FITS);
+const SEMANTIC_TOKEN_SET = new Set<string>(GUI_CHROME_SEMANTIC_TOKENS);
 const EASING_SET = new Set<string>(['linear', 'easeIn', 'easeOut', 'easeInOut']);
 const PERCENT_RE = /^-?\d+(?:\.\d+)?%$/;
 const PNG_DATA_URI_RE = /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/;
+const WEBP_DATA_URI_RE = /^data:image\/webp;base64,UklGR[A-Za-z0-9+/]*={0,2}$/;
+const JPEG_DATA_URI_RE = /^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]*={0,2}$/;
 const SVG_DATA_URI_RE = /^data:image\/svg\+xml,[^\r\n]+$/;
 const COLOR_RE = /^(?:#(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})|rgba?\([^()\r\n]{1,64}\))$/i;
-const MAX_ASSET_BYTES = 256 * 1024;
-const MAX_PLUGIN_BYTES = 2 * 1024 * 1024;
-const MAX_WINDOW_BYTES = 4 * 1024 * 1024;
+const GRADIENT_RE = /^(?:linear|radial)-gradient\([A-Za-z0-9#%,.\s()+-]{4,512}\)$/i;
+const MAX_ASSET_BYTES = 1024 * 1024;
+const MAX_SVG_BYTES = 64 * 1024;
+const MAX_PLUGIN_BYTES = 4 * 1024 * 1024;
+const MAX_WINDOW_BYTES = 8 * 1024 * 1024;
 const MAX_CONTRIBUTIONS_PER_PLUGIN = 8;
 const MAX_CONTRIBUTIONS_PER_WINDOW = 32;
 const MAX_LAYERS_PER_SLOT = 24;
+const MAX_BRANDING_PER_WINDOW = 64;
 
 function record(value: unknown, message = 'Expected a chrome decoration object'): Record<string, unknown> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(message);
@@ -231,11 +285,15 @@ function validateAction(raw: unknown): GuiChromeLayerAction {
     throw new Error('Unsupported chrome interaction action');
 }
 
+function isRasterDataUri(value: string): boolean {
+    return PNG_DATA_URI_RE.test(value) || WEBP_DATA_URI_RE.test(value) || JPEG_DATA_URI_RE.test(value);
+}
+
 function validateWireAssetUri(value: unknown): string {
     if (typeof value !== 'string' || !value || value.length > MAX_ASSET_BYTES) {
         throw new Error('Chrome decoration asset exceeds size limit or is invalid');
     }
-    if (PNG_DATA_URI_RE.test(value)) return value;
+    if (isRasterDataUri(value)) return value;
     if (SVG_DATA_URI_RE.test(value)) {
         let decoded: string;
         try {
@@ -243,19 +301,20 @@ function validateWireAssetUri(value: unknown): string {
         } catch {
             throw new Error('Malformed chrome SVG data URI');
         }
+        if (decoded.length > MAX_SVG_BYTES) throw new Error('Chrome SVG asset exceeds size limit');
         if (!/^\s*<svg[\s>]/.test(decoded) || /<\s*script\b|<\s*foreignobject\b|\son[a-z]+\s*=|javascript:/i.test(decoded)) {
             throw new Error('Unsafe chrome SVG data URI');
         }
         return value;
     }
-    throw new Error('Chrome decoration asset must be an inline SVG or PNG data URI');
+    throw new Error('Chrome decoration asset must be an inline SVG, PNG, WebP, or JPEG data URI');
 }
 
 function normalizeHostAssetSource(value: unknown): string {
     if (typeof value !== 'string' || !value || value.length > MAX_ASSET_BYTES) {
         throw new Error('Chrome decoration asset exceeds size limit or is invalid');
     }
-    if (PNG_DATA_URI_RE.test(value)) return value;
+    if (isRasterDataUri(value)) return value;
     if (SVG_DATA_URI_RE.test(value)) {
         let decoded: string;
         try {
@@ -263,9 +322,9 @@ function normalizeHostAssetSource(value: unknown): string {
         } catch {
             throw new Error('Malformed chrome SVG data URI');
         }
-        return validateGuiSvg(decoded);
+        return validateGuiSvg(decoded, MAX_SVG_BYTES);
     }
-    return validateGuiSvg(value);
+    return validateGuiSvg(value, MAX_SVG_BYTES);
 }
 
 function validateAssetVariant(raw: unknown, normalizeAsset: (v: unknown) => string): GuiChromeAssetVariant {
@@ -274,10 +333,67 @@ function validateAssetVariant(raw: unknown, normalizeAsset: (v: unknown) => stri
         return Object.freeze({ dark: uri, light: uri });
     }
     const obj = record(raw, 'Invalid chrome asset');
-    const dark = normalizeAsset(obj.dark ?? obj.svg ?? obj.png);
-    const lightSource = obj.light ?? obj.lightSvg ?? obj.lightPng;
+    const dark = normalizeAsset(obj.dark ?? obj.svg ?? obj.png ?? obj.webp ?? obj.jpeg);
+    const lightSource = obj.light ?? obj.lightSvg ?? obj.lightPng ?? obj.lightWebp ?? obj.lightJpeg;
     const light = lightSource === undefined ? dark : normalizeAsset(lightSource);
     return Object.freeze({ dark, light });
+}
+
+function validateColorTokenOrLiteral(value: unknown, label: string): string {
+    const str = safeString(value, 64, label).trim();
+    if (SEMANTIC_TOKEN_SET.has(str) || COLOR_RE.test(str)) return str;
+    throw new Error(`Invalid ${label}`);
+}
+
+function validateColorVariant(raw: unknown, label: string): GuiChromeColorVariant {
+    if (typeof raw === 'string') {
+        const color = validateColorTokenOrLiteral(raw, label);
+        return Object.freeze({ dark: color, light: color });
+    }
+    const obj = record(raw, `Invalid ${label}`);
+    const dark = validateColorTokenOrLiteral(obj.dark, `${label}.dark`);
+    const light = obj.light === undefined ? dark : validateColorTokenOrLiteral(obj.light, `${label}.light`);
+    return Object.freeze({ dark, light });
+}
+
+function validateGradientValue(value: unknown, label: string): string {
+    const str = safeString(value, 540, label).trim();
+    if (!GRADIENT_RE.test(str) || /url\s*\(|expression\s*\(|javascript:/i.test(str)) {
+        throw new Error(`Invalid ${label}`);
+    }
+    let depth = 0;
+    for (const ch of str) {
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+            depth--;
+            if (depth < 0) throw new Error(`Invalid ${label}`);
+        }
+    }
+    if (depth !== 0) throw new Error(`Invalid ${label}`);
+    return str;
+}
+
+function validateGradientVariant(raw: unknown, label: string): GuiChromeGradientVariant {
+    if (typeof raw === 'string') {
+        const value = validateGradientValue(raw, label);
+        return Object.freeze({ dark: value, light: value });
+    }
+    const obj = record(raw, `Invalid ${label}`);
+    const dark = validateGradientValue(obj.dark, `${label}.dark`);
+    const light = obj.light === undefined ? dark : validateGradientValue(obj.light, `${label}.light`);
+    return Object.freeze({ dark, light });
+}
+
+function validateBrandReplacement(raw: unknown, normalizeAsset: (v: unknown) => string): GuiChromeBrandReplacement {
+    const obj = record(raw, 'Invalid chrome brand replacement');
+    const markSource = obj.mark ?? obj.logo;
+    const mark = markSource === undefined ? undefined : validateAssetVariant(markSource, normalizeAsset);
+    const wordmark = obj.wordmark === undefined ? undefined : validateAssetVariant(obj.wordmark, normalizeAsset);
+    if (!mark && !wordmark) throw new Error('Chrome brand replacement requires mark or wordmark');
+    return Object.freeze({
+        ...(mark ? { mark } : {}),
+        ...(wordmark ? { wordmark } : {}),
+    });
 }
 
 function validateRim(raw: unknown): GuiChromeRimStyle {
@@ -300,7 +416,18 @@ function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: u
     const id = safeString(obj.id, 128, 'layer.id');
     if (seenIds.has(id)) throw new Error(`Duplicate chrome layer id: ${id}`);
     seenIds.add(id);
-    const asset = validateAssetVariant(obj.asset, normalizeAsset);
+    const asset = obj.asset === undefined ? undefined : validateAssetVariant(obj.asset, normalizeAsset);
+    const gradient = obj.gradient === undefined ? undefined : validateGradientVariant(obj.gradient, 'layer.gradient');
+    const fill = obj.fill === undefined ? undefined : validateColorVariant(obj.fill, 'layer.fill');
+    if (!asset && !gradient && !fill) {
+        throw new Error('Chrome layer requires at least one visual source (asset, gradient, or fill)');
+    }
+    const fit = obj.fit === undefined ? undefined : String(obj.fit);
+    if (fit !== undefined && !FIT_SET.has(fit)) throw new Error(`Invalid chrome layer fit: ${fit}`);
+    const tileWidth = obj.tileWidth === undefined ? undefined : finiteNumber(obj.tileWidth, 16, 2048, 'layer.tileWidth');
+    const tileHeight = obj.tileHeight === undefined ? undefined : finiteNumber(obj.tileHeight, 16, 2048, 'layer.tileHeight');
+    const tintColor = obj.tintColor === undefined ? undefined : validateColorVariant(obj.tintColor, 'layer.tintColor');
+    const mask = obj.mask === undefined ? undefined : validateGradientVariant(obj.mask, 'layer.mask');
     const anchor = obj.anchor === undefined ? undefined : String(obj.anchor);
     if (anchor !== undefined && !ANCHOR_SET.has(anchor)) throw new Error(`Invalid chrome anchor: ${anchor}`);
     const x = obj.x === undefined ? undefined : dimension(obj.x, 'layer.x');
@@ -327,7 +454,14 @@ function validateLayer(raw: unknown, seenIds: Set<string>, normalizeAsset: (v: u
     const onPress = obj.onPress === undefined ? undefined : validateAction(obj.onPress);
     return Object.freeze({
         id,
-        asset,
+        ...(asset ? { asset } : {}),
+        ...(fit ? { fit: fit as GuiChromeFit } : {}),
+        ...(tileWidth !== undefined ? { tileWidth } : {}),
+        ...(tileHeight !== undefined ? { tileHeight } : {}),
+        ...(tintColor ? { tintColor } : {}),
+        ...(gradient ? { gradient } : {}),
+        ...(fill ? { fill } : {}),
+        ...(mask ? { mask } : {}),
         ...(anchor ? { anchor: anchor as GuiChromeAnchor } : {}),
         ...(x !== undefined ? { x } : {}),
         ...(y !== undefined ? { y } : {}),
@@ -395,6 +529,8 @@ function validateDecoration(
         whenThemeIds = Object.freeze(obj.whenThemeIds.map((tid) => safeString(tid, 256, 'whenThemeId')));
     }
 
+    const brand = obj.brand === undefined ? undefined : validateBrandReplacement(obj.brand, normalizeAsset);
+
     let chrome: GuiChromeDecoration['chrome'];
     if (obj.chrome !== undefined) {
         const rawChrome = record(obj.chrome, 'Invalid chrome rim configuration');
@@ -414,8 +550,8 @@ function validateDecoration(
         if (!SLOT_SET.has(slotId)) throw new Error(`Unsupported chrome slot: ${slotId}`);
         slots[slotId as GuiChromeSlotId] = validateSlot(slotValue, normalizeAsset);
     }
-    if (!chrome && Object.keys(slots).length === 0) {
-        throw new Error('Chrome decoration must provide at least one slot or chrome rim');
+    if (!brand && !chrome && Object.keys(slots).length === 0) {
+        throw new Error('Chrome decoration must provide at least one brand, slot, or chrome rim');
     }
 
     return Object.freeze({
@@ -424,6 +560,7 @@ function validateDecoration(
         id,
         title,
         ...(whenThemeIds ? { whenThemeIds } : {}),
+        ...(brand ? { brand } : {}),
         ...(chrome ? { chrome } : {}),
         slots: Object.freeze(slots),
     });
@@ -444,6 +581,70 @@ export function readGuiChromeDecorations(value: unknown): readonly GuiChromeDeco
             const obj = record(item, 'GUI_PLUGIN_INVALID_INPUT');
             const pluginId = safeString(obj.pluginId, 1024, 'pluginId');
             return validateDecoration(pluginId, obj, seenKeys, validateWireAssetUri);
+        }),
+    );
+}
+
+/** Pure wire validator for inline `theme.chrome` inside Host Theme JSON files (safe in QuickJS / NSH). */
+export function readGuiThemeChrome(themeId: string, raw: unknown): GuiChromeDecoration | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    try {
+        const obj = raw as Record<string, unknown>;
+        const encoded = JSON.stringify(obj);
+        if (new TextEncoder().encode(encoded).byteLength > MAX_PLUGIN_BYTES) return null;
+        const rimSource = obj.chrome ?? (obj.composerRim !== undefined || obj.sidebarRim !== undefined
+            ? { ...(obj.composerRim !== undefined ? { composerRim: obj.composerRim } : {}), ...(obj.sidebarRim !== undefined ? { sidebarRim: obj.sidebarRim } : {}) }
+            : undefined);
+        const normalizedInput: Record<string, unknown> = {
+            id: `theme:${themeId}`,
+            title: themeId,
+            whenThemeIds: [themeId],
+            ...(obj.brand !== undefined ? { brand: obj.brand } : {}),
+            ...(rimSource !== undefined ? { chrome: rimSource } : {}),
+            ...(obj.slots !== undefined ? { slots: obj.slots } : {}),
+        };
+        return validateDecoration('yuri.theme.inline', normalizedInput, new Set<string>(), validateWireAssetUri);
+    } catch {
+        return null;
+    }
+}
+
+/** Pure wire validator for `yuri.branding` synced into NSH (no DOMParser dependency). */
+export function readGuiBranding(value: unknown): readonly GuiWireBranding[] {
+    if (!Array.isArray(value) || value.length > MAX_BRANDING_PER_WINDOW) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+    }
+    const encoded = JSON.stringify(value);
+    if (new TextEncoder().encode(encoded).byteLength > MAX_WINDOW_BYTES) {
+        throw new Error('GUI_PLUGIN_INVALID_INPUT');
+    }
+    const seenKeys = new Set<string>();
+    return Object.freeze(
+        value.map((item): GuiWireBranding => {
+            const obj = record(item, 'GUI_PLUGIN_INVALID_INPUT');
+            const key = safeString(obj.key, 1024, 'branding.key');
+            if (seenKeys.has(key)) throw new Error('GUI_PLUGIN_INVALID_INPUT');
+            seenKeys.add(key);
+            const pluginId = safeString(obj.pluginId, 1024, 'branding.pluginId');
+            const title = safeString(obj.title, 128, 'branding.title');
+            let whenThemeIds: readonly string[] | undefined;
+            if (obj.whenThemeIds !== undefined) {
+                if (!Array.isArray(obj.whenThemeIds) || obj.whenThemeIds.length === 0 || obj.whenThemeIds.length > 32) {
+                    throw new Error('GUI_PLUGIN_INVALID_INPUT');
+                }
+                whenThemeIds = Object.freeze(obj.whenThemeIds.map((tid) => safeString(tid, 256, 'whenThemeId')));
+            }
+            const logo = obj.logo === undefined ? undefined : validateAssetVariant(obj.logo, validateWireAssetUri);
+            const wordmark = obj.wordmark === undefined ? undefined : validateAssetVariant(obj.wordmark, validateWireAssetUri);
+            if (!logo && !wordmark) throw new Error('GUI_PLUGIN_INVALID_INPUT');
+            return Object.freeze({
+                key,
+                pluginId,
+                title,
+                ...(whenThemeIds ? { whenThemeIds } : {}),
+                ...(logo ? { logo } : {}),
+                ...(wordmark ? { wordmark } : {}),
+            });
         }),
     );
 }
@@ -479,7 +680,7 @@ export class GuiPluginChromeDecorations {
         const signature = JSON.stringify(inputs);
         if (this.plugins.get(pluginId)?.signature === signature) return;
         const bytes = new TextEncoder().encode(signature).byteLength;
-        if (bytes > MAX_PLUGIN_BYTES) throw new Error('Chrome decoration resources exceed 2 MiB');
+        if (bytes > MAX_PLUGIN_BYTES) throw new Error('Chrome decoration resources exceed 4 MiB');
         const seenKeys = new Set<string>();
         const entries = Object.freeze(
             inputs.map((input) => validateDecoration(pluginId, input, seenKeys, normalizeHostAssetSource)),

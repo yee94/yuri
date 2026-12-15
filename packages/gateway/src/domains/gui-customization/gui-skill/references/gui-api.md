@@ -13,8 +13,8 @@ This is the single source of truth for which Yuri clients support each extension
 | File previews (`LinkHandler` + `Panel` + `PanelTab.file`) | Yes (requires `yuri.file-icon` for whitelist) | Yes (requires `yuri.file-icon` for whitelist) | Yes | Yes | Yes | Yes |
 | `yuri.previewActions` + `exportPDF` / `exportLongImage` | Native toolbar & export | Native header & export | Toolbar & export | Toolbar only (probe export) | Toolbar only | Toolbar & export |
 | `yuri.work-status` | Transparent WebView under Changes (window's own Host) | — | Inline & popover | Web desktop | — | — |
-| Host theme JSON (`<dataDir>/themes/*.json`) | Yes (native chrome & plugin WebViews) | Yes (native chrome & plugin WebViews) | Yes | Yes | Editor theme | Yes |
-| `yuri.theme` / `yuri.branding` / host-chrome `Style` | — (`Style` scopes to plugin WebView) | — (`Style` scopes to plugin WebView) | Yes (Dock: local macOS) | Yes (logo/theme/CSS) | CSS/logo only | Yes (logo/theme/CSS) |
+| Host theme JSON (`<dataDir>/themes/*.json`, incl. optional `chrome` brand/backdrops) | Yes (native chrome, full brand, backdrops & plugin WebViews) | Yes (native chrome, full brand, backdrops & plugin WebViews) | Yes | Yes | Editor theme | Yes |
+| `yuri.theme` / `yuri.branding` / `yuri.chrome-decorations` / host-chrome `Style` | `yuri.theme`, `yuri.branding` (logo/wordmark), `yuri.chrome-decorations` (`Style` scopes to plugin WebView) | Built-in / `theme.chrome` (`Style` scopes to plugin WebView) | Yes (Dock: local macOS) | Yes (logo/theme/CSS) | CSS/logo only | Yes (logo/theme/CSS) |
 | `TitlebarItem` / `SettingsPage` / `MenuItem` | — | — | Yes | Yes | Yes | Partial (sheet/settings) |
 | Native `main` + `Ipc.define` | — | — | Trusted local only | — | — | — |
 

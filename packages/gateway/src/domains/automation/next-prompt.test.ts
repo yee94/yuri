@@ -94,4 +94,45 @@ describe('next prompt', () => {
     expect(posts).toBe(1);
   });
 
+  it('unwraps balanced outer quotes while still rejecting quoted unsafe or generic suggestions and logs safe diagnostics', async () => {
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const answers: Record<string, string> = {
+        q1: '"把后端部署到开发机"',
+        q2: '“推送到远端分支”',
+        q3: '「跑一下真机回归」',
+        q4: '"/undo"',
+        q5: '"<NONE>"',
+        q6: '"继续"',
+        q7: '"未闭合引号',
+      };
+      const h = await boot({ automation: { upstream: async (path) => {
+        const id = path.split('/')[2]!;
+        if (!path.endsWith('/generate')) return { ok: true, status: 200, body: { data: { id, directory: '/work' } } };
+        if (id === 'fail503') return { ok: false, status: 503, body: { error: 'busy' } };
+        return { ok: true, status: 200, body: { data: { text: answers[id] ?? '' } } };
+      } } });
+      const emit = (sessionId: string) => h.runtime.runPromise(h.bus.publish({
+        type: 'session.execution.succeeded', sessionId, properties: { sessionID: sessionId },
+      }));
+      for (const id of [...Object.keys(answers), 'fail503']) await emit(id);
+      await vi.waitFor(() => expect(h.nextPrompt.snapshot('q3').text).toBe('跑一下真机回归'));
+      await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('session=fail503 stage=generate status=503')));
+      expect(h.nextPrompt.snapshot('q1').text).toBe('把后端部署到开发机');
+      expect(h.nextPrompt.snapshot('q2').text).toBe('推送到远端分支');
+      for (const id of ['q4', 'q5', 'q6', 'q7', 'fail503']) expect(h.nextPrompt.snapshot(id).text).toBe('');
+      const infoLogs = infoSpy.mock.calls.map((args) => String(args[0]));
+      expect(infoLogs.some((line) => line.includes('session=q1 outcome=ok'))).toBe(true);
+      expect(infoLogs.some((line) => line.includes('session=q4 outcome=unsafe_prefix'))).toBe(true);
+      expect(infoLogs.some((line) => line.includes('session=q5 outcome=none'))).toBe(true);
+      expect(infoLogs.some((line) => line.includes('session=q6 outcome=generic'))).toBe(true);
+      // Diagnostic logs must never include user/model suggestion text.
+      expect(infoLogs.every((line) => !line.includes('把后端部署到开发机') && !line.includes('/undo'))).toBe(true);
+    } finally {
+      infoSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
 });

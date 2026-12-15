@@ -1,5 +1,6 @@
 import { Image, type ViewStyle } from 'nsh';
 import { colorScheme } from './appearance-colors';
+import { resolveActiveBrandAsset } from './chrome-decorations-catalog';
 import markBlack from './assets/brand/yuri-b-mark-black.svg';
 import markWhite from './assets/brand/yuri-b-mark-white.svg';
 import wordmarkBlack from './assets/brand/yuri-wordmark-black.svg';
@@ -15,25 +16,29 @@ export interface YuriBrandProps {
   size?: keyof typeof yuriBrandSizes.mark; pixelSize?: number; pixelWidth?: number; opacity?: number; style?: ViewStyle;
   /** Optional explicit dark-mode override (e.g. when a custom desktop theme differs from system colorScheme). */
   dark?: boolean;
+  /** Keep built-in artwork on cold startup screens before host/plugin branding applies. */
+  builtIn?: boolean;
   /** Hide a repeated decorative mark when the nearby wordmark already names Yuri. */
   decorative?: boolean; testID?: string;
 }
 
-function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack; width: () => number; height: () => number }) {
+function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack | string; width: () => number; height: () => number }) {
   return <Image src={props.src()} testID={props.testID} accessible={!props.decorative} accessibilityLabel={props.decorative ? undefined : 'Yuri'}
     style={{ width: props.width(), height: props.height(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }} />;
 }
 
-/** The approved Yuri B silhouette follows the rendering window's appearance. */
+/** The approved Yuri B silhouette follows the rendering window's appearance and active full brand replacement. */
 export function YuriMark(props: YuriBrandProps) {
   const dimension = () => props.pixelSize ?? yuriBrandSizes.mark[props.size ?? 'standard'];
   const isDark = () => props.dark ?? (colorScheme() === 'dark');
-  return <BrandImage {...props} src={() => isDark() ? markWhite : markBlack} width={dimension} height={dimension} />;
+  const src = () => (!props.builtIn ? resolveActiveBrandAsset('mark', isDark()) : undefined) ?? (isDark() ? markWhite : markBlack);
+  return <BrandImage {...props} src={src} width={dimension} height={dimension} />;
 }
 
-/** The approved outlined wordmark, preserving its original aspect ratio. */
+/** The approved outlined wordmark, preserving its original aspect ratio and supporting full brand replacement. */
 export function YuriWordmark(props: YuriBrandProps) {
   const width = () => props.pixelWidth ?? yuriBrandSizes.wordmark[props.size ?? 'standard'];
   const isDark = () => props.dark ?? (colorScheme() === 'dark');
-  return <BrandImage {...props} src={() => isDark() ? wordmarkWhite : wordmarkBlack} width={width} height={() => width() * wordmarkBlack.size.height / wordmarkBlack.size.width} />;
+  const src = () => (!props.builtIn ? resolveActiveBrandAsset('wordmark', isDark()) : undefined) ?? (isDark() ? wordmarkWhite : wordmarkBlack);
+  return <BrandImage {...props} src={src} width={width} height={() => width() * wordmarkBlack.size.height / wordmarkBlack.size.width} />;
 }

@@ -100,7 +100,7 @@ export function NativeReadOnlyPromptBanner(props: {
 }
 
 /** Keep the accessories' footprint while reading so their fade does not change the List inset. */
-export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
+export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; splitCompact?: boolean; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
   const material = computed(() => platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface);
   const height = signal(120), shown = signal(props.expanded), clipped = signal(false), fullscreen = () => props.fullscreenTop !== undefined;
   // The preview pill grows into the editor (and shrinks back) on a native spring; the slot clips to the pill's radius meanwhile.
@@ -138,13 +138,15 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
         <View testID="chat-composer-expanded" accessibilityElementsHidden={!editorVisible()} class={!editorVisible() ? 'absolute inset-x-0 bottom-0' : fullscreen() ? 'flex-1 min-h-0' : undefined} style={{ opacity: editorVisible() ? 1 : 0, pointerEvents: editorVisible() ? 'box-none' : 'none' }}>{props.children}</View>
         <View
           testID="chat-composer-compact"
-          class="flex-row items-center gap-1 px-2"
+          class={props.splitCompact ? undefined : 'flex-row items-center gap-1 px-2'}
           accessibilityElementsHidden={editorVisible()}
           style={{
-            ...material(),
-            ...nativeDensity().chat.compact,
-            ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}),
-            ...mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)),
+            ...(props.splitCompact ? {} : {
+              ...material(),
+              ...nativeDensity().chat.compact,
+              ...(platform.os === 'android' ? { gap: 8, paddingHorizontal: 10 } : {}),
+              ...mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)),
+            }),
             ...previewHidden(),
           }}
         >

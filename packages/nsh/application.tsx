@@ -14,6 +14,7 @@ import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
 import { ContextUsageRoute } from './context-usage-route';
 import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget, type NavigationLink } from './deep-links';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
@@ -91,6 +92,13 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
   const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0, topInset = () => (platform.os === 'ios' ? safeArea().top : 0);
   const pane = (tab: number, child: JSX.Element) => <If when={mounted(tab)}><View class="flex-1 flex-col" style={{ display: shown(tab) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(tab)}>{child}</View></If>;
   return <>
+    <If when={!shown(1)}>
+      <DesktopChromeSlot
+        slot="window.backdrop"
+        active={() => nav.routes().length === 1 && !shown(1)}
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+      />
+    </If>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
     <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0)} guiApps={props.guiApps} /></View></If>
@@ -122,16 +130,21 @@ function Home(props: { guiApps?: GuiAppsController }) {
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
+  const tabBar = () => <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
+    avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
+    trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
+    items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />;
   return <NavPage title="Yuri" headerBackTitle="" class="flex-1 bg-background" headerVisible={false}>
     <If when={homeSurface().phase === 'splash'}><StartupConnectionSplash surface={splash()} onCancel={() => { welcomeError.set(null); void disconnectConnection().catch(() => {}); }} /></If>
     <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} /></If>
-    <If when={homeSurface().phase === 'connected'}><HomeReveal>
-      <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-      <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
-        avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
-        trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
-        items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />
-    </HomeReveal></If>
+    <If when={homeSurface().phase === 'connected'}><>
+      <HomeReveal>
+        <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
+        {platform.os !== 'ios' ? tabBar() : null}
+      </HomeReveal>
+      {/* Let UIKit lay out the glass at its final position outside the animated clip. */}
+      {platform.os === 'ios' ? tabBar() : null}
+    </></If>
   </NavPage>;
 }
 

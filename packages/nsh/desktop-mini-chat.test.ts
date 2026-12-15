@@ -169,7 +169,7 @@ function load() {
       desktopGlassToolbarCapsuleStyle: style,
     },
     './desktop-titlebar': { titleBarRightInset: () => 0 },
-    './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
+    './desktop-motion': { DESKTOP_BTN_TRANSITION: {}, DesktopHorizontalReveal: 'DesktopHorizontalReveal' },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './kit': {

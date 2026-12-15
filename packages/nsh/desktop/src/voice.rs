@@ -24,7 +24,7 @@ const ALLOWED_TTS_PROVIDERS: [&str; 6] = [
     "volcengine",
 ];
 const ALLOWED_TTS_MODES: [&str; 4] = ["final", "sanitized", "raw", "summarized"];
-const ALLOWED_ASR_PROVIDERS: [&str; 3] = ["local", "openai-compatible", "volcengine"];
+const ALLOWED_ASR_PROVIDERS: [&str; 4] = ["local", "openai-compatible", "volcengine", "plugin:*"];
 const MAX_ASR_SECONDS: u64 = 60;
 const MAX_ASR_BYTES: usize = 1_920_000;
 
@@ -768,7 +768,7 @@ impl SpeechManager {
 pub(crate) struct VoiceInvalidator {
     host: HostChannel,
     speech: Arc<Mutex<SpeechManager>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     asr: Arc<Mutex<asr::AsrManager>>,
 }
 
@@ -786,7 +786,7 @@ impl VoiceInvalidator {
 
     pub(crate) fn invalidate_all(&self) {
         self.invalidate_speech();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let taken = {
                 let mut mgr = self.asr.lock().unwrap_or_else(|e| e.into_inner());
@@ -952,9 +952,9 @@ fn list_macos_say_voices() -> Vec<(String, String, String)> {
     Vec::new()
 }
 
-// ---- macOS AudioToolbox PCM16LE 16kHz mono capture + Streaming/Direct/File ASR ----
+// ---- macOS AudioToolbox / Windows winmm PCM16LE 16kHz mono capture + Streaming/Direct/File ASR ----
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod asr {
     use std::collections::HashMap;
     use std::ffi::c_void;
@@ -976,26 +976,481 @@ mod asr {
 
     use crate::bridge::{BridgeState, handle_async, perform_http_raw};
     use crate::os::random_uuid;
-    use crate::relay::{RelayTunnel, RelayWsMessage, close_relay_ws, send_relay_ws_text};
+    use crate::relay::{
+        RelayTunnel, RelayWsMessage, close_relay_ws, send_relay_ws_binary, send_relay_ws_text,
+    };
     use crate::store::SavedConnection;
     use crate::volcengine_voice::{
         ASR_PCM_SAMPLE_RATE, VolcengineAsrTicket, build_wav_pcm16le, decode_asr_frame,
-        encode_asr_frame, encode_asr_start_frame, parse_asr_settings_authority, request_asr_ticket,
+        encode_asr_frame, encode_asr_start_frame, is_allowed_asr_provider,
+        parse_asr_settings_authority, request_asr_ticket,
     };
 
     use super::{ALLOWED_ASR_PROVIDERS, MAX_ASR_BYTES, MAX_ASR_SECONDS, SpeechManager};
 
-    type OSStatus = i32;
-    type AudioQueueRef = *mut c_void;
-
-    const AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-    const LINEAR_PCM_FLAG_SIGNED_INT: u32 = 1 << 2;
-    const LINEAR_PCM_FLAG_PACKED: u32 = 1 << 3;
-    const CAPTURE_SAMPLE_RATE: f64 = 16_000.0;
     const CAPTURE_BUFFER_BYTES: u32 = 3_200; // 100ms of 16kHz mono PCM16LE
     const CAPTURE_BUFFER_COUNT: usize = 3;
     const VOLCENGINE_ASR_CHUNK_BYTES: usize = 6_400; // 200ms
 
+    #[cfg(target_os = "macos")]
+    type OSStatus = i32;
+    #[cfg(target_os = "macos")]
+    type AudioQueueRef = *mut c_void;
+
+    #[cfg(target_os = "macos")]
+    const AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+    #[cfg(target_os = "macos")]
+    const AUDIO_FORMAT_OPUS: u32 = u32::from_be_bytes(*b"opus");
+    #[cfg(target_os = "macos")]
+    const AUDIO_CONVERTER_ENCODE_BIT_RATE: u32 = u32::from_be_bytes(*b"brat");
+    #[cfg(target_os = "macos")]
+    const LINEAR_PCM_FLAG_SIGNED_INT: u32 = 1 << 2;
+    #[cfg(target_os = "macos")]
+    const LINEAR_PCM_FLAG_PACKED: u32 = 1 << 3;
+    #[cfg(target_os = "macos")]
+    const CAPTURE_SAMPLE_RATE: f64 = 16_000.0;
+
+    const DICTATION_BINARY_MAGIC: [u8; 2] = [0x59, 0x44]; // "YD"
+    const DICTATION_CODEC_PCM16: u8 = 0;
+    const DICTATION_CODEC_IMA_ADPCM: u8 = 1;
+    const DICTATION_CODEC_OPUS: u8 = 2;
+
+    const IMA_INDEX_TABLE: [i32; 16] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+    const IMA_STEP_TABLE: [i32; 89] = [
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
+        66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
+        408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707,
+        1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
+        7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
+        27086, 29794, 32767,
+    ];
+
+    fn encode_ima_adpcm_block(pcm16le: &[u8]) -> (Vec<u8>, u8) {
+        let sample_count = pcm16le.len() / 2;
+        if sample_count == 0 {
+            return (Vec::new(), 0);
+        }
+        let mut predictor = i16::from_le_bytes([pcm16le[0], pcm16le[1]]) as i32;
+        let mut step_index: i32 = 0;
+        let remaining = sample_count - 1;
+        let data_bytes = remaining.div_ceil(2);
+        let mut out = Vec::with_capacity(4 + data_bytes);
+        out.extend_from_slice(&(predictor as i16).to_le_bytes());
+        out.push(0); // initial stepIndex
+        out.push(0); // reserved
+        let mut low_half = true;
+        let mut packed: u8 = 0;
+        for i in 1..sample_count {
+            let sample = i16::from_le_bytes([pcm16le[i * 2], pcm16le[i * 2 + 1]]) as i32;
+            let mut diff = sample - predictor;
+            let mut code: usize = 0;
+            if diff < 0 {
+                code = 8;
+                diff = -diff;
+            }
+            let mut step = IMA_STEP_TABLE[step_index as usize];
+            let mut vpdiff = step >> 3;
+            if diff >= step {
+                code |= 4;
+                diff -= step;
+                vpdiff += step;
+            }
+            step >>= 1;
+            if diff >= step {
+                code |= 2;
+                diff -= step;
+                vpdiff += step;
+            }
+            step >>= 1;
+            if diff >= step {
+                code |= 1;
+                vpdiff += step;
+            }
+            predictor = if (code & 8) != 0 {
+                (predictor - vpdiff).max(-32768)
+            } else {
+                (predictor + vpdiff).min(32767)
+            };
+            step_index = (step_index + IMA_INDEX_TABLE[code]).clamp(0, 88);
+            if low_half {
+                packed = (code & 0x0f) as u8;
+                low_half = false;
+            } else {
+                out.push(packed | (((code & 0x0f) as u8) << 4));
+                low_half = true;
+            }
+        }
+        let has_pad = !low_half;
+        if has_pad {
+            out.push(packed);
+        }
+        (out, if has_pad { 1 } else { 0 })
+    }
+
+    fn build_dictation_binary_frame(codec: u8, flags: u8, seq: u32, payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(8 + payload.len());
+        frame.extend_from_slice(&DICTATION_BINARY_MAGIC);
+        frame.push(codec);
+        frame.push(flags);
+        frame.extend_from_slice(&seq.to_be_bytes());
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum HostChunkMode {
+        LegacyJsonBase64,
+        BinaryPcm,
+        BinaryImaAdpcm,
+        BinaryOpus,
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac_opus {
+        use std::ffi::c_void;
+
+        use super::{
+            AUDIO_CONVERTER_ENCODE_BIT_RATE, AUDIO_FORMAT_LINEAR_PCM, AUDIO_FORMAT_OPUS,
+            AudioStreamBasicDescription, CAPTURE_SAMPLE_RATE, LINEAR_PCM_FLAG_PACKED,
+            LINEAR_PCM_FLAG_SIGNED_INT, OSStatus,
+        };
+
+        type AudioConverterRef = *mut c_void;
+
+        #[repr(C)]
+        struct AudioBuffer {
+            m_number_channels: u32,
+            m_data_byte_size: u32,
+            m_data: *mut c_void,
+        }
+
+        #[repr(C)]
+        struct AudioBufferList {
+            m_number_buffers: u32,
+            m_buffers: [AudioBuffer; 1],
+        }
+
+        #[repr(C)]
+        #[derive(Clone, Copy, Default)]
+        struct AudioStreamPacketDescription {
+            m_start_offset: i64,
+            m_variable_frames_in_packet: u32,
+            m_data_byte_size: u32,
+        }
+
+        type AudioConverterComplexInputDataProc = unsafe extern "C" fn(
+            in_audio_converter: AudioConverterRef,
+            io_number_data_packets: *mut u32,
+            io_data: *mut AudioBufferList,
+            out_data_packet_description: *mut *mut AudioStreamPacketDescription,
+            in_user_data: *mut c_void,
+        ) -> OSStatus;
+
+        #[link(name = "AudioToolbox", kind = "framework")]
+        unsafe extern "C" {
+            fn AudioConverterNew(
+                in_source_format: *const AudioStreamBasicDescription,
+                in_destination_format: *const AudioStreamBasicDescription,
+                out_audio_converter: *mut AudioConverterRef,
+            ) -> OSStatus;
+            fn AudioConverterSetProperty(
+                in_audio_converter: AudioConverterRef,
+                in_property_id: u32,
+                in_property_data_size: u32,
+                in_property_data: *const c_void,
+            ) -> OSStatus;
+            fn AudioConverterFillComplexBuffer(
+                in_audio_converter: AudioConverterRef,
+                in_input_data_proc: AudioConverterComplexInputDataProc,
+                in_input_data_proc_user_data: *mut c_void,
+                io_output_data_packet_size: *mut u32,
+                out_output_data: *mut AudioBufferList,
+                out_packet_description: *mut AudioStreamPacketDescription,
+            ) -> OSStatus;
+            fn AudioConverterDispose(in_audio_converter: AudioConverterRef) -> OSStatus;
+        }
+
+        struct InputCtx {
+            ptr: *mut c_void,
+            len: u32,
+            consumed: bool,
+        }
+
+        unsafe extern "C" fn input_proc(
+            _converter: AudioConverterRef,
+            io_number_data_packets: *mut u32,
+            io_data: *mut AudioBufferList,
+            _out_desc: *mut *mut AudioStreamPacketDescription,
+            in_user_data: *mut c_void,
+        ) -> OSStatus {
+            let ctx = unsafe { &mut *(in_user_data as *mut InputCtx) };
+            let list = unsafe { &mut *io_data };
+            if ctx.consumed || ctx.len == 0 {
+                unsafe { *io_number_data_packets = 0 };
+                list.m_buffers[0].m_data_byte_size = 0;
+                list.m_buffers[0].m_data = std::ptr::null_mut();
+                return 0;
+            }
+            ctx.consumed = true;
+            unsafe { *io_number_data_packets = ctx.len / 2 };
+            list.m_buffers[0].m_number_channels = 1;
+            list.m_buffers[0].m_data_byte_size = ctx.len;
+            list.m_buffers[0].m_data = ctx.ptr;
+            0
+        }
+
+        pub(super) struct MacOpusEncoder {
+            converter: AudioConverterRef,
+            out_buf: Vec<u8>,
+        }
+
+        // SAFETY: AudioConverterRef is owned exclusively by one task and not accessed concurrently.
+        unsafe impl Send for MacOpusEncoder {}
+
+        impl MacOpusEncoder {
+            pub(super) fn new(bitrate_bps: u32) -> Result<Self, OSStatus> {
+                let in_desc = AudioStreamBasicDescription {
+                    m_sample_rate: CAPTURE_SAMPLE_RATE,
+                    m_format_id: AUDIO_FORMAT_LINEAR_PCM,
+                    m_format_flags: LINEAR_PCM_FLAG_SIGNED_INT | LINEAR_PCM_FLAG_PACKED,
+                    m_bytes_per_packet: 2,
+                    m_frames_per_packet: 1,
+                    m_bytes_per_frame: 2,
+                    m_channels_per_frame: 1,
+                    m_bits_per_channel: 16,
+                    m_reserved: 0,
+                };
+                let out_desc = AudioStreamBasicDescription {
+                    m_sample_rate: CAPTURE_SAMPLE_RATE,
+                    m_format_id: AUDIO_FORMAT_OPUS,
+                    m_format_flags: 0,
+                    m_bytes_per_packet: 0,
+                    m_frames_per_packet: 320, // 20ms @ 16kHz
+                    m_bytes_per_frame: 0,
+                    m_channels_per_frame: 1,
+                    m_bits_per_channel: 0,
+                    m_reserved: 0,
+                };
+                let mut converter: AudioConverterRef = std::ptr::null_mut();
+                let status = unsafe { AudioConverterNew(&in_desc, &out_desc, &mut converter) };
+                if status != 0 || converter.is_null() {
+                    return Err(status);
+                }
+                let _ = unsafe {
+                    AudioConverterSetProperty(
+                        converter,
+                        AUDIO_CONVERTER_ENCODE_BIT_RATE,
+                        std::mem::size_of::<u32>() as u32,
+                        &bitrate_bps as *const u32 as *const c_void,
+                    )
+                };
+                Ok(Self {
+                    converter,
+                    out_buf: vec![0u8; 4096],
+                })
+            }
+
+            /// Encodes one 640-byte (20ms @ 16kHz mono PCM16LE) frame into an Opus packet.
+            pub(super) fn encode_frame_20ms(&mut self, pcm640: &[u8]) -> Option<Vec<u8>> {
+                if pcm640.len() != 640 {
+                    return None;
+                }
+                let mut local = pcm640.to_vec();
+                let mut ctx = InputCtx {
+                    ptr: local.as_mut_ptr() as *mut c_void,
+                    len: local.len() as u32,
+                    consumed: false,
+                };
+                let mut packet_count: u32 = 1;
+                let mut packet_desc = AudioStreamPacketDescription::default();
+                let mut out_list = AudioBufferList {
+                    m_number_buffers: 1,
+                    m_buffers: [AudioBuffer {
+                        m_number_channels: 1,
+                        m_data_byte_size: self.out_buf.len() as u32,
+                        m_data: self.out_buf.as_mut_ptr() as *mut c_void,
+                    }],
+                };
+                let status = unsafe {
+                    AudioConverterFillComplexBuffer(
+                        self.converter,
+                        input_proc,
+                        &mut ctx as *mut InputCtx as *mut c_void,
+                        &mut packet_count,
+                        &mut out_list,
+                        &mut packet_desc,
+                    )
+                };
+                if status != 0 || packet_count == 0 {
+                    return None;
+                }
+                let byte_len = if packet_desc.m_data_byte_size > 0 {
+                    packet_desc.m_data_byte_size as usize
+                } else {
+                    out_list.m_buffers[0].m_data_byte_size as usize
+                };
+                if byte_len == 0 || byte_len > self.out_buf.len() {
+                    return None;
+                }
+                Some(self.out_buf[..byte_len].to_vec())
+            }
+        }
+
+        impl Drop for MacOpusEncoder {
+            fn drop(&mut self) {
+                if !self.converter.is_null() {
+                    unsafe {
+                        let _ = AudioConverterDispose(self.converter);
+                    }
+                    self.converter = std::ptr::null_mut();
+                }
+            }
+        }
+    }
+
+    struct HostChunkEncoder {
+        mode: HostChunkMode,
+        dictation_id: String,
+        #[cfg(target_os = "macos")]
+        opus: Option<mac_opus::MacOpusEncoder>,
+        opus_carry: Vec<u8>,
+    }
+
+    impl HostChunkEncoder {
+        fn new(requested_mode: HostChunkMode, dictation_id: String, has_adpcm: bool) -> Self {
+            #[cfg(target_os = "macos")]
+            if requested_mode == HostChunkMode::BinaryOpus {
+                if let Ok(enc) = mac_opus::MacOpusEncoder::new(20_000) {
+                    return Self {
+                        mode: HostChunkMode::BinaryOpus,
+                        dictation_id,
+                        opus: Some(enc),
+                        opus_carry: Vec::new(),
+                    };
+                }
+                let fallback = if has_adpcm {
+                    HostChunkMode::BinaryImaAdpcm
+                } else {
+                    HostChunkMode::LegacyJsonBase64
+                };
+                return Self {
+                    mode: fallback,
+                    dictation_id,
+                    opus: None,
+                    opus_carry: Vec::new(),
+                };
+            }
+            #[cfg(not(target_os = "macos"))]
+            let mode = if requested_mode == HostChunkMode::BinaryOpus {
+                if has_adpcm {
+                    HostChunkMode::BinaryImaAdpcm
+                } else {
+                    HostChunkMode::LegacyJsonBase64
+                }
+            } else {
+                requested_mode
+            };
+            #[cfg(target_os = "macos")]
+            let mode = requested_mode;
+            Self {
+                mode,
+                dictation_id,
+                #[cfg(target_os = "macos")]
+                opus: None,
+                opus_carry: Vec::new(),
+            }
+        }
+
+        fn encode_chunk(&mut self, pcm: &[u8], seq: u32) -> Option<DictationWsOutbound> {
+            if pcm.is_empty() {
+                return None;
+            }
+            match self.mode {
+                HostChunkMode::BinaryOpus => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.opus_carry.extend_from_slice(pcm);
+                        let mut framed = Vec::new();
+                        if let Some(ref mut enc) = self.opus {
+                            while self.opus_carry.len() >= 640 {
+                                let block: Vec<u8> = self.opus_carry.drain(..640).collect();
+                                if let Some(pkt) = enc.encode_frame_20ms(&block)
+                                    && pkt.len() <= u16::MAX as usize
+                                {
+                                    framed.extend_from_slice(&(pkt.len() as u16).to_le_bytes());
+                                    framed.extend_from_slice(&pkt);
+                                }
+                            }
+                        }
+                        if framed.is_empty() {
+                            return None;
+                        }
+                        return Some(DictationWsOutbound::Binary(build_dictation_binary_frame(
+                            DICTATION_CODEC_OPUS,
+                            0,
+                            seq,
+                            &framed,
+                        )));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = (pcm, seq);
+                        None
+                    }
+                }
+                HostChunkMode::BinaryImaAdpcm => {
+                    let (adpcm, flags) = encode_ima_adpcm_block(pcm);
+                    if adpcm.is_empty() {
+                        return None;
+                    }
+                    Some(DictationWsOutbound::Binary(build_dictation_binary_frame(
+                        DICTATION_CODEC_IMA_ADPCM,
+                        flags,
+                        seq,
+                        &adpcm,
+                    )))
+                }
+                HostChunkMode::BinaryPcm => Some(DictationWsOutbound::Binary(
+                    build_dictation_binary_frame(DICTATION_CODEC_PCM16, 0, seq, pcm),
+                )),
+                HostChunkMode::LegacyJsonBase64 => {
+                    let frame = json!({
+                        "type": "chunk",
+                        "dictationId": self.dictation_id,
+                        "seq": seq,
+                        "audio": STANDARD.encode(pcm),
+                    });
+                    Some(DictationWsOutbound::Text(frame.to_string()))
+                }
+            }
+        }
+
+        fn flush_tail(&mut self, seq: u32) -> Option<DictationWsOutbound> {
+            #[cfg(target_os = "macos")]
+            if self.mode == HostChunkMode::BinaryOpus && !self.opus_carry.is_empty() {
+                let mut padded = std::mem::take(&mut self.opus_carry);
+                padded.resize(640, 0);
+                if let Some(ref mut enc) = self.opus
+                    && let Some(pkt) = enc.encode_frame_20ms(&padded)
+                    && pkt.len() <= u16::MAX as usize
+                {
+                    let mut framed = Vec::with_capacity(2 + pkt.len());
+                    framed.extend_from_slice(&(pkt.len() as u16).to_le_bytes());
+                    framed.extend_from_slice(&pkt);
+                    return Some(DictationWsOutbound::Binary(build_dictation_binary_frame(
+                        DICTATION_CODEC_OPUS,
+                        0,
+                        seq,
+                        &framed,
+                    )));
+                }
+            }
+            let _ = seq;
+            None
+        }
+    }
+
+    #[cfg(target_os = "macos")]
     #[repr(C)]
     struct AudioStreamBasicDescription {
         m_sample_rate: f64,
@@ -1009,6 +1464,7 @@ mod asr {
         m_reserved: u32,
     }
 
+    #[cfg(target_os = "macos")]
     #[repr(C)]
     struct AudioQueueBuffer {
         m_audio_data_bytes_capacity: u32,
@@ -1020,6 +1476,7 @@ mod asr {
         m_packet_description_count: u32,
     }
 
+    #[cfg(target_os = "macos")]
     type AudioQueueInputCallback = unsafe extern "C" fn(
         in_user_data: *mut c_void,
         in_aq: AudioQueueRef,
@@ -1029,6 +1486,7 @@ mod asr {
         in_packet_descs: *const c_void,
     );
 
+    #[cfg(target_os = "macos")]
     #[link(name = "AudioToolbox", kind = "framework")]
     unsafe extern "C" {
         fn AudioQueueNewInput(
@@ -1056,12 +1514,14 @@ mod asr {
         fn AudioQueueDispose(in_aq: AudioQueueRef, in_immediate: u8) -> OSStatus;
     }
 
+    #[cfg(target_os = "macos")]
     struct AudioCallbackContext {
         accept_audio: AtomicBool,
         re_enqueue: AtomicBool,
         pcm_tx: mpsc::UnboundedSender<Vec<u8>>,
     }
 
+    #[cfg(target_os = "macos")]
     unsafe extern "C" fn audio_input_callback(
         in_user_data: *mut c_void,
         in_aq: AudioQueueRef,
@@ -1095,6 +1555,7 @@ mod asr {
         }
     }
 
+    #[cfg(target_os = "macos")]
     struct MacAudioCapture {
         queue: AudioQueueRef,
         ctx_ptr: *mut AudioCallbackContext,
@@ -1102,8 +1563,10 @@ mod asr {
     }
 
     // SAFETY: `AudioQueueRef` and `ctx_ptr` are manipulated sequentially while holding ownership.
+    #[cfg(target_os = "macos")]
     unsafe impl Send for MacAudioCapture {}
 
+    #[cfg(target_os = "macos")]
     impl MacAudioCapture {
         fn start() -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), String> {
             let (pcm_tx, pcm_rx) = mpsc::unbounded_channel();
@@ -1201,11 +1664,351 @@ mod asr {
         }
     }
 
+    #[cfg(target_os = "macos")]
     impl Drop for MacAudioCapture {
         fn drop(&mut self) {
             self.stop_and_dispose(false);
         }
     }
+
+    #[cfg(target_os = "macos")]
+    type PlatformAudioCapture = MacAudioCapture;
+
+    #[cfg(target_os = "windows")]
+    mod win_audio {
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, mpsc as std_mpsc};
+        use std::thread::JoinHandle;
+
+        use tokio::sync::mpsc;
+
+        use super::{CAPTURE_BUFFER_BYTES, CAPTURE_BUFFER_COUNT};
+
+        const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
+        const WAVE_FORMAT_PCM: u16 = 1;
+        const CALLBACK_EVENT: u32 = 0x0005_0000;
+        const MMSYSERR_NOERROR: u32 = 0;
+        const WHDR_DONE: u32 = 0x0000_0001;
+        const WHDR_PREPARED: u32 = 0x0000_0002;
+        const WIN_BUFFER_COUNT: usize = CAPTURE_BUFFER_COUNT + 1;
+
+        #[repr(C, packed)]
+        struct WaveFormatEx {
+            w_format_tag: u16,
+            n_channels: u16,
+            n_samples_per_sec: u32,
+            n_avg_bytes_per_sec: u32,
+            n_block_align: u16,
+            w_bits_per_sample: u16,
+            cb_size: u16,
+        }
+
+        #[repr(C)]
+        struct WaveHdr {
+            lp_data: *mut u8,
+            dw_buffer_length: u32,
+            dw_bytes_recorded: u32,
+            dw_user: usize,
+            dw_flags: u32,
+            dw_loops: u32,
+            lp_next: *mut WaveHdr,
+            reserved: usize,
+        }
+
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn waveInOpen(
+                phwi: *mut *mut c_void,
+                u_device_id: u32,
+                pwfx: *const WaveFormatEx,
+                dw_callback: usize,
+                dw_instance: usize,
+                fdw_open: u32,
+            ) -> u32;
+            fn waveInPrepareHeader(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveInUnprepareHeader(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveInAddBuffer(hwi: *mut c_void, pwh: *mut WaveHdr, cbwh: u32) -> u32;
+            fn waveInStart(hwi: *mut c_void) -> u32;
+            fn waveInReset(hwi: *mut c_void) -> u32;
+            fn waveInClose(hwi: *mut c_void) -> u32;
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateEventW(
+                attrs: *const c_void,
+                manual_reset: i32,
+                initial_state: i32,
+                name: *const u16,
+            ) -> *mut c_void;
+            fn SetEvent(handle: *mut c_void) -> i32;
+            fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+
+        struct EventHandle(*mut c_void);
+        // SAFETY: Win32 event handles can be signaled (`SetEvent`) from another thread safely.
+        unsafe impl Send for EventHandle {}
+        unsafe impl Sync for EventHandle {}
+
+        struct WinCaptureControl {
+            stop_requested: AtomicBool,
+            keep_flushed_audio: AtomicBool,
+            event: EventHandle,
+        }
+
+        pub(super) struct WinAudioCapture {
+            control: Arc<WinCaptureControl>,
+            worker: Option<JoinHandle<()>>,
+            disposed: bool,
+        }
+
+        impl WinAudioCapture {
+            pub(super) fn start() -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), String> {
+                let (pcm_tx, pcm_rx) = mpsc::unbounded_channel();
+                // SAFETY: creates an auto-reset unnamed Win32 event handle.
+                let event_raw = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+                if event_raw.is_null() {
+                    return Err("winmm_create_event_failed".to_owned());
+                }
+
+                let control = Arc::new(WinCaptureControl {
+                    stop_requested: AtomicBool::new(false),
+                    keep_flushed_audio: AtomicBool::new(true),
+                    event: EventHandle(event_raw),
+                });
+                let worker_control = Arc::clone(&control);
+                let (init_tx, init_rx) = std_mpsc::sync_channel::<Result<(), String>>(1);
+
+                let worker = std::thread::Builder::new()
+                    .name("yuri-win-audio-capture".to_owned())
+                    .spawn(move || {
+                        let format = WaveFormatEx {
+                            w_format_tag: WAVE_FORMAT_PCM,
+                            n_channels: 1,
+                            n_samples_per_sec: 16_000,
+                            n_avg_bytes_per_sec: 32_000,
+                            n_block_align: 2,
+                            w_bits_per_sample: 16,
+                            cb_size: 0,
+                        };
+                        let mut hwi: *mut c_void = std::ptr::null_mut();
+                        // SAFETY: opens default capture device in 16kHz mono PCM16LE with CALLBACK_EVENT.
+                        let open_res = unsafe {
+                            waveInOpen(
+                                &mut hwi,
+                                WAVE_MAPPER,
+                                &format,
+                                worker_control.event.0 as usize,
+                                0,
+                                CALLBACK_EVENT,
+                            )
+                        };
+                        if open_res != MMSYSERR_NOERROR || hwi.is_null() {
+                            let _ = init_tx.send(Err(format!("wave_in_open_failed:{open_res}")));
+                            return;
+                        }
+
+                        let hdr_size = std::mem::size_of::<WaveHdr>() as u32;
+                        let mut buffers: Vec<Box<[u8]>> = (0..WIN_BUFFER_COUNT)
+                            .map(|_| vec![0u8; CAPTURE_BUFFER_BYTES as usize].into_boxed_slice())
+                            .collect();
+                        let mut headers: Vec<Box<WaveHdr>> = buffers
+                            .iter_mut()
+                            .map(|buf| {
+                                Box::new(WaveHdr {
+                                    lp_data: buf.as_mut_ptr(),
+                                    dw_buffer_length: CAPTURE_BUFFER_BYTES,
+                                    dw_bytes_recorded: 0,
+                                    dw_user: 0,
+                                    dw_flags: 0,
+                                    dw_loops: 0,
+                                    lp_next: std::ptr::null_mut(),
+                                    reserved: 0,
+                                })
+                            })
+                            .collect();
+
+                        for hdr in &mut headers {
+                            let prep =
+                                unsafe { waveInPrepareHeader(hwi, &mut **hdr as *mut WaveHdr, hdr_size) };
+                            if prep != MMSYSERR_NOERROR {
+                                for h in &mut headers {
+                                    if (h.dw_flags & WHDR_PREPARED) != 0 {
+                                        unsafe {
+                                            let _ = waveInUnprepareHeader(
+                                                hwi,
+                                                &mut **h as *mut WaveHdr,
+                                                hdr_size,
+                                            );
+                                        }
+                                    }
+                                }
+                                unsafe {
+                                    let _ = waveInClose(hwi);
+                                }
+                                let _ = init_tx.send(Err(format!("wave_in_prepare_failed:{prep}")));
+                                return;
+                            }
+                            let add =
+                                unsafe { waveInAddBuffer(hwi, &mut **hdr as *mut WaveHdr, hdr_size) };
+                            if add != MMSYSERR_NOERROR {
+                                unsafe {
+                                    let _ = waveInReset(hwi);
+                                }
+                                for h in &mut headers {
+                                    if (h.dw_flags & WHDR_PREPARED) != 0 {
+                                        unsafe {
+                                            let _ = waveInUnprepareHeader(
+                                                hwi,
+                                                &mut **h as *mut WaveHdr,
+                                                hdr_size,
+                                            );
+                                        }
+                                    }
+                                }
+                                unsafe {
+                                    let _ = waveInClose(hwi);
+                                }
+                                let _ = init_tx.send(Err(format!("wave_in_add_buffer_failed:{add}")));
+                                return;
+                            }
+                        }
+
+                        let start_res = unsafe { waveInStart(hwi) };
+                        if start_res != MMSYSERR_NOERROR {
+                            unsafe {
+                                let _ = waveInReset(hwi);
+                            }
+                            for h in &mut headers {
+                                if (h.dw_flags & WHDR_PREPARED) != 0 {
+                                    unsafe {
+                                        let _ = waveInUnprepareHeader(
+                                            hwi,
+                                            &mut **h as *mut WaveHdr,
+                                            hdr_size,
+                                        );
+                                    }
+                                }
+                            }
+                            unsafe {
+                                let _ = waveInClose(hwi);
+                            }
+                            let _ = init_tx.send(Err(format!("wave_in_start_failed:{start_res}")));
+                            return;
+                        }
+
+                        let _ = init_tx.send(Ok(()));
+
+                        loop {
+                            unsafe {
+                                let _ = WaitForSingleObject(worker_control.event.0, 100);
+                            }
+                            let stopping = worker_control.stop_requested.load(Ordering::Acquire);
+                            if stopping {
+                                // `waveInReset` stops input and marks all pending buffers WHDR_DONE.
+                                unsafe {
+                                    let _ = waveInReset(hwi);
+                                }
+                            }
+                            let accept = !stopping
+                                || worker_control.keep_flushed_audio.load(Ordering::Acquire);
+                            for (idx, hdr) in headers.iter_mut().enumerate() {
+                                if (hdr.dw_flags & WHDR_DONE) == 0 {
+                                    continue;
+                                }
+                                let recorded = (hdr.dw_bytes_recorded as usize)
+                                    .min(CAPTURE_BUFFER_BYTES as usize);
+                                if accept && recorded > 0 {
+                                    let _ = pcm_tx.send(buffers[idx][..recorded].to_vec());
+                                }
+                                hdr.dw_bytes_recorded = 0;
+                                if !stopping {
+                                    hdr.dw_flags &= !WHDR_DONE;
+                                    let _ = unsafe {
+                                        waveInAddBuffer(hwi, &mut **hdr as *mut WaveHdr, hdr_size)
+                                    };
+                                }
+                            }
+                            if stopping {
+                                break;
+                            }
+                        }
+
+                        for hdr in &mut headers {
+                            if (hdr.dw_flags & WHDR_PREPARED) != 0 {
+                                unsafe {
+                                    let _ = waveInUnprepareHeader(
+                                        hwi,
+                                        &mut **hdr as *mut WaveHdr,
+                                        hdr_size,
+                                    );
+                                }
+                            }
+                        }
+                        unsafe {
+                            let _ = waveInClose(hwi);
+                        }
+                    })
+                    .map_err(|e| format!("win_audio_thread_spawn_failed:{e}"))?;
+
+                match init_rx.recv() {
+                    Ok(Ok(())) => Ok((
+                        Self {
+                            control,
+                            worker: Some(worker),
+                            disposed: false,
+                        },
+                        pcm_rx,
+                    )),
+                    Ok(Err(err)) => {
+                        let _ = worker.join();
+                        unsafe {
+                            let _ = CloseHandle(control.event.0);
+                        }
+                        Err(err)
+                    }
+                    Err(_) => {
+                        let _ = worker.join();
+                        unsafe {
+                            let _ = CloseHandle(control.event.0);
+                        }
+                        Err("win_audio_init_channel_closed".to_owned())
+                    }
+                }
+            }
+
+            pub(super) fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
+                if self.disposed {
+                    return;
+                }
+                self.disposed = true;
+                self.control
+                    .keep_flushed_audio
+                    .store(keep_flushed_audio, Ordering::Release);
+                self.control.stop_requested.store(true, Ordering::Release);
+                unsafe {
+                    let _ = SetEvent(self.control.event.0);
+                }
+                if let Some(handle) = self.worker.take() {
+                    let _ = handle.join();
+                }
+                unsafe {
+                    let _ = CloseHandle(self.control.event.0);
+                }
+            }
+        }
+
+        impl Drop for WinAudioCapture {
+            fn drop(&mut self) {
+                self.stop_and_dispose(false);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    type PlatformAudioCapture = win_audio::WinAudioCapture;
 
     fn compute_pcm16_rms_level(pcm: &[u8]) -> f64 {
         let sample_count = pcm.len() / 2;
@@ -1223,6 +2026,20 @@ mod asr {
     #[cfg(test)]
     pub(super) fn compute_pcm16_rms_level_for_test(pcm: &[u8]) -> f64 {
         compute_pcm16_rms_level(pcm)
+    }
+
+    #[cfg(test)]
+    pub(super) fn encode_ima_adpcm_for_test(pcm: &[u8]) -> (Vec<u8>, u8) {
+        encode_ima_adpcm_block(pcm)
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(super) fn encode_mac_opus_chunk_for_test(pcm: &[u8]) -> Option<Vec<u8>> {
+        let mut enc = HostChunkEncoder::new(HostChunkMode::BinaryOpus, "t".into(), true);
+        match enc.encode_chunk(pcm, 0) {
+            Some(DictationWsOutbound::Binary(bytes)) => Some(bytes),
+            _ => None,
+        }
     }
 
     enum DictationWsOutbound {
@@ -1267,7 +2084,11 @@ mod asr {
                                     break;
                                 }
                             }
-                            DictationWsOutbound::Binary(_) => {}
+                            DictationWsOutbound::Binary(bytes) => {
+                                if send_relay_ws_binary(&inner_writer, stream_id, &bytes).is_err() {
+                                    break;
+                                }
+                            }
                             DictationWsOutbound::Close => {
                                 close_relay_ws(&inner_writer, stream_id);
                                 break;
@@ -1453,7 +2274,8 @@ mod asr {
         settings_authority: Value,
         cancelled: Arc<AtomicBool>,
         finishing: Arc<AtomicBool>,
-        capture: Option<MacAudioCapture>,
+        capture: Option<PlatformAudioCapture>,
+        capture_stop_requested: bool,
         ws_tx: Option<mpsc::UnboundedSender<DictationWsOutbound>>,
         pump_task: Option<JoinHandle<i64>>,
         reader_task: Option<JoinHandle<()>>,
@@ -1470,23 +2292,22 @@ mod asr {
             owner: String,
             revision: i64,
             dictation_id: String,
-            provider: String,
             connection: SavedConnection,
             tunnel: Option<RelayTunnel>,
-            settings_authority: Value,
         ) -> Self {
             Self {
                 owner,
                 revision,
                 dictation_id,
-                provider,
+                provider: String::new(),
                 transport_kind: AsrTransportKind::FileUpload,
                 connection,
                 tunnel,
-                settings_authority,
+                settings_authority: Value::Null,
                 cancelled: Arc::new(AtomicBool::new(false)),
                 finishing: Arc::new(AtomicBool::new(false)),
                 capture: None,
+                capture_stop_requested: false,
                 ws_tx: None,
                 pump_task: None,
                 reader_task: None,
@@ -1697,22 +2518,58 @@ mod asr {
         }
     }
 
+    struct HandshakedHostWs {
+        ws: DictationWsClient,
+        chunk_mode: HostChunkMode,
+        has_adpcm: bool,
+    }
+
     async fn connect_and_handshake_host_ws(
         connection: &SavedConnection,
         tunnel: Option<RelayTunnel>,
         dictation_id: &str,
         provider: &str,
-    ) -> Result<DictationWsClient, String> {
+    ) -> Result<HandshakedHostWs, String> {
         let mut ws = DictationWsClient::connect(connection, tunnel).await?;
 
-        // 1) Wait for `{ "type": "ready" }`
+        // 1) Wait for `{ "type": "ready" }` and negotiate binary codec capabilities
         let ready_res = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(Some(raw)) = ws.rx.recv().await {
                 let Ok(val) = serde_json::from_str::<Value>(&raw) else {
                     continue;
                 };
                 match val.get("type").and_then(Value::as_str) {
-                    Some("ready") => return Ok(()),
+                    Some("ready") => {
+                        let binary_ok = val
+                            .get("binaryChunks")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        let codecs: Vec<String> = val
+                            .get("codecs")
+                            .and_then(Value::as_array)
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(Value::as_str)
+                                    .map(str::to_owned)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let has_opus = codecs.iter().any(|c| c == "opus");
+                        let has_adpcm = codecs.iter().any(|c| c == "ima-adpcm");
+                        let has_pcm = codecs.iter().any(|c| c == "pcm");
+                        let mode = if !binary_ok {
+                            HostChunkMode::LegacyJsonBase64
+                        } else if cfg!(target_os = "macos") && has_opus {
+                            HostChunkMode::BinaryOpus
+                        } else if has_adpcm {
+                            HostChunkMode::BinaryImaAdpcm
+                        } else if has_pcm {
+                            HostChunkMode::BinaryPcm
+                        } else {
+                            HostChunkMode::LegacyJsonBase64
+                        };
+                        return Ok((mode, has_adpcm));
+                    }
                     Some("error") => {
                         let msg = val
                             .get("error")
@@ -1726,8 +2583,8 @@ mod asr {
             Err("dictation_ws_closed".to_owned())
         })
         .await;
-        match ready_res {
-            Ok(Ok(())) => {}
+        let (chunk_mode, has_adpcm) = match ready_res {
+            Ok(Ok(negotiated)) => negotiated,
             Ok(Err(err)) => {
                 let _ = ws.tx.send(DictationWsOutbound::Close);
                 for t in ws.io_tasks {
@@ -1742,7 +2599,7 @@ mod asr {
                 }
                 return Err("dictation_ready_timeout".to_owned());
             }
-        }
+        };
 
         // 2) Send `start`
         let start_frame = json!({
@@ -1787,7 +2644,11 @@ mod asr {
         .await;
 
         match ack_res {
-            Ok(Ok(())) => Ok(ws),
+            Ok(Ok(())) => Ok(HandshakedHostWs {
+                ws,
+                chunk_mode,
+                has_adpcm,
+            }),
             Ok(Err(err)) => {
                 let _ = ws.tx.send(DictationWsOutbound::Close);
                 for t in ws.io_tasks {
@@ -1819,6 +2680,7 @@ mod asr {
                 "device": true,
                 "host": true,
                 "providers": ALLOWED_ASR_PROVIDERS,
+                "pluginProviders": true,
                 "maximumSeconds": MAX_ASR_SECONDS,
                 "maximumBytes": MAX_ASR_BYTES,
                 "streaming": true,
@@ -1852,7 +2714,7 @@ mod asr {
                         .filter(|p| !p.is_empty())
                         .map(str::to_owned);
                     if let Some(ref p) = requested_provider
-                        && !ALLOWED_ASR_PROVIDERS.contains(&p.as_str())
+                        && !is_allowed_asr_provider(p)
                     {
                         call.reject("invalid_provider");
                         return;
@@ -1887,35 +2749,13 @@ mod asr {
                         sm.stop_system_speech();
                     }
 
-                    // Authoritative settings read & provider verification (mirrors iOS VoiceRecognitionCore).
-                    let settings_json =
-                        match fetch_voice_settings(&connection, tunnel.clone()).await {
-                            Ok(v) => v,
-                            Err(err) => {
-                                call.reject(err);
-                                return;
-                            }
-                        };
-                    let (resolved_provider, settings_authority) = match parse_asr_settings_authority(
-                        &settings_json,
-                        requested_provider.as_deref(),
-                    ) {
-                        Ok(v) => v,
-                        Err(err) => {
-                            call.reject(err);
-                            return;
-                        }
-                    };
-
                     let dictation_id = random_uuid();
                     let pending = ActiveAsrSession::new_pending(
                         owner.clone(),
                         revision,
                         dictation_id.clone(),
-                        resolved_provider.clone(),
                         connection.clone(),
                         tunnel.clone(),
-                        settings_authority,
                     );
                     let cancelled = Arc::clone(&pending.cancelled);
                     let finishing = Arc::clone(&pending.finishing);
@@ -1929,6 +2769,80 @@ mod asr {
                     if let Some(prev) = previous {
                         let _ = tokio::task::spawn_blocking(move || prev.abort_all(true)).await;
                     }
+                    let abort_start = async || {
+                        if let Some(session) = take_matching_session(&asr_mgr, &owner, revision) {
+                            let _ = tokio::task::spawn_blocking(move || session.abort_all(false))
+                                .await;
+                        }
+                    };
+
+                    // Queue microphone frames locally while the recognition transport connects.
+                    let capture_result = tokio::task::spawn_blocking(PlatformAudioCapture::start)
+                        .await
+                        .map_err(|err| format!("capture_join_failed: {err}"))
+                        .and_then(|result| result);
+                    let (capture, mut pcm_rx) = match capture_result {
+                        Ok(value) => value,
+                        Err(err) => {
+                            abort_start().await;
+                            call.reject(err);
+                            return;
+                        }
+                    };
+                    let mut capture = Some(capture);
+                    let stop_requested = {
+                        let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        mgr.active
+                            .as_mut()
+                            .filter(|session| session.dictation_id == dictation_id)
+                            .map(|session| {
+                                if !session.capture_stop_requested {
+                                    session.capture = capture.take();
+                                }
+                                session.capture_stop_requested
+                            })
+                    };
+                    if let Some(mut capture) = capture {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            capture.stop_and_dispose(stop_requested == Some(true));
+                        })
+                        .await;
+                    }
+                    match stop_requested {
+                        None => {
+                            call.reject("cancelled");
+                            return;
+                        }
+                        Some(false) => {
+                            let _ = host_ev.send(
+                                "voiceRecognition.captureReady",
+                                json!({ "owner": owner, "revision": revision }),
+                            );
+                        }
+                        Some(true) => {}
+                    }
+
+                    // Authoritative settings read & provider verification (mirrors iOS VoiceRecognitionCore).
+                    let verify_settings = async {
+                        let settings = fetch_voice_settings(&connection, tunnel.clone()).await?;
+                        parse_asr_settings_authority(&settings, requested_provider.as_deref())
+                    };
+                    // Request the ticket alongside settings for an explicitly selected Volcengine route.
+                    let verified = tokio::try_join!(verify_settings, async {
+                        Ok(if requested_provider.as_deref() == Some("volcengine") {
+                            Some(request_asr_ticket(&connection, tunnel.clone()).await)
+                        } else {
+                            None
+                        })
+                    });
+                    let ((resolved_provider, settings_authority), prefetched_ticket) = match verified {
+                        Ok(v) => v,
+                        Err(err) => {
+                            abort_start().await;
+                            call.reject(err);
+                            return;
+                        }
+                    };
 
                     // Establish provider transport:
                     // - volcengine: direct JWT binary WS first, fallback to Host /api/dictation/ws
@@ -1936,12 +2850,16 @@ mod asr {
                     // - local: Host /api/dictation/ws
                     enum ConnectedTransport {
                         Volcengine(VolcengineBinaryWs),
-                        HostWs(DictationWsClient),
+                        HostWs(HandshakedHostWs),
                         FileUpload,
                     }
 
                     let transport = if resolved_provider == "volcengine" {
-                        match request_asr_ticket(&connection, tunnel.clone()).await {
+                        let ticket = match prefetched_ticket {
+                            Some(result) => result,
+                            None => request_asr_ticket(&connection, tunnel.clone()).await,
+                        };
+                        match ticket {
                             Ok(Some(ticket)) => {
                                 match VolcengineBinaryWs::connect(&ticket.speech.url).await {
                                     Ok(ws) => {
@@ -1953,11 +2871,7 @@ mod asr {
                                                     for t in ws.io_tasks {
                                                         t.abort();
                                                     }
-                                                    if let Some(s) = take_matching_session(
-                                                        &asr_mgr, &owner, revision,
-                                                    ) {
-                                                        s.abort_all(false);
-                                                    }
+                                                abort_start().await;
                                                     call.reject(err);
                                                     return;
                                                 }
@@ -1967,22 +2881,14 @@ mod asr {
                                             for t in ws.io_tasks {
                                                 t.abort();
                                             }
-                                            if let Some(s) =
-                                                take_matching_session(&asr_mgr, &owner, revision)
-                                            {
-                                                s.abort_all(false);
-                                            }
+                                            abort_start().await;
                                             call.reject(err);
                                             return;
                                         }
                                         ConnectedTransport::Volcengine(ws)
                                     }
                                     Err(err) => {
-                                        if let Some(s) =
-                                            take_matching_session(&asr_mgr, &owner, revision)
-                                        {
-                                            s.abort_all(false);
-                                        }
+                                        abort_start().await;
                                         call.reject(err);
                                         return;
                                     }
@@ -1999,20 +2905,14 @@ mod asr {
                                 {
                                     Ok(ws) => ConnectedTransport::HostWs(ws),
                                     Err(err) => {
-                                        if let Some(s) =
-                                            take_matching_session(&asr_mgr, &owner, revision)
-                                        {
-                                            s.abort_all(false);
-                                        }
+                                        abort_start().await;
                                         call.reject(err);
                                         return;
                                     }
                                 }
                             }
                             Err(err) => {
-                                if let Some(s) = take_matching_session(&asr_mgr, &owner, revision) {
-                                    s.abort_all(false);
-                                }
+                                abort_start().await;
                                 call.reject(err);
                                 return;
                             }
@@ -2044,9 +2944,7 @@ mod asr {
                         {
                             Ok(ws) => ConnectedTransport::HostWs(ws),
                             Err(err) => {
-                                if let Some(s) = take_matching_session(&asr_mgr, &owner, revision) {
-                                    s.abort_all(false);
-                                }
+                                abort_start().await;
                                 call.reject(err);
                                 return;
                             }
@@ -2063,13 +2961,13 @@ mod asr {
                                     t.abort();
                                 }
                             }
-                            ConnectedTransport::HostWs(ws) => {
-                                let _ = ws.send_json(&json!({
+                            ConnectedTransport::HostWs(hws) => {
+                                let _ = hws.ws.send_json(&json!({
                                     "type": "cancel",
                                     "dictationId": dictation_id,
                                 }));
-                                let _ = ws.tx.send(DictationWsOutbound::Close);
-                                for t in ws.io_tasks {
+                                let _ = hws.ws.tx.send(DictationWsOutbound::Close);
+                                for t in hws.ws.io_tasks {
                                     t.abort();
                                 }
                             }
@@ -2079,74 +2977,15 @@ mod asr {
                         return;
                     }
 
-                    // Start macOS AudioQueue microphone capture on a blocking thread.
-                    let capture_res = tokio::task::spawn_blocking(MacAudioCapture::start)
-                        .await
-                        .map_err(|e| format!("capture_join_failed: {e}"))
-                        .and_then(|r| r);
-                    let (capture, mut pcm_rx) = match capture_res {
-                        Ok(v) => v,
-                        Err(err) => {
-                            match transport {
-                                ConnectedTransport::Volcengine(ws) => {
-                                    let _ = ws.tx.send(DictationWsOutbound::Close);
-                                    for t in ws.io_tasks {
-                                        t.abort();
-                                    }
-                                }
-                                ConnectedTransport::HostWs(ws) => {
-                                    let _ = ws.send_json(&json!({
-                                        "type": "cancel",
-                                        "dictationId": dictation_id,
-                                    }));
-                                    let _ = ws.tx.send(DictationWsOutbound::Close);
-                                    for t in ws.io_tasks {
-                                        t.abort();
-                                    }
-                                }
-                                ConnectedTransport::FileUpload => {}
-                            }
-                            if let Some(s) = take_matching_session(&asr_mgr, &owner, revision) {
-                                s.abort_all(false);
-                            }
-                            call.reject(err);
-                            return;
-                        }
-                    };
-
-                    if cancelled.load(Ordering::SeqCst)
-                        || !is_current_session(&asr_mgr, &owner, revision, &dictation_id)
-                    {
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let mut cap = capture;
-                            cap.stop_and_dispose(false);
-                        })
-                        .await;
-                        match transport {
-                            ConnectedTransport::Volcengine(ws) => {
-                                let _ = ws.tx.send(DictationWsOutbound::Close);
-                                for t in ws.io_tasks {
-                                    t.abort();
-                                }
-                            }
-                            ConnectedTransport::HostWs(ws) => {
-                                let _ = ws.send_json(&json!({
-                                    "type": "cancel",
-                                    "dictationId": dictation_id,
-                                }));
-                                let _ = ws.tx.send(DictationWsOutbound::Close);
-                                for t in ws.io_tasks {
-                                    t.abort();
-                                }
-                            }
-                            ConnectedTransport::FileUpload => {}
-                        }
-                        call.reject("cancelled");
-                        return;
-                    }
-
-                    let (transport_kind, ws_tx_opt, reader_task_opt, io_tasks, final_rx_opt) =
-                        match transport {
+                    let (
+                        transport_kind,
+                        ws_tx_opt,
+                        reader_task_opt,
+                        io_tasks,
+                        final_rx_opt,
+                        host_chunk_mode,
+                        host_has_adpcm,
+                    ) = match transport {
                             ConnectedTransport::Volcengine(ws) => {
                                 let VolcengineBinaryWs {
                                     tx,
@@ -2251,9 +3090,16 @@ mod asr {
                                     Some(reader_task),
                                     io_tasks,
                                     Some(final_rx),
+                                    HostChunkMode::LegacyJsonBase64,
+                                    false,
                                 )
                             }
-                            ConnectedTransport::HostWs(ws) => {
+                            ConnectedTransport::HostWs(hws) => {
+                                let HandshakedHostWs {
+                                    ws,
+                                    chunk_mode,
+                                    has_adpcm,
+                                } = hws;
                                 let DictationWsClient {
                                     tx,
                                     mut rx,
@@ -2385,6 +3231,8 @@ mod asr {
                                     Some(reader_task),
                                     io_tasks,
                                     Some(final_rx),
+                                    chunk_mode,
+                                    has_adpcm,
                                 )
                             }
                             ConnectedTransport::FileUpload => (
@@ -2393,6 +3241,8 @@ mod asr {
                                 None,
                                 Vec::new(),
                                 None,
+                                HostChunkMode::LegacyJsonBase64,
+                                false,
                             ),
                         };
 
@@ -2415,6 +3265,15 @@ mod asr {
                             let mut seq: i64 = 0;
                             let mut last_seq: i64 = -1;
                             let mut volc_pending: Vec<u8> = Vec::new();
+                            let mut host_encoder = if transport_kind == AsrTransportKind::HostWs {
+                                Some(HostChunkEncoder::new(
+                                    host_chunk_mode,
+                                    dictation_id.clone(),
+                                    host_has_adpcm,
+                                ))
+                            } else {
+                                None
+                            };
 
                             loop {
                                 let next_chunk = tokio::select! {
@@ -2508,18 +3367,12 @@ mod asr {
                                         }
                                     }
                                     AsrTransportKind::HostWs => {
-                                        if let Some(ref tx) = ws_tx {
-                                            let b64 = STANDARD.encode(&pcm);
-                                            let frame = json!({
-                                                "type": "chunk",
-                                                "dictationId": dictation_id,
-                                                "seq": seq,
-                                                "audio": b64,
-                                            });
-                                            if tx
-                                                .send(DictationWsOutbound::Text(frame.to_string()))
-                                                .is_err()
-                                            {
+                                        if let (Some(tx), Some(enc)) =
+                                            (ws_tx.as_ref(), host_encoder.as_mut())
+                                            && let Some(outbound) =
+                                                enc.encode_chunk(&pcm, seq as u32)
+                                        {
+                                            if tx.send(outbound).is_err() {
                                                 break;
                                             }
                                             last_seq = seq;
@@ -2530,7 +3383,16 @@ mod asr {
                                 }
                             }
 
-                            // Flush remaining partial Volcengine PCM tail after capture stopped.
+                            // Flush remaining partial Opus/Volcengine PCM tail after capture stopped.
+                            if transport_kind == AsrTransportKind::HostWs
+                                && !cancelled.load(Ordering::SeqCst)
+                                && let (Some(tx), Some(enc)) =
+                                    (ws_tx.as_ref(), host_encoder.as_mut())
+                                && let Some(outbound) = enc.flush_tail(seq as u32)
+                                && tx.send(outbound).is_ok()
+                            {
+                                last_seq = seq;
+                            }
                             if transport_kind == AsrTransportKind::VolcengineDirect
                                 && !cancelled.load(Ordering::SeqCst)
                                 && !volc_pending.is_empty()
@@ -2547,7 +3409,7 @@ mod asr {
                         })
                     };
 
-                    // Install live capture + tasks into the active session.
+                    // Install the verified provider and live transport into the active session.
                     let installed = {
                         let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
                         if let Some(active) = mgr.active.as_mut()
@@ -2557,7 +3419,8 @@ mod asr {
                             && !active.cancelled.load(Ordering::SeqCst)
                         {
                             active.transport_kind = transport_kind;
-                            active.capture = Some(capture);
+                            active.provider = resolved_provider.clone();
+                            active.settings_authority = settings_authority;
                             active.ws_tx = ws_tx_opt;
                             active.pump_task = Some(pump_task);
                             active.reader_task = reader_task_opt;
@@ -2565,10 +3428,6 @@ mod asr {
                             active.final_rx = final_rx_opt;
                             true
                         } else {
-                            let _ = tokio::task::spawn_blocking(move || {
-                                let mut cap = capture;
-                                cap.stop_and_dispose(false);
-                            });
                             pump_task.abort();
                             if let Some(tx) = ws_tx_opt {
                                 if transport_kind == AsrTransportKind::HostWs {
@@ -2608,6 +3467,38 @@ mod asr {
 
         {
             let asr_mgr = Arc::clone(&asr_mgr);
+            handle_async(host, "voiceRecognition.stopCapture", rt.clone(), move |call| {
+                let asr_mgr = Arc::clone(&asr_mgr);
+                async move {
+                    let (owner, revision) = match parse_owner_revision(&call) {
+                        Ok(value) => value,
+                        Err(err) => {
+                            call.reject(err);
+                            return;
+                        }
+                    };
+                    let capture = {
+                        let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
+                        mgr.active
+                            .as_mut()
+                            .filter(|session| session.owner == owner && session.revision == revision)
+                            .and_then(|session| {
+                                session.capture_stop_requested = true;
+                                session.finishing.store(true, Ordering::SeqCst);
+                                session.capture.take()
+                            })
+                    };
+                    if let Some(mut capture) = capture {
+                        let _ = tokio::task::spawn_blocking(move || capture.stop_and_dispose(true))
+                            .await;
+                    }
+                    call.resolve(Value::Null);
+                }
+            });
+        }
+
+        {
+            let asr_mgr = Arc::clone(&asr_mgr);
             handle_async(host, "voiceRecognition.finish", rt.clone(), move |call| {
                 let asr_mgr = Arc::clone(&asr_mgr);
                 async move {
@@ -2622,7 +3513,7 @@ mod asr {
                     let extracted = {
                         let mut mgr = asr_mgr.lock().unwrap_or_else(|e| e.into_inner());
                         match mgr.active.as_mut() {
-                            Some(active) if active.owner == owner && active.revision == revision => {
+                            Some(active) if active.owner == owner && active.revision == revision && !active.provider.is_empty() => {
                                 if let Some(ref cached) = active.cached_result {
                                     Ok(EitherFinish::Cached(cached.clone()))
                                 } else {
@@ -2658,7 +3549,7 @@ mod asr {
                             connection: SavedConnection,
                             tunnel: Option<RelayTunnel>,
                             settings_authority: Value,
-                            capture: Option<MacAudioCapture>,
+                            capture: Option<PlatformAudioCapture>,
                             pump_task: Option<JoinHandle<i64>>,
                             ws_tx: Option<mpsc::UnboundedSender<DictationWsOutbound>>,
                             reader_task: Option<JoinHandle<()>>,
@@ -2903,21 +3794,34 @@ mod asr {
                                 )
                                 .await
                                 {
-                                    Ok(mut ws) => {
+                                    Ok(hws) => {
+                                        let HandshakedHostWs {
+                                            mut ws,
+                                            chunk_mode,
+                                            has_adpcm,
+                                        } = hws;
+                                        let mut encoder = HostChunkEncoder::new(
+                                            chunk_mode,
+                                            dictation_id.clone(),
+                                            has_adpcm,
+                                        );
                                         let mut seq = 0i64;
                                         let mut last_seq = -1i64;
                                         for chunk in captured_pcm.chunks(VOLCENGINE_ASR_CHUNK_BYTES) {
-                                            let frame = json!({
-                                                "type": "chunk",
-                                                "dictationId": dictation_id,
-                                                "seq": seq,
-                                                "audio": STANDARD.encode(chunk),
-                                            });
-                                            if ws.send_json(&frame).is_err() {
-                                                break;
+                                            if let Some(outbound) =
+                                                encoder.encode_chunk(chunk, seq as u32)
+                                            {
+                                                if ws.tx.send(outbound).is_err() {
+                                                    break;
+                                                }
+                                                last_seq = seq;
+                                                seq += 1;
                                             }
+                                        }
+                                        if let Some(outbound) = encoder.flush_tail(seq as u32)
+                                            && ws.tx.send(outbound).is_ok()
+                                        {
                                             last_seq = seq;
-                                            seq += 1;
                                         }
                                         let _ = ws.send_json(&json!({
                                             "type": "finish",
@@ -3051,7 +3955,7 @@ mod asr {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod asr {
     use std::sync::{Arc, Mutex};
 
@@ -3092,7 +3996,7 @@ mod asr {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "windows")))]
 pub(crate) use asr::test_relay_dictation;
 
 pub(crate) fn register(
@@ -3884,15 +4788,15 @@ pub(crate) fn register(
     }
 
     // ---- voiceRecognition.* ----
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let asr = asr::register(host, rt, bridge, Arc::clone(&speech));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     asr::register(host, rt, bridge, Arc::clone(&speech));
 
     VoiceInvalidator {
         host: host.clone(),
         speech,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         asr,
     }
 }
@@ -4011,7 +4915,7 @@ MalformedLineWithoutLocale\n";
         assert_eq!(audio_extension("openai", ""), "mp3");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn pcm16_rms_level_is_normalized() {
         assert_eq!(asr::compute_pcm16_rms_level_for_test(&[]), 0.0);
@@ -4028,5 +4932,35 @@ MalformedLineWithoutLocale\n";
             .collect();
         let level = asr::compute_pcm16_rms_level_for_test(&quiet);
         assert!(level > 0.15 && level < 0.25, "unexpected level: {level}");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn ima_adpcm_compresses_pcm16_to_quarter_size() {
+        let mut pcm = Vec::with_capacity(6400);
+        for i in 0..3200 {
+            let s = ((i as f64 * 0.12).sin() * 14000.0) as i16;
+            pcm.extend_from_slice(&s.to_le_bytes());
+        }
+        let (adpcm, flags) = asr::encode_ima_adpcm_for_test(&pcm);
+        assert_eq!(flags, 1, "even sample count has 1 trailing pad nibble");
+        assert_eq!(adpcm.len(), 4 + 1600);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_audiotoolbox_opus_encodes_20ms_frames() {
+        let mut pcm = Vec::with_capacity(3200);
+        for i in 0..1600 {
+            let s = ((i as f64 * 0.12).sin() * 14000.0) as i16;
+            pcm.extend_from_slice(&s.to_le_bytes());
+        }
+        let frame = asr::encode_mac_opus_chunk_for_test(&pcm)
+            .expect("AudioToolbox Opus encoder should produce a binary YD frame");
+        assert_eq!(&frame[0..2], b"YD");
+        assert_eq!(frame[2], 2); // DICTATION_CODEC_OPUS
+        assert_eq!(frame[3], 0);
+        assert_eq!(&frame[4..8], &0u32.to_be_bytes());
+        assert!(frame.len() > 16 && frame.len() < 400, "unexpected Opus 100ms frame len: {}", frame.len());
     }
 }

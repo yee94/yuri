@@ -1150,11 +1150,14 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     });
   });
 
+  const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
+  const hasComposerContent = computed(() => !!newSessionDraft.text().trim() || !!newSessionDraft.attachments().length || !!draftQuotes().length);
   const dictation = createDesktopDictation({
     getText: () => newSessionDraft.text(),
     setText: next => newSessionDraft.setText(next),
     scope: () => lane.lane()?.scope,
     disabled: () => draft.submitting(),
+    preferPrimaryAction: () => !composer.isShellMode() && !draft.submitting() && !hasComposerContent(),
     hasSelection: () => draftSelectionNonEmpty,
     getInputBoxRef: () => draftInputBoxRef,
     surfaceActive: () =>
@@ -3410,16 +3413,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     });
   }
 
-  const draftQuotes = () => desktopConversationQuotes('draft', quoteWindowId);
   const displayedDraftText = () => (launchTransitionActive() ? '' : newSessionDraft.text());
   const holdingSubmittedMedia = () => launchTransitionActive() && submittedDraftHold() !== null;
   const displayedDraftAttachments = () => (launchTransitionActive() && !holdingSubmittedMedia() ? [] : newSessionDraft.attachments());
   const displayedDraftQuotes = () => (launchTransitionActive() && !holdingSubmittedMedia() ? [] : draftQuotes());
   const submittedComposerText = () =>
     previewFlight.composerSnapshot(displayedDraftText(), launchTransitionActive(), submittedDraftHold());
-  const canSend = () =>
-    (newSessionDraft.text().trim().length > 0 || newSessionDraft.attachments().length > 0 || draftQuotes().length > 0) &&
-    !draft.submitting();
+  const canSend = () => hasComposerContent() && !draft.submitting();
   const sendHovered = signal(false);
   const sendWake = createMotion();
   let wasSendReady = false;
@@ -4388,6 +4388,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             onLayout={refreshIdleComposerRect}
             testID="desktop-new-session-composer"
             style={{
+              position: 'relative',
               ...desktopGlassComposerStyle(DESKTOP_GEOMETRY.composerRadius),
               paddingHorizontal: 16,
               paddingTop: 14,
@@ -4397,6 +4398,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               ...desktopDictationRingStyle(dictation.active()),
             }}
           >
+          <DesktopChromeSlot
+            slot="composer.backdrop"
+            active={isDraftActive}
+            containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+          />
           <If when={displayedDraftAttachments().length > 0}>
             <View
               ref={r => {
@@ -4488,7 +4494,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             caret={!dictation.active()}
             disabled={draft.submitting()}
             value={displayedDraftText()}
-            selectedRange={draftSelectedRange() ?? composer.selectedRange()}
+            selectedRange={dictation.selectedRange() ?? draftSelectedRange() ?? composer.selectedRange()}
             onFocus={() => {
               draftInputFocused.set(true);
               composer.handleFocus();
@@ -4570,7 +4576,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 controller={composer}
                 dimmed={dictation.active()}
               />
-              <If when={asrSupported()}>
+              <If when={asrSupported() && !dictation.primaryAction()}>
                 <DesktopDictationButton
                   testID="desktop-new-session-dictation"
                   dictation={dictation}
@@ -4580,7 +4586,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             </View>
 
             {/* Right rail: Agent selector, Model selector + Circular Send button (matching Electron ChatInput) */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0, opacity: dictation.active() ? 0.4 : 1 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
               <Popover
                 open={pickers.open() === 'agent'}
                 placement="top"
@@ -4615,6 +4621,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       justifyContent: 'center',
                       flexShrink: 0,
                       backgroundColor: pickers.open() === 'agent' ? p().selection : 'transparent',
+                      opacity: dictation.active() ? 0.4 : 1,
                       ...DESKTOP_BTN_TRANSITION,
                     }}
                     hoverStyle={{ backgroundColor: p().hover }}
@@ -4676,6 +4683,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                       alignItems: 'center',
                       gap: 6,
                       backgroundColor: pickers.open() === 'model' ? p().selection : 'transparent',
+                      opacity: dictation.active() ? 0.4 : 1,
                       flexShrink: 1,
                       minWidth: 0,
                       ...DESKTOP_BTN_TRANSITION,
@@ -4731,7 +4739,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 </View>
               </Popover>
 
-              <View style={{ ...sendWake.style, width: 28, height: 28, flexShrink: 0 }}>
+              <If when={asrSupported() && dictation.primaryAction()} else={<View style={{ ...sendWake.style, width: 28, height: 28, flexShrink: 0, opacity: dictation.active() ? 0.4 : 1 }}>
                 <Button
                   testID="desktop-new-session-send-button"
                   accessibilityLabel={
@@ -4777,7 +4785,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     <DesktopSpinner size={14} color={p().background} />
                   </If>
                 </Button>
-              </View>
+              </View>}>
+                <DesktopDictationButton testID="desktop-new-session-send-dictation" primarySize={28} dictation={dictation} disabled={draft.submitting()} />
+              </If>
             </View>
           </View>
         </View>

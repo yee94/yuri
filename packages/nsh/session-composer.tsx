@@ -5,6 +5,7 @@ import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
+import type { NativeComposerDictation } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { mobileComposerFrostBorderStyle } from './desktop-theme';
@@ -79,7 +80,7 @@ export function NativeSessionComposer(props: {
   onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
-  dictation?: { enabled: () => boolean; recording: () => boolean; disabled?: () => boolean; onPress: () => void }; dictationID?: string;
+  dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
   accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
@@ -119,7 +120,13 @@ export function NativeSessionComposer(props: {
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
-    <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={surfaceStyle()}>
+    <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={{ ...surfaceStyle(), position: 'relative', overflow: 'hidden' }}>
+      <DesktopChromeSlot
+        slot="composer.backdrop"
+        active={() => props.active}
+        compact
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+      />
       {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
@@ -166,7 +173,7 @@ export function NativeSessionComposer(props: {
           </Button>
         </If>
         {props.modeControl}
-        <If when={props.dictation?.enabled()}>
+        <If when={props.hasContent && props.dictation?.enabled()}>
           <Button
             testID={props.dictationID ?? 'composer-dictation'}
             class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"

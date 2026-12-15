@@ -441,6 +441,7 @@ export async function startGuiPluginPreview(input: { window: Window; port: GuiPl
         isDesktopPort ? surface.commandShortcuts() : undefined,
         isDesktopPort ? surface.pluginThemes() : undefined,
         isDesktopPort ? surface.chromeDecorations() : undefined,
+        isDesktopPort ? surface.pluginBranding() : undefined,
       );
       if (isDesktopPort && current) {
         void input.port.postMessage({ name: 'state', expectedHost: scope, phase: 'closed' }).catch(() => {});

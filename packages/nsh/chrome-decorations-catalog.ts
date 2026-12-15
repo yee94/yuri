@@ -1,11 +1,14 @@
 import { signal, Storage, untracked } from 'nsh';
 import { BUILT_IN_CHROME_DECORATIONS } from '../ui/src/lib/gui-plugins/builtin-christmas-skin';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
-import type {
-  GuiChromeDecoration,
-  GuiChromeRimStyle,
-  GuiChromeSlotId,
-  GuiChromeSlotSpec,
+import {
+  readGuiThemeChrome,
+  type GuiChromeBrandReplacement,
+  type GuiChromeDecoration,
+  type GuiChromeRimStyle,
+  type GuiChromeSlotId,
+  type GuiChromeSlotSpec,
+  type GuiWireBranding,
 } from '../ui/src/lib/gui-plugins/chrome-decorations';
 import type { Theme } from '../ui/src/types/theme';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -14,16 +17,32 @@ type HostChromeCatalog = Readonly<{
   scope?: RuntimeScope;
   themes: readonly Theme[];
   decorations: readonly GuiChromeDecoration[];
+  branding: readonly GuiWireBranding[];
+}>;
+
+export type BrandThemeScope = Readonly<{
+  hostID?: string;
+  themeId?: string;
+  activeTheme?: Theme;
 }>;
 
 const EMPTY_THEMES: readonly Theme[] = Object.freeze([]);
 const EMPTY_DECORATIONS: readonly GuiChromeDecoration[] = Object.freeze([]);
+const EMPTY_BRANDING: readonly GuiWireBranding[] = Object.freeze([]);
 const DEFAULT_HOST_KEY = '__default__';
 const THEME_CACHE_PREFIX = 'gui-plugin-themes-v1.';
 
 const catalogs = signal<ReadonlyMap<string, HostChromeCatalog>>(new Map());
 const primedHosts = new Set<string>();
 const themeListeners = new Set<(hostID: string) => void>();
+const parsedThemeChromeCache = new WeakMap<Theme, GuiChromeDecoration | null>();
+let brandThemeScopeReader: ((dark: boolean) => BrandThemeScope | undefined) | null = null;
+
+export function registerBrandThemeScopeReader(
+  reader: ((dark: boolean) => BrandThemeScope | undefined) | null,
+): void {
+  brandThemeScopeReader = reader;
+}
 
 function hostKey(hostID: string | undefined | null): string {
   return hostID && hostID.trim() ? hostID.trim() : DEFAULT_HOST_KEY;
@@ -40,12 +59,31 @@ function localThemeId(themeId: string): string | undefined {
   return undefined;
 }
 
-function matchesTheme(decoration: GuiChromeDecoration, themeId: string | undefined): boolean {
-  if (!decoration.whenThemeIds || decoration.whenThemeIds.length === 0) return true;
+function matchesThemeIds(whenThemeIds: readonly string[] | undefined, themeId: string | undefined): boolean {
+  if (!whenThemeIds || whenThemeIds.length === 0) return true;
   if (!themeId) return false;
-  if (decoration.whenThemeIds.includes(themeId)) return true;
+  if (whenThemeIds.includes(themeId)) return true;
   const local = localThemeId(themeId);
-  return local !== undefined && decoration.whenThemeIds.includes(local);
+  return local !== undefined && whenThemeIds.includes(local);
+}
+
+function inlineThemeDecoration(activeTheme: Theme | undefined): GuiChromeDecoration | null {
+  if (!activeTheme || activeTheme.chrome === undefined) return null;
+  if (parsedThemeChromeCache.has(activeTheme)) {
+    return parsedThemeChromeCache.get(activeTheme) ?? null;
+  }
+  const parsed = readGuiThemeChrome(activeTheme.metadata.id, activeTheme.chrome);
+  parsedThemeChromeCache.set(activeTheme, parsed);
+  return parsed;
+}
+
+function catalogEntryForHost(hostID: string | undefined | null): HostChromeCatalog | undefined {
+  const map = catalogs();
+  let entry = map.get(hostKey(hostID));
+  if (!entry && !hostID && map.size === 1) {
+    entry = map.values().next().value;
+  }
+  return entry;
 }
 
 export function subscribeGuiPluginThemes(listener: (hostID: string) => void): () => void {
@@ -69,7 +107,15 @@ export async function primeGuiPluginThemes(hostID: string | undefined | null): P
     const currentMap = untracked(catalogs);
     if (currentMap.get(key)?.scope) return currentMap.get(key)!.themes;
     const next = new Map(currentMap);
-    next.set(key, Object.freeze({ themes: valid, decorations: currentMap.get(key)?.decorations ?? EMPTY_DECORATIONS }));
+    const prev = currentMap.get(key);
+    next.set(
+      key,
+      Object.freeze({
+        themes: valid,
+        decorations: prev?.decorations ?? EMPTY_DECORATIONS,
+        branding: prev?.branding ?? EMPTY_BRANDING,
+      }),
+    );
     catalogs.set(next);
     return valid;
   } catch {
@@ -82,17 +128,19 @@ export function setChromeDecorationsCatalog(
   current: () => RuntimeScope | null,
   decorations?: readonly GuiChromeDecoration[],
   themes?: readonly Theme[],
+  branding?: readonly GuiWireBranding[],
 ): void {
   if (!sameRuntimeScope(scope, current())) return;
   const key = hostKey(scope.hostID);
   const nextThemes = themes?.length ? Object.freeze([...themes]) : EMPTY_THEMES;
   const nextDecorations = decorations?.length ? Object.freeze([...decorations]) : EMPTY_DECORATIONS;
+  const nextBranding = branding?.length ? Object.freeze([...branding]) : EMPTY_BRANDING;
   const prevMap = untracked(catalogs);
   const prev = prevMap.get(key);
   const themesChanged = JSON.stringify(prev?.themes ?? EMPTY_THEMES) !== JSON.stringify(nextThemes);
   const nextMap = new Map(prevMap);
-  if (nextThemes.length || nextDecorations.length) {
-    nextMap.set(key, Object.freeze({ scope, themes: nextThemes, decorations: nextDecorations }));
+  if (nextThemes.length || nextDecorations.length || nextBranding.length) {
+    nextMap.set(key, Object.freeze({ scope, themes: nextThemes, decorations: nextDecorations, branding: nextBranding }));
   } else {
     nextMap.delete(key);
   }
@@ -122,26 +170,32 @@ export function guiPluginThemesForHost(hostID: string | undefined | null): reado
 export function activeChromeDecorations(
   hostID: string | undefined | null,
   themeId: string | undefined,
+  activeTheme?: Theme,
 ): readonly GuiChromeDecoration[] {
-  const map = catalogs();
-  let entry = map.get(hostKey(hostID));
-  if (!entry && !hostID && map.size === 1) {
-    entry = map.values().next().value;
+  const entry = catalogEntryForHost(hostID);
+  const themeInline = inlineThemeDecoration(activeTheme);
+  const combined: GuiChromeDecoration[] = [];
+  for (const item of BUILT_IN_CHROME_DECORATIONS) {
+    if (matchesThemeIds(item.whenThemeIds, themeId)) combined.push(item);
   }
-  const combined = entry?.decorations.length
-    ? [...BUILT_IN_CHROME_DECORATIONS, ...entry.decorations]
-    : BUILT_IN_CHROME_DECORATIONS;
-  if (combined.length === 0) return EMPTY_DECORATIONS;
-  const matched = combined.filter(item => matchesTheme(item, themeId));
-  return matched.length ? matched : EMPTY_DECORATIONS;
+  if (themeInline && matchesThemeIds(themeInline.whenThemeIds, themeId)) {
+    combined.push(themeInline);
+  }
+  if (entry?.decorations.length) {
+    for (const item of entry.decorations) {
+      if (matchesThemeIds(item.whenThemeIds, themeId)) combined.push(item);
+    }
+  }
+  return combined.length ? combined : EMPTY_DECORATIONS;
 }
 
 export function activeChromeSlot(
   hostID: string | undefined | null,
   themeId: string | undefined,
   slotId: GuiChromeSlotId,
+  activeTheme?: Theme,
 ): GuiChromeSlotSpec | undefined {
-  const list = activeChromeDecorations(hostID, themeId);
+  const list = activeChromeDecorations(hostID, themeId, activeTheme);
   let winner: GuiChromeSlotSpec | undefined;
   for (const item of list) {
     const slot = item.slots[slotId];
@@ -154,12 +208,51 @@ export function activeChromeRim(
   hostID: string | undefined | null,
   themeId: string | undefined,
   kind: 'composerRim' | 'sidebarRim',
+  activeTheme?: Theme,
 ): GuiChromeRimStyle | undefined {
-  const list = activeChromeDecorations(hostID, themeId);
+  const list = activeChromeDecorations(hostID, themeId, activeTheme);
   let winner: GuiChromeRimStyle | undefined;
   for (const item of list) {
     const rim = item.chrome?.[kind];
     if (rim) winner = rim;
   }
   return winner;
+}
+
+export function activeBrandReplacement(
+  hostID: string | undefined | null,
+  themeId: string | undefined,
+  activeTheme?: Theme,
+): GuiChromeBrandReplacement | undefined {
+  let mark: GuiChromeBrandReplacement['mark'];
+  let wordmark: GuiChromeBrandReplacement['wordmark'];
+  const list = activeChromeDecorations(hostID, themeId, activeTheme);
+  for (const item of list) {
+    if (item.brand?.mark) mark = item.brand.mark;
+    if (item.brand?.wordmark) wordmark = item.brand.wordmark;
+  }
+  const entry = catalogEntryForHost(hostID);
+  if (entry?.branding.length) {
+    // `GuiPluginAppearance` publishes branding highest-priority-first; walk in reverse so highest wins.
+    for (let i = entry.branding.length - 1; i >= 0; i--) {
+      const item = entry.branding[i];
+      if (!matchesThemeIds(item.whenThemeIds, themeId)) continue;
+      if (item.logo) mark = item.logo;
+      if (item.wordmark) wordmark = item.wordmark;
+    }
+  }
+  if (!mark && !wordmark) return undefined;
+  return { ...(mark ? { mark } : {}), ...(wordmark ? { wordmark } : {}) };
+}
+
+export function resolveActiveBrandAsset(
+  kind: 'mark' | 'wordmark',
+  dark: boolean,
+): string | undefined {
+  const scope = brandThemeScopeReader?.(dark);
+  if (!scope) return undefined;
+  const brand = activeBrandReplacement(scope.hostID, scope.themeId, scope.activeTheme);
+  const variant = kind === 'mark' ? brand?.mark : brand?.wordmark;
+  if (!variant) return undefined;
+  return dark ? variant.dark : variant.light;
 }

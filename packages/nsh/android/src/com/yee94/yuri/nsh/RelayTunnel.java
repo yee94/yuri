@@ -426,6 +426,7 @@ public final class RelayTunnel {
             throw reported;
         }
         final boolean terminalPath = "/api/terminal/ws".equals(path);
+        final boolean dictationPath = "/api/dictation/ws".equals(path);
         return new WebSocket(
             () -> inbox.receive(Long.MAX_VALUE / 2),
             value -> {
@@ -435,8 +436,11 @@ public final class RelayTunnel {
                 sendSocket(id, inbox, value, 8);
             },
             value -> {
-                if (!terminalPath && !guiNetwork) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
-                if (value.length > (terminalPath ? 1024 * 1024 : 16 * 1024 + 4)) {
+                if (!terminalPath && !dictationPath && !guiNetwork) {
+                    throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+                }
+                int maxBinary = terminalPath ? 1024 * 1024 : (dictationPath ? 64 * 1024 : 16 * 1024 + 4);
+                if (value.length > maxBinary) {
                     throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
                 }
                 sendSocket(id, inbox, value, 9);

@@ -110,19 +110,79 @@ function buildDesktopGuiPreviewDocumentSvgUri(strokeColor: string): string {
 }
 
 /**
- * Decorative concentric microphone ring SVG matching Electron's `DictationTestDialog.tsx` (144×144).
+ * Studio acoustic stage SVG illustration (280×160) framing the centered
+ * microphone test button with radial ambient aura, concentric orbital rings,
+ * symmetric equalizer bars, wave arcs, and Yuri's signature star accents.
  */
 export function buildDesktopDictationRingArtworkUri(options: {
   stroke: string;
   accent: string;
   recording: boolean;
 }): string {
-  const arcColor = options.recording ? options.accent : options.stroke;
-  const arcOpacity = options.recording ? '0.5' : '0.18';
+  const { stroke, accent, recording } = options;
+  const glowCenterOpacity = recording ? '0.32' : '0.16';
+  const glowMidOpacity = recording ? '0.11' : '0.05';
+  const outerRingOpacity = recording ? '0.28' : '0.16';
+  const innerRingOpacity = recording ? '0.26' : '0.14';
+  const arcOpacity = recording ? '0.88' : '0.46';
+  const waveOpacity = recording ? '0.58' : '0.24';
+  const barColor = recording ? accent : stroke;
+  const barAccentOpacity = recording ? '0.85' : '0.36';
+  const barMutedOpacity = recording ? '0.45' : '0.22';
+  const barOuterOpacity = recording ? '0.28' : '0.13';
+  const sparkleColor = recording ? accent : stroke;
+  const sparkleOpacity = recording ? '0.68' : '0.36';
   const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 144 144" fill="none">` +
-    `<circle cx="72" cy="72" r="68" stroke="${options.stroke}" stroke-width="0.75" opacity="0.12"/>` +
-    `<circle cx="72" cy="72" r="59" stroke="${arcColor}" stroke-width="0.75" stroke-dasharray="24 161.35" stroke-linecap="round" transform="rotate(-102 72 72)" opacity="${arcOpacity}"/>` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="280" height="160" viewBox="0 0 280 160" fill="none">` +
+    `<defs>` +
+    `<radialGradient id="micGlow" cx="140" cy="80" r="76" gradientUnits="userSpaceOnUse">` +
+    `<stop offset="0%" stop-color="${accent}" stop-opacity="${glowCenterOpacity}"/>` +
+    `<stop offset="52%" stop-color="${accent}" stop-opacity="${glowMidOpacity}"/>` +
+    `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
+    `</radialGradient>` +
+    `<linearGradient id="arcTop" x1="114" y1="24" x2="188" y2="54" gradientUnits="userSpaceOnUse">` +
+    `<stop offset="0%" stop-color="${accent}" stop-opacity="0"/>` +
+    `<stop offset="50%" stop-color="${accent}" stop-opacity="${arcOpacity}"/>` +
+    `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="arcBottom" x1="166" y1="136" x2="92" y2="106" gradientUnits="userSpaceOnUse">` +
+    `<stop offset="0%" stop-color="${accent}" stop-opacity="0"/>` +
+    `<stop offset="50%" stop-color="${accent}" stop-opacity="${arcOpacity}"/>` +
+    `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
+    `</linearGradient>` +
+    `</defs>` +
+    // Soft ambient radial aura behind the mic orb
+    `<circle cx="140" cy="80" r="76" fill="url(#micGlow)"/>` +
+    // Concentric orbital rings
+    `<circle cx="140" cy="80" r="69" stroke="${recording ? accent : stroke}" stroke-opacity="${outerRingOpacity}" stroke-width="1" stroke-dasharray="3 6"/>` +
+    `<circle cx="140" cy="80" r="59" stroke="${stroke}" stroke-opacity="${innerRingOpacity}" stroke-width="1"/>` +
+    // Twin luminous swept accent arcs along r=59 (explicit paths avoid dash flattening warnings)
+    `<path d="M114 27A59 59 0 0 1 189 47" stroke="url(#arcTop)" stroke-width="2" stroke-linecap="round"/>` +
+    `<path d="M166 133A59 59 0 0 1 91 113" stroke="url(#arcBottom)" stroke-width="2" stroke-linecap="round"/>` +
+    // Subtle studio dial cardinal ticks
+    `<path d="M140 8v5M140 147v5M68 80h5M207 80h5" stroke="${recording ? accent : stroke}" stroke-opacity="${recording ? '0.45' : '0.20'}" stroke-width="1.25" stroke-linecap="round"/>` +
+    // Acoustic emission wave brackets flanking left and right of the orb
+    `<path d="M70 59a27 27 0 0 0 0 42" stroke="${accent}" stroke-opacity="${waveOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
+    `<path d="M210 59a27 27 0 0 1 0 42" stroke="${accent}" stroke-opacity="${waveOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
+    // Left mirrored acoustic equalizer bars
+    `<rect x="54" y="68" width="3" height="24" rx="1.5" fill="${accent}" fill-opacity="${barAccentOpacity}"/>` +
+    `<rect x="45" y="61" width="3" height="38" rx="1.5" fill="${barColor}" fill-opacity="${barAccentOpacity}"/>` +
+    `<rect x="36" y="67" width="3" height="26" rx="1.5" fill="${barColor}" fill-opacity="${barMutedOpacity}"/>` +
+    `<rect x="27" y="72" width="3" height="16" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
+    `<rect x="18" y="76" width="3" height="8" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
+    // Right mirrored acoustic equalizer bars
+    `<rect x="223" y="68" width="3" height="24" rx="1.5" fill="${accent}" fill-opacity="${barAccentOpacity}"/>` +
+    `<rect x="232" y="61" width="3" height="38" rx="1.5" fill="${barColor}" fill-opacity="${barAccentOpacity}"/>` +
+    `<rect x="241" y="67" width="3" height="26" rx="1.5" fill="${barColor}" fill-opacity="${barMutedOpacity}"/>` +
+    `<rect x="250" y="72" width="3" height="16" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
+    `<rect x="259" y="76" width="3" height="8" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
+    // Delicate 4-point Yuri sparkles & constellation dots
+    `<path d="M56 26q0 4.5-4.5 4.5q4.5 0 4.5 4.5q0-4.5 4.5-4.5q-4.5 0-4.5-4.5z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
+    `<path d="M226 122q0 3.6-3.6 3.6q3.6 0 3.6 3.6q0-3.6 3.6-3.6q-3.6 0-3.6-3.6z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
+    `<circle cx="232" cy="34" r="2.2" fill="${accent}" fill-opacity="${recording ? '0.62' : '0.32'}"/>` +
+    `<circle cx="48" cy="126" r="2" fill="${stroke}" fill-opacity="0.26"/>` +
+    `<circle cx="80" cy="138" r="1.5" fill="${accent}" fill-opacity="${recording ? '0.48' : '0.24'}"/>` +
+    `<circle cx="202" cy="22" r="1.6" fill="${stroke}" fill-opacity="0.24"/>` +
     '</svg>';
   return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }

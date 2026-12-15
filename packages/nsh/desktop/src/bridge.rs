@@ -2080,8 +2080,12 @@ pub fn register(
                 match perform_http(&conn, tunnel, path, &method, body, HashMap::new(), 60).await {
                     Ok((status, ct, bytes)) => {
                         if (200..300).contains(&status)
-                            && method == "PUT"
-                            && matches!(path, "/api/voice/settings" | "/api/voice/volcengine")
+                            && ((method == "PUT"
+                                && (matches!(path, "/api/voice/settings" | "/api/voice/volcengine")
+                                    || path.starts_with("/api/voice/asr-plugins/")))
+                                || (method == "POST"
+                                    && (path == "/api/voice/asr-plugins/reload"
+                                        || path.starts_with("/api/rpc/yuri.asr/"))))
                         {
                             let inv = {
                                 let guard = st.lock().unwrap_or_else(|e| e.into_inner());

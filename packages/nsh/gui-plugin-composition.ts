@@ -42,6 +42,7 @@ export function createGuiPluginComposition(input: {
     setWorkStatusInput: browser.setWorkStatusInput, hasWorkStatus: browser.hasWorkStatus, workStatusPluginIds: browser.workStatusPluginIds,
     commandShortcuts: browser.commandShortcuts,
     pluginThemes: browser.pluginThemes,
+    pluginBranding: browser.pluginBranding,
     chromeDecorations: browser.chromeDecorations,
     runShortcutCommand: browser.runShortcutCommand,
     setAppearance(appearance: CapturedBrowser['appearance'], themeCSS: string) {

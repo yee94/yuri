@@ -96,6 +96,7 @@ import {
   parseLoopbackHttpUrl,
 } from './desktop-browser-url';
 import {
+  desktopClearSidebarEnterRename,
   registerDesktopLifecycleHooks,
   useDesktopWindowState,
   type DesktopBrowserContextTab,
@@ -4292,8 +4293,14 @@ export function DesktopWorkbench() {
   return (
     <View
       testID="desktop-workbench"
-      onFocusIn={() => setDesktopTerminalFocused(false, ownerWindowId)}
-      onPressDown={() => setDesktopTerminalFocused(false, ownerWindowId)}
+      onFocusIn={() => {
+        setDesktopTerminalFocused(false, ownerWindowId);
+        desktopClearSidebarEnterRename(ownerWindowId);
+      }}
+      onPressDown={() => {
+        setDesktopTerminalFocused(false, ownerWindowId);
+        desktopClearSidebarEnterRename(ownerWindowId);
+      }}
       style={{
         flex: 1,
         height: '100%',

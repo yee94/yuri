@@ -553,6 +553,7 @@ export type DesktopRemoteSidebarControllerOptions = {
   searchQuery: () => string;
   onOpenRemoteSession: (target: RemoteProjectSessionTarget, entry: RemoteProjectEntry) => void;
   onNewRemoteSession: (draft: RemoteProjectDraftTarget) => void;
+  onStartRenameRemoteSession?: (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow) => void;
   onHydrateCollapsed?: (collapsedIds: readonly string[]) => void;
 };
 
@@ -562,13 +563,14 @@ export type DesktopRemoteSidebarControllerOptions = {
  * narrow interface consumed by DesktopSidebar.
  */
 export function createDesktopRemoteSidebarController(options: DesktopRemoteSidebarControllerOptions) {
-  const { desktopShowToast, desktopState } = useDesktopWindowActions();
+  const { desktopClearSidebarEnterRename, desktopShowToast, desktopState } = useDesktopWindowActions();
   const { hostLane, alive } = options;
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);
   const [ui, setUi] = createStore({
     visibleLimits: {} as Record<string, number>,
     orderOverrides: {} as Record<string, SessionOrderSnapshot>,
+    titleOverrides: {} as Record<string, string>,
   });
 
   let seq = 0;
@@ -688,7 +690,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         remoteOrderWriteSeqByKey.clear();
         remoteOrderWriteQueueByKey.clear();
         confirmedRemoteOrderByKey.clear();
-        setUi({ visibleLimits: {}, orderOverrides: {} });
+        setUi({ visibleLimits: {}, orderOverrides: {}, titleOverrides: {} });
         catalogMeta.set(null);
       }
       if (!op || !scope) {
@@ -848,6 +850,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     revision();
     const meta = catalogMeta();
     const orderOverrides = ui.orderOverrides();
+    const titleOverrides = ui.titleOverrides();
+    const hasTitleOverrides = Object.keys(titleOverrides).length > 0;
+    const applyRowTitleOverride = (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): RemoteSidebarSessionRow => {
+      if (!hasTitleOverrides) return row;
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      const override = titleOverrides[identity];
+      return override !== undefined && override !== row.title ? { ...row, title: override } : row;
+    };
     if (!meta || !meta.supported || !hostLane.displayCurrent()) {
       return {
         projects: [] as RemoteProjectSourceInput[],
@@ -886,7 +896,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         entry.project.path.toLowerCase().includes(q);
       const orderedRows = resolveCachedOrderedRows(
         entry,
-        state.rows,
+        hasTitleOverrides ? state.rows.map(r => applyRowTitleOverride(entry, r)) : state.rows,
         state.summary?.order ?? null,
         orderOverrides[entry.key],
         q,
@@ -912,9 +922,13 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         projectById.set(entry.project.id, source);
       }
 
-      const taskRows = new Map(state.taskRows.map(row => [row.id, row]));
-      for (const row of state.rows) {
-        if (taskRows.has(row.id) || flags.pinnedSessionIds.has(row.id)) taskRows.set(row.id, row);
+      const taskRows = new Map(
+        state.taskRows.map(row => [row.id, applyRowTitleOverride(entry, row)] as const),
+      );
+      for (const rawRow of state.rows) {
+        if (taskRows.has(rawRow.id) || flags.pinnedSessionIds.has(rawRow.id)) {
+          taskRows.set(rawRow.id, applyRowTitleOverride(entry, rawRow));
+        }
       }
       for (const row of taskRows.values()) {
         if (row.archived) continue;
@@ -1057,6 +1071,68 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       if (op.current()) invalidate();
     } catch {
       if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+    }
+  }
+
+  async function renameRemoteSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow, nextTitle: string): Promise<boolean> {
+    const trimmed = nextTitle.trim();
+    if (!trimmed || trimmed === row.title) return false;
+    const op = hostLane.lane();
+    const remote = entry.target;
+    if (!op?.scope || !op.current() || !remote || !entry.online) return false;
+    try {
+      const dir = row.directory || entry.project.path;
+      await bindRemoteRequest(op.scope, remote)(
+        `/api/session/${encodeURIComponent(row.id)}?directory=${encodeURIComponent(dir)}`,
+        'PATCH',
+        { title: trimmed },
+      );
+      if (!op.current()) return false;
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      orderedRowsCache.clear();
+      setUi('titleOverrides', prev => ({ ...prev, [identity]: trimmed }));
+      const cur = untracked(desktopState.activeChat);
+      if (
+        cur?.kind === 'session' &&
+        cur.remote &&
+        cur.id === row.id &&
+        cur.remote.hostId === entry.project.hostId &&
+        cur.remote.hubId === remote.hubId
+      ) {
+        desktopState.activeChat.set({ ...cur, title: trimmed });
+      }
+      catalog.invalidate();
+      void catalog.refresh(true);
+      return true;
+    } catch {
+      if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+      return false;
+    }
+  }
+
+  async function smartRenameRemoteSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): Promise<boolean> {
+    const op = hostLane.lane();
+    const target = catalog.open(entry.key, row);
+    if (!op?.scope || !op.current() || !target) return false;
+    try {
+      const lane = { ...op, request: bindRemoteRequest(op.scope, target) };
+      const session = { id: target.sessionId, directory: target.directory, title: target.title };
+      const requestedAt = await requestSmartSessionTitle(lane.request, session);
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      if (Object.hasOwn(untracked(ui.titleOverrides), identity)) {
+        orderedRowsCache.clear();
+        setUi('titleOverrides', prev => {
+          if (!Object.hasOwn(prev, identity)) return prev;
+          const next = { ...prev };
+          delete next[identity];
+          return next;
+        });
+      }
+      followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
+      return true;
+    } catch {
+      if (op.current()) desktopShowToast(t('native.feedback.operation'), 'error');
+      return false;
     }
   }
 
@@ -1214,6 +1290,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     pinned: boolean,
     position?: Point,
   ) {
+    desktopClearSidebarEnterRename();
     if (!isDesktopAvailable || !entry.target) return;
     const att = remoteUnreadEntry(entry.key, row.id);
     const unread = (att?.unreadCount ?? 0) > 0;
@@ -1234,19 +1311,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           void mutateRemoteSessionUnread(entry, row, !unread);
         },
       },
+      entry.online && options.onStartRenameRemoteSession && {
+        label: t('sessions.sidebar.session.menu.rename'),
+        icon: remoteMenuIcon('pencil-ai'),
+        onSelect: () => {
+          options.onStartRenameRemoteSession?.(entry, row);
+        },
+      },
       op?.scope && target && {
         label: t('sessions.sidebar.session.rename.smartTitle'),
         icon: remoteMenuIcon('pencil-ai'),
-        onSelect: async () => {
-          if (!op.current()) return;
-          try {
-            const lane = { ...op, request: bindRemoteRequest(op.scope, target) };
-            const session = { id: target.sessionId, directory: target.directory, title: target.title };
-            const requestedAt = await requestSmartSessionTitle(lane.request, session);
-            followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
-          } catch {
-            if (op.current()) desktopShowToast(t('native.feedback.operation'), 'error');
-          }
+        onSelect: () => {
+          void smartRenameRemoteSession(entry, row);
         },
       },
       entry.online && { type: 'separator' },
@@ -1459,6 +1535,8 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     worktreeLabelFor,
     openSession: handleOpenSession,
     newSession: handleNewSession,
+    renameSession: renameRemoteSession,
+    smartRenameSession: smartRenameRemoteSession,
     togglePin: toggleRemoteSessionPinned,
     toggleUnread: mutateRemoteSessionUnread,
     archiveSession: archiveRemoteSession,

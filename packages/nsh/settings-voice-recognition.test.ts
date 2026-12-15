@@ -133,4 +133,24 @@ describe('configured Host native ASR adapter (no NSH engine or network)', () => 
     expect(controller.snapshot().asrOpen).toBe(false);
     await controller.dispose(); await adapter.dispose();
   });
+
+  test('supports plugin:* wildcard capabilities and runs plugin ASR providers through native capture', async () => {
+    const f = fixture();
+    f.call.mockImplementationOnce(async () => ({
+      providers: ['local', 'openai-compatible', 'volcengine', 'plugin:*'],
+      pluginProviders: true,
+      maximumSeconds: 60,
+      maximumBytes: 1_920_000,
+      streaming: true,
+    }));
+    f.finish.mockResolvedValueOnce({ text: '微信输入法测试结果' });
+    const adapter = await createSettingsVoiceRecognitionAdapter({ ...f.input, streaming: true });
+    expect(adapter.supports('plugin:opencode-plugin-asr:wetype')).toBe(true);
+    expect(adapter.supports('plugin:opencode-plugin-asr:doubao')).toBe(true);
+    const session = await adapter.start({ owner: 'plugin-asr', revision: 1, provider: 'plugin:opencode-plugin-asr:wetype', partial: () => {} });
+    expect(session.provider).toBe('plugin:opencode-plugin-asr:wetype');
+    await expect(session.finish()).resolves.toEqual({ text: '微信输入法测试结果' });
+    await session.cancel();
+    await adapter.dispose();
+  });
 });

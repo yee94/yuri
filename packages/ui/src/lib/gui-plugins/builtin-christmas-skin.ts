@@ -95,13 +95,38 @@ const sparkleBurstUri = svgUri(
     '<circle cx="22" cy="32" r="1.5" fill="#F4CA6E"/>',
 );
 
-const santaHatUri = svgUri(
-  16,
-  12,
-  '<path d="M2.2 8.8Q5.5 1.5 12.2 3.2Q10.5 6.4 11.4 8.8Z" fill="#D82C42"/>' +
-    '<path d="M3.5 7.4Q6 3.2 10.6 4" fill="none" stroke="#F67988" stroke-width="0.9" stroke-linecap="round" opacity="0.7"/>' +
-    '<rect x="1.2" y="8" width="11.2" height="2.7" rx="1.35" fill="#FAF8F5"/>' +
-    '<circle cx="13.2" cy="4.2" r="1.9" fill="#FFFFFF"/>',
+const YURI_MARK_SILHOUETTE_PATH =
+  'M48.3 6L44.6 6.5L41.2 7.4L37.6 8.9L34.4 10.7L28.9 15.3L26 19.3L24.5 22.3L22.9 28.4L23.1 33.9L24.6 38.7L28.7 46.9L29.2 49.4L29.3 52.5L28.4 57.2L26.7 61.1L21.2 68.7L28.2 68.9L31.7 69.8L34.8 71.1L40.8 75.2L45.3 80.2L40 76.1L36 73.6L31.2 71.7L25.3 70.6L21.2 70.9L17.6 72.2L14.3 74.8L11.8 78.5L17.3 77.7L20.6 77.6L29.7 78.9L39.5 82.4L58.5 91.3L64.7 93.3L70.2 94L65.7 91.6L61.4 88.5L56 82.8L52.6 77.1L49.9 67.8L48.6 65.8L44.4 61.9L42.2 57.8L46 61.6L49.1 63.6L52 64.9L61.6 68.1L62.9 69.3L65.5 72.9L68.2 75L66.9 71.5L66.8 69.4L67.4 66.7L68.9 64.1L68 68.3L68.4 71.7L71.9 80.3L73.6 83.1L75.3 85.1L73.5 78.9L73.3 74.8L74.2 67.4L72.5 62.2L72.8 60.9L74.1 59.6L74.1 58.8L73.6 58.1L72.7 58L68.3 58.9L70 57.8L74.1 56.8L74.9 56.3L75.1 54.2L73.9 52.3L78.2 52.6L79.3 52L79.6 50.9L75.9 37.5L73 35L67.4 32.8L72.9 33.8L75.7 35.1L77.3 36.4L77.7 36.3L78.3 34.7L77 26L75.6 22.3L73.2 18.2L70.5 15L66.7 11.8L62.3 9.1L58.1 7.4L53.3 6.2L48.7 6ZM84.8 23.8L82.8 24.8L82.1 27.1L83.2 29.1L85.3 29.7L86.6 29.4L87.6 28.6L88.1 26.4L87.1 24.5L84.9 23.8ZM63.9 37.8L68.4 40.1L72.8 40.8L70.9 41.6L68.7 41.6L66 40.1L63.9 37.9Z';
+
+function buildChristmasBrandMarkUri(dark: boolean): string {
+  const silhouette = dark ? '#FFFFFF' : '#18181B';
+  const trimAttrs = dark ? '' : ' stroke="#D5CEC4" stroke-width="1.6"';
+  return svgUri(
+    100,
+    100,
+    `<g transform="translate(7 14) scale(0.85)"><path fill="${silhouette}" fill-rule="evenodd" d="${YURI_MARK_SILHOUETTE_PATH}"/></g>` +
+      '<path d="M26 22Q44 -2 75 9Q65 18 69 23Z" fill="#D82C42"/>' +
+      '<path d="M33 17Q46 5.5 65 10" fill="none" stroke="#F67988" stroke-width="2.6" stroke-linecap="round" opacity="0.76"/>' +
+      `<rect x="22" y="19" width="48" height="9" rx="4.5" fill="#FAF8F5"${trimAttrs}/>` +
+      `<circle cx="77" cy="12" r="6.5" fill="#FFFFFF"${trimAttrs}/>`,
+  );
+}
+
+const frostGrainTileUri = svgUri(
+  240,
+  240,
+  '<g fill="none" stroke="#FFFFFF" stroke-linecap="round">' +
+    '<path d="M36 32v10M31.7 34.5l8.6 5M31.7 39.5l8.6-5" stroke-width="1.05" opacity="0.72"/>' +
+    '<path d="M168 92v8M164.5 94l7 4M164.5 98l7-4" stroke-width="0.95" opacity="0.62"/>' +
+    '<path d="M88 184v9M84 186.2l8 4.6M84 190.8l8-4.6" stroke-width="1" opacity="0.68"/>' +
+    '<path d="M204 202v7M201 203.8l6 3.4M201 207.2l6-3.4" stroke-width="0.9" opacity="0.58"/>' +
+    '</g>' +
+    '<g fill="#FFFFFF" opacity="0.58">' +
+    '<circle cx="108" cy="24" r="1.4"/><circle cx="212" cy="44" r="1.2"/>' +
+    '<circle cx="24" cy="116" r="1.3"/><circle cx="132" cy="142" r="1.5"/>' +
+    '<circle cx="48" cy="218" r="1.2"/><circle cx="176" cy="166" r="1.3"/>' +
+    '</g>' +
+    '<path fill="#FFFFFF" opacity="0.62" d="M126 62l1 3 3 1-3 1-1 3-1-3-3-1 3-1zM58 134l0.8 2.4 2.4 0.8-2.4 0.8-0.8 2.4-0.8-2.4-2.4-0.8 2.4-0.8zM208 138l0.9 2.6 2.6 0.9-2.6 0.9-0.9 2.6-0.9-2.6-2.6-0.9 2.6-0.9z"/>',
 );
 
 const titleBellUri = svgUri(
@@ -283,14 +308,39 @@ export const BUILT_IN_CHROME_DECORATIONS: readonly GuiChromeDecoration[] = readG
     id: 'christmas-limited',
     title: '圣诞（限定）',
     whenThemeIds: ['christmas-dark', 'christmas-light'],
+    brand: {
+      mark: {
+        dark: buildChristmasBrandMarkUri(true),
+        light: buildChristmasBrandMarkUri(false),
+      },
+    },
     chrome: {
       composerRim: { dark: '#D6D1C9', light: '#C9C1B6', darkBorderAlpha: 0.34, lightBorderAlpha: 0.5 },
       sidebarRim: { dark: '#D6D1C9', light: '#C9C1B6', darkBorderAlpha: 0.16, lightBorderAlpha: 0.28 },
     },
     slots: {
-      'sidebar.brand-badge': {
+      'window.backdrop': {
         layers: [
-          { id: 'santa-hat', asset: santaHatUri, anchor: 'top-left', x: 1, y: -5, width: 14, height: 10 },
+          {
+            id: 'winter-aura',
+            anchor: 'fill',
+            gradient: {
+              dark: 'linear-gradient(180deg, rgba(242, 109, 125, 0.045) 0%, rgba(240, 198, 116, 0.022) 32%, rgba(0, 0, 0, 0) 68%)',
+              light: 'linear-gradient(180deg, rgba(220, 62, 86, 0.04) 0%, rgba(226, 178, 92, 0.025) 35%, rgba(255, 255, 255, 0) 70%)',
+            },
+          },
+          {
+            id: 'frost-grain-tile',
+            asset: frostGrainTileUri,
+            anchor: 'fill',
+            fit: 'tile',
+            tileWidth: 240,
+            tileHeight: 240,
+            tintColor: { dark: 'foreground', light: 'mutedForeground' },
+            opacity: 0.045,
+            quietOpacity: 0.75,
+            mask: 'linear-gradient(to bottom, #000000cc 0%, #00000066 55%, #00000018 100%)',
+          },
         ],
       },
       'sidebar.top-canopy': {
@@ -350,6 +400,7 @@ export const BUILT_IN_CHROME_DECORATIONS: readonly GuiChromeDecoration[] = readG
             id: 'sidebar-snow-0',
             asset: { dark: buildSidebarSnowFieldUri(true, 0), light: buildSidebarSnowFieldUri(false, 0) },
             anchor: 'fill',
+            fit: 'cover',
             opacity: 0.28,
             motion: {
               keyframes: [
@@ -367,6 +418,7 @@ export const BUILT_IN_CHROME_DECORATIONS: readonly GuiChromeDecoration[] = readG
             id: 'sidebar-snow-1',
             asset: { dark: buildSidebarSnowFieldUri(true, 1), light: buildSidebarSnowFieldUri(false, 1) },
             anchor: 'fill',
+            fit: 'cover',
             opacity: 0.2,
             motion: {
               keyframes: [
@@ -477,6 +529,18 @@ export const BUILT_IN_CHROME_DECORATIONS: readonly GuiChromeDecoration[] = readG
       'titlebar.leading': {
         layers: [
           { id: 'title-bell', asset: titleBellUri, anchor: 'inline', width: 17, height: 17 },
+        ],
+      },
+      'composer.backdrop': {
+        layers: [
+          {
+            id: 'composer-frost-sheen',
+            anchor: 'fill',
+            gradient: {
+              dark: 'linear-gradient(180deg, rgba(255, 252, 246, 0.06) 0%, rgba(255, 252, 246, 0.015) 38%, rgba(0, 0, 0, 0) 100%)',
+              light: 'linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(242, 232, 222, 0.08) 42%, rgba(255, 255, 255, 0) 100%)',
+            },
+          },
         ],
       },
       'composer.frame': {

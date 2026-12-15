@@ -1,6 +1,7 @@
 import { mobilePressClass } from './mobile-press-motion';
 import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
+import { NativeInlineVoiceComposer } from './chat-hold-to-talk-view';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
 import { getProviderModelDisplayName } from '../ui/src/lib/modelDisplay';
 import { scoreByFuzzyQuery } from '../ui/src/lib/search/fuzzySearch';
@@ -176,10 +177,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const storageFailed = () => owner.durable.status() === 'error' || owner.error() === 'new-session-restore-failed';
   const sendDisabled = () => !current() || owner.status() === 'loading' || owner.durable.status() === 'loading' || storageFailed() || state.pending() || state.attaching() || state.recording() || keyboard.composing() || !owner.directory || (!hasContent() && owner.phase() === 'draft');
   const voice = createNewSessionVoice({
-    current, enabled: () => state.mode() === 'normal', canHold: () => owner.durable.draft() === '' && !keyboard.composing() && keyboardFrame().height === 0,
-    canStart: () => state.mode() === 'normal' && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit(),
+    current, enabled: () => state.mode() === 'normal', canHold: () => owner.durable.draft() === '' && keyboardFrame().height === 0,
+    canStart: () => state.mode() === 'normal' && !keyboard.composing() && !state.panel() && !state.addingProject() && !state.preview() && !state.pending() && !state.attaching() && !state.branchBusy() && !ownership.transferred() && owner.status() === 'ready' && owner.phase() === 'draft' && !owner.submitting() && owner.durable.status() === 'ready' && !owner.durable.pendingSend() && !owner.durable.queueEdit(),
     recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,
-    setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), failed: () => showError(t('chat.dictation.failed')),
+    setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), blur: () => editor?.blur(), failed: () => showError(t('chat.dictation.failed')),
   });
   const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
   effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
@@ -259,6 +260,11 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
 
   return <View class="flex-1" style={{ position: 'relative' }}>
     <DesktopChromeSlot
+      slot="window.backdrop"
+      active={current}
+      containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
+    />
+    <DesktopChromeSlot
       slot="workspace.backdrop"
       active={current}
       compact
@@ -297,19 +303,21 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
           <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}><Button testID="new-session-branch" class={pickerChip()} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => openPanel('branch')}><Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text></Button></If>
         </View></If>
+        <NativeInlineVoiceComposer voice={voice.inlineVoice}>
         <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" surfaceRef={node => setState('anchor', node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !state.panel()} decorate={current()}
-          value={state.preview() ? '' : voice.text()} decorationText={state.preview() ? '' : owner.durable.draft()} references={state.preview() ? [] : owner.durable.references()}
+          value={state.preview() ? '' : owner.durable.draft()} decorationText={state.preview() ? '' : owner.durable.draft()} references={state.preview() ? [] : owner.durable.references()}
           showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
           label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview()}
           onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
-          onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} dictation={voice.dictation} voiceTouch={voice.touch}
+          onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} dictation={voice.dictation} voiceTouch={voice.touch}
           shellMode={state.mode() === 'shell'}
           shellExitTestID="new-session-normal-mode"
           onExitShellMode={() => setState('mode', 'normal')}
           accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
           <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
-          <NativeComposerSend filledWhenDisabled active={current()} optimistic={!!state.preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
+          <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} dictationID="send-dictation" optimistic={!!state.preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
         </NativeSessionComposer>
+        </NativeInlineVoiceComposer>
         <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
         <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
       </View>

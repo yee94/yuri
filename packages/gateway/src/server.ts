@@ -2110,6 +2110,18 @@ export async function startGatewayServer(
     ops: {
       ...options.workspaceOptions?.ops,
       llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
+      voiceConfigLocations: options.workspaceOptions?.ops?.voiceConfigLocations ?? options.pluginHostOptions?.configLocations,
+      onSpeechSettingsChanged: () => {
+        options.workspaceOptions?.ops?.onSpeechSettingsChanged?.();
+        void Effect.runPromise(
+          services.eventBus.publish({
+            type: 'yuri:speech-settings-changed',
+            directory: 'global',
+            properties: { occurredAt: Date.now() },
+            persist: false,
+          }),
+        ).catch(() => {});
+      },
       defaultModel:
         options.workspaceOptions?.ops?.defaultModel ??
         (async (directory, signal) => {

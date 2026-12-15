@@ -773,4 +773,92 @@ describe('createDesktopPanelMotion', () => {
     expect(motions[2].play).toHaveBeenCalledTimes(1);
     expect(motions[3].play).toHaveBeenCalledTimes(1);
   });
+
+  it('DesktopHorizontalReveal triggers interruptible scoped animateLayout and opacity/translateX transitions', () => {
+    const reduced = { value: false };
+    const { rt, exports, configureNext } = loadDesktopMotion(() => reduced.value);
+    const DesktopHorizontalReveal = exports.DesktopHorizontalReveal as (props: {
+      open: () => boolean;
+      testID?: string;
+      gap?: number;
+      children: unknown;
+    }) => {
+      props: {
+        ref?: (node: { animateLayout: (transition?: unknown) => void } | null) => void;
+        accessibilityElementsHidden?: boolean;
+        style?: Record<string, unknown>;
+      };
+      children: Array<{ props: { style?: Record<string, unknown> } }>;
+    };
+
+    const hovered = rt.signal(false);
+    const unrelatedTick = rt.signal(0);
+    const animateLayout = vi.fn();
+
+    const tree = DesktopHorizontalReveal({
+      open: () => {
+        unrelatedTick();
+        return hovered();
+      },
+      testID: 'reveal-slot',
+      gap: 5,
+      children: '24.0%',
+    });
+
+    tree.props.ref?.({ animateLayout });
+
+    // Initial closed render: zero width, hidden from accessibility, no initial layout animation.
+    expect(animateLayout).not.toHaveBeenCalled();
+    expect(configureNext).not.toHaveBeenCalled();
+    expect(tree.props.accessibilityElementsHidden).toBe(true);
+    expect(tree.props.style).toMatchObject({ width: 0, overflow: 'hidden', pointerEvents: 'none' });
+    expect(tree.children[0].props.style).toMatchObject({
+      flexShrink: 0,
+      paddingLeft: 5,
+      opacity: 0,
+      transform: [{ translateX: -4 }],
+      transitionProperty: 'opacity, transform',
+      transitionDuration: 120,
+      transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    });
+
+    // Unrelated upstream signal invalidations while open stays false must not fire animateLayout.
+    unrelatedTick.set(1);
+    expect(animateLayout).not.toHaveBeenCalled();
+
+    // Hover enter -> expand with bezier curve.
+    hovered.set(true);
+    expect(animateLayout).toHaveBeenCalledTimes(1);
+    expect(animateLayout).toHaveBeenLastCalledWith({
+      type: 'bezier',
+      bezier: [0.22, 1, 0.36, 1],
+      duration: 220,
+    });
+
+    // Mid-flight interruption: hover leave immediately triggers reverse collapse animation.
+    hovered.set(false);
+    expect(animateLayout).toHaveBeenCalledTimes(2);
+    expect(animateLayout).toHaveBeenLastCalledWith({
+      type: 'bezier',
+      bezier: [0.22, 1, 0.36, 1],
+      duration: 160,
+    });
+
+    // Mid-flight re-interruption: hover enter again immediately reverses back to expand.
+    hovered.set(true);
+    expect(animateLayout).toHaveBeenCalledTimes(3);
+    expect(animateLayout).toHaveBeenLastCalledWith({
+      type: 'bezier',
+      bezier: [0.22, 1, 0.36, 1],
+      duration: 220,
+    });
+
+    // Reduced motion commits immediately without scheduling layout animations.
+    reduced.value = true;
+    hovered.set(false);
+    expect(animateLayout).toHaveBeenCalledTimes(3);
+    expect(configureNext).not.toHaveBeenCalled();
+
+    rt.disposeAll();
+  });
 });

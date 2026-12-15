@@ -141,7 +141,7 @@ function StartupBusyLine(props: { text: string; accessibilityLabel: string; colo
 export function StartupConnectionSplash(props: { surface?: Extract<HomeSurfacePhase, { phase: 'splash' }>; connecting?: boolean; onCancel?: () => void }) {
   const p = computed(colors), recovery = () => props.surface?.recovery ?? 'none', label = () => props.surface?.connectingLabel ?? undefined, opacity = createOpacityPulse(() => recovery() === 'none', [1, 0.65, 1], 1800);
   return <View testID="startup-splash" class="flex-1 items-center justify-center" style={{ backgroundColor: p().background, position: 'relative' }}>
-    <View style={{ opacity }}><YuriMark pixelSize={120} testID="startup-splash-logo" /></View>
+    <View style={{ opacity }}><YuriMark builtIn pixelSize={120} testID="startup-splash-logo" /></View>
     <If when={recovery() === 'none' && (!!label() || props.connecting === true)}><View testID="startup-splash-status" style={{ position: 'absolute', left: 0, right: 0, top: '50%', marginTop: 84, paddingHorizontal: 24, alignItems: 'center', gap: 2 }}>
       <If when={!!label()}><Text style={{ color: p()['muted-foreground'], fontSize: 12, textAlign: 'center' }}>{t('mobile.connect.splash.connectingTo')}</Text><StartupBusyLine text={label()!} accessibilityLabel={label()!} color={p().foreground} /></If>
       <If when={!label()}><StartupBusyLine text={t('mobile.connect.connecting').replace(/[.…]+$/, '')} accessibilityLabel={t('mobile.connect.connecting')} color={p().foreground} /></If>

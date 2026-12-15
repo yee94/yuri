@@ -1342,7 +1342,13 @@ function DesktopGuiPluginCatalogProbeHost() {
               catalogSettled = true;
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
               setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
-              setChromeDecorationsCatalog(scope, app.runtimeScope, catalog.chromeDecorations, catalog.pluginThemes);
+              setChromeDecorationsCatalog(
+                scope,
+                app.runtimeScope,
+                catalog.chromeDecorations,
+                catalog.pluginThemes,
+                catalog.pluginBranding,
+              );
               setState({
                 guiPluginPages: catalog.apps,
                 guiPluginShortcuts: catalog.commandShortcuts ?? [],

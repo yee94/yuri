@@ -1,7 +1,7 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { guiPluginResponseHeaders, type GuiPluginCapturedSender, type GuiPluginWireRequest, type GuiPluginWireResponse } from './gui-plugin-transport';
 import { readGuiAppCatalog, type GuiPluginCommandShortcut } from './gui-plugin-preview';
-import type { GuiChromeDecoration } from '../ui/src/lib/gui-plugins/chrome-decorations';
+import type { GuiChromeDecoration, GuiWireBranding } from '../ui/src/lib/gui-plugins/chrome-decorations';
 import type { Theme } from '../ui/src/types/theme';
 
 /** WKScriptMessageHandlerWithReply is injected only into the content main frame.
@@ -74,6 +74,7 @@ export function createGuiPluginChannel(input: { scope: RuntimeScope; port: GuiPl
       commandShortcuts?: readonly GuiPluginCommandShortcut[],
       pluginThemes?: readonly Theme[],
       chromeDecorations?: readonly GuiChromeDecoration[],
+      pluginBranding?: readonly GuiWireBranding[],
     ) =>
       postChecked({
         name: 'catalog',
@@ -84,6 +85,7 @@ export function createGuiPluginChannel(input: { scope: RuntimeScope; port: GuiPl
         ...(commandShortcuts?.length ? { commandShortcuts: [...commandShortcuts] } : {}),
         ...(pluginThemes?.length ? { pluginThemes: [...pluginThemes] } : {}),
         ...(chromeDecorations?.length ? { chromeDecorations: [...chromeDecorations] } : {}),
+        ...(pluginBranding?.length ? { pluginBranding: [...pluginBranding] } : {}),
       }),
     resize: (height: number) => postChecked({ name: 'resize', expectedHost, height }),
     close() { if (closed) return; for (const c of pending.values()) c.abort(); pending.clear(); for (const id of streams) void postCancel(id).catch(() => {}); streams.clear(); closed = true; },

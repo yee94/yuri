@@ -1,4 +1,5 @@
 import type { SettingsBootstrap, SettingsBootstrapPatch } from './settingsBootstrapDto';
+import { isValidSttProvider } from '../lib/voice/speechSettings';
 
 const MAX_STRING_LENGTH = 512;
 const MAX_URL_LENGTH = 4_096;
@@ -68,7 +69,7 @@ const readField = (input: RecordValue, field: SettingsBootstrapField): SettingsB
     case 'messageStreamTransport':
       return readEnum(value, ['auto', 'ws', 'sse']);
     case 'sttProvider':
-      return readEnum(value, ['local', 'openai-compatible', 'volcengine']);
+      return isValidSttProvider(value) ? value : undefined;
     case 'sttServerUrl':
       return readUrl(value);
     case 'sttLanguage':

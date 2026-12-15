@@ -255,7 +255,7 @@ export function DesktopStartupSplash(props: {
       </If>
 
       {/* Electron-aligned centered 120×120 Yuri portrait mark; never shifts when status changes */}
-      <YuriMark pixelSize={120} testID="desktop-startup-splash-logo" />
+      <YuriMark builtIn pixelSize={120} testID="desktop-startup-splash-logo" />
 
       {/* Single-line status caption anchored 24px below the centered 120px mark (60 + 24 = 84px) */}
       <If when={!!props.statusText || (props.actions?.length ?? 0) > 0}>

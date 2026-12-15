@@ -14,7 +14,7 @@ export type NewSessionVoiceDeps = {
   /** Draft surfaces that currently accept dictation. */
   enabled?: () => boolean; canStart: () => boolean; canHold: () => boolean; recording: () => boolean; setRecording: (value: boolean) => void;
   draft: () => string; draftRevision: () => number; attachments: () => unknown; setDraft: (text: string) => void;
-  send: () => void; focus: () => void; failed: () => void;
+  send: () => void; focus: () => void; blur: () => void; failed: () => void;
 };
 
 const draftWithTranscript = (draft: string, transcript: string) => transcript ? `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}${transcript}` : draft;
@@ -55,13 +55,13 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
 
   return {
     cancel: holdToTalk.cancel,
+    inlineVoice: { owner: holdToTalk, visible: state.tapRecording },
     dictation: {
       enabled: () => provider() !== null && (deps.enabled ? deps.enabled() : available()),
       disabled: () => !state.tapRecording() && !canStart(false),
       recording: state.tapRecording,
-      onPress: holdToTalk.toggle,
+      onPress: () => { if (holdToTalk.startInline()) deps.blur(); },
     },
-    text: () => state.tapRecording() ? draftWithTranscript(deps.draft(), holdToTalk.caption().trim()) : deps.draft(),
     readonly: () => state.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
     overlay: <If when={state.holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,

@@ -1,4 +1,4 @@
-import { batch, cleanup, colorScheme, computed, effect, Image, lifecycle, List, Overlay, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ListRef, type Point, type PressEvent, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, colorScheme, computed, effect, Image, keymap, lifecycle, List, Overlay, platform, reduceMotion, Scroll, signal, Text, untracked, View, type KeyBindingOptions, type ListRef, type Point, type PressEvent, type Signal, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, Input, Popover, Tab, Tabs } from 'nsh/base';
 import { isAvailable as isDesktopAvailable, Menu, type MenuItem } from 'nsh/desktop';
 import { iconSpriteData } from '../ui/src/components/icon/sprite';
@@ -16,7 +16,7 @@ import { createLazyComponent } from './lazy-component';
 const LazySidebarAssistantAvatar = createLazyComponent<
   Parameters<typeof import('./assistants-avatar-live').AssistantAvatar>[0]
 >(() => import('./assistants-avatar-live').then(m => m.AssistantAvatar));
-import { showNativeConfirm } from './confirm-dialog';
+import { hasNativeConfirmation, showNativeConfirm } from './confirm-dialog';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import {
@@ -66,16 +66,20 @@ import {
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
+import { hasDesktopEscapeBlocker } from './desktop-abort-escape';
 import {
   DesktopShortcutKbd,
   desktopModHintsVisible,
   desktopSessionSlotKey,
   desktopSessionSlotNumber,
+  desktopShortcutsForWindow,
+  isDesktopTerminalFocused,
   registerDesktopNavigableSessions,
   subscribeDesktopPrimaryModifier,
   subscribeDesktopShortcutCommand,
   type DesktopNavigableSession,
 } from './desktop-shortcuts';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import {
   formatDesktopShortcutDisplay,
   getEffectiveDesktopShortcutCombo,
@@ -109,6 +113,7 @@ import {
   buildRemoteSessionChatTarget,
   createDesktopRemoteSidebarController,
   isRemoteSessionActive,
+  type RemoteSidebarSessionRow,
 } from './desktop-sidebar-remote';
 import {
   buildMixedProjectOrderSettingsPatch,
@@ -125,6 +130,7 @@ import {
   projectUnifiedPinned,
   projectUnifiedProjects,
   remoteSessionEntityKey,
+  remoteSessionLocationIdentity,
   remoteSessionMatchKey,
   selectLocalDirectoriesToPaginate,
   stabilizeUnifiedSidebarRows,
@@ -171,6 +177,7 @@ import {
 } from './session-order';
 import { createDesktopSidebarDrag } from './desktop-sidebar-drag';
 import {
+  canTriggerDesktopSidebarEnterRename,
   collectDesktopSidebarNavigableSessions,
   resolveDesktopSidebarFocusPlan,
   resolveDesktopSidebarSessionReorderTarget,
@@ -1499,7 +1506,11 @@ export function DesktopSidebar(props: {
   onNewRemoteSession?: (draft: RemoteProjectDraftTarget) => void;
 }) {
   const {
+    desktopArmSidebarEnterRename,
     desktopBumpSessionSync,
+    desktopClearPendingComposerFocus,
+    desktopClearSidebarEnterRename,
+    desktopHasOpenModal,
     desktopOpenAddProject,
     desktopOpenMainTab,
     desktopOpenNewSession,
@@ -1514,6 +1525,7 @@ export function DesktopSidebar(props: {
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const desktopWindow = useDesktopWindowState();
+  const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(desktopWindow);
   const desktopVisibleSessionSlots = signal<readonly DesktopNavigableSession[]>([]);
   const attentionStore = () => resolveActiveProjectsAttention();
   const alive = createActive(() => true, false);
@@ -1868,6 +1880,7 @@ export function DesktopSidebar(props: {
     searchQuery,
     onOpenRemoteSession: (target, entry) => handleOpenRemoteSession(target, entry),
     onNewRemoteSession: draft => handleNewRemoteSession(draft),
+    onStartRenameRemoteSession: (entry, row) => beginInlineRename(remoteRenameTarget(entry, row)),
     onHydrateCollapsed: ids => {
       const current = untracked(desktopState.collapsedProjects);
       let changed = false;
@@ -3341,17 +3354,181 @@ export function DesktopSidebar(props: {
     await run(() => work(lane));
   }
 
-  const smartTitleKey = (lane: ScopeLane, sessionID: string) => JSON.stringify([lane.scope?.hostID, lane.scope?.lease, lane.generation, sessionID]);
-  const isSmartTitlePending = (sessionID: string) => {
-    const lane = hostLane.lane();
-    return !!lane && pendingSmartTitles.has(smartTitleKey(lane, sessionID));
+  type DesktopRenameTarget =
+    | Readonly<{ kind: 'local'; entityKey: string; orderId: string; title: string; session: Session }>
+    | Readonly<{
+        kind: 'remote';
+        entityKey: string;
+        orderId: string;
+        title: string;
+        entry: RemoteProjectEntry;
+        row: RemoteSidebarSessionRow;
+      }>;
+
+  const localRenameTarget = (session: Session): DesktopRenameTarget => ({
+    kind: 'local',
+    entityKey: localSessionEntityKey(session.id),
+    orderId: session.id,
+    title: session.title,
+    session,
+  });
+
+  const remoteRenameTarget = (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): DesktopRenameTarget => {
+    const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+    return {
+      kind: 'remote',
+      entityKey: remoteSessionEntityKey(identity),
+      orderId: identity,
+      title: row.title,
+      entry,
+      row,
+    };
   };
 
-  async function commitRename(session: Session) {
-    if (desktopState.renamingSessionId() !== session.id || isSmartTitlePending(session.id)) return;
+  const renameTargetFromUnifiedItem = (item: UnifiedSessionRecord): DesktopRenameTarget =>
+    item.origin.kind === 'local'
+      ? localRenameTarget(item.origin.session)
+      : {
+          kind: 'remote',
+          entityKey: item.entityKey,
+          orderId: item.orderId,
+          title: item.title,
+          entry: item.origin.entry,
+          row: item.origin.row,
+        };
+
+  const smartTitleKey = (lane: ScopeLane, entityKey: string) =>
+    JSON.stringify([lane.scope?.hostID, lane.scope?.lease, lane.generation, entityKey]);
+  const isSmartTitlePending = (entityKey: string) => {
+    const lane = hostLane.lane();
+    return !!lane && pendingSmartTitles.has(smartTitleKey(lane, entityKey));
+  };
+
+  function beginInlineRename(target: DesktopRenameTarget, preferredRowKey?: string | null) {
+    sessionDoubleClick.reset();
+    desktopClearSidebarEnterRename();
+    desktopClearPendingComposerFocus();
+    desktopState.renameDraft.set(target.title);
+    desktopState.renamingSessionId.set(target.entityKey);
+    if (
+      untracked(desktopState.sidebarView) === 'projects' &&
+      untracked(() => pinnedEntityFlags.has(target.entityKey)) &&
+      preferredRowKey !== `pin:${target.orderId}`
+    ) {
+      runScrollRowIntoView(`pin:${target.orderId}`, false);
+    }
+  }
+
+  function findVisibleRenameTarget(entityKey: string): DesktopRenameTarget | null {
+    for (const row of sidebarItems()) {
+      if (row.kind !== 'session-row' && row.kind !== 'task-card') continue;
+      if (row.item.entityKey !== entityKey) continue;
+      const origin = row.item.origin;
+      if (origin.kind === 'local') return localRenameTarget(origin.session);
+      if (origin.online && origin.entry.target) return renameTargetFromUnifiedItem(row.item);
+      return null;
+    }
+    if (desktopState.sidebarView() === 'tasks' && desktopState.settledShelfOpen()) {
+      const settled = settledTaskSessions().find(s => localSessionEntityKey(s.id) === entityKey);
+      if (settled) return localRenameTarget(settled);
+    }
+    return null;
+  }
+
+  const activeChatEntityKey = computed<string | null>(() => {
+    const chat = desktopState.activeChat();
+    if (chat?.kind !== 'session') return null;
+    return chat.remote
+      ? remoteSessionEntityKey(
+          locationSessionKey(
+            { hubId: chat.remote.hubId, hostId: chat.remote.hostId, directory: chat.directory },
+            chat.id,
+          ),
+        )
+      : localSessionEntityKey(chat.id);
+  });
+
+  const canEnterRename = computed(() => {
+    const target = desktopState.sidebarEnterRenameTarget();
+    if (!target) return false;
+    const sessionVisible = findVisibleRenameTarget(target.entityKey) !== null;
+    return canTriggerDesktopSidebarEnterRename({
+      target,
+      alive: alive(),
+      windowFocused: desktopWindow.windowFocused(),
+      lifecycleActive: lifecycle() === 'active',
+      windowAcceptsKeys: desktopWindowAcceptsKeys(),
+      sidebarOpen: desktopState.sidebarOpen(),
+      sidebarView: desktopState.sidebarView(),
+      activeMainTab: desktopState.activeMainTab(),
+      newSessionDraftOpen: desktopState.newSessionDraftOpen(),
+      activeChatEntityKey: activeChatEntityKey(),
+      renamingSessionId: desktopState.renamingSessionId(),
+      sidebarSearchOpen: desktopState.sidebarSearchOpen(),
+      dragging: sidebarDrag.dragging(),
+      newFolderOpen: sidebar.newFolderTarget() !== null,
+      hasOpenModal: desktopHasOpenModal(),
+      sessionSwitcherOpen: desktopState.sessionSwitcherOpen(),
+      servicesMenuOpen: desktopState.servicesMenuOpen(),
+      workStatusOverlayOpen: desktopState.workStatusOverlayOpen(),
+      promptNavigatorPanelOpen: desktopState.promptNavigatorPanelOpen(),
+      setupTourOpen: desktopState.setupTourOpen(),
+      leaderPending: desktopLeaderKey.pending(),
+      shortcutCaptureActive: Boolean(desktopShortcutCaptureActive()),
+      hasNativeConfirmation: hasNativeConfirmation(),
+      hasEscapeBlocker: hasDesktopEscapeBlocker(desktopWindow.windowId),
+      terminalFocused: isDesktopTerminalFocused(desktopWindow.windowId),
+      sessionVisible,
+    });
+  });
+
+  // Immediately disarm Enter-to-rename when focus, window, view, modal, or visibility changes.
+  effect(() => {
+    const target = desktopState.sidebarEnterRenameTarget();
+    if (!target) return;
+    if (!canEnterRename()) {
+      untracked(() => desktopClearSidebarEnterRename());
+    }
+  });
+
+  // Bind Enter only while a freshly single-clicked sidebar local/online-remote session is armed in the focused window.
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    if (!canEnterRename()) return;
+    const options: KeyBindingOptions =
+      desktopWindow.windowId === 'main'
+        ? { when: 'always', overFocused: true }
+        : { when: 'always', overFocused: true, scope: 'window' };
+    cleanup(
+      keymap.bind(
+        'enter',
+        () => {
+          if (!untracked(canEnterRename)) {
+            desktopClearSidebarEnterRename();
+            return;
+          }
+          const armed = untracked(desktopState.sidebarEnterRenameTarget);
+          if (!armed) return;
+          const target = untracked(() => findVisibleRenameTarget(armed.entityKey));
+          desktopClearSidebarEnterRename();
+          if (!target) return;
+          beginInlineRename(target, armed.rowKey);
+        },
+        options,
+      ),
+    );
+  });
+
+  async function commitRename(target: DesktopRenameTarget) {
+    if (desktopState.renamingSessionId() !== target.entityKey || isSmartTitlePending(target.entityKey)) return;
     const nextTitle = desktopState.renameDraft().trim();
     desktopState.renamingSessionId.set(null);
-    if (!nextTitle || nextTitle === session.title) return;
+    if (!nextTitle || nextTitle === target.title) return;
+    if (target.kind === 'remote') {
+      await remoteSidebar.renameSession(target.entry, target.row, nextTitle);
+      return;
+    }
+    const { session } = target;
     await runOnLane(async lane => {
       await lane.request(`/api/session/${encodeURIComponent(session.id)}?${query(session.directory)}`, 'PATCH', {
         title: nextTitle,
@@ -3359,24 +3536,33 @@ export function DesktopSidebar(props: {
       if (!lane.current()) return;
       app.sessions.set(app.sessions().map(s => (s.id === session.id ? { ...s, title: nextTitle } : s)));
       const cur = desktopState.activeChat();
-      if (cur?.kind === 'session' && cur.id === session.id) {
+      if (cur?.kind === 'session' && !cur.remote && cur.id === session.id) {
         desktopState.activeChat.set({ ...cur, title: nextTitle });
       }
     });
   }
 
-  async function smartRename(session: Session) {
-    if (desktopState.renamingSessionId() !== session.id) return;
+  async function smartRename(target: DesktopRenameTarget) {
+    if (desktopState.renamingSessionId() !== target.entityKey) return;
     const lane = hostLane.lane();
     if (!lane?.current()) return;
-    const key = smartTitleKey(lane, session.id);
+    const key = smartTitleKey(lane, target.entityKey);
     if (pendingSmartTitles.peekHas(key)) return;
     pendingSmartTitles.add(key);
     try {
-      await run(async () => {
-        await requestSmartSessionTitle(lane.request, session);
-        if (lane.current() && desktopState.renamingSessionId() === session.id) desktopState.renamingSessionId.set(null);
-      }, { current: lane.current });
+      if (target.kind === 'remote') {
+        const ok = await remoteSidebar.smartRenameSession(target.entry, target.row);
+        if (ok && lane.current() && desktopState.renamingSessionId() === target.entityKey) {
+          desktopState.renamingSessionId.set(null);
+        }
+      } else {
+        await run(async () => {
+          await requestSmartSessionTitle(lane.request, target.session);
+          if (lane.current() && desktopState.renamingSessionId() === target.entityKey) {
+            desktopState.renamingSessionId.set(null);
+          }
+        }, { current: lane.current });
+      }
     } finally {
       pendingSmartTitles.delete(key);
     }
@@ -3584,6 +3770,7 @@ export function DesktopSidebar(props: {
   ) {
     if (options?.rowKey && sidebarDrag.consumeClick(options.rowKey)) {
       sessionDoubleClick.reset();
+      desktopClearSidebarEnterRename();
       return;
     }
     if (options?.markViewed !== false) {
@@ -3595,17 +3782,29 @@ export function DesktopSidebar(props: {
       ? recordDesktopPressDoubleClick(sessionDoubleClick, session.id, event)
       : (sessionDoubleClick.reset(), false);
     if (isDoubleClick && props.onOpenMiniChat && session.directory) {
+      desktopClearSidebarEnterRename();
       props.onOpenMiniChat(session);
       return;
     }
     const clickedScope: DesktopSidebarFocusScope | null = options?.rowKey
-      ? (options.rowKey.startsWith('pin:') ? 'pinned' : 'project')
+      ? options.rowKey.startsWith('pin:')
+        ? 'pinned'
+        : options.rowKey.startsWith('ses:')
+          ? 'project'
+          : null
       : null;
     if (clickedScope) {
       pendingFocusScope = { sessionId: session.id, scope: clickedScope };
     }
     try {
       desktopOpenSession(session);
+      if (!untracked(desktopState.renamingSessionId)) {
+        desktopArmSidebarEnterRename(
+          localSessionEntityKey(session.id),
+          options?.rowKey ?? null,
+          untracked(desktopState.sidebarView),
+        );
+      }
       if (clickedScope) {
         preferredFocusScope = {
           sessionId: session.id,
@@ -3630,6 +3829,7 @@ export function DesktopSidebar(props: {
     options?: { settled?: boolean; taskView?: boolean },
   ) {
     sessionDoubleClick.reset();
+    desktopClearSidebarEnterRename();
     if (!isDesktopAvailable) return;
     const isSettledRow = options?.settled === true;
     const isTaskView = options?.taskView === true || isSettledRow;
@@ -3682,8 +3882,7 @@ export function DesktopSidebar(props: {
         label: t('sessions.sidebar.session.menu.rename'),
         icon: menuIcon('pencil-ai'),
         onSelect: () => {
-          desktopState.renameDraft.set(session.title);
-          desktopState.renamingSessionId.set(session.id);
+          beginInlineRename(localRenameTarget(session));
         },
       },
       {
@@ -3927,8 +4126,8 @@ export function DesktopSidebar(props: {
     transitionDuration: '0ms' as const,
   });
 
-  function DesktopInlineRenameInput(renameProps: { session: () => Session; fullWidth?: boolean }) {
-    const pending = () => isSmartTitlePending(renameProps.session().id);
+  function DesktopInlineRenameInput(renameProps: { target: () => DesktopRenameTarget; fullWidth?: boolean }) {
+    const pending = () => isSmartTitlePending(renameProps.target().entityKey);
     const smartTitleLabel = () => t('sessions.sidebar.session.rename.smartTitle');
     return (
       <View style={{ ...(renameProps.fullWidth ? { width: '100%' } : { flex: 1 }), minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -3937,8 +4136,8 @@ export function DesktopSidebar(props: {
           value={desktopState.renameDraft()}
           onChange={e => desktopState.renameDraft.set(e.value)}
           disabled={pending()}
-          onSubmit={() => { void commitRename(renameProps.session()); }}
-          onBlur={() => { void commitRename(renameProps.session()); }}
+          onSubmit={() => { void commitRename(renameProps.target()); }}
+          onBlur={() => { void commitRename(renameProps.target()); }}
           captureKeys={['escape']}
           onKeyDown={e => {
             if (e.key === 'Escape' && !pending()) {
@@ -3971,7 +4170,7 @@ export function DesktopSidebar(props: {
           tooltip={smartTitleLabel()}
           style={desktopIconButtonStyle('ghost', 'sm')}
           hoverStyle={desktopButtonHoverStyle('ghost')}
-          onPress={() => { void smartRename(renameProps.session()); }}
+          onPress={() => { void smartRename(renameProps.target()); }}
         >
           <If when={pending()} else={<Icon name="pencil-ai" size={16} color={p().foreground} />}>
             <DesktopSpinner size={14} />
@@ -4185,7 +4384,7 @@ export function DesktopSidebar(props: {
     const sessionId = computed(() => rowProps.session().id);
     const [hovered, setHovered] = createRowHover(sessionId);
     const isActive = computed(() => activeEntityFlags.has(localSessionEntityKey(sessionId())));
-    const isRenaming = computed(() => renamingSessionFlags.has(sessionId()));
+    const isRenaming = computed(() => renamingSessionFlags.has(localSessionEntityKey(sessionId())));
     const pinned = computed(() => pinnedEntityFlags.has(localSessionEntityKey(sessionId())));
     const isTitleGenerating = createSessionTitleGeneratingSignal(rowProps.session);
     const slot = computed(() => (desktopModHintsVisible() ? desktopSessionSlotNumber(sessionId(), desktopVisibleSessionSlots()) : null));
@@ -4201,6 +4400,10 @@ export function DesktopSidebar(props: {
         ? p().sidebarInk
         : p().sidebarMutedForeground;
     const timeColor = () => desktopColorWithAlpha(p().sidebarMutedForeground, 0.70);
+    const onSettledPress = (e: PressEvent) => {
+      hoverCard.close();
+      handleSessionRowPress(rowProps.session(), e, { rowKey: `settled:${sessionId()}`, markViewed: false });
+    };
 
     const trigger = () => (
       <View
@@ -4232,7 +4435,7 @@ export function DesktopSidebar(props: {
         }}
         hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
       >
-        <If when={!isRenaming()} else={() => <DesktopInlineRenameInput session={rowProps.session} />}>
+        <If when={!isRenaming()} else={() => <DesktopInlineRenameInput target={() => localRenameTarget(rowProps.session())} />}>
           <View
             style={{
               flex: 1,
@@ -4258,10 +4461,7 @@ export function DesktopSidebar(props: {
                 alignItems: 'center',
                 gap: 6,
               }}
-              onPress={e => {
-                hoverCard.close();
-                handleSessionRowPress(rowProps.session(), e, { markViewed: false });
-              }}
+              onPress={onSettledPress}
             >
               <View style={{ width: 14, height: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
                 <DesktopProjectBadgeIcon project={project} size={14} />
@@ -4429,7 +4629,7 @@ export function DesktopSidebar(props: {
     isBusy: entityKey => busyEntityFlags.has(entityKey),
     isUnread: entityKey => unreadEntityFlags.has(entityKey),
     isPinned: entityKey => pinnedEntityFlags.has(entityKey),
-    isRenaming: item => item.origin.kind === 'local' && renamingSessionFlags.has(item.sessionId),
+    isRenaming: item => renamingSessionFlags.has(item.entityKey),
     slotNumber: item => {
       const key = toUnifiedSessionSlotKey(item);
       return key ? desktopSessionSlotNumber(key, desktopVisibleSessionSlots()) : null;
@@ -4528,6 +4728,7 @@ export function DesktopSidebar(props: {
         return;
       }
       sessionDoubleClick.reset();
+      desktopClearSidebarEnterRename();
       const clickedScope: DesktopSidebarFocusScope | null = options.rowKey
         ? (options.rowKey.startsWith('pin:') ? 'pinned' : 'project')
         : null;
@@ -4536,6 +4737,13 @@ export function DesktopSidebar(props: {
       }
       try {
         remoteSidebar.openSession(origin.entry, origin.row, origin.orderedRows);
+        if (origin.online && origin.entry.target && !untracked(desktopState.renamingSessionId)) {
+          desktopArmSidebarEnterRename(
+            item.entityKey,
+            options.rowKey,
+            untracked(desktopState.sidebarView),
+          );
+        }
         if (clickedScope) {
           preferredFocusScope = {
             sessionId: item.orderId,
@@ -4595,7 +4803,9 @@ export function DesktopSidebar(props: {
     renderProjectIcon: (project, size) => <UnifiedProjectBadge project={project} size={size} fallbackSize={14} />,
     renderSessionProjectBadge: (item, size) => <UnifiedSessionBadge item={item} size={size} />,
     renderHoverProjectBadge: (item, details) => <UnifiedSessionBadge item={item} size={14} details={details} />,
-    renderInlineRename: (session, fullWidth) => <DesktopInlineRenameInput session={session} fullWidth={fullWidth} />,
+    renderInlineRename: (item, fullWidth) => (
+      <DesktopInlineRenameInput target={() => renameTargetFromUnifiedItem(item())} fullWidth={fullWidth} />
+    ),
     renderSlotBadge: (slot, options) => <DesktopSessionSlotBadge slot={slot} {...options} />,
     renderRunElapsed: (startedAt, active) => (
       <DesktopTaskRunElapsed startedAt={startedAt} active={active} color={() => p().info} />
@@ -4632,6 +4842,9 @@ export function DesktopSidebar(props: {
   return (
     <View
       testID="desktop-sidebar"
+      onTouchStartCapture={() => {
+        desktopClearSidebarEnterRename();
+      }}
       onLayout={e => {
         const nextHeight = Math.round(e.bounds.size.height);
         if (nextHeight > 0 && nextHeight !== untracked(sidebar.sidebarHeight)) {
@@ -4645,7 +4858,7 @@ export function DesktopSidebar(props: {
         paddingBottom: 8,
         paddingLeft: 8,
         paddingRight: 10,
-        backgroundColor: p().background,
+        backgroundColor: 'transparent',
       }}
     >
       <View
@@ -4687,6 +4900,7 @@ export function DesktopSidebar(props: {
             <Icon name="search" size={14} color={p().mutedForeground} />
             <Input
               value={desktopState.sidebarSearchQuery()}
+              onFocus={() => desktopClearSidebarEnterRename()}
               onChange={e => desktopState.sidebarSearchQuery.set(e.value)}
               placeholder={t('sessions.sidebar.header.search.placeholder')}
               style={{ flex: 1, fontSize: 12, color: p().foreground }}

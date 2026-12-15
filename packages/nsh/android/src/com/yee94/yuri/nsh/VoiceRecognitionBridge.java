@@ -107,7 +107,8 @@ public final class VoiceRecognitionBridge {
 
     private static Map<String, Object> capabilities() {
         Map<String, Object> value = new LinkedHashMap<>();
-        value.put("providers", List.of("local", "openai-compatible", "volcengine"));
+        value.put("providers", List.of("local", "openai-compatible", "volcengine", "plugin:*"));
+        value.put("pluginProviders", true);
         value.put("maximumSeconds", (long) VoiceRecognitionCore.MAXIMUM_SECONDS);
         value.put("maximumBytes", (long) VoiceRecognitionCore.MAXIMUM_BYTES);
         value.put("streaming", true);

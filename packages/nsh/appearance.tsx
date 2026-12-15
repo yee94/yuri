@@ -15,6 +15,7 @@ import type { TextViewStyles } from 'nsh/base';
 import { nativeLayoutDensity } from './native-density';
 import { sameRuntimeScope } from './runtime-scope';
 import { adoptNativeFontEvent, nativeFontEvent, type NativeFontEvent } from './native-font-projection';
+import { registerBrandThemeScopeReader } from './chrome-decorations-catalog';
 
 const mobileAppearance = { current: signal<AppliedNativeAppearance | null>(null), showReasoningTraces: signal(false), error: signal(''), saving: signal(false) };
 export const nativeAppearance = {
@@ -24,6 +25,13 @@ export const nativeAppearance = {
   get saving() { return this.desktop?.()?.saving ?? mobileAppearance.saving; },
   get showReasoningTraces() { return this.desktop?.()?.showReasoningTraces ?? mobileAppearance.showReasoningTraces; },
 };
+registerBrandThemeScopeReader(dark => {
+  const appearance = nativeAppearance.current();
+  const variant = dark ? 'dark' : 'light';
+  const activeTheme = appearance?.webTheme?.[variant];
+  const themeId = activeTheme?.metadata?.id ?? appearance?.themeIDs?.[variant];
+  return { hostID: appearance?.sourceHost?.hostID, themeId, activeTheme };
+});
 const isDesktopPlatform = (): boolean => {
   try {
     return platform?.desktop === true;

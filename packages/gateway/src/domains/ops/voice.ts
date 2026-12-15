@@ -5,8 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { GatewayRouter } from '../../core/router.ts';
+import type { ConfigLocations } from '../../plugins/config-files.ts';
 import type { DialUpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, json, route, text, type Body } from '../workspace/http.ts';
+import {
+  createAsrPluginRegistry,
+  isPluginSttProviderId,
+  type AsrProviderDescriptor,
+  type YuriAsrProviderDefinition,
+} from './asr-plugins.ts';
 import { createDictationWsHandler } from './dictation-ws.ts';
 
 const execFileAsync = promisify(execFile);
@@ -48,7 +55,10 @@ function normalizePatch(value: unknown): Partial<SpeechSettings> {
       if (input.length > (field === 'asrContext' ? 2000 : 4096) || forbidden.test(input)) throw invalid();
       if (requiredStrings.has(field) && !input.trim()) throw invalid();
     }
-    if (enums[field] && !enums[field].includes(input as string)) throw invalid();
+    if (enums[field]) {
+      const valid = enums[field].includes(input as string) || (field === 'sttProvider' && isPluginSttProviderId(input));
+      if (!valid) throw invalid();
+    }
     const range = ranges[field];
     if (range && !((input as number) >= range[0] && (input as number) <= range[1])) throw invalid();
     patch[field] = typeof input === 'string' ? input.trim() : input;
@@ -160,12 +170,78 @@ export interface VoiceDeps {
   readonly fetchImpl: typeof fetch;
   readonly dial?: DialUpstreamSocket;
   readonly platform?: NodeJS.Platform;
+  readonly home?: string;
+  readonly cwd?: string;
+  readonly configLocations?: () => ConfigLocations;
+  readonly initialAsrPlugins?: ReadonlyArray<{ pluginId: string; definition: YuriAsrProviderDefinition }>;
+  readonly onSpeechSettingsChanged?: () => void;
 }
 
 export function createVoiceService(deps: VoiceDeps) {
   const settings = createSpeechSettingsStore(deps.dataDir);
+  const asrPlugins = createAsrPluginRegistry({
+    dataDir: deps.dataDir,
+    env: deps.env,
+    fetchImpl: deps.fetchImpl,
+    dial: deps.dial,
+    platform: deps.platform,
+    home: deps.home,
+    cwd: deps.cwd,
+    configLocations: deps.configLocations,
+    initialProviders: deps.initialAsrPlugins,
+  });
   const platform = deps.platform ?? process.platform;
   const noStore = { 'Cache-Control': 'no-store' };
+
+  const notifyChanged = () => {
+    try {
+      deps.onSpeechSettingsChanged?.();
+    } catch {
+      // Event broadcast failure must not fail persisted settings writes.
+    }
+  };
+
+  async function buildSttProviders(saved: SpeechSettings): Promise<AsrProviderDescriptor[]> {
+    const builtins: AsrProviderDescriptor[] = [
+      {
+        id: 'volcengine',
+        name: 'Volcengine',
+        source: 'builtin',
+        streaming: true,
+        available: true,
+        configured: Boolean(saved.apiKey),
+      },
+      {
+        id: 'openai-compatible',
+        name: 'OpenAI-compatible',
+        source: 'builtin',
+        streaming: true,
+        available: true,
+        configured: Boolean(saved.sttServerUrl.trim()),
+      },
+      {
+        id: 'local',
+        name: 'Local',
+        source: 'builtin',
+        streaming: true,
+        available: false,
+        configured: false,
+        reason: 'local_unsupported',
+      },
+    ];
+    const plugins = await asrPlugins.listDescriptors();
+    return [...builtins, ...plugins];
+  }
+
+  async function publicSettingsView() {
+    const saved = settings.read();
+    const sttProviders = await buildSttProviders(saved);
+    return {
+      ...settings.publicView(),
+      sttProviders,
+      sttPluginRevision: asrPlugins.getRevision(),
+    };
+  }
 
   const volcengineHeaders = (apiKey: string, resourceId: string) => ({
     'Content-Type': 'application/json',
@@ -261,6 +337,23 @@ export function createVoiceService(deps: VoiceDeps) {
     if (!mime.startsWith('audio/') || !audio.length) throw fail(400, 'validation_error', 'Audio data is required');
     if (audio.length > 20 * 1024 * 1024) throw fail(413, 'payload_too_large', 'Audio exceeds 20 MB');
     const saved = settings.read();
+    if (isPluginSttProviderId(saved.sttProvider)) {
+      try {
+        const result = await asrPlugins.transcribeAudio(saved.sttProvider, {
+          audio,
+          contentType: mime,
+          ...(saved.sttLanguage ? { language: saved.sttLanguage } : {}),
+        });
+        return json({ transcript: result.transcript ?? '' });
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        throw fail(
+          status && status >= 400 && status < 600 ? status : 502,
+          'transcription_failed',
+          error instanceof Error ? error.message : 'ASR plugin transcription failed',
+        );
+      }
+    }
     if (saved.sttProvider === 'volcengine') {
       if (!saved.apiKey) throw fail(400, 'validation_error', 'Volcengine speech API Key is required');
       const response = await deps.fetchImpl(`${VOLCENGINE}/api/v3/auc/bigmodel/recognize/flash`, {
@@ -331,17 +424,177 @@ export function createVoiceService(deps: VoiceDeps) {
 
   function register(router: GatewayRouter) {
     for (const pattern of ['/api/voice/settings', '/api/voice/volcengine']) {
-      router.get(pattern, route(() => json(settings.publicView(), 200, noStore)));
+      router.get(pattern, route(async () => json(await publicSettingsView(), 200, noStore)));
       router.put(pattern, route(async (ctx) => {
         const patch = await body(ctx);
         try {
-          return json(settings.save(patch), 200, noStore);
+          if (typeof patch.sttProvider === 'string' && isPluginSttProviderId(patch.sttProvider)) {
+            await asrPlugins.ensureLoaded();
+            if (!asrPlugins.has(patch.sttProvider)) {
+              throw fail(400, 'validation_error', `ASR plugin provider "${patch.sttProvider}" is not installed`);
+            }
+          }
+          settings.save(patch);
+          notifyChanged();
+          return json(await publicSettingsView(), 200, noStore);
         } catch (error) {
           if (error instanceof TypeError) throw fail(400, 'validation_error', 'Invalid speech settings');
           throw error;
         }
       }));
     }
+
+    router.get('/api/voice/asr-plugins', route(async () => {
+      const saved = settings.read();
+      const providers = await asrPlugins.listDescriptors();
+      const configs = Object.fromEntries(providers.map((p) => [p.id, asrPlugins.getPublicConfig(p.id)]));
+      return json({
+        activeProvider: saved.sttProvider,
+        dictationEnabled: saved.dictationEnabled,
+        platform,
+        providers,
+        configs,
+        loadErrors: asrPlugins.getLoadErrors(),
+        revision: asrPlugins.getRevision(),
+      }, 200, noStore);
+    }));
+
+    router.post('/api/voice/asr-plugins/reload', route(async () => {
+      await asrPlugins.reload();
+      notifyChanged();
+      const saved = settings.read();
+      const providers = await asrPlugins.listDescriptors();
+      return json({
+        activeProvider: saved.sttProvider,
+        dictationEnabled: saved.dictationEnabled,
+        platform,
+        providers,
+        loadErrors: asrPlugins.getLoadErrors(),
+        revision: asrPlugins.getRevision(),
+      }, 200, noStore);
+    }));
+
+    router.get('/api/voice/asr-plugins/:providerId/config', route(async (ctx) => {
+      const providerId = decodeURIComponent(ctx.params.providerId ?? '');
+      const descriptor = await asrPlugins.getDescriptor(providerId);
+      if (!descriptor) throw fail(404, 'not_found', `Unknown ASR plugin provider: ${providerId}`);
+      return json({
+        provider: descriptor,
+        config: asrPlugins.getPublicConfig(providerId),
+        revision: asrPlugins.getRevision(),
+      }, 200, noStore);
+    }));
+
+    router.put('/api/voice/asr-plugins/:providerId/config', route(async (ctx) => {
+      const providerId = decodeURIComponent(ctx.params.providerId ?? '');
+      const patch = await body(ctx);
+      try {
+        const config = await asrPlugins.saveConfig(providerId, patch);
+        notifyChanged();
+        const descriptor = await asrPlugins.getDescriptor(providerId);
+        return json({
+          provider: descriptor,
+          config,
+          revision: asrPlugins.getRevision(),
+        }, 200, noStore);
+      } catch (error) {
+        const status = (error as { status?: number }).status;
+        if (status === 404) throw fail(404, 'not_found', (error as Error).message);
+        if (error instanceof TypeError) throw fail(400, 'validation_error', error.message);
+        throw error;
+      }
+    }));
+
+    // Official GUI-plugin-compatible RPC endpoint (`POST /api/rpc/yuri.asr/:method`),
+    // allowed across Desktop, iOS, Android, and Web GUI plugin WebViews without widening allowlists.
+    // Follows @opencode/protocol RpcGroup wire envelope: request `{ input }`, response `{ output }`.
+    router.post('/api/rpc/yuri.asr/:method', route(async (ctx) => {
+      const method = ctx.params.method ?? '';
+      const raw = await body(ctx).catch(() => ({} as Body));
+      const input: Body = (raw && typeof raw === 'object' && 'input' in raw && raw.input && typeof raw.input === 'object')
+        ? (raw.input as Body)
+        : raw;
+      const rpcOk = (output: unknown) => json({ output }, 200, noStore);
+      if (method === 'list') {
+        const saved = settings.read();
+        const sttProviders = await buildSttProviders(saved);
+        const pluginProviders = sttProviders.filter((p) => p.source === 'plugin');
+        const configs = Object.fromEntries(pluginProviders.map((p) => [p.id, asrPlugins.getPublicConfig(p.id)]));
+        return rpcOk({
+          activeProvider: saved.sttProvider,
+          dictationEnabled: saved.dictationEnabled,
+          platform,
+          providers: sttProviders,
+          configs,
+          loadErrors: asrPlugins.getLoadErrors(),
+          revision: asrPlugins.getRevision(),
+        });
+      }
+      if (method === 'getConfig') {
+        const providerId = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+        const descriptor = await asrPlugins.getDescriptor(providerId);
+        if (!descriptor) throw fail(404, 'not_found', `Unknown ASR plugin provider: ${providerId}`);
+        return rpcOk({ provider: descriptor, config: asrPlugins.getPublicConfig(providerId), revision: asrPlugins.getRevision() });
+      }
+      if (method === 'saveConfig') {
+        const providerId = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+        const patch = input.config && typeof input.config === 'object' ? input.config : {};
+        try {
+          const config = await asrPlugins.saveConfig(providerId, patch);
+          if (input.activate === true) {
+            settings.save({ sttProvider: providerId, dictationEnabled: true });
+          }
+          notifyChanged();
+          const descriptor = await asrPlugins.getDescriptor(providerId);
+          const saved = settings.read();
+          return rpcOk({
+            provider: descriptor,
+            config,
+            activeProvider: saved.sttProvider,
+            dictationEnabled: saved.dictationEnabled,
+            revision: asrPlugins.getRevision(),
+          });
+        } catch (error) {
+          const status = (error as { status?: number }).status;
+          if (status === 404) throw fail(404, 'not_found', (error as Error).message);
+          if (error instanceof TypeError) throw fail(400, 'validation_error', error.message);
+          throw error;
+        }
+      }
+      if (method === 'activate') {
+        const providerId = typeof input.providerId === 'string' ? input.providerId.trim() : '';
+        const enableDictation = input.dictationEnabled === undefined ? true : Boolean(input.dictationEnabled);
+        if (isPluginSttProviderId(providerId)) {
+          await asrPlugins.ensureLoaded();
+          if (!asrPlugins.has(providerId)) {
+            throw fail(404, 'not_found', `ASR plugin provider "${providerId}" is not installed`);
+          }
+        }
+        try {
+          settings.save({ sttProvider: providerId, dictationEnabled: enableDictation });
+          notifyChanged();
+          return rpcOk(await publicSettingsView());
+        } catch (error) {
+          if (error instanceof TypeError) throw fail(400, 'validation_error', 'Invalid ASR provider');
+          throw error;
+        }
+      }
+      if (method === 'reload') {
+        await asrPlugins.reload();
+        notifyChanged();
+        const saved = settings.read();
+        const providers = await buildSttProviders(saved);
+        return rpcOk({
+          activeProvider: saved.sttProvider,
+          dictationEnabled: saved.dictationEnabled,
+          platform,
+          providers,
+          loadErrors: asrPlugins.getLoadErrors(),
+          revision: asrPlugins.getRevision(),
+        });
+      }
+      throw fail(404, 'not_found', `Unknown yuri.asr RPC method: ${method}`);
+    }));
     router.post('/api/voice/token', route(() =>
       deps.env.OPENAI_API_KEY
         ? json({ allowed: true, provider: 'openai', message: 'OpenAI TTS is available' })
@@ -378,9 +631,21 @@ export function createVoiceService(deps: VoiceDeps) {
       const sanitize = input.mode === 'note' ? sanitizeForNote : sanitizeForTTS;
       return json({ summary: sanitize(input.text as string), summarized: false, reason: 'Model-backed summarization is retired' });
     }));
-    router.get('/api/dictation/status', route((ctx) => {
+    router.get('/api/dictation/status', route(async (ctx) => {
       const provider = ctx.query.get('provider') || settings.read().sttProvider;
       const saved = settings.read();
+      if (isPluginSttProviderId(provider)) {
+        const descriptor = await asrPlugins.getDescriptor(provider);
+        return json({
+          provider,
+          available: Boolean(descriptor?.available && descriptor?.configured),
+          models: [],
+          ttsModels: [],
+          ...(descriptor && !descriptor.available ? { reasonCode: descriptor.reason ?? 'asr_plugin_unavailable' } : {}),
+          ...(descriptor && descriptor.available && !descriptor.configured ? { reasonCode: 'stt_not_configured' } : {}),
+          ...(!descriptor ? { reasonCode: 'asr_plugin_not_found' } : {}),
+        });
+      }
       const available =
         provider === 'volcengine' ? Boolean(saved.apiKey) : provider === 'openai-compatible' ? Boolean(saved.sttServerUrl) : false;
       return json({ provider, available, models: [], ttsModels: [], ...(provider === 'local' ? { reasonCode: 'local_unsupported' } : {}) });
@@ -397,8 +662,10 @@ export function createVoiceService(deps: VoiceDeps) {
       normalizeBaseUrl: (url) => normalizeCustomOpenAIBaseURL(url, deps.env, deps.desktop),
       fetchImpl: deps.fetchImpl,
       dial: deps.dial,
+      createPluginSession: (providerId, options) => asrPlugins.createStreamingSession(providerId, options),
+      supportsOpusPassthrough: (providerId) => asrPlugins.supportsOpusFrames(providerId),
     }));
   }
 
-  return { register, settings };
+  return { register, settings, asrPlugins };
 }

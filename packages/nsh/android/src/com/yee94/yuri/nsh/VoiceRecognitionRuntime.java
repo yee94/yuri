@@ -99,6 +99,13 @@ public final class VoiceRecognitionRuntime {
             await(socket.sendText(text), 20);
         }
 
+        public void sendBinary(byte[] bytes) throws VoiceRecognitionFailure {
+            if (bytes.length > 65_536) throw VoiceRecognitionFailure.of("limit");
+            HostLease.Socket socket = raw;
+            if (socket == null) throw VoiceRecognitionFailure.of("transport");
+            await(socket.sendBinary(bytes), 20);
+        }
+
         public void close() {
             HostLease.Socket socket;
             synchronized (this) {

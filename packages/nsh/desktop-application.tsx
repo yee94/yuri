@@ -31,6 +31,7 @@ import {
 import { projectsFrom, record, unwrap, type Connection, type Session } from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { nativeAppearance } from './appearance';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { createDesktopAppearance } from './desktop-appearance';
 import { setWindowColorReader } from './appearance-colors';
 import { assistantChatTarget } from './assistants';
@@ -611,6 +612,7 @@ function YuriDesktopShell(props: {
   const {
     desktopClearNavPreviewChat,
     desktopCloseActiveContextPanelTab,
+    desktopClearSidebarEnterRename,
     desktopCurrentDirectory,
     desktopDismissToast,
     desktopHasOpenModal,
@@ -1365,7 +1367,10 @@ function YuriDesktopShell(props: {
         unbinds.push(
           safeBindDesktopKeymap(
             shortcutComboToNshKeystroke(combo),
-            handler,
+            () => {
+              desktopClearSidebarEnterRename();
+              handler();
+            },
             boundOptions,
           ),
         );
@@ -1728,6 +1733,7 @@ function YuriDesktopShell(props: {
             shortcutComboToNshKeystroke(combo),
             () => {
               clearDesktopModHints();
+              desktopClearSidebarEnterRename();
               if (pendingStepTarget) flushPendingSessionStep();
               if (!untracked(canMoveFocusedSession)) return;
               emitDesktopShortcutCommand(command, props.windowId);
@@ -1753,6 +1759,7 @@ function YuriDesktopShell(props: {
         : { when: 'always', overFocused: true };
       if (!props.isPrimaryWindow) options.scope = 'window';
       cleanup(safeBindDesktopKeymap(key, () => {
+        desktopClearSidebarEnterRename();
         if (isInChatOrNewSession()) desktopLeaderKey.arm();
       }, options));
     }
@@ -2058,6 +2065,10 @@ function YuriDesktopShell(props: {
       {/* Connected 3-Column + Bottom-Dock Electron Desktop Shell */}
       <If when={boot.phase() === 'ready' && isConnected() && !desktopState.firstRunTourActive()}>
         <View style={{ flex: 1, flexDirection: 'row', position: 'relative' }}>
+          <DesktopChromeSlot
+            slot="window.backdrop"
+            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+          />
           <DesktopGuiPluginCatalogProbe />
           {/* Persistent Top-Left Controls overlaying SidebarTopBar / Header */}
           <DesktopTitlebarLeftControls
@@ -2113,7 +2124,15 @@ function YuriDesktopShell(props: {
 
             {/* Primary Stage (Exclusive views OR ChatWorkspace + ContextPanel) */}
             <ResizablePanel minSize={DESKTOP_GEOMETRY.primaryChatMinWidth}>
-              <View style={{ flex: 1, flexDirection: 'column' }}>
+              <View
+                style={{ flex: 1, flexDirection: 'column' }}
+                onTouchStartCapture={() => {
+                  desktopClearSidebarEnterRename();
+                }}
+                onPressDown={() => {
+                  desktopClearSidebarEnterRename();
+                }}
+              >
                 {/* Auth Expired / Relay Re-authorization Recovery Banner */}
                 <If when={needsReauth()}>
                   <View
@@ -2416,7 +2435,13 @@ function YuriDesktopShell(props: {
                         accessibilityElementsHidden={!workbenchPanel.open()}
                         style={workbenchPanel.slotStyle()}
                       >
-                        <View style={workbenchPanel.contentStyle()}>
+                        <View style={{ ...workbenchPanel.contentStyle(), position: 'relative' }}>
+                          <DesktopChromeSlot
+                            slot="panel.backdrop"
+                            active={() => workbenchPanel.open()}
+                            quiet
+                            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+                          />
                           <If when={shell.workbenchMounted()}>
                             <LazyDesktopWorkbench />
                           </If>

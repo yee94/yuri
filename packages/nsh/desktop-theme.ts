@@ -692,9 +692,10 @@ function resolveActiveChromeRim(kind: 'composerRim' | 'sidebarRim') {
   const appearance = nativeAppearance.current();
   const dark = desktopScheme() === 'dark';
   const variant = dark ? 'dark' : 'light';
-  const themeId = appearance?.webTheme?.[variant]?.metadata?.id ?? appearance?.themeIDs?.[variant];
+  const activeTheme = appearance?.webTheme?.[variant];
+  const themeId = activeTheme?.metadata?.id ?? appearance?.themeIDs?.[variant];
   const hostID = appearance?.sourceHost?.hostID;
-  return activeChromeRim(hostID, themeId, kind);
+  return activeChromeRim(hostID, themeId, kind, activeTheme);
 }
 
 /**

@@ -27,7 +27,7 @@ const VOLCENGINE_WS_HOST: &str = "openspeech.bytedance.com";
 const VOLCENGINE_TTS_WS_PATH: &str = "/api/v3/tts/bidirection";
 const VOLCENGINE_ASR_WS_PATH: &str = "/api/v3/sauc/bigmodel_async";
 
-const ASR_AUTHORITY_KEYS: [&str; 9] = [
+const ASR_AUTHORITY_KEYS: [&str; 10] = [
     "sttProvider",
     "configured",
     "sttApiKeyConfigured",
@@ -37,7 +37,30 @@ const ASR_AUTHORITY_KEYS: [&str; 9] = [
     "sttLanguage",
     "asrResourceId",
     "asrContext",
+    "sttPluginRevision",
 ];
+
+pub(crate) fn is_plugin_asr_provider(provider: &str) -> bool {
+    let Some(rest) = provider.strip_prefix("plugin:") else {
+        return false;
+    };
+    if rest.is_empty() || rest.len() > 121 {
+        return false;
+    }
+    let mut bytes = rest.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !matches!(first, b'a'..=b'z' | b'0'..=b'9') {
+        return false;
+    }
+    bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn is_allowed_asr_provider(provider: &str) -> bool {
+    matches!(provider, "local" | "openai-compatible" | "volcengine")
+        || is_plugin_asr_provider(provider)
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct VolcengineSpeechTicket {
@@ -681,7 +704,7 @@ pub(crate) fn parse_asr_settings_authority(
     let provider = obj
         .get("sttProvider")
         .and_then(Value::as_str)
-        .filter(|p| matches!(*p, "local" | "openai-compatible" | "volcengine"))
+        .filter(|p| is_allowed_asr_provider(p))
         .ok_or_else(|| "invalid_voice_settings".to_owned())?;
     if let Some(expected) = expected_provider
         && provider != expected
@@ -700,6 +723,18 @@ pub(crate) fn parse_asr_settings_authority(
             .is_empty()
     {
         return Err("voice_recognition_unavailable".to_owned());
+    }
+    if is_plugin_asr_provider(provider)
+        && let Some(providers) = obj.get("sttProviders").and_then(Value::as_array)
+        && let Some(meta) = providers.iter().find(|entry| {
+            entry.get("id").and_then(Value::as_str) == Some(provider)
+        })
+    {
+        let available = meta.get("available").and_then(Value::as_bool).unwrap_or(true);
+        let configured = meta.get("configured").and_then(Value::as_bool).unwrap_or(true);
+        if !available || !configured {
+            return Err("voice_recognition_unavailable".to_owned());
+        }
     }
     let mut snapshot = serde_json::Map::new();
     for key in ASR_AUTHORITY_KEYS {
@@ -858,6 +893,54 @@ mod tests {
             )
             .unwrap_err(),
             "settingsChanged"
+        );
+    }
+
+    #[test]
+    fn validates_plugin_asr_providers_and_tracks_plugin_revision() {
+        assert!(is_plugin_asr_provider("plugin:opencode-plugin-asr:wetype"));
+        assert!(is_plugin_asr_provider("plugin:opencode-plugin-asr:doubao"));
+        assert!(!is_plugin_asr_provider("plugin:"));
+        assert!(!is_plugin_asr_provider("plugin:BadUpper"));
+        assert!(!is_plugin_asr_provider("plugin:bad space"));
+
+        let (prov, snap) = parse_asr_settings_authority(
+            &json!({
+                "sttProvider": "plugin:opencode-plugin-asr:wetype",
+                "sttPluginRevision": "rev-abc123",
+                "sttProviders": [
+                    {
+                        "id": "plugin:opencode-plugin-asr:wetype",
+                        "available": true,
+                        "configured": true
+                    }
+                ]
+            }),
+            Some("plugin:opencode-plugin-asr:wetype"),
+        )
+        .unwrap();
+        assert_eq!(prov, "plugin:opencode-plugin-asr:wetype");
+        assert_eq!(
+            snap.get("sttPluginRevision").and_then(Value::as_str),
+            Some("rev-abc123")
+        );
+
+        assert_eq!(
+            parse_asr_settings_authority(
+                &json!({
+                    "sttProvider": "plugin:opencode-plugin-asr:doubao",
+                    "sttProviders": [
+                        {
+                            "id": "plugin:opencode-plugin-asr:doubao",
+                            "available": true,
+                            "configured": false
+                        }
+                    ]
+                }),
+                Some("plugin:opencode-plugin-asr:doubao"),
+            )
+            .unwrap_err(),
+            "voice_recognition_unavailable"
         );
     }
 }

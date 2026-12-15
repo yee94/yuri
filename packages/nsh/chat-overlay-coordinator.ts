@@ -120,7 +120,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
 
   // Authoritative single-source-of-truth derived gates
   /** Keep the editor visible while the keyboard, resize gesture or editor tools own it. */
-  const composerPinned = () => resizedComposer() || deps.editorFocused() || (keyboardFrame().height > 0 && !deps.keyboardElsewhere?.()) || tapRecording() || !!modelPicker();
+  const composerPinned = () => resizedComposer() || deps.editorFocused() || (keyboardFrame().height > 0 && !deps.keyboardElsewhere?.()) || !!modelPicker();
   /** Authoritative gate for the horizontal session-switcher swipe gesture. */
   const sheetSwipeAllowed = (extra?: boolean | (() => boolean)) => (extra === undefined ? true : typeof extra === 'function' ? extra() : extra) && deps.active() && lifecycle() === 'active' && !searchOpen() && !deps.selectedQuote() && !resizedComposer() && !deps.editorFocused() && !keyboardFrame().height && !attaching() && !recording() && !tapRecording() && !voiceOverlayVisible() && !mcpPanel() && !goalPanel() && !modelPicker() && !timelineOpen() && sessionInfo() === 'closed' && !changesSource() && !sessionResource() && !statusPopovers.opened() && !btw()?.state().open;
   /** Suppress live stream haptics while a modal obscures the transcript. */

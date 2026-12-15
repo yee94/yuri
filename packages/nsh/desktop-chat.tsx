@@ -651,6 +651,7 @@ export function DesktopChat(props: DesktopChatProps) {
     desktopBumpRemoteCatalogSync,
     desktopClearPendingComposerFocus,
     desktopClearPendingFocusMessage,
+    desktopClearSidebarEnterRename,
     desktopHasOpenModal,
     desktopOpenBrowserTab,
     desktopOpenContextTab,
@@ -1309,6 +1310,7 @@ export function DesktopChat(props: DesktopChatProps) {
     (submittedComposer()?.revision ?? sendDispatch()?.draftRevision) === chat.draftRevision();
   const displayedDraft = () => (displayingSubmittedDraft() ? '' : chat.draft());
   const setComposerText = (value: string) => {
+    if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
     const replaces = displayingSubmittedDraft();
     batch(() => {
       submittedComposer.set(null);
@@ -1754,11 +1756,13 @@ export function DesktopChat(props: DesktopChatProps) {
     messageFocus.cancel();
   });
 
+  const hasComposerContent = () => !!displayedDraft().trim() || !!displayedAttachments().length || (!composer.isShellMode() && !!displayedQuotes().length);
   const dictation = createDesktopDictation({
     getText: () => displayedDraft(),
     setText: next => setComposerText(next),
     scope: () => lane.lane()?.scope,
     disabled: () => readOnlyPrompt(),
+    preferPrimaryAction: () => !composer.isShellMode() && !chat.busy() && !chat.sending() && !hasComposerContent(),
     hasSelection: () => composerSelectionNonEmpty,
     getInputBoxRef: () => composerInputBoxRef,
     // MiniChat is its own window: main-window dialogs never cover it.
@@ -2722,10 +2726,12 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   let restoreComposerFocusAfterPicker = false;
+  let expectingAutoComposerFocus = false;
   function focusComposerNow() {
     if (!mounted() || assistantSurface() || !chat.active() || !viewActive() || readOnlyPrompt()) return;
     if (!props.miniChat) {
       if (desktopState.activeMainTab() !== 'chat' || !isMainChatPaneVisible()) return;
+      if (desktopState.renamingSessionId()) return;
       if (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen()) return;
     }
     if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen)) return;
@@ -2741,13 +2747,15 @@ export function DesktopChat(props: DesktopChatProps) {
       } else {
         if (desktopState.activeMainTab() !== 'chat' || !isMainChatPaneVisible()) return;
       }
+      if (desktopState.renamingSessionId()) return;
       if (desktopHasOpenModal() || desktopState.setupTourOpen() || desktopState.sessionSwitcherOpen()) return;
     }
     if (untracked(ui.pickerOpen) !== null || untracked(ui.goalPanelOpen)) return;
     const input = composerInputRef;
     if (!input) return;
-    input.focus();
     const len = untracked(displayedDraft).length;
+    expectingAutoComposerFocus = !untracked(composer.inputFocused);
+    input.focus();
     if (len > 0) input.setSelection?.(len, len);
   }
 
@@ -2778,6 +2786,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!tabMatches || !active || !visible) return;
     if (
       readOnly ||
+      desktopState.renamingSessionId() ||
       desktopHasOpenModal() ||
       desktopState.setupTourOpen() ||
       desktopState.sessionSwitcherOpen() ||
@@ -2796,6 +2805,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
 
   function openPicker(kind: 'model' | 'agent') {
+    if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
     restoreComposerFocusAfterPicker = false;
     setUi('pickerOpen', kind);
     if (
@@ -2838,10 +2848,13 @@ export function DesktopChat(props: DesktopChatProps) {
         if (!props.miniChat && desktopState.activeMainTab() !== (isAssistant ? 'assistant' : 'chat')) return;
 
         if (cmd === 'focus-input') {
+          expectingAutoComposerFocus = false;
+          if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
           if (!readOnlyPrompt()) composerInputRef?.focus();
           return;
         }
         if (cmd === 'toggle-dictation') {
+          if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
           if (!readOnlyPrompt() && asrSupported()) dictation.toggle();
           return;
         }
@@ -3023,12 +3036,23 @@ export function DesktopChat(props: DesktopChatProps) {
     ));
   }
 
+  effect(() => {
+    if (props.miniChat || contextPanel() || !chat.active() || !viewActive()) return;
+    if (
+      (!assistantSurface() && (composer.activePopup() !== null || composer.composing() || composer.isShellMode())) ||
+      ui.pickerOpen() !== null ||
+      ui.goalPanelOpen() ||
+      statusPopovers.opened() !== null ||
+      dictation.active()
+    ) {
+      untracked(() => desktopClearSidebarEnterRename(effectiveWindowId));
+    }
+  });
+
   const canSendNow = computed(
     () =>
       !readOnlyPrompt() &&
-      (displayedDraft().trim().length > 0 ||
-        displayedAttachments().length > 0 ||
-        (!composer.isShellMode() && displayedQuotes().length > 0)) &&
+      hasComposerContent() &&
       !chat.sending(),
   );
 
@@ -4396,7 +4420,12 @@ export function DesktopChat(props: DesktopChatProps) {
                             </If>
                           </SessionReplyMotionTail>
                         </If>
-                        <View style={{ paddingTop: 8 }}>
+                        <View
+                          style={{ paddingTop: 8 }}
+                          onFocusIn={() => {
+                            if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
+                          }}
+                        >
                           <BlockingRequests
                             chat={chat}
                             delegation={session && !remote}
@@ -5282,6 +5311,11 @@ export function DesktopChat(props: DesktopChatProps) {
                     ...desktopDictationRingStyle(dictation.active()),
                   }}
                 >
+                  <DesktopChromeSlot
+                    slot="composer.backdrop"
+                    active={viewActive}
+                    containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: DESKTOP_GEOMETRY.composerRadius, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+                  />
                   <If when={displayedAttachments().length > 0}>
                     <View
                       ref={v => { composerAttachmentStrip = v; }}
@@ -5340,7 +5374,11 @@ export function DesktopChat(props: DesktopChatProps) {
                         sessionEditorHeight = bounds.size.height;
                       }
                     }}
-                    onPressDown={dictation.onInputPressDown}
+                    onPressDown={e => {
+                      expectingAutoComposerFocus = false;
+                      if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
+                      dictation.onInputPressDown(e);
+                    }}
                     onMouseMove={dictation.onInputMouseMove}
                     onPressUp={dictation.onInputPressUp}
                     onMouseUp={dictation.onInputPressUp}
@@ -5381,10 +5419,29 @@ export function DesktopChat(props: DesktopChatProps) {
                       caret={!dictation.active()}
                       disabled={readOnlyPrompt()}
                       value={displayedDraft()}
-                      selectedRange={composer.selectedRange()}
-                      onFocus={composer.handleFocus}
-                      onBlur={composer.handleBlur}
+                      selectedRange={dictation.selectedRange() ?? composer.selectedRange()}
+                      onFocus={() => {
+                        if (!props.miniChat && !contextPanel()) {
+                          if (expectingAutoComposerFocus) {
+                            expectingAutoComposerFocus = false;
+                          } else {
+                            desktopClearSidebarEnterRename(effectiveWindowId);
+                          }
+                        }
+                        composer.handleFocus();
+                      }}
+                      onBlur={() => {
+                        expectingAutoComposerFocus = false;
+                        composer.handleBlur();
+                      }}
                       onKeyPress={e => {
+                        if (!props.miniChat && !contextPanel()) {
+                          const mods = (e as { modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean } }).modifiers;
+                          const k = e.key?.toLowerCase();
+                          const isPlainEnter =
+                            k === 'enter' && !mods?.platform && !mods?.control && !mods?.alt && !mods?.shift;
+                          if (!isPlainEnter) desktopClearSidebarEnterRename(effectiveWindowId);
+                        }
                         dictation.cancelPendingInputHold();
                         const mods = (e as { modifiers?: { platform?: boolean; control?: boolean; alt?: boolean } }).modifiers;
                         const k = e.key?.toLowerCase();
@@ -5395,6 +5452,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         composer.handleKeyPress(e);
                       }}
                       onChange={e => {
+                        if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
                         dictation.cancelPendingInputHold();
                         composer.handleChange(e.value);
                       }}
@@ -5405,9 +5463,17 @@ export function DesktopChat(props: DesktopChatProps) {
                       }}
                       pasteBehavior="report"
                       pasteMaxSize={DESKTOP_PASTE_MAX_BYTES}
-                      onPaste={e => { void handlePasteAttachment(e); }}
+                      onPaste={e => {
+                        if (!props.miniChat && !contextPanel()) desktopClearSidebarEnterRename(effectiveWindowId);
+                        void handlePasteAttachment(e);
+                      }}
                       onCaretMove={dictation.onCaretMove}
-                      onCompositionChange={composer.handleCompositionChange}
+                      onCompositionChange={e => {
+                        if (e.composing && !props.miniChat && !contextPanel()) {
+                          desktopClearSidebarEnterRename(effectiveWindowId);
+                        }
+                        composer.handleCompositionChange(e);
+                      }}
                       onSubmit={() => {
                         if (dictation.active()) {
                           void dictation.finish({ restoreFocus: true });
@@ -5477,7 +5543,7 @@ export function DesktopChat(props: DesktopChatProps) {
                           <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={displayedDraft().length} />
                         </View>
                       </If>
-                      <If when={asrSupported()}>
+                      <If when={asrSupported() && !dictation.primaryAction()}>
                         <DesktopDictationButton
                           testID="desktop-composer-dictation"
                           dictation={dictation}
@@ -5486,7 +5552,7 @@ export function DesktopChat(props: DesktopChatProps) {
                       </If>
                     </View>
 
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0, opacity: dictation.active() ? 0.4 : 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
                       <If when={session}>
                         <DesktopPickerPopover
                           kind="agent"
@@ -5509,6 +5575,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                 justifyContent: 'center',
                                 flexShrink: 0,
                                 backgroundColor: ui.pickerOpen() === 'agent' ? p().selection : 'transparent',
+                                opacity: dictation.active() ? 0.4 : 1,
                                 ...DESKTOP_BTN_TRANSITION,
                               }}
                               hoverStyle={{ backgroundColor: p().hover }}
@@ -5545,6 +5612,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                 flexShrink: 1,
                                 minWidth: 0,
                                 backgroundColor: ui.pickerOpen() === 'model' ? p().selection : 'transparent',
+                                opacity: dictation.active() ? 0.4 : 1,
                                 ...DESKTOP_BTN_TRANSITION,
                               }}
                               hoverStyle={{ backgroundColor: p().hover }}
@@ -5586,7 +5654,7 @@ export function DesktopChat(props: DesktopChatProps) {
                         />
                       </If>
 
-                      <If
+                      <If when={asrSupported() && dictation.primaryAction()} else={<View style={{ opacity: dictation.active() ? 0.4 : 1 }}><If
                         when={chat.busy()}
                         else={() => (
                           <DesktopComposerSendButton
@@ -5597,6 +5665,8 @@ export function DesktopChat(props: DesktopChatProps) {
                         )}
                       >
                         <DesktopComposerStopButton size={28} />
+                      </If></View>}>
+                        <DesktopDictationButton testID="desktop-composer-send-dictation" primarySize={28} dictation={dictation} disabled={readOnlyPrompt()} />
                       </If>
                     </View>
                   </View>
@@ -5849,7 +5919,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   dimmed={dictation.active()}
                   onPress={() => { void handlePickAttachment(); }}
                 />
-                <If when={asrSupported()}>
+                <If when={asrSupported() && !dictation.primaryAction()}>
                   <DesktopDictationButton
                     testID="desktop-assistant-dictation"
                     variant="inline"
@@ -5897,6 +5967,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   caret={!dictation.active()}
                   disabled={readOnlyPrompt()}
                   value={displayedDraft()}
+                  selectedRange={dictation.selectedRange()}
                   onFocus={() => assistantInputFocused.set(true)}
                   onBlur={() => assistantInputFocused.set(false)}
                   onKeyPress={() => dictation.cancelPendingInputHold()}
@@ -5942,13 +6013,15 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={5} lineHeight={20} />
               </View>
 
-              <DesktopComposerSendButton
+              <If when={asrSupported() && dictation.primaryAction()} else={<DesktopComposerSendButton
                 size={30}
                 label={t('assistants.contact.send')}
                 emptyBg={() => p().muted}
                 dimWhenDisabled
                 marginBottom={1}
-              />
+              />}>
+                <View style={{ marginBottom: 1 }}><DesktopDictationButton testID="desktop-assistant-send-dictation" primarySize={30} dictation={dictation} disabled={readOnlyPrompt()} /></View>
+              </If>
             </View>
             </View>
           </If>

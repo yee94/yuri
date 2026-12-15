@@ -515,7 +515,7 @@ describe('/api/gui-network/ws', () => {
       if (typeof ev.data === 'string') messages.push(JSON.parse(ev.data) as Record<string, unknown>);
     });
     await new Promise<void>((resolve) => ws.addEventListener('open', () => resolve(), { once: true }));
-    await vi.waitFor(() => expect(messages).toContainEqual({ type: 'ready' }));
+    await vi.waitFor(() => expect(messages).toContainEqual(expect.objectContaining({ type: 'ready' })));
 
     ws.send(JSON.stringify({ type: 'ping' }));
     await vi.waitFor(() => expect(messages).toContainEqual({ type: 'pong' }));

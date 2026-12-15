@@ -1030,11 +1030,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
                 if let io = self.recognitionIO { return try await io.socket(request, connection.relay, token) }
                 if let relay = connection.relay {
                     let socket = try await self.tunnel(for: relay).openWebSocket(path: "/api/dictation/ws", urlToken: token!, timeout: 20)
-                    return VoiceRecognitionSocket(receive: { try Self.recognitionMessage(try await socket.receive()) }, send: socket.send, close: { Task { await socket.close() } })
+                    return VoiceRecognitionSocket(receive: { try Self.recognitionMessage(try await socket.receive()) }, send: socket.send, sendBinary: socket.sendBinary, close: { Task { await socket.close() } })
                 }
                 let socket = DesktopDirectConnection(request: request, incomingLimit: VoiceRecognitionWire.messageLimit, outgoingLimit: VoiceRecognitionWire.sendLimit)
                 try await socket.open()
-                return VoiceRecognitionSocket(receive: { try Self.recognitionMessage(try await socket.receive()) }, send: { try await socket.send($0) }, close: { socket.close() })
+                return VoiceRecognitionSocket(receive: { try Self.recognitionMessage(try await socket.receive()) }, send: { try await socket.send($0) }, sendBinary: { try await socket.send(.data($0)) }, close: { socket.close() })
             }
         }, isCurrent: current, openVolcengine: { [weak self] in
             guard let self, current() else { throw CancellationError() }

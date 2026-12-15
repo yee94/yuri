@@ -231,15 +231,17 @@ describe('desktop-illustrations artwork rendering', () => {
     const idleSvg = decodeSvgDataUri(
       mod.buildDesktopDictationRingArtworkUri({ stroke: '#F0F0F0', accent: '#2E7CF6', recording: false }),
     );
-    expect(idleSvg).toContain('viewBox="0 0 144 144"');
-    expect(idleSvg).toContain('stroke="#F0F0F0" stroke-width="0.75" stroke-dasharray="24 161.35"');
-    expect(idleSvg).toContain('opacity="0.18"');
+    expect(idleSvg).toContain('viewBox="0 0 280 160"');
+    expect(idleSvg).toContain('id="micGlow"');
+    expect(idleSvg).toContain('stop-color="#2E7CF6" stop-opacity="0.16"');
+    expect(idleSvg).toContain('stroke="url(#arcTop)"');
 
     const recordingSvg = decodeSvgDataUri(
       mod.buildDesktopDictationRingArtworkUri({ stroke: '#F0F0F0', accent: '#2E7CF6', recording: true }),
     );
-    expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-width="0.75" stroke-dasharray="24 161.35"');
-    expect(recordingSvg).toContain('opacity="0.5"');
+    expect(recordingSvg).toContain('stop-color="#2E7CF6" stop-opacity="0.32"');
+    expect(recordingSvg).toContain('stop-opacity="0.88"');
+    expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-opacity="0.28"');
   });
 
   it('renders DesktopConnectingState SVG artwork, staggered pulse beads, reduced-motion fallback, and startup connecting ring', () => {
