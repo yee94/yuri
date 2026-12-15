@@ -1,16 +1,16 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.4-beta.9",
+  "version": "0.4.4-beta.10",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.9/Yuri-0.4.4-beta.9-mac-arm64.tar.gz",
-      "sha256": "e34b7a1367f8a46dcea06403475af2cad3829d2051c803fee8c371fb37e98e24",
-      "size": 70990202
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.10/Yuri-0.4.4-beta.10-mac-arm64.tar.gz",
+      "sha256": "7f0e7eb1a5c23b5aa25fadc363108e4c35a71b37f6eb67cd9679983bd45dda66",
+      "size": 71015709
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.9/Yuri-0.4.4-beta.9-win-x64.zip",
-      "sha256": "5147571ec965a54d5d1362706cd8b204bfd52d52a4335b0325e2583d0109eb3b",
-      "size": 94542463
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.10/Yuri-0.4.4-beta.10-win-x64.zip",
+      "sha256": "6955e8541bc56094e31bcd3f7c2283d5788a691e00d7473f64297e01f2fd0fd9",
+      "size": 94561796
     }
   }
 }
