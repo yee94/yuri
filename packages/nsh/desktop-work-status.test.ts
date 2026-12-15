@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, test } from 'vitest';
+import { summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
 import { summarizeWorkStatusTasks, type NativeTask } from './chat-tasks-model';
+import type { DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
@@ -12,7 +14,11 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 function renderWorkStatus(options: {
   sessionId?: string;
-  gitResponse: Record<string, unknown> | Error;
+  directory?: string;
+  project?: { id?: string; path: string; name?: string; paths?: string[] } | null;
+  workspaceDirectories?: readonly string[];
+  sharedGitStatus?: () => DesktopWorkspaceGitStatus | null;
+  gitResponse: Record<string, unknown> | Error | ((directory: string) => Record<string, unknown> | Error);
   busy?: boolean;
   active?: boolean;
   fits?: boolean;
@@ -85,8 +91,10 @@ function renderWorkStatus(options: {
   const request = async (requestPath: string) => {
     requests.push(requestPath);
     if (requestPath.startsWith('/api/git/status?')) {
-      if (options.gitResponse instanceof Error) throw options.gitResponse;
-      return options.gitResponse;
+      const dir = new URL(requestPath, 'http://localhost').searchParams.get('directory') ?? '';
+      const resolved = typeof options.gitResponse === 'function' ? options.gitResponse(dir) : options.gitResponse;
+      if (resolved instanceof Error) throw resolved;
+      return resolved;
     }
     if (requestPath.startsWith('/api/git/worktrees?')) return [];
     if (requestPath.startsWith('/api/session?')) return [];
@@ -193,6 +201,9 @@ function renderWorkStatus(options: {
       windowSize: () => ({ width: 1440, height: 900 }),
     },
     'nsh/base': { Button: 'Button' },
+    '../ui/src/components/chat/changedFiles': {
+      summarizeGitChangedFiles,
+    },
     '../ui/src/components/chat/work-status/workStatusSubagents': {
       mergeWorkStatusSubagents: () => subagents(),
     },
@@ -200,6 +211,12 @@ function renderWorkStatus(options: {
       normalizeDirectoryKey: (p: string) => p.replace(/\/+$/, ''),
     },
     './chat-background-work': { messageWork: () => ({ tasks: [], blockingShells: [] }) },
+    './chat-changes-owner': {
+      workspaceChangesDirectories: (directory: string, members?: readonly string[]) => {
+        const dirs = [...new Set(members?.map(p => p.replace(/\/+$/, '')).filter(Boolean))];
+        return dirs.length > 1 ? dirs : [directory];
+      },
+    },
     './chat-identity': {
       NativeAgentAvatar: 'NativeAgentAvatar',
       NativeAgentAvatarStack: avatarExports.NativeAgentAvatarStack,
@@ -335,13 +352,16 @@ function renderWorkStatus(options: {
         target: {
           kind: 'session',
           id: options.sessionId ?? 'ses_1',
-          directory: '/workspace/yuri',
+          directory: options.directory ?? '/workspace/yuri',
           title: 'Test',
           ...(options.remote ? { remote: { hostId: 'remote-1' } } : {}),
         },
         messages,
         busy,
         active,
+        ...(options.project !== undefined ? { project: options.project } : {}),
+        ...(options.workspaceDirectories !== undefined ? { workspaceDirectories: options.workspaceDirectories } : {}),
+        ...(options.sharedGitStatus !== undefined ? { sharedGitStatus: options.sharedGitStatus } : {}),
       }),
     );
   };
@@ -881,6 +901,153 @@ describe('DesktopWorkStatusPanel git diff stats parity', () => {
       const completeMark = nodes.find(node => node.type === 'NativeTaskCompleteMark');
       expect(completeMark?.props).toMatchObject({ size: 14, color: '#74b6a5', foregroundColor: '#000000' });
       expect(nodes.some(node => node.type === 'NativeTaskProgress')).toBe(false);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test('aggregates multi-repo workspace git changes with summarizeGitChangedFiles parity and preserves partial failure isolation', async () => {
+    const responses: Record<string, Record<string, unknown> | Error> = {
+      '/workspace/repo-a': {
+        isGitRepository: true,
+        current: 'feat/standalone-app',
+        isClean: false,
+        files: [
+          { path: 'src/a.ts', index: ' ', working_dir: 'M' },
+          { path: 'src/b.ts', index: 'M', working_dir: ' ' },
+          { path: 'ignored.log', index: '!', working_dir: '!' },
+        ],
+        diffStats: {
+          'src/a.ts': { insertions: 5000, deletions: 400 },
+          'src/b.ts': { insertions: 994, deletions: 43 },
+          'ignored.log': { insertions: 9999, deletions: 9999 },
+        },
+      },
+      '/workspace/repo-b': {
+        isGitRepository: true,
+        current: 'main',
+        isClean: false,
+        files: [
+          { path: 'pkg/x.ts', index: ' ', working_dir: 'M' },
+          { path: 'pkg/y.ts', index: 'A', working_dir: ' ' },
+        ],
+        diffStats: {
+          'pkg/x.ts': { insertions: 10000, deletions: 500 },
+          'pkg/y.ts': { insertions: 4320, deletions: 68 },
+        },
+      },
+      '/workspace/notes': {
+        isGitRepository: false,
+      },
+    };
+    const f = renderWorkStatus({
+      directory: '/workspace/repo-a',
+      project: { id: 'ws_1', path: '/workspace/repo-a', name: '微信哇', paths: ['/workspace/repo-a', '/workspace/repo-b', '/workspace/notes'] },
+      workspaceDirectories: ['/workspace/repo-a', '/workspace/repo-b', '/workspace/notes'],
+      gitResponse: dir => responses[dir] ?? { isGitRepository: false },
+    });
+    try {
+      f.renderTree();
+      await settle();
+
+      const statusCalls = f.requests.filter(r => r.startsWith('/api/git/status?'));
+      expect(statusCalls).toEqual([
+        '/api/git/status?directory=%2Fworkspace%2Frepo-a',
+        '/api/git/status?directory=%2Fworkspace%2Frepo-b',
+        '/api/git/status?directory=%2Fworkspace%2Fnotes',
+      ]);
+
+      let nodes = f.renderTree();
+      let texts = nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+      expect(texts).toContain('微信哇');
+      expect(texts).toContain('feat/standalone-app');
+      expect(texts).toContain('+20314');
+      expect(texts).toContain('−1011');
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-git-retry')).toBe(false);
+
+      const guiNode = nodes.find(node => node.type === 'DesktopGuiWorkStatus');
+      const guiInput = (guiNode!.props.input as () => { git: Record<string, unknown> })();
+      expect(guiInput.git).toMatchObject({
+        state: 'ready',
+        branch: 'feat/standalone-app',
+        changedFiles: 4,
+        additions: 20314,
+        deletions: 1011,
+      });
+
+      // Single-repo failure keeps its previous snapshot while reflecting sibling updates and exposing retry.
+      responses['/workspace/repo-a'] = {
+        isGitRepository: true,
+        current: 'feat/standalone-app',
+        isClean: false,
+        files: [{ path: 'src/a.ts', index: ' ', working_dir: 'M' }],
+        diffStats: { 'src/a.ts': { insertions: 100, deletions: 10 } },
+      };
+      responses['/workspace/repo-b'] = new Error('repo-b temporarily unavailable');
+      f.bumpGitRevision();
+      await settle();
+
+      nodes = f.renderTree();
+      texts = nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+      expect(texts).toContain('+14420');
+      expect(texts).toContain('−578');
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-git-retry')).toBe(true);
+    } finally {
+      f.dispose();
+    }
+  });
+
+  test('reuses sharedGitStatus from DesktopComposerStatus with zero duplicate /api/git/status requests', async () => {
+    let retried = 0;
+    let currentShared: DesktopWorkspaceGitStatus = {
+      state: 'ready',
+      loading: false,
+      failed: false,
+      branch: 'feat/standalone-app',
+      changed: 110,
+      additions: 20314,
+      deletions: 1011,
+      retry: () => { retried += 1; },
+    };
+    const f = renderWorkStatus({
+      directory: '/workspace/repo-a',
+      workspaceDirectories: ['/workspace/repo-a', '/workspace/repo-b'],
+      sharedGitStatus: () => currentShared,
+      gitResponse: () => {
+        throw new Error('Unexpected duplicate /api/git/status request');
+      },
+    });
+    try {
+      f.renderTree();
+      await settle();
+
+      expect(f.requests.filter(r => r.startsWith('/api/git/status?'))).toEqual([]);
+      expect(f.requests.filter(r => r.startsWith('/api/git/worktrees?'))).toEqual([
+        '/api/git/worktrees?directory=%2Fworkspace%2Frepo-a',
+      ]);
+
+      let nodes = f.renderTree();
+      let texts = nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+      expect(texts).toContain('feat/standalone-app');
+      expect(texts).toContain('+20314');
+      expect(texts).toContain('−1011');
+      expect(nodes.some(node => node.props.testID === 'desktop-work-status-git-retry')).toBe(false);
+
+      // Bumping gitStatusRevision does not trigger duplicate /api/git/status requests.
+      f.bumpGitRevision();
+      await settle();
+      expect(f.requests.filter(r => r.startsWith('/api/git/status?'))).toEqual([]);
+
+      // Failure surfaces the shared retry affordance and delegates directly to shared retry.
+      currentShared = { ...currentShared, failed: true, additions: 20400, deletions: 1020 };
+      nodes = f.renderTree();
+      texts = nodes.filter(node => node.type === 'Text').map(node => node.children.join(''));
+      expect(texts).toContain('+20400');
+      expect(texts).toContain('−1020');
+      const retryBtn = nodes.find(node => node.props.testID === 'desktop-work-status-git-retry');
+      expect(retryBtn).toBeDefined();
+      (retryBtn!.props.onPress as () => void)();
+      expect(retried).toBe(1);
     } finally {
       f.dispose();
     }

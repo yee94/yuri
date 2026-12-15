@@ -1,5 +1,12 @@
 import { expect, test, vi } from 'vitest';
-import { createRemoteProjectActivityTracker, createRemoteProjectCatalog, remoteProjectEntries } from './projects-remote-catalog';
+import {
+  createRemoteProjectActivityTracker,
+  createRemoteProjectCatalog,
+  createRemoteProjectCatalogCache,
+  prewarmRemoteProjectsCatalog,
+  remoteCatalogCacheScope,
+  remoteProjectEntries,
+} from './projects-remote-catalog';
 import { effectiveRemoteOrder, orderScopedSessions, remoteOrderScopeKey } from './session-order';
 
 const host = (id: string, state = 'connected', instanceId: string | undefined = `instance-${id}`) => ({
@@ -478,4 +485,85 @@ test('createRemoteProjectActivityTracker ignores initial remote connection basel
   expect([...tracker.collect('hub-1', [['remote-a', 6_000]])]).toEqual([['remote-a', 6_000]]);
   // Switching Hub resets baselines cleanly.
   expect([...tracker.collect('hub-2', [['remote-a', 9_000]])]).toEqual([]);
+});
+
+test('prewarmRemoteProjectsCatalog + catalog cache seeds same-lease views immediately, persists across restarts, keeps taskRows on temporary unbind, and retires authorization cleanly', async () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: vi.fn(async (k: string) => store.get(k) ?? null),
+    setItem: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+    removeItem: vi.fn(async (k: string) => { store.delete(k); }),
+  };
+  const cache = createRemoteProjectCatalogCache();
+  const scopeKey = remoteCatalogCacheScope({ id: 'hub-conn', authorizationID: 'auth-1' }, false)!;
+  const readCatalog = vi.fn(async () => payload([host('a')], [project('a', 'solo')]));
+  const readLayout = vi.fn(async () => ({ hubProjectLayout: { hubId: 'hub-fixture', order: ['solo', 'local'], collapsed: {} } }));
+  const readSummary = vi.fn(async () => ({
+    hubId: 'hub-fixture',
+    hostId: 'a',
+    stale: false,
+    revision: 5,
+    pinnedSessionIds: ['pin-1'],
+    unread: { revision: 2, sessions: { 's-1': { directory: '/repo', unreadCount: 1, hasError: false, manual: false, revision: 2 } } },
+    directories: [{ directory: '/repo', lastSyncedAt: 100, sessions: [session('s-1', '/repo', 200), session('pin-1', '/repo', 50)] }],
+  }));
+  const readPage = vi.fn(async (_t: unknown, p: string) => p.startsWith('/api/git/worktrees') ? [] : page([]));
+
+  await prewarmRemoteProjectsCatalog({
+    scopeKey,
+    lease: 'lease-1',
+    current: () => true,
+    request: async (p) => p === '/api/hosts' ? readCatalog() : readLayout(),
+    remoteRequest: async (t, p) => p === '/summaries' ? readSummary() : readPage(t, p),
+    storage,
+    cache,
+  });
+
+  // 1. Same-lease mount consumes prewarmed live+fresh snapshot on frame 0 without duplicate HTTP.
+  const cached = cache.peek(scopeKey)!;
+  expect(cached.lease).toBe('lease-1');
+  const readCatalogView = vi.fn(() => readCatalog());
+  const view = createRemoteProjectCatalog(() => {});
+  view.bind({
+    cacheKey: 'lease-1',
+    seed: { snapshot: cached.snapshot, live: true, fresh: true },
+    current: () => true,
+    readCatalog: readCatalogView,
+    readPage,
+    readSummary,
+    readTaskIndex: async () => { throw new Error('aggregated summary already includes directories'); },
+  });
+  expect(readCatalogView).not.toHaveBeenCalled();
+  const [entry] = view.entries();
+  expect(view.layout()?.order).toEqual(['solo', 'local']);
+  expect(view.projectState(entry!.key).online).toBe(true);
+  expect(view.projectState(entry!.key).rows.map(r => r.id)).toEqual(['s-1', 'pin-1']);
+  expect(view.projectState(entry!.key).taskRows.map(r => r.id)).toEqual(['s-1', 'pin-1']);
+
+  // 2. Temporary bind(undefined) (e.g. pushing a Chat and swiping back) retains taskRows!
+  view.bind(undefined);
+  expect(view.projectState(entry!.key).taskRows.map(r => r.id)).toEqual(['s-1', 'pin-1']);
+
+  // 3. Cold restart hydrates compact snapshot from Storage on frame 0 (live: false) before live network settles.
+  await vi.waitFor(() => expect(storage.setItem).toHaveBeenCalled());
+  const coldCache = createRemoteProjectCatalogCache();
+  const hydrated = await coldCache.hydrateFromStorage(scopeKey, storage);
+  expect(hydrated?.lease).toBeNull();
+  const coldView = createRemoteProjectCatalog(() => {});
+  coldView.bind({
+    cacheKey: 'lease-2',
+    seed: { snapshot: hydrated!.snapshot, live: false },
+    current: () => true,
+    readCatalog: () => new Promise(() => {}),
+    readPage,
+  });
+  expect(coldView.entries().map(e => e.project.id)).toEqual(['solo']);
+  expect(coldView.layout()?.order).toEqual(['solo', 'local']);
+  expect(coldView.projectState(entry!.key).rows.map(r => r.id)).toEqual(['s-1', 'pin-1']);
+  expect(coldView.projectState(entry!.key).online).toBe(false);
+
+  // 4. retireAuthorization scrubs both memory and Storage partitions.
+  await coldCache.retireAuthorization('hub-conn', 'auth-1', storage);
+  expect(coldCache.peek(scopeKey)).toBeUndefined();
+  expect(store.size).toBe(0);
 });

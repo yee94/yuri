@@ -31,6 +31,7 @@ import { clearDesktopImageCache } from './desktop-image-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
+import { remoteCatalogCacheScope, remoteProjectCatalogCache } from './projects-remote-catalog';
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
@@ -451,7 +452,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -469,7 +470,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -490,6 +491,8 @@ function adoptConnections(saved: ConnectionSnapshot) {
     singletonApp.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
   });
   void hydratePersistedCatalog(next);
+  const remoteScope = remoteCatalogCacheScope(next, false);
+  if (remoteScope) void remoteProjectCatalogCache.hydrateFromStorage(remoteScope, Storage);
 }
 
 async function runConnectionChange(call: () => Promise<unknown>, after?: () => Promise<void>, onError?: (read: number) => Promise<void>) {
@@ -863,7 +866,7 @@ export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID), remoteProjectCatalogCache.retireAuthorization(connectionID, authorizationID, Storage)]); };
 
 type PrefetchedSessionFlight = {
   session: Promise<Row>;
@@ -880,7 +883,10 @@ function clearSessionPrefetchCache() {
 }
 
 function prefetchScopeKey(scope: RuntimeScope | null | undefined, target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>): string | null {
-  if (!scope || target.kind !== 'session' || target.remote || !target.id || !target.directory) return null;
+  if (!scope || target.kind !== 'session' || !target.id || !target.directory) return null;
+  if (target.remote) {
+    return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id, target.remote.hubId, target.remote.hostId, target.remote.instanceId, target.remote.scopeGeneration ?? null]);
+  }
   return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id]);
 }
 
@@ -920,8 +926,8 @@ export function prefetchSessionHistory(target: ChatTarget): void {
       ? (activeRuntime.ready ? activeRuntime.ready() : Boolean(activeRuntime.runtimeScope()))
       : runtimeReady();
   });
-  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !ready) return;
-  const hostOp = captureHostOperation();
+  if (target.kind !== 'session' || !untracked(app.online) || !ready) return;
+  const hostOp = captureHostOperation(target.remote);
   const key = prefetchScopeKey(hostOp.scope, target);
   if (!key || prefetchedSessionFlights.has(key) || prefetchedSessionFlights.size >= 2) return;
   const connection = untracked(app.connection);
@@ -950,7 +956,7 @@ export function prefetchSessionHistory(target: ChatTarget): void {
       if (cacheKey && readFence()) {
         const page = messagesFrom(messagesRaw, false, 20);
         const revert = session.revert ? nativeRevertFrom(session.revert) : null;
-        const idle = record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
+        const idle = !target.remote && record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
         const validation = idle ? { generation: startGen, at: Date.now() } : undefined;
         historyCache.retainMemory(cacheKey, { ...page, revert }, () => hostOp.current() && readFence(), validation);
       }
@@ -1546,7 +1552,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
       return lastSessionRecord.value;
     }
-    const pKey = !remote ? prefetchScopeKey(lane.scope, target) : null;
+    const pKey = prefetchScopeKey(lane.scope, target);
     if (opts?.reuseFreshMs && pKey) {
       const prefetchedRecord = prefetchedSessionRecords.get(pKey);
       if (prefetchedRecord && Date.now() - prefetchedRecord.at <= opts.reuseFreshMs) {
@@ -1950,7 +1956,7 @@ export function createChat(target: ChatTarget, dependencies: {
         const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
         // Make metadata and first-page message reads concurrent on cold open, joining any
         // matching in-flight hover prefetch for the same host scope to avoid duplicate HTTP.
-        const pKey = !older && !messagesLoaded && !reuseHistory && !remote && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
+        const pKey = !older && !messagesLoaded && !reuseHistory && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
         const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
         const initialPage = !older && !messagesLoaded && !reuseHistory
           ? (prefetchFlight ? prefetchFlight.messages : request(path)).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f }))

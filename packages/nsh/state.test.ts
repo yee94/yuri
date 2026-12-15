@@ -595,6 +595,41 @@ describe('root Projects attention observer', () => {
       unregister();
     }
   });
+  it('prefetchSessionHistory warms remote session metadata and messages and joins in-flight chat open without duplicate requests', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    state.app.online.set(true);
+    const remoteTarget = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'scope' };
+    const meta = deferred<unknown>(), page = deferred<unknown>();
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.remoteRequest') {
+        if (/^\/api\/session\/s-rem\?/.test(input.path)) return { status: 200, body: await meta.promise };
+        if (input.path.includes('/api/session/s-rem/message?')) return { status: 200, body: await page.promise };
+        return { status: 200, body: await handle(input.path, input.method, input.body) };
+      }
+      return bridge(name, input);
+    });
+    const remoteSession = { kind: 'session' as const, id: 's-rem', title: 'Remote', directory: '/repo', remote: remoteTarget };
+    state.prefetchSessionHistory(remoteSession);
+    await flush();
+    const remoteCalls = () => harness.call.mock.calls.filter(([name]) => name === 'runtime.remoteRequest').map(([, input]) => input);
+    expect(remoteCalls().filter(input => /^\/api\/session\/s-rem\?/.test(input.path))).toHaveLength(1);
+    expect(remoteCalls().filter(input => input.path.includes('/api/session/s-rem/message?'))).toHaveLength(1);
+
+    const chat = state.createChat(remoteSession);
+    await flush();
+    const loadPromise = chat.load(false, ['messages']);
+    await flush();
+    // Opening the remote chat joins the in-flight prefetch instead of issuing duplicate remote requests.
+    expect(remoteCalls().filter(input => /^\/api\/session\/s-rem\?/.test(input.path))).toHaveLength(1);
+    expect(remoteCalls().filter(input => input.path.includes('/api/session/s-rem/message?'))).toHaveLength(1);
+
+    meta.resolve({ id: 's-rem', title: 'Remote' });
+    page.resolve({ data: [{ id: 'm1', type: 'user', text: 'hello remote' }] });
+    await loadPromise;
+    expect(chat.messages()[0]?.text).toBe('hello remote');
+  });
 });
 
 describe('native chat authority and lifecycle', () => {

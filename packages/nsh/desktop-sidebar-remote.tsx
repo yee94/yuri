@@ -40,12 +40,15 @@ import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
 import {
   createRemoteProjectCatalog,
+  REMOTE_CATALOG_PREWARM_FRESH_MS,
+  remoteCatalogCacheScope,
+  remoteProjectCatalogCache,
   remoteProjectDraft,
   type RemoteProjectEntry,
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
-import { subscribeRemoteSessionActivity } from './state';
+import { app, subscribeRemoteSessionActivity } from './state';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
@@ -615,9 +618,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     }),
   );
 
+  let activeCacheScope: string | null = null;
+  let activeCacheLease: string | null = null;
+  let hydrating = false;
+  const currentConnection = () => (typeof app.connection === 'function' ? app.connection() : null);
+
   const catalog = createRemoteProjectCatalog(kind => {
     if (kind === 'collapse') return;
     projectStateCache.clear();
+    if (!hydrating && activeCacheScope && hostLane.current()) {
+      const snap = catalog.exportSnapshot();
+      if (snap) remoteProjectCatalogCache.write(activeCacheScope, snap, { lease: activeCacheLease });
+    }
     revision.set(++seq);
   });
 
@@ -680,28 +692,42 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         catalogMeta.set(null);
       }
       if (!op || !scope) {
+        activeCacheScope = null;
+        activeCacheLease = null;
         catalog.bind(undefined);
         return;
       }
-      catalog.bind({
-        cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
-        current: op.current,
-        readCatalog: async () => {
-          const payload = await op.request('/api/hosts');
-          if (op.current()) {
-            const parsed = parseRemoteCatalogSnapshot(payload);
-            if (parsed) catalogMeta.set(parsed);
-          }
-          return payload;
-        },
-        connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
-        readLayout: () => op.request('/api/config/settings'),
-        promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
-        readPage: (target, path) => bindRemoteRequest(scope, target)(path),
-        readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
-        readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
-        readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
-      });
+      const persistScope = remoteCatalogCacheScope(currentConnection() ?? { id: scope.hostID }, false);
+      activeCacheScope = persistScope;
+      activeCacheLease = scope.lease;
+      const cached = persistScope ? remoteProjectCatalogCache.peek(persistScope) : undefined;
+      const seedLive = Boolean(cached && cached.lease !== null && cached.lease === scope.lease);
+      const seedFresh = Boolean(seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
+      hydrating = true;
+      try {
+        catalog.bind({
+          cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+          ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
+          current: op.current,
+          readCatalog: async () => {
+            const payload = await op.request('/api/hosts');
+            if (op.current()) {
+              const parsed = parseRemoteCatalogSnapshot(payload);
+              if (parsed) catalogMeta.set(parsed);
+            }
+            return payload;
+          },
+          connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
+          readLayout: () => op.request('/api/config/settings'),
+          promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
+          readPage: (target, path) => bindRemoteRequest(scope, target)(path),
+          readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
+          readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
+          readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
+        });
+      } finally {
+        hydrating = false;
+      }
     });
   });
 

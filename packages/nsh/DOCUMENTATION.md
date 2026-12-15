@@ -256,7 +256,7 @@ Windows 本地连接就绪后直接打开工作区，用户仍可从菜单启动
 
 ## Desktop 工作状态栏
 
-Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左栏宽度计算可用空间。右侧上下文面板关闭且能容纳普通聊天列（800）和工作状态栏（含滚动条共 210）时，按用户偏好常驻显示，否则从标题栏打开浮层。macOS 保留 1440 的窗口宽度门槛。`desktop-work-status.tsx` 在 Git 状态读取失败时保留上次结果并显示重试入口，确认非仓库后清除分支与变更。Windows 本地 Gateway 需要在启动时的 PATH 中找到 Git。
+Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左栏宽度计算可用空间。右侧上下文面板关闭且能容纳普通聊天列（800）和工作状态栏（含滚动条共 210）时，按用户偏好常驻显示，否则从标题栏打开浮层。macOS 保留 1440 的窗口宽度门槛。`desktop-work-status.tsx` 与左下角 `DesktopComposerStatus` 对齐多目录工作区（multiple project）变更汇总口径（复用 `summarizeGitChangedFiles` 与全部绑定目录）；常规会话直接复用 `DesktopComposerStatus` 的实时 `workStatusGit` 源以避免重复 `/api/git/status` 请求与数字漂移，只读子代理等独立场景则按全部工作区目录汇总并保留单目录失败隔离，读取失败时保留上次结果并显示重试入口，确认全部目录均为非仓库后清除分支与变更。Windows 本地 Gateway 需要在启动时的 PATH 中找到 Git。
 
 ## Native design
 

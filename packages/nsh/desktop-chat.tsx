@@ -85,6 +85,7 @@ import { BlockingRequests } from './blocking';
 import { NativeConversationQuoteChips } from './chat-btw';
 import { createNativeChatStatusPopovers } from './chat-tasks';
 import { DesktopComposerStatus } from './desktop-composer-status';
+import type { DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 import { HistoricalDiffUnavailable, type ChangesSource } from './chat-changes-model';
 import { desktopCanOpenBtw, desktopOpenBtw, desktopSyncBtwModel } from './desktop-btw';
 import {
@@ -1105,6 +1106,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const workspaceDirectories = computed(() =>
     getWorkspacePaths(props.target.remoteProject?.project ?? sessionProject()),
   );
+  const composerGitStatus = signal<{ read: () => DesktopWorkspaceGitStatus } | null>(null);
   const appendWorkspacePromptContext = (
     compiled: CompiledSubmission,
     workspaceContext: string | undefined,
@@ -5219,6 +5221,10 @@ export function DesktopChat(props: DesktopChatProps) {
                         ? undefined
                         : (path, _line, directory) => openDesktopFile(path, directory ?? props.target.directory)
                     }
+                    onWorkspaceGitStatus={(next, prev) => {
+                      if (next) composerGitStatus.set(next);
+                      else if (!prev || untracked(composerGitStatus) === prev) composerGitStatus.set(null);
+                    }}
                   />
                 </If>
                 <DesktopTraySlide open={composerTrayOpen}>
@@ -6151,7 +6157,16 @@ export function DesktopChat(props: DesktopChatProps) {
       </DesktopModalOverlay>
 
       <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
-        <DesktopWorkStatusPanel target={props.target} messages={rawMessages} busy={chat.busy} active={viewActive} ready={postRevealReady} />
+        <DesktopWorkStatusPanel
+          target={props.target}
+          messages={rawMessages}
+          busy={chat.busy}
+          active={viewActive}
+          ready={postRevealReady}
+          project={props.target.remoteProject?.project ?? sessionProject() ?? null}
+          workspaceDirectories={workspaceDirectories()}
+          sharedGitStatus={() => composerGitStatus()?.read() ?? null}
+        />
       </If>
 
       <DesktopSelectionActionMenu

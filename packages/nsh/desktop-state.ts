@@ -1924,6 +1924,7 @@ export function desktopBumpGitStatus() {
         part === 'desktop-git-status' ||
         part === 'desktop-work-status' ||
         part === 'desktop-work-status-dir' ||
+        part === 'desktop-work-status-worktree' ||
         part === 'changes',
     ),
   );

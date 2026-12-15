@@ -1,4 +1,4 @@
-import { computed, effect, List, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, List, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { NativeChangesSheet } from './chat-changes';
 import type { ChangesGenerationContext } from './chat-changes-generation';
@@ -7,7 +7,7 @@ import type { ChangesSource } from './chat-changes-model';
 import { workspaceChangesDirectories } from './chat-changes-owner';
 import { createNativeChatStatusPopovers, NativeTaskList, NativeTaskProgress } from './chat-tasks';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
-import { createDesktopComposerChanges } from './desktop-composer-status-model';
+import { createDesktopComposerChanges, type DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE, desktopFloatingPillHoverStyle } from './desktop-motion';
 import { useDesktopWindowState, useDesktopWindowActions } from './desktop-state';
@@ -42,6 +42,11 @@ type Props = {
   generationContext?: ChangesGenerationContext;
   diffLayoutPreference?: NativeDiffLayoutPreference | null;
   onOpenPreview?: (path: string, line?: number, directory?: string) => void;
+  /** Optional sink publishing this scope's live multi-repo Git summary for sibling views (e.g. DesktopWorkStatusPanel). */
+  onWorkspaceGitStatus?: (
+    source: { read: () => DesktopWorkspaceGitStatus } | null,
+    previous?: { read: () => DesktopWorkspaceGitStatus },
+  ) => void;
 };
 
 /** Desktop counterpart of Web `StatusRow`: pending changes on the left, tasks on the right. */
@@ -136,6 +141,12 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
     writeRevision: () => desktopState.gitStatusRevision(),
     revalidateRevision: () => desktopState.gitRevalidateRevision(),
   });
+  if (props.onWorkspaceGitStatus) {
+    const publish = props.onWorkspaceGitStatus;
+    const handle = { read: changes.workStatusGit };
+    publish(handle);
+    cleanup(() => { publish(null, handle); });
+  }
   const tasks = computed(() => summarizeTasks(props.todos, props.liveWorking));
   const activeTask = () => tasks().visible[tasks().activeIndex]?.content ?? '';
   const collapsedRepos = createKeySet<string>();

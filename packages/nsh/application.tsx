@@ -38,6 +38,7 @@ import { ProjectDetail, ProjectsHome } from './projects';
 import { projectsAttention } from './projects-attention';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
+import { prewarmRemoteProjectsCatalog, remoteCatalogCacheScope } from './projects-remote-catalog';
 import { ProjectsSearchPage } from './projects-search';
 import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
@@ -46,7 +47,7 @@ import { ResourceFilesPage, ResourcePreviewPage, SessionResourceSheet } from './
 import { ContactAttachmentPreview } from './resources';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
-import { native } from './runtime';
+import { bindRemoteRequest, native } from './runtime';
 import { ScheduledHome, ScheduledRunPage, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
 import { SettingsHome } from './settings';
@@ -175,6 +176,29 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
   runtimeLifecycle();
+  // Pre-warm remote projects & summaries in parallel with local startup refresh so ProjectsHome
+  // displays remote projects alongside local projects without waiting for mount or extra RTTs.
+  effect(() => {
+    const active = lifecycle() === 'active';
+    const conn = app.connection();
+    const scope = app.runtimeScope();
+    if (!active || !conn || !scope) return;
+    untracked(() => {
+      const op = captureHostOperation();
+      if (!op.current() || !op.scope) return;
+      const scopeKey = remoteCatalogCacheScope(conn, false);
+      if (!scopeKey) return;
+      const capturedScope = op.scope;
+      void prewarmRemoteProjectsCatalog({
+        scopeKey,
+        lease: capturedScope.lease,
+        current: op.current,
+        request: op.request,
+        remoteRequest: (target, path, method, body) => bindRemoteRequest(capturedScope, target)(path, method, body),
+        storage: Storage,
+      });
+    });
+  });
 
   const notifications = createNativeNotificationRoot<Route>({
     scope: nativeNotificationScope, captureRequest: captureHostRequest, authorizationID: nativeNotificationAuthorization,

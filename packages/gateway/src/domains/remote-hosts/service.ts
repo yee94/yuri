@@ -109,6 +109,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
   const connections = new Map<string, Connection>();
   const pending = new Map<string, Promise<Connection>>();
+  const summaryFlights = new Map<string, Promise<Record<string, unknown>>>();
   const listeners = new Set<() => void>();
   const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string; channelKey: string }>();
   const contentChannels = new Map<string, ContentChannel>();
@@ -501,14 +502,66 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       await connect(ctx.params.hostId!, ctx.headers.get('x-yuri-target-instance') ?? undefined);
       return json({ host: (await listHosts()).find((host) => host.id === ctx.params.hostId) });
     }), tier);
-    router.get('/api/hosts/:hostId/summaries', route((ctx) => {
+    router.get('/api/hosts/:hostId/summaries', route(async (ctx) => {
       authorize(ctx);
       const hostId = ctx.params.hostId!;
       const organization = Object.fromEntries(
         db.prepare('SELECT kind, snapshot FROM remote_organization WHERE host_id = ?').all<{ kind: string; snapshot: string }>(hostId)
           .map((row) => [row.kind, JSON.parse(row.snapshot)]),
       );
-      return json({ hostId, projects: projects(hostId), stale: !connections.has(hostId), ...organization });
+      const hostProjects = projects(hostId);
+      const live = connections.get(hostId);
+      if (!live) {
+        return json({ hubId, hostId, projects: hostProjects, stale: true, ...organization });
+      }
+      const targetInstance = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      if (targetInstance && targetInstance !== live.instanceId) {
+        throw unavailable('remote_instance_mismatch', 409);
+      }
+      const flightKey = `${hostId}\0${live.scopeGeneration}`;
+      let flight = summaryFlights.get(flightKey);
+      if (!flight) {
+        const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
+          try {
+            const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS);
+            if (!res.ok) return null;
+            const parsed = await res.json().catch(() => null);
+            return isRecord(parsed) ? parsed : null;
+          } catch {
+            return null;
+          }
+        };
+        flight = (async () => {
+          const [index, unread, order, folders] = await Promise.all([
+            readRemoteJson('/api/yuri/session-index'),
+            readRemoteJson('/api/yuri/session-unread'),
+            readRemoteJson('/api/session-folders/order'),
+            readRemoteJson('/api/session-folders'),
+          ]);
+          const aggregated: Record<string, unknown> = {};
+          if (index && index.available === true && Array.isArray(index.directories)) {
+            aggregated.directories = index.directories;
+            aggregated.revision = typeof index.revision === 'number' && Number.isFinite(index.revision) ? index.revision : 0;
+            if (Array.isArray(index.pinnedSessionIds)) aggregated.pinnedSessionIds = index.pinnedSessionIds;
+          }
+          if (unread && isRecord(unread.sessions)) aggregated.unread = unread;
+          if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) aggregated.order = order;
+          if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) aggregated.folders = folders;
+          return aggregated;
+        })().finally(() => {
+          if (summaryFlights.get(flightKey) === flight) summaryFlights.delete(flightKey);
+        });
+        summaryFlights.set(flightKey, flight);
+      }
+      const aggregated = await flight;
+      return json({
+        hubId,
+        hostId,
+        projects: hostProjects,
+        stale: !connections.has(hostId),
+        ...organization,
+        ...aggregated,
+      });
     }), tier);
     router.get('/api/hosts/:hostId/projects', route((ctx) => {
       authorize(ctx);

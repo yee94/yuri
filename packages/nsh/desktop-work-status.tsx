@@ -1,12 +1,15 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { cleanup, Clipboard, computed, effect, keymap, Scroll, Text, untracked, View, windowSize } from 'nsh';
 import { Button } from 'nsh/base';
+import { summarizeGitChangedFiles } from '../ui/src/components/chat/changedFiles';
 import { mergeWorkStatusSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { messageWork } from './chat-background-work';
+import { workspaceChangesDirectories } from './chat-changes-owner';
 import { NativeAgentAvatar, NativeAgentAvatarStack } from './chat-identity';
 import { NativeTaskCompleteMark, NativeTaskGlyph, NativeTaskProgress } from './chat-tasks';
 import { createTasksProjection, summarizeWorkStatusTasks } from './chat-tasks-model';
+import type { DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 import { DesktopGuiWorkStatus } from './desktop-gui-plugins';
 import type { GuiWorkStatusWireInput } from './gui-plugin-preview';
 import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
@@ -24,7 +27,7 @@ import {
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createActive, createQuery, createScopeLane, createStore, createTimeout } from './kit';
-import { nameOf, record, text, unwrap, type ChatTarget, type Message } from './model';
+import { nameOf, record, text, unwrap, type ChatTarget, type Message, type Project } from './model';
 import { app, sessionWork } from './state';
 import { NativeShimmerText } from './text-motion';
 
@@ -39,6 +42,7 @@ type ChildSessionRow = { id: string; title: string; directory: string };
 type DirectoryStatusSnapshot = {
   gitFailed?: boolean;
   gitInfo: GitStatusInfo;
+  byDir?: Readonly<Record<string, GitStatusInfo>>;
   worktree: WorktreeInfo | null;
 };
 
@@ -51,18 +55,68 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-function parseGitInfo(value: unknown): GitStatusInfo {
+function parseGitEntry(value: unknown): GitStatusInfo | null {
   const g = record(value);
   if (g.isGitRepository === false) return { ...EMPTY_GIT, state: 'not-repository' };
-  const files = Array.isArray(g.files) ? g.files : [];
+  if (typeof g.isGitRepository !== 'boolean' && typeof g.isClean !== 'boolean') return null;
+  const branch = text(g.current) || null;
+  if (g.isClean === true) return { state: 'ready', branch, changed: 0, additions: 0, deletions: 0 };
+  const files: Array<{ path: string; index: string; working_dir: string }> = [];
+  if (Array.isArray(g.files)) {
+    for (const entry of g.files) {
+      const f = record(entry);
+      const filePath = text(f.path);
+      if (!filePath) continue;
+      files.push({ path: filePath, index: text(f.index), working_dir: text(f.working_dir) });
+    }
+  }
+  let diffStats: Record<string, { insertions: number; deletions: number }> | undefined;
+  if (g.diffStats && typeof g.diffStats === 'object' && !Array.isArray(g.diffStats)) {
+    diffStats = {};
+    for (const [filePath, stat] of Object.entries(record(g.diffStats))) {
+      const s = record(stat);
+      diffStats[filePath] = {
+        insertions: typeof s.insertions === 'number' && Number.isFinite(s.insertions) ? s.insertions : 0,
+        deletions: typeof s.deletions === 'number' && Number.isFinite(s.deletions) ? s.deletions : 0,
+      };
+    }
+  }
+  const summary = summarizeGitChangedFiles(files, diffStats);
+  return { state: 'ready', branch, changed: summary.count, additions: summary.insertions, deletions: summary.deletions };
+}
+
+function aggregateGitEntries(
+  directories: readonly string[],
+  primaryDirectory: string,
+  byDir: Readonly<Record<string, GitStatusInfo>>,
+): GitStatusInfo {
+  const primaryKey = normalizeDirectoryKey(primaryDirectory);
+  const primaryDir = directories.find(dir => normalizeDirectoryKey(dir) === primaryKey) ?? directories[0];
+  let branch: string | null = null;
+  let changed = 0;
   let additions = 0;
   let deletions = 0;
-  for (const stat of Object.values(record(g.diffStats))) {
-    const s = record(stat);
-    additions += typeof s.insertions === 'number' ? s.insertions : 0;
-    deletions += typeof s.deletions === 'number' ? s.deletions : 0;
+  let hasRepo = false;
+  let notRepoCount = 0;
+  for (const dir of directories) {
+    const entry = byDir[dir];
+    if (!entry) continue;
+    if (entry.state === 'ready') {
+      hasRepo = true;
+      if (dir === primaryDir) branch = entry.branch;
+      changed += entry.changed;
+      additions += entry.additions;
+      deletions += entry.deletions;
+    } else if (entry.state === 'not-repository') {
+      notRepoCount += 1;
+    }
   }
-  return { state: 'ready', branch: text(g.current) || null, changed: files.length, additions, deletions };
+  const state: GitStatusInfo['state'] = hasRepo
+    ? 'ready'
+    : directories.length > 0 && notRepoCount === directories.length
+      ? 'not-repository'
+      : 'unknown';
+  return { state, branch, changed, additions, deletions };
 }
 
 function parseWorktree(value: unknown, dir: string): WorktreeInfo | null {
@@ -106,6 +160,9 @@ export function DesktopWorkStatusPanel(props: {
   busy: () => boolean;
   active?: () => boolean;
   ready?: () => boolean;
+  project?: Project | null;
+  workspaceDirectories?: readonly string[];
+  sharedGitStatus?: () => DesktopWorkspaceGitStatus | null;
 }) {
   const {
     desktopOpenRightSidebar,
@@ -186,11 +243,28 @@ export function DesktopWorkStatusPanel(props: {
     );
   });
 
+  const gitDirectories = computed(() =>
+    props.target.directory
+      ? workspaceChangesDirectories(props.target.directory, props.workspaceDirectories)
+      : [],
+  );
+  const externalGit = computed(() => props.sharedGitStatus?.() ?? null);
+  const useExternalGit = computed(() => externalGit() !== null);
+
   // Share Git summary & worktree across all sessions in the same directory so switching sessions
   // hits cache synchronously on frame 0 without collapsing branch/changes rows above subagents.
+  // When DesktopComposerStatus already owns the live multi-repo Git status for this chat, skip
+  // duplicate /api/git/status requests and query only worktrees here.
   const dirStatusQuery = createQuery<DirectoryStatusSnapshot>({
     lane,
-    key: () => (visible() && props.target.directory ? ['desktop-work-status-dir', props.target.directory] : null),
+    key: () => {
+      if (!visible() || !props.target.directory) return null;
+      if (useExternalGit()) return ['desktop-work-status-worktree', props.target.directory];
+      const dirs = gitDirectories();
+      return dirs.length > 1
+        ? ['desktop-work-status-dir', props.target.directory, ...dirs]
+        : ['desktop-work-status-dir', props.target.directory];
+    },
     staleTime: 5_000,
     initialData: EMPTY_DIR_SNAPSHOT,
     keepPreviousData: true,
@@ -198,15 +272,40 @@ export function DesktopWorkStatusPanel(props: {
       const prev = previous ?? EMPTY_DIR_SNAPSHOT;
       const dir = props.target.directory;
       const encodedDir = encodeURIComponent(dir);
-      const [gitRes, wtRes] = await Promise.allSettled([
-        request(`/api/git/status?directory=${encodedDir}`),
+      if (untracked(useExternalGit)) {
+        const wtRes = await request(`/api/git/worktrees?directory=${encodedDir}`).catch(() => null);
+        return {
+          gitFailed: prev.gitFailed,
+          gitInfo: prev.gitInfo,
+          byDir: prev.byDir,
+          worktree: Array.isArray(wtRes) ? parseWorktree(wtRes, dir) : prev.worktree,
+        };
+      }
+      const dirs = untracked(gitDirectories);
+      const targetDirs = dirs.length > 0 ? dirs : [dir];
+      const settled = await Promise.allSettled([
+        ...targetDirs.map(d => request(`/api/git/status?directory=${encodeURIComponent(d)}`)),
         request(`/api/git/worktrees?directory=${encodedDir}`),
       ]);
-      const git = gitRes.status === 'fulfilled' ? gitRes.value : null;
-      const gitFailed = typeof record(git).isGitRepository !== 'boolean';
+      const wtRes = settled[targetDirs.length]!;
+      const nextByDir: Record<string, GitStatusInfo> = {};
+      let gitFailed = false;
+      for (let i = 0; i < targetDirs.length; i += 1) {
+        const targetDir = targetDirs[i]!;
+        const res = settled[i]!;
+        const parsed = res.status === 'fulfilled' ? parseGitEntry(res.value) : null;
+        if (parsed) {
+          nextByDir[targetDir] = parsed;
+        } else {
+          gitFailed = true;
+          const prevEntry = prev.byDir?.[targetDir] ?? (targetDirs.length === 1 && prev.gitInfo.state !== 'unknown' ? prev.gitInfo : undefined);
+          if (prevEntry) nextByDir[targetDir] = prevEntry;
+        }
+      }
       return {
         gitFailed,
-        gitInfo: gitFailed ? prev.gitInfo : parseGitInfo(git),
+        gitInfo: aggregateGitEntries(targetDirs, dir, nextByDir),
+        byDir: nextByDir,
         worktree: wtRes.status === 'fulfilled' && Array.isArray(wtRes.value) ? parseWorktree(wtRes.value, dir) : prev.worktree,
       };
     },
@@ -240,7 +339,7 @@ export function DesktopWorkStatusPanel(props: {
     const rev = desktopState.gitStatusRevision();
     if (rev !== lastGitRev) {
       lastGitRev = rev;
-      if (untracked(visible) && props.target.directory) {
+      if (untracked(visible) && props.target.directory && !untracked(useExternalGit)) {
         void dirStatusQuery.refetch(true);
       }
     }
@@ -250,7 +349,7 @@ export function DesktopWorkStatusPanel(props: {
       typeof desktopState.gitRevalidateRevision === 'function' ? desktopState.gitRevalidateRevision() : 0;
     if (rev !== lastGitRevalidateRev) {
       lastGitRevalidateRev = rev;
-      if (untracked(visible) && props.target.directory) {
+      if (untracked(visible) && props.target.directory && !untracked(useExternalGit)) {
         void dirStatusQuery.refetch(true);
       }
     }
@@ -264,7 +363,7 @@ export function DesktopWorkStatusPanel(props: {
       untracked(() => {
         setUi('guiRevalidateToken', v => v + 1);
         if (visible() && props.target.directory) {
-          void dirStatusQuery.refetch(true);
+          if (!useExternalGit()) void dirStatusQuery.refetch(true);
           void childrenQuery.refetch(true);
         }
       });
@@ -272,16 +371,45 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   const dirSnapshot = () => dirStatusQuery.data() ?? EMPTY_DIR_SNAPSHOT;
-  const gitInfo = () => dirSnapshot().gitInfo;
+  const gitInfo = computed<GitStatusInfo>(() => {
+    const shared = externalGit();
+    if (shared) {
+      return {
+        state: shared.state,
+        branch: shared.branch,
+        changed: shared.changed,
+        additions: shared.additions,
+        deletions: shared.deletions,
+      };
+    }
+    return dirSnapshot().gitInfo;
+  });
+  const gitFailed = () => {
+    const shared = externalGit();
+    return shared ? shared.failed : dirSnapshot().gitFailed === true;
+  };
+  const gitLoading = () => {
+    const shared = externalGit();
+    return shared ? shared.loading : dirStatusQuery.isFetching();
+  };
+  const retryGit = () => {
+    const shared = externalGit();
+    if (shared) shared.retry();
+    else void dirStatusQuery.refetch(true);
+  };
   const worktree = () => dirSnapshot().worktree;
   const children = () => childrenQuery.data() ?? EMPTY_CHILDREN;
 
   const project = computed(() => {
+    if (props.project) return props.project;
     const dirKey = normalizeDirectoryKey(props.target.directory);
     return (
       app.projects().find(proj => {
-        const pKey = normalizeDirectoryKey(proj.path);
-        return pKey && (dirKey === pKey || dirKey.startsWith(`${pKey}/`));
+        const candidates = proj.paths && proj.paths.length > 0 ? proj.paths : [proj.path];
+        return candidates.some(candidate => {
+          const pKey = normalizeDirectoryKey(candidate);
+          return pKey && (dirKey === pKey || dirKey.startsWith(`${pKey}/`));
+        });
       }) ?? null
     );
   });
@@ -310,7 +438,7 @@ export function DesktopWorkStatusPanel(props: {
       worktree: tree ? { name: tree.name, directory: tree.path } : null,
       git: {
         state: git.state,
-        loading: git.state === 'unknown' && dirStatusQuery.isFetching(),
+        loading: git.state === 'unknown' && gitLoading(),
         branch: git.branch,
         changedFiles: git.state === 'ready' ? git.changed : null,
         additions: git.state === 'ready' ? git.additions : null,
@@ -509,15 +637,15 @@ export function DesktopWorkStatusPanel(props: {
                 </View>
               </If>
 
-              <If when={dirSnapshot().gitFailed === true}>
+              <If when={gitFailed()}>
                 <Button
                   testID="desktop-work-status-git-retry"
                   accessibilityLabel={`${t('gitView.toast.refreshRepositoryFailed')} · ${t('chat.questionDelegate.retry')}`}
                   tooltip={t('chat.questionDelegate.retry')}
                   style={{ ...rowStyle(), ...DESKTOP_BTN_TRANSITION }}
                   hoverStyle={{ backgroundColor: hoverBg() }}
-                  disabled={dirStatusQuery.isFetching()}
-                  onPress={() => { void dirStatusQuery.refetch(true); }}
+                  disabled={gitLoading()}
+                  onPress={retryGit}
                 >
                   <Icon name="git-branch" size={14} color={p().mutedForeground} />
                   <Text style={labelStyle()}>{t('gitView.toast.refreshRepositoryFailed')}</Text>

@@ -38,6 +38,23 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   if (url.pathname === '/api/hosts/capabilities') {
     return Response.json({ protocol: 1, remoteProjects: true, instanceId: remoteInstance });
   }
+  if (url.pathname === '/api/yuri/session-index') {
+    return Response.json({
+      available: true,
+      revision: 7,
+      pinnedSessionIds: ['ses_pin_1'],
+      directories: [{ directory: '/remote/repo', lastSyncedAt: 1000, hasMore: false, sessions: [{ id: 'ses_pin_1', directory: '/remote/repo', title: 'Pinned', time: { created: 100, updated: 200 } }] }],
+    });
+  }
+  if (url.pathname === '/api/yuri/session-unread') {
+    return Response.json({ revision: 3, sessions: { ses_pin_1: { directory: '/remote/repo', unreadCount: 1, hasError: false, manual: false, revision: 3 } } });
+  }
+  if (url.pathname === '/api/session-folders/order') {
+    return Response.json({ revision: 2, sessionOrderByScope: { '/remote/repo': ['ses_pin_1'] }, sessionOrderActivityByScope: { '/remote/repo': { ses_pin_1: 200 } } });
+  }
+  if (url.pathname === '/api/session-folders') {
+    return Response.json({ version: 1, updatedAt: 200, collapsedFolderIds: [], foldersMap: {} });
+  }
   if (url.pathname === '/api/event') {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -885,6 +902,23 @@ describe('remote hosts', () => {
         generation: expect.any(String),
       }),
     ]);
+
+    // Aggregated /summaries returns live session-index, pins, unread, order, and folders in a single Hub round-trip.
+    const summaries = await call('GET', '/api/hosts/h1/summaries', undefined, {
+      ...client,
+      'x-yuri-target-instance': 'instance-a',
+    });
+    expect(summaries.status).toBe(200);
+    expect(summaries.data).toMatchObject({
+      hostId: 'h1',
+      stale: false,
+      revision: 7,
+      pinnedSessionIds: ['ses_pin_1'],
+      unread: { revision: 3, sessions: { ses_pin_1: { unreadCount: 1 } } },
+      order: { revision: 2, sessionOrderByScope: { '/remote/repo': ['ses_pin_1'] } },
+      folders: { version: 1, collapsedFolderIds: [] },
+    });
+    expect(summaries.data.directories).toHaveLength(1);
 
     // Verify content lease returns channelId + readyGeneration, forwards upstream SSE events, and cleans up on DELETE.
     publishedRemoteEvents.length = 0;
