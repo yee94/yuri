@@ -1,25 +1,16 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.4-beta.6",
-  "notes": "## [0.4.4-beta.7] - 2026-12-15\n\n- 📌 修复移动端「置顶」区域远程会话与本地会话字体、状态指示点、菜单按钮及分隔线样式不一致的问题，并将本地与远程置顶行的副标题对齐 PC 端展示（项目名 + 已知分支或 worktree），同时按共享 `__pinned__` 顺序混排。\n",
+  "version": "0.4.4-beta.9",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.6/Yuri-0.4.4-beta.6-mac-arm64.tar.gz",
-      "sha256": "1b91d8fc3be7314c1385175b26c8f1778cf9a45e80b5b6cb1ad611a3d3777e2a",
-      "size": 70913773
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.9/Yuri-0.4.4-beta.9-mac-arm64.tar.gz",
+      "sha256": "e34b7a1367f8a46dcea06403475af2cad3829d2051c803fee8c371fb37e98e24",
+      "size": 70990202
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.6/Yuri-0.4.4-beta.6-win-x64.zip",
-      "sha256": "f87325cd2d85ea4791b15092ac01c8afc90e672db706d5294422ec894027a71c",
-      "size": 94243785
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.9/Yuri-0.4.4-beta.9-win-x64.zip",
+      "sha256": "5147571ec965a54d5d1362706cd8b204bfd52d52a4335b0325e2583d0109eb3b",
+      "size": 94542463
     }
-  },
-  "package": {
-    "version": "0.4.4-beta.7",
-    "build": 1225,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/48/bundles/yuri-nsh-desktop-beta-1225.nshpkg",
-    "sha256": "e282979c89effa0b23db3f76ca4963e6d596f8e6ddcace1a9127aa322d4d9c4f",
-    "size": 24940254,
-    "minRuntime": "0.9.0"
   }
 }

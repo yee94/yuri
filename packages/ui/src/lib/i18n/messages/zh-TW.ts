@@ -2389,6 +2389,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdToTalk': '按住說話',
   'chat.dictation.holdHere': '按住滑鼠語音輸入文字',
   'chat.dictation.recordingPlaceholder': '開始說話 放開結束',
+  'chat.dictation.recordingPlaceholderSend': '開始說話，放開傳送（按住右鍵編輯）',
+  'chat.dictation.recordingPlaceholderEdit': '開始說話，放開編輯（放開右鍵恢復傳送）',
   'chat.dictation.releaseConfirm': '鬆開確認',
   'chat.dictation.inputPlaceholder': '傳訊息，按住說話',
   'chat.dictation.edit': '編輯',

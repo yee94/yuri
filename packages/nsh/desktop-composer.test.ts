@@ -236,6 +236,7 @@ function makeScope(overrides: Partial<ReferenceScope> = {}): ReferenceScope {
 function createFixture(opts?: {
   nextPrompt?: { text: () => string };
   initialText?: string;
+  references?: ScopedReferenceDocument['references'];
   commands?: Row[];
   loadCommands?: () => Promise<void>;
   request?: (path: string) => Promise<unknown>;
@@ -249,7 +250,7 @@ function createFixture(opts?: {
   const scopeSig = signal<ReferenceScope>(makeScope());
   const docSig = signal<ScopedReferenceDocument>({
     text: opts?.initialText ?? '',
-    references: [],
+    references: opts?.references ?? [],
     scope: scopeSig(),
   });
   const revSig = signal(0);
@@ -873,6 +874,63 @@ describe('Desktop Composer `!` Shell Mode', () => {
     expect(fx.docSig().text).toBe('Look ');
     expect(fx.attachmentsSig()).toEqual([]);
     expect(fx.controller.selectedRange()).toEqual({ start: 5 });
+  });
+
+  it('does not falsely snap the caret across a chip when AppKit delivers onSelectionChange before onChange during typing', () => {
+    const fx = createFixture({
+      initialText: '@src/auth.ts ',
+      references: [
+        {
+          kind: 'file',
+          value: 'src/auth.ts',
+          label: 'src/auth.ts',
+          display: '@src/auth.ts',
+          start: 0,
+          end: 12,
+        },
+      ],
+    });
+    fx.controller.handleFocus();
+    fx.controller.handleSelectionChange({ start: 0, end: 0 });
+    fx.inputSetSelection.mockClear();
+
+    // macOS AppKit fires onKeyPress -> textViewDidChangeSelection: -> textDidChange:
+    // Typing ' ' at index 0 moves native caret to 1 while JS draft still has chip at 0..12.
+    fx.controller.handleKeyPress({ key: ' ' });
+    fx.controller.handleSelectionChange({ start: 1, end: 1 });
+    expect(fx.inputSetSelection).not.toHaveBeenCalled();
+
+    fx.controller.handleChange(' @src/auth.ts ');
+    expect(fx.inputSetSelection).not.toHaveBeenCalled();
+    expect(fx.controller.selectedRange()).toBeUndefined();
+    expect(fx.docSig().references[0]).toMatchObject({ start: 1, end: 13 });
+
+    // Multi-char IME commit before an inline attachment citation (" [image-1.png] ")
+    const attFx = createFixture({
+      initialText: ' [image-1.png] ',
+      attachments: [
+        {
+          kind: 'session',
+          uri: 'local-attachment:22222222-2222-4222-8222-222222222222',
+          name: 'image-1.png',
+          mime: 'image/png',
+        },
+      ],
+    });
+    attFx.controller.handleFocus();
+    attFx.controller.handleSelectionChange({ start: 0, end: 0 });
+    attFx.inputSetSelection.mockClear();
+
+    attFx.controller.handleKeyPress({ key: '你好' });
+    attFx.controller.handleSelectionChange({ start: 2, end: 2 });
+    expect(attFx.inputSetSelection).not.toHaveBeenCalled();
+
+    attFx.controller.handleChange('你好 [image-1.png] ');
+    expect(attFx.inputSetSelection).not.toHaveBeenCalled();
+
+    // Pure caret navigation (click / arrow key with no edit key) still snaps cleanly across a chip.
+    attFx.controller.handleSelectionChange({ start: 6, end: 6 });
+    expect(attFx.inputSetSelection).toHaveBeenCalledWith(16, 16);
   });
 });
 

@@ -622,9 +622,11 @@ mod asr {
 
     use super::{ALLOWED_ASR_PROVIDERS, MAX_ASR_BYTES, MAX_ASR_SECONDS, SpeechManager};
 
-    const CAPTURE_BUFFER_BYTES: u32 = 3_200; // 100ms of 16kHz mono PCM16LE
-    const CAPTURE_BUFFER_COUNT: usize = 3;
+    const CAPTURE_BUFFER_BYTES: u32 = 640; // 20ms of 16kHz mono PCM16LE (matches 20ms Opus frame)
+    const CAPTURE_BUFFER_COUNT: usize = 8;
+    const HOST_CHUNK_TARGET_BYTES: usize = 3_200; // 100ms batching for Host WS frames
     const VOLCENGINE_ASR_CHUNK_BYTES: usize = 6_400; // 200ms
+    const CAPTURE_LIVE_AUDIO_FALLBACK_MS: u64 = 1_200;
 
     #[cfg(target_os = "macos")]
     type OSStatus = i32;
@@ -1152,6 +1154,8 @@ mod asr {
     struct AudioCallbackContext {
         accept_audio: AtomicBool,
         re_enqueue: AtomicBool,
+        live_audio_seen: Arc<AtomicBool>,
+        ready_tx: Mutex<Option<oneshot::Sender<()>>>,
         pcm_tx: mpsc::UnboundedSender<Vec<u8>>,
     }
 
@@ -1178,7 +1182,19 @@ mod asr {
                 // SAFETY: `m_audio_data` contains `byte_size` valid bytes written by AudioQueue.
                 let slice =
                     unsafe { std::slice::from_raw_parts(buf.m_audio_data as *const u8, byte_size) };
-                let _ = ctx.pcm_tx.send(slice.to_vec());
+                let mut live = ctx.live_audio_seen.load(Ordering::Acquire);
+                if !live && pcm16_has_nonzero(slice) {
+                    live = true;
+                    ctx.live_audio_seen.store(true, Ordering::Release);
+                    if let Ok(mut guard) = ctx.ready_tx.lock()
+                        && let Some(tx) = guard.take()
+                    {
+                        let _ = tx.send(());
+                    }
+                }
+                if live {
+                    let _ = ctx.pcm_tx.send(slice.to_vec());
+                }
             }
         }
         if ctx.re_enqueue.load(Ordering::Acquire) {
@@ -1202,11 +1218,23 @@ mod asr {
 
     #[cfg(target_os = "macos")]
     impl MacAudioCapture {
-        fn start() -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), String> {
+        fn start() -> Result<
+            (
+                Self,
+                mpsc::UnboundedReceiver<Vec<u8>>,
+                oneshot::Receiver<()>,
+                Arc<AtomicBool>,
+            ),
+            String,
+        > {
             let (pcm_tx, pcm_rx) = mpsc::unbounded_channel();
+            let (ready_tx, ready_rx) = oneshot::channel();
+            let live_audio_seen = Arc::new(AtomicBool::new(false));
             let ctx = Box::new(AudioCallbackContext {
                 accept_audio: AtomicBool::new(true),
                 re_enqueue: AtomicBool::new(true),
+                live_audio_seen: Arc::clone(&live_audio_seen),
+                ready_tx: Mutex::new(Some(ready_tx)),
                 pcm_tx,
             });
             let ctx_ptr = Box::into_raw(ctx);
@@ -1272,7 +1300,7 @@ mod asr {
                 return Err(format!("audio_queue_start_failed:{start_status}"));
             }
 
-            Ok((capture, pcm_rx))
+            Ok((capture, pcm_rx, ready_rx, live_audio_seen))
         }
 
         fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
@@ -1315,9 +1343,9 @@ mod asr {
         use std::sync::{Arc, mpsc as std_mpsc};
         use std::thread::JoinHandle;
 
-        use tokio::sync::mpsc;
+        use tokio::sync::{mpsc, oneshot};
 
-        use super::{CAPTURE_BUFFER_BYTES, CAPTURE_BUFFER_COUNT};
+        use super::{CAPTURE_BUFFER_BYTES, CAPTURE_BUFFER_COUNT, pcm16_has_nonzero};
 
         const WAVE_MAPPER: u32 = 0xFFFF_FFFF;
         const WAVE_FORMAT_PCM: u16 = 1;
@@ -1399,8 +1427,20 @@ mod asr {
         }
 
         impl WinAudioCapture {
-            pub(super) fn start() -> Result<(Self, mpsc::UnboundedReceiver<Vec<u8>>), String> {
+            pub(super) fn start() -> Result<
+                (
+                    Self,
+                    mpsc::UnboundedReceiver<Vec<u8>>,
+                    oneshot::Receiver<()>,
+                    Arc<AtomicBool>,
+                ),
+                String,
+            > {
                 let (pcm_tx, pcm_rx) = mpsc::unbounded_channel();
+                let (ready_tx, ready_rx) = oneshot::channel();
+                let live_audio_seen = Arc::new(AtomicBool::new(false));
+                let worker_live = Arc::clone(&live_audio_seen);
+                let mut ready_tx = Some(ready_tx);
                 // SAFETY: creates an auto-reset unnamed Win32 event handle.
                 let event_raw = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
                 if event_raw.is_null() {
@@ -1555,7 +1595,18 @@ mod asr {
                                 let recorded = (hdr.dw_bytes_recorded as usize)
                                     .min(CAPTURE_BUFFER_BYTES as usize);
                                 if accept && recorded > 0 {
-                                    let _ = pcm_tx.send(buffers[idx][..recorded].to_vec());
+                                    let slice = &buffers[idx][..recorded];
+                                    let mut live = worker_live.load(Ordering::Acquire);
+                                    if !live && pcm16_has_nonzero(slice) {
+                                        live = true;
+                                        worker_live.store(true, Ordering::Release);
+                                        if let Some(tx) = ready_tx.take() {
+                                            let _ = tx.send(());
+                                        }
+                                    }
+                                    if live {
+                                        let _ = pcm_tx.send(slice.to_vec());
+                                    }
                                 }
                                 hdr.dw_bytes_recorded = 0;
                                 if !stopping {
@@ -1595,6 +1646,8 @@ mod asr {
                             disposed: false,
                         },
                         pcm_rx,
+                        ready_rx,
+                        live_audio_seen,
                     )),
                     Ok(Err(err)) => {
                         let _ = worker.join();
@@ -1644,6 +1697,11 @@ mod asr {
     #[cfg(target_os = "windows")]
     type PlatformAudioCapture = win_audio::WinAudioCapture;
 
+    fn pcm16_has_nonzero(pcm: &[u8]) -> bool {
+        pcm.chunks_exact(2)
+            .any(|sample| sample[0] != 0 || sample[1] != 0)
+    }
+
     fn compute_pcm16_rms_level(pcm: &[u8]) -> f64 {
         let sample_count = pcm.len() / 2;
         if sample_count == 0 {
@@ -1655,6 +1713,11 @@ mod asr {
             sum_sq += sample * sample;
         }
         ((sum_sq / sample_count as f64).sqrt() * 4.0).clamp(0.0, 1.0)
+    }
+
+    #[cfg(test)]
+    pub(super) fn pcm16_has_nonzero_for_test(pcm: &[u8]) -> bool {
+        pcm16_has_nonzero(pcm)
     }
 
     #[cfg(test)]
@@ -2415,7 +2478,8 @@ mod asr {
                         .await
                         .map_err(|err| format!("capture_join_failed: {err}"))
                         .and_then(|result| result);
-                    let (capture, mut pcm_rx) = match capture_result {
+                    let (capture, mut pcm_rx, live_ready_rx, live_audio_seen) = match capture_result
+                    {
                         Ok(value) => value,
                         Err(err) => {
                             abort_start().await;
@@ -2442,19 +2506,60 @@ mod asr {
                         })
                         .await;
                     }
-                    match stop_requested {
+                    let live_ready_task = match stop_requested {
                         None => {
                             call.reject("cancelled");
                             return;
                         }
                         Some(false) => {
-                            let _ = host_ev.send(
-                                "voiceRecognition.captureReady",
-                                json!({ "owner": owner, "revision": revision }),
-                            );
+                            // Emit `captureReady` only once hardware delivers a non-zero sample
+                            // (or after the fallback ceiling for muted/virtual inputs), so cold
+                            // Bluetooth SCO handshakes never prompt the user to speak into zeros.
+                            let owner_live = owner.clone();
+                            let dictation_id_live = dictation_id.clone();
+                            let host_live = host_ev.clone();
+                            let asr_live = Arc::clone(&asr_mgr);
+                            let cancelled_live = Arc::clone(&cancelled);
+                            let finishing_live = Arc::clone(&finishing);
+                            Some(tokio::spawn(async move {
+                                let ready = match tokio::time::timeout(
+                                    Duration::from_millis(CAPTURE_LIVE_AUDIO_FALLBACK_MS),
+                                    live_ready_rx,
+                                )
+                                .await
+                                {
+                                    Ok(Ok(())) => true,
+                                    Ok(Err(_)) => false,
+                                    Err(_) => {
+                                        if !cancelled_live.load(Ordering::SeqCst)
+                                            && !finishing_live.load(Ordering::SeqCst)
+                                        {
+                                            live_audio_seen.store(true, Ordering::Release);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                };
+                                if ready
+                                    && !cancelled_live.load(Ordering::SeqCst)
+                                    && !finishing_live.load(Ordering::SeqCst)
+                                    && is_current_session(
+                                        &asr_live,
+                                        &owner_live,
+                                        revision,
+                                        &dictation_id_live,
+                                    )
+                                {
+                                    let _ = host_live.send(
+                                        "voiceRecognition.captureReady",
+                                        json!({ "owner": owner_live, "revision": revision }),
+                                    );
+                                }
+                            }))
                         }
-                        Some(true) => {}
-                    }
+                        Some(true) => None,
+                    };
 
                     // Authoritative settings read & provider verification (mirrors iOS VoiceRecognitionCore).
                     let verify_settings = async {
@@ -2899,6 +3004,7 @@ mod asr {
                             let mut seq: i64 = 0;
                             let mut last_seq: i64 = -1;
                             let mut volc_pending: Vec<u8> = Vec::new();
+                            let mut host_pending: Vec<u8> = Vec::new();
                             let mut host_encoder = if transport_kind == AsrTransportKind::HostWs {
                                 Some(HostChunkEncoder::new(
                                     host_chunk_mode,
@@ -3003,29 +3109,50 @@ mod asr {
                                     AsrTransportKind::HostWs => {
                                         if let (Some(tx), Some(enc)) =
                                             (ws_tx.as_ref(), host_encoder.as_mut())
-                                            && let Some(outbound) =
-                                                enc.encode_chunk(&pcm, seq as u32)
                                         {
-                                            if tx.send(outbound).is_err() {
-                                                break;
+                                            host_pending.extend_from_slice(&pcm);
+                                            if host_pending.len() >= HOST_CHUNK_TARGET_BYTES {
+                                                let take =
+                                                    host_pending.len() - (host_pending.len() % 640);
+                                                if take > 0 {
+                                                    let chunk: Vec<u8> =
+                                                        host_pending.drain(..take).collect();
+                                                    if let Some(outbound) =
+                                                        enc.encode_chunk(&chunk, seq as u32)
+                                                    {
+                                                        if tx.send(outbound).is_err() {
+                                                            break;
+                                                        }
+                                                        last_seq = seq;
+                                                        seq += 1;
+                                                    }
+                                                }
                                             }
-                                            last_seq = seq;
-                                            seq += 1;
                                         }
                                     }
                                     AsrTransportKind::FileUpload => {}
                                 }
                             }
 
-                            // Flush remaining partial Opus/Volcengine PCM tail after capture stopped.
+                            // Flush remaining partial Host/Opus/Volcengine PCM tail after capture stopped.
                             if transport_kind == AsrTransportKind::HostWs
                                 && !cancelled.load(Ordering::SeqCst)
                                 && let (Some(tx), Some(enc)) =
                                     (ws_tx.as_ref(), host_encoder.as_mut())
-                                && let Some(outbound) = enc.flush_tail(seq as u32)
-                                && tx.send(outbound).is_ok()
                             {
-                                last_seq = seq;
+                                if !host_pending.is_empty()
+                                    && let Some(outbound) =
+                                        enc.encode_chunk(&host_pending, seq as u32)
+                                    && tx.send(outbound).is_ok()
+                                {
+                                    last_seq = seq;
+                                    seq += 1;
+                                }
+                                if let Some(outbound) = enc.flush_tail(seq as u32)
+                                    && tx.send(outbound).is_ok()
+                                {
+                                    last_seq = seq;
+                                }
                             }
                             if transport_kind == AsrTransportKind::VolcengineDirect
                                 && !cancelled.load(Ordering::SeqCst)
@@ -3086,6 +3213,23 @@ mod asr {
                     };
 
                     if !installed {
+                        if let Some(task) = live_ready_task {
+                            task.abort();
+                        }
+                        call.reject("cancelled");
+                        return;
+                    }
+
+                    // Wait for the microphone to deliver its first live audio frame before
+                    // resolving `start` so fast local transports never mark the UI ready while a
+                    // cold Bluetooth HFP/SCO handshake is still outputting zeros.
+                    if let Some(task) = live_ready_task {
+                        let _ = task.await;
+                    }
+
+                    if cancelled.load(Ordering::SeqCst)
+                        || !is_current_session(&asr_mgr, &owner, revision, &dictation_id)
+                    {
                         call.reject("cancelled");
                         return;
                     }
@@ -4723,6 +4867,19 @@ MalformedLineWithoutLocale\n";
         assert_eq!(audio_extension("volcengine", "audio/mpeg"), "mp3");
         assert_eq!(audio_extension("openai", "audio/wav; charset=binary"), "wav");
         assert_eq!(audio_extension("openai", ""), "mp3");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn pcm16_nonzero_detects_cold_silence_vs_live_samples() {
+        assert!(!asr::pcm16_has_nonzero_for_test(&[]));
+        assert!(!asr::pcm16_has_nonzero_for_test(&vec![0u8; 640]));
+        let mut one_sample = vec![0u8; 640];
+        one_sample[638] = 1;
+        assert!(asr::pcm16_has_nonzero_for_test(&one_sample));
+        let mut neg_sample = vec![0u8; 640];
+        neg_sample[0..2].copy_from_slice(&(-4i16).to_le_bytes());
+        assert!(asr::pcm16_has_nonzero_for_test(&neg_sample));
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]

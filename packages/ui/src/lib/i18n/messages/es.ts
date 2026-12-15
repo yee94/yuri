@@ -1637,6 +1637,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdToTalk': 'Mantén pulsado para hablar',
   'chat.dictation.holdHere': 'Mantén pulsado el ratón aquí para convertir voz en texto.',
   'chat.dictation.recordingPlaceholder': 'Empieza a hablar, suelta para terminar',
+  'chat.dictation.recordingPlaceholderSend': 'Empieza a hablar, suelta para enviar (mantén clic derecho para editar)',
+  'chat.dictation.recordingPlaceholderEdit': 'Empieza a hablar, suelta para editar (suelta clic derecho para enviar)',
   'chat.dictation.releaseConfirm': 'Suelta para confirmar',
   'chat.dictation.inputPlaceholder': 'Mensaje, mantén para hablar',
   'chat.dictation.edit': 'Editar',

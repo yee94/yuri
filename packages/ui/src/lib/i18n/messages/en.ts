@@ -2420,6 +2420,8 @@ export const dict = {
   'chat.dictation.holdToTalk': 'Hold to talk',
   'chat.dictation.holdHere': 'Hold here for speech-to-text.',
   'chat.dictation.recordingPlaceholder': 'Start speaking, release to finish',
+  'chat.dictation.recordingPlaceholderSend': 'Start speaking, release to send (hold right-click to edit)',
+  'chat.dictation.recordingPlaceholderEdit': 'Start speaking, release to edit (release right-click to send)',
   'chat.dictation.releaseConfirm': 'Release to confirm',
   'chat.dictation.inputPlaceholder': 'Message, hold to talk',
   'chat.dictation.edit': 'Edit',

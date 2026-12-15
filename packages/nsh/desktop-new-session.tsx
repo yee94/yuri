@@ -1166,6 +1166,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         !desktopState.activeChat() &&
         !desktopState.settingsOpen() &&
         !desktopState.commandPaletteOpen()),
+    onSubmit: () => {
+      void submitPrompt();
+    },
     onError: (msg, meta) => {
       if (meta?.needsConfig) {
         showActionToast(msg, 'error', {
@@ -4395,7 +4398,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               paddingBottom: 10,
               gap: 8,
               ...desktopComposerShellAccentStyle(composer.isShellMode()),
-              ...desktopDictationRingStyle(dictation.active()),
+              ...desktopDictationRingStyle(dictation.listening()),
             }}
           >
           <DesktopChromeSlot
@@ -4462,6 +4465,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             onMouseMove={dictation.onInputMouseMove}
             onPressUp={dictation.onInputPressUp}
             onMouseUp={dictation.onInputPressUp}
+            onContextMenu={dictation.onInputContextMenu}
           >
           <NativeSubmittedComposerText
             text={submittedComposerText()}
@@ -4546,7 +4550,11 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 ? ''
                 : composer.isShellMode()
                   ? composer.placeholder()
-                  : desktopVoiceInputPlaceholder(asrSupported(), dictation.active())
+                  : desktopVoiceInputPlaceholder(asrSupported(), dictation.listening(), {
+                      heldMode: dictation.heldMode(),
+                      heldEditMode: dictation.heldEditMode(),
+                      autoSend: dictation.supportsAutoSend,
+                    })
             }
             style={{
               minHeight: 44,

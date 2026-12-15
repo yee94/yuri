@@ -2419,6 +2419,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.dictation.holdToTalk': '길게 눌러 말하기',
   'chat.dictation.holdHere': '여기를 마우스로 길게 눌러 음성을 텍스트로 변환하세요.',
   'chat.dictation.recordingPlaceholder': '말씀하세요 놓으면 종료됩니다',
+  'chat.dictation.recordingPlaceholderSend': '말씀하세요. 놓으면 전송 (오른쪽 버튼 길게 눌러 편집)',
+  'chat.dictation.recordingPlaceholderEdit': '말씀하세요. 놓으면 편집 (오른쪽 버튼을 놓으면 전송)',
   'chat.dictation.releaseConfirm': '놓아서 확인',
   'chat.dictation.inputPlaceholder': '메시지, 길게 눌러 말하기',
   'chat.dictation.edit': '편집',

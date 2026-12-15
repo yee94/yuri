@@ -417,6 +417,27 @@ pub fn parse_plan(value: Option<&JsonValue>) -> Option<PlanConfig> {
     })
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn chip_style_matches(a: &Chip, b: &Chip) -> bool {
+    a.kind == b.kind
+        && a.icon == b.icon
+        && a.color == b.color
+        && a.avatar_key == b.avatar_key
+        && a.end.saturating_sub(a.start) == b.end.saturating_sub(b.start)
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub fn rect_differs(
+    current: (f64, f64, f64, f64),
+    next: (f64, f64, f64, f64),
+    epsilon: f64,
+) -> bool {
+    (current.0 - next.0).abs() > epsilon
+        || (current.1 - next.1).abs() > epsilon
+        || (current.2 - next.2).abs() > epsilon
+        || (current.3 - next.3).abs() > epsilon
+}
+
 #[cfg(target_os = "macos")]
 mod macos {
     use std::cell::{Cell, OnceCell, RefCell};
@@ -451,8 +472,8 @@ mod macos {
 
     use super::{
         AVATAR_CACHE_MAX_BYTES, AVATAR_CACHE_MAX_ENTRIES, AVATAR_RASTER_PX, AvatarCache,
-        COMPONENT_NAME, Chip, MAX_CHIPS, PlanConfig, is_valid_avatar_key, parse_hex_rgba,
-        parse_plan, rasterize_avatar_png,
+        COMPONENT_NAME, Chip, MAX_CHIPS, PlanConfig, chip_style_matches, is_valid_avatar_key,
+        parse_hex_rgba, parse_plan, rasterize_avatar_png, rect_differs,
     };
     use crate::composer_inline_chip_icons::icon_base64;
 
@@ -637,6 +658,16 @@ mod macos {
             view.setAccessibilityIdentifier(Some(&NSString::from_str(ICON_AX_ID)));
             view
         }
+
+        fn apply_tinted(&self, image: &NSImage, color: &NSColor) {
+            self.setImage(Some(image));
+            self.setContentTintColor(Some(color));
+        }
+
+        fn apply_avatar(&self, image: &NSImage) {
+            self.setImage(Some(image));
+            self.setContentTintColor(None);
+        }
     }
 
     struct OwnerState {
@@ -647,7 +678,6 @@ mod macos {
         editor: Option<ObjcWeak<NSTextView>>,
         observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
         applied: Vec<Chip>,
-        applied_length: isize,
         applied_font: Option<Retained<NSFont>>,
         applied_foreground: Option<Retained<NSColor>>,
         foreground_dirty: bool,
@@ -657,6 +687,7 @@ mod macos {
         removed: bool,
         applying: Rc<Cell<bool>>,
         retry_count: u8,
+        retry_gen: u64,
     }
 
     impl OwnerState {
@@ -669,7 +700,6 @@ mod macos {
                 editor: None,
                 observers: Vec::new(),
                 applied: Vec::new(),
-                applied_length: -1,
                 applied_font: None,
                 applied_foreground: None,
                 foreground_dirty: false,
@@ -679,6 +709,7 @@ mod macos {
                 removed: false,
                 applying: Rc::new(Cell::new(false)),
                 retry_count: 0,
+                retry_gen: 0,
             }
         }
 
@@ -735,9 +766,9 @@ mod macos {
                 }
             }
             self.applied.clear();
-            self.applied_length = -1;
             self.applied_font = None;
             self.applied_foreground = None;
+            self.retry_gen = self.retry_gen.wrapping_add(1);
             self.remove_icons();
         }
 
@@ -807,6 +838,7 @@ mod macos {
                 let applying = Rc::clone(&self.applying);
                 let block = RcBlock::new(move |_: NonNull<NSNotification>| {
                     if !applying.get() {
+                        reposition_from_live_markers(owner_id);
                         schedule(owner_id);
                     }
                 });
@@ -857,10 +889,7 @@ mod macos {
             base: &NSColor,
             len: usize,
         ) -> bool {
-            if self.applied_length != len as isize
-                || self.applied.len() != chips.len()
-                || self.icon_views.len() != chips.len()
-            {
+            if self.applied.len() != chips.len() || self.icon_views.len() != chips.len() {
                 return false;
             }
             if !self
@@ -878,29 +907,21 @@ mod macos {
                 return false;
             }
             let marker = marker_attr_key();
+            if !has_markers_only_at_chips(storage, chips, len, &marker) {
+                return false;
+            }
             let ns_text = editor.string();
             let editor_ptr: *const NSView = &***editor;
             for (index, chip) in chips.iter().enumerate() {
-                if self.applied[index] != *chip {
+                if !chip_style_matches(&self.applied[index], chip) {
                     return false;
                 }
                 // SAFETY: main-thread superview check on attached overlay view.
                 let superview = unsafe { self.icon_views[index].superview() };
-                if superview.is_none_or(|sv| (&*sv as *const NSView) != editor_ptr) {
+                if superview.is_none_or(|sv| !std::ptr::eq(&*sv, editor_ptr)) {
                     return false;
                 }
                 if chip.start >= len {
-                    return false;
-                }
-                // SAFETY: chip.start < len == storage.length().
-                let mark = unsafe {
-                    storage.attribute_atIndex_effectiveRange(&marker, chip.start, ptr::null_mut())
-                };
-                let mark_ok = mark
-                    .as_deref()
-                    .and_then(|obj| obj.downcast_ref::<NSString>())
-                    .is_some_and(|s| s.to_string() == chip.kind);
-                if !mark_ok {
                     return false;
                 }
                 if chip.kind == "paste" {
@@ -956,6 +977,57 @@ mod macos {
                 if !has_kern {
                     return false;
                 }
+                let citation = chip.kind == "attachment";
+                let label_start = chip.start + head_len;
+                let label_end = chip.end.saturating_sub(usize::from(citation));
+                if label_end > label_start {
+                    // SAFETY: label_start < label_end <= chip.end <= len == storage.length().
+                    let label_fg = unsafe {
+                        storage.attribute_atIndex_effectiveRange(
+                            NSForegroundColorAttributeName,
+                            label_start,
+                            ptr::null_mut(),
+                        )
+                    };
+                    let want = ns_color_from_hex(&chip.color);
+                    let label_ok = label_fg
+                        .as_deref()
+                        .and_then(|obj| obj.downcast_ref::<NSColor>())
+                        .is_some_and(|c| want.as_deref().is_some_and(|w| c.isEqual(Some(w))));
+                    if !label_ok {
+                        return false;
+                    }
+                }
+                if citation {
+                    let tail_idx = chip.end - 1;
+                    // SAFETY: tail_idx < len == storage.length().
+                    let tail_fg = unsafe {
+                        storage.attribute_atIndex_effectiveRange(
+                            NSForegroundColorAttributeName,
+                            tail_idx,
+                            ptr::null_mut(),
+                        )
+                    };
+                    let tail_clear = tail_fg
+                        .as_deref()
+                        .and_then(|obj| obj.downcast_ref::<NSColor>())
+                        .is_some_and(|c| c.alphaComponent() < 0.01);
+                    if !tail_clear {
+                        return false;
+                    }
+                    // SAFETY: tail_idx < len == storage.length().
+                    let tail_kern = unsafe {
+                        storage.attribute_atIndex_effectiveRange(
+                            NSKernAttributeName,
+                            tail_idx,
+                            ptr::null_mut(),
+                        )
+                    }
+                    .is_some();
+                    if !tail_kern {
+                        return false;
+                    }
+                }
             }
             true
         }
@@ -964,39 +1036,111 @@ mod macos {
             if editor.hasMarkedText() {
                 return;
             }
+            let starts: Vec<Option<usize>> = self
+                .applied
+                .iter()
+                .map(|chip| (chip.kind != "paste").then_some(chip.start))
+                .collect();
+            self.position_icons_at(editor, &starts);
+        }
+
+        fn position_icons_from_markers(&self, editor: &NSTextView) {
+            if self.applied.is_empty() || self.icon_views.len() != self.applied.len() {
+                return;
+            }
+            // SAFETY: main-thread access to the editor's own textStorage.
+            let Some(storage) = (unsafe { editor.textStorage() }) else {
+                return;
+            };
+            let len = storage.length();
+            if len == 0 {
+                return;
+            }
+            let marker = marker_attr_key();
+            let mut runs: Vec<(usize, usize, String)> = Vec::with_capacity(self.applied.len());
+            let mut idx = 0usize;
+            while idx < len {
+                let mut effective = NSRange::new(0, 0);
+                // SAFETY: idx < len == storage.length().
+                let val = unsafe {
+                    storage.attribute_atIndex_longestEffectiveRange_inRange(
+                        &marker,
+                        idx,
+                        &mut effective,
+                        NSRange::new(idx, len - idx),
+                    )
+                };
+                if let Some(kind) = val
+                    .as_deref()
+                    .and_then(|obj| obj.downcast_ref::<NSString>())
+                {
+                    runs.push((effective.location, effective.length, kind.to_string()));
+                }
+                idx = effective
+                    .location
+                    .saturating_add(effective.length.max(1));
+            }
+            if runs.len() != self.applied.len() {
+                return;
+            }
+            let mut starts: Vec<Option<usize>> = Vec::with_capacity(self.applied.len());
+            for (chip, (loc, run_len, kind)) in self.applied.iter().zip(runs.iter()) {
+                if *kind != chip.kind || *run_len != chip.end.saturating_sub(chip.start) {
+                    return;
+                }
+                starts.push((chip.kind != "paste").then_some(*loc));
+            }
+            self.position_icons_at(editor, &starts);
+        }
+
+        fn position_icons_at(&self, editor: &NSTextView, starts: &[Option<usize>]) {
             // SAFETY: main-thread access to the text view's TextKit 1 layout manager & container.
-            let (Some(layout), Some(container), Some(storage)) = (
+            let (Some(layout), Some(storage)) = (
                 unsafe { editor.layoutManager() },
-                unsafe { editor.textContainer() },
                 unsafe { editor.textStorage() },
             ) else {
                 return;
             };
-            layout.ensureLayoutForTextContainer(&container);
+            let storage_len = storage.length();
+            if let Some(max_start) = starts.iter().flatten().copied().max() {
+                let ensure_len = max_start.saturating_add(1).min(storage_len);
+                if ensure_len > 0 {
+                    layout.ensureLayoutForCharacterRange(NSRange::new(0, ensure_len));
+                }
+            }
             let origin = editor.textContainerOrigin();
             let font = editor
                 .font()
                 .unwrap_or_else(|| NSFont::systemFontOfSize(14.0));
             let em = font.pointSize();
             let visual_center_above_baseline = (font.ascender() + font.descender()) / 2.0;
-            let storage_len = storage.length();
-            for (index, chip) in self.applied.iter().enumerate() {
+            for (index, maybe_start) in starts.iter().enumerate() {
                 let Some(icon_view) = self.icon_views.get(index) else {
                     break;
                 };
-                if chip.kind == "paste" || chip.start >= storage_len {
-                    icon_view.setHidden(true);
+                let Some(start) = *maybe_start else {
+                    if !icon_view.isHidden() {
+                        icon_view.setHidden(true);
+                    }
+                    continue;
+                };
+                if start >= storage_len {
+                    if !icon_view.isHidden() {
+                        icon_view.setHidden(true);
+                    }
                     continue;
                 }
-                // SAFETY: chip.start < storage_len; actualCharacterRange is nullable.
+                // SAFETY: start < storage_len; actualCharacterRange is nullable.
                 let glyph_range = unsafe {
                     layout.glyphRangeForCharacterRange_actualCharacterRange(
-                        NSRange::new(chip.start, 1),
+                        NSRange::new(start, 1),
                         ptr::null_mut(),
                     )
                 };
                 if glyph_range.location == NSNotFound as usize || glyph_range.length == 0 {
-                    icon_view.setHidden(true);
+                    if !icon_view.isHidden() {
+                        icon_view.setHidden(true);
+                    }
                     continue;
                 }
                 // SAFETY: glyph_range.location is a valid glyph index from glyphRangeForCharacterRange.
@@ -1010,8 +1154,17 @@ mod macos {
                 let x = origin.x + line_rect.origin.x + glyph_loc.x;
                 let baseline_y = origin.y + line_rect.origin.y + glyph_loc.y;
                 let y = baseline_y - visual_center_above_baseline - em / 2.0;
-                icon_view.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(em, em)));
-                icon_view.setHidden(false);
+                let cur = icon_view.frame();
+                if rect_differs(
+                    (cur.origin.x, cur.origin.y, cur.size.width, cur.size.height),
+                    (x, y, em, em),
+                    0.25,
+                ) {
+                    icon_view.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(em, em)));
+                }
+                if icon_view.isHidden() {
+                    icon_view.setHidden(false);
+                }
             }
         }
     }
@@ -1127,21 +1280,18 @@ mod macos {
         }
     }
 
-    fn has_any_marker(storage: &NSTextStorage, len: usize) -> bool {
-        if len == 0 {
-            return false;
-        }
-        let marker = marker_attr_key();
-        let mut idx = 0usize;
-        while idx < len {
+    fn has_marker_in_range(storage: &NSTextStorage, range: NSRange, marker: &NSString) -> bool {
+        let mut idx = range.location;
+        let end = range.location.saturating_add(range.length);
+        while idx < end {
             let mut effective = NSRange::new(0, 0);
-            // SAFETY: idx < len == storage.length().
+            // SAFETY: idx < end <= storage.length().
             let val = unsafe {
                 storage.attribute_atIndex_longestEffectiveRange_inRange(
-                    &marker,
+                    marker,
                     idx,
                     &mut effective,
-                    NSRange::new(idx, len - idx),
+                    NSRange::new(idx, end - idx),
                 )
             };
             if val.is_some() {
@@ -1154,8 +1304,82 @@ mod macos {
         false
     }
 
+    fn has_any_marker(storage: &NSTextStorage, len: usize) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let marker = marker_attr_key();
+        has_marker_in_range(storage, NSRange::new(0, len), &marker)
+    }
+
+    fn has_markers_only_at_chips(
+        storage: &NSTextStorage,
+        chips: &[Chip],
+        len: usize,
+        marker: &NSString,
+    ) -> bool {
+        let mut cursor = 0usize;
+        for chip in chips {
+            if chip.start < cursor || chip.end > len || chip.start >= chip.end {
+                return false;
+            }
+            if chip.start > cursor
+                && has_marker_in_range(
+                    storage,
+                    NSRange::new(cursor, chip.start - cursor),
+                    marker,
+                )
+            {
+                return false;
+            }
+            let chip_len = chip.end - chip.start;
+            let mut effective = NSRange::new(0, 0);
+            // SAFETY: chip.start < chip.end <= len == storage.length().
+            let val = unsafe {
+                storage.attribute_atIndex_longestEffectiveRange_inRange(
+                    marker,
+                    chip.start,
+                    &mut effective,
+                    NSRange::new(chip.start, chip_len),
+                )
+            };
+            let matches_chip = effective.location == chip.start
+                && effective.length == chip_len
+                && val
+                    .as_deref()
+                    .and_then(|obj| obj.downcast_ref::<NSString>())
+                    .is_some_and(|s| s.to_string() == chip.kind);
+            if !matches_chip {
+                return false;
+            }
+            cursor = chip.end;
+        }
+        !(cursor < len
+            && has_marker_in_range(storage, NSRange::new(cursor, len - cursor), marker))
+    }
+
+    fn sync_insertion_point_color(editor: &NSTextView, base: &NSColor) {
+        if editor.insertionPointColor().isEqual(Some(base)) {
+            return;
+        }
+        editor.setInsertionPointColor(Some(base));
+    }
+
     fn restore_typing_attributes(editor: &NSTextView, base: &NSColor, marker: &NSString) {
         let current = editor.typingAttributes();
+        // SAFETY: immutable AppKit attribute keys on the editor's typingAttributes dictionary.
+        let fg_ok = unsafe {
+            current
+                .objectForKey(NSForegroundColorAttributeName)
+                .and_then(|obj| obj.downcast_ref::<NSColor>().map(|c| c.isEqual(Some(base))))
+                .unwrap_or(false)
+        };
+        // SAFETY: immutable AppKit attribute key lookup.
+        let has_kern = unsafe { current.objectForKey(NSKernAttributeName) }.is_some();
+        let has_marker = current.objectForKey(marker).is_some();
+        if fg_ok && !has_kern && !has_marker {
+            return;
+        }
         let typing = NSMutableDictionary::dictionaryWithDictionary(&current);
         // SAFETY: standard AppKit attribute keys with valid value types.
         unsafe {
@@ -1201,12 +1425,28 @@ mod macos {
         });
     }
 
+    fn reposition_from_live_markers(owner_id: u64) {
+        let Some(rc) = owner_rc(owner_id) else {
+            return;
+        };
+        let Ok(state) = rc.try_borrow() else {
+            return;
+        };
+        if state.removed || state.applied.is_empty() || state.icon_views.is_empty() {
+            return;
+        }
+        let Some(editor) = state.editor.as_ref().and_then(ObjcWeak::load) else {
+            return;
+        };
+        state.position_icons_from_markers(&editor);
+    }
+
     fn retry_later(owner_id: u64) {
         const DELAYS_MS: [u64; 4] = [16, 48, 120, 240];
         let Some(rc) = owner_rc(owner_id) else {
             return;
         };
-        let delay_ms = {
+        let (delay_ms, retry_gen) = {
             let Ok(mut state) = rc.try_borrow_mut() else {
                 return;
             };
@@ -1218,12 +1458,272 @@ mod macos {
                 return;
             }
             state.retry_count += 1;
-            DELAYS_MS[idx]
+            (DELAYS_MS[idx], state.retry_gen)
         };
         let when = DispatchTime::NOW.time(Duration::from_millis(delay_ms).as_nanos() as i64);
         let _ = DispatchQueue::main().after(when, move || {
-            schedule(owner_id);
+            let still_valid = owner_rc(owner_id)
+                .and_then(|rc| rc.try_borrow().ok().map(|s| !s.removed && s.retry_gen == retry_gen))
+                .unwrap_or(false);
+            if still_valid {
+                schedule(owner_id);
+            }
         });
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ReconcileOutcome {
+        Noop,
+        Retry,
+        FastPath,
+        Rewritten,
+    }
+
+    impl OwnerState {
+        fn reconcile_with_editor(&mut self, found: &NSTextView, plan: &PlanConfig) -> ReconcileOutcome {
+            if found.hasMarkedText() {
+                self.position_icons_from_markers(found);
+                return ReconcileOutcome::Noop;
+            }
+
+            let ns_text = found.string();
+            let len = ns_text.length();
+            if len != plan.text_length && !plan.chips.is_empty() {
+                self.position_icons_from_markers(found);
+                return ReconcileOutcome::Retry;
+            }
+            self.retry_count = 0;
+            self.retry_gen = self.retry_gen.wrapping_add(1);
+
+            let chips: Vec<Chip> = plan
+                .chips
+                .iter()
+                .filter(|chip| {
+                    if chip.end > len || chip.start >= chip.end {
+                        return false;
+                    }
+                    let trigger = ns_text.characterAtIndex(chip.start);
+                    if chip.kind == "attachment" || chip.kind == "paste" {
+                        trigger == b'[' as u16 && ns_text.characterAtIndex(chip.end - 1) == b']' as u16
+                    } else {
+                        trigger == b'@' as u16
+                    }
+                })
+                .cloned()
+                .collect();
+
+            if chips.is_empty() {
+                self.clear();
+                if self.foreground_dirty {
+                    if let Some(base) = self.foreground.clone() {
+                        let marker = marker_attr_key();
+                        self.applying.set(true);
+                        found.setTextColor(Some(&base));
+                        sync_insertion_point_color(found, &base);
+                        // SAFETY: main-thread access to the editor's own textStorage.
+                        if let Some(storage) = unsafe { found.textStorage() } {
+                            let current_len = storage.length();
+                            if current_len > 0 {
+                                storage.beginEditing();
+                                let all = NSRange::new(0, current_len);
+                                // SAFETY: valid AppKit attribute key and range within storage length.
+                                unsafe {
+                                    storage.addAttribute_value_range(
+                                        NSForegroundColorAttributeName,
+                                        &base,
+                                        all,
+                                    );
+                                }
+                                storage.endEditing();
+                            }
+                        }
+                        restore_typing_attributes(found, &base, &marker);
+                        self.applying.set(false);
+                    }
+                    self.foreground_dirty = false;
+                }
+                return ReconcileOutcome::Noop;
+            }
+
+            let font = found
+                .font()
+                .unwrap_or_else(|| NSFont::systemFontOfSize(14.0));
+            let base = self
+                .foreground
+                .clone()
+                .or_else(|| self.applied_foreground.clone())
+                .or_else(|| found.textColor())
+                .unwrap_or_else(NSColor::labelColor);
+
+            // SAFETY: main-thread access to the editor's own textStorage.
+            let Some(storage) = (unsafe { found.textStorage() }) else {
+                return ReconcileOutcome::Noop;
+            };
+
+            if !self.avatar_dirty
+                && chips.len() == plan.chips.len()
+                && self.is_applied(found, &storage, &chips, &font, &base, len)
+            {
+                self.applied = chips;
+                self.position_icons(found);
+                return ReconcileOutcome::FastPath;
+            }
+
+            let em = font.pointSize();
+            let marker = marker_attr_key();
+            let clear_color = NSColor::clearColor();
+            let close_bracket = NSString::from_str("]");
+            let close_bracket_width = measure_width(&close_bracket, &font);
+
+            self.applying.set(true);
+            storage.beginEditing();
+            let all = NSRange::new(0, len);
+            // SAFETY: valid attribute keys and range within storage.
+            unsafe {
+                storage.removeAttribute_range(NSKernAttributeName, all);
+                storage.removeAttribute_range(&marker, all);
+                storage.addAttribute_value_range(NSForegroundColorAttributeName, &base, all);
+            }
+
+            let mut existing_icons = std::mem::take(&mut self.icon_views);
+            let prev_applied = std::mem::take(&mut self.applied);
+            let mut next_icons = Vec::with_capacity(chips.len());
+            let mut next_applied = Vec::with_capacity(chips.len());
+            let mtm = self.mtm;
+            let editor_ptr: *const NSView = &***found;
+
+            for chip in chips {
+                let Some(color) = ns_color_from_hex(&chip.color) else {
+                    continue;
+                };
+                let avatar_img = chip.avatar_key.as_deref().and_then(avatar_image);
+                let out_idx = next_icons.len();
+                let icon_view = if out_idx < existing_icons.len() {
+                    let reused = existing_icons[out_idx].clone();
+                    // SAFETY: main-thread superview check on attached overlay view.
+                    let attached = unsafe { reused.superview() }
+                        .is_some_and(|sv| std::ptr::eq(&*sv, editor_ptr));
+                    if !attached {
+                        found.addSubview(&reused);
+                    }
+                    let same_visual = !self.avatar_dirty
+                        && prev_applied
+                            .get(out_idx)
+                            .is_some_and(|prev| chip_style_matches(prev, &chip));
+                    if !same_visual {
+                        if let Some(img) = avatar_img {
+                            reused.apply_avatar(&img);
+                        } else {
+                            let Some(icon_img) = template_icon(&chip.icon) else {
+                                continue;
+                            };
+                            reused.apply_tinted(&icon_img, &color);
+                        }
+                    }
+                    reused
+                } else {
+                    let created = if let Some(img) = avatar_img {
+                        ChipIconView::new_avatar(mtm, &img)
+                    } else {
+                        let Some(icon_img) = template_icon(&chip.icon) else {
+                            continue;
+                        };
+                        ChipIconView::new_tinted(mtm, &icon_img, &color)
+                    };
+                    found.addSubview(&created);
+                    created
+                };
+
+                if chip.kind == "paste" {
+                    // Keeps `icon_views` index-aligned with `applied`; the view itself stays hidden.
+                    let range = NSRange::new(chip.start, chip.end - chip.start);
+                    let kind_ns = NSString::from_str(&chip.kind);
+                    // SAFETY: range is within 0..len (filtered above).
+                    unsafe {
+                        storage.addAttribute_value_range(NSForegroundColorAttributeName, &color, range);
+                        storage.addAttribute_value_range(&marker, &kind_ns, range);
+                    }
+                    if !icon_view.isHidden() {
+                        icon_view.setHidden(true);
+                    }
+                    next_icons.push(icon_view);
+                    next_applied.push(chip);
+                    continue;
+                }
+                let citation = chip.kind == "attachment";
+                let head_len = head_length_for(&ns_text, &chip, len);
+                let head = NSRange::new(chip.start, head_len);
+                let head_str = ns_text.substringWithRange(head);
+                let trigger_width = measure_width(&head_str, &font);
+                let kind_ns = NSString::from_str(&chip.kind);
+                let head_kern = NSNumber::new_f64(em * 1.2 - trigger_width);
+
+                // SAFETY: head and kern ranges are verified within 0..len.
+                unsafe {
+                    storage.addAttribute_value_range(NSForegroundColorAttributeName, &clear_color, head);
+                    storage.addAttribute_value_range(&marker, &kind_ns, head);
+                    storage.addAttribute_value_range(
+                        NSKernAttributeName,
+                        &head_kern,
+                        NSRange::new(chip.start + head_len - 1, 1),
+                    );
+                }
+
+                next_icons.push(icon_view);
+
+                let label_start = chip.start + head_len;
+                let label_end = chip.end.saturating_sub(usize::from(citation));
+                if label_end > label_start {
+                    let label_range = NSRange::new(label_start, label_end - label_start);
+                    // SAFETY: label_range is within 0..len.
+                    unsafe {
+                        storage.addAttribute_value_range(
+                            NSForegroundColorAttributeName,
+                            &color,
+                            label_range,
+                        );
+                        storage.addAttribute_value_range(&marker, &kind_ns, label_range);
+                    }
+                }
+                if citation {
+                    let tail = NSRange::new(chip.end - 1, 1);
+                    let tail_kern = NSNumber::new_f64(-close_bracket_width);
+                    // SAFETY: tail is within 0..len.
+                    unsafe {
+                        storage.addAttribute_value_range(
+                            NSForegroundColorAttributeName,
+                            &clear_color,
+                            tail,
+                        );
+                        storage.addAttribute_value_range(NSKernAttributeName, &tail_kern, tail);
+                        storage.addAttribute_value_range(&marker, &kind_ns, tail);
+                    }
+                }
+                next_applied.push(chip);
+            }
+
+            if next_icons.len() < existing_icons.len() {
+                for extra in existing_icons.drain(next_icons.len()..) {
+                    extra.removeFromSuperview();
+                }
+            }
+
+            storage.endEditing();
+            // Do NOT call `found.setTextColor(Some(&base))` here: AppKit's `setTextColor:` overwrites
+            // `NSForegroundColorAttributeName` across the entire `NSTextStorage` and wipes chip colors!
+            sync_insertion_point_color(found, &base);
+            restore_typing_attributes(found, &base, &marker);
+
+            self.icon_views = next_icons;
+            self.applied = next_applied;
+            self.applied_font = Some(font);
+            self.applied_foreground = Some(base);
+            self.foreground_dirty = false;
+            self.avatar_dirty = false;
+            self.position_icons(found);
+            self.applying.set(false);
+            ReconcileOutcome::Rewritten
+        }
     }
 
     fn reconcile(owner_id: u64) {
@@ -1261,206 +1761,11 @@ mod macos {
             state.observe(&found, owner_id);
         }
 
-        if found.hasMarkedText() {
-            return;
-        }
-
-        let ns_text = found.string();
-        let len = ns_text.length();
-        if len != plan.text_length && !plan.chips.is_empty() {
+        let outcome = state.reconcile_with_editor(&found, &plan);
+        if outcome == ReconcileOutcome::Retry {
             drop(state);
             retry_later(owner_id);
-            return;
         }
-        state.retry_count = 0;
-
-        let chips: Vec<Chip> = plan
-            .chips
-            .iter()
-            .filter(|chip| {
-                if chip.end > len || chip.start >= chip.end {
-                    return false;
-                }
-                let trigger = ns_text.characterAtIndex(chip.start);
-                if chip.kind == "attachment" || chip.kind == "paste" {
-                    trigger == b'[' as u16 && ns_text.characterAtIndex(chip.end - 1) == b']' as u16
-                } else {
-                    trigger == b'@' as u16
-                }
-            })
-            .cloned()
-            .collect();
-
-        if chips.is_empty() {
-            state.clear();
-            if state.foreground_dirty {
-                if let Some(base) = state.foreground.clone() {
-                    let marker = marker_attr_key();
-                    state.applying.set(true);
-                    found.setTextColor(Some(&base));
-                    found.setInsertionPointColor(Some(&base));
-                    // SAFETY: main-thread access to the editor's own textStorage.
-                    if let Some(storage) = unsafe { found.textStorage() } {
-                        let current_len = storage.length();
-                        if current_len > 0 {
-                            storage.beginEditing();
-                            let all = NSRange::new(0, current_len);
-                            // SAFETY: valid AppKit attribute key and range within storage length.
-                            unsafe {
-                                storage.addAttribute_value_range(
-                                    NSForegroundColorAttributeName,
-                                    &base,
-                                    all,
-                                );
-                            }
-                            storage.endEditing();
-                        }
-                    }
-                    restore_typing_attributes(&found, &base, &marker);
-                    state.applying.set(false);
-                }
-                state.foreground_dirty = false;
-            }
-            return;
-        }
-
-        let font = found
-            .font()
-            .unwrap_or_else(|| NSFont::systemFontOfSize(14.0));
-        let base = state
-            .foreground
-            .clone()
-            .or_else(|| state.applied_foreground.clone())
-            .or_else(|| found.textColor())
-            .unwrap_or_else(NSColor::labelColor);
-
-        // SAFETY: main-thread access to the editor's own textStorage.
-        let Some(storage) = (unsafe { found.textStorage() }) else {
-            return;
-        };
-
-        if !state.avatar_dirty
-            && chips.len() == plan.chips.len()
-            && state.is_applied(&found, &storage, &chips, &font, &base, len)
-        {
-            state.position_icons(&found);
-            return;
-        }
-
-        let em = font.pointSize();
-        let marker = marker_attr_key();
-        let clear_color = NSColor::clearColor();
-        let close_bracket = NSString::from_str("]");
-        let close_bracket_width = measure_width(&close_bracket, &font);
-
-        state.applying.set(true);
-        storage.beginEditing();
-        let all = NSRange::new(0, len);
-        // SAFETY: valid attribute keys and range within storage.
-        unsafe {
-            storage.removeAttribute_range(NSKernAttributeName, all);
-            storage.removeAttribute_range(&marker, all);
-            storage.addAttribute_value_range(NSForegroundColorAttributeName, &base, all);
-        }
-        state.remove_icons();
-        let mut next_applied = Vec::with_capacity(chips.len());
-        let mtm = state.mtm;
-
-        for chip in chips {
-            let Some(color) = ns_color_from_hex(&chip.color) else {
-                continue;
-            };
-            let avatar_img = chip.avatar_key.as_deref().and_then(avatar_image);
-            let icon_view = if let Some(img) = avatar_img {
-                ChipIconView::new_avatar(mtm, &img)
-            } else {
-                let Some(icon_img) = template_icon(&chip.icon) else {
-                    continue;
-                };
-                ChipIconView::new_tinted(mtm, &icon_img, &color)
-            };
-            if chip.kind == "paste" {
-                // Keeps `icon_views` index-aligned with `applied`; the view itself stays hidden.
-                let range = NSRange::new(chip.start, chip.end - chip.start);
-                let kind_ns = NSString::from_str(&chip.kind);
-                // SAFETY: range is within 0..len (filtered above).
-                unsafe {
-                    storage.addAttribute_value_range(NSForegroundColorAttributeName, &color, range);
-                    storage.addAttribute_value_range(&marker, &kind_ns, range);
-                }
-                icon_view.setHidden(true);
-                found.addSubview(&icon_view);
-                state.icon_views.push(icon_view);
-                next_applied.push(chip);
-                continue;
-            }
-            let citation = chip.kind == "attachment";
-            let head_len = head_length_for(&ns_text, &chip, len);
-            let head = NSRange::new(chip.start, head_len);
-            let head_str = ns_text.substringWithRange(head);
-            let trigger_width = measure_width(&head_str, &font);
-            let kind_ns = NSString::from_str(&chip.kind);
-            let head_kern = NSNumber::new_f64(em * 1.2 - trigger_width);
-
-            // SAFETY: head and kern ranges are verified within 0..len.
-            unsafe {
-                storage.addAttribute_value_range(NSForegroundColorAttributeName, &clear_color, head);
-                storage.addAttribute_value_range(&marker, &kind_ns, head);
-                storage.addAttribute_value_range(
-                    NSKernAttributeName,
-                    &head_kern,
-                    NSRange::new(chip.start + head_len - 1, 1),
-                );
-            }
-
-            found.addSubview(&icon_view);
-            state.icon_views.push(icon_view);
-
-            let label_start = chip.start + head_len;
-            let label_end = chip.end.saturating_sub(usize::from(citation));
-            if label_end > label_start {
-                let label_range = NSRange::new(label_start, label_end - label_start);
-                // SAFETY: label_range is within 0..len.
-                unsafe {
-                    storage.addAttribute_value_range(
-                        NSForegroundColorAttributeName,
-                        &color,
-                        label_range,
-                    );
-                    storage.addAttribute_value_range(&marker, &kind_ns, label_range);
-                }
-            }
-            if citation {
-                let tail = NSRange::new(chip.end - 1, 1);
-                let tail_kern = NSNumber::new_f64(-close_bracket_width);
-                // SAFETY: tail is within 0..len.
-                unsafe {
-                    storage.addAttribute_value_range(
-                        NSForegroundColorAttributeName,
-                        &clear_color,
-                        tail,
-                    );
-                    storage.addAttribute_value_range(NSKernAttributeName, &tail_kern, tail);
-                    storage.addAttribute_value_range(&marker, &kind_ns, tail);
-                }
-            }
-            next_applied.push(chip);
-        }
-
-        storage.endEditing();
-        // Do NOT call `found.setTextColor(Some(&base))` here: AppKit's `setTextColor:` overwrites
-        // `NSForegroundColorAttributeName` across the entire `NSTextStorage` and wipes chip colors!
-        found.setInsertionPointColor(Some(&base));
-        restore_typing_attributes(&found, &base, &marker);
-
-        state.applied = next_applied;
-        state.applied_length = len as isize;
-        state.applied_font = Some(font);
-        state.applied_foreground = Some(base);
-        state.foreground_dirty = false;
-        state.avatar_dirty = false;
-        state.position_icons(&found);
-        state.applying.set(false);
     }
 
     struct ComposerInlineChipsComponent {
@@ -1513,8 +1818,13 @@ mod macos {
             }
             match name {
                 "config" => {
-                    state.plan = parse_plan(value);
+                    let next = parse_plan(value);
+                    if state.plan == next {
+                        return;
+                    }
+                    state.plan = next;
                     state.retry_count = 0;
+                    state.retry_gen = state.retry_gen.wrapping_add(1);
                     if state.plan.is_none() {
                         state.clear();
                     }
@@ -1568,6 +1878,190 @@ mod macos {
             COMPONENT_NAME,
             Rc::new(|cx| Box::new(ComposerInlineChipsComponent::new(cx))),
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn run_appkit_typing_stability_test() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let editor = NSTextView::initWithFrame(
+            NSTextView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(500.0, 100.0)),
+        );
+        editor.setRichText(false);
+        let font = NSFont::systemFontOfSize(14.0);
+        editor.setFont(Some(&font));
+        let base = ns_color_from_hex("#212121").expect("base color");
+        editor.setTextColor(Some(&base));
+
+        let registration = RegistrationView::new(mtm);
+        let mut state = OwnerState::new(mtm, &registration);
+        state.foreground = Some(base.clone());
+
+        // 1. Initial apply for " [shot.png] "
+        editor.setString(&NSString::from_str(" [shot.png] "));
+        let plan0 = PlanConfig {
+            owner_id: "desktop-composer-editor".into(),
+            input_id: "desktop-composer-input".into(),
+            text_length: 12,
+            chips: vec![Chip {
+                start: 1,
+                end: 11,
+                kind: "attachment".into(),
+                icon: "file-image".into(),
+                color: "#0072c3".into(),
+                avatar_key: None,
+            }],
+        };
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan0),
+            ReconcileOutcome::Rewritten
+        );
+        assert_eq!(state.icon_views.len(), 1);
+        let first_icon_ptr = Retained::as_ptr(&state.icon_views[0]);
+        let initial_frame = state.icon_views[0].frame();
+
+        // 2. Typing AFTER the chip must take FastPath without recreating icon views or moving frames.
+        editor.setSelectedRange(NSRange::new(12, 0));
+        unsafe {
+            editor.insertText_replacementRange(
+                &NSString::from_str("a"),
+                NSRange::new(NSNotFound as usize, 0),
+            );
+        }
+        let plan_after = PlanConfig {
+            text_length: 13,
+            ..plan0.clone()
+        };
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_after),
+            ReconcileOutcome::FastPath
+        );
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        assert!(!rect_differs(
+            (
+                state.icon_views[0].frame().origin.x,
+                state.icon_views[0].frame().origin.y,
+                state.icon_views[0].frame().size.width,
+                state.icon_views[0].frame().size.height,
+            ),
+            (
+                initial_frame.origin.x,
+                initial_frame.origin.y,
+                initial_frame.size.width,
+                initial_frame.size.height,
+            ),
+            0.25
+        ));
+
+        // 3. Typing BEFORE the chip shifts chip offsets, but NSTextStorage preserves attributes:
+        // must take FastPath without stripping attributes or recreating icon views.
+        editor.setSelectedRange(NSRange::new(0, 0));
+        unsafe {
+            editor.insertText_replacementRange(
+                &NSString::from_str("hello"),
+                NSRange::new(NSNotFound as usize, 0),
+            );
+        }
+        let plan_shifted = PlanConfig {
+            owner_id: "desktop-composer-editor".into(),
+            input_id: "desktop-composer-input".into(),
+            text_length: 18,
+            chips: vec![Chip {
+                start: 6,
+                end: 16,
+                kind: "attachment".into(),
+                icon: "file-image".into(),
+                color: "#0072c3".into(),
+                avatar_key: None,
+            }],
+        };
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_shifted),
+            ReconcileOutcome::FastPath
+        );
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        assert!(state.icon_views[0].frame().origin.x > initial_frame.origin.x);
+
+        // 4. Adding a second chip reuses the first icon view in place instead of tearing it down.
+        editor.setSelectedRange(NSRange::new(18, 0));
+        unsafe {
+            editor.insertText_replacementRange(
+                &NSString::from_str(" @a.ts"),
+                NSRange::new(NSNotFound as usize, 0),
+            );
+        }
+        let plan_two = PlanConfig {
+            owner_id: "desktop-composer-editor".into(),
+            input_id: "desktop-composer-input".into(),
+            text_length: 24,
+            chips: vec![
+                plan_shifted.chips[0].clone(),
+                Chip {
+                    start: 19,
+                    end: 24,
+                    kind: "file".into(),
+                    icon: "file".into(),
+                    color: "#0072c3".into(),
+                    avatar_key: None,
+                },
+            ],
+        };
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_two),
+            ReconcileOutcome::Rewritten
+        );
+        assert_eq!(state.icon_views.len(), 2);
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+
+        // 5. External setTextColor wiping chip foreground triggers clean repair while keeping icons.
+        editor.setTextColor(Some(&base));
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_two),
+            ReconcileOutcome::Rewritten
+        );
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_two),
+            ReconcileOutcome::FastPath
+        );
+
+        // 6. Removing the second chip drains only the extra icon view and keeps the first.
+        editor.setSelectedRange(NSRange::new(18, 6));
+        unsafe {
+            editor.insertText_replacementRange(
+                &NSString::from_str(""),
+                NSRange::new(18, 6),
+            );
+        }
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_shifted),
+            ReconcileOutcome::Rewritten
+        );
+        assert_eq!(state.icon_views.len(), 1);
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+
+        // 7. IME marked text before the chip repositions existing icons live without mutating storage.
+        let before_ime_x = state.icon_views[0].frame().origin.x;
+        editor.setSelectedRange(NSRange::new(0, 0));
+        unsafe {
+            let marked = NSString::from_str("nihao");
+            let _: () = msg_send![
+                &editor,
+                setMarkedText: &*marked,
+                selectedRange: NSRange::new(5, 0),
+                replacementRange: NSRange::new(NSNotFound as usize, 0)
+            ];
+        }
+        assert!(editor.hasMarkedText());
+        assert_eq!(
+            state.reconcile_with_editor(&editor, &plan_shifted),
+            ReconcileOutcome::Noop
+        );
+        assert!(editor.hasMarkedText());
+        assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        assert!(state.icon_views[0].frame().origin.x > before_ime_x);
     }
 }
 
@@ -1879,5 +2373,45 @@ mod tests {
             lifted_pad_match_distance_sq((100.0, 200.0, 0.0, 44.0), (100.0, 200.0, 0.0, 44.0)),
             None
         );
+    }
+
+    #[test]
+    fn chip_style_and_rect_diff_helpers_detect_only_material_changes() {
+        use super::{chip_style_matches, rect_differs};
+
+        let a = Chip {
+            start: 1,
+            end: 11,
+            kind: "attachment".into(),
+            icon: "file-image".into(),
+            color: "#0072c3".into(),
+            avatar_key: None,
+        };
+        let shifted = Chip {
+            start: 6,
+            end: 16,
+            ..a.clone()
+        };
+        let resized = Chip {
+            start: 6,
+            end: 17,
+            ..a.clone()
+        };
+        let recolored = Chip {
+            color: "#112233".into(),
+            ..a.clone()
+        };
+        assert!(chip_style_matches(&a, &shifted));
+        assert!(!chip_style_matches(&a, &resized));
+        assert!(!chip_style_matches(&a, &recolored));
+
+        assert!(!rect_differs((10.0, 2.0, 14.0, 14.0), (10.1, 2.1, 14.0, 14.0), 0.25));
+        assert!(rect_differs((10.0, 2.0, 14.0, 14.0), (12.0, 2.0, 14.0, 14.0), 0.25));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn appkit_inline_chips_stay_on_fast_path_across_suffix_and_prefix_typing() {
+        super::macos::run_appkit_typing_stability_test();
     }
 }
