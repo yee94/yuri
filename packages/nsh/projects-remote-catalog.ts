@@ -466,6 +466,15 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       const member = norm(dir), members = roots(r.entry); if (members.some(p => norm(p) === member)) return;
       for (const root of members) { const inv = worktrees.get(dKey(r.target, root)), tree = !inv?.failed && inv?.trees.find(i => norm(i.directory) === member); if (tree) return tree; }
     },
+    checkout(key: string, dir: string) {
+      const entry = entries.find(i => i.key === key), target = entry?.target; if (!entry || !target) return;
+      const member = norm(dir), members = roots(entry), linked = !members.some(p => norm(p) === member);
+      for (const root of members) {
+        const inv = worktrees.get(dKey(target, root));
+        const tree = !inv?.failed && inv?.trees.find(i => norm(i.directory) === member);
+        if (tree) return { ...tree, linked };
+      }
+    },
     async search(value: string) {
       const cap = lane, term = value.trim(); if (!cap?.current() || !term) return [];
       await refresh(false); const valid = () => cap === lane && cap.current() && admitted; if (!valid()) return [];

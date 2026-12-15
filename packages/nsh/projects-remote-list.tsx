@@ -9,7 +9,7 @@ import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, text } from './model';
-import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface } from './projects-presentation';
+import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface, resolvePinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { createRemoteProjectActivityTracker, createRemoteProjectCatalog, readRemoteSessionPage, REMOTE_CATALOG_PREWARM_FRESH_MS, remoteCatalogCacheScope, remoteProjectCatalogCache, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
@@ -18,7 +18,7 @@ import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import { NativeSheet } from './native-sheet';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { ProjectsTaskCard, taskProjectIconColor, type TaskRailAction } from './projects-task-card';
-import { ProjectsPagination } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsPinnedSubtitle } from './projects-task-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { resolveMobileSessionIndicator } from '../ui/src/mobile/projects/mobileSessionIndicator';
 import { readRemoteTaskRunStartedAt, type RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
@@ -251,7 +251,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
-    refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, draft: catalog.draft, search: catalog.search,
+    refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, checkout: catalog.checkout, draft: catalog.draft, search: catalog.search,
     ready: () => { revision(); return !lane.lane()?.scope || catalog.ready(); },
     open: (key: string, row: Parameters<typeof catalog.open>[1]) => catalog.open(key, row, state(key).rows),
     async reconnect(entry: RemoteProjectEntry) {
@@ -274,7 +274,7 @@ export type RemoteProjectNavigation = { onOpenRemoteSession: (target: RemoteProj
 type WorktreeRemoval = { tree: NonNullable<ReturnType<RemoteList['worktree']>>; target: RemoteRuntimeTarget };
 
 export function RemoteProjectCard(props: {
-  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean;
+  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean; first?: boolean; divider?: boolean;
   selected?: (target: RemoteProjectSessionTarget) => boolean; activeSession?: { id: string; directory: string; remote: RemoteRuntimeTarget };
   revealed?: string | null; onReveal?: (id: string | null) => void; projectMove?: { up: boolean; down: boolean; move: (delta: -1 | 1) => void };
   scroll?: { drag: ProjectsOrderScroll; register: (stop: () => void) => () => void };
@@ -631,13 +631,43 @@ export function RemoteProjectCard(props: {
         const summary = () => indexed().get(row().id), hasUnread = () => !!unread(row().id)?.unreadCount;
         const titleGenerating = createSessionTitleGeneratingSignal(() => row().metadata);
         const startedAt = () => state().online && summary() ? readRemoteTaskRunStartedAt(summary()!) ?? undefined : undefined;
+        const pinnedCheckout = computed(() => {
+          state();
+          const co = props.list.checkout?.(props.entry.key, row().directory);
+          return resolvePinnedSessionCheckout({
+            session: row(),
+            projectPath: project().path,
+            projectPaths: project().paths,
+            projectLabel: label(),
+            indexedCheckout: co ? { path: co.path, linked: co.linked, branch: co.branch || null } : undefined,
+          });
+        });
         const actions = computed<TaskRailAction[]>(() => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
           { id: 'read', icon: hasUnread() ? 'mail-open' : 'mail', label: hasUnread() ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread', disabled: ui.pending(), fullSwipe: false },
           { id: 'pin', icon: pinned().has(row().id) ? 'unpin' : 'pushpin', label: pinned().has(row().id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: ui.pending() },
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },
         ]);
-        if (props.compact) return <View class="flex-row items-center gap-2 px-3" style={{ minHeight: dimensions().rowHeight, ...mobilePressTransition('row') }} role="button" accessible accessibilityState={{ disabled: !state().online }} activeStyle={mobilePressActiveStyle('row')} onPress={() => openSession(row())} onLongPress={() => { void openSessionMenu(row()); }}><View class="flex-1 min-w-0"><NativeShimmerText active={titleGenerating()} text={row().title || t('mobile.sessions.untitled')} class="text-foreground" shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, color: token('foreground') }} current={() => state().online} /><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{label()} · {hostLabel()}</Text></View><Icon name={pinned().has(row().id) ? 'pushpin' : 'computer'} size={13} color={muted()} /></View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
+        const rowCorners = () => { const c = projectHomeGeometry.groupRadius - 1; return { borderTopLeftRadius: props.first ? c : 0, borderTopRightRadius: props.first ? c : 0, borderBottomLeftRadius: props.divider ? 0 : c, borderBottomRightRadius: props.divider ? 0 : c }; };
+        if (props.compact) return <View class="overflow-hidden" style={rowCorners()}>
+          <View class="flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight }}>
+            <View class="min-w-0 flex-1" onLongPress={() => { if (state().online && !ui.pending()) void openSessionMenu(row()); }}>
+              <Button testID={`projects-remote-pinned-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={!state().online} accessibilityState={{ disabled: !state().online }} onPressDown={() => { if (state().online) prefetchRemoteRow(row()); }} onPress={() => openSession(row())}>
+                <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} />
+                <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
+                  <View class="flex-row items-center" style={{ gap: 4 * nativeDensity().scale }}>
+                    <Icon name="computer" size={11 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} />
+                    <NativeShimmerText active={titleGenerating()} text={row().title.trim() || t('mobile.sessions.untitled')} class={`text-foreground ${hasUnread() ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...projectHomeGeometry.sessionTitle }} current={() => state().online} />
+                  </View>
+                  <ProjectsPinnedSubtitle sessionID={row().id} projectLabel={label()} checkout={pinnedCheckout()} />
+                </View>
+                <If when={(row().activity || row().updated) > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().activity || row().updated)}</Text></If>
+              </Button>
+            </View>
+            <Button testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button>
+          </View>
+          <If when={!!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
+        </View>;
+        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

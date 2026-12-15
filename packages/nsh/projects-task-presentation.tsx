@@ -4,11 +4,35 @@ import { Haptics } from 'nsh/mobile';
 import type { MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
 import { tasksAllDoneArtwork as artwork } from '../ui/src/lib/tasksAllDoneArtwork';
 import { Icon } from './Icon';
+import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
-import { projectHomeGeometry } from './projects-presentation';
+import { projectHomeGeometry, type PinnedSessionCheckout } from './projects-presentation';
 import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
+
+export function ProjectsPinnedSubtitle(props: {
+  sessionID: string;
+  projectLabel: string;
+  checkout?: PinnedSessionCheckout | null;
+}) {
+  const scale = () => nativeDensity().scale;
+  const muted = () => String(token('muted-foreground'));
+  const iconSize = () => 10 * scale();
+  const labelStyle = () => ({ ...projectHomeGeometry.sessionMeta, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: 'ellipsis' as const });
+  return <View class="flex-row items-center min-w-0" style={{ gap: 6 * scale() }}>
+    <View class="flex-row items-center min-w-0" style={{ gap: 3 * scale(), maxWidth: props.checkout ? '55%' : '100%' }}>
+      <Icon name="folder" size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
+      <Text testID={`projects-pinned-session-project-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{props.projectLabel.trim() || t('sessions.sidebar.task.unassigned')}</Text>
+    </View>
+    <If when={props.checkout}>
+      {sub => <View class="flex-1 flex-row items-center min-w-0" style={{ gap: 3 * scale() }}>
+        <Icon name={sub().kind === 'branch' ? 'git-branch' : 'node-tree'} size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
+        <Text testID={`projects-pinned-session-checkout-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{sub().label}</Text>
+      </View>}
+    </If>
+  </View>;
+}
 
 export function ProjectsPagination(props: {
   showFewer: boolean; showMore: boolean; fewerTestID: string; moreTestID: string; onFewer: () => void; onMore: () => void;

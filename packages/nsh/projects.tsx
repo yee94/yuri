@@ -26,7 +26,7 @@ import { formatRelativeShort as relative } from '../ui/src/lib/time-format-core'
 import { readRemoteTaskRunStartedAt } from '../ui/src/lib/remote-projects/summaries';
 import { createProjectsOrderGesture, type ProjectsOrderGeometry, type ProjectsOrderGesturePhase } from './projects-order-gesture';
 import { createProjectsSessionDrag, type ProjectsSessionGeometry, type ProjectsSessionDragProjection, type ProjectsOrderScroll } from './projects-order-touch';
-import { configuredProjectIcon, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface } from './projects-presentation';
+import { configuredProjectIcon, mergePinnedHomeEntries, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface, readPinnedSessionBranch, resolvePinnedSessionCheckout, type PinnedHomeEntry, type PinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { NativeProjectIcon } from './projects-icon';
@@ -45,7 +45,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
-import { ProjectsPagination, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
 import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent } from './session-catalog';
@@ -822,7 +822,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
     buckets, indexReady, taskSettleSupported, taskSettlements, changeTaskSettlement, visibleCount, setVisibleCount, showMore, showFewer, pins, running, taskRunObservedAt, worktrees, branches, order, treeOrders, dirty, remoteDeletes, orderedWorktrees, loadTreeOrder, reorderWorktree,
     loadWorktreeStatus, deleteRemote, undoRows, archiveUndoDeadline, dismissArchiveUndo, archiveFailures, deleteBatches, undoDelete, retryDelete: (id: string) => deletes.retry(id), attention,
     markViewed: (id: string) => { if (current()) projectsAttention.markSessionViewed(attentionKey(), id); }, markUnread: (id: string) => { if (current()) projectsAttention.markSessionUnread(attentionKey(), id); },
-    notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, taskProjectGit, loadTaskProjectGit, taskStartedAt, taskActivity, searchResults: () => searchResults().filter(r => !deletedIDs().has(r.id)),
+    notice, error, loading, pending, sessions, byDirectory, projectOwnership, branchLabel, checkoutFor, worktreeFor: (dir: string) => worktreesByDir().get(normalizePath(dir)), canonicalRootFor: (projectID: string) => canonicalRoots().get(projectID), taskProjectGit, loadTaskProjectGit, taskStartedAt, taskActivity, searchResults: () => searchResults().filter(r => !deletedIDs().has(r.id)),
     searchMore, searching, current, captureWorktreeOperation: () => ops.capture(), refresh, loadOrder, reorder, undoArchive, smartTitle, syncMessages, updateProjectCatalog, syncProject, loadDirectory, search,
     cancelSearch: () => { searchRev++; searchCursor = null; searchTerm = ''; searching.set(false); }, loadWorktrees, loadBranches, loadRepository, removeWorktree, mutate, createWorktree, dispose,
   };
@@ -945,7 +945,74 @@ function ProjectsSessionGroup(props: { controller: Controller; scope: string; pr
   </View>;
 }
 
-function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen: (target: ChatTarget) => void; subtitle?: string; branch?: string | null; drag?: ReturnType<typeof createProjectsSessionDrag>; dragScope?: string; dragActive?: () => boolean; home?: boolean; scroll?: ProjectsScroll; first?: boolean; divider?: boolean; showRowOptions?: ShowRowOptions }) {
+type RemotePinnedEntry = ReturnType<RemoteList['taskRows']>[number];
+
+function ProjectsPinnedGroup(props: {
+  controller: Controller;
+  remote: RemoteList;
+  entries: () => PinnedHomeEntry<ProjectSession, RemotePinnedEntry>[];
+  scroll: ProjectsScroll;
+  onOpen: ProjectsNavigation['onOpenChat'];
+  onOpenRemoteSession?: RemoteProjectNavigation['onOpenRemoteSession'];
+  showRowOptions?: ShowRowOptions;
+  pinnedSubtitle: (row: ProjectSession) => { projectLabel: string; checkout: PinnedSessionCheckout | null };
+}) {
+  const geometry: ProjectsSessionGeometry = new Map();
+  const overlay = signal<ProjectsSessionDragProjection | null>(null), draggedID = signal<string | null>(null), shifts = signal<ReadonlyMap<string, number>>(new Map());
+  const localRows = computed(() => props.entries().flatMap(e => e.kind === 'local' ? [e.local] : []));
+  const draggedTitle = computed(() => localRows().find(r => r.id === draggedID())?.title ?? '');
+  const firstKey = computed(() => props.entries()[0]?.key), lastKey = computed(() => props.entries().at(-1)?.key), ids = () => localRows().map(r => r.id);
+  const current = () => props.controller.current() && !props.controller.pending().includes(`order:${PINNED_SESSION_ORDER_SCOPE}`);
+  const rowMotion = createSessionListMotion({
+    items: props.entries,
+    keyOf: e => e.key,
+    resetKey: () => `${PINNED_SESSION_ORDER_SCOPE}\0${epoch()}`,
+    disabled: () => draggedID() !== null,
+    rowStep: () => homeGeometry().rowHeight,
+    rowGap: () => 0,
+    exitMode: 'layout',
+  });
+  const drag = createProjectsSessionDrag({
+    ids, geometry, scroll: props.scroll.drag, generation: epoch, current, batch, holdMovePx: 4,
+    onLift: () => Haptics.impact('light'),
+    changed(v) { batch(() => { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }); },
+    commit: (a, o, vis) => { rowMotion.suppressNext(); void props.controller.reorder(PINNED_SESSION_ORDER_SCOPE, a, o, vis); },
+  });
+  const unregister = props.scroll.register(drag.cancel);
+  effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const keep = new Set(members); for (const id of geometry.keys()) if (!keep.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
+  cleanup(() => { unregister(); drag.dispose(); geometry.clear(); });
+  return <View>
+    <View testID={`projects-session-group-${PINNED_SESSION_ORDER_SCOPE}`} class="gap-0">
+      <Each of={rowMotion.entries()} key={e => e.key}>{animated => {
+        const item = () => animated().item;
+        const first = () => item().key === firstKey(), divider = () => item().key !== lastKey();
+        return <SessionListAnimatedRow
+          controller={rowMotion}
+          itemKey={() => animated().key}
+          exiting={() => animated().exiting}
+          slotRef={ref => {
+            const cur = item();
+            if (cur.kind !== 'local') return;
+            if (ref) geometry.set(cur.local.id, ref);
+            else geometry.delete(cur.local.id);
+          }}
+          style={() => {
+            const cur = item();
+            if (cur.kind !== 'local') return undefined;
+            return { opacity: draggedID() === cur.local.id ? .3 : 1, transform: [{ translateY: shifts().get(cur.local.id) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 };
+          }}
+        >
+          <If when={item().kind === 'local'} else={<RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} compact first={first()} divider={divider()} onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}>
+            <SessionRow row={item().local!} controller={props.controller} onOpen={props.onOpen} pinnedSubtitle={props.pinnedSubtitle(item().local!)} showRowOptions={props.showRowOptions} drag={drag} dragScope={PINNED_SESSION_ORDER_SCOPE} dragActive={() => draggedID() === item().local!.id} home scroll={props.scroll} first={first()} divider={divider()} />
+          </If>
+        </SessionListAnimatedRow>;
+      }}</Each>
+    </View>
+    <If when={overlay() !== null}><Overlay testID={`projects-session-drag-overlay-${PINNED_SESSION_ORDER_SCOPE}`} onCancel={drag.cancel} style={{ position: 'absolute', top: overlay()?.y ?? 0, left: overlay()?.x ?? 0, width: overlay()?.width ?? 0, height: overlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View></Overlay></If>
+  </View>;
+}
+
+function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen: (target: ChatTarget) => void; subtitle?: string; pinnedSubtitle?: { projectLabel: string; checkout: PinnedSessionCheckout | null }; branch?: string | null; drag?: ReturnType<typeof createProjectsSessionDrag>; dragScope?: string; dragActive?: () => boolean; home?: boolean; scroll?: ProjectsScroll; first?: boolean; divider?: boolean; showRowOptions?: ShowRowOptions }) {
   const offset = signal(0), swiping = signal(false), width = signal(0), renaming = signal<(() => boolean) | null>(null), renameMounted = signal(false), title = signal('');
   let start = 0, base = 0, fingerX: number | undefined, swiped = false, mounted = true, hapticDelivered = false, startedWithArchive = false, swipeCurrent: (() => boolean) | undefined, renameTimer: ReturnType<typeof setTimeout> | undefined;
   const swipeActivation = { activeOffsetX: 10, failOffsetY: 12 } as const, revealActivation = { activeOffsetX: 10, failOffsetY: 12, direction: 'left' } as const;
@@ -1024,14 +1091,14 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
           <ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} />
           <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
             <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}><NativeShimmerText active={titleGenerating()} text={props.row.title.trim() || t('mobile.sessions.untitled')} class={props.home ? `text-foreground ${unread() ? 'font-semibold' : 'font-medium'}` : `text-sm font-medium ${props.controller.attention().currentSessionID === props.row.id ? 'text-primary' : 'text-foreground'}`} shimmerBaseColor={String(token('muted-foreground'))} highlightColor={String(token(props.home || props.controller.attention().currentSessionID !== props.row.id ? 'foreground' : 'primary'))} style={{ numberOfLines: 1, flexShrink: 1, color: token(props.home || props.controller.attention().currentSessionID !== props.row.id ? 'foreground' : 'primary'), ...(props.home ? geometry.sessionTitle : {}) }} current={props.controller.current} /><If when={props.row.changes}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{props.row.changes}</Text></If></View>
-            <If when={props.subtitle} else={props.branch ? <View testID={`project-session-branch-${props.row.id}`} class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={mutedIcon()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...geometry.branch, numberOfLines: 1 }}>{props.branch}</Text></View> : null}><Text class="text-muted-foreground" style={{ numberOfLines: 1, ...(props.home ? geometry.sessionMeta : { fontSize: 12 }) }}>{props.subtitle}</Text></If>
+            <If when={props.pinnedSubtitle} else={<If when={props.subtitle} else={props.branch ? <View testID={`project-session-branch-${props.row.id}`} class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={mutedIcon()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...geometry.branch, numberOfLines: 1 }}>{props.branch}</Text></View> : null}><Text class="text-muted-foreground" style={{ numberOfLines: 1, ...(props.home ? geometry.sessionMeta : { fontSize: 12 }) }}>{props.subtitle}</Text></If>}>{pinned => <ProjectsPinnedSubtitle sessionID={props.row.id} projectLabel={pinned().projectLabel} checkout={pinned().checkout} />}</If>
           </View>
           <If when={(props.row.activity || props.row.updated) > 0}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{relative(props.row.activity || props.row.updated)}</Text></If>
         </Button>
       </View>
       <Button testID={`project-session-menu-${props.row.id}`} class={props.home ? 'shrink-0 rounded-full items-center justify-center' : 'min-h-11 min-w-9 items-center justify-center rounded-full'} style={props.home ? { width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') } : mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void menu(); }}><Icon name="more-2" size={props.home ? 14 : 16} color={props.home ? mutedIcon() : undefined} /></Button>
     </View>
-    {props.home && props.divider ? <View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'row') }} /> : null}
+    <If when={!!props.home && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'row') }} /></If>
     <If when={renameMounted()}><Sheet open={renaming()?.() === true} closeOnSwipe={!props.controller.pending().includes(props.row.id)} closeOnEscape={!props.controller.pending().includes(props.row.id)} closeOnBackdropPress={!props.controller.pending().includes(props.row.id)} onOpenChange={e => { if (!e.open && !props.controller.pending().includes(props.row.id)) renaming.set(null); }} onClose={() => { if (!renaming()) { clearTimeout(renameTimer); renameMounted.set(false); } }} popupClass="bg-background rounded-t-3xl p-5 gap-3">
       <Text class="text-lg font-semibold text-foreground">{t('sessions.sidebar.session.menu.rename')}</Text>
       <Input class={field} style={nativeDensity().settings.field} value={title()} onChange={e => title.set(e.value)} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} />
@@ -1399,20 +1466,45 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const closeSearch = () => { debouncedSearch.cancel(); controller.cancelSearch(); setUi('searching', false); };
 
   const pinnedRows = computed(() => { const p = controller.pins(); return p.length ? orderedProjectSessions(controller.sessions().filter(r => p.includes(r.id)), '__pinned__', controller.order(), p) : []; });
-  const remotePins = computed(() => {
-    if (ui.homeView() !== 'projects') return [];
-    const manual = controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE];
-    const rank = manual && manual.length > 0 ? new Map(manual.map((id, idx) => [id, idx])) : null;
-    const fallback = manual?.length ?? 0;
-    return remote.taskRows().filter(i => i.pinned && !i.row.archived).sort((a, b) => {
-      if (rank) {
-        const diff = (rank.get(a.key) ?? fallback) - (rank.get(b.key) ?? fallback);
-        if (diff !== 0) return diff;
-      }
-      return b.row.created - a.row.created || b.row.activity - a.row.activity;
-    });
+  const remotePins = computed(() => ui.homeView() !== 'projects' ? [] : remote.taskRows().filter(i => i.pinned && !i.row.archived));
+  const pinnedEntries = computed(() => mergePinnedHomeEntries(
+    pinnedRows().map(row => ({ item: row, id: row.id, created: row.created ?? 0, activity: projectSessionActivity(row) })),
+    remotePins().map(item => ({ item, key: item.key, created: item.row.created, activity: item.row.activity })),
+    controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE],
+  ));
+  const pinnedCount = () => pinnedEntries().length;
+  const projectsByID = computed(() => new Map(app.projects().map(p => [p.id, p])));
+  const projectsByPath = computed(() => new Map(app.projects().flatMap(p => getWorkspacePaths(p).map(d => [normalizePath(d), p] as const))));
+  const pinnedGitDemand = computed(() => {
+    if (ui.homeView() !== 'projects' || props.active === false) return '';
+    return JSON.stringify(unique(pinnedRows().flatMap(row => {
+      const dir = row.directory?.trim();
+      if (!dir || controller.checkoutFor(dir) || readPinnedSessionBranch(row)) return [];
+      return [dir];
+    })).sort());
   });
-  const pinnedCount = () => pinnedRows().length + remotePins().length;
+  effect(() => {
+    const demand = pinnedGitDemand();
+    if (demand && controller.current()) untracked(() => { (JSON.parse(demand) as string[]).forEach(dir => { void controller.loadTaskProjectGit(dir); }); });
+  });
+  const pinnedSubtitleFor = (row: ProjectSession) => {
+    const owner = controller.projectOwnership().bySessionId.get(row.id);
+    const project = owner ? projectsByID().get(owner.projectId) : projectsByPath().get(normalizePath(row.directory));
+    const canonical = row.projectID ? controller.canonicalRootFor(row.projectID) : undefined;
+    const wt = readSessionWorktreeMetadata(row);
+    const projectLabel = project?.name || (canonical ? nameOf(canonical) : '') || (wt?.projectDirectory ? nameOf(wt.projectDirectory) : '') || nameOf(row.directory) || t('sessions.sidebar.task.unassigned');
+    const checkout = resolvePinnedSessionCheckout({
+      session: row,
+      projectPath: project?.path,
+      projectPaths: project ? getWorkspacePaths(project) : undefined,
+      projectLabel,
+      ownerKind: owner?.kind,
+      indexedCheckout: controller.checkoutFor(row.directory),
+      linkedWorktree: controller.worktreeFor(row.directory),
+      liveBranch: controller.taskProjectGit(row.directory)?.branch,
+    });
+    return { projectLabel, checkout };
+  };
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
   effect(() => {
     if (!controller.current() || !remote.current() || ui.searching() || (ui.homeView() === 'tasks' && ui.taskFilter() === 'archived')) return;
@@ -1498,8 +1590,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
               </View>
               <ProjectsCollapsible expanded={() => !ui.pinnedClosed()} animateToken={pinnedToggleSeq} radius={geometry.radius} style={() => ({ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom, gap: homeGeometry().groupGap })}>
                 {() => <View style={homeGroupStyle()}>
-                  <If when={pinnedRows().length > 0}><ProjectsSessionGroup controller={controller} scope="__pinned__" rows={pinnedRows} scroll={scroll} onOpen={props.onOpenChat} showRowOptions={showRowOptions} home subtitle={row => app.projects().find(p => p.path === row.directory)?.name || nameOf(row.directory)} /></If>
-                  <Each of={remotePins()} key={i => i.key}>{item => <RemoteProjectCard entry={item().entry} list={remote} taskRow={item().row} compact onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}</Each>
+                  <ProjectsPinnedGroup controller={controller} remote={remote} entries={pinnedEntries} scroll={scroll} onOpen={props.onOpenChat} onOpenRemoteSession={props.onOpenRemoteSession} showRowOptions={showRowOptions} pinnedSubtitle={pinnedSubtitleFor} />
                 </View>}
               </ProjectsCollapsible>
             </View></If>
