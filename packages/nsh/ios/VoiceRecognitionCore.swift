@@ -1,28 +1,8 @@
 import Foundation
 import CoreFoundation
 import zlib
-#if canImport(AudioToolbox)
-import AudioToolbox
-#endif
 
 enum VoiceRecognitionFailure: String, Error { case invalid, unavailable, permissionDenied, audio, limit, transport, settingsChanged }
-
-func isPluginVoiceProvider(_ provider: String) -> Bool {
-    guard provider.hasPrefix("plugin:") else { return false }
-    let suffix = provider.dropFirst("plugin:".count)
-    guard !suffix.isEmpty, suffix.count <= 121, let first = suffix.unicodeScalars.first else { return false }
-    let isLowerOrDigit = { (s: UnicodeScalar) -> Bool in
-        (s.value >= 97 && s.value <= 122) || (s.value >= 48 && s.value <= 57)
-    }
-    guard isLowerOrDigit(first) else { return false }
-    return suffix.unicodeScalars.allSatisfy { s in
-        isLowerOrDigit(s) || s == "." || s == "_" || s == ":" || s == "-"
-    }
-}
-
-func isAllowedVoiceProvider(_ provider: String) -> Bool {
-    ["local", "openai-compatible", "volcengine"].contains(provider) || isPluginVoiceProvider(provider)
-}
 
 /// Parsed outside UIKit so admission-before-side-effect is exercised by the same
 /// production entrypoint in pure native tests. Old ASR starts have no fallback.
@@ -45,7 +25,7 @@ struct VoiceRecognitionRequest {
             keys.insert("streaming")
         }
         guard Set(object.keys) == keys else { throw VoiceRecognitionFailure.invalid }
-        if start && !isAllowedVoiceProvider(provider ?? "") { throw VoiceRecognitionFailure.invalid }
+        if start && !["local", "openai-compatible", "volcengine"].contains(provider ?? "") { throw VoiceRecognitionFailure.invalid }
         self.owner = owner; revision = number.intValue; self.provider = provider
         expectedHost = start ? try RuntimeHostScope(object["expectedHost"]) : nil
     }
@@ -60,7 +40,6 @@ enum VoiceRecognitionMessage { case text(String), closed }
 @MainActor struct VoiceRecognitionSocket {
     let receive: () async throws -> VoiceRecognitionMessage
     let send: (String) async throws -> Void
-    var sendBinary: ((Data) async throws -> Void)? = nil
     let close: () -> Void
 }
 /// RuntimeBridge supplies captured Host operations and opens the ticket-bound provider socket.
@@ -251,20 +230,13 @@ struct VoiceRecognitionSettings {
               response.data.count <= 65536,
               let object = try JSONSerialization.jsonObject(with: response.data) as? [String: Any],
               let provider = object["sttProvider"] as? String,
-              isAllowedVoiceProvider(provider) else { throw VoiceRecognitionFailure.invalid }
+              ["local", "openai-compatible", "volcengine"].contains(provider) else { throw VoiceRecognitionFailure.invalid }
         guard provider == expected else { throw VoiceRecognitionFailure.settingsChanged }
         if provider == "volcengine", object["configured"] as? Bool != true { throw VoiceRecognitionFailure.unavailable }
         if provider == "openai-compatible", (object["sttServerUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false { throw VoiceRecognitionFailure.unavailable }
-        if isPluginVoiceProvider(provider),
-           let providers = object["sttProviders"] as? [[String: Any]],
-           let meta = providers.first(where: { ($0["id"] as? String) == provider }) {
-            let available = (meta["available"] as? Bool) ?? true
-            let configured = (meta["configured"] as? Bool) ?? true
-            if !available || !configured { throw VoiceRecognitionFailure.unavailable }
-        }
         // Kept only in Swift. This detects saved non-secret ASR setting changes;
         // the existing Host API does not expose a secret/config revision token.
-        let keys = ["sttProvider", "configured", "sttApiKeyConfigured", "sttServerUrl", "sttModel", "sttLocalModel", "sttLanguage", "asrResourceId", "asrContext", "sttPluginRevision"]
+        let keys = ["sttProvider", "configured", "sttApiKeyConfigured", "sttServerUrl", "sttModel", "sttLocalModel", "sttLanguage", "asrResourceId", "asrContext"]
         var snapshot: [String: Any] = [:]
         for key in keys { snapshot[key] = object[key] ?? NSNull() }
         authority = try JSONSerialization.data(withJSONObject: snapshot, options: .sortedKeys)
@@ -325,195 +297,7 @@ enum VoiceRecognitionPCM {
     }
 }
 
-private enum DictationBinaryWire {
-    static let magic0: UInt8 = 0x59 // 'Y'
-    static let magic1: UInt8 = 0x44 // 'D'
-    static let codecPCM16: UInt8 = 0
-    static let codecImaAdpcm: UInt8 = 1
-    static let codecOpus: UInt8 = 2
-
-    private static let indexTable: [Int] = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]
-    private static let stepTable: [Int] = [
-        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
-        66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
-        408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707,
-        1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
-        7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
-        27086, 29794, 32767,
-    ]
-
-    static func encodeImaAdpcm(_ pcm16le: Data) -> (data: Data, flags: UInt8) {
-        let sampleCount = pcm16le.count / 2
-        guard sampleCount > 0 else { return (Data(), 0) }
-        return pcm16le.withUnsafeBytes { raw -> (Data, UInt8) in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            func readSample(_ idx: Int) -> Int {
-                let lo = UInt16(bytes[idx * 2])
-                let hi = UInt16(bytes[idx * 2 + 1])
-                return Int(Int16(bitPattern: lo | (hi << 8)))
-            }
-            var predictor = readSample(0)
-            var stepIndex = 0
-            let remaining = sampleCount - 1
-            let dataBytes = (remaining + 1) / 2
-            var out = [UInt8](repeating: 0, count: 4 + dataBytes)
-            let p16 = UInt16(bitPattern: Int16(predictor))
-            out[0] = UInt8(p16 & 0xff)
-            out[1] = UInt8((p16 >> 8) & 0xff)
-            out[2] = 0
-            out[3] = 0
-            var outPos = 4
-            var lowHalf = true
-            var packed: UInt8 = 0
-            for i in 1..<sampleCount {
-                let sample = readSample(i)
-                var diff = sample - predictor
-                var code = 0
-                if diff < 0 {
-                    code = 8
-                    diff = -diff
-                }
-                var step = stepTable[stepIndex]
-                var vpdiff = step >> 3
-                if diff >= step { code |= 4; diff -= step; vpdiff += step }
-                step >>= 1
-                if diff >= step { code |= 2; diff -= step; vpdiff += step }
-                step >>= 1
-                if diff >= step { code |= 1; vpdiff += step }
-                predictor = (code & 8) != 0 ? max(-32768, predictor - vpdiff) : min(32767, predictor + vpdiff)
-                stepIndex = max(0, min(88, stepIndex + indexTable[code]))
-                if lowHalf {
-                    packed = UInt8(code & 0x0f)
-                    lowHalf = false
-                } else {
-                    out[outPos] = packed | (UInt8(code & 0x0f) << 4)
-                    outPos += 1
-                    lowHalf = true
-                }
-            }
-            let hasPad = !lowHalf
-            if hasPad {
-                out[outPos] = packed
-            }
-            return (Data(out), hasPad ? 1 : 0)
-        }
-    }
-
-    static func frame(codec: UInt8, flags: UInt8, seq: UInt32, payload: Data) -> Data {
-        var out = Data(capacity: 8 + payload.count)
-        out.append(magic0)
-        out.append(magic1)
-        out.append(codec)
-        out.append(flags)
-        out.append(UInt8((seq >> 24) & 0xff))
-        out.append(UInt8((seq >> 16) & 0xff))
-        out.append(UInt8((seq >> 8) & 0xff))
-        out.append(UInt8(seq & 0xff))
-        out.append(payload)
-        return out
-    }
-}
-
-#if canImport(AudioToolbox)
-final class AppleOpusEncoder {
-    private var converter: AudioConverterRef?
-    private var outBuffer = [UInt8](repeating: 0, count: 4096)
-
-    private struct InputState {
-        var ptr: UnsafeMutableRawPointer?
-        var byteLen: UInt32
-        var consumed: Bool
-    }
-
-    init?(bitrateBps: UInt32 = 20_000) {
-        var inDesc = AudioStreamBasicDescription(
-            mSampleRate: 16_000,
-            mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
-            mBytesPerPacket: 2,
-            mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 16,
-            mReserved: 0
-        )
-        var outDesc = AudioStreamBasicDescription(
-            mSampleRate: 16_000,
-            mFormatID: kAudioFormatOpus,
-            mFormatFlags: 0,
-            mBytesPerPacket: 0,
-            mFramesPerPacket: 320,
-            mBytesPerFrame: 0,
-            mChannelsPerFrame: 1,
-            mBitsPerChannel: 0,
-            mReserved: 0
-        )
-        var conv: AudioConverterRef?
-        guard AudioConverterNew(&inDesc, &outDesc, &conv) == noErr, let conv else { return nil }
-        var rate = bitrateBps
-        _ = AudioConverterSetProperty(conv, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &rate)
-        self.converter = conv
-    }
-
-    deinit {
-        if let conv = converter { AudioConverterDispose(conv) }
-    }
-
-    func encodeFrame20ms(_ pcm640: Data) -> Data? {
-        guard let conv = converter, pcm640.count == 640 else { return nil }
-        var local = [UInt8](pcm640)
-        return local.withUnsafeMutableBytes { inRaw -> Data? in
-            var state = InputState(ptr: inRaw.baseAddress, byteLen: 640, consumed: false)
-            var packetCount: UInt32 = 1
-            var packetDesc = AudioStreamPacketDescription()
-            let capacity = UInt32(outBuffer.count)
-            var writtenLen = 0
-            let status: OSStatus = outBuffer.withUnsafeMutableBytes { outRaw in
-                var outList = AudioBufferList(
-                    mNumberBuffers: 1,
-                    mBuffers: AudioBuffer(
-                        mNumberChannels: 1,
-                        mDataByteSize: capacity,
-                        mData: outRaw.baseAddress
-                    )
-                )
-                return withUnsafeMutablePointer(to: &state) { statePtr in
-                    AudioConverterFillComplexBuffer(
-                        conv,
-                        { _, ioPackets, ioData, _, userData in
-                            guard let userData else { ioPackets.pointee = 0; return noErr }
-                            let st = userData.assumingMemoryBound(to: InputState.self)
-                            if st.pointee.consumed || st.pointee.byteLen == 0 {
-                                ioPackets.pointee = 0
-                                ioData.pointee.mBuffers.mDataByteSize = 0
-                                ioData.pointee.mBuffers.mData = nil
-                                return noErr
-                            }
-                            st.pointee.consumed = true
-                            ioPackets.pointee = st.pointee.byteLen / 2
-                            ioData.pointee.mBuffers.mNumberChannels = 1
-                            ioData.pointee.mBuffers.mDataByteSize = st.pointee.byteLen
-                            ioData.pointee.mBuffers.mData = st.pointee.ptr
-                            return noErr
-                        },
-                        statePtr,
-                        &packetCount,
-                        &outList,
-                        &packetDesc
-                    )
-                }
-            }
-            guard status == noErr, packetCount > 0 else { return nil }
-            writtenLen = Int(packetDesc.mDataByteSize)
-            guard writtenLen > 0, writtenLen <= outBuffer.count else { return nil }
-            return Data(outBuffer.prefix(writtenLen))
-        }
-    }
-}
-#endif
-
 @MainActor private final class VoiceRecognitionStream: RecognitionStream {
-    private enum ChunkMode { case legacyJson, binaryPcm, binaryImaAdpcm, binaryOpus }
     let socket: VoiceRecognitionSocket
     let id = UUID().uuidString
     var reader: Task<Void, Never>?
@@ -521,11 +305,6 @@ final class AppleOpusEncoder {
     var failure: Error?, text: String?
     var finishDeadline: TimeInterval?
     var sequence = 0
-    private var chunkMode: ChunkMode = .legacyJson
-    #if canImport(AudioToolbox)
-    private var opusEncoder: AppleOpusEncoder?
-    #endif
-    private var opusCarry = Data()
     let current: () -> Bool
     let partial: (String) -> Void
     init(socket: VoiceRecognitionSocket, current: @escaping () -> Bool, partial: @escaping (String) -> Void) {
@@ -540,11 +319,11 @@ final class AppleOpusEncoder {
     func append(_ data: Data) async throws {
         for offset in stride(from: 0, to: data.count, by: VoiceRecognitionPCM.chunkBytes) {
             let chunk = data.subdata(in: offset..<min(offset + VoiceRecognitionPCM.chunkBytes, data.count))
-            try await sendChunk(chunk)
+            let seq = sequence; sequence += 1
+            try await send(["type": "chunk", "dictationId": id, "seq": seq, "audio": chunk.base64EncodedString()])
         }
     }
     func finish() async throws -> String {
-        try await flushOpusTail()
         finishing = true
         finishDeadline = ProcessInfo.processInfo.systemUptime + 30
         try await send(["type": "finish", "dictationId": id, "finalSeq": sequence - 1])
@@ -557,98 +336,6 @@ final class AppleOpusEncoder {
         return text!
     }
     func cancel() { guard !closed else { return }; closed = true; reader?.cancel(); reader = nil; socket.close() }
-    private func sendChunk(_ chunk: Data) async throws {
-        guard !chunk.isEmpty else { return }
-        if chunkMode != .legacyJson, let sendBinary = socket.sendBinary {
-            switch chunkMode {
-            case .binaryOpus:
-                #if canImport(AudioToolbox)
-                opusCarry.append(chunk)
-                var framed = Data()
-                if let enc = opusEncoder {
-                    while opusCarry.count >= 640 {
-                        let block = Data(opusCarry.prefix(640))
-                        opusCarry.removeFirst(640)
-                        if let pkt = enc.encodeFrame20ms(block), pkt.count <= Int(UInt16.max) {
-                            let len = UInt16(pkt.count)
-                            framed.append(UInt8(len & 0xff))
-                            framed.append(UInt8((len >> 8) & 0xff))
-                            framed.append(pkt)
-                        }
-                    }
-                }
-                guard !framed.isEmpty else { return }
-                let seq = sequence; sequence += 1
-                try check()
-                try await sendBinary(DictationBinaryWire.frame(codec: DictationBinaryWire.codecOpus, flags: 0, seq: UInt32(seq), payload: framed))
-                try check()
-                return
-                #else
-                break
-                #endif
-            case .binaryImaAdpcm:
-                let encoded = DictationBinaryWire.encodeImaAdpcm(chunk)
-                guard !encoded.data.isEmpty else { return }
-                let seq = sequence; sequence += 1
-                try check()
-                try await sendBinary(DictationBinaryWire.frame(codec: DictationBinaryWire.codecImaAdpcm, flags: encoded.flags, seq: UInt32(seq), payload: encoded.data))
-                try check()
-                return
-            case .binaryPcm:
-                let seq = sequence; sequence += 1
-                try check()
-                try await sendBinary(DictationBinaryWire.frame(codec: DictationBinaryWire.codecPCM16, flags: 0, seq: UInt32(seq), payload: chunk))
-                try check()
-                return
-            case .legacyJson:
-                break
-            }
-        }
-        let seq = sequence; sequence += 1
-        try await send(["type": "chunk", "dictationId": id, "seq": seq, "audio": chunk.base64EncodedString()])
-    }
-    private func flushOpusTail() async throws {
-        #if canImport(AudioToolbox)
-        guard chunkMode == .binaryOpus, !opusCarry.isEmpty, let sendBinary = socket.sendBinary, let enc = opusEncoder else { return }
-        var padded = opusCarry
-        opusCarry.removeAll()
-        if padded.count < 640 {
-            padded.append(Data(repeating: 0, count: 640 - padded.count))
-        }
-        if let pkt = enc.encodeFrame20ms(Data(padded.prefix(640))), pkt.count <= Int(UInt16.max) {
-            var framed = Data(capacity: 2 + pkt.count)
-            let len = UInt16(pkt.count)
-            framed.append(UInt8(len & 0xff))
-            framed.append(UInt8((len >> 8) & 0xff))
-            framed.append(pkt)
-            let seq = sequence; sequence += 1
-            try check()
-            try await sendBinary(DictationBinaryWire.frame(codec: DictationBinaryWire.codecOpus, flags: 0, seq: UInt32(seq), payload: framed))
-            try check()
-        }
-        #endif
-    }
-    private func negotiateReady(_ value: [String: Any]) {
-        guard socket.sendBinary != nil, value["binaryChunks"] as? Bool == true else {
-            chunkMode = .legacyJson
-            return
-        }
-        let codecs = Set((value["codecs"] as? [String]) ?? [])
-        #if canImport(AudioToolbox)
-        if codecs.contains("opus"), let enc = AppleOpusEncoder(bitrateBps: 20_000) {
-            opusEncoder = enc
-            chunkMode = .binaryOpus
-            return
-        }
-        #endif
-        if codecs.contains("ima-adpcm") {
-            chunkMode = .binaryImaAdpcm
-        } else if codecs.contains("pcm") {
-            chunkMode = .binaryPcm
-        } else {
-            chunkMode = .legacyJson
-        }
-    }
     private func send(_ object: [String: Any]) async throws {
         try check()
         guard let text = String(data: try JSONSerialization.data(withJSONObject: object), encoding: .utf8) else { throw VoiceRecognitionFailure.invalid }
@@ -665,7 +352,7 @@ final class AppleOpusEncoder {
                 let message = try await socket.receive(); try check()
                 guard case .text(let raw) = message, raw.utf8.count <= 131072,
                       let data = raw.data(using: .utf8), let value = try JSONSerialization.jsonObject(with: data) as? [String: Any], let type = value["type"] as? String else { throw VoiceRecognitionFailure.transport }
-                if type == "ready" { guard !ready else { throw VoiceRecognitionFailure.transport }; negotiateReady(value); ready = true; continue }
+                if type == "ready" { guard !ready else { throw VoiceRecognitionFailure.transport }; ready = true; continue }
                 guard value["dictationId"] as? String == id else { throw VoiceRecognitionFailure.transport }
                 switch type {
                 case "ack":
@@ -728,7 +415,7 @@ final class AppleOpusEncoder {
     }
     func start(owner: String, revision: Int, provider: String, expectedHost: RuntimeHostScope, streaming: Bool = false) async throws -> [String: Any] {
         try Task.checkCancellation()
-        guard !owner.isEmpty, owner.utf8.count <= 128, revision > 0, isAllowedVoiceProvider(provider), foreground() else { throw VoiceRecognitionFailure.invalid }
+        guard !owner.isEmpty, owner.utf8.count <= 128, revision > 0, ["local", "openai-compatible", "volcengine"].contains(provider), foreground() else { throw VoiceRecognitionFailure.invalid }
         // A page must cancel its exact prior lease before opening another one.
         guard lease == nil else { throw VoiceRecognitionFailure.unavailable }
         // capture performs native synchronous Host admission. It must precede TTS

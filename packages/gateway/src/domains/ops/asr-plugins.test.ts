@@ -8,10 +8,8 @@ import { createVoiceService } from './voice.ts';
 import {
   DICTATION_BINARY_MAGIC_0,
   DICTATION_BINARY_MAGIC_1,
-  DICTATION_CODEC_IMA_ADPCM,
   DICTATION_CODEC_OPUS,
-  decodeImaAdpcmBlock,
-  encodeImaAdpcmBlock,
+  DICTATION_CODEC_PCM16,
   pcm16ToWav,
 } from './dictation-ws.ts';
 
@@ -296,19 +294,14 @@ describe('Gateway ASR plugin host', () => {
     expect(statusRes.json.reasonCode).toBe('platform_unsupported:linux');
   });
 
-  it('supports binary IMA-ADPCM decoding and binary Opus zero-transcode passthrough over dictation WS', async () => {
+  it('supports binary PCM16 and binary Opus zero-transcode passthrough over local dictation WS', async () => {
     const tmp = makeTempDir('yuri-asr-binary-test-');
     const dataDir = path.join(tmp, 'data');
 
-    // Verify IMA-ADPCM round-trip accuracy and ~4:1 size reduction on a 16kHz sine wave
     const pcm = Buffer.alloc(6400); // 200ms @ 16kHz mono
     for (let i = 0; i < 3200; i += 1) {
       pcm.writeInt16LE(Math.round(Math.sin(i * 0.12) * 14000), i * 2);
     }
-    const { data: adpcm, flags } = encodeImaAdpcmBlock(pcm);
-    expect(adpcm.length).toBeLessThan(1650);
-    const decoded = decodeImaAdpcmBlock(adpcm, flags);
-    expect(decoded.length).toBe(pcm.length);
 
     let receivedOpusBytes = 0;
     let receivedPcmBytes = 0;
@@ -382,7 +375,7 @@ describe('Gateway ASR plugin host', () => {
     expect(sent[0]).toEqual({
       type: 'ready',
       binaryChunks: true,
-      codecs: ['opus', 'ima-adpcm', 'pcm'],
+      codecs: ['opus', 'pcm'],
     });
 
     const waitFor = async (predicate: () => boolean) => {
@@ -398,14 +391,14 @@ describe('Gateway ASR plugin host', () => {
     );
     await waitFor(() => sent.some((m) => m.type === 'ack' && m.ackSeq === -1));
 
-    // Chunk 0: binary IMA-ADPCM
+    // Chunk 0: binary PCM16
     const hdr0 = Buffer.alloc(8);
     hdr0[0] = DICTATION_BINARY_MAGIC_0;
     hdr0[1] = DICTATION_BINARY_MAGIC_1;
-    hdr0[2] = DICTATION_CODEC_IMA_ADPCM;
-    hdr0[3] = flags;
+    hdr0[2] = DICTATION_CODEC_PCM16;
+    hdr0[3] = 0;
     hdr0.writeUInt32BE(0, 4);
-    await wsHandler.message?.(fakeWs, Buffer.concat([hdr0, adpcm]));
+    await wsHandler.message?.(fakeWs, Buffer.concat([hdr0, pcm]));
 
     // Chunk 1: binary Opus passthrough ([u16_le(len) + packet])
     const opusPayload = Buffer.from([5, 0, 1, 2, 3, 4, 5]);
@@ -576,14 +569,14 @@ describe('Gateway ASR plugin host', () => {
     expect((refreshed.json as { ticket: { token: string } }).ticket.token).toBe('tok-2');
     expect(lastForceRefresh).toBe(true);
 
-    // Provider mismatch gracefully falls back to host
+    // Provider mismatch returns explicit 409 error (no silent fallback to host transport)
     const mismatch = await dispatch(router, 'POST', '/api/voice/session', {
       body: {
         kind: 'asr',
         provider: 'plugin:other:id',
       },
     });
-    expect(mismatch.json).toEqual({ transport: 'host' });
+    expect(mismatch.status).toBe(409);
 
     // Fetch client driver & verify ETag 304
     const driverPath = `/api/voice/asr-plugins/${encodeURIComponent('plugin:direct-asr:stream')}/driver`;
@@ -599,7 +592,7 @@ describe('Gateway ASR plugin host', () => {
     });
     expect(res304.status).toBe(304);
 
-    // Private/loopback allowedOrigins are rejected and degrade cleanly to host transport
+    // Private/loopback allowedOrigins are rejected explicitly with 422 (no silent fallback)
     await dispatch(router, 'PUT', '/api/voice/settings', {
       body: {
         sttProvider: 'plugin:bad-origin-asr:unsafe',
@@ -608,7 +601,6 @@ describe('Gateway ASR plugin host', () => {
     const unsafeSess = await dispatch(router, 'POST', '/api/voice/session', {
       body: { kind: 'asr' },
     });
-    expect(unsafeSess.status).toBe(200);
-    expect(unsafeSess.json).toEqual({ transport: 'host' });
+    expect(unsafeSess.status).toBe(422);
   });
 });

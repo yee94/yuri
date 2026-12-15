@@ -145,7 +145,7 @@ if (!device) {
 // Simulator securityd reads simulated entitlements from Mach-O, as Xcode's linker does.
 // Putting iOS application entitlements in the macOS ad hoc signature prevents launch.
 const simulatorLinkFlags = device ? [] : ['-Xlinker', '-sectcreate', '-Xlinker', '__TEXT', '-Xlinker', '__entitlements', '-Xlinker', simulatorEntitlements];
-const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AuthenticationServices', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox'];
+const frameworks = ['UIKit', 'UserNotifications', 'Foundation', 'Security', 'AuthenticationServices', 'AVFoundation', 'AVKit', 'QuickLook', 'Speech', 'CoreMedia', 'CoreVideo', 'CoreGraphics', 'CoreText', 'QuartzCore', 'ImageIO', 'Photos', 'PhotosUI', 'UniformTypeIdentifiers', 'WebKit', 'SafariServices', 'Network', 'SystemConfiguration', 'AudioToolbox', 'JavaScriptCore'];
 const swiftStage = path.join(output, `swift-source-${randomUUID()}`);
 await mkdir(swiftStage);
 try {

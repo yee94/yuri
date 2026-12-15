@@ -134,7 +134,7 @@ describe('configured Host native ASR adapter (no NSH engine or network)', () => 
     await controller.dispose(); await adapter.dispose();
   });
 
-  test('supports plugin:* wildcard capabilities and runs plugin ASR providers through native capture', async () => {
+  test('supports plugin:* wildcard capabilities: runs via Host capture on desktop (no asrDirect) and fails explicitly on streaming without native direct runtime', async () => {
     const f = fixture();
     f.call.mockImplementationOnce(async () => ({
       providers: ['local', 'openai-compatible', 'volcengine', 'plugin:*'],
@@ -144,13 +144,27 @@ describe('configured Host native ASR adapter (no NSH engine or network)', () => 
       streaming: true,
     }));
     f.finish.mockResolvedValueOnce({ text: '微信输入法测试结果' });
-    const adapter = await createSettingsVoiceRecognitionAdapter({ ...f.input, streaming: true });
-    expect(adapter.supports('plugin:opencode-plugin-asr:wetype')).toBe(true);
-    expect(adapter.supports('plugin:opencode-plugin-asr:doubao')).toBe(true);
-    const session = await adapter.start({ owner: 'plugin-asr', revision: 1, provider: 'plugin:opencode-plugin-asr:wetype', partial: () => {} });
+    const desktopAdapter = await createSettingsVoiceRecognitionAdapter(f.input);
+    expect(desktopAdapter.supports('plugin:opencode-plugin-asr:wetype')).toBe(true);
+    expect(desktopAdapter.supports('plugin:opencode-plugin-asr:doubao')).toBe(true);
+    const session = await desktopAdapter.start({ owner: 'plugin-asr', revision: 1, provider: 'plugin:opencode-plugin-asr:wetype', partial: () => {} });
     expect(session.provider).toBe('plugin:opencode-plugin-asr:wetype');
     await expect(session.finish()).resolves.toEqual({ text: '微信输入法测试结果' });
     await session.cancel();
-    await adapter.dispose();
+    await desktopAdapter.dispose();
+
+    const fStream = fixture();
+    fStream.call.mockImplementationOnce(async () => ({
+      providers: ['local', 'openai-compatible', 'volcengine', 'plugin:*'],
+      pluginProviders: true,
+      maximumSeconds: 60,
+      maximumBytes: 1_920_000,
+      streaming: true,
+    }));
+    const streamingAdapter = await createSettingsVoiceRecognitionAdapter({ ...fStream.input, streaming: true });
+    await expect(
+      streamingAdapter.start({ owner: 'plugin-asr-stream', revision: 1, provider: 'plugin:opencode-plugin-asr:wetype', partial: () => {} }),
+    ).rejects.toThrow('asr_direct_native_runtime_unavailable');
+    await streamingAdapter.dispose();
   });
 });

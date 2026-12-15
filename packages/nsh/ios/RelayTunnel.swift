@@ -408,8 +408,8 @@ actor RelayTunnel {
                 guard text.utf8.count <= limit else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: Data(text.utf8), type: 8)
             }, sendBinary: { bytes in
-                guard path == "/api/terminal/ws" || path == "/api/dictation/ws" || guiNetwork else { throw Failure.invalidRequest }
-                guard bytes.count <= (guiNetwork ? 16 * 1024 + 4 : path == "/api/dictation/ws" ? 64 * 1024 : 1024 * 1024) else { throw Failure.limit }
+                guard path == "/api/terminal/ws" || guiNetwork else { throw Failure.invalidRequest }
+                guard bytes.count <= (guiNetwork ? 16 * 1024 + 4 : 1024 * 1024) else { throw Failure.limit }
                 try await self.sendWebSocket(id, inbox: inbox, bytes: bytes, type: 9)
             },
             close: { await self.closeWebSocket(id, error: CancellationError()) })

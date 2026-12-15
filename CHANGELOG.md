@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.4-beta.11] - 2026-12-16
+
+- 🎙️ 移动端（iOS / Android）插件 ASR 升级为独立原生驱动运行时直连模式（iOS 持久化 `JavaScriptCore`、Android 禁网隔离无头 `WebView` V8），修复 Release 包内客户端驱动无法编译的问题，按驱动哈希仅编译一次并长期复用；同步移除旧版移动端通过 Host/Relay 中转音频流的回退链路，不支持直连或插件异常时直接显式报错，且 Gateway 自动感知 ASR 插件文件更新并热重载。
+
 ## [0.4.4-beta.10] - 2026-12-16
 
 - ✨ iOS 26 外层一级页面顶栏（Projects、Bots、Schedule、Settings、Usage & Limits）全面对齐会话页原生 `.soft` 渐进模糊交互，顶栏与状态栏（含 Usage 分段控件与分页切换）下方内容自然渐进模糊，不再叠加半透明纯色渐隐遮罩。

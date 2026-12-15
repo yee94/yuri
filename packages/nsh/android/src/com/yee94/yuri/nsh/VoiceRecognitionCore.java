@@ -27,27 +27,6 @@ public final class VoiceRecognitionCore {
     public static final int CHUNK_BYTES = 6_400;
     public static final List<String> PROVIDERS = List.of("local", "openai-compatible", "volcengine");
 
-    static boolean isPluginProvider(String provider) {
-        if (provider == null || !provider.startsWith("plugin:")) return false;
-        int len = provider.length() - "plugin:".length();
-        if (len <= 0 || len > 121) return false;
-        char first = provider.charAt("plugin:".length());
-        if (!((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9'))) return false;
-        for (int i = "plugin:".length() + 1; i < provider.length(); i++) {
-            char ch = provider.charAt(i);
-            boolean ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
-                    || ch == '.' || ch == '_' || ch == ':' || ch == '-';
-            if (!ok) return false;
-        }
-        return true;
-    }
-
-    static boolean isAllowedProvider(Object provider) {
-        if (!(provider instanceof String)) return false;
-        String text = (String) provider;
-        return PROVIDERS.contains(text) || isPluginProvider(text);
-    }
-
     public interface AudioFactory {
         VoiceRecognitionAudio create();
     }
@@ -90,7 +69,7 @@ public final class VoiceRecognitionCore {
             }
             Long revision = TerminalProtocol.integer(object.get("revision"));
             if (revision == null || revision <= 0) throw VoiceRecognitionFailure.of("invalid");
-            if (start && !isAllowedProvider(provider)) throw VoiceRecognitionFailure.of("invalid");
+            if (start && (!(provider instanceof String) || !PROVIDERS.contains(provider))) throw VoiceRecognitionFailure.of("invalid");
             HostLease.Scope scope = start ? scopeOf(object.get("expectedHost")) : null;
             return new Request((String) owner, revision.intValue(), (String) provider, scope, streaming);
         }
@@ -108,7 +87,7 @@ public final class VoiceRecognitionCore {
     static final class Settings {
         static final String[] KEYS = {
             "sttProvider", "configured", "sttApiKeyConfigured", "sttServerUrl", "sttModel",
-            "sttLocalModel", "sttLanguage", "asrResourceId", "asrContext", "sttPluginRevision",
+            "sttLocalModel", "sttLanguage", "asrResourceId", "asrContext",
         };
 
         final String provider;
@@ -126,7 +105,7 @@ public final class VoiceRecognitionCore {
             }
             if (response.encodedLength() > VoiceRecognitionRuntime.SETTINGS_LIMIT) throw VoiceRecognitionFailure.of("invalid");
             Object provider = response.body.get("sttProvider");
-            if (!isAllowedProvider(provider)) throw VoiceRecognitionFailure.of("invalid");
+            if (!(provider instanceof String) || !PROVIDERS.contains(provider)) throw VoiceRecognitionFailure.of("invalid");
             if (!provider.equals(expected)) throw VoiceRecognitionFailure.of("settingsChanged");
             if (provider.equals("volcengine") && !Boolean.TRUE.equals(response.body.get("configured"))) {
                 throw VoiceRecognitionFailure.of("unavailable");
@@ -135,22 +114,6 @@ public final class VoiceRecognitionCore {
                 Object server = response.body.get("sttServerUrl");
                 if (!(server instanceof String) || ((String) server).trim().isEmpty()) {
                     throw VoiceRecognitionFailure.of("unavailable");
-                }
-            }
-            if (isPluginProvider((String) provider)) {
-                Object rawProviders = response.body.get("sttProviders");
-                if (rawProviders instanceof List) {
-                    for (Object item : (List<?>) rawProviders) {
-                        if (item instanceof Map) {
-                            Map<?, ?> meta = (Map<?, ?>) item;
-                            if (provider.equals(meta.get("id"))) {
-                                boolean available = !Boolean.FALSE.equals(meta.get("available"));
-                                boolean configured = !Boolean.FALSE.equals(meta.get("configured"));
-                                if (!available || !configured) throw VoiceRecognitionFailure.of("unavailable");
-                                break;
-                            }
-                        }
-                    }
                 }
             }
             List<Object> snapshot = new ArrayList<>(KEYS.length);
@@ -264,21 +227,6 @@ public final class VoiceRecognitionCore {
     }
 
     static final class Stream implements RecognitionStream {
-        private static final int MODE_LEGACY_JSON = 0;
-        private static final int MODE_BINARY_PCM = 1;
-        private static final int MODE_BINARY_IMA_ADPCM = 2;
-        private static final int[] IMA_INDEX_TABLE = {
-            -1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8
-        };
-        private static final int[] IMA_STEP_TABLE = {
-            7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60,
-            66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371,
-            408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707,
-            1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132,
-            7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623,
-            27086, 29794, 32767
-        };
-
         final VoiceRecognitionRuntime.Socket socket;
         final String id = UUID.randomUUID().toString();
         private final Current current;
@@ -292,7 +240,6 @@ public final class VoiceRecognitionCore {
         private String text;
         private long finishDeadline;
         private int sequence;
-        private int chunkMode = MODE_LEGACY_JSON;
 
         interface Current {
             boolean get();
@@ -328,24 +275,8 @@ public final class VoiceRecognitionCore {
                 byte[] chunk = new byte[end - offset];
                 System.arraycopy(data, offset, chunk, 0, chunk.length);
                 int seq;
-                int mode;
                 synchronized (this) {
                     seq = sequence++;
-                    mode = chunkMode;
-                }
-                if (mode == MODE_BINARY_IMA_ADPCM) {
-                    byte[] frame = buildImaAdpcmFrame(chunk, seq);
-                    if (frame != null) {
-                        check();
-                        socket.sendBinary(frame);
-                        check();
-                        continue;
-                    }
-                } else if (mode == MODE_BINARY_PCM) {
-                    check();
-                    socket.sendBinary(buildBinaryFrame(0, 0, seq, chunk));
-                    check();
-                    continue;
                 }
                 Map<String, Object> message = new LinkedHashMap<>();
                 message.put("type", "chunk");
@@ -354,65 +285,6 @@ public final class VoiceRecognitionCore {
                 message.put("audio", android.util.Base64.encodeToString(chunk, android.util.Base64.NO_WRAP));
                 send(message);
             }
-        }
-
-        private static byte[] buildBinaryFrame(int codec, int flags, int seq, byte[] payload) {
-            byte[] out = new byte[8 + payload.length];
-            out[0] = 0x59; // 'Y'
-            out[1] = 0x44; // 'D'
-            out[2] = (byte) (codec & 0xff);
-            out[3] = (byte) (flags & 0xff);
-            out[4] = (byte) ((seq >>> 24) & 0xff);
-            out[5] = (byte) ((seq >>> 16) & 0xff);
-            out[6] = (byte) ((seq >>> 8) & 0xff);
-            out[7] = (byte) (seq & 0xff);
-            System.arraycopy(payload, 0, out, 8, payload.length);
-            return out;
-        }
-
-        private static byte[] buildImaAdpcmFrame(byte[] pcm16le, int seq) {
-            int sampleCount = pcm16le.length / 2;
-            if (sampleCount <= 0) return null;
-            int predictor = (short) ((pcm16le[0] & 0xff) | ((pcm16le[1] & 0xff) << 8));
-            int stepIndex = 0;
-            int remaining = sampleCount - 1;
-            int dataBytes = (remaining + 1) / 2;
-            byte[] adpcm = new byte[4 + dataBytes];
-            adpcm[0] = (byte) (predictor & 0xff);
-            adpcm[1] = (byte) ((predictor >>> 8) & 0xff);
-            adpcm[2] = 0;
-            adpcm[3] = 0;
-            int outPos = 4;
-            boolean lowHalf = true;
-            int packed = 0;
-            for (int i = 1; i < sampleCount; i++) {
-                int sample = (short) ((pcm16le[i * 2] & 0xff) | ((pcm16le[i * 2 + 1] & 0xff) << 8));
-                int diff = sample - predictor;
-                int code = 0;
-                if (diff < 0) {
-                    code = 8;
-                    diff = -diff;
-                }
-                int step = IMA_STEP_TABLE[stepIndex];
-                int vpdiff = step >> 3;
-                if (diff >= step) { code |= 4; diff -= step; vpdiff += step; }
-                step >>= 1;
-                if (diff >= step) { code |= 2; diff -= step; vpdiff += step; }
-                step >>= 1;
-                if (diff >= step) { code |= 1; vpdiff += step; }
-                predictor = (code & 8) != 0 ? Math.max(-32768, predictor - vpdiff) : Math.min(32767, predictor + vpdiff);
-                stepIndex = Math.max(0, Math.min(88, stepIndex + IMA_INDEX_TABLE[code]));
-                if (lowHalf) {
-                    packed = code & 0x0f;
-                    lowHalf = false;
-                } else {
-                    adpcm[outPos++] = (byte) (packed | ((code & 0x0f) << 4));
-                    lowHalf = true;
-                }
-            }
-            boolean hasPad = !lowHalf;
-            if (hasPad) adpcm[outPos] = (byte) packed;
-            return buildBinaryFrame(1, hasPad ? 1 : 0, seq, adpcm);
         }
 
         public String finish() throws VoiceRecognitionFailure {
@@ -506,21 +378,8 @@ public final class VoiceRecognitionCore {
                     Object type = value.get("type");
                     if (!(type instanceof String)) throw VoiceRecognitionFailure.of("transport");
                     if (type.equals("ready")) {
-                        int negotiated = MODE_LEGACY_JSON;
-                        if (Boolean.TRUE.equals(value.get("binaryChunks"))) {
-                            Object codecsObj = value.get("codecs");
-                            if (codecsObj instanceof List<?>) {
-                                List<?> codecs = (List<?>) codecsObj;
-                                if (codecs.contains("ima-adpcm")) {
-                                    negotiated = MODE_BINARY_IMA_ADPCM;
-                                } else if (codecs.contains("pcm")) {
-                                    negotiated = MODE_BINARY_PCM;
-                                }
-                            }
-                        }
                         synchronized (this) {
                             if (ready) throw VoiceRecognitionFailure.of("transport");
-                            chunkMode = negotiated;
                             ready = true;
                         }
                         continue;
@@ -655,7 +514,7 @@ public final class VoiceRecognitionCore {
     private Map<String, Object> start(String owner, int revision, String provider, HostLease.Scope expectedHost, boolean streaming)
             throws VoiceRecognitionFailure {
         if (owner.isEmpty() || TerminalCatalogStore.utf8(owner) > 128 || revision <= 0
-                || !isAllowedProvider(provider) || !foreground) {
+                || !PROVIDERS.contains(provider) || !foreground) {
             throw VoiceRecognitionFailure.of("invalid");
         }
         synchronized (lock) {

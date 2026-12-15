@@ -394,26 +394,37 @@ export function createVoiceService(deps: VoiceDeps) {
     if (kind === 'asr' && isPluginSttProviderId(activeProvider)) {
       const requestedProvider = typeof input.provider === 'string' && input.provider.trim() ? input.provider.trim() : null;
       if (requestedProvider && requestedProvider !== activeProvider) {
-        return json({ transport: 'host' }, 200, noStore);
+        throw fail(409, 'speech_settings_changed', 'Selected ASR provider does not match active Host settings');
       }
+      let direct;
       try {
-        const direct = await asrPlugins.issueDirectSession(activeProvider, {
+        direct = await asrPlugins.issueDirectSession(activeProvider, {
           forceRefresh: input.forceRefresh === true,
           ...(saved.sttLanguage ? { language: saved.sttLanguage } : {}),
         });
-        if (!direct) return json({ transport: 'host' }, 200, noStore);
-        return json({
-          transport: 'plugin-direct',
-          providerId: direct.providerId,
-          driverHash: direct.driverHash,
-          audioFormat: direct.audioFormat,
-          expiresAt: direct.expiresAt,
-          allowedOrigins: direct.allowedOrigins,
-          ticket: direct.ticket,
-        }, 200, noStore);
-      } catch {
-        return json({ transport: 'host' }, 200, noStore);
+      } catch (error) {
+        throw fail(
+          502,
+          'speech_session_failed',
+          error instanceof Error && error.message ? error.message : 'Unable to issue direct ASR plugin session',
+        );
       }
+      if (!direct) {
+        throw fail(
+          422,
+          'asr_direct_unsupported',
+          `ASR plugin "${activeProvider}" does not support direct streaming or has invalid upstream origins; update the plugin`,
+        );
+      }
+      return json({
+        transport: 'plugin-direct',
+        providerId: direct.providerId,
+        driverHash: direct.driverHash,
+        audioFormat: direct.audioFormat,
+        expiresAt: direct.expiresAt,
+        allowedOrigins: direct.allowedOrigins,
+        ticket: direct.ticket,
+      }, 200, noStore);
     }
     if (activeProvider !== 'volcengine') return json({ transport: 'host' }, 200, noStore);
     if (!saved.apiKey) throw fail(400, 'validation_error', 'Volcengine speech API Key is required');

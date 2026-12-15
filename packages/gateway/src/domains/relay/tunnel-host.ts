@@ -35,7 +35,6 @@ const isImmediateWsPath = (pathname: string): boolean =>
   pathname === '/api/remote-desktop/ws'
   || pathname === '/api/gui-network/ws'
   || pathname === '/api/terminal/ws'
-  || pathname === '/api/dictation/ws'
   || /^\/api\/hosts\/[^/]+\/api\/(?:gui-network|terminal)\/ws$/.test(pathname);
 
 /** Resolves dot segments before matching, so an allowed prefix cannot be escaped. */

@@ -1,5 +1,5 @@
 import { isPluginSttProvider } from '../ui/src/lib/voice/speechSettings';
-import { tryStartDirectAsrSession } from './asr-direct-runner';
+import { hasDirectAsrRuntime, startDirectAsrSession } from './asr-direct-runner';
 import type { VoiceTestAsrAdapter, VoiceTestAsrSession } from './settings-voice-test-core';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
@@ -31,6 +31,7 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
     throw new Error('voice-recognition-invalid-capabilities');
   }
   const supportsPluginWildcard = available.includes('plugin:*') || capabilities.pluginProviders === true;
+  const directSupported = await hasDirectAsrRuntime(input.call);
   let disposed = false, capture: Capture | null = null;
   const current = (v: Capture) => !disposed && capture === v && !v.cancelled && !v.invalidated && input.current();
   const cancel = async (v: Capture) => {
@@ -58,17 +59,21 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
     else if (typeof v.text === 'string' && v.text.length <= 65536) active.partial(v.text);
   }));
   const adapter: VoiceTestAsrAdapter & { dispose: () => Promise<void> } = {
-    supports: provider => !disposed && !!expectedHost && (available.includes(provider) || (isPluginSttProvider(provider) && supportsPluginWildcard)),
+    supports: provider => !disposed && !!expectedHost && (available.includes(provider) || (isPluginSttProvider(provider) && (directSupported || supportsPluginWildcard))),
     async cancelStart({ owner, revision }) { if (capture?.owner === owner && capture.revision === revision) await cancel(capture); },
     async start({ owner, revision, provider, partial }) {
       if (!expectedHost) throw new Error('scope_required');
       if (disposed || !input.current() || !adapter.supports(provider) || capture || !owner || owner.length > 128 || !Number.isSafeInteger(revision) || revision <= 0) throw new Error('voice-recognition-invalid-start');
       const active: Capture = { owner, revision, provider, partial, cancelled: false, invalidated: false, finishing: null };
       capture = active;
-      if (input.streaming && isPluginSttProvider(provider)) {
+      if (isPluginSttProvider(provider) && (directSupported || input.streaming)) {
+        if (!current(active)) {
+          if (capture === active) capture = null;
+          throw new Error('voice-recognition-stale-start');
+        }
         active.directPending = true;
         try {
-          const direct = await tryStartDirectAsrSession({
+          const direct = await startDirectAsrSession({
             owner,
             revision,
             provider,
@@ -84,29 +89,23 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
             },
           });
           active.directPending = false;
-          if (direct) {
-            if (!current(active)) {
-              await direct.cancel();
-              if (capture === active) capture = null;
-              throw new Error('voice-recognition-stale-start');
-            }
-            active.direct = direct;
-            return {
-              provider,
-              cancel: () => cancel(active),
-              finish: () => {
-                if (!current(active)) return Promise.reject(new Error('voice-recognition-stale-session'));
-                return direct.finish().then((res) => {
-                  if (capture === active) capture = null;
-                  return res;
-                });
-              },
-            };
-          }
           if (!current(active)) {
+            await direct.cancel();
             if (capture === active) capture = null;
             throw new Error('voice-recognition-stale-start');
           }
+          active.direct = direct;
+          return {
+            provider,
+            cancel: () => cancel(active),
+            finish: () => {
+              if (!current(active)) return Promise.reject(new Error('voice-recognition-stale-session'));
+              return direct.finish().then((res) => {
+                if (capture === active) capture = null;
+                return res;
+              });
+            },
+          };
         } catch (error) {
           active.directPending = false;
           if (capture === active) capture = null;

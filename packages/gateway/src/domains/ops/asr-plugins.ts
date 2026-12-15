@@ -702,11 +702,26 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
     };
   };
 
+  const computeSpecsFingerprint = (specs: readonly string[]): string => {
+    const entries = specs.map((spec) => {
+      const located = resolveAsrEntryFromSpec(spec, { home, cwd, dataDir: deps.dataDir, env: deps.env });
+      if (!located) return [spec, null, 0] as const;
+      let mtime = 0;
+      try {
+        mtime = Math.trunc(fs.statSync(located.entryPath).mtimeMs);
+      } catch {
+        mtime = 0;
+      }
+      return [spec, located.entryPath, mtime] as const;
+    });
+    return JSON.stringify(entries);
+  };
+
   const reload = async (): Promise<void> => {
     const nextDiscovered = new Map<`plugin:${string}`, RegisteredPluginProvider>();
     loadErrors.clear();
     const specs = discoverSpecs();
-    lastSpecFingerprint = JSON.stringify(specs);
+    lastSpecFingerprint = computeSpecsFingerprint(specs);
     for (const spec of specs) {
       const located = resolveAsrEntryFromSpec(spec, { home, cwd, dataDir: deps.dataDir, env: deps.env });
       if (!located) continue;
@@ -741,7 +756,7 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
   };
 
   const ensureLoaded = async (): Promise<void> => {
-    const fingerprint = JSON.stringify(discoverSpecs());
+    const fingerprint = computeSpecsFingerprint(discoverSpecs());
     if (loaded && fingerprint === lastSpecFingerprint) return;
     loadingPromise ??= reload().finally(() => {
       loadingPromise = null;

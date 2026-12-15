@@ -50,100 +50,7 @@ export interface StreamingTranscriptionSession extends EventEmitter {
 export const DICTATION_BINARY_MAGIC_0 = 0x59; // 'Y'
 export const DICTATION_BINARY_MAGIC_1 = 0x44; // 'D'
 export const DICTATION_CODEC_PCM16 = 0;
-export const DICTATION_CODEC_IMA_ADPCM = 1;
 export const DICTATION_CODEC_OPUS = 2;
-
-const IMA_STEP_TABLE = [
-  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73,
-  80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
-  544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499,
-  2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
-  12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
-];
-const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
-
-export function encodeImaAdpcmBlock(pcm16le: Buffer): { data: Buffer; flags: number } {
-  const sampleCount = pcm16le.length >> 1;
-  if (sampleCount === 0) return { data: Buffer.alloc(0), flags: 0 };
-  let predictor = pcm16le.readInt16LE(0);
-  let stepIndex = 0;
-  const remaining = sampleCount - 1;
-  const out = Buffer.alloc(4 + Math.ceil(remaining / 2));
-  out.writeInt16LE(predictor, 0);
-  out[2] = stepIndex;
-  out[3] = 0;
-  let outPos = 4;
-  let lowHalf = true;
-  let packed = 0;
-  for (let i = 1; i < sampleCount; i += 1) {
-    const sample = pcm16le.readInt16LE(i * 2);
-    let diff = sample - predictor;
-    let code = 0;
-    if (diff < 0) {
-      code = 8;
-      diff = -diff;
-    }
-    let step = IMA_STEP_TABLE[stepIndex]!;
-    let vpdiff = step >> 3;
-    if (diff >= step) {
-      code |= 4;
-      diff -= step;
-      vpdiff += step;
-    }
-    step >>= 1;
-    if (diff >= step) {
-      code |= 2;
-      diff -= step;
-      vpdiff += step;
-    }
-    step >>= 1;
-    if (diff >= step) {
-      code |= 1;
-      vpdiff += step;
-    }
-    predictor = (code & 8) ? Math.max(-32768, predictor - vpdiff) : Math.min(32767, predictor + vpdiff);
-    stepIndex = Math.max(0, Math.min(88, stepIndex + IMA_INDEX_TABLE[code]!));
-    if (lowHalf) {
-      packed = code & 0x0f;
-      lowHalf = false;
-    } else {
-      out[outPos++] = packed | ((code & 0x0f) << 4);
-      lowHalf = true;
-    }
-  }
-  const hasTrailingPadNibble = !lowHalf;
-  if (hasTrailingPadNibble) {
-    out[outPos++] = packed;
-  }
-  return { data: out, flags: hasTrailingPadNibble ? 1 : 0 };
-}
-
-export function decodeImaAdpcmBlock(block: Buffer, flags = 0): Buffer {
-  if (block.length < 4) return Buffer.alloc(0);
-  let predictor = block.readInt16LE(0);
-  let stepIndex = Math.max(0, Math.min(88, block[2]!));
-  const totalNibbles = (block.length - 4) * 2 - ((flags & 1) !== 0 ? 1 : 0);
-  const sampleCount = 1 + Math.max(0, totalNibbles);
-  const pcm = Buffer.alloc(sampleCount * 2);
-  pcm.writeInt16LE(predictor, 0);
-  let sampleIdx = 1;
-  for (let i = 4; i < block.length && sampleIdx < sampleCount; i += 1) {
-    const byte = block[i]!;
-    for (let shift = 0; shift < 8 && sampleIdx < sampleCount; shift += 4) {
-      const code = (byte >> shift) & 0x0f;
-      const step = IMA_STEP_TABLE[stepIndex]!;
-      let vpdiff = step >> 3;
-      if (code & 4) vpdiff += step;
-      if (code & 2) vpdiff += step >> 1;
-      if (code & 1) vpdiff += step >> 2;
-      predictor = (code & 8) ? Math.max(-32768, predictor - vpdiff) : Math.min(32767, predictor + vpdiff);
-      stepIndex = Math.max(0, Math.min(88, stepIndex + IMA_INDEX_TABLE[code]!));
-      pcm.writeInt16LE(predictor, sampleIdx * 2);
-      sampleIdx += 1;
-    }
-  }
-  return pcm;
-}
 
 function estimateOpusChunkPcmBytes(framedPackets: Buffer): number {
   let offset = 0;
@@ -741,7 +648,6 @@ class DictationStreamManager {
     if (!state) return;
     const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
     const codec = buf[2]!;
-    const flags = buf[3]!;
     const seq = buf.readUInt32BE(4);
     if (seq < state.nextSeqToForward) {
       this.emit({ type: 'ack', dictationId, ackSeq: state.ackSeq });
@@ -752,8 +658,6 @@ class DictationStreamManager {
       if (codec === DICTATION_CODEC_PCM16) {
         const pcm = body.length % 2 !== 0 ? body.subarray(0, body.length - 1) : body;
         state.receivedChunks.set(seq, { codec: DICTATION_CODEC_PCM16, payload: pcm });
-      } else if (codec === DICTATION_CODEC_IMA_ADPCM) {
-        state.receivedChunks.set(seq, { codec: DICTATION_CODEC_PCM16, payload: decodeImaAdpcmBlock(body, flags) });
       } else if (codec === DICTATION_CODEC_OPUS) {
         state.receivedChunks.set(seq, { codec: DICTATION_CODEC_OPUS, payload: Buffer.from(body) });
       } else {
@@ -987,7 +891,7 @@ export function createDictationWsHandler(deps: DictationWsDeps): WsHandler {
       send(ws, {
         type: 'ready',
         binaryChunks: true,
-        codecs: opus ? ['opus', 'ima-adpcm', 'pcm'] : ['ima-adpcm', 'pcm'],
+        codecs: opus ? ['opus', 'pcm'] : ['pcm'],
       });
     },
     message(ws, data) {
