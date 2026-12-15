@@ -157,8 +157,7 @@ export function orderScopedSessions<T extends OrderableSession>(
       (a, b) => (savedRank.get(a.id) ?? Number.POSITIVE_INFINITY) - (savedRank.get(b.id) ?? Number.POSITIVE_INFINITY),
     );
   }
-  const savedActivity = snapshot?.sessionOrderActivityByScope[scopeKey];
-  if (!savedActivity) return baseOrder;
+  const savedActivity = snapshot?.sessionOrderActivityByScope[scopeKey] ?? {};
 
   let savedSet: Set<string> | null = null;
   let maxSavedBaseline = 0;

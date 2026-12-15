@@ -45,6 +45,7 @@ import {
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
+import { subscribeRemoteSessionActivity } from './state';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
@@ -651,25 +652,37 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     });
   });
 
+  cleanup(
+    subscribeRemoteSessionActivity(() => {
+      if (!hostLane.current()) return;
+      catalog.invalidate();
+      void catalog.refresh(true);
+    }),
+  );
+
+  let boundHostID: string | null = null;
   effect(() => {
     const op = hostLane.lane();
     const scope = op?.scope;
     untracked(() => {
       scheduleRefresh.cancel();
-      projectStateCache.clear();
-      orderedRowsCache.clear();
-      hydratedLayoutHub = null;
-      clearRemoteOrderWriteTimers();
-      remoteOrderWriteSeqByKey.clear();
-      remoteOrderWriteQueueByKey.clear();
-      confirmedRemoteOrderByKey.clear();
-      setUi({ visibleLimits: {}, orderOverrides: {} });
-      if (!op || !scope) {
+      const hostChanged = !scope || scope.hostID !== boundHostID;
+      boundHostID = scope?.hostID ?? null;
+      if (hostChanged) {
+        projectStateCache.clear();
+        orderedRowsCache.clear();
+        hydratedLayoutHub = null;
+        clearRemoteOrderWriteTimers();
+        remoteOrderWriteSeqByKey.clear();
+        remoteOrderWriteQueueByKey.clear();
+        confirmedRemoteOrderByKey.clear();
+        setUi({ visibleLimits: {}, orderOverrides: {} });
         catalogMeta.set(null);
+      }
+      if (!op || !scope) {
         catalog.bind(undefined);
         return;
       }
-      catalogMeta.set(null);
       catalog.bind({
         cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
         current: op.current,
@@ -681,11 +694,13 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           }
           return payload;
         },
+        connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
         readLayout: () => op.request('/api/config/settings'),
         promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
         readPage: (target, path) => bindRemoteRequest(scope, target)(path),
         readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
         readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
+        readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
       });
     });
   });

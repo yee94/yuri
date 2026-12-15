@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { createRemoteProjectCatalog, remoteProjectEntries } from './projects-remote-catalog';
+import { createRemoteProjectActivityTracker, createRemoteProjectCatalog, remoteProjectEntries } from './projects-remote-catalog';
 import { effectiveRemoteOrder, orderScopedSessions, remoteOrderScopeKey } from './session-order';
 
 const host = (id: string, state = 'connected', instanceId: string | undefined = `instance-${id}`) => ({
@@ -391,4 +391,91 @@ test('orders and deduplicates remote project sessions by activityUpdatedAt when 
   await catalog.refresh(false);
   const [entry] = catalog.entries();
   expect(catalog.projectState(entry!.key).rows.map(r => r.id)).toEqual(['older-bumped', 'newer-idle']);
+});
+
+test('pre-connects idle hosts before scoped remote reads, prefers live pinnedSessionIds/unread, and avoids flicker across scopeGeneration rotation', async () => {
+  let changeCount = 0;
+  const catalog = createRemoteProjectCatalog(() => { changeCount++; });
+  let liveScope = 'scope-1';
+  let hostState = 'idle';
+  const connectHost = vi.fn(async (hostId: string) => {
+    hostState = 'connected';
+    return {
+      host: { id: hostId, name: `Fixture ${hostId}`, source: 'ssh', state: 'connected', instanceId: `instance-${hostId}`, scopeGeneration: liveScope },
+    };
+  });
+  const confirmTarget = (target: { scopeGeneration?: string }) => {
+    // Mirrors iOS/Android native RuntimeBridge RemoteTarget.confirm() strict scopeGeneration check.
+    if (hostState === 'connected' && target.scopeGeneration !== liveScope) {
+      throw new Error('stale_host');
+    }
+  };
+  const readPage = vi.fn(async (target: { scopeGeneration?: string }, path: string) => {
+    confirmTarget(target);
+    if (path === '/api/session-folders/order') return { revision: 1, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+    if (path.startsWith('/api/git/worktrees')) return [];
+    return page([session('pin-1', '/repo', 50), session('recent-2', '/repo', 200)]);
+  });
+  const readTaskIndex = vi.fn(async (target: { scopeGeneration?: string }) => {
+    confirmTarget(target);
+    return {
+      available: true,
+      revision: 3,
+      pinnedSessionIds: ['pin-1'],
+      directories: [{ directory: '/repo', lastSyncedAt: 1, sessions: [session('pin-1', '/repo', 50), session('recent-2', '/repo', 200)] }],
+    };
+  });
+  const readUnread = vi.fn(async (target: { scopeGeneration?: string }) => {
+    confirmTarget(target);
+    return { revision: 2, sessions: { 'recent-2': { directory: '/repo', unreadCount: 1, hasError: false, manual: false, revision: 2 } } };
+  });
+  catalog.bind({
+    cacheKey: 'mobile-relay-idle',
+    current: () => true,
+    readCatalog: async () => payload(
+      [{ id: 'a', name: 'Fixture a', source: 'ssh', state: hostState, instanceId: 'instance-a', ...(hostState === 'connected' ? { scopeGeneration: liveScope } : {}) }],
+      [project('a', 'solo')],
+    ),
+    connectHost,
+    readSummary: async (target) => {
+      confirmTarget(target);
+      // Stale Hub remote_organization snapshot carries empty pinnedSessionIds: live index must win.
+      return { hubId: 'hub-fixture', hostId: 'a', stale: false, pinnedSessionIds: [] };
+    },
+    readTaskIndex,
+    readUnread,
+    readPage,
+  });
+  await catalog.refresh(false);
+  expect(connectHost).toHaveBeenCalledWith('a');
+  const [entry] = catalog.entries();
+  const state = catalog.projectState(entry!.key);
+  expect(state.online).toBe(true);
+  expect(state.summary?.pinnedSessionIds).toEqual(['pin-1']);
+  expect(state.summary?.unread?.sessions['recent-2']?.unreadCount).toBe(1);
+  expect(state.taskRows.map(r => r.id)).toEqual(['recent-2', 'pin-1']);
+
+  // Rotating scopeGeneration on reconnect preserves cached rows and coalesces refresh to 1 changed().
+  liveScope = 'scope-2';
+  changeCount = 0;
+  let sawEmptyDuringRefresh = false;
+  await catalog.refresh(true);
+  if (catalog.projectState(entry!.key).rows.length === 0) sawEmptyDuringRefresh = true;
+  expect(sawEmptyDuringRefresh).toBe(false);
+  expect(changeCount).toBe(1);
+  expect(catalog.projectState(entry!.key).rows.map(r => r.id)).toEqual(['recent-2', 'pin-1']);
+});
+
+test('createRemoteProjectActivityTracker ignores initial remote connection baseline and only promotes genuine new activity', () => {
+  const tracker = createRemoteProjectActivityTracker();
+  // Before remote connects, latestActivity is 0 -> nothing promoted.
+  expect([...tracker.collect('hub-1', [['remote-a', 0]])]).toEqual([]);
+  // Remote finishes connecting and reports historical timestamp -> recorded as baseline, never promotes!
+  expect([...tracker.collect('hub-1', [['remote-a', 5_000]])]).toEqual([]);
+  // Same timestamp on later refreshes -> still never promotes.
+  expect([...tracker.collect('hub-1', [['remote-a', 5_000]])]).toEqual([]);
+  // Genuine new message arrives on remote -> promotes!
+  expect([...tracker.collect('hub-1', [['remote-a', 6_000]])]).toEqual([['remote-a', 6_000]]);
+  // Switching Hub resets baselines cleanly.
+  expect([...tracker.collect('hub-2', [['remote-a', 9_000]])]).toEqual([]);
 });

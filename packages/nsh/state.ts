@@ -58,7 +58,7 @@ const contactLanguage = () => {
 import { createErrorFeedback, feedbackDetails, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionActivityAt, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -984,7 +984,17 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
   return flight;
 }
 
-const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required']);
+const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required', 'remote_hub_mismatch']);
+const remoteSessionActivityListeners = new Set<(target: RemoteRuntimeTarget) => void>();
+export function subscribeRemoteSessionActivity(listener: (target: RemoteRuntimeTarget) => void): () => void {
+  remoteSessionActivityListeners.add(listener);
+  return () => { remoteSessionActivityListeners.delete(listener); };
+}
+function emitRemoteSessionActivity(target: RemoteRuntimeTarget): void {
+  for (const listener of [...remoteSessionActivityListeners]) {
+    try { listener(target); } catch { /* Listener errors must not affect send completion. */ }
+  }
+}
 const TERMINAL_SESSION_EVENTS = new Set(['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.idle', 'session.error']);
 const IGNORED_SESSION_REFRESH_EVENTS = new Set(['session.execution.started', 'session.retry.scheduled', 'session.instructions.updated', 'session.status', 'session.usage.updated']);
 const PRESENTATION_KEYS = ['authority', 'more', 'historyError', 'boundaryMissing', 'repairPending', 'hasGap', 'readError', 'resolved'] as const;
@@ -1036,7 +1046,11 @@ export function createChat(target: ChatTarget, dependencies: {
     const lane: OperationLane = Object.freeze({
       scope, generation: gen, history: openNativeHistoryLane(historyKey), releaseRequest: send,
       request: remote ? gatedRequest(() => laneCurrent(lane) && runtimeForeground(), 'remote_chat_scope_stale', async (p, m, b) => {
-        try { return await send(p, m, b); } catch (f) { if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(text(record(f).code))) { fail(f); retireAuthority(); } throw f; }
+        try { return await send(p, m, b); } catch (f) {
+          const code = text(record(f).code) || (f instanceof Error ? f.message : text(record(f).message));
+          if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(code)) { fail(f); retireAuthority(); }
+          throw f;
+        }
       }) : send,
     });
     return lane;
@@ -2596,6 +2610,50 @@ export function createChat(target: ChatTarget, dependencies: {
       }
       if (nativeGoal && goalArmCapture?.submissionID === submission.id) goalArmCapture = undefined;
       if (editMessageID && pub.committingEdit() === editMessageID) pub.committingEdit.set(null);
+      if (isSession) {
+        const sentAt = Date.now();
+        if (remote) {
+          emitRemoteSessionActivity(remote);
+        } else {
+          const sessionsSig = boundRuntime ? boundRuntime.sessions : singletonApp.sessions;
+          if (isWritableSignal(sessionsSig)) {
+            const prev = untracked(sessionsSig);
+            const idx = prev.findIndex(s => s.id === target.id);
+            if (idx >= 0) {
+              const existing = prev[idx]!;
+              const prevMeta = record(existing.metadata);
+              const prevYuri = record(prevMeta.yuri);
+              const prevRefresh = record(prevYuri.titleRefresh);
+              const nextActivity = Math.max(sentAt, sessionActivityAt(existing));
+              const next = prev.slice();
+              next[idx] = {
+                ...existing,
+                updated: Math.max(existing.updated, nextActivity),
+                settledAt: undefined,
+                metadata: {
+                  ...prevMeta,
+                  yuri: {
+                    ...prevYuri,
+                    titleRefresh: { ...prevRefresh, activityUpdatedAt: nextActivity },
+                  },
+                },
+              };
+              sessionsSig.set(next);
+            } else if (target.directory) {
+              sessionsSig.set([
+                {
+                  id: target.id,
+                  title: untracked(pub.title) || target.title,
+                  directory: target.directory,
+                  updated: sentAt,
+                  metadata: { yuri: { titleRefresh: { activityUpdatedAt: sentAt } } },
+                },
+                ...prev,
+              ]);
+            }
+          }
+        }
+      }
       await durable.flush();
       if (!retained || fg()) { if (queuePrompt) void load(false, allChatDomains, lane).catch(f => { if (curr()) fail(f); }); else await load(false, allChatDomains, lane); }
       return true;

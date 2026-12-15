@@ -156,6 +156,7 @@ import {
   unarchiveDesktopSession,
 } from './desktop-session-mutations';
 import { projectChevronStyle } from './projects-collapsible';
+import { createRemoteProjectActivityTracker } from './projects-remote-catalog';
 import {
   buildSessionReorderMutation,
   EMPTY_SESSION_ORDER_SNAPSHOT,
@@ -2301,6 +2302,7 @@ export function DesktopSidebar(props: {
     return result;
   });
 
+  const remoteProjectActivityTracker = createRemoteProjectActivityTracker();
   effect(() => {
     if (searchQuery() || sidebar.optimisticProjectOrder()) return;
     // Ownership buckets preserve displaySessions' activity order before manual session ranking.
@@ -2309,7 +2311,12 @@ export function DesktopSidebar(props: {
       const latest = sessions.find(s => !s.archivedAt || s.archivedAt <= 0);
       if (latest) activity.set(id, sessionActivityAt(latest));
     }
-    for (const source of remoteSidebar.snapshot().projects) activity.set(source.entry.project.id, source.latestActivity ?? 0);
+    const scopeKey = hostLane.lane()?.scope?.hostID ?? app.connection()?.id ?? '';
+    const freshRemote = remoteProjectActivityTracker.collect(
+      scopeKey,
+      remoteSidebar.snapshot().projects.map(source => [source.entry.project.id, source.latestActivity ?? 0] as const),
+    );
+    for (const [id, at] of freshRemote) activity.set(id, at);
     untracked(() => { void remoteSidebar.promote(activity); });
   });
 

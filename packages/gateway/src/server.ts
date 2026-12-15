@@ -2399,7 +2399,16 @@ export async function startGatewayServer(
   services.pluginHost.attach(router);
 
   // Register RuntimeSupervisor routes + extension pass-through + RUNTIME_FALLBACK (/api/*)
-  registerRuntimeRoutes(router, services.supervisor);
+  registerRuntimeRoutes(router, services.supervisor, {
+    onSessionPromptAdmitted: (sessionID, at) => {
+      void services.sessions.index
+        .adopt(sessionID, at)
+        .then((changed) => {
+          if (changed) services.sessions.index.publishChange();
+        })
+        .catch(() => {});
+    },
+  });
 
   // Non-apiOnly SPA static fallback (strictly lowest RouteTier.SPA_FALLBACK)
   if (!config.apiOnly && options.staticDistDir) {

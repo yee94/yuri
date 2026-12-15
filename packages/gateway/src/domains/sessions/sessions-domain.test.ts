@@ -259,6 +259,84 @@ describe('session index', () => {
     await restarted.stop();
   });
 
+  it('preserves pinned sessions across trim and paginated directory reconciliation, and adopts old sessions on inbox/message user activity', async () => {
+    const directory = tempDir();
+    const base = 1_750_000_000_000;
+    const allSessions = Array.from({ length: 25 }, (_, i) => ({
+      id: `ses_${i}`,
+      title: `Session ${i}`,
+      location: { directory },
+      time: { created: base + i * 1_000, updated: base + i * 1_000 },
+    }));
+    const oldSearchSession = {
+      id: 'ses_ancient',
+      title: 'Very old conversation',
+      location: { directory },
+      time: { created: base - 10_000_000, updated: base - 10_000_000 },
+    };
+    const db = await memoryDb();
+    const upstream = upstreamOf((url) => {
+      if (url.pathname === '/api/session') {
+        const sorted = [...allSessions].sort((a, b) => b.time.updated - a.time.updated);
+        return Response.json({ data: sorted.slice(0, 20), cursor: { next: 'page-2' } });
+      }
+      if (url.pathname === '/api/session/ses_ancient') {
+        return Response.json({ data: oldSearchSession });
+      }
+      const hit = allSessions.find((s) => url.pathname === `/api/session/${s.id}`);
+      return hit ? Response.json({ data: hit }) : new Response('not found', { status: 404 });
+    });
+
+    const index = createSessionIndex({ db, upstream, now: () => base + 50_000 });
+    // Seed an older session (outside the newest 20) and pin it.
+    index.upsert(allSessions[0]!);
+    index.setPinned('ses_0');
+    // Upsert 24 newer sessions so trim() runs repeatedly; pinned ses_0 must survive.
+    for (let i = 1; i < allSessions.length; i += 1) index.upsert(allSessions[i]!);
+    const afterTrimIds = index.snapshot().directories[0].sessions.map((s: Json) => s.id);
+    expect(afterTrimIds).toContain('ses_0');
+    expect(index.snapshot().pinnedSessionIds).toContain('ses_0');
+
+    // Full paginated directory reconcile (hasMore=true) must also retain pinned ses_0.
+    index.enqueue([directory]);
+    await index.whenIdle();
+    const afterReconcileIds = index.snapshot().directories[0].sessions.map((s: Json) => s.id);
+    expect(afterReconcileIds).toContain('ses_0');
+
+    // Sending a prompt in an ancient session found via search emits session.inbox.enqueued.
+    const promptAt = base + 100_000;
+    await index.ingestEvent({
+      seq: 1,
+      id: 'evt_1',
+      instanceId: 'shared',
+      type: 'session.inbox.enqueued',
+      sessionId: 'ses_ancient',
+      directory,
+      timestamp: promptAt,
+      properties: { sessionID: 'ses_ancient', item: { type: 'user', createdAt: promptAt } },
+    });
+    const adopted = index.findBySessionId('ses_ancient');
+    expect(adopted?.id).toBe('ses_ancient');
+    expect(adopted?.activityUpdatedAt).toBeGreaterThanOrEqual(promptAt);
+    expect(index.snapshot().directories[0].sessions[0].id).toBe('ses_ancient');
+
+    // Builtin-engine message.updated shape ({ message: { type: 'user' } }) also advances activity.
+    const nextMsgAt = promptAt + 5_000;
+    await index.ingestEvent({
+      seq: 2,
+      id: 'evt_2',
+      instanceId: 'shared',
+      type: 'message.updated',
+      sessionId: 'ses_0',
+      directory,
+      timestamp: nextMsgAt,
+      properties: { sessionID: 'ses_0', message: { type: 'user', createdAt: nextMsgAt } },
+    });
+    expect(index.findBySessionId('ses_0')?.activityUpdatedAt).toBe(nextMsgAt);
+    expect(index.snapshot().directories[0].sessions[0].id).toBe('ses_0');
+    await index.stop();
+  });
+
   it('persists nextCursor for exact 20-row pages and flips hasMore while clearing stale nextCursor on trim', async () => {
     const dirExact = tempDir();
     const dirTruncated = tempDir();

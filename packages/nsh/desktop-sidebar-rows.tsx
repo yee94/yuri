@@ -471,11 +471,13 @@ export function DesktopUnifiedSessionRow(props: {
   const isRemote = computed(() => props.item().origin.kind === 'remote');
   const [hovered, setHovered] = createRowHover(entityKey);
   const isActive = computed(() => props.env.isActive(entityKey()));
-  const isRenaming = computed(() => props.env.isRenaming(props.item()));
   const busy = computed(() => props.env.isBusy(entityKey()));
   const unread = computed(() => props.env.isUnread(entityKey()));
   const pinned = computed(() => props.env.isPinned(entityKey()));
   const inPinnedSection = () => props.dragScope() === PINNED_SESSION_ORDER_SCOPE;
+  // A pinned session renders in both the pinned section and its project tree; only the pinned row
+  // hosts the rename input, otherwise two autoFocus inputs steal focus and the blur commits instantly.
+  const isRenaming = computed(() => props.env.isRenaming(props.item()) && (inPinnedSection() || !pinned()));
   const isTitleGenerating = createSessionTitleGeneratingSignal(() => props.item().metadata);
   const slot = computed(() => (props.env.modHintsVisible() ? props.env.slotNumber(props.item()) : null));
   const subtitle = computed(() =>

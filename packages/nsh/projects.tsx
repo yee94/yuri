@@ -1176,7 +1176,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
   const taskRows = computed(() => {
     const filter = props.filter, pinnedSet = new Set(controller.pins()), reqs = taskBlocking(), liveSet = new Set([...controller.running(), ...sessionWork().running]);
     const local = rows().map(row => { const b = readProjectsBlocking(reqs, row.directory, row.id); return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pinnedSet.has(row.id), running: liveSet.has(row.id), pending: b.hasPendingQuestion || b.hasPendingPermission, created: row.created ?? 0, activity: projectSessionActivity(row), archivedAt: row.archivedAt ?? row.settledAt ?? 0 }; });
-    const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: false, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
+    const remote = (props.active ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: i.running, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
     if (!remote.length) return local;
     const order = new Map(controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]?.map((id, i) => [id, i]));
     const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
@@ -1399,14 +1399,27 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const closeSearch = () => { debouncedSearch.cancel(); controller.cancelSearch(); setUi('searching', false); };
 
   const pinnedRows = computed(() => { const p = controller.pins(); return p.length ? orderedProjectSessions(controller.sessions().filter(r => p.includes(r.id)), '__pinned__', controller.order(), p) : []; });
-  const remotePins = computed(() => ui.homeView() === 'projects' ? remote.taskRows().filter(i => i.pinned && !i.row.archived).sort((a, b) => b.row.created - a.row.created) : []);
+  const remotePins = computed(() => {
+    if (ui.homeView() !== 'projects') return [];
+    const manual = controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE];
+    const rank = manual && manual.length > 0 ? new Map(manual.map((id, idx) => [id, idx])) : null;
+    const fallback = manual?.length ?? 0;
+    return remote.taskRows().filter(i => i.pinned && !i.row.archived).sort((a, b) => {
+      if (rank) {
+        const diff = (rank.get(a.key) ?? fallback) - (rank.get(b.key) ?? fallback);
+        if (diff !== 0) return diff;
+      }
+      return b.row.created - a.row.created || b.row.activity - a.row.activity;
+    });
+  });
   const pinnedCount = () => pinnedRows().length + remotePins().length;
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
   effect(() => {
     if (!controller.current() || !remote.current() || ui.searching() || (ui.homeView() === 'tasks' && ui.taskFilter() === 'archived')) return;
     const activity = new Map<string, number>();
     for (const [id, summary] of projectSummaries()) activity.set(id, summary.latest);
-    for (const entry of remote.entries()) activity.set(entry.project.id, remote.state(entry.key).rows[0]?.activity ?? 0);
+    // Track reactive dependency on remote entries/states while letting remote.promote filter initial connect baselines.
+    for (const entry of remote.entries()) remote.state(entry.key);
     untracked(() => { void remote.promote(activity); });
   });
   const isCollapsed = (p: Project) => remote.collapsed(p.id) ?? collapsedSet.has(p.id);

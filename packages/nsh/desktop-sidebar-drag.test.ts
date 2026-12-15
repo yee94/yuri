@@ -304,6 +304,24 @@ describe('session-order (Electron parity)', () => {
       sessionOrderActivityByScope: { '/dup': { a: 10, b: 20 } },
     };
     expect(orderScopedSessions(withDupes, '/dup', dupeSnap).map(s => s.id)).toEqual(['a', 'a', 'b']);
+
+    // When savedActivity for a scope is absent, a newly active old session (e.g. opened from search
+    // and sent a new message) still rises to the top instead of getting pinned behind saved rows.
+    const noActivitySnap = {
+      revision: 1,
+      sessionOrderByScope: { '/repo': ['s3', 's1'] },
+      sessionOrderActivityByScope: {},
+    };
+    const withBumpedOld = [
+      { id: 's1', updated: 300 },
+      { id: 's3', updated: 100 },
+      { id: 'ancient-replied', updated: 999 },
+    ];
+    expect(orderScopedSessions(withBumpedOld, '/repo', noActivitySnap).map(s => s.id)).toEqual([
+      'ancient-replied',
+      's3',
+      's1',
+    ]);
   });
 });
 

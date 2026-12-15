@@ -12,7 +12,7 @@ import { id, nameOf, record, text } from './model';
 import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
-import { createRemoteProjectCatalog, readRemoteSessionPage, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
+import { createRemoteProjectActivityTracker, createRemoteProjectCatalog, readRemoteSessionPage, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, query, type RemoteRuntimeTarget } from './runtime';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import { NativeSheet } from './native-sheet';
@@ -35,7 +35,7 @@ import { SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, Settings
 import { settingsProjectColors, settingsProjectIcons } from './settings-projects-core';
 import { ProjectWorkspaceFields } from './settings-projects-workspace';
 import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-workspace-core';
-import { app, epoch } from './state';
+import { app, epoch, subscribeRemoteSessionActivity } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { buildSessionReorderMutation, orderScopedSessions, remoteOrderScopeKey } from './session-order';
@@ -94,14 +94,25 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   const invalidate = () => { catalog.invalidate(); if (lane.current()) scheduleRefresh.run(); };
 
   createRuntimeEvent({ events: ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'], active: lane.displayCurrent }, invalidate);
+  cleanup(subscribeRemoteSessionActivity(() => { if (lane.current()) invalidate(); }));
   effect(() => {
     const op = lane.lane(), scope = op?.scope, archive = archived();
     untracked(() => {
       scheduleRefresh.cancel();
       optimisticCollapsed.clear();
-      catalog.bind(op && scope ? { cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]), archived: archive, current: op.current, readCatalog: () => op.request('/api/hosts'), readLayout: () => op.request('/api/config/settings'),
+      catalog.bind(op && scope ? {
+        cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+        archived: archive,
+        current: op.current,
+        readCatalog: () => op.request('/api/hosts'),
+        connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
+        readLayout: () => op.request('/api/config/settings'),
         promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
-        readPage: (t, p) => bindRemoteRequest(scope, t)(p), readSummary: t => bindRemoteRequest(scope, t)('/summaries') } : undefined);
+        readPage: (t, p) => bindRemoteRequest(scope, t)(p),
+        readSummary: t => bindRemoteRequest(scope, t)('/summaries'),
+        readTaskIndex: t => bindRemoteRequest(scope, t)('/api/yuri/session-index'),
+        readUnread: t => bindRemoteRequest(scope, t)('/api/yuri/session-unread'),
+      } : undefined);
       syncCollapsedSignals();
     });
   });
@@ -150,13 +161,54 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     return true;
   }
   const state = (key: string) => { revision(); let s = projectStates.get(key); if (!s) projectStates.set(key, s = catalog.projectState(key)); return s; };
-  const taskRows = computed(() => entries().flatMap(entry => {
-    const snap = state(entry.key), target = entry.target; if (!target) return [];
-    const pins = new Set(snap.summary?.pinnedSessionIds);
-    return snap.rows.map(row => ({ entry, row, pinned: pins.has(row.id), unread: (snap.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0, key: locationSessionKey({ ...target, directory: row.directory }, row.id) }));
-  }));
+  const taskRows = computed(() => {
+    const isArchived = archived();
+    return entries().flatMap(entry => {
+      const snap = state(entry.key), target = entry.target; if (!target) return [];
+      const pins = new Set(snap.summary?.pinnedSessionIds);
+      const runningIds = new Set<string>();
+      if (snap.online && snap.summary && !snap.summary.stale) {
+        for (const dir of snap.summary.directories) {
+          for (const s of dir.sessions) {
+            const st = text(record(record(record(s.metadata).yuri).sessionStatus).type);
+            if (st === 'busy' || st === 'retry') runningIds.add(s.id);
+          }
+        }
+      }
+      let sourceRows = snap.rows;
+      if (!isArchived && snap.summary && snap.summary.directories.length > 0) {
+        const merged = new Map(snap.taskRows.map(row => [row.id, row]));
+        for (const row of snap.rows) {
+          if (merged.has(row.id) || pins.has(row.id)) merged.set(row.id, row);
+        }
+        sourceRows = [...merged.values()];
+      }
+      return sourceRows.map(row => ({
+        entry,
+        row,
+        pinned: pins.has(row.id),
+        running: runningIds.has(row.id),
+        unread: (snap.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0,
+        key: locationSessionKey({ ...target, directory: row.directory }, row.id),
+      }));
+    });
+  });
+  const remoteActivityTracker = createRemoteProjectActivityTracker();
+  const promoteWithRemoteBaseline = (localActivity: ReadonlyMap<string, number>) => {
+    const activity = new Map(localActivity);
+    const scopeKey = lane.lane()?.scope?.hostID ?? app.connection()?.id ?? '';
+    const freshRemote = remoteActivityTracker.collect(
+      scopeKey,
+      entries().map(entry => {
+        const snap = state(entry.key);
+        return [entry.project.id, Math.max(snap.rows[0]?.activity ?? 0, snap.taskRows[0]?.activity ?? 0)] as const;
+      }),
+    );
+    for (const [id, at] of freshRemote) activity.set(id, at);
+    return catalog.promote(activity);
+  };
   return {
-    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: catalog.promote,
+    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: promoteWithRemoteBaseline,
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
