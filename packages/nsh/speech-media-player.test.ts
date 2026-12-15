@@ -190,4 +190,32 @@ describe('createSpeechController media mode', () => {
     activePlay.resolve();
     await playPromise;
   });
+
+  test('persistent global player contract keeps speaker action from dismissing player and preserves live stream across page re-prepares', () => {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const dir = path.dirname(new URL(import.meta.url).pathname);
+
+    const speechTsx = fs.readFileSync(path.join(dir, 'speech.tsx'), 'utf8');
+    expect(speechTsx).toContain('if (c.persistInPlayer)');
+    expect(speechTsx).toContain("if (status() === 'paused') await c.resume?.();");
+
+    const globalSpeech = fs.readFileSync(path.join(dir, 'global-speech.ts'), 'utf8');
+    expect(globalSpeech).toContain('yuri.tts.globalPlayer.v1');
+    expect(globalSpeech).toContain('explicitCloseRequested');
+    expect(globalSpeech).toContain('refreshSurfaceBinding');
+    expect(globalSpeech).toContain('boundScope.hostID === scope.hostID');
+
+    const resourcesTsx = fs.readFileSync(path.join(dir, 'resources.tsx'), 'utf8');
+    expect(resourcesTsx).toContain('bindGlobalSpeechSurface');
+    expect(resourcesTsx).not.toContain("speech.stop('lifecycle')");
+
+    const iosBridge = fs.readFileSync(path.join(dir, 'ios/SpeechPlaybackBridge.swift'), 'utf8');
+    expect(iosBridge).toContain('let keepLiveMedia = self.owner == owner');
+    expect(iosBridge).toContain('if !keepLiveMedia { self.invalidate() }');
+
+    const androidBridge = fs.readFileSync(path.join(dir, 'android/src/com/yee94/yuri/nsh/SpeechPlaybackBridge.java'), 'utf8');
+    expect(androidBridge).toContain('keepLiveMedia = ownerValue.equals(this.owner) && activeSession != null');
+    expect(androidBridge).toContain('if (!keepLiveMedia) forceInvalidate();');
+  });
 });

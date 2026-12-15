@@ -369,7 +369,8 @@ private enum SpeechMediaStatus: String {
             guard let self, let value = input as? [String: Any],
                   Set(value.keys).isSubset(of: ["owner", "expectedHost"]),
                   let owner = value["owner"] as? String, !owner.isEmpty, owner.utf8.count <= 128 else { throw SpeechFailure.invalid }
-            self.invalidate()
+            let keepLiveMedia = self.owner == owner && [.loading, .playing, .paused, .buffering].contains(self.mediaStatus)
+            if !keepLiveMedia { self.invalidate() }
             let ticket = UUID(); self.preparing = ticket
             let transport = try self.capture()
             guard let read = transport.speech else { throw SpeechFailure.unavailable }

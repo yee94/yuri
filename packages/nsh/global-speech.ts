@@ -1,4 +1,4 @@
-import { computed, host, platform, signal, type Accessor } from 'nsh';
+import { computed, effect, host, platform, signal, untracked, type Accessor } from 'nsh';
 import type { PageOperation } from './page-operations';
 import { native } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -22,13 +22,103 @@ export type GlobalSpeechErrorKey = 'chat.messageBody.tts.failed' | 'chat.message
 
 export type GlobalSpeechSourceMeta = {
   hostID: string;
-  scope: RuntimeScope;
+  scope: RuntimeScope | null;
   scopeKey: string;
   messageID: string;
   title?: string;
   subtitle?: string;
   onReveal?: () => void;
 };
+
+export type GlobalSpeechQueueItem = {
+  id: string;
+  messageID: string;
+  text: string;
+  title?: string;
+  subtitle?: string;
+  scopeKey: string;
+  hostID: string;
+  position: number;
+  duration: number | null;
+};
+
+type PersistedGlobalSpeechSnapshot = {
+  version: 1;
+  activeId: string;
+  rate: number;
+  playlist: GlobalSpeechQueueItem[];
+};
+
+const PERSIST_KEY = 'yuri.tts.globalPlayer.v1';
+const MAX_PLAYLIST_ITEMS = 20;
+const MAX_PERSIST_TEXT_LEN = 40_000;
+
+function readStorage(): Storage | null {
+  try {
+    const s = (globalThis as { localStorage?: Storage }).localStorage;
+    return s && typeof s.getItem === 'function' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadPersistedSnapshot(): PersistedGlobalSpeechSnapshot | null {
+  const storage = readStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(PERSIST_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedGlobalSpeechSnapshot>;
+    if (parsed?.version !== 1 || typeof parsed.activeId !== 'string' || !Array.isArray(parsed.playlist)) {
+      return null;
+    }
+    const items: GlobalSpeechQueueItem[] = [];
+    for (const entry of parsed.playlist) {
+      if (
+        !entry ||
+        typeof entry.id !== 'string' ||
+        typeof entry.messageID !== 'string' ||
+        typeof entry.text !== 'string' ||
+        !entry.text.trim() ||
+        typeof entry.scopeKey !== 'string' ||
+        typeof entry.hostID !== 'string'
+      ) {
+        continue;
+      }
+      items.push({
+        id: entry.id,
+        messageID: entry.messageID,
+        text: entry.text.slice(0, MAX_PERSIST_TEXT_LEN),
+        title: typeof entry.title === 'string' ? entry.title : undefined,
+        subtitle: typeof entry.subtitle === 'string' ? entry.subtitle : undefined,
+        scopeKey: entry.scopeKey,
+        hostID: entry.hostID,
+        position: typeof entry.position === 'number' && Number.isFinite(entry.position) && entry.position >= 0 ? entry.position : 0,
+        duration: typeof entry.duration === 'number' && Number.isFinite(entry.duration) && entry.duration > 0 ? entry.duration : null,
+      });
+    }
+    if (!items.length) return null;
+    const activeId = items.some(item => item.id === parsed.activeId) ? parsed.activeId : items[items.length - 1]!.id;
+    const rate = typeof parsed.rate === 'number' ? clampSpeechRate(parsed.rate) : 1;
+    return { version: 1, activeId, rate, playlist: items };
+  } catch {
+    return null;
+  }
+}
+
+function savePersistedSnapshot(snapshot: PersistedGlobalSpeechSnapshot | null) {
+  const storage = readStorage();
+  if (!storage) return;
+  try {
+    if (!snapshot || !snapshot.playlist.length) {
+      storage.removeItem(PERSIST_KEY);
+      return;
+    }
+    storage.setItem(PERSIST_KEY, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage quota or sandbox restrictions.
+  }
+}
 
 export type MobilePlayerAnchor = {
   composerHeight: number;
@@ -126,6 +216,8 @@ type GlobalSpeechInternal = {
   passage: Accessor<SpeechPassage | null>;
   following: ReturnType<typeof signal<boolean>>;
   source: Accessor<GlobalSpeechSourceMeta | null>;
+  playlist: Accessor<GlobalSpeechQueueItem[]>;
+  activeTrack: Accessor<GlobalSpeechQueueItem | null>;
   visible: Accessor<boolean>;
   rate: Accessor<number>;
   play: (input: {
@@ -154,6 +246,7 @@ type GlobalSpeechInternal = {
   awake: (enabled: boolean) => Promise<boolean>;
   subscribeIntent: (fn: (intent: SpeechIntent) => void) => () => void;
   revealSource: () => void;
+  refreshSurfaceBinding: (scopeKey: string, onReveal?: (messageID: string) => void, onError?: (key: GlobalSpeechErrorKey) => void) => void;
 };
 
 let singleton: GlobalSpeechInternal | undefined;
@@ -162,19 +255,55 @@ let ownerSerial = 0;
 export function getGlobalSpeech(): GlobalSpeechInternal {
   if (singleton) return singleton;
 
-  const raw = signal<SpeechState>({ status: 'unloaded', rate: 1 });
+  const restored = loadPersistedSnapshot();
+  const initialTrack = restored ? restored.playlist.find(item => item.id === restored.activeId) ?? restored.playlist[restored.playlist.length - 1] ?? null : null;
+
+  const raw = signal<SpeechState>(
+    initialTrack
+      ? {
+          status: 'paused',
+          messageID: initialTrack.messageID,
+          position: initialTrack.position,
+          buffered: initialTrack.position,
+          duration: initialTrack.duration,
+          rate: restored?.rate ?? 1,
+        }
+      : { status: 'unloaded', rate: 1 },
+  );
   const passage = signal<SpeechPassage | null>(null);
   const following = signal(true);
-  const source = signal<GlobalSpeechSourceMeta | null>(null);
+  const playlist = signal<GlobalSpeechQueueItem[]>(restored?.playlist ?? []);
+  const activeTrackId = signal<string | null>(initialTrack?.id ?? null);
+  const activeTrack = computed<GlobalSpeechQueueItem | null>(() => {
+    const id = activeTrackId();
+    if (!id) return null;
+    return playlist().find(item => item.id === id) ?? null;
+  });
+  const source = signal<GlobalSpeechSourceMeta | null>(
+    initialTrack
+      ? {
+          hostID: initialTrack.hostID,
+          scope: null,
+          scopeKey: initialTrack.scopeKey,
+          messageID: initialTrack.messageID,
+          title: initialTrack.title,
+          subtitle: initialTrack.subtitle,
+        }
+      : null,
+  );
   const listeners = new Set<(intent: SpeechIntent) => void>();
 
   let controller: ReturnType<typeof createSpeechController> | undefined;
   let boundScope: RuntimeScope | null = null;
   let boundRequest: PageOperation['request'] | null = null;
   let activeErrorHandler: ((key: GlobalSpeechErrorKey) => void) | undefined;
+  let activeRevealHandler: (() => void) | undefined;
   let activePreferredModel: (() => { providerID?: string; modelID?: string }) | undefined;
   let activePlaybackConfigured: boolean | undefined;
   let rateSaveTimer: ReturnType<typeof setTimeout> | undefined;
+  let persistTimer: ReturnType<typeof setTimeout> | undefined;
+  let hasLiveNativeStream = false;
+  let explicitCloseRequested = false;
 
   const visible = computed(() => {
     const st = raw().status;
@@ -183,22 +312,71 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
 
   const rate = computed(() => clampSpeechRate(raw().rate ?? raw().settings?.rate ?? 1));
 
+  function persistNow() {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+    const id = activeTrackId();
+    const list = playlist();
+    if (!id || !list.length) {
+      savePersistedSnapshot(null);
+      return;
+    }
+    savePersistedSnapshot({ version: 1, activeId: id, rate: rate(), playlist: list });
+  }
+
+  function schedulePersist() {
+    if (persistTimer) return;
+    persistTimer = setTimeout(() => {
+      persistTimer = undefined;
+      persistNow();
+    }, 500);
+  }
+
+  function upsertPlaylistTrack(track: GlobalSpeechQueueItem) {
+    const currentList = playlist();
+    const idx = currentList.findIndex(item => item.id === track.id);
+    const nextList =
+      idx >= 0
+        ? currentList.map((item, i) => (i === idx ? track : item))
+        : [...currentList.slice(-(MAX_PLAYLIST_ITEMS - 1)), track];
+    playlist.set(nextList);
+    activeTrackId.set(track.id);
+    persistNow();
+  }
+
+  function updateActiveTrackProgress(position?: number, duration?: number | null) {
+    const id = activeTrackId();
+    if (!id) return;
+    const currentList = playlist();
+    const idx = currentList.findIndex(item => item.id === id);
+    if (idx < 0) return;
+    const prev = currentList[idx]!;
+    const nextPos = typeof position === 'number' && Number.isFinite(position) && position >= 0 ? position : prev.position;
+    const nextDur = duration === undefined ? prev.duration : duration;
+    if (Math.abs(nextPos - prev.position) < 0.25 && nextDur === prev.duration) return;
+    playlist.set(currentList.map((item, i) => (i === idx ? { ...item, position: nextPos, duration: nextDur } : item)));
+    schedulePersist();
+  }
+
   function ensureController(scope: RuntimeScope, requestFn: PageOperation['request']) {
-    if (controller && boundScope && sameRuntimeScope(boundScope, scope)) {
+    // Keep the live audio stream alive across page closes/reopens and same-host lease refreshes.
+    if (controller && boundScope && (sameRuntimeScope(boundScope, scope) || boundScope.hostID === scope.hostID)) {
+      boundScope = scope;
       boundRequest = requestFn;
       return controller;
     }
     const prev = controller;
     controller = undefined;
+    hasLiveNativeStream = false;
     if (prev) void prev.dispose().catch(() => {});
     boundScope = scope;
     boundRequest = requestFn;
     passage.set(null);
-    source.set(null);
-    raw.set({ status: 'unloaded', rate: rate() });
 
     const owner = `global-speech-${Date.now()}-${++ownerSerial}`;
-    const isCurrent = () => controller === next && !!boundScope && sameRuntimeScope(boundScope, scope);
+    const isCurrent = () => controller === next && !!boundScope;
     const next = createSpeechController({
       owner,
       mediaMode: true,
@@ -207,10 +385,11 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
         if (!['speech.release', 'speech.stop'].includes(name) && !isCurrent()) {
           throw new Error('speech_operation_stale');
         }
+        const activeScope = boundScope ?? scope;
         const needsHost =
           (platform.os === 'macos' || platform.os === 'windows') &&
           ['speech.prepare', 'speech.play', 'speech.segment'].includes(name);
-        const payload = needsHost ? { ...body, expectedHost: scope } : body;
+        const payload = needsHost ? { ...body, expectedHost: activeScope } : body;
         if (name === 'speech.prepare') {
           return retrySpeechSettingsRead(() => native(name, payload), isCurrent);
         }
@@ -221,9 +400,39 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       },
       changed: v => {
         if (controller !== next) return;
+        if (['loading', 'playing', 'paused', 'buffering'].includes(v.status)) {
+          hasLiveNativeStream = true;
+          raw.set(v);
+          updateActiveTrackProgress(v.position, v.duration);
+          return;
+        }
+        const wasLive = hasLiveNativeStream;
+        hasLiveNativeStream = false;
+        // Keep the active track docked in the player (paused/replayable) after natural completion
+        // unless the user manually closed the player.
+        if (v.status === 'idle' && wasLive && !explicitCloseRequested && activeTrack()) {
+          const track = activeTrack()!;
+          const finalDuration = raw().duration ?? track.duration ?? raw().buffered ?? track.position;
+          const parkedPosition = typeof finalDuration === 'number' && Number.isFinite(finalDuration) && finalDuration > 0 ? finalDuration : raw().position ?? track.position;
+          updateActiveTrackProgress(parkedPosition, typeof finalDuration === 'number' && finalDuration > 0 ? finalDuration : track.duration);
+          raw.set({
+            ...v,
+            status: 'paused',
+            messageID: track.messageID,
+            position: parkedPosition,
+            buffered: Math.max(parkedPosition, raw().buffered ?? 0),
+            duration: typeof finalDuration === 'number' && finalDuration > 0 ? finalDuration : null,
+            rate: v.rate ?? rate(),
+            retrying: false,
+          });
+          return;
+        }
         raw.set(v);
-        if (v.status === 'idle' || v.status === 'unloaded' || v.status === 'error') {
+        if (explicitCloseRequested) {
           source.set(null);
+          activeTrackId.set(null);
+          playlist.set([]);
+          persistNow();
         }
       },
       playbackFailed: (src, failure) => {
@@ -264,7 +473,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
 
   function schedulePersistRate(nextRate: number) {
     if (rateSaveTimer) clearTimeout(rateSaveTimer);
-    const req = boundRequest;
+    const req = boundRequest ?? captureHostRequest();
     if (!req) return;
     rateSaveTimer = setTimeout(() => {
       rateSaveTimer = undefined;
@@ -272,19 +481,55 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
     }, 350);
   }
 
+  async function playFromTrack(track: GlobalSpeechQueueItem): Promise<void> {
+    const scope = source()?.scope ?? boundScope ?? app.runtimeScope();
+    if (!scope) return;
+    await singleton!.play({
+      messageID: track.messageID,
+      text: track.text,
+      restart: true,
+      playSource: 'manual',
+      scope,
+      scopeKey: track.scopeKey,
+      request: boundRequest ?? captureHostRequest(),
+      title: track.title,
+      subtitle: track.subtitle,
+      onReveal: source()?.onReveal,
+      onError: activeErrorHandler,
+      preferredModel: activePreferredModel,
+      playbackConfigured: activePlaybackConfigured,
+    });
+  }
+
   singleton = {
     state: raw,
     passage,
     following,
     source,
+    playlist,
+    activeTrack,
     visible,
     rate,
     async play(input) {
+      explicitCloseRequested = false;
       const req = input.request ?? captureHostRequest();
       activeErrorHandler = input.onError;
+      activeRevealHandler = input.onReveal;
       activePreferredModel = input.preferredModel;
       activePlaybackConfigured = input.playbackConfigured;
       const ctrl = ensureController(input.scope, req);
+      const trackId = `${input.scopeKey}::${input.messageID}`;
+      upsertPlaylistTrack({
+        id: trackId,
+        messageID: input.messageID,
+        text: input.text.slice(0, MAX_PERSIST_TEXT_LEN),
+        title: input.title,
+        subtitle: input.subtitle,
+        scopeKey: input.scopeKey,
+        hostID: input.scope.hostID,
+        position: 0,
+        duration: null,
+      });
       source.set({
         hostID: input.scope.hostID,
         scope: input.scope,
@@ -297,27 +542,58 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       const meta: SpeechPlayMeta = {
         title: input.title,
         subtitle: input.subtitle,
+        rate: rate(),
       };
       return ctrl.play(input.messageID, input.text, input.restart ?? false, input.playSource ?? 'manual', () => true, meta);
     },
     async pause() {
-      await controller?.pause();
+      if (controller && hasLiveNativeStream) {
+        await controller.pause();
+        return;
+      }
+      if (activeTrack()) {
+        raw.set({ ...raw(), status: 'paused', retrying: false });
+      }
     },
     async resume() {
-      await controller?.resume();
+      if (controller && hasLiveNativeStream) {
+        await controller.resume();
+        return;
+      }
+      const track = activeTrack();
+      if (track) await playFromTrack(track);
     },
     async togglePlayPause() {
-      await controller?.togglePlayPause();
+      const st = raw().status;
+      if (st === 'paused') {
+        await singleton!.resume();
+      } else if (st === 'playing' || st === 'buffering' || st === 'loading') {
+        await singleton!.pause();
+      }
     },
     async seek(position: number) {
-      await controller?.seek(position);
+      if (controller && hasLiveNativeStream) {
+        await controller.seek(position);
+        return;
+      }
+      const track = activeTrack();
+      if (track) {
+        const clamped = Math.max(0, Math.min(raw().buffered ?? track.duration ?? position, position));
+        raw.set({ ...raw(), position: clamped });
+        updateActiveTrackProgress(clamped, raw().duration);
+      }
     },
     async seekBy(delta: number) {
-      await controller?.seekBy(delta);
+      if (controller && hasLiveNativeStream) {
+        await controller.seekBy(delta);
+        return;
+      }
+      await singleton!.seek((raw().position ?? 0) + delta);
     },
     async setRate(nextRate: number) {
-      const applied = controller ? await controller.setRate(nextRate) : clampSpeechRate(nextRate);
-      if (!controller) raw.set({ ...raw(), rate: applied });
+      const applied = controller && hasLiveNativeStream ? await controller.setRate(nextRate) : clampSpeechRate(nextRate);
+      if (!controller || !hasLiveNativeStream) raw.set({ ...raw(), rate: applied });
+      persistNow();
       schedulePersistRate(applied);
       return applied;
     },
@@ -326,8 +602,18 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       return singleton!.setRate(next);
     },
     async stop(stopSource: SpeechOperationSource = 'manual') {
+      explicitCloseRequested = true;
+      hasLiveNativeStream = false;
       source.set(null);
-      await controller?.stop(stopSource);
+      activeTrackId.set(null);
+      playlist.set([]);
+      persistNow();
+      passage.set(null);
+      if (controller) {
+        await controller.stop(stopSource);
+      } else {
+        raw.set({ status: 'idle', rate: rate() });
+      }
     },
     async awake(enabled: boolean) {
       return controller?.awake(enabled) ?? false;
@@ -342,7 +628,13 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       const active = source();
       if (!active) return;
       following.set(true);
-      active.onReveal?.();
+      (activeRevealHandler ?? active.onReveal)?.();
+    },
+    refreshSurfaceBinding(scopeKey: string, onReveal?: (messageID: string) => void, onError?: (key: GlobalSpeechErrorKey) => void) {
+      const cur = untracked(source);
+      if (!cur || cur.scopeKey !== scopeKey) return;
+      if (onError) activeErrorHandler = onError;
+      if (onReveal) activeRevealHandler = () => onReveal(cur.messageID);
     },
   };
 
@@ -423,6 +715,16 @@ export function bindGlobalSpeechSurface(input: {
     });
   };
 
+  // Rebind reveal/error callbacks automatically when a page is closed and reopened while its track is in the player.
+  effect(() => {
+    if (!input.current()) return;
+    const key = input.scopeKey();
+    const active = global.source();
+    if (active && active.scopeKey === key) {
+      untracked(() => global.refreshSurfaceBinding(key, input.onReveal, input.onError));
+    }
+  });
+
   return {
     state,
     passage,
@@ -437,6 +739,7 @@ export function bindGlobalSpeechSurface(input: {
       resume: () => global.resume(),
       togglePlayPause: () => global.togglePlayPause(),
       canResume: () => false,
+      persistInPlayer: true,
     }),
     play,
     stop: (src?: SpeechOperationSource) => global.stop(src),

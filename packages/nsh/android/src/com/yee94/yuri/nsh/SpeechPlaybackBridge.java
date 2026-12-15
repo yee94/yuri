@@ -707,7 +707,11 @@ public final class SpeechPlaybackBridge {
             throw SpeechFailure.of("invalid");
         }
         HostLease.Scope expectedHost = parseExpectedHost(value.get("expectedHost"));
-        forceInvalidate();
+        boolean keepLiveMedia;
+        synchronized (lock) {
+            keepLiveMedia = ownerValue.equals(this.owner) && activeSession != null;
+        }
+        if (!keepLiveMedia) forceInvalidate();
         long ticket;
         synchronized (lock) {
             ticket = ++preparing;

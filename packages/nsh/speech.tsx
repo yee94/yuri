@@ -139,9 +139,21 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
   const menu = computed(() => { const c = !visible() || active() || props.current?.() === false ? undefined : props.speech.capture(); return c?.canResume(props.messageID, props.text) ? [{ controller: c, messageID: props.messageID, text: props.text, state: props.speech.state() }] : []; });
   const targetCurrent = (id: string, text: string) => props.current?.() !== false && id === props.messageID && text === props.text;
   const press = async () => {
-    const c = props.speech.capture();
+    const c = props.speech.capture() as (NonNullable<ReturnType<NativeSpeech['capture']>> & {
+      persistInPlayer?: boolean;
+      resume?: () => Promise<void>;
+    }) | undefined;
     if (!c || props.current?.() === false) return;
-    if (active()) { await c.stop(); return; }
+    if (active()) {
+      // For the global media player, all pause/resume/close controls live in the player pill;
+      // tapping the active speaker icon never dismisses the player, and only resumes if paused.
+      if (c.persistInPlayer) {
+        if (status() === 'paused') await c.resume?.();
+        return;
+      }
+      await c.stop();
+      return;
+    }
     if (c.canResume(props.messageID, props.text)) return;
     const { messageID, text } = props;
     await c.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);
