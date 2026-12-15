@@ -53,7 +53,7 @@ Command modules implement user-facing commands and preserve output contracts acr
   - Implements `yuri update`.
   - Loads the package-manager helper, performs update flow, and coordinates restart behavior after updates.
   - Self-contained Linux releases are not npm-owned: reject `yuri update` before any daemon shutdown or package-manager probing and point to the bundled release installer. SSH-managed portable Hosts align through desktop reconnect.
-  - HTTP/Relay-initiated exact-version updates instead use the detached Host helper in `packages/gateway/src/domains/ops/host-update.ts`; never invoke this command inside the serving process to update itself.
+  - HTTP/Relay-initiated exact-version updates instead use the detached Host helper (`dist-gateway/cli-update-worker.mjs`, built from `packages/gateway/src/domains/ops/cli-update/`) through the `hostUpdateAdapter` that `serve` injects (daemon) or `yuri serve --foreground` injects (foreground Hosts report `registered_writable_daemon_required`), orchestrated by `packages/gateway/src/domains/ops/host-update.ts`; never invoke this command inside the serving process to update itself.
 
 ## Shared Helper Modules
 

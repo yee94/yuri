@@ -73,6 +73,7 @@ export interface GatewayConfigData {
     verifyRestart?: (operation: Record<string, unknown>) => 'pending' | 'succeeded' | 'failed';
     channel?: () => 'stable' | 'beta' | null;
     inspect?: (channel: 'stable' | 'beta') => Promise<unknown>;
+    refreshSupport?: () => Promise<void>;
     assertReady?: () => void | Promise<void>;
     execute?: (context: unknown) => Promise<void>;
   };

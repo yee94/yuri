@@ -36,4 +36,6 @@ export async function mintOutsideFileGrant(
   return activeController.mintOutsideFileGrant(targetPath, scopes);
 }
 
+export { createCliHostUpdateAdapter } from './domains/ops/cli-update/adapter.ts';
+export { resolveCliDataDir } from './domains/ops/cli-update/installation.ts';
 export { startGatewayServer, runGatewayCli, type GatewayServerController, type StartGatewayServerOptions };
