@@ -37,7 +37,11 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
     </If>
   </If>;
   const controls = props.dictation ? <If when={showDictation()} else={buttons}>
-    <Button testID={props.dictationID ?? id(props.compact ? 'dictation' : 'composer-dictation')} class={`${sendClass()} disabled:opacity-40`} style={target()} hitSlop={hitSlop()} disabled={props.dictation.disabled?.() === true} accessibilityLabel={t(props.dictation.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={() => { if (props.dictation && !props.dictation.disabled?.()) props.dictation.onPress(); }}><NativeVoiceActivityIcon kind="mic" active={props.dictation.recording()} visible={props.active !== false} size={18} /></Button>
+    <Button testID={props.dictationID ?? id(props.compact ? 'dictation' : 'composer-dictation')} class={`${sendClass()} disabled:opacity-40`} style={target()} hitSlop={hitSlop()} disabled={props.dictation.disabled?.() === true} accessibilityLabel={t(props.dictation.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={() => { if (props.dictation && !props.dictation.disabled?.()) props.dictation.onPress(); }}>
+      <If when={props.dictation.recording()} else={<View testID={id('dictation-disc')} class="size-6 rounded-full bg-foreground items-center justify-center" style={{ width: disc(), height: disc() }}><Icon name="mic" size={disc() * .58} tone="background" /></View>}>
+        <NativeVoiceActivityIcon kind="mic" active visible={props.active !== false} size={18} />
+      </If>
+    </Button>
   </If> : buttons;
   // Keep the editor focused on desktop pointer presses while the buttons remain keyboard stops.
   return platform.desktop ? <View focusable={false}>{controls}</View> : controls;

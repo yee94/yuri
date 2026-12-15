@@ -76,6 +76,7 @@ import CryptoKit
     private var speech: SpeechPlaybackBridge?
     private var systemSpeech: SystemSpeechBridge?
     private var recognition: VoiceRecognitionBridge?
+    private var asrDirect: AsrDirectBridge?
     private var remoteDesktop: RemoteDesktopBridge?
     private var terminal: TerminalBridge?
     private var terminalPage: NativeTerminalPreview?
@@ -115,6 +116,7 @@ import CryptoKit
         NativeChatBackButton.install(on: surface)
         NativeChatHeaderCollapse.install(on: surface)
         NativeChatHeaderEdge.install(on: surface)
+        NativeOuterHeaderEdge.install(on: surface)
         view.addSubview(surface); surface.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([surface.topAnchor.constraint(equalTo: view.topAnchor), surface.bottomAnchor.constraint(equalTo: view.bottomAnchor), surface.leadingAnchor.constraint(equalTo: view.leadingAnchor), surface.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         do {
@@ -304,18 +306,21 @@ import CryptoKit
                     return try bridge.voiceRecognitionTransport(expectedHost: expectedHost)
                 }, beforeCapture: { [weak speech] in speech?.invalidate() })
                 self.recognition = recognition
+                let asrDirect = AsrDirectBridge(app: surface, beforeCapture: { [weak speech] in speech?.invalidate() })
+                self.asrDirect = asrDirect
                 let remoteDesktop = RemoteDesktopBridge(app: surface, capture: { [weak bridge] in
                     guard let bridge else { throw CancellationError() }
                     return try bridge.remoteDesktopTransport()
                 })
                 self.remoteDesktop = remoteDesktop
-                bridge.onInvalidate = { [weak self, weak resources, weak appearance, weak speech, weak systemSpeech, weak recognition, weak remoteDesktop, weak terminal, weak terminalPage, weak resourceWebPreview, weak guiPluginPreview, weak diagnostics, weak notifications] preserveAppearance in
+                bridge.onInvalidate = { [weak self, weak resources, weak appearance, weak speech, weak systemSpeech, weak recognition, weak asrDirect, weak remoteDesktop, weak terminal, weak terminalPage, weak resourceWebPreview, weak guiPluginPreview, weak diagnostics, weak notifications] preserveAppearance in
                     resources?.invalidate()
                     resourceWebPreview?.invalidate()
                     guiPluginPreview?.invalidate()
                     speech?.invalidate()
                     systemSpeech?.invalidate()
                     recognition?.invalidate()
+                    asrDirect?.invalidate()
                     remoteDesktop?.invalidate()
                     terminalPage?.invalidate()
                     terminal?.invalidate()
@@ -473,6 +478,7 @@ import CryptoKit
     func shutdown() {
         guard shutdownTask == nil else { return }
         systemSpeech?.invalidate()
+        asrDirect?.invalidate()
         let passkeys = passkeys
         Self.shutdown(bridge: bridge, notifications: notifications, diagnostics: diagnostics, recognition: recognition, terminal: terminal, terminalPage: terminalPage, guiPluginPreview: guiPluginPreview)
         shutdownTask = Task { @MainActor in await passkeys?.close() }

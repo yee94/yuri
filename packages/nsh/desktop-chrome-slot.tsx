@@ -1,4 +1,5 @@
 import {
+  computed,
   createMotion,
   effect,
   Image,
@@ -6,6 +7,8 @@ import {
   platform,
   reduceMotion,
   signal,
+  token,
+  untracked,
   View,
   windowSize,
   type ViewStyle,
@@ -23,11 +26,26 @@ import type {
 } from '../ui/src/lib/gui-plugins/chrome-decorations';
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance } from './appearance';
+import { colorScheme } from './appearance-colors';
 import { activeChromeSlot } from './chrome-decorations-catalog';
-import { desktopPalette, type DesktopPalette } from './desktop-theme';
+import { desktopPalette } from './desktop-theme';
 
 const DEFAULT_TILE_SIZE = 256;
 const MAX_TILES_PER_AXIS = 12;
+
+function memo<T>(read: () => T): () => T {
+  return typeof computed === 'function' ? computed(read) : read;
+}
+
+function readUntracked<T>(read: () => T): T {
+  return typeof untracked === 'function' ? untracked(read) : read();
+}
+
+function activeChromeDark(): boolean {
+  const desktopScheme = nativeAppearance.desktop?.()?.scheme();
+  if (desktopScheme) return desktopScheme === 'dark';
+  return colorScheme() === 'dark';
+}
 
 function activeWindowChromeScope(): {
   hostID: string | undefined;
@@ -35,7 +53,7 @@ function activeWindowChromeScope(): {
   activeTheme: Theme | undefined;
 } {
   const appearance = nativeAppearance.current();
-  const dark = desktopPalette().dark;
+  const dark = activeChromeDark();
   const variant = dark ? 'dark' : 'light';
   const activeTheme = appearance?.webTheme?.[variant];
   const themeId = activeTheme?.metadata?.id ?? appearance?.themeIDs?.[variant];
@@ -50,10 +68,34 @@ export function hasActiveChromeSlot(slot: GuiChromeSlotId): boolean {
 
 function resolveColorVariant(
   variant: GuiChromeColorVariant | undefined,
-  palette: DesktopPalette,
+  dark: boolean,
 ): string | undefined {
   if (!variant) return undefined;
-  const raw = palette.dark ? variant.dark : variant.light;
+  const raw = dark ? variant.dark : variant.light;
+  if (
+    raw !== 'foreground' &&
+    raw !== 'mutedForeground' &&
+    raw !== 'primary' &&
+    raw !== 'border' &&
+    raw !== 'background'
+  ) {
+    return raw;
+  }
+  if (isMobileChrome() && typeof token === 'function') {
+    switch (raw) {
+      case 'foreground':
+        return String(token('foreground'));
+      case 'mutedForeground':
+        return String(token('muted-foreground'));
+      case 'primary':
+        return String(token('primary'));
+      case 'border':
+        return String(token('border'));
+      case 'background':
+        return String(token('background'));
+    }
+  }
+  const palette = desktopPalette();
   switch (raw) {
     case 'foreground':
       return palette.foreground;
@@ -65,8 +107,6 @@ function resolveColorVariant(
       return palette.border;
     case 'background':
       return palette.background;
-    default:
-      return raw;
   }
 }
 
@@ -83,6 +123,11 @@ function supportsMaskImage(): boolean {
   return os === undefined || os === 'macos' || os === 'ios' || os === 'web';
 }
 
+function isMobileChrome(): boolean {
+  const os = platform?.os;
+  return os === 'ios' || os === 'android';
+}
+
 function fallbackViewportSize(): { width: number; height: number } {
   try {
     const size = typeof windowSize === 'function' ? windowSize() : undefined;
@@ -91,26 +136,43 @@ function fallbackViewportSize(): { width: number; height: number } {
   return { width: 1280, height: 800 };
 }
 
-function buildTileRects(
+type TileCell = Readonly<{ key: string; col: number; row: number }>;
+
+const tileGridCache = new Map<string, readonly TileCell[]>();
+
+function getTileCells(cols: number, rows: number): readonly TileCell[] {
+  const key = `${cols}x${rows}`;
+  const cached = tileGridCache.get(key);
+  if (cached) return cached;
+  const cells: TileCell[] = [];
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      cells.push(Object.freeze({ key: `${row},${col}`, col, row }));
+    }
+  }
+  const frozen = Object.freeze(cells);
+  if (tileGridCache.size >= 32) {
+    const oldest = tileGridCache.keys().next().value;
+    if (oldest !== undefined) tileGridCache.delete(oldest);
+  }
+  tileGridCache.set(key, frozen);
+  return frozen;
+}
+
+function buildTileLayout(
   containerWidth: number,
   containerHeight: number,
   tileWidth: number,
   tileHeight: number,
-): readonly { x: number; y: number }[] {
+): Readonly<{ startX: number; cells: readonly TileCell[] }> {
   const w = Math.max(1, containerWidth);
   const h = Math.max(1, containerHeight);
   const tw = Math.max(16, tileWidth);
   const th = Math.max(16, tileHeight);
   const cols = Math.min(MAX_TILES_PER_AXIS, Math.max(1, Math.ceil(w / tw)));
   const rows = Math.min(MAX_TILES_PER_AXIS, Math.max(1, Math.ceil(h / th)));
-  const startX = (w - cols * tw) / 2;
-  const rects: { x: number; y: number }[] = [];
-  for (let row = 0; row < rows; row++) {
-    for (let col = 0; col < cols; col++) {
-      rects.push({ x: startX + col * tw, y: row * th });
-    }
-  }
-  return rects;
+  const startX = Math.round((w - cols * tw) / 2);
+  return { startX, cells: getTileCells(cols, rows) };
 }
 
 function resolveDim(value: GuiChromeDimension | undefined, scale: number): number | `${number}%` | undefined {
@@ -202,44 +264,59 @@ function ChromeSlotLayerView(props: {
   onAction: (action: GuiChromeLayerAction, playSelf: (spec: GuiChromeMotionSpec) => void) => void;
 }) {
   const { layer } = props;
-  const ambient = createMotion(layer.triggerOnly ? { initial: { opacity: 0 } } : undefined);
-  const burst = createMotion(layer.triggerOnly ? { initial: { opacity: 0 } } : undefined);
-  const moving = () => props.active() && lifecycle() === 'active' && !reduceMotion();
-  const quietScale = () => (props.quiet && layer.quietOpacity !== undefined ? layer.quietOpacity : 1);
+  const mobile = isMobileChrome();
+  if (mobile && layer.opacity === 0 && !layer.triggerOnly && !layer.onPress) {
+    return null;
+  }
+  const hasAmbientMotion = !mobile && !layer.triggerOnly && !!(layer.motion || layer.stateMotions);
+  const hasBurstMotion = !!(layer.triggerOnly || layer.onPress || layer.triggerMotion);
+  const ambient = hasAmbientMotion ? createMotion() : null;
+  const burst = hasBurstMotion ? createMotion(layer.triggerOnly ? { initial: { opacity: 0 } } : undefined) : null;
+  // Keep mobile chrome steady and loaded once without continuous blinking/drifting loops.
+  const moving = () => hasAmbientMotion && props.active() && lifecycle() === 'active' && !reduceMotion();
+  const unmaskedScale = layer.mask && !supportsMaskImage() ? 0.65 : 1;
+  const quietScale = (props.quiet && layer.quietOpacity !== undefined ? layer.quietOpacity : 1) * unmaskedScale;
 
   const activeAmbientSpec = (): GuiChromeStateStyle | undefined => {
-    const st = props.stateName();
-    if (st && layer.stateMotions && st in layer.stateMotions) {
-      return layer.stateMotions[st];
+    if (layer.stateMotions) {
+      const st = props.stateName();
+      if (st && st in layer.stateMotions) {
+        return layer.stateMotions[st];
+      }
     }
     return layer.motion;
   };
 
-  effect(() => {
-    if (layer.triggerOnly) return;
-    const spec = activeAmbientSpec();
-    if (!moving() || !isMotionSpec(spec)) {
-      ambient.stop();
-      return;
-    }
-    playMotionSpec(ambient, scaleKeyframesOpacity(spec, quietScale()));
-    return () => { ambient.stop(); };
-  });
+  if (ambient) {
+    effect(() => {
+      const spec = activeAmbientSpec();
+      if (!moving() || !isMotionSpec(spec)) {
+        ambient.stop();
+        return;
+      }
+      playMotionSpec(ambient, scaleKeyframesOpacity(spec, quietScale));
+      return () => { ambient.stop(); };
+    });
+  }
 
-  effect(() => {
-    const fire = () => {
-      if (reduceMotion() || !layer.triggerMotion) return;
-      playMotionSpec(burst, scaleKeyframesOpacity(layer.triggerMotion, quietScale()));
-    };
-    const unregister = props.registerTrigger(layer.id, fire);
-    return () => {
-      unregister();
-      burst.stop();
-    };
-  });
+  if (burst && layer.triggerMotion) {
+    effect(() => {
+      const fire = () => {
+        if (reduceMotion() || !layer.triggerMotion) return;
+        playMotionSpec(burst, scaleKeyframesOpacity(layer.triggerMotion, quietScale));
+      };
+      const unregister = props.registerTrigger(layer.id, fire);
+      return () => {
+        unregister();
+        burst.stop();
+      };
+    });
+  } else if (burst) {
+    effect(() => () => { burst.stop(); });
+  }
 
   const playSelf = (spec: GuiChromeMotionSpec) => {
-    if (reduceMotion()) return;
+    if (!burst || reduceMotion()) return;
     playMotionSpec(burst, spec);
   };
 
@@ -247,31 +324,34 @@ function ChromeSlotLayerView(props: {
     if (layer.triggerOnly) return undefined;
     const spec = activeAmbientSpec();
     if (spec && !isMotionSpec(spec)) {
-      return spec.opacity * quietScale();
+      return spec.opacity * quietScale;
     }
     if (moving() && isMotionSpec(spec)) return undefined;
-    if (layer.opacity !== undefined) return layer.opacity * quietScale();
+    if (layer.opacity !== undefined) return layer.opacity * quietScale;
     if (props.quiet && layer.quietOpacity !== undefined) return layer.quietOpacity;
     return undefined;
   };
 
-  const src = () => {
+  const src = memo(() => {
     if (!layer.asset) return undefined;
-    return desktopPalette().dark ? layer.asset.dark : layer.asset.light;
-  };
-  const tintColor = () => resolveColorVariant(layer.tintColor, desktopPalette());
-  const fillColor = () => resolveColorVariant(layer.fill, desktopPalette());
-  const gradientBg = () => resolveGradientVariant(layer.gradient, desktopPalette().dark);
-  const maskImg = () => (supportsMaskImage() ? resolveGradientVariant(layer.mask, desktopPalette().dark) : undefined);
+    return activeChromeDark() ? layer.asset.dark : layer.asset.light;
+  });
+  const tintColor = memo(() => resolveColorVariant(layer.tintColor, activeChromeDark()));
+  const fillColor = memo(() => resolveColorVariant(layer.fill, activeChromeDark()));
+  const gradientBg = memo(() => resolveGradientVariant(layer.gradient, activeChromeDark()));
+  const maskImg = memo(() => (supportsMaskImage() ? resolveGradientVariant(layer.mask, activeChromeDark()) : undefined));
   const w = resolveDim(layer.width, props.scale);
   const h = resolveDim(layer.height, props.scale);
+  const anchorStyle = buildAnchorStyle(layer, props.scale);
   const isTiled = layer.fit === 'tile' && !!layer.asset;
   const tileW = Math.max(16, Math.round((layer.tileWidth ?? DEFAULT_TILE_SIZE) * props.scale));
   const tileH = Math.max(16, Math.round((layer.tileHeight ?? DEFAULT_TILE_SIZE) * props.scale));
-  const tileRects = () => {
-    const size = props.containerSize();
-    return buildTileRects(size.width, size.height, tileW, tileH);
-  };
+  const tileLayout = isTiled
+    ? memo(() => {
+        const size = props.containerSize();
+        return buildTileLayout(size.width, size.height, tileW, tileH);
+      })
+    : null;
   const imgStyle = (): ViewStyle => {
     const tint = tintColor();
     return {
@@ -284,11 +364,11 @@ function ChromeSlotLayerView(props: {
   };
   const outerStyle = (): ViewStyle => {
     const op = staticOpacity();
-    const spec = activeAmbientSpec();
-    const useAmbientStyle = !layer.triggerOnly && moving() && isMotionSpec(spec);
+    const spec = hasAmbientMotion ? activeAmbientSpec() : undefined;
+    const useAmbientStyle = !!ambient && moving() && isMotionSpec(spec);
     const mask = maskImg();
     return {
-      ...buildAnchorStyle(layer, props.scale),
+      ...anchorStyle,
       pointerEvents: layer.onPress ? 'box-none' : 'none',
       ...(mask ? { maskImage: mask } : {}),
       ...(useAmbientStyle ? ambient.style : op !== undefined ? { opacity: op } : {}),
@@ -307,38 +387,36 @@ function ChromeSlotLayerView(props: {
       ...(bg ? { backgroundColor: bg } : {}),
       ...(grad ? { backgroundImage: grad } : {}),
       pointerEvents: interactive ? 'auto' : 'none',
-      ...(layer.triggerOnly || interactive || layer.triggerMotion ? burst.style : {}),
+      ...(burst ? burst.style : {}),
     };
   };
 
-  const renderVisual = () => {
-    const uri = src();
-    if (!uri) return null;
-    if (isTiled) {
-      const tint = tintColor();
-      return (
-        <Each of={tileRects()}>
-          {tile => (
-            <Image
-              accessible={false}
-              src={uri}
-              style={{
-                position: 'absolute',
-                left: tile().x,
-                top: tile().y,
-                width: tileW,
-                height: tileH,
-                objectFit: 'fill',
-                ...(tint ? { tintColor: tint } : {}),
-                pointerEvents: 'none',
-              }}
-            />
-          )}
-        </Each>
-      );
-    }
-    return <Image accessible={false} src={uri} style={imgStyle()} />;
-  };
+  // Mount Image views once per layer so appearance/palette updates only update props without remount/fade reloads.
+  const imageNode = isTiled && tileLayout ? (
+    <View style={{ position: 'absolute', left: tileLayout().startX, top: 0, pointerEvents: 'none' }}>
+      <Each of={tileLayout().cells} key={tile => tile.key}>
+        {tile => (
+          <Image
+            accessible={false}
+            fadeDuration={0}
+            src={src()}
+            style={{
+              position: 'absolute',
+              left: tile().col * tileW,
+              top: tile().row * tileH,
+              width: tileW,
+              height: tileH,
+              objectFit: 'fill',
+              ...(tintColor() ? { tintColor: tintColor() } : {}),
+              pointerEvents: 'none',
+            }}
+          />
+        )}
+      </Each>
+    </View>
+  ) : layer.asset ? (
+    <Image accessible={false} fadeDuration={0} src={src()} style={imgStyle()} />
+  ) : null;
 
   if (interactive) {
     return (
@@ -350,7 +428,7 @@ function ChromeSlotLayerView(props: {
           onPress={() => props.onAction(layer.onPress!, playSelf)}
           style={innerStyle()}
         >
-          {renderVisual()}
+          {imageNode}
         </View>
       </View>
     );
@@ -359,7 +437,7 @@ function ChromeSlotLayerView(props: {
   return (
     <View style={outerStyle()}>
       <View style={innerStyle()}>
-        {renderVisual()}
+        {imageNode}
       </View>
     </View>
   );
@@ -376,7 +454,8 @@ function ChromeSlotMounted(props: {
 }) {
   const stateIndex = signal(0);
   const layoutSize = signal<{ width: number; height: number } | null>(null);
-  const slotMotion = createMotion();
+  const initialSpec = readUntracked(props.spec);
+  const slotMotion = initialSpec.onPress ? createMotion() : null;
   const triggers = new Map<string, () => void>();
   const hasTiledLayer = () => props.spec().layers.some(layer => layer.fit === 'tile' && !!layer.asset);
   const containerSize = () => layoutSize() ?? fallbackViewportSize();
@@ -386,7 +465,9 @@ function ChromeSlotMounted(props: {
     return states[stateIndex() % states.length];
   };
 
-  effect(() => () => { slotMotion.stop(); });
+  if (slotMotion) {
+    effect(() => () => { slotMotion.stop(); });
+  }
 
   const registerTrigger = (id: string, fn: () => void) => {
     triggers.set(id, fn);
@@ -397,14 +478,14 @@ function ChromeSlotMounted(props: {
     if (action.type === 'cycleState') {
       const len = props.spec().states?.length ?? 0;
       if (len > 1) stateIndex.set((stateIndex() + 1) % len);
-      if (!reduceMotion() && action.feedbackMotion) {
+      if (slotMotion && !reduceMotion() && action.feedbackMotion) {
         playMotionSpec(slotMotion, action.feedbackMotion);
       }
       return;
     }
     if (action.selfMotion) {
       if (playSelf) playSelf(action.selfMotion);
-      else if (!reduceMotion()) playMotionSpec(slotMotion, action.selfMotion);
+      else if (slotMotion && !reduceMotion()) playMotionSpec(slotMotion, action.selfMotion);
     }
     if (action.triggerLayerIds) {
       for (const id of action.triggerLayerIds) {
@@ -424,8 +505,12 @@ function ChromeSlotMounted(props: {
       ...(s.marginTop !== undefined ? { marginTop: s.marginTop } : {}),
       ...(s.marginBottom !== undefined ? { marginBottom: s.marginBottom } : {}),
       ...props.containerStyle,
-      pointerEvents: slotInteractive() ? 'auto' : (props.containerStyle?.pointerEvents ?? 'box-none'),
-      ...(slotInteractive() ? slotMotion.style : {}),
+      pointerEvents: props.containerStyle?.pointerEvents === 'none'
+        ? 'none'
+        : slotInteractive()
+          ? 'auto'
+          : (props.containerStyle?.pointerEvents ?? 'box-none'),
+      ...(slotMotion && slotInteractive() ? slotMotion.style : {}),
     };
   };
 
@@ -439,17 +524,24 @@ function ChromeSlotMounted(props: {
           ? e => {
               const nextW = Math.round(e.bounds.size.width);
               const nextH = Math.round(e.bounds.size.height);
+              if (nextW <= 0 || nextH <= 0) return;
               const prev = layoutSize();
-              if (nextW > 0 && nextH > 0 && (!prev || prev.width !== nextW || prev.height !== nextH)) {
-                layoutSize.set({ width: nextW, height: nextH });
+              // On mobile, keyboard show/hide only shrinks height temporarily; keep max covered height so bottom tiles never thrash.
+              const stableH = isMobileChrome() && prev && prev.width === nextW ? Math.max(prev.height, nextH) : nextH;
+              if (!prev || prev.width !== nextW || prev.height !== stableH) {
+                layoutSize.set({ width: nextW, height: stableH });
               }
             }
           : undefined
       }
-      onPress={() => {
-        const action = props.spec().onPress;
-        if (action) handleAction(action);
-      }}
+      onPress={
+        slotInteractive()
+          ? () => {
+              const action = props.spec().onPress;
+              if (action) handleAction(action);
+            }
+          : undefined
+      }
       style={baseStyle()}
     >
       <Each
@@ -482,6 +574,8 @@ function ChromeSlotMounted(props: {
 export function DesktopChromeSlot(props: {
   slot: GuiChromeSlotId;
   active?: () => boolean;
+  /** Defer initial mount until `active()` is first true for the current theme, then keep mounted to avoid reload flicker. */
+  lazy?: boolean;
   quiet?: boolean;
   compact?: boolean;
   scale?: number;
@@ -490,12 +584,32 @@ export function DesktopChromeSlot(props: {
 }) {
   const active = props.active ?? (() => true);
   const scale = () => props.scale ?? (props.compact ? 0.78 : 1);
-  const spec = () => {
+  const spec = memo(() => {
     const { hostID, themeId, activeTheme } = activeWindowChromeScope();
     return activeChromeSlot(hostID, themeId, props.slot, activeTheme);
-  };
+  });
+  const latchedSpec = props.lazy ? signal<GuiChromeSlotSpec | null>(null) : null;
+  if (latchedSpec) {
+    effect(() => {
+      const current = spec();
+      if (!current) {
+        if (readUntracked(latchedSpec) !== null) latchedSpec.set(null);
+        return;
+      }
+      if (latchedSpec() === current) return;
+      if (active()) latchedSpec.set(current);
+    });
+  }
+  const mountedSpec = latchedSpec
+    ? memo(() => {
+        const current = spec();
+        if (!current) return undefined;
+        if (latchedSpec() === current) return current;
+        return active() ? current : undefined;
+      })
+    : spec;
   return (
-    <If when={spec()}>
+    <If when={mountedSpec()}>
       {resolved => (
         <ChromeSlotMounted
           slot={props.slot}

@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN_CHROME_DECORATIONS } from '../ui/src/lib/gui-plugins/builtin-christmas-skin';
+import { BUILT_IN_CHROME_DECORATIONS, getBuiltInChromeDecorations } from '../ui/src/lib/gui-plugins/builtin-christmas-skin';
 import * as chromeDecorationsMod from '../ui/src/lib/gui-plugins/chrome-decorations';
 import { readGuiBranding, readGuiChromeDecorations } from '../ui/src/lib/gui-plugins/chrome-decorations';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
@@ -38,9 +38,17 @@ function collectNodes(value: unknown): TestNode[] {
   return [node, ...node.children.flatMap(collectNodes)];
 }
 
-function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme; reduceMotion?: boolean; hostID?: string }) {
+function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme; reduceMotion?: boolean; hostID?: string; os?: 'macos' | 'windows' | 'ios' | 'android' }) {
   const storage = new Map<string, string>();
   const motions: unknown[] = [];
+  const counters = {
+    createMotion: 0,
+    effect: 0,
+    desktopPalette: 0,
+    storageSet: 0,
+    storageRemove: 0,
+    signalSets: 0,
+  };
   const reduced = options.reduceMotion ?? false;
   let activeThemeId = options.themeId ?? 'christmas-dark';
   let activeTheme: Theme | undefined = options.activeTheme;
@@ -48,23 +56,40 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
   const makeSignal = <T,>(initial: T) => {
     let val = initial;
     const fn = (() => val) as (() => T) & { set: (next: T) => void };
-    fn.set = (next: T) => { val = next; };
+    fn.set = (next: T) => {
+      counters.signalSets += 1;
+      val = next;
+    };
     return fn;
   };
 
   const nshStub = {
     signal: makeSignal,
+    computed: <T,>(fn: () => T) => fn,
     untracked: <T,>(fn: () => T) => fn(),
     Storage: {
       getItem: async (k: string) => storage.get(k) ?? null,
-      setItem: async (k: string, v: string) => { storage.set(k, v); },
-      removeItem: async (k: string) => { storage.delete(k); },
+      setItem: async (k: string, v: string) => { counters.storageSet += 1; storage.set(k, v); },
+      removeItem: async (k: string) => { counters.storageRemove += 1; storage.delete(k); },
     },
-    createMotion: () => ({ style: {}, play: (frames: unknown) => motions.push(frames), stop: () => {} }),
-    effect: (fn: () => void) => fn(),
+    createMotion: () => {
+      counters.createMotion += 1;
+      return { style: {}, play: (frames: unknown) => motions.push(frames), stop: () => {} };
+    },
+    effect: (fn: () => void) => {
+      counters.effect += 1;
+      fn();
+    },
+    token: (name: string) => ({
+      foreground: '#DEDEDE',
+      'muted-foreground': '#848484',
+      primary: '#4C9DF3',
+      border: 'rgba(255, 255, 255, 0.08)',
+      background: '#1A1A1A',
+    }[name] ?? '#DEDEDE'),
     Image: 'Image',
     lifecycle: () => 'active',
-    platform: { os: 'macos' },
+    platform: { os: options.os ?? 'macos' },
     reduceMotion: () => reduced,
     View: 'View',
     windowSize: () => ({ width: 500, height: 400 }),
@@ -72,7 +97,7 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
 
   const modules: Record<string, unknown> = {
     nsh: nshStub,
-    '../ui/src/lib/gui-plugins/builtin-christmas-skin': { BUILT_IN_CHROME_DECORATIONS },
+    '../ui/src/lib/gui-plugins/builtin-christmas-skin': { BUILT_IN_CHROME_DECORATIONS, getBuiltInChromeDecorations },
     '../ui/src/lib/gui-plugins/chrome-decorations': chromeDecorationsMod,
     '../ui/src/contexts/theme-validation': { isValidTheme },
     './runtime-scope': { sameRuntimeScope },
@@ -91,14 +116,17 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
       },
     },
     './desktop-theme': {
-      desktopPalette: () => ({
-        dark: true,
-        background: '#1A1A1A',
-        foreground: '#DEDEDE',
-        mutedForeground: '#848484',
-        primary: '#4C9DF3',
-        border: 'rgba(255, 255, 255, 0.08)',
-      }),
+      desktopPalette: () => {
+        counters.desktopPalette += 1;
+        return {
+          dark: true,
+          background: '#1A1A1A',
+          foreground: '#DEDEDE',
+          mutedForeground: '#848484',
+          primary: '#4C9DF3',
+          border: 'rgba(255, 255, 255, 0.08)',
+        };
+      },
     },
   };
 
@@ -135,6 +163,7 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     slotMod,
     brandingMod,
     motions,
+    counters,
     setThemeId: (id: string) => { activeThemeId = id; },
     setActiveTheme: (theme: Theme | undefined) => { activeTheme = theme; },
   };
@@ -323,5 +352,92 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     expect((coverImg?.props.style as Record<string, unknown>)?.objectFit).toBe('cover');
     const veilView = workspaceNodes.find(n => n.type === 'View' && (n.props.style as Record<string, unknown>)?.backgroundColor === '#1A1A1A');
     expect(veilView).toBeDefined();
+  });
+
+  it('keeps mobile chrome steady without continuous ambient loops, uses fadeDuration={0}, and attenuates unmasked layers on Android', () => {
+    const androidRt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'android' });
+    const composerNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'composer.frame', active: () => true, scale: 0.72 }));
+    // Ambient animations never start on mobile, avoiding reload/blink jitter.
+    expect(androidRt.motions).toHaveLength(0);
+    // Purely ambient opacity-0 snowfall layers are omitted on mobile; visible artwork uses fadeDuration={0}.
+    const images = composerNodes.filter(n => n.type === 'Image');
+    expect(images.length).toBeGreaterThan(0);
+    expect(images.every(n => n.props.fadeDuration === 0)).toBe(true);
+    // Tap-triggered feedback still works on mobile when explicitly pressed.
+    const holly = composerNodes.find(n => n.props.testID === 'chrome-layer-holly-sprig');
+    expect(holly).toBeDefined();
+    (holly!.props.onPress as () => void)();
+    expect(androidRt.motions.length).toBeGreaterThan(0);
+
+    // Android skips unsupported maskImage and attenuates masked tile opacity cleanly.
+    const windowNodes = collectNodes(androidRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
+    const maskedViews = windowNodes.filter(n => n.type === 'View' && (n.props.style as Record<string, unknown>)?.maskImage !== undefined);
+    expect(maskedViews).toHaveLength(0);
+    const tileWrapper = windowNodes.find(n => n.type === 'View' && typeof (n.props.style as Record<string, unknown>)?.opacity === 'number');
+    expect((tileWrapper?.props.style as Record<string, unknown>)?.opacity).toBeCloseTo(0.045 * 0.65, 5);
+    expect(windowNodes.filter(n => n.type === 'Image').every(n => n.props.fadeDuration === 0)).toBe(true);
+
+    // iOS keeps maskImage while also suppressing continuous ambient motion loops.
+    const iosRt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'ios' });
+    const iosWindowNodes = collectNodes(iosRt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true }));
+    expect(iosRt.motions).toHaveLength(0);
+    expect(iosWindowNodes.some(n => n.type === 'View' && typeof (n.props.style as Record<string, unknown>)?.maskImage === 'string')).toBe(true);
+
+    // BrandImage passes fadeDuration={0} so Logo swaps never fade/flicker.
+    const brandNodes = collectNodes(androidRt.brandingMod.YuriMark({ pixelSize: 15, testID: 'brand-mark' }));
+    const brandImg = brandNodes.find(n => n.type === 'Image');
+    expect(brandImg?.props.fadeDuration).toBe(0);
+  });
+
+  it('avoids desktopPalette calls, unused motions/effects, no-op catalog churn, tile remounts, and hidden lazy mounts on mobile', () => {
+    const rt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'android' });
+    const scope: RuntimeScope = { hostID: 'local', lease: 'lease-1' };
+
+    // No-op empty catalog publish performs zero signal writes and zero storage I/O.
+    const beforeSignalSets = rt.counters.signalSets;
+    rt.catalog.setChromeDecorationsCatalog(scope, () => scope, [], [], []);
+    expect(rt.counters.signalSets).toBe(beforeSignalSets);
+    expect(rt.counters.storageSet).toBe(0);
+    expect(rt.counters.storageRemove).toBe(0);
+
+    // Repeated catalog slot/decoration lookups return cached stable references.
+    const d1 = rt.catalog.activeChromeDecorations('local', 'christmas-dark');
+    const d2 = rt.catalog.activeChromeDecorations('local', 'christmas-dark');
+    expect(d1).toBe(d2);
+    expect(rt.catalog.activeChromeSlot('local', 'christmas-dark', 'window.backdrop')).toBe(
+      rt.catalog.activeChromeSlot('local', 'christmas-dark', 'window.backdrop'),
+    );
+
+    // Non-interactive mobile slots allocate zero motions, zero effects, and zero desktopPalette calls.
+    for (const slot of ['window.backdrop', 'workspace.backdrop', 'composer.backdrop', 'titlebar.leading', 'empty.tasks'] as const) {
+      collectNodes(rt.slotMod.DesktopChromeSlot({ slot, active: () => true }));
+    }
+    expect(rt.counters.createMotion).toBe(0);
+    expect(rt.counters.effect).toBe(0);
+    expect(rt.counters.desktopPalette).toBe(0);
+
+    // Lazy slots stay unmounted while hidden (e.g. switching theme while on Settings tab),
+    // then mount once when first visible and stay mounted without reloading afterward.
+    let visible = false;
+    const lazySlot = rt.slotMod.DesktopChromeSlot({ slot: 'workspace.backdrop', active: () => visible, lazy: true });
+    expect(collectNodes(lazySlot)).toHaveLength(0);
+    visible = true;
+    const shownNodes = collectNodes(rt.slotMod.DesktopChromeSlot({ slot: 'workspace.backdrop', active: () => visible, lazy: true }));
+    expect(shownNodes.filter(n => n.type === 'Image').length).toBeGreaterThan(0);
+
+    // Tiled window.backdrop uses stable row,col keys across container width shifts so tiles never remount.
+    const tree = rt.slotMod.DesktopChromeSlot({ slot: 'window.backdrop', active: () => true });
+    const windowNodes = collectNodes(tree);
+    const rootView = windowNodes.find(n => n.props.testID === 'chrome-slot-window.backdrop');
+    expect(typeof rootView?.props.onLayout).toBe('function');
+    const initialTileCount = windowNodes.filter(n => n.type === 'Image').length;
+    expect(initialTileCount).toBeGreaterThanOrEqual(4);
+    // Simulate a keyboard shrink on Android: height shrinks from 800 to 420 at same width -> max height preserved.
+    const onLayout = rootView!.props.onLayout as (e: { bounds: { size: { width: number; height: number } } }) => void;
+    const setsBeforeLayout = rt.counters.signalSets;
+    onLayout({ bounds: { size: { width: 390, height: 800 } } });
+    expect(rt.counters.signalSets).toBe(setsBeforeLayout + 1);
+    onLayout({ bounds: { size: { width: 390, height: 420 } } });
+    expect(rt.counters.signalSets).toBe(setsBeforeLayout + 1);
   });
 });

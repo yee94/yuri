@@ -180,32 +180,81 @@ export function defaultNativeToolThemeTokens(variant: 'light' | 'dark'): ReturnT
   return defaultToolTokensCache[variant];
 }
 
+type ResolvedNativeThemeBundle = Readonly<{
+  tokens: Record<string, string>;
+  agentTokens: Readonly<Record<string, string>>;
+  toolTokens: ReturnType<typeof nativeToolThemeTokens>;
+  contextUsageTokens: ContextUsagePalette;
+  theme: Theme;
+  signature: string;
+}>;
+
+const builtInResolvedThemeCache = new Map<string, ResolvedNativeThemeBundle>();
+const themeSignatureCache = new WeakMap<Theme, string>();
+
+function cachedThemeSignature(theme: Theme): string {
+  const cached = themeSignatureCache.get(theme);
+  if (cached !== undefined) return cached;
+  const serialized = JSON.stringify(theme);
+  themeSignatureCache.set(theme, serialized);
+  return serialized;
+}
+
+function buildResolvedThemeBundle(resolved: Theme, clone: boolean): ResolvedNativeThemeBundle {
+  // Same primary-text brightness floor as Web's ThemeSystemContext/CSS generator.
+  const floored = withBaseTextFloor(resolved);
+  const agentTokens = agentAvatarThemeTokens(floored.colors);
+  if (Object.values(agentTokens).some(c => !isHex(c))) throw new Error('Native Agent appearance requires hexadecimal semantic colors');
+  const signature = JSON.stringify(floored);
+  const theme: Theme = clone ? (JSON.parse(signature) as Theme) : floored;
+  themeSignatureCache.set(theme, signature);
+  return Object.freeze({
+    tokens: nativeThemeTokens(floored),
+    agentTokens,
+    toolTokens: nativeToolThemeTokens(floored),
+    contextUsageTokens: contextUsageThemeTokens(floored),
+    theme,
+    signature,
+  });
+}
+
+function appearanceSignature(appearance: NativeAppearance): string {
+  const { webTheme, ...rest } = appearance;
+  if (!webTheme) return JSON.stringify(rest);
+  return `${JSON.stringify(rest)}\0${webTheme.uiStack}\0${webTheme.monoStack}\0${cachedThemeSignature(webTheme.light)}\0${cachedThemeSignature(webTheme.dark)}`;
+}
+
 /** Only a successful Host snapshot may choose defaults; missing themes remain a failure. */
 export async function appearanceFromSettings(value: unknown, loadCustom: () => Promise<unknown>): Promise<NativeAppearance> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid Host appearance settings');
   const s = object(value), legacyID = nonempty(s.themeId);
   let custom: Theme[] | undefined;
   const lookup = async (id: string) => {
-    const builtIn = getThemeById(id); if (builtIn) return builtIn;
+    const builtIn = getThemeById(id); if (builtIn) return { theme: builtIn, builtIn: true };
     if (!custom) {
       const payload = object(await loadCustom());
       if (!Array.isArray(payload.themes) || payload.themes.length > 256) throw new Error('Invalid Host theme catalog');
       custom = payload.themes.filter(isValidTheme);
     }
-    return custom.find(t => t.metadata.id === id);
+    const found = custom.find(t => t.metadata.id === id);
+    return found ? { theme: found, builtIn: false } : undefined;
   };
-  const legacyTheme = legacyID && s.themeVariant === undefined ? await lookup(legacyID) : legacyID ? getThemeById(legacyID) : undefined;
+  const legacyTheme = legacyID && s.themeVariant === undefined ? (await lookup(legacyID))?.theme : legacyID ? getThemeById(legacyID) : undefined;
   if (legacyID && s.themeVariant === undefined && !legacyTheme) throw new Error('Host selected theme is unavailable in native appearance');
   const variant = s.themeVariant === 'light' || s.themeVariant === 'dark' ? s.themeVariant : legacyTheme?.metadata.variant;
   const mode: NativeAppearanceMode = s.useSystemTheme === true ? 'system' : variant ?? 'system';
   const ids = { light: nonempty(s.lightThemeId) || (variant === 'light' ? legacyID : undefined) || getDefaultTheme(false).metadata.id, dark: nonempty(s.darkThemeId) || (variant === 'dark' ? legacyID : undefined) || getDefaultTheme(true).metadata.id };
-  const resolve = async (id: string, expected: 'light' | 'dark') => {
-    const resolved = await lookup(id);
-    if (!resolved || resolved.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
-    // Same primary-text brightness floor as Web's ThemeSystemContext/CSS generator.
-    const theme = withBaseTextFloor(resolved), agentTokens = agentAvatarThemeTokens(theme.colors);
-    if (Object.values(agentTokens).some(c => !isHex(c))) throw new Error('Native Agent appearance requires hexadecimal semantic colors');
-    return { tokens: nativeThemeTokens(theme), agentTokens, toolTokens: nativeToolThemeTokens(theme), contextUsageTokens: contextUsageThemeTokens(theme), theme };
+  const resolve = async (id: string, expected: 'light' | 'dark'): Promise<ResolvedNativeThemeBundle> => {
+    const cachedBuiltIn = builtInResolvedThemeCache.get(id);
+    if (cachedBuiltIn) {
+      if (cachedBuiltIn.theme.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
+      return cachedBuiltIn;
+    }
+    const found = await lookup(id);
+    if (!found || found.theme.metadata.variant !== expected) throw new Error('Host selected theme is unavailable in native appearance');
+    const bundle = buildResolvedThemeBundle(found.theme, true);
+    if (found.builtIn) builtInResolvedThemeCache.set(id, bundle);
+    return bundle;
   };
   // Fixed mode paints both native appearances with the selected palette; system owns two palettes.
   const light = mode === 'dark' ? undefined : await resolve(ids.light, 'light'), dark = mode === 'light' ? undefined : await resolve(ids.dark, 'dark');
@@ -242,7 +291,7 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     messageStreamTransport: s.messageStreamTransport === undefined ? 'auto' : s.messageStreamTransport === 'auto' || s.messageStreamTransport === 'ws' || s.messageStreamTransport === 'sse' ? s.messageStreamTransport : null,
     weekStartPreference: editorWeekPreference(s),
     fonts: { ui, mono: monoOpt.source?.family || 'monospace', assistantLight: rendererFamily(L.theme), assistantDark: rendererFamily(D.theme) },
-    webTheme: { light: JSON.parse(JSON.stringify(L.theme)), dark: JSON.parse(JSON.stringify(D.theme)), uiStack: uiOpt.stack, monoStack: monoOpt.stack },
+    webTheme: { light: L.theme, dark: D.theme, uiStack: uiOpt.stack, monoStack: monoOpt.stack },
   };
 }
 
@@ -316,7 +365,7 @@ export function createNativeAppearanceSync(deps: {
         deps.reasoningChanged?.(settings.showReasoningTraces === true);
         const nativeRev = await reset; if (!current()) return;
         const appearance = await appearanceFromSettings(settings, selectedReaders.readThemes); if (!current()) return;
-        const next = JSON.stringify(appearance);
+        const next = appearanceSignature(appearance);
         if (next !== signature) {
           const resolved = await deps.apply(selected, nativeRev, appearance); if (!current()) return;
           signature = next; value = { ...appearance, ...resolved, sourceHost: { ...selected } }; deps.changed(value);

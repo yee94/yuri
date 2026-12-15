@@ -5,6 +5,7 @@ import {
   parseAsrProviders,
   type SpeechSettings as HostSpeechSettings,
 } from '../ui/src/lib/voice/speechSettings';
+import { invalidateDirectAsrTickets } from './asr-direct-runner';
 import { record } from './model';
 import { createReadSWR } from './read-swr';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -34,7 +35,7 @@ const read = {
 let recognitionOwner = 0;
 
 export const nextVoiceRecognitionOwner = () => ++recognitionOwner;
-export function invalidateNativeVoiceSettings() { read.invalidate(); revision.set(revision() + 1); }
+export function invalidateNativeVoiceSettings() { invalidateDirectAsrTickets(); read.invalidate(); revision.set(revision() + 1); }
 
 /** Read the public settings shared by dictation and read-aloud controls without preparing native audio. */
 export function observeNativeVoiceSettings(scope: () => RuntimeScope | null | undefined) {

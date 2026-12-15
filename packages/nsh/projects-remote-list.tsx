@@ -1,6 +1,6 @@
 import { unique } from 'radashi';
 import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Storage, Text, token, untracked, View, type Signal } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
 import { showNativeActionSheet } from './native-action-menu';
@@ -18,7 +18,7 @@ import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import { NativeSheet } from './native-sheet';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { ProjectsTaskCard, taskProjectIconColor, type TaskRailAction } from './projects-task-card';
-import { ProjectsPagination, ProjectsPinnedSubtitle } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRenameSheet } from './projects-task-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { resolveMobileSessionIndicator } from '../ui/src/mobile/projects/mobileSessionIndicator';
 import { readRemoteTaskRunStartedAt, type RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
@@ -671,18 +671,7 @@ export function RemoteProjectCard(props: {
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
-    <If when={editorMounted()}><NativeSheet open={!!ui.editor() && props.list.current()} detents={[.5]} closeOnSwipe={!ui.pending()} onOpenChange={e => { if (!e.open && !ui.pending()) setUi('editor', null); }} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} popupClass="bg-background p-5 gap-3">
-      <If when={!!ui.editor()}>
-        <Text class="text-lg font-semibold text-foreground">{ui.editor()?.label}</Text>
-        <Input value={ui.nextTitle()} class="min-h-11 rounded-xl bg-secondary px-3 text-foreground" onChange={e => setUi('nextTitle', e.value)} disabled={ui.pending()} accessibilityLabel={ui.editor()?.label} />
-        <Button class="min-h-11 items-center justify-center rounded-xl bg-secondary" disabled={!ui.nextTitle().trim() || ui.pending()} onPress={() => ui.editor()?.save(ui.nextTitle().trim())}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
-        <If when={!!ui.editor()?.smartTitle}>
-          <Button testID="projects-remote-session-smart-title" class="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-secondary" disabled={ui.pending()} onPress={() => ui.editor()?.smartTitle?.()}>
-            <Icon name="pencil-ai" size={18} /><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text>
-          </Button>
-        </If>
-      </If>
-    </NativeSheet></If>
+    <If when={editorMounted()}><ProjectsRenameSheet open={!!ui.editor() && props.list.current()} title={ui.editor()?.label ?? t('sessions.sidebar.session.menu.rename')} value={ui.nextTitle()} pending={ui.pending()} smartTitleTestID="projects-remote-session-smart-title" onChange={v => setUi('nextTitle', v)} onDismiss={() => setUi('editor', null)} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} onSave={() => ui.editor()?.save(ui.nextTitle().trim())} onSmartTitle={ui.editor()?.smartTitle} /></If>
     <Each of={ui.worktree() ? [ui.worktree()!] : []}>{draft => <RemoteWorktreeSheet list={props.list} draft={draft()} onClose={() => setUi('worktree', null)} onCreated={path => { setUi('worktree', null); props.onNewRemoteSession?.({ ...draft(), directory: path }); }} />}</Each>
     <Each of={ui.removingWorktree() ? [ui.removingWorktree()!] : []}>{removal => <RemoteWorktreeRemovalSheet list={props.list} projectKey={props.entry.key} removal={removal()} onClose={() => setUi('removingWorktree', null)} />}</Each>
     <Each of={ui.editingProject() ? [ui.editingProject()!] : []}>{ed => <RemoteProjectEdit list={props.list} entry={props.entry} draft={ed().draft} section={ed().section} onClose={() => setUi('editingProject', null)} />}</Each>

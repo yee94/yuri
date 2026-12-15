@@ -150,7 +150,7 @@ export function SettingsHome(props: SettingsCallbacks & { showTitle?: boolean; t
   });
 
   return <View class="flex-1" style={settingsCanvasStyle()}>
-    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} topInset={props.topInset} fadeColor={settingsPalette().canvas} /></If>
+    <If when={showTitle()}><OuterHeader title={t('mobile.settings.placeholder.title')} collapse={headerCollapse} topInset={props.topInset} fadeColor={settingsPalette().canvas} scrollTargets="settings-home-scroll" /></If>
     <Scroll testID="settings-home-scroll" ref={n => { scroll = n; }} scrollsToTop={props.active !== false} class="flex-1"
       style={showTitle() ? outerHeaderOverlap(props.topInset) : undefined} onScroll={headerCollapse.onScroll} scrollEventThrottle={16} keyboardShouldPersistTaps="handled" keyboardDismissMode="none"
       contentStyle={{ ...nativeDensity().pages.settingsHome, paddingTop: showTitle() ? outerHeaderContentTop(props.topInset) : nativeDensity().pages.settingsHome.paddingTop + androidNavigationHeaderTopInset(), paddingBottom: (props.bottomInset ?? 0) + 40 }}>

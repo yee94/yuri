@@ -375,4 +375,10 @@ describe('one root appearance synchronization lane', () => {
     // Fixed light mode still populates dark variant from configured darkThemeId for instant Cmd+/ switches.
     expect(doc.cssVars.dark.background.toLowerCase()).toBe('#1a1a1a');
   });
+  it('reuses cached built-in webTheme references across repeated appearance snapshots so WeakMap caches stay warm', async () => {
+    const first = await appearanceFromSettings({ themeId: 'christmas-dark', themeVariant: 'dark', useSystemTheme: false }, custom);
+    const second = await appearanceFromSettings({ themeId: 'christmas-dark', themeVariant: 'dark', useSystemTheme: false }, custom);
+    expect(first.webTheme?.dark).toBe(second.webTheme?.dark);
+    expect(first.webTheme?.dark).not.toBe(getThemeById('christmas-dark'));
+  });
 });

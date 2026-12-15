@@ -262,11 +262,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     <DesktopChromeSlot
       slot="window.backdrop"
       active={current}
+      lazy
       containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
     />
     <DesktopChromeSlot
       slot="workspace.backdrop"
       active={current}
+      lazy
       compact
       containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
     />
@@ -275,8 +277,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       <View class="flex-1" ref={previewFlight.transcriptRef}>
         <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
-            <If when={hasActiveChromeSlot('welcome.hero') && keyboardFrame().height === 0}>
-              <View style={{ marginBottom: 12 }}><DesktopChromeSlot slot="welcome.hero" active={current} containerStyle={{ position: 'relative' }} /></View>
+            <If when={hasActiveChromeSlot('welcome.hero')}>
+              <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}><DesktopChromeSlot slot="welcome.hero" active={() => current() && keyboardFrame().height === 0} lazy containerStyle={{ position: 'relative' }} /></View>
             </If>
             <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
             <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {

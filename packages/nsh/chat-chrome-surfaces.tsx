@@ -100,7 +100,7 @@ export function NativeReadOnlyPromptBanner(props: {
 }
 
 /** Keep the accessories' footprint while reading so their fade does not change the List inset. */
-export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; splitCompact?: boolean; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
+export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; splitCompact?: boolean; voiceInline?: boolean; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean }) {
   const material = computed(() => platform.os === 'android' ? androidChatComposerSurface() : nativeComposerSurface);
   const height = signal(120), shown = signal(props.expanded), clipped = signal(false), fullscreen = () => props.fullscreenTop !== undefined;
   // The preview pill grows into the editor (and shrinks back) on a native spring; the slot clips to the pill's radius meanwhile.
@@ -152,14 +152,22 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
         >
           {props.compact}
         </View>
-        <If when={!editorVisible()}>
-          <DesktopChromeSlot
-            slot="composer.frame"
-            active={() => !editorVisible() && !props.covered}
-            scale={0.72}
-            containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2 }}
-          />
-        </If>
+        <DesktopChromeSlot
+          slot="composer.frame"
+          active={() => !editorVisible() && !props.voiceInline && !props.covered}
+          lazy
+          scale={0.72}
+          containerStyle={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 2,
+            opacity: !editorVisible() && !props.voiceInline ? 1 : 0,
+            pointerEvents: !editorVisible() && !props.voiceInline ? 'box-none' : 'none',
+          }}
+        />
       </View>
     </View>
   </View>;

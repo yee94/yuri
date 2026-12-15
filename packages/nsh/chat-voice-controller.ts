@@ -2,6 +2,7 @@ import { batch, cleanup, effect, host, keyboardFrame, lifecycle, platform, signa
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { displayedRoute, nav, retainedChatRoute, type Route } from './app-navigation';
+import { prewarmDirectAsr } from './asr-direct-runner';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { t } from './i18n';
@@ -97,7 +98,15 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     failed: () => { if (deps.statusCurrent()) deps.showChatError('chat.dictation.failed'); },
   });
 
-  effect(() => { if (platform.os !== 'ios' && platform.os !== 'android') return; const next = voiceSettings()?.dictation ?? null; untracked(() => { if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); } }); });
+  effect(() => {
+    if (platform.os !== 'ios' && platform.os !== 'android') return;
+    const settings = voiceSettings();
+    const next = settings?.dictation ?? null;
+    untracked(() => {
+      if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); }
+      if (next && settings?.scope) void prewarmDirectAsr({ expectedHost: settings.scope, provider: next, call: native });
+    });
+  });
   effect(() => { const top = displayedRoute(nav.routes().at(-1)); batch(() => { chat.syncActive.set(top !== deps.route && retainedChatRoute() === deps.route && current()); chat.active.set(top === deps.route); }); });
   effect(() => { voiceProvider(); if (!deps.statusCurrent() || deps.readOnlyPrompt() || !voiceEnabled()) untracked(holdToTalk.cancel); });
   cleanup(holdToTalk.cancel);

@@ -1,4 +1,5 @@
 import { isPluginSttProvider } from '../ui/src/lib/voice/speechSettings';
+import { tryStartDirectAsrSession } from './asr-direct-runner';
 import type { VoiceTestAsrAdapter, VoiceTestAsrSession } from './settings-voice-test-core';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
@@ -12,7 +13,7 @@ type Input = {
   /** Controller owner should close the tester when native cancels on interruption/limit. */
   invalidated?: () => void; level?: (value: number) => void; streaming?: boolean;
 };
-type Capture = { owner: string; revision: number; provider: Provider; partial: (text: string) => void; cancelled: boolean; invalidated: boolean; finishing: Promise<{ text: string }> | null };
+type Capture = { owner: string; revision: number; provider: Provider; partial: (text: string) => void; cancelled: boolean; invalidated: boolean; finishing: Promise<{ text: string }> | null; direct?: VoiceTestAsrSession; directPending?: boolean };
 const builtinCapabilityProviders: readonly string[] = ['local', 'openai-compatible', 'volcengine', 'plugin:*'];
 const isValidCapabilityProvider = (value: unknown): value is string =>
   typeof value === 'string' && (builtinCapabilityProviders.includes(value) || isPluginSttProvider(value));
@@ -34,6 +35,15 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
   const current = (v: Capture) => !disposed && capture === v && !v.cancelled && !v.invalidated && input.current();
   const cancel = async (v: Capture) => {
     v.cancelled = true;
+    if (v.direct) {
+      await v.direct.cancel();
+      if (capture === v) capture = null;
+      return;
+    }
+    if (v.directPending) {
+      if (capture === v) capture = null;
+      return;
+    }
     // Retry is allowed after transport/bridge cleanup failure. Do not clear the
     // captured lease until native has confirmed cleanup.
     await input.call('voiceRecognition.cancel', { owner: v.owner, revision: v.revision });
@@ -55,6 +65,54 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
       if (disposed || !input.current() || !adapter.supports(provider) || capture || !owner || owner.length > 128 || !Number.isSafeInteger(revision) || revision <= 0) throw new Error('voice-recognition-invalid-start');
       const active: Capture = { owner, revision, provider, partial, cancelled: false, invalidated: false, finishing: null };
       capture = active;
+      if (input.streaming && isPluginSttProvider(provider)) {
+        active.directPending = true;
+        try {
+          const direct = await tryStartDirectAsrSession({
+            owner,
+            revision,
+            provider,
+            expectedHost,
+            call: input.call,
+            on: input.on,
+            current: () => current(active),
+            partial,
+            level: input.level,
+            invalidated: () => {
+              active.invalidated = true;
+              input.invalidated?.();
+            },
+          });
+          active.directPending = false;
+          if (direct) {
+            if (!current(active)) {
+              await direct.cancel();
+              if (capture === active) capture = null;
+              throw new Error('voice-recognition-stale-start');
+            }
+            active.direct = direct;
+            return {
+              provider,
+              cancel: () => cancel(active),
+              finish: () => {
+                if (!current(active)) return Promise.reject(new Error('voice-recognition-stale-session'));
+                return direct.finish().then((res) => {
+                  if (capture === active) capture = null;
+                  return res;
+                });
+              },
+            };
+          }
+          if (!current(active)) {
+            if (capture === active) capture = null;
+            throw new Error('voice-recognition-stale-start');
+          }
+        } catch (error) {
+          active.directPending = false;
+          if (capture === active) capture = null;
+          throw error;
+        }
+      }
       try {
         const res = object(await input.call('voiceRecognition.start', { owner, revision, provider, expectedHost, ...(input.streaming && capabilities.streaming === true ? { streaming: true } : {}) }));
         if (!current(active) || res?.provider !== provider || res.owner !== owner || res.revision !== revision) throw new Error('voice-recognition-stale-start');

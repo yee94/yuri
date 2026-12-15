@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
@@ -262,7 +262,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     }
   }
 
-  const themeItems = (variant: 'light' | 'dark') =>
+  const buildThemeItems = (variant: 'light' | 'dark') =>
     [...new Map([
       ...themes,
       ...s.customThemes(),
@@ -277,6 +277,9 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
           title: metadata.name.endsWith(suffix) ? metadata.name.slice(0, -suffix.length) : metadata.name,
         };
       });
+  const lightThemeItems = computed(() => buildThemeItems('light'));
+  const darkThemeItems = computed(() => buildThemeItems('dark'));
+  const themeItems = (variant: 'light' | 'dark') => (variant === 'light' ? lightThemeItems() : darkThemeItems());
 
   const themeValue = (variant: 'light' | 'dark') =>
     nativeAppearance.current()?.themeIDs[variant] || text(s.settings()[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);

@@ -417,11 +417,12 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
           <Each of={pluginAsrNotices()} key={item => item.id}>{(item, idx) => (
             <SettingsRow
               separated={idx() > 0}
+              layout={isDesktop() ? undefined : 'stacked'}
               label={item().name}
               description={item().reason}
-              footer={item().selected ? <Text testID={`settings-voice-plugin-error-${item().id}`} class="text-xs text-destructive">{item().reason}</Text> : undefined}
+              footer={item().selected ? <Text testID={`settings-voice-plugin-error-${item().id}`} class={isDesktop() ? 'text-xs text-destructive' : 'text-sm text-destructive'}>{item().reason}</Text> : undefined}
             >
-              <View class="flex-row items-center gap-2 shrink-0">
+              <View class={isDesktop() ? 'flex-row items-center gap-2 shrink-0' : 'flex-row flex-wrap items-center gap-2'}>
                 <If when={!!item().installUrl}>
                   <SettingsActionButton
                     compact

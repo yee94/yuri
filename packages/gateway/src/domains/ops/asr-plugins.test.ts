@@ -469,4 +469,146 @@ describe('Gateway ASR plugin host', () => {
       installUrl: 'https://z.weixin.qq.com/',
     });
   });
+
+  it('issues validated plugin-direct tickets, serves cacheable client drivers, and rejects private origins', async () => {
+    const dataDir = makeTempDir('yuri-asr-direct-');
+    let issueCalls = 0;
+    let lastForceRefresh = false;
+    const router = new GatewayRouter();
+    const voice = createVoiceService({
+      dataDir,
+      desktop: true,
+      env: {},
+      fetchImpl: (async () => new Response('')) as typeof fetch,
+      platform: 'darwin',
+      configLocations: () => ({ configDir: dataDir, globalPath: path.join(dataDir, 'missing.jsonc'), customPath: null, projectPath: null }),
+      initialAsrPlugins: [
+        {
+          pluginId: 'direct-asr',
+          definition: {
+            id: 'stream',
+            name: 'Direct Stream ASR',
+            acceptsOpusFrames: true,
+            async transcribe() {
+              return { transcript: 'fallback' };
+            },
+            getClientDriver() {
+              return {
+                audioFormat: 'opus-20ms',
+                code: 'return { createSession(ticket, rt) { return { connect: async () => {}, pushAudio() {}, commit() {}, close() {}, onPartial() {}, onFinal() {}, onError() {} }; } };',
+              };
+            },
+            issueDirectTicket(_config, ctx) {
+              issueCalls += 1;
+              lastForceRefresh = Boolean(ctx.forceRefresh);
+              return {
+                ticket: { token: `tok-${issueCalls}`, endpoint: 'wss://asr.example.com/ws' },
+                expiresAt: Date.now() + 600_000,
+                allowedOrigins: ['wss://asr.example.com'],
+              };
+            },
+          },
+        },
+        {
+          pluginId: 'bad-origin-asr',
+          definition: {
+            id: 'unsafe',
+            name: 'Unsafe Direct ASR',
+            async transcribe() {
+              return { transcript: 'fallback' };
+            },
+            getClientDriver() {
+              return {
+                audioFormat: 'pcm16-16k',
+                code: 'return { createSession() { return {}; } };',
+              };
+            },
+            issueDirectTicket() {
+              return {
+                ticket: { token: 'x' },
+                expiresAt: Date.now() + 600_000,
+                allowedOrigins: ['wss://127.0.0.1:8443'],
+              };
+            },
+          },
+        },
+      ],
+    });
+    voice.register(router);
+
+    // Select direct plugin
+    const put = await dispatch(router, 'PUT', '/api/voice/settings', {
+      body: {
+        sttProvider: 'plugin:direct-asr:stream',
+        dictationEnabled: true,
+      },
+    });
+    expect(put.status).toBe(200);
+    const providers = (put.json as { sttProviders: Array<Record<string, unknown>> }).sttProviders;
+    expect(providers.find((p) => p.id === 'plugin:direct-asr:stream')?.directClient).toBe(true);
+
+    // Issue direct ticket via POST /api/voice/session
+    const sess = await dispatch(router, 'POST', '/api/voice/session', {
+      body: {
+        kind: 'asr',
+        provider: 'plugin:direct-asr:stream',
+      },
+    });
+    expect(sess.status).toBe(200);
+    const sessBody = sess.json as Record<string, unknown>;
+    expect(sessBody.transport).toBe('plugin-direct');
+    expect(sessBody.providerId).toBe('plugin:direct-asr:stream');
+    expect(sessBody.audioFormat).toBe('opus-20ms');
+    expect(sessBody.allowedOrigins).toEqual(['wss://asr.example.com']);
+    expect(typeof sessBody.driverHash).toBe('string');
+    expect(sessBody.ticket).toEqual({ token: 'tok-1', endpoint: 'wss://asr.example.com/ws' });
+    expect(lastForceRefresh).toBe(false);
+
+    // forceRefresh passes through to plugin
+    const refreshed = await dispatch(router, 'POST', '/api/voice/session', {
+      body: {
+        kind: 'asr',
+        provider: 'plugin:direct-asr:stream',
+        forceRefresh: true,
+      },
+    });
+    expect(refreshed.status).toBe(200);
+    expect((refreshed.json as { ticket: { token: string } }).ticket.token).toBe('tok-2');
+    expect(lastForceRefresh).toBe(true);
+
+    // Provider mismatch gracefully falls back to host
+    const mismatch = await dispatch(router, 'POST', '/api/voice/session', {
+      body: {
+        kind: 'asr',
+        provider: 'plugin:other:id',
+      },
+    });
+    expect(mismatch.json).toEqual({ transport: 'host' });
+
+    // Fetch client driver & verify ETag 304
+    const driverPath = `/api/voice/asr-plugins/${encodeURIComponent('plugin:direct-asr:stream')}/driver`;
+    const drv = await dispatch(router, 'GET', driverPath);
+    expect(drv.status).toBe(200);
+    const drvBody = drv.json as { hash: string; audioFormat: string; code: string };
+    expect(drvBody.hash).toBe(sessBody.driverHash);
+    expect(drvBody.audioFormat).toBe('opus-20ms');
+    expect(drvBody.code).toContain('createSession');
+
+    const res304 = await dispatch(router, 'GET', driverPath, {
+      headers: { 'if-none-match': `"${drvBody.hash}"` },
+    });
+    expect(res304.status).toBe(304);
+
+    // Private/loopback allowedOrigins are rejected and degrade cleanly to host transport
+    await dispatch(router, 'PUT', '/api/voice/settings', {
+      body: {
+        sttProvider: 'plugin:bad-origin-asr:unsafe',
+      },
+    });
+    const unsafeSess = await dispatch(router, 'POST', '/api/voice/session', {
+      body: { kind: 'asr' },
+    });
+    expect(unsafeSess.status).toBe(200);
+    expect(unsafeSess.json).toEqual({ transport: 'host' });
+  });
 });

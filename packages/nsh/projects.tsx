@@ -45,7 +45,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
 import { ProjectsTaskCard, type TaskRailAction } from './projects-task-card';
-import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRenameSheet, ProjectsRowMenu, ProjectsTasksEmpty, rowMenuContentHeight, type ProjectsRowMenuItem } from './projects-task-presentation';
 import { createRemoteProjectsList, RemoteProjectCard, type RemoteList, type RemoteProjectNavigation } from './projects-remote-list';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { applySessionLiveEvent, applySessionMove, isSessionLiveUpdateEvent } from './session-catalog';
@@ -1099,14 +1099,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       <Button testID={`project-session-menu-${props.row.id}`} class={props.home ? 'shrink-0 rounded-full items-center justify-center' : 'min-h-11 min-w-9 items-center justify-center rounded-full'} style={props.home ? { width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') } : mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void menu(); }}><Icon name="more-2" size={props.home ? 14 : 16} color={props.home ? mutedIcon() : undefined} /></Button>
     </View>
     <If when={!!props.home && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), colorScheme() === 'dark', 'row') }} /></If>
-    <If when={renameMounted()}><Sheet open={renaming()?.() === true} closeOnSwipe={!props.controller.pending().includes(props.row.id)} closeOnEscape={!props.controller.pending().includes(props.row.id)} closeOnBackdropPress={!props.controller.pending().includes(props.row.id)} onOpenChange={e => { if (!e.open && !props.controller.pending().includes(props.row.id)) renaming.set(null); }} onClose={() => { if (!renaming()) { clearTimeout(renameTimer); renameMounted.set(false); } }} popupClass="bg-background rounded-t-3xl p-5 gap-3">
-      <Text class="text-lg font-semibold text-foreground">{t('sessions.sidebar.session.menu.rename')}</Text>
-      <Input class={field} style={nativeDensity().settings.field} value={title()} onChange={e => title.set(e.value)} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} />
-      <If when={props.controller.error()}><Text class="text-sm text-destructive">{props.controller.error()}</Text></If>
-      <Button class={action} disabled={!title().trim() || props.controller.pending().includes(props.row.id)} onPress={() => { void (async () => { if (renaming()?.() && await props.controller.mutate(props.row, 'rename', title())) renaming.set(null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
-      <Button class={quiet} style={nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.row.id)} onPress={() => { void (async () => { if (renaming()?.() && await props.controller.smartTitle(props.row)) renaming.set(null); })(); }}><Icon name="pencil-ai" size={18} /><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
-      <Button class={quiet} style={nativeDensity().forms.quiet} disabled={props.controller.pending().includes(props.row.id)} onPress={() => renaming.set(null)}><Text class="text-muted-foreground">{t('gitView.common.cancel')}</Text></Button>
-    </Sheet></If>
+    <If when={renameMounted()}><ProjectsRenameSheet open={renaming()?.() === true} title={t('sessions.sidebar.session.menu.rename')} value={title()} pending={props.controller.pending().includes(props.row.id)} error={props.controller.error()} onChange={v => title.set(v)} onDismiss={() => renaming.set(null)} onClose={() => { if (!renaming()) { clearTimeout(renameTimer); renameMounted.set(false); } }} onSave={() => { void (async () => { if (renaming()?.() && await props.controller.mutate(props.row, 'rename', title())) renaming.set(null); })(); }} onSmartTitle={() => { void (async () => { if (renaming()?.() && await props.controller.smartTitle(props.row)) renaming.set(null); })(); }} /></If>
   </View>;
 }
 
@@ -1422,12 +1415,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     }}</Each></View>
     <If when={taskDragOverlay() !== null}><Overlay testID="projects-task-drag-overlay" onCancel={() => { taskDragScope = null; taskDrag?.cancel(); }} style={{ position: 'absolute', top: taskDragOverlay()?.y ?? 0, left: taskDragOverlay()?.x ?? 0, width: taskDragOverlay()?.width ?? 0, height: taskDragOverlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{taskDraggedTitle()}</Text></View></Overlay></If>
     <ProjectsRowMenu open={st.menuOpen()} title={st.menu()?.row.title || t('mobile.sessions.untitled')} contentHeight={st.menuHeight()} items={menuItems()} onDismiss={closeMenu} onClose={() => { const run = picked; picked = undefined; setSt('menu', null); run?.(); }} onPick={item => { if (st.menuOpen() && !item.disabled) { picked = item.onClick; setSt('menuOpen', false); } }} />
-    <Sheet open={!!st.renaming()} onOpenChange={e => { if (!e.open && !renameBusy()) setSt('renaming', null); }} closeOnSwipe={!renameBusy()} closeOnBackdropPress={!renameBusy()} closeOnEscape={!renameBusy()} popupClass="bg-background p-5 gap-3">
-      <Text class="text-lg font-semibold text-foreground">{t('sessions.sidebar.session.menu.rename')}</Text>
-      <Input value={st.draft()} class={field} accessibilityLabel={t('sessions.sidebar.session.menu.rename')} onChange={e => setSt('draft', e.value)} />
-      <Button class={action} disabled={!st.draft().trim() || renameBusy()} onPress={() => { void (async () => { const r = renameRow(); if (r && await controller.mutate(r, 'rename', st.draft())) setSt('renaming', null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
-      <Button class={quiet} disabled={renameBusy()} onPress={() => { void (async () => { const r = renameRow(); if (r && await controller.smartTitle(r)) setSt('renaming', null); })(); }}><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text></Button>
-    </Sheet>
+    <ProjectsRenameSheet open={!!st.renaming()} title={t('sessions.sidebar.session.menu.rename')} value={st.draft()} pending={renameBusy()} error={controller.error()} onChange={v => setSt('draft', v)} onDismiss={() => setSt('renaming', null)} onSave={() => { void (async () => { const r = renameRow(); if (r && await controller.mutate(r, 'rename', st.draft())) setSt('renaming', null); })(); }} onSmartTitle={() => { void (async () => { const r = renameRow(); if (r && await controller.smartTitle(r)) setSt('renaming', null); })(); }} />
     <If when={props.active && (isArchived() ? st.archiveBusy() : !display().length && (controller.loading() || remoteLoading()))}><View testID="projects-task-loading" class="min-h-8 items-center justify-center" role="progressbar" accessibilityLabel={t('common.loading')}><View accessibilityElementsHidden class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={18} color={token('muted-foreground')} /></View></View></If>
     <If when={props.filter === 'archived' && st.archiveFailure()}><Button testID="projects-task-archive-retry" class={quiet} disabled={st.archiveBusy() || !!st.restoring()} onPress={() => { void loadArchive(st.archiveFailure() !== 'more'); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></If>
     <If when={!props.hideEmpty && allDone() && !display().some(i => i.remote && !i.pinned) && !remoteLoading() && !remotePage()}><ProjectsTasksEmpty onNewSession={props.onNewSession} disabled={!current()} /></If>
@@ -1561,20 +1549,19 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   const iconMaterial = computed(() => ({ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), width: homeGeometry().icon, height: homeGeometry().icon }));
 
   const garlandOpacity = () => Math.max(0, 1 - headerCollapse.progress() * 1.4);
+  const hasWindowBackdrop = computed(() => hasActiveChromeSlot('window.backdrop'));
+  const hasTitleLeading = computed(() => hasActiveChromeSlot('titlebar.leading'));
+  const hasTopCanopy = computed(() => hasActiveChromeSlot('sidebar.top-canopy'));
+  const hasFooterCorner = computed(() => hasActiveChromeSlot('sidebar.footer-corner'));
 
-  return <View class={hasActiveChromeSlot('window.backdrop') ? 'flex-1' : 'flex-1 bg-background'} style={{ position: 'relative' }}>
-    <DesktopChromeSlot
-      slot="sidebar.backdrop"
-      active={() => props.active !== false && !ui.searching()}
-      containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
-    />
-    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titlePrefix={hasActiveChromeSlot('titlebar.leading') ? <DesktopChromeSlot slot="titlebar.leading" scale={1.35} /> : undefined} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset}>{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={18} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
-    <If when={hasActiveChromeSlot('sidebar.top-canopy') && garlandOpacity() > 0.02}>
-      <View style={{ position: 'absolute', left: 0, right: 0, top: outerHeaderHeight(props.topInset) + 2, zIndex: 3, opacity: garlandOpacity(), pointerEvents: garlandOpacity() > 0.35 ? 'box-none' : 'none' }}>
-        <DesktopChromeSlot slot="sidebar.top-canopy" active={() => props.active !== false && !ui.searching()} containerStyle={{ position: 'relative', width: '100%', marginTop: 0, marginBottom: 0 }} />
+  return <View class={hasWindowBackdrop() ? 'flex-1' : 'flex-1 bg-background'} style={{ position: 'relative' }}>
+    <OuterHeader title={t(ui.homeView() === 'projects' ? 'mobile.sessions.section.projects' : 'sessions.sidebar.view.tasks')} titlePrefix={<If when={hasTitleLeading()}><DesktopChromeSlot slot="titlebar.leading" scale={1.35} active={() => props.visible !== false} lazy /></If>} titleMenu={viewMenu} collapse={headerCollapse} topInset={props.topInset} scrollTargets="projects-home-scroll">{props.leadingActions?.()}<OuterHeaderAction testID="projects-open-search" accessibilityLabel={t('mobile.sessions.searchAria')} onPress={() => { if (props.onOpenSearch) props.onOpenSearch(); else { setUi('searching', true); void controller.search(ui.term()); } }}><Icon name="search" size={18} /></OuterHeaderAction><OuterHeaderAddMenu menu={addMenu} /></OuterHeader>
+    <If when={hasTopCanopy()}>
+      <View style={{ position: 'absolute', left: 0, right: 0, top: outerHeaderHeight(props.topInset) + 2, zIndex: 3, opacity: garlandOpacity() > 0.02 ? garlandOpacity() : 0, pointerEvents: garlandOpacity() > 0.35 ? 'box-none' : 'none' }}>
+        <DesktopChromeSlot slot="sidebar.top-canopy" active={() => props.visible !== false && !ui.searching()} lazy containerStyle={{ position: 'relative', width: '100%', marginTop: 0, marginBottom: 0 }} />
       </View>
     </If>
-    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={e => { scroll.onScroll(e); headerCollapse.onScroll(e); taskViewport.onScroll?.(e); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset) + (hasActiveChromeSlot('sidebar.top-canopy') ? 12 : 0), paddingBottom: props.bottomInset ?? 0 }} refreshing={pull.refreshing()} onRefresh={pull.trigger}>
+    <Scroll testID="projects-home-scroll" ref={scroll.ref} scrollsToTop={props.active !== false} onScroll={e => { scroll.onScroll(e); headerCollapse.onScroll(e); taskViewport.onScroll?.(e); }} onTouchStartCapture={scroll.onTouchStartCapture} onScrollDragStart={scroll.onScrollDragStart} scrollEventThrottle={16} scrollable={!scroll.dragging()} class="flex-1" style={outerHeaderOverlap(props.topInset)} contentStyle={{ paddingTop: outerHeaderContentTop(props.topInset) + (hasTopCanopy() ? 12 : 0), paddingBottom: props.bottomInset ?? 0 }} refreshing={pull.refreshing()} onRefresh={pull.trigger}>
       <View style={{ maxWidth: ui.homeView() === 'projects' ? 452 : undefined, width: '100%', alignSelf: 'center' }}>
         <View ref={scroll.contentRef} onLayout={scroll.onContentLayout} class="pb-6" style={{ paddingHorizontal: homeGeometry().pageInset, paddingBottom: 24 * nativeDensity().scale, gap: homeGeometry().pageGap }}>
           <If when={controller.notice()}><Text class="text-sm text-muted-foreground px-2">{controller.notice()}</Text></If>
@@ -1620,9 +1607,9 @@ export function ProjectsHome(props: ProjectsHomeProps) {
               </View>;
             }}</Each>
             <If when={app.projects().length === 0 && remote.ready() && remote.entries().length === 0}><View testID="projects-home-empty" class="items-center justify-center px-6" style={{ minHeight: windowSize().height * .52 }}><View class="mb-4 size-14 items-center justify-center rounded-2xl bg-secondary"><Icon name="folder-add" size={24} color={token('muted-foreground')} /></View><Text role="header" class="text-center font-semibold text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('mobile.sessions.empty.noProjectsTitle')}</Text><Text class="mt-1.5 max-w-xs text-center text-muted-foreground" style={nativeChatTextStyle('meta')}>{t('mobile.sessions.empty.noProjectsDescription')}</Text><Button class="mt-4 min-h-10 flex-row items-center justify-center gap-2 rounded-full bg-secondary px-5" style={mobilePressTransition('control')} activeStyle={mobilePressActiveStyle('control')} onPress={props.onAddProject}><Icon name="folder-add" size={16} /><Text class="font-medium text-foreground" style={nativeChatTextStyle('uiLabel')}>{t('sessions.sidebar.header.actions.addProject')}</Text></Button></View></If>
-            <If when={hasActiveChromeSlot('sidebar.footer-corner')}>
+            <If when={hasFooterCorner()}>
               <View class="items-center pt-4 pb-2" style={{ pointerEvents: 'box-none' }}>
-                <DesktopChromeSlot slot="sidebar.footer-corner" active={() => props.active !== false && !ui.searching()} scale={104 / 88} testID="projects-home-christmas-diorama" containerStyle={{ position: 'relative' }} />
+                <DesktopChromeSlot slot="sidebar.footer-corner" active={() => props.visible !== false && !ui.searching()} lazy scale={104 / 88} testID="projects-home-christmas-diorama" containerStyle={{ position: 'relative' }} />
               </View>
             </If>
           </View></If>

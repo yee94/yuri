@@ -386,10 +386,36 @@ export function createVoiceService(deps: VoiceDeps) {
     return json({ transcript: ((await response.json()) as { text?: string }).text ?? '' });
   }
 
-  async function session(kind: unknown, signal: AbortSignal): Promise<Response> {
+  async function session(input: Body, signal: AbortSignal): Promise<Response> {
+    const kind = input.kind;
     if (kind !== 'asr' && kind !== 'tts') throw fail(400, 'validation_error', 'Invalid speech session kind');
     const saved = settings.read();
-    if ((kind === 'tts' ? saved.voiceProvider : saved.sttProvider) !== 'volcengine') return json({ transport: 'host' }, 200, noStore);
+    const activeProvider = kind === 'tts' ? saved.voiceProvider : saved.sttProvider;
+    if (kind === 'asr' && isPluginSttProviderId(activeProvider)) {
+      const requestedProvider = typeof input.provider === 'string' && input.provider.trim() ? input.provider.trim() : null;
+      if (requestedProvider && requestedProvider !== activeProvider) {
+        return json({ transport: 'host' }, 200, noStore);
+      }
+      try {
+        const direct = await asrPlugins.issueDirectSession(activeProvider, {
+          forceRefresh: input.forceRefresh === true,
+          ...(saved.sttLanguage ? { language: saved.sttLanguage } : {}),
+        });
+        if (!direct) return json({ transport: 'host' }, 200, noStore);
+        return json({
+          transport: 'plugin-direct',
+          providerId: direct.providerId,
+          driverHash: direct.driverHash,
+          audioFormat: direct.audioFormat,
+          expiresAt: direct.expiresAt,
+          allowedOrigins: direct.allowedOrigins,
+          ticket: direct.ticket,
+        }, 200, noStore);
+      } catch {
+        return json({ transport: 'host' }, 200, noStore);
+      }
+    }
+    if (activeProvider !== 'volcengine') return json({ transport: 'host' }, 200, noStore);
     if (!saved.apiKey) throw fail(400, 'validation_error', 'Volcengine speech API Key is required');
     try {
       const response = await deps.fetchImpl(`${VOLCENGINE}/api/v1/sts/token`, {
@@ -472,6 +498,18 @@ export function createVoiceService(deps: VoiceDeps) {
         loadErrors: asrPlugins.getLoadErrors(),
         revision: asrPlugins.getRevision(),
       }, 200, noStore);
+    }));
+
+    router.get('/api/voice/asr-plugins/:providerId/driver', route(async (ctx) => {
+      const providerId = decodeURIComponent(ctx.params.providerId ?? '');
+      const driver = await asrPlugins.getClientDriver(providerId);
+      if (!driver) throw fail(404, 'not_found', `No client direct driver for ASR provider: ${providerId}`);
+      const etag = `"${driver.hash}"`;
+      const inm = ctx.request.headers.get('if-none-match')?.trim();
+      if (inm === etag || inm === driver.hash) {
+        return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': 'private, max-age=3600' } });
+      }
+      return json(driver, 200, { ETag: etag, 'Cache-Control': 'private, max-age=3600' });
     }));
 
     router.get('/api/voice/asr-plugins/:providerId/config', route(async (ctx) => {
@@ -600,7 +638,7 @@ export function createVoiceService(deps: VoiceDeps) {
         ? json({ allowed: true, provider: 'openai', message: 'OpenAI TTS is available' })
         : json({ allowed: false, error: 'OpenAI voice service not configured. Set OPENAI_API_KEY environment variable.' }, 503),
     ));
-    router.post('/api/voice/session', route(async (ctx) => session((await body(ctx)).kind, ctx.request.signal)));
+    router.post('/api/voice/session', route(async (ctx) => session(await body(ctx), ctx.request.signal)));
     router.get('/api/tts/status', route(() => {
       const saved = settings.read();
       const available =

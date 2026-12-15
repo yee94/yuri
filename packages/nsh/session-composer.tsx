@@ -70,7 +70,7 @@ export function MobilePromptHint(props: { compact?: boolean; text: string; onAcc
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
-  inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string;
+  inputID: string; attachID: string; active: boolean; chromeActive?: boolean; decorate: boolean; resized?: boolean; value: string;
   submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
   references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
   suggestion?: string; onAcceptSuggestion?: () => void;
@@ -123,7 +123,8 @@ export function NativeSessionComposer(props: {
     <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={{ ...surfaceStyle(), position: 'relative', overflow: 'hidden' }}>
       <DesktopChromeSlot
         slot="composer.backdrop"
-        active={() => props.active}
+        active={() => props.chromeActive ?? props.active}
+        lazy
         compact
         containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
       />
@@ -189,13 +190,21 @@ export function NativeSessionComposer(props: {
         {props.children}
       </View>
     </View>
-    <If when={!props.resized && !props.shellMode}>
-      <DesktopChromeSlot
-        slot="composer.frame"
-        active={() => props.active}
-        compact
-        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 2 }}
-      />
-    </If>
+    <DesktopChromeSlot
+      slot="composer.frame"
+      active={() => (props.chromeActive ?? props.active) && !props.resized && !props.shellMode}
+      lazy
+      compact
+      containerStyle={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 2,
+        opacity: props.resized || props.shellMode ? 0 : 1,
+        pointerEvents: props.resized || props.shellMode ? 'none' : 'box-none',
+      }}
+    />
   </View>;
 }

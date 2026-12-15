@@ -133,6 +133,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: navigationScroll, reveal() {} }) },
     './settings-preferences-preview-visibility': previewVisibility,
     '../ui/src/lib/fontOptions': fonts, '../ui/src/lib/theme/themes': { themes }, '../ui/src/contexts/theme-validation': { isValidTheme: () => false },
+    './chrome-decorations-catalog': { registerBrandThemeScopeReader: () => {} },
   };
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]) => ({ type, props: props ?? {}, children });
   function evaluate<T>(filename: string): T {

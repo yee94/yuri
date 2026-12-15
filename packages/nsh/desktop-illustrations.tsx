@@ -111,78 +111,126 @@ function buildDesktopGuiPreviewDocumentSvgUri(strokeColor: string): string {
 
 /**
  * Studio acoustic stage SVG illustration (280×160) framing the centered
- * microphone test button with radial ambient aura, concentric orbital rings,
- * symmetric equalizer bars, wave arcs, and Yuri's signature star accents.
+ * microphone test button with multi-stop radial ambient aura, concentric
+ * orbital rings, twin luminous swept arcs, acoustic emission brackets,
+ * symmetric equalizer bars, and Yuri's signature star accents.
+ * Shared by desktop and mobile microphone test sheets across light & dark themes.
  */
 export function buildDesktopDictationRingArtworkUri(options: {
   stroke: string;
   accent: string;
   recording: boolean;
+  dark?: boolean;
+  state?: 'idle' | 'recording' | 'busy' | 'failed' | 'done';
 }): string {
   const { stroke, accent, recording } = options;
-  const glowCenterOpacity = recording ? '0.32' : '0.16';
-  const glowMidOpacity = recording ? '0.11' : '0.05';
-  const outerRingOpacity = recording ? '0.28' : '0.16';
-  const innerRingOpacity = recording ? '0.26' : '0.14';
-  const arcOpacity = recording ? '0.88' : '0.46';
-  const waveOpacity = recording ? '0.58' : '0.24';
-  const barColor = recording ? accent : stroke;
-  const barAccentOpacity = recording ? '0.85' : '0.36';
-  const barMutedOpacity = recording ? '0.45' : '0.22';
-  const barOuterOpacity = recording ? '0.28' : '0.13';
-  const sparkleColor = recording ? accent : stroke;
-  const sparkleOpacity = recording ? '0.68' : '0.36';
+  const dark = options.dark !== false;
+  const mode = options.state ?? (recording ? 'recording' : 'idle');
+  const active = mode === 'recording';
+  const busy = mode === 'busy';
+  const failed = mode === 'failed';
+  const done = mode === 'done';
+  // Light surfaces need slightly stronger contrast for hairline rings and bars.
+  const k = dark ? 1 : 1.24;
+  const op = (n: number) => Math.min(0.95, n * k).toFixed(2);
+
+  const glowCenterOpacity = active ? op(0.32) : failed ? op(0.22) : done ? op(0.24) : busy ? op(0.22) : op(0.16);
+  const glowMidOpacity = active ? op(0.12) : failed ? op(0.08) : done ? op(0.09) : op(0.05);
+  const outerRingOpacity = active ? op(0.28) : failed ? op(0.22) : done ? op(0.24) : op(0.15);
+  const innerRingOpacity = active ? op(0.28) : failed ? op(0.18) : op(0.14);
+  const bezelRingOpacity = active ? op(0.24) : op(0.10);
+  const arcOpacity = active ? '0.88' : failed ? op(0.56) : done ? op(0.66) : busy ? op(0.68) : op(0.46);
+  const outerArcOpacity = active ? '0.52' : done ? op(0.34) : op(0.22);
+  const waveInnerOpacity = active ? op(0.68) : failed ? op(0.22) : done ? op(0.42) : busy ? op(0.46) : op(0.26);
+  const waveOuterOpacity = active ? op(0.34) : done ? op(0.18) : op(0.11);
+  const barColor = active || done ? accent : stroke;
+  const barPrimaryOpacity = active ? '0.88' : failed ? op(0.30) : done ? op(0.56) : busy ? op(0.52) : op(0.36);
+  const barMidOpacity = active ? op(0.56) : failed ? op(0.20) : done ? op(0.34) : op(0.22);
+  const barOuterOpacity = active ? op(0.32) : failed ? op(0.12) : op(0.13);
+  const sparkleColor = active || done || failed ? accent : stroke;
+  const sparkleOpacity = active ? '0.78' : done ? op(0.62) : failed ? op(0.46) : op(0.36);
+  const tickOpacity = active ? op(0.48) : op(0.20);
+
+  // Symmetric 5-bar equalizer heights react subtly to recording vs resting states.
+  const bars = active
+    ? [
+        { xL: 54, xR: 223, h: 30, fill: accent, o: barPrimaryOpacity },
+        { xL: 45, xR: 232, h: 46, fill: barColor, o: barPrimaryOpacity },
+        { xL: 36, xR: 241, h: 34, fill: barColor, o: barMidOpacity },
+        { xL: 27, xR: 250, h: 20, fill: barColor, o: barOuterOpacity },
+        { xL: 18, xR: 259, h: 10, fill: barColor, o: barOuterOpacity },
+      ]
+    : [
+        { xL: 54, xR: 223, h: 22, fill: accent, o: barPrimaryOpacity },
+        { xL: 45, xR: 232, h: 36, fill: barColor, o: barPrimaryOpacity },
+        { xL: 36, xR: 241, h: 24, fill: barColor, o: barMidOpacity },
+        { xL: 27, xR: 250, h: 14, fill: barColor, o: barOuterOpacity },
+        { xL: 18, xR: 259, h: 8, fill: barColor, o: barOuterOpacity },
+      ];
+  const barRects = bars
+    .map(({ xL, xR, h, fill, o }) => {
+      const y = (80 - h / 2).toFixed(1);
+      return (
+        `<rect x="${xL}" y="${y}" width="3" height="${h}" rx="1.5" fill="${fill}" fill-opacity="${o}"/>` +
+        `<rect x="${xR}" y="${y}" width="3" height="${h}" rx="1.5" fill="${fill}" fill-opacity="${o}"/>`
+      );
+    })
+    .join('');
+
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="280" height="160" viewBox="0 0 280 160" fill="none">` +
     `<defs>` +
-    `<radialGradient id="micGlow" cx="140" cy="80" r="76" gradientUnits="userSpaceOnUse">` +
+    `<radialGradient id="micGlow" cx="140" cy="80" r="78" gradientUnits="userSpaceOnUse">` +
     `<stop offset="0%" stop-color="${accent}" stop-opacity="${glowCenterOpacity}"/>` +
-    `<stop offset="52%" stop-color="${accent}" stop-opacity="${glowMidOpacity}"/>` +
+    `<stop offset="50%" stop-color="${accent}" stop-opacity="${glowMidOpacity}"/>` +
     `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
     `</radialGradient>` +
-    `<linearGradient id="arcTop" x1="114" y1="24" x2="188" y2="54" gradientUnits="userSpaceOnUse">` +
+    `<linearGradient id="arcTop" x1="112" y1="22" x2="192" y2="54" gradientUnits="userSpaceOnUse">` +
     `<stop offset="0%" stop-color="${accent}" stop-opacity="0"/>` +
     `<stop offset="50%" stop-color="${accent}" stop-opacity="${arcOpacity}"/>` +
     `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
     `</linearGradient>` +
-    `<linearGradient id="arcBottom" x1="166" y1="136" x2="92" y2="106" gradientUnits="userSpaceOnUse">` +
+    `<linearGradient id="arcBottom" x1="168" y1="138" x2="88" y2="106" gradientUnits="userSpaceOnUse">` +
     `<stop offset="0%" stop-color="${accent}" stop-opacity="0"/>` +
     `<stop offset="50%" stop-color="${accent}" stop-opacity="${arcOpacity}"/>` +
+    `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
+    `</linearGradient>` +
+    `<linearGradient id="outerArc" x1="90" y1="24" x2="192" y2="30" gradientUnits="userSpaceOnUse">` +
+    `<stop offset="0%" stop-color="${accent}" stop-opacity="0"/>` +
+    `<stop offset="50%" stop-color="${accent}" stop-opacity="${outerArcOpacity}"/>` +
     `<stop offset="100%" stop-color="${accent}" stop-opacity="0"/>` +
     `</linearGradient>` +
     `</defs>` +
     // Soft ambient radial aura behind the mic orb
-    `<circle cx="140" cy="80" r="76" fill="url(#micGlow)"/>` +
-    // Concentric orbital rings
-    `<circle cx="140" cy="80" r="69" stroke="${recording ? accent : stroke}" stroke-opacity="${outerRingOpacity}" stroke-width="1" stroke-dasharray="3 6"/>` +
-    `<circle cx="140" cy="80" r="59" stroke="${stroke}" stroke-opacity="${innerRingOpacity}" stroke-width="1"/>` +
-    // Twin luminous swept accent arcs along r=59 (explicit paths avoid dash flattening warnings)
-    `<path d="M114 27A59 59 0 0 1 189 47" stroke="url(#arcTop)" stroke-width="2" stroke-linecap="round"/>` +
-    `<path d="M166 133A59 59 0 0 1 91 113" stroke="url(#arcBottom)" stroke-width="2" stroke-linecap="round"/>` +
-    // Subtle studio dial cardinal ticks
-    `<path d="M140 8v5M140 147v5M68 80h5M207 80h5" stroke="${recording ? accent : stroke}" stroke-opacity="${recording ? '0.45' : '0.20'}" stroke-width="1.25" stroke-linecap="round"/>` +
-    // Acoustic emission wave brackets flanking left and right of the orb
-    `<path d="M70 59a27 27 0 0 0 0 42" stroke="${accent}" stroke-opacity="${waveOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
-    `<path d="M210 59a27 27 0 0 1 0 42" stroke="${accent}" stroke-opacity="${waveOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
-    // Left mirrored acoustic equalizer bars
-    `<rect x="54" y="68" width="3" height="24" rx="1.5" fill="${accent}" fill-opacity="${barAccentOpacity}"/>` +
-    `<rect x="45" y="61" width="3" height="38" rx="1.5" fill="${barColor}" fill-opacity="${barAccentOpacity}"/>` +
-    `<rect x="36" y="67" width="3" height="26" rx="1.5" fill="${barColor}" fill-opacity="${barMutedOpacity}"/>` +
-    `<rect x="27" y="72" width="3" height="16" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
-    `<rect x="18" y="76" width="3" height="8" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
-    // Right mirrored acoustic equalizer bars
-    `<rect x="223" y="68" width="3" height="24" rx="1.5" fill="${accent}" fill-opacity="${barAccentOpacity}"/>` +
-    `<rect x="232" y="61" width="3" height="38" rx="1.5" fill="${barColor}" fill-opacity="${barAccentOpacity}"/>` +
-    `<rect x="241" y="67" width="3" height="26" rx="1.5" fill="${barColor}" fill-opacity="${barMutedOpacity}"/>` +
-    `<rect x="250" y="72" width="3" height="16" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
-    `<rect x="259" y="76" width="3" height="8" rx="1.5" fill="${barColor}" fill-opacity="${barOuterOpacity}"/>` +
+    `<circle cx="140" cy="80" r="78" fill="url(#micGlow)"/>` +
+    // Concentric precision orbital rings (integer dasharray only for tiny-skia safety)
+    `<circle cx="140" cy="80" r="70" stroke="${active || failed ? accent : stroke}" stroke-opacity="${outerRingOpacity}" stroke-width="1" stroke-dasharray="3 6"/>` +
+    `<circle cx="140" cy="80" r="60" stroke="${stroke}" stroke-opacity="${innerRingOpacity}" stroke-width="1"/>` +
+    `<circle cx="140" cy="80" r="51" stroke="${active ? accent : stroke}" stroke-opacity="${bezelRingOpacity}" stroke-width="0.75"/>` +
+    // Swept luminous orbital arcs (explicit paths avoid dash flattening warnings)
+    `<path d="M113 26A60 60 0 0 1 190 47" stroke="url(#arcTop)" stroke-width="2" stroke-linecap="round"/>` +
+    `<path d="M167 134A60 60 0 0 1 90 113" stroke="url(#arcBottom)" stroke-width="2" stroke-linecap="round"/>` +
+    `<path d="M98 24A70 70 0 0 1 182 24" stroke="url(#outerArc)" stroke-width="1.25" stroke-linecap="round"/>` +
+    // Studio dial cardinal ticks & diagonal micro-nodes
+    `<path d="M140 6v5M140 149v5M66 80h5M209 80h5" stroke="${active ? accent : stroke}" stroke-opacity="${tickOpacity}" stroke-width="1.25" stroke-linecap="round"/>` +
+    `<circle cx="97.5" cy="37.5" r="1.4" fill="${active ? accent : stroke}" fill-opacity="${tickOpacity}"/>` +
+    `<circle cx="182.5" cy="122.5" r="1.4" fill="${active ? accent : stroke}" fill-opacity="${tickOpacity}"/>` +
+    // Dual-layer acoustic emission wave brackets flanking left and right
+    `<path d="M72 58a28 28 0 0 0 0 44" stroke="${accent}" stroke-opacity="${waveInnerOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
+    `<path d="M208 58a28 28 0 0 1 0 44" stroke="${accent}" stroke-opacity="${waveInnerOpacity}" stroke-width="1.5" stroke-linecap="round"/>` +
+    `<path d="M64 51a37 37 0 0 0 0 58" stroke="${accent}" stroke-opacity="${waveOuterOpacity}" stroke-width="1.15" stroke-linecap="round"/>` +
+    `<path d="M216 51a37 37 0 0 1 0 58" stroke="${accent}" stroke-opacity="${waveOuterOpacity}" stroke-width="1.15" stroke-linecap="round"/>` +
+    // Subtle horizon baseline beneath the equalizer wings
+    `<path d="M14 80h46M220 80h46" stroke="${stroke}" stroke-opacity="${op(0.08)}" stroke-width="1" stroke-linecap="round"/>` +
+    // Symmetric acoustic equalizer bars
+    barRects +
     // Delicate 4-point Yuri sparkles & constellation dots
-    `<path d="M56 26q0 4.5-4.5 4.5q4.5 0 4.5 4.5q0-4.5 4.5-4.5q-4.5 0-4.5-4.5z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
-    `<path d="M226 122q0 3.6-3.6 3.6q3.6 0 3.6 3.6q0-3.6 3.6-3.6q-3.6 0-3.6-3.6z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
-    `<circle cx="232" cy="34" r="2.2" fill="${accent}" fill-opacity="${recording ? '0.62' : '0.32'}"/>` +
-    `<circle cx="48" cy="126" r="2" fill="${stroke}" fill-opacity="0.26"/>` +
-    `<circle cx="80" cy="138" r="1.5" fill="${accent}" fill-opacity="${recording ? '0.48' : '0.24'}"/>` +
-    `<circle cx="202" cy="22" r="1.6" fill="${stroke}" fill-opacity="0.24"/>` +
+    `<path d="M56 24q0 4.6-4.6 4.6q4.6 0 4.6 4.6q0-4.6 4.6-4.6q-4.6 0-4.6-4.6z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
+    `<path d="M226 122q0 3.8-3.8 3.8q3.8 0 3.8 3.8q0-3.8 3.8-3.8q-3.8 0-3.8-3.8z" fill="${sparkleColor}" fill-opacity="${sparkleOpacity}"/>` +
+    `<circle cx="232" cy="32" r="2.2" fill="${accent}" fill-opacity="${active ? '0.68' : op(0.32)}"/>` +
+    `<circle cx="48" cy="128" r="2" fill="${stroke}" fill-opacity="${op(0.24)}"/>` +
+    `<circle cx="80" cy="140" r="1.5" fill="${accent}" fill-opacity="${active ? '0.52' : op(0.24)}"/>` +
+    `<circle cx="202" cy="20" r="1.6" fill="${stroke}" fill-opacity="${op(0.22)}"/>` +
     '</svg>';
   return 'data:image/svg+xml,' + encodeURIComponent(svg);
 }

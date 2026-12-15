@@ -11,7 +11,7 @@ import { loadUsageCurrencyPreference, setUsageDisplayCurrency, usageDisplayCurre
 import { createHostUsageQuotaCache, loadUsageInsightsCache, readCachedUsageAnalytics, readCachedUsageQuota, usageHostCacheKeyFromLane, writeCachedUsageAnalytics, writeCachedUsageQuota } from './usage-insights-cache';
 import { NativeSheet } from './native-sheet';
 import { navigationIconActionClass } from './navigation-actions';
-import { createOuterHeaderCollapse, OuterHeader, OuterHeaderAction } from './outer-header';
+import { createOuterHeaderCollapse, hasNativeOuterHeaderEdge, OuterHeader, OuterHeaderAction } from './outer-header';
 import { outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
 import { mobileTabHeader, mobileTabHeaderMotion } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { formatTimeForLocale } from '../ui/src/lib/time-format-core';
@@ -427,7 +427,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
   const initialWindowWidth = typeof windowSize === 'function' ? windowSize().width : 0, initialSeg = owner.state().segment;
-  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
+  const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, pagerSettleSeq: 0, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
   const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
   let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;
 
@@ -531,13 +531,13 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={<SettingsPageActions register={props.registerHeader}><View class="flex-row items-center gap-2">{renderActions(false)}</View></SettingsPageActions>}>
-      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage}>{renderActions(true)}</OuterHeader>
+      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
     </If>
 
     <UsageFilterSheet open={ui.filtersOpen} onClose={() => setUi('filtersOpen', false)} currency={s.currency} onCurrency={setUsageDisplayCurrency} providers={() => s.analytics()?.availableFilters.providers ?? []} provider={s.provider} onProvider={(p) => owner.setProvider(p)} projects={() => s.analytics()?.availableFilters.projects ?? []} project={s.project} onProject={(p) => owner.setProject(p)} />
 
     <View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
-      <View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} />
+      <If when={!(isRootTab() && hasNativeOuterHeaderEdge())}><View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} /></If>
       <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
         <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : {}) }}>
           <If when={segThumbWidth() > 0}><View testID="usage-insights-tab-thumb" accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
@@ -556,7 +556,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
       onLayout={(e) => { if (e.bounds.size.height > 0) setUi('pagerHeight', e.bounds.size.height); const w = e.bounds.size.width; if (w <= 0 || w === ui.pagerWidth()) return; setUi('pagerWidth', w); const x = usageSegmentOffsetX(s.segment(), w); pagerScroll?.scrollTo({ x, animated: false }); snapPager(x); }}
       onScrollDragStart={() => { programmaticTarget = null; }}
       onScroll={(e) => { lastPagerX = e.offset.x; syncHeaderCollapse(lastPagerX); if (programmaticTarget === null && ui.pagerWidth() > 0) setUi('visualSegment', resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth())); }}
-      onScrollEnd={(e) => { lastPagerX = e.offset.x; programmaticTarget = null; syncHeaderCollapse(lastPagerX); if (ui.pagerWidth() <= 0) return; const settled = resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth()); setUi('visualSegment', settled); if (settled !== s.segment()) { chatPressFeedback(); owner.setSegment(settled); } }}>
+      onScrollEnd={(e) => { lastPagerX = e.offset.x; programmaticTarget = null; syncHeaderCollapse(lastPagerX); setUi('pagerSettleSeq', ui.pagerSettleSeq() + 1); if (ui.pagerWidth() <= 0) return; const settled = resolveUsageSegmentFromOffset(lastPagerX, ui.pagerWidth()); setUi('visualSegment', settled); if (settled !== s.segment()) { chatPressFeedback(); owner.setSegment(settled); } }}>
       <View class="flex-row" style={{ height: ui.pagerHeight() > 0 ? ui.pagerHeight() : '100%' }}>
         {tabPane('overview', 'usage-insights-scroll', () => (wide() ? 16 : 12), (y) => { overviewScrollY = y; }, <>
           <If when={activeFilters().length > 0}>

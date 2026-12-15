@@ -55,12 +55,49 @@ export interface AsrProviderDescriptor {
   readonly source: 'builtin' | 'plugin';
   readonly pluginId?: string;
   readonly streaming: boolean;
+  readonly directClient?: boolean;
   readonly available: boolean;
   readonly configured: boolean;
   readonly reason?: string;
   readonly installUrl?: string;
   readonly platforms?: readonly string[];
   readonly configSchema?: readonly AsrConfigField[];
+}
+
+export type YuriAsrClientAudioFormat = 'opus-20ms' | 'pcm16-16k';
+
+export interface YuriAsrClientDriver {
+  /** Content hash or version token used by clients to compile once and cache. */
+  readonly hash?: string;
+  /** Audio frame format pushed into `session.pushAudio(bytes)`. */
+  readonly audioFormat: YuriAsrClientAudioFormat;
+  /** Self-contained JS factory body: `(runtime) => ({ createSession(ticket, ctx) { ... } })`. */
+  readonly code: string;
+}
+
+export interface YuriAsrDirectTicket {
+  /** Opaque plugin-defined ticket JSON passed to `driver.createSession(ticket, ctx)`. */
+  readonly ticket: Record<string, unknown>;
+  /** Unix epoch ms after which the client must refresh the ticket from Host. */
+  readonly expiresAt: number;
+  /** Allowed WSS/HTTPS origins enforced by native client transport before opening sockets. */
+  readonly allowedOrigins: readonly string[];
+}
+
+export interface ResolvedAsrClientDriver {
+  readonly providerId: string;
+  readonly hash: string;
+  readonly audioFormat: YuriAsrClientAudioFormat;
+  readonly code: string;
+}
+
+export interface ResolvedAsrDirectSession {
+  readonly providerId: string;
+  readonly driverHash: string;
+  readonly audioFormat: YuriAsrClientAudioFormat;
+  readonly expiresAt: number;
+  readonly allowedOrigins: readonly string[];
+  readonly ticket: Record<string, unknown>;
 }
 
 export interface YuriAsrStorage {
@@ -130,6 +167,15 @@ export interface YuriAsrProviderDefinition {
     config: Record<string, unknown>,
     ctx: YuriAsrPluginContext,
   ) => Promise<{ transcript: string }>;
+  /** Optional reusable client-side direct driver compiled once per hash on mobile/desktop clients. */
+  readonly getClientDriver?: (
+    ctx: YuriAsrPluginContext,
+  ) => YuriAsrClientDriver | null | Promise<YuriAsrClientDriver | null>;
+  /** Optional Host-minted ticket allowing clients to connect directly to upstream ASR without Relay hops. */
+  readonly issueDirectTicket?: (
+    config: Record<string, unknown>,
+    ctx: YuriAsrSessionContext & { readonly forceRefresh?: boolean },
+  ) => YuriAsrDirectTicket | null | Promise<YuriAsrDirectTicket | null>;
 }
 
 export interface YuriAsrPluginModule {
@@ -529,6 +575,7 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
 
   const manualProviders = new Map<`plugin:${string}`, RegisteredPluginProvider>();
   const discoveredProviders = new Map<`plugin:${string}`, RegisteredPluginProvider>();
+  const driverCache = new Map<string, ResolvedAsrClientDriver>();
   const loadErrors = new Map<string, string>();
   let loaded = false;
   let lastSpecFingerprint = '';
@@ -686,6 +733,7 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
       }
     }
     discoveredProviders.clear();
+    driverCache.clear();
     for (const [id, entry] of nextDiscovered) {
       discoveredProviders.set(id, entry);
     }
@@ -834,6 +882,9 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
       source: 'plugin',
       pluginId: entry.pluginId,
       streaming: def.streaming ?? typeof def.createStreamingSession === 'function',
+      ...(typeof def.getClientDriver === 'function' && typeof def.issueDirectTicket === 'function'
+        ? { directClient: true }
+        : {}),
       available,
       configured,
       ...(reason ? { reason } : {}),
@@ -999,12 +1050,130 @@ export function createAsrPluginRegistry(deps: AsrPluginRegistryDeps) {
     return Boolean(entry?.definition.acceptsOpusFrames);
   };
 
+  const MAX_CLIENT_DRIVER_CODE_BYTES = 256 * 1024;
+  const MAX_DIRECT_TICKET_JSON_BYTES = 32 * 1024;
+  const MAX_DIRECT_TICKET_TTL_MS = 24 * 3600 * 1000;
+
+  const isDisallowedDirectHost = (hostname: string): boolean => {
+    const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+    if (!h || h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '::') return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const sanitizeAllowedOrigins = (raw: unknown): string[] | null => {
+    if (!Array.isArray(raw) || raw.length === 0 || raw.length > 8) return null;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      if (typeof item !== 'string' || !item.trim() || item.length > 256) return null;
+      let parsed: URL;
+      try {
+        parsed = new URL(item.trim());
+      } catch {
+        return null;
+      }
+      if ((parsed.protocol !== 'wss:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+        return null;
+      }
+      if (parsed.pathname !== '/' && parsed.pathname !== '') return null;
+      if (parsed.search || parsed.hash) return null;
+      if (isDisallowedDirectHost(parsed.hostname)) return null;
+      const origin = `${parsed.protocol}//${parsed.host}`;
+      if (!seen.has(origin)) {
+        seen.add(origin);
+        out.push(origin);
+      }
+    }
+    return out.length > 0 ? out : null;
+  };
+
+  const getClientDriver = async (providerId: string): Promise<ResolvedAsrClientDriver | null> => {
+    await ensureLoaded();
+    const entry = getEntry(providerId);
+    if (!entry || typeof entry.definition.getClientDriver !== 'function') return null;
+    const cached = driverCache.get(entry.id);
+    if (cached) return cached;
+    const raw = await entry.definition.getClientDriver(makeContext(entry.pluginId));
+    if (!raw || typeof raw !== 'object') return null;
+    const audioFormat = raw.audioFormat;
+    if (audioFormat !== 'opus-20ms' && audioFormat !== 'pcm16-16k') return null;
+    if (typeof raw.code !== 'string' || raw.code.trim().length === 0) return null;
+    if (Buffer.byteLength(raw.code, 'utf8') > MAX_CLIENT_DRIVER_CODE_BYTES) return null;
+    const computedHash = createHash('sha256')
+      .update(audioFormat)
+      .update('\0')
+      .update(raw.code)
+      .digest('hex')
+      .slice(0, 32);
+    const hash = typeof raw.hash === 'string' && /^[a-zA-Z0-9._-]{8,64}$/.test(raw.hash)
+      ? raw.hash
+      : computedHash;
+    const resolved: ResolvedAsrClientDriver = {
+      providerId: entry.id,
+      hash,
+      audioFormat,
+      code: raw.code,
+    };
+    driverCache.set(entry.id, resolved);
+    return resolved;
+  };
+
+  const issueDirectSession = async (
+    providerId: string,
+    options: { forceRefresh?: boolean; language?: string } = {},
+  ): Promise<ResolvedAsrDirectSession | null> => {
+    await ensureLoaded();
+    const entry = getEntry(providerId);
+    if (!entry || typeof entry.definition.issueDirectTicket !== 'function' || typeof entry.definition.getClientDriver !== 'function') {
+      return null;
+    }
+    const descriptor = await evaluateProvider(entry);
+    if (!descriptor.available || !descriptor.configured) return null;
+    const driver = await getClientDriver(entry.id);
+    if (!driver) return null;
+    const effective = getEffectiveConfig(entry);
+    const ctx = {
+      ...makeContext(entry.pluginId),
+      ...(options.language ? { language: options.language } : {}),
+      ...(options.forceRefresh ? { forceRefresh: true } : {}),
+    };
+    const issued = await entry.definition.issueDirectTicket(effective, ctx);
+    if (!issued || typeof issued !== 'object') return null;
+    if (!issued.ticket || typeof issued.ticket !== 'object' || Array.isArray(issued.ticket)) return null;
+    const ticketBytes = Buffer.byteLength(JSON.stringify(issued.ticket), 'utf8');
+    if (ticketBytes > MAX_DIRECT_TICKET_JSON_BYTES) return null;
+    const allowedOrigins = sanitizeAllowedOrigins(issued.allowedOrigins);
+    if (!allowedOrigins) return null;
+    const now = Date.now();
+    if (typeof issued.expiresAt !== 'number' || !Number.isFinite(issued.expiresAt) || issued.expiresAt <= now + 5_000) {
+      return null;
+    }
+    const expiresAt = Math.min(Math.trunc(issued.expiresAt), now + MAX_DIRECT_TICKET_TTL_MS);
+    return {
+      providerId: entry.id,
+      driverHash: driver.hash,
+      audioFormat: driver.audioFormat,
+      expiresAt,
+      allowedOrigins,
+      ticket: issued.ticket,
+    };
+  };
+
   return {
     register: registerManual,
     reload,
     ensureLoaded,
     has: (providerId: string) => Boolean(getEntry(providerId)),
     supportsOpusFrames,
+    getClientDriver,
+    issueDirectSession,
     listDescriptors,
     getDescriptor,
     getPublicConfig,

@@ -1,5 +1,6 @@
 import { batch, cleanup, effect, host, platform, untracked } from 'nsh';
 import { Haptics } from 'nsh/mobile';
+import { prewarmDirectAsr } from './asr-direct-runner';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from './chat-hold-to-talk-view';
 import { createStore } from './kit/store';
@@ -50,7 +51,15 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     },
   });
   let previousProvider = provider();
-  effect(() => { const next = provider(); if (previousProvider !== next || !available()) untracked(holdToTalk.cancel); previousProvider = next; });
+  effect(() => {
+    const currentSettings = settings();
+    const next = currentSettings?.dictation ?? null;
+    if (previousProvider !== next || !available()) untracked(holdToTalk.cancel);
+    previousProvider = next;
+    if ((platform.os === 'ios' || platform.os === 'android') && next && currentSettings?.scope) {
+      untracked(() => { void prewarmDirectAsr({ expectedHost: currentSettings.scope, provider: next, call: native }); });
+    }
+  });
   cleanup(holdToTalk.cancel);
 
   return {

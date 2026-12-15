@@ -23,7 +23,7 @@ export interface YuriBrandProps {
 }
 
 function BrandImage(props: YuriBrandProps & { src: () => typeof markBlack | string; width: () => number; height: () => number }) {
-  return <Image src={props.src()} testID={props.testID} accessible={!props.decorative} accessibilityLabel={props.decorative ? undefined : 'Yuri'}
+  return <Image src={props.src()} fadeDuration={0} testID={props.testID} accessible={!props.decorative} accessibilityLabel={props.decorative ? undefined : 'Yuri'}
     style={{ width: props.width(), height: props.height(), objectFit: 'contain', ...(props.opacity !== undefined ? { opacity: props.opacity } : {}), ...props.style }} />;
 }
 

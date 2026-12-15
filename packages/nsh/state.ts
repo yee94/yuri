@@ -1165,6 +1165,13 @@ export function createChat(target: ChatTarget, dependencies: {
     invalidateHistoryValidation(); initialHistoryTimer.clear(); pub.historySeedShown.set(false); cancelActivityFill?.(true);
     batch(() => { priv.resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); setPub('historyGeneration', v => v + 1); });
   };
+  const suspendHistoryAuthority = (keepDisplayed: boolean) => {
+    invalidateHistoryValidation(); initialHistoryTimer.clear(); cancelActivityFill?.(true);
+    batch(() => {
+      if (keepDisplayed) pub.historySeedShown.set(true);
+      priv.resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection();
+    });
+  };
 
   const fillInitialContext = isSession && !!dependencies.loadLatestUser && !dependencies.disableInitialContextFill;
   type InitialHistoryFill = { generation: number; requests: number; hasAuthoredUser: boolean };
@@ -1498,17 +1505,26 @@ export function createChat(target: ChatTarget, dependencies: {
   const streamingMessageIDs = (): ReadonlySet<string> => foreground() ? priv.streamingIDs() : emptyStreamingIDs;
   let retiredAuthority = false, suspendedOperations = false;
   const clearHostAuthority = () => { historyPresentationListener = undefined; messageCommitListeners.clear(); goalCore.retire(); setInt({ parentAuthority: { parentID: null, fresh: false }, taskSnapshot: [] }); };
+  const clearRemoteTranscript = () => {
+    // A revoked remote lease must not keep serving its transcript from the display seed.
+    dropCachedHistory();
+    batch(() => { setPub({ messages: [], inbox: [], permissions: [], forms: [], busy: false, retry: null }); setInt({ resolvedAuthority: false, laneRevision: priv.laneRevision() + 1 }); });
+  };
   const retireAuthority = (reason: 'suspend' | 'host' = 'host') => {
-    if (retiredAuthority) { if (reason === 'host' && suspendedOperations) { suspendedOperations = false; clearHostAuthority(); } return; }
-    retiredAuthority = true; suspendedOperations = reason === 'suspend'; previousHistoryPresentation = undefined;
-    // Keep the confirmed footer across same-Host suspension; writes still require a fresh read.
-    if (suspendedOperations) { priv.parentAuthority.set({ parentID: priv.parentAuthority().parentID, fresh: false }); goalCore.cancel(); } else clearHostAuthority();
-    resetHistoryAuthority(); goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
-    if (remote && !suspendedOperations) {
-      // A revoked remote lease must not keep serving its transcript from the display seed.
-      dropCachedHistory();
-      batch(() => { setPub({ messages: [], inbox: [], permissions: [], forms: [], busy: false, retry: null }); setInt({ resolvedAuthority: false, laneRevision: priv.laneRevision() + 1 }); });
+    if (retiredAuthority) {
+      if (reason === 'host' && suspendedOperations) {
+        suspendedOperations = false; clearHostAuthority(); resetHistoryAuthority();
+        if (remote) clearRemoteTranscript();
+      }
+      return;
     }
+    const keepDisplayed = reason === 'suspend' && isSession && (pub.historySeedShown() || priv.resolvedAuthority() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser)));
+    retiredAuthority = true; suspendedOperations = reason === 'suspend'; previousHistoryPresentation = undefined;
+    // Keep the confirmed footer and mounted transcript across same-Host suspension; writes still require a fresh read.
+    if (suspendedOperations) { priv.parentAuthority.set({ parentID: priv.parentAuthority().parentID, fresh: false }); goalCore.cancel(); suspendHistoryAuthority(keepDisplayed); }
+    else { clearHostAuthority(); resetHistoryAuthority(); }
+    goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
+    if (remote && !suspendedOperations) clearRemoteTranscript();
   };
   function rebuildOperationLane() {
     if (!alive || !suspendedOperations || !chatRuntimeReady() || chatSwitching() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;

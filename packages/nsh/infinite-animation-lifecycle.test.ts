@@ -467,7 +467,7 @@ describe('NSH infinite animation and shader lifecycle gating', () => {
       './usage-insights-cache': { createHostUsageQuotaCache: () => null, loadUsageInsightsCache: async () => {}, readCachedUsageAnalytics: () => null, readCachedUsageQuota: () => null, usageHostCacheKeyFromLane: () => 'id', writeCachedUsageAnalytics: () => {}, writeCachedUsageQuota: () => {} },
       './native-sheet': { NativeSheet: 'NativeSheet' },
       './navigation-actions': { navigationIconActionClass: () => '' },
-      './outer-header': { createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {}, reset: () => {} }), OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', outerHeaderOverlap: () => ({}) },
+      './outer-header': { createOuterHeaderCollapse: () => ({ progress: () => 0, onScroll: () => {}, reset: () => {} }), hasNativeOuterHeaderEdge: () => false, OuterHeader: 'OuterHeader', OuterHeaderAction: 'OuterHeaderAction', outerHeaderOverlap: () => ({}) },
       './outer-header-core': { outerHeaderContentTop: () => 0, outerHeaderHeight: () => 0 },
       '../ui/src/mobile/mobileTabHeaderGeometry': { mobileTabHeader: { expandedShift: 10 }, mobileTabHeaderMotion: () => ({ progress: 0, translateY: 10, titleScale: 1, actionsScale: 1 }) },
       '../ui/src/lib/time-format-core': { formatTimeForLocale: () => '' },

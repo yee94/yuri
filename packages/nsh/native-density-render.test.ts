@@ -140,6 +140,29 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });
 
+it('renders idle dictation inside NativeComposerSend as a solid foreground disc matching send-disc', () => {
+  const controls = load('composer-send.tsx', 100, 'ios') as unknown as typeof import('./composer-send');
+  const onDictate = vi.fn();
+  const tree = controls.NativeComposerSend({
+    testIDPrefix: 'compact-', compact: true, filledWhenDisabled: true, disabled: true, inFlight: false, hasContent: false, onPress: () => {},
+    dictation: { enabled: () => true, recording: () => false, onPress: onDictate },
+  }) as Node;
+  expect(tree.props.when).toBe(true);
+  const button = tree.children[0] as Node;
+  expect(button.props.testID).toBe('compact-dictation');
+  const iconBranch = button.children[0] as Node;
+  expect(iconBranch.props.when).toBe(false);
+  const disc = iconBranch.props.else as Node;
+  expect(disc.props.testID).toBe('compact-dictation-disc');
+  expect(String(disc.props.class)).toContain('bg-foreground');
+  expect(disc.props.style).toEqual({ width: 26, height: 26 });
+  const icon = disc.children[0] as Node;
+  expect(icon.props.name).toBe('mic');
+  expect(icon.props.tone).toBe('background');
+  (button.props.onPress as () => void)();
+  expect(onDictate).toHaveBeenCalledOnce();
+});
+
 it.each([false, true])('Android tabs respect reduced motion (%s) and share compact 54dp geometry with the usage dock while iOS orb stays 62pt', (reduceMotion) => {
   reduced.value = reduceMotion;
   const tabBar = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
