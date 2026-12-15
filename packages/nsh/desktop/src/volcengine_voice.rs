@@ -66,13 +66,15 @@ pub(crate) fn is_allowed_asr_provider(provider: &str) -> bool {
 pub(crate) struct VolcengineSpeechTicket {
     pub(crate) url: String,
     pub(crate) resource_id: String,
+    pub(crate) expires_at_ms: f64,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct VolcengineTtsTicket {
     pub(crate) speech: VolcengineSpeechTicket,
     pub(crate) voice: String,
-    pub(crate) speed: f64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) playback_rate: f64,
     pub(crate) pitch: f64,
     pub(crate) volume: f64,
 }
@@ -83,7 +85,7 @@ pub(crate) struct VolcengineAsrTicket {
     pub(crate) context: String,
 }
 
-fn now_unix_ms() -> f64 {
+pub(crate) fn now_unix_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -172,11 +174,11 @@ fn parse_speech_ticket(
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let expires_at = number_in_range(obj.get("expiresAt"), now_ms + 5_000.0, now_ms + 360_000.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
-    let _ = expires_at;
     let url = build_volcengine_ws_url(path, app_id, token, resource_id)?;
     Ok(VolcengineSpeechTicket {
         url,
         resource_id: resource_id.to_owned(),
+        expires_at_ms: expires_at,
     })
 }
 
@@ -192,6 +194,7 @@ pub(crate) fn parse_tts_ticket(body: &Value, now_ms: f64) -> Result<VolcengineTt
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let speed = number_in_range(obj.get("speed"), 0.5, 2.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
+    let playback_rate = number_in_range(obj.get("playbackRate"), 0.5, 2.0).unwrap_or(speed);
     let pitch = number_in_range(obj.get("pitch"), 0.5, 2.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let volume = number_in_range(obj.get("volume"), 0.0, 1.0)
@@ -199,7 +202,7 @@ pub(crate) fn parse_tts_ticket(body: &Value, now_ms: f64) -> Result<VolcengineTt
     Ok(VolcengineTtsTicket {
         speech,
         voice: voice.to_owned(),
-        speed,
+        playback_rate,
         pitch,
         volume,
     })
@@ -389,7 +392,8 @@ where
 
     let (mut sink, mut stream) = ws.split();
     let session_id = random_uuid();
-    let speech_rate = ((ticket.speed - 1.0) * 100.0 + 0.5).floor() as i64;
+    // Server synthesis is always 1.0x (speech_rate = 0); client engine applies real-time pitch-preserving rate.
+    let speech_rate = 0i64;
     let mut audio_params = json!({
         "format": "pcm",
         "sample_rate": VOLCENGINE_TTS_SAMPLE_RATE,
@@ -764,7 +768,8 @@ mod tests {
                 "resourceId": "seed-tts-2.0",
                 "expiresAt": now + 120_000.0,
                 "voice": "zh_female_vv_uranus_bigtts",
-                "speed": 1.1,
+                "speed": 1.0,
+                "playbackRate": 1.25,
                 "pitch": 1.0,
                 "volume": 0.9,
             }),
@@ -774,6 +779,8 @@ mod tests {
         assert!(tts.speech.url.starts_with("wss://openspeech.bytedance.com/api/v3/tts/bidirection?"));
         assert!(tts.speech.url.contains("api_app_key=app_123"));
         assert!(tts.speech.url.contains("api_resource_id=seed-tts-2.0"));
+        assert!((tts.speech.expires_at_ms - (now + 120_000.0)).abs() < f64::EPSILON);
+        assert!((tts.playback_rate - 1.25).abs() < f64::EPSILON);
 
         let asr = parse_asr_ticket(
             &json!({

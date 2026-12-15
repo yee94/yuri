@@ -447,8 +447,8 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
           )}</Each>
         </SettingsGroup>
       </If>
-      <If when={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (s.data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId'}>
-        <SettingsVoiceModels stt={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={(s.data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.localTtsVoiceId'} selectedModel={text(s.data().sttLocalModel) || speechDefaults.sttLocalModel} voice={typeof s.data().localTtsVoiceId === 'number' ? s.data().localTtsVoiceId as number : speechDefaults.localTtsVoiceId} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={reveal} onSelect={v => update('sttLocalModel', v)} onVoice={v => update('localTtsVoiceId', v)} />
+      <If when={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'}>
+        <SettingsVoiceModels stt={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={false} selectedModel={text(s.data().sttLocalModel) || speechDefaults.sttLocalModel} voice={0} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={reveal} onSelect={v => update('sttLocalModel', v)} onVoice={() => {}} />
       </If>
       <SettingsTarget id={`voice.${catalogVoiceKey()}`} target={props.target} onReveal={reveal}>
         <SettingsVoiceCatalog provider={catalogProvider} value={() => text(s.data()[catalogVoiceKey()])} active={voiceCurrent} operation={state.operation} disabled={state.busy} onChange={update} />

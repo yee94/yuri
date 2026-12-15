@@ -285,7 +285,11 @@ import {
 import { deviceChatPreferences } from './settings-preferences-device';
 import { fetchScheduledTask, findScheduledTask } from './schedules-state';
 import {
-  createNativeSpeech,
+  bindGlobalSpeechSurface,
+  claimDesktopComposerAnchor,
+  getGlobalSpeech,
+} from './global-speech';
+import {
   createNativeSpeechFollow,
   NativeSpeechFollowButton,
 } from './speech';
@@ -656,6 +660,7 @@ export function DesktopChat(props: DesktopChatProps) {
     desktopOpenBrowserTab,
     desktopOpenContextTab,
     desktopOpenFileDiff,
+    desktopOpenMainTab,
     desktopOpenNewSession,
     desktopOpenRightSidebar,
     desktopOpenSession,
@@ -1635,9 +1640,32 @@ export function DesktopChat(props: DesktopChatProps) {
   let sessionEditorHeight: number | undefined;
   let assistantEditorHeight: number | undefined;
 
-  const speech = createNativeSpeech({
-    current: () => !remote && current() && chat.active(),
+  const speechScopeKey = () =>
+    JSON.stringify([app.connection()?.id, props.target.kind, props.target.directory, props.target.id]);
+  const revealPlayingMessage = (id: string) => {
+    desktopOpenMainTab('chat');
+    if (props.target.kind === 'session') {
+      desktopOpenSession(props.target);
+    }
+    const all = untracked(rawMessages);
+    const rawIdx = all.findIndex(m => m.id === id);
+    if (rawIdx >= 0 && all.length - rawIdx > untracked(visibleTailCount)) {
+      visibleTailCount.set(all.length - rawIdx + 8);
+    }
+    const row = coldOpeningRows().find(entry => entry.messages.some(message => message.id === id));
+    const idx = row ? historyList.indexOf(row.key) : historyList.keys().findIndex(k => k.includes(id));
+    if (idx !== undefined && idx >= 0) {
+      scroll.following.set(false);
+      ui.listRef()?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.5 });
+    }
+  };
+  const speech = bindGlobalSpeechSurface({
+    current: () => !remote && current(),
+    scopeKey: speechScopeKey,
     operation: lane.lane,
+    title: () => (props.target.kind === 'session' ? chat.title().trim() || 'Yuri' : props.target.id || 'Yuri'),
+    subtitle: () => 'Yuri',
+    onReveal: revealPlayingMessage,
     onError: key => {
       if (key === 'chat.messageBody.tts.notConfigured') {
         showActionToast(t(key), 'error', {
@@ -1651,6 +1679,15 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     },
   });
+
+  if (!props.miniChat) {
+    const desktopAnchor = claimDesktopComposerAnchor(effectiveWindowId);
+    effect(() => {
+      const active = viewActive() && chat.active();
+      desktopAnchor.update(ui.composerHeight(), workStatusReserve(), active);
+    });
+    cleanup(() => desktopAnchor.release());
+  }
 
   const speechFollow = createNativeSpeechFollow({
     speech,
@@ -5055,7 +5092,7 @@ export function DesktopChat(props: DesktopChatProps) {
         <View
           style={{
             position: 'absolute',
-            bottom: ui.composerHeight() + 12,
+            bottom: ui.composerHeight() + (getGlobalSpeech().visible() ? 66 : 12),
             left: 0,
             right: workStatusReserve(),
             flexDirection: 'row',

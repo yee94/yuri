@@ -19,6 +19,8 @@ import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
 import { observeAndroidGlassMotion } from './glass-surface';
+import { updateMobileTabBarHeight } from './global-speech';
+import { NativeMobileTtsMediaPlayer } from './tts-media-player';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
 import { createNativeGuiAppsSource } from './gui-apps-native';
 import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
@@ -130,7 +132,7 @@ function Home(props: { guiApps?: GuiAppsController }) {
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
-  const tabBar = () => <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
+  const tabBar = () => <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
     avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
     trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
     items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />;
@@ -385,6 +387,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     <If when={!!guiApps}><GuiAppsSheet apps={guiApps!} /></If>
     <If when={platform.os === 'android'}><AndroidGuiPreviewSheet /></If>
     <NavStack state={nav} class="flex-1">{createRouteRenderer(nav, routes)}</NavStack>
+    <NativeMobileTtsMediaPlayer />
     <If when={!!scanConnecting()}><Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}><StartupConnectionSplash connecting surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }} /></Overlay></If>
     <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
     <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory, s.path, s.staged])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>

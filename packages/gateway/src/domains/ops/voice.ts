@@ -18,11 +18,44 @@ import { createDictationWsHandler } from './dictation-ws.ts';
 
 const execFileAsync = promisify(execFile);
 const VOLCENGINE = 'https://openspeech.bytedance.com';
+const VOLCENGINE_TTS_WS_ENDPOINT = 'wss://openspeech.bytedance.com/api/v3/tts/bidirection';
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
+const LEGACY_VOICE_PROVIDERS = new Set(['browser', 'local', 'say', 'openai', 'openai-compatible']);
+export const ONLINE_TTS_PROVIDERS = ['volcengine'] as const;
+export type OnlineTtsProvider = (typeof ONLINE_TTS_PROVIDERS)[number];
+
+export interface TtsDirectStreamTicket {
+  readonly transport: 'volcengine-direct';
+  readonly provider: OnlineTtsProvider;
+  readonly endpoint: string;
+  readonly token: string;
+  readonly appId: string;
+  readonly expiresAt: number;
+  readonly resourceId: string;
+  readonly voice: string;
+  /** Baseline synthesis rate sent to the provider (always 1.0; client performs pitch-preserving time-stretch). */
+  readonly speed: number;
+  /** Persisted user playback rate applied locally by the client audio engine. */
+  readonly playbackRate: number;
+  readonly pitch: number;
+  readonly volume: number;
+  readonly audioFormat: {
+    readonly codec: 'pcm16le';
+    readonly sampleRate: 24000;
+    readonly channels: 1;
+  };
+}
+
+interface TtsDirectTicketProvider {
+  readonly id: OnlineTtsProvider;
+  readonly name: string;
+  readonly isConfigured: (saved: SpeechSettings) => boolean;
+  readonly mintTicket: (saved: SpeechSettings, signal: AbortSignal) => Promise<TtsDirectStreamTicket>;
+}
 
 const defaults = {
   apiKey: '', voice: 'zh_female_vv_uranus_bigtts', resourceId: 'seed-tts-2.0', asrResourceId: 'volc.seedasr.sauc.duration',
-  asrContext: '', showMessageTTSButtons: false, voiceProvider: 'browser', speechRate: 1, speechPitch: 1, speechVolume: 1,
+  asrContext: '', showMessageTTSButtons: false, voiceProvider: 'volcengine', speechRate: 1, speechPitch: 1, speechVolume: 1,
   ttsInputMode: 'final', sayVoice: 'Samantha', localTtsVoiceId: 0, browserVoice: '', openaiVoice: 'nova', openaiApiKey: '',
   openaiCompatibleUrl: '', openaiCompatibleApiKey: '', openaiCompatibleVoice: 'af_sky', openaiCompatibleTtsModel: 'kokoro',
   dictationEnabled: false, sttProvider: 'local', sttServerUrl: 'http://localhost:8001/v1', sttApiKey: '',
@@ -41,6 +74,10 @@ const ranges: Record<string, [number, number]> = {
   summarizeCharacterThreshold: [50, 2000], summarizeMaxLength: [50, 2000],
 };
 const requiredStrings = new Set(['voice', 'resourceId', 'asrResourceId']);
+
+function normalizeVoiceProvider(provider: string): OnlineTtsProvider {
+  return LEGACY_VOICE_PROVIDERS.has(provider) ? 'volcengine' : 'volcengine';
+}
 
 function normalizePatch(value: unknown): Partial<SpeechSettings> {
   const invalid = () => new TypeError('Invalid speech settings');
@@ -61,7 +98,12 @@ function normalizePatch(value: unknown): Partial<SpeechSettings> {
     }
     const range = ranges[field];
     if (range && !((input as number) >= range[0] && (input as number) <= range[1])) throw invalid();
-    patch[field] = typeof input === 'string' ? input.trim() : input;
+    patch[field] =
+      field === 'voiceProvider'
+        ? normalizeVoiceProvider((input as string).trim())
+        : typeof input === 'string'
+          ? input.trim()
+          : input;
   }
   return patch as Partial<SpeechSettings>;
 }
@@ -236,8 +278,16 @@ export function createVoiceService(deps: VoiceDeps) {
   async function publicSettingsView() {
     const saved = settings.read();
     const sttProviders = await buildSttProviders(saved);
+    const ttsProviders = Object.values(directTtsProviders).map((provider) => ({
+      id: provider.id,
+      name: provider.name,
+      streaming: true,
+      available: true,
+      configured: provider.isConfigured(saved),
+    }));
     return {
       ...settings.publicView(),
+      ttsProviders,
       sttProviders,
       sttPluginRevision: asrPlugins.getRevision(),
     };
@@ -386,32 +436,76 @@ export function createVoiceService(deps: VoiceDeps) {
     return json({ transcript: ((await response.json()) as { text?: string }).text ?? '' });
   }
 
+  async function mintVolcengineSts(apiKey: string, signal: AbortSignal): Promise<{ token: string; appId: string; expiresAt: number }> {
+    const response = await deps.fetchImpl(`${VOLCENGINE}/api/v1/sts/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Api-Key': apiKey },
+      body: JSON.stringify({ duration: 300 }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+    });
+    if (!response.ok) throw new Error('exchange failed');
+    const token = ((await response.json()) as { jwt_token?: string }).jwt_token ?? '';
+    const { aud, exp } = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'));
+    const now = Math.floor(Date.now() / 1000);
+    if (!Array.isArray(aud) || aud.length !== 1 || !Number.isInteger(exp) || exp <= now + 10 || exp > now + 360) throw new Error('invalid ticket');
+    return { token, appId: aud[0], expiresAt: exp * 1000 };
+  }
+
+  // Extensible registry of online direct-stream TTS providers.
+  // Each provider exchanges host credentials for a short-lived client ticket; audio streams directly to the client.
+  const directTtsProviders: Record<OnlineTtsProvider, TtsDirectTicketProvider> = {
+    volcengine: {
+      id: 'volcengine',
+      name: 'Volcengine',
+      isConfigured: (saved) => Boolean(saved.apiKey),
+      mintTicket: async (saved, signal) => {
+        if (!saved.apiKey) throw fail(400, 'validation_error', 'Volcengine speech API Key is required');
+        try {
+          const sts = await mintVolcengineSts(saved.apiKey, signal);
+          return {
+            transport: 'volcengine-direct',
+            provider: 'volcengine',
+            endpoint: VOLCENGINE_TTS_WS_ENDPOINT,
+            token: sts.token,
+            appId: sts.appId,
+            expiresAt: sts.expiresAt,
+            resourceId: saved.resourceId,
+            voice: saved.voice,
+            speed: 1,
+            playbackRate: saved.speechRate,
+            pitch: 1,
+            volume: 1,
+            audioFormat: { codec: 'pcm16le', sampleRate: 24000, channels: 1 },
+          };
+        } catch (error) {
+          if (error && typeof error === 'object' && 'status' in error) throw error;
+          throw fail(502, 'speech_session_failed', 'Unable to create speech session');
+        }
+      },
+    },
+  };
+
   async function session(kind: unknown, signal: AbortSignal): Promise<Response> {
     if (kind !== 'asr' && kind !== 'tts') throw fail(400, 'validation_error', 'Invalid speech session kind');
     const saved = settings.read();
-    if ((kind === 'tts' ? saved.voiceProvider : saved.sttProvider) !== 'volcengine') return json({ transport: 'host' }, 200, noStore);
+    if (kind === 'tts') {
+      const providerId = normalizeVoiceProvider(saved.voiceProvider);
+      const provider = directTtsProviders[providerId];
+      if (!provider) throw fail(400, 'validation_error', 'Unsupported TTS provider');
+      const ticket = await provider.mintTicket(saved, signal);
+      return json(ticket, 200, noStore);
+    }
+    if (saved.sttProvider !== 'volcengine') return json({ transport: 'host' }, 200, noStore);
     if (!saved.apiKey) throw fail(400, 'validation_error', 'Volcengine speech API Key is required');
     try {
-      const response = await deps.fetchImpl(`${VOLCENGINE}/api/v1/sts/token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Api-Key': saved.apiKey },
-        body: JSON.stringify({ duration: 300 }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-      });
-      if (!response.ok) throw new Error('exchange failed');
-      const token = ((await response.json()) as { jwt_token?: string }).jwt_token ?? '';
-      const { aud, exp } = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'));
-      const now = Math.floor(Date.now() / 1000);
-      if (!Array.isArray(aud) || aud.length !== 1 || !Number.isInteger(exp) || exp <= now + 10 || exp > now + 360) throw new Error('invalid ticket');
+      const sts = await mintVolcengineSts(saved.apiKey, signal);
       return json({
         transport: 'volcengine-direct',
-        token,
-        appId: aud[0],
-        expiresAt: exp * 1000,
-        resourceId: kind === 'tts' ? saved.resourceId : saved.asrResourceId,
-        ...(kind === 'tts'
-          ? { voice: saved.voice, speed: saved.speechRate, pitch: saved.speechPitch, volume: saved.speechVolume }
-          : { asrContext: saved.asrContext }),
+        token: sts.token,
+        appId: sts.appId,
+        expiresAt: sts.expiresAt,
+        resourceId: saved.asrResourceId,
+        asrContext: saved.asrContext,
       }, 200, noStore);
     } catch {
       throw fail(502, 'speech_session_failed', 'Unable to create speech session');
@@ -603,11 +697,9 @@ export function createVoiceService(deps: VoiceDeps) {
     router.post('/api/voice/session', route(async (ctx) => session((await body(ctx)).kind, ctx.request.signal)));
     router.get('/api/tts/status', route(() => {
       const saved = settings.read();
-      const available =
-        saved.voiceProvider === 'volcengine' ? Boolean(saved.apiKey)
-          : saved.voiceProvider === 'openai-compatible' ? Boolean(saved.openaiCompatibleUrl)
-            : saved.voiceProvider === 'openai' && Boolean(saved.openaiApiKey || deps.env.OPENAI_API_KEY);
-      return json({ available, voices: ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse', 'marin', 'cedar'] });
+      const provider = directTtsProviders[normalizeVoiceProvider(saved.voiceProvider)];
+      const available = Boolean(provider?.isConfigured(saved));
+      return json({ available, provider: provider?.id ?? 'volcengine', voices: [] });
     }));
     router.post('/api/tts/speak', route(async (ctx) => speak(text((await body(ctx)).text), ctx.request.signal)));
     router.get('/api/tts/say/status', route(async () => {

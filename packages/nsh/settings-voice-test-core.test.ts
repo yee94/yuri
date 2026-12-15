@@ -5,7 +5,7 @@ import { createVoiceTestHost, deferred } from './tests/settings-voice-test-host'
 
 const flush = async () => { for (let index = 0; index < 100; index++) await Promise.resolve(); };
 function setup(overrides: Partial<SpeechSettings> = {}) {
-  const host = createVoiceTestHost(overrides);
+  const host = createVoiceTestHost({ configured: true, ...overrides });
   let current = true, dirty = false, revision = 1;
   const confirm = vi.fn(async () => ({ settings: { ...host.settings }, draftRevision: revision }));
   const changed = vi.fn();
@@ -41,8 +41,7 @@ test('a stale read-back receipt cannot bypass a concurrent edit even when config
 
 describe('settings playback uses the one native bridge, independently from Chat visibility/mode', () => {
   test.each([
-    ['browser', null], ['local', '/api/dictation/tts/speak'], ['say', '/api/tts/say/speak'],
-    ['openai', '/api/tts/speak'], ['openai-compatible', '/api/tts/speak'], ['volcengine', '/api/tts/speak'],
+    ['volcengine', '/api/tts/speak'],
   ] as const)('preserves the configured %s provider and exact route', async (voiceProvider, route) => {
     const h = setup({ voiceProvider, configured: true, showMessageTTSButtons: false, ttsInputMode: 'summarized', openaiCompatibleUrl: 'https://synthetic.example.invalid/v1' });
     const playing = h.controller.preview(); await flush();

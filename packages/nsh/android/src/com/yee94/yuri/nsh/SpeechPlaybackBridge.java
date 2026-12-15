@@ -10,6 +10,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -18,27 +19,24 @@ import android.speech.tts.UtteranceProgressListener;
 import com.longbridge.nsh.NshHostReply;
 import com.longbridge.nsh.NshView;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -58,7 +56,99 @@ public final class SpeechPlaybackBridge {
         HostLease.RawResponse postText(String path, String text) throws Exception;
     }
 
+    /**
+     * RuntimeBridge lease extension allowing active TTS media playback to survive
+     * foreground/background transitions while still retiring on real Host changes.
+     */
+    interface BackgroundSpeechLease {
+        boolean isSpeechHostCurrent();
+        void onSpeechHostRetired(Runnable cleanup);
+    }
+
+    /** Callbacks delivered from YuriMediaPlaybackService (MediaSession, notification, audio focus). */
+    interface MediaServiceHost {
+        void onMediaPause();
+        void onMediaResume();
+        void onMediaStop();
+        void onMediaSeekBy(double deltaSeconds);
+        void onMediaSeekTo(double positionSeconds);
+        void onMediaDuck(boolean ducked);
+    }
+
+    /** Immutable playback snapshot pushed to YuriMediaPlaybackService. */
+    static final class MediaSnapshot {
+        final boolean active;
+        final boolean streaming;
+        final String status;
+        final String title;
+        final String subtitle;
+        final double position;
+        final double buffered;
+        final Double duration;
+        final double rate;
+
+        MediaSnapshot(boolean active, boolean streaming, String status, String title, String subtitle,
+                double position, double buffered, Double duration, double rate) {
+            this.active = active;
+            this.streaming = streaming;
+            this.status = status;
+            this.title = title;
+            this.subtitle = subtitle;
+            this.position = position;
+            this.buffered = buffered;
+            this.duration = duration;
+            this.rate = rate;
+        }
+    }
+
+    /** Thin client boundary to YuriMediaPlaybackService so JVM unit tests stay decoupled from Service. */
+    interface MediaServiceClient {
+        void setHost(MediaServiceHost host);
+        void update(Context context, MediaSnapshot snapshot);
+        void stop(Context context);
+    }
+
+    private static final AtomicInteger FOREGROUND_INVALIDATION_DEPTH = new AtomicInteger();
+    private static volatile MediaServiceClient cachedMediaService;
+    private static volatile boolean mediaServiceLookedUp;
+
+    static void beginForegroundInvalidation() {
+        FOREGROUND_INVALIDATION_DEPTH.incrementAndGet();
+    }
+
+    static void endForegroundInvalidation() {
+        FOREGROUND_INVALIDATION_DEPTH.updateAndGet(value -> Math.max(0, value - 1));
+    }
+
+    static void clearForegroundInvalidation() {
+        FOREGROUND_INVALIDATION_DEPTH.set(0);
+    }
+
+    private static MediaServiceClient mediaService() {
+        if (mediaServiceLookedUp) return cachedMediaService;
+        mediaServiceLookedUp = true;
+        try {
+            Class<?> serviceClass = Class.forName("com.yee94.yuri.nsh.YuriMediaPlaybackService");
+            Object instance = serviceClass.getDeclaredMethod("client").invoke(null);
+            if (instance instanceof MediaServiceClient client) {
+                cachedMediaService = client;
+            }
+        } catch (Throwable ignored) {
+            // Standalone JVM unit tests omit Android Service classes.
+        }
+        return cachedMediaService;
+    }
+
     private static final long PLAYBACK_TIMEOUT_MILLIS = 180_000;
+    private static final long TICKET_RENEW_WINDOW_MS = 45_000L;
+    private static final long[] NODE_RETRY_BACKOFF_MS = { 500L, 1500L, 3000L, 5000L, 8000L };
+    private static final int MAX_TOTAL_NODE_ATTEMPTS = 12;
+    private static final int MAX_NODES = 200;
+    private static final int MAX_NODE_CHARS = 4_000;
+    private static final int MAX_TOTAL_CHARS = 50_000;
+    private static final int STARTUP_PREBUFFER_BYTES = 19_200; // 400 ms at 24 kHz mono PCM16LE
+    private static final int WRITE_CHUNK_BYTES = 2_400;        // 50 ms at 24 kHz mono PCM16LE
+    private static final int PREFETCH_FRONTIER_BYTES = 8 * VolcengineTTS.BYTES_PER_SECOND;
 
     /** Data-only allowlist, ported from NativeSpeechSettings. */
     static final class Settings {
@@ -122,6 +212,45 @@ public final class SpeechPlaybackBridge {
             value.put("visible", visible);
             return value;
         }
+
+        /** Normalized prepare reply including persisted playback rate (0.5..2.0). */
+        Map<String, Object> prepareValue() {
+            Map<String, Object> value = new LinkedHashMap<>();
+            value.put("provider", normalizeProvider(provider));
+            value.put("mode", mode);
+            value.put("visible", visible);
+            value.put("rate", rate);
+            return value;
+        }
+
+        static String normalizeProvider(String provider) {
+            return "volcengine";
+        }
+
+        static Settings parseForPrepare(Map<String, Object> value) throws SpeechFailure {
+            if (value == null) throw SpeechFailure.of("invalid");
+            Object rawProvider = value.get("voiceProvider");
+            String provider = (rawProvider instanceof String && !((String) rawProvider).trim().isEmpty())
+                    ? normalizeProvider(((String) rawProvider).trim()) : "volcengine";
+            Object mode = value.get("ttsInputMode");
+            String resolvedMode = (mode instanceof String && MODES.contains(mode)) ? (String) mode : "final";
+            Object rawVisible = value.get("showMessageTTSButtons");
+            if (!(rawVisible instanceof Boolean)) throw SpeechFailure.of("invalid");
+            double rate = optionalNumber(value, "speechRate", 0.5, 2.0, 1.0);
+            double pitch = optionalNumber(value, "speechPitch", 0.5, 2.0, 1.0);
+            double volume = optionalNumber(value, "speechVolume", 0.0, 1.0, 1.0);
+            Object voice = value.get("browserVoice");
+            String resolvedVoice = voice instanceof String ? (String) voice : "";
+            return new Settings(provider, resolvedMode, (Boolean) rawVisible, rate, pitch, volume, resolvedVoice);
+        }
+
+        private static double optionalNumber(Map<String, Object> value, String key, double minimum, double maximum, double fallback) {
+            Object raw = value.get(key);
+            if (!(raw instanceof Number) || raw instanceof Boolean) return fallback;
+            double parsed = ((Number) raw).doubleValue();
+            if (Double.isNaN(parsed) || Double.isInfinite(parsed)) return fallback;
+            return Math.max(minimum, Math.min(maximum, parsed));
+        }
     }
 
     /** Ported from NativeSpeechSegment. */
@@ -129,11 +258,13 @@ public final class SpeechPlaybackBridge {
         final String text;
         final int revision;
         final String source;
+        final HostLease.Scope expectedHost;
 
-        private Segment(String text, int revision, String source) {
+        private Segment(String text, int revision, String source, HostLease.Scope expectedHost) {
             this.text = text;
             this.revision = revision;
             this.source = source;
+            this.expectedHost = expectedHost;
         }
 
         static Segment parse(Object input, String owner, int revision) throws SpeechFailure {
@@ -143,7 +274,9 @@ public final class SpeechPlaybackBridge {
         static Segment parse(Object input, String owner, int revision, String provider) throws SpeechFailure {
             if (!(input instanceof Map)) throw SpeechFailure.of("invalid");
             Map<?, ?> value = (Map<?, ?>) input;
-            if (!Set.of("owner", "revision", "text", "source").containsAll(value.keySet())) throw SpeechFailure.of("invalid");
+            if (!Set.of("owner", "revision", "text", "source", "expectedHost").containsAll(value.keySet())) {
+                throw SpeechFailure.of("invalid");
+            }
             if (!owner.equals(value.get("owner")) || owner.isEmpty()) throw SpeechFailure.of("invalid");
             Long next = TerminalProtocol.integer(value.get("revision"));
             if (next == null || next <= revision) throw SpeechFailure.of("invalid");
@@ -156,7 +289,8 @@ public final class SpeechPlaybackBridge {
             if (!(source instanceof String) || !Set.of("manual", "auto-read", "settings-preview").contains(source)) {
                 throw SpeechFailure.of("invalid");
             }
-            return new Segment((String) text, next.intValue(), (String) source);
+            HostLease.Scope expectedHost = parseExpectedHost(value.get("expectedHost"));
+            return new Segment((String) text, next.intValue(), (String) source, expectedHost);
         }
 
         void validatePlayback(boolean visible, boolean current, boolean foreground) throws SpeechFailure {
@@ -164,6 +298,91 @@ public final class SpeechPlaybackBridge {
                 throw SpeechFailure.of("invalid");
             }
         }
+    }
+
+    /** Validated multi-node speech.play request. */
+    static final class PlayRequest {
+        final int revision;
+        final List<String> nodes;
+        final double rate;
+        final String source;
+        final String title;
+        final String subtitle;
+        final String messageID;
+        final HostLease.Scope expectedHost;
+
+        private PlayRequest(int revision, List<String> nodes, double rate, String source,
+                String title, String subtitle, String messageID, HostLease.Scope expectedHost) {
+            this.revision = revision;
+            this.nodes = nodes;
+            this.rate = rate;
+            this.source = source;
+            this.title = title;
+            this.subtitle = subtitle;
+            this.messageID = messageID;
+            this.expectedHost = expectedHost;
+        }
+
+        static PlayRequest parse(Object input, String owner, int revision, double defaultRate) throws SpeechFailure {
+            if (!(input instanceof Map)) throw SpeechFailure.of("invalid");
+            Map<?, ?> value = (Map<?, ?>) input;
+            if (!Set.of("owner", "revision", "nodes", "rate", "source", "title", "subtitle", "messageID", "expectedHost")
+                    .containsAll(value.keySet())) {
+                throw SpeechFailure.of("invalid");
+            }
+            if (!owner.equals(value.get("owner")) || owner.isEmpty()) throw SpeechFailure.of("invalid");
+            Long next = TerminalProtocol.integer(value.get("revision"));
+            if (next == null || next <= revision) throw SpeechFailure.of("invalid");
+            Object rawNodes = value.get("nodes");
+            if (!(rawNodes instanceof List<?> list) || list.isEmpty() || list.size() > MAX_NODES) {
+                throw SpeechFailure.of("invalid");
+            }
+            List<String> nodes = new ArrayList<>(list.size());
+            int totalChars = 0;
+            for (Object item : list) {
+                if (!(item instanceof String text)) throw SpeechFailure.of("invalid");
+                if (text.trim().isEmpty() || text.length() > MAX_NODE_CHARS) throw SpeechFailure.of("invalid");
+                totalChars += text.length();
+                if (totalChars > MAX_TOTAL_CHARS) throw SpeechFailure.of("invalid");
+                nodes.add(text);
+            }
+            double rate = defaultRate;
+            if (value.containsKey("rate") && value.get("rate") != null) {
+                Object rawRate = value.get("rate");
+                if (!(rawRate instanceof Number) || rawRate instanceof Boolean) throw SpeechFailure.of("invalid");
+                rate = ((Number) rawRate).doubleValue();
+                if (Double.isNaN(rate) || Double.isInfinite(rate) || rate < 0.5 || rate > 2.0) {
+                    throw SpeechFailure.of("invalid");
+                }
+            }
+            Object rawSource = value.containsKey("source") && value.get("source") != null ? value.get("source") : "manual";
+            if (!(rawSource instanceof String) || !Set.of("manual", "auto-read", "settings-preview").contains(rawSource)) {
+                throw SpeechFailure.of("invalid");
+            }
+            String title = optionalString(value.get("title"));
+            String subtitle = optionalString(value.get("subtitle"));
+            String messageID = optionalString(value.get("messageID"));
+            HostLease.Scope expectedHost = parseExpectedHost(value.get("expectedHost"));
+            return new PlayRequest(next.intValue(), nodes, rate, (String) rawSource, title, subtitle, messageID, expectedHost);
+        }
+
+        private static String optionalString(Object value) throws SpeechFailure {
+            if (value == null) return "";
+            if (!(value instanceof String)) throw SpeechFailure.of("invalid");
+            return (String) value;
+        }
+    }
+
+    private static HostLease.Scope parseExpectedHost(Object value) throws SpeechFailure {
+        if (value == null) return null;
+        if (!(value instanceof Map<?, ?> map)) throw SpeechFailure.of("invalid");
+        Object hostID = map.get("hostID");
+        Object lease = map.get("lease");
+        if (!(hostID instanceof String) || ((String) hostID).isEmpty()
+                || !(lease instanceof String) || ((String) lease).isEmpty()) {
+            throw SpeechFailure.of("invalid");
+        }
+        return new HostLease.Scope((String) hostID, (String) lease);
     }
 
     /** Ported from NativeSpeechAwakeRequest: the awake flag stays explicitly unsupported. */
@@ -243,22 +462,58 @@ public final class SpeechPlaybackBridge {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
     private final AtomicInteger utterances = new AtomicInteger();
+    private final VolcengineTTS.TtsStreamProvider ttsProvider = new VolcengineTTS.VolcengineTtsStreamProvider();
     private Settings settings;
     private String owner = "";
     private int revision;
     private int awakeRevision;
     private long preparing;
+    private double currentRate = 1.0;
     private volatile boolean foreground = true;
     private volatile boolean destroyed;
     private TextToSpeech tts;
     private MediaPlayer player;
-    private AudioTrack track;
     private File temporary;
     private CountDownLatch completion;
     private SpeechFailure completionFailure;
     private HostLease transportLease;
-    private VolcengineTTS synthesis;
+    private MediaPlaybackSession activeSession;
     private BroadcastReceiver noisy;
+    private final MediaServiceHost serviceHost = new MediaServiceHost() {
+        @Override public void onMediaPause() {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.pause();
+        }
+
+        @Override public void onMediaResume() {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.resume();
+        }
+
+        @Override public void onMediaStop() {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) {
+                session.stop(true);
+            } else {
+                stopMediaService();
+            }
+        }
+
+        @Override public void onMediaSeekBy(double deltaSeconds) {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.seek(null, deltaSeconds);
+        }
+
+        @Override public void onMediaSeekTo(double positionSeconds) {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.seek(positionSeconds, null);
+        }
+
+        @Override public void onMediaDuck(boolean ducked) {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.setDucked(ducked);
+        }
+    };
 
     public SpeechPlaybackBridge(Activity activity, HostLeaseProvider leases, NshView view) {
         this.activity = activity;
@@ -276,6 +531,8 @@ public final class SpeechPlaybackBridge {
     }
 
     public void install() {
+        MediaServiceClient client = mediaService();
+        if (client != null) client.setHost(serviceHost);
         view.handle("speech.voices", (data, reply) -> dispatch(() -> SpeechVoiceCatalogPolicy.read(data, leases,
                 () -> foreground, () -> {
                     TextToSpeech engine = ensureTts();
@@ -287,20 +544,26 @@ public final class SpeechPlaybackBridge {
                     return voices;
                 }), reply));
         view.handle("speech.prepare", (data, reply) -> dispatch(() -> prepare(data), reply));
+        view.handle("speech.play", (data, reply) -> dispatch(() -> {
+            playNodes(data);
+            return null;
+        }, reply));
         view.handle("speech.segment", (data, reply) -> dispatch(() -> {
             segment(data);
             return null;
         }, reply));
+        view.handle("speech.pause", (data, reply) -> dispatch(() -> {
+            pauseCommand(data);
+            return null;
+        }, reply));
+        view.handle("speech.resume", (data, reply) -> dispatch(() -> {
+            resumeCommand(data);
+            return null;
+        }, reply));
+        view.handle("speech.seek", (data, reply) -> dispatch(() -> seekCommand(data), reply));
+        view.handle("speech.setRate", (data, reply) -> dispatch(() -> setRateCommand(data), reply));
         view.handle("speech.stop", (data, reply) -> dispatch(() -> {
-            if (!(data instanceof Map)) return null;
-            Map<?, ?> value = (Map<?, ?>) data;
-            if (!value.keySet().equals(Set.of("owner", "revision"))) return null;
-            Long next = TerminalProtocol.integer(value.get("revision"));
-            synchronized (lock) {
-                if (!owner.equals(value.get("owner")) || next == null || next < revision) return null;
-                revision = next.intValue();
-            }
-            stop();
+            stopCommand(data);
             return null;
         }, reply));
         view.handle("speech.release", (data, reply) -> dispatch(() -> {
@@ -309,7 +572,7 @@ public final class SpeechPlaybackBridge {
             synchronized (lock) {
                 current = owner;
             }
-            if (!current.isEmpty() && current.equals(value)) invalidate();
+            if (!current.isEmpty() && current.equals(value)) forceInvalidate();
             return null;
         }, reply));
         view.handle("speech.awake", (data, reply) -> dispatch(() -> {
@@ -338,13 +601,35 @@ public final class SpeechPlaybackBridge {
         observeRouteLoss();
     }
 
-    /** onResume/onPause: hidden or backgrounded speech never keeps playing. */
+    /** onResume/onPause: active media playback continues in background and lock screen. */
     public void setForeground(boolean active) {
         foreground = active;
-        if (!active) invalidate();
+        if (active) {
+            MediaPlaybackSession session = currentMediaSession();
+            if (session != null) session.emitCurrentState();
+        }
     }
 
     public void invalidate() {
+        if (shouldPreserveBackgroundMedia()) return;
+        forceInvalidate();
+    }
+
+    private boolean shouldPreserveBackgroundMedia() {
+        if (destroyed) return false;
+        if (Looper.myLooper() != Looper.getMainLooper() || FOREGROUND_INVALIDATION_DEPTH.get() <= 0) {
+            return false;
+        }
+        MediaPlaybackSession session;
+        HostLease lease;
+        synchronized (lock) {
+            session = activeSession;
+            lease = transportLease;
+        }
+        return session != null && !session.isStopped() && isSpeechHostCurrent(lease);
+    }
+
+    private void forceInvalidate() {
         String previous;
         synchronized (lock) {
             previous = owner;
@@ -366,7 +651,13 @@ public final class SpeechPlaybackBridge {
     /** Called from bridge shutdown. */
     public void release() {
         destroyed = true;
-        invalidate();
+        clearForegroundInvalidation();
+        forceInvalidate();
+        MediaServiceClient client = mediaService();
+        if (client != null) {
+            client.setHost(null);
+            client.stop(activity);
+        }
         BroadcastReceiver receiver = noisy;
         noisy = null;
         if (receiver != null) {
@@ -382,23 +673,48 @@ public final class SpeechPlaybackBridge {
         io.shutdownNow();
     }
 
+    private MediaPlaybackSession currentMediaSession() {
+        synchronized (lock) {
+            return activeSession;
+        }
+    }
+
+    private static boolean isSpeechHostCurrent(HostLease lease) {
+        if (lease == null) return false;
+        if (lease instanceof BackgroundSpeechLease bg) return bg.isSpeechHostCurrent();
+        return lease.isCurrent();
+    }
+
+    private void stopMediaService() {
+        MediaServiceClient client = mediaService();
+        if (client != null) client.stop(activity);
+    }
+
+    private void updateMediaService(MediaSnapshot snapshot) {
+        MediaServiceClient client = mediaService();
+        if (client != null) client.update(activity, snapshot);
+    }
+
     private Map<String, Object> prepare(Object data) throws SpeechFailure {
         if (!(data instanceof Map)) throw SpeechFailure.of("invalid");
         Map<?, ?> value = (Map<?, ?>) data;
-        if (!value.keySet().equals(Set.of("owner"))) throw SpeechFailure.of("invalid");
+        if (!Set.of("owner", "expectedHost").containsAll(value.keySet()) || !value.containsKey("owner")) {
+            throw SpeechFailure.of("invalid");
+        }
         Object ownerValue = value.get("owner");
         if (!(ownerValue instanceof String) || ((String) ownerValue).isEmpty()
                 || TerminalCatalogStore.utf8((String) ownerValue) > 128) {
             throw SpeechFailure.of("invalid");
         }
-        invalidate();
+        HostLease.Scope expectedHost = parseExpectedHost(value.get("expectedHost"));
+        forceInvalidate();
         long ticket;
         synchronized (lock) {
             ticket = ++preparing;
         }
         HostLease captured;
         try {
-            captured = leases.capture(null);
+            captured = leases.capture(expectedHost);
         } catch (Exception error) {
             throw SpeechFailure.of("unavailable");
         }
@@ -413,28 +729,69 @@ public final class SpeechPlaybackBridge {
             synchronized (lock) {
                 stale = preparing != ticket;
             }
-            if (stale || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");
+            if (stale || !isSpeechHostCurrent(captured)) throw SpeechFailure.of("cancelled");
             throw SpeechFailure.of("unavailable");
         }
         boolean current;
         synchronized (lock) {
             current = preparing == ticket;
         }
-        if (!current || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");
+        if (!current || !isSpeechHostCurrent(captured)) throw SpeechFailure.of("cancelled");
         if (response.status < 200 || response.status >= 300) throw SpeechFailure.of("unavailable");
-        Settings parsed = Settings.parse(TerminalTransport.map(response.body));
+        Settings parsed = Settings.parseForPrepare(TerminalTransport.map(response.body));
         synchronized (lock) {
             this.owner = (String) ownerValue;
             this.transportLease = captured;
             this.settings = parsed;
+            this.currentRate = parsed.rate;
             this.preparing = 0;
         }
-        captured.onRetire(() -> {
-            VolcengineTTS operation;
-            synchronized (lock) { operation = transportLease == captured ? synthesis : null; }
-            if (operation != null) operation.cancel();
-        });
-        return parsed.publicValue();
+        if (captured instanceof BackgroundSpeechLease bg) {
+            bg.onSpeechHostRetired(() -> {
+                boolean same;
+                synchronized (lock) { same = transportLease == captured; }
+                if (same) forceInvalidate();
+            });
+        } else {
+            captured.onRetire(() -> {
+                MediaPlaybackSession session;
+                synchronized (lock) { session = transportLease == captured ? activeSession : null; }
+                if (session != null) session.stop(false);
+            });
+        }
+        return parsed.prepareValue();
+    }
+
+    private void playNodes(Object data) throws SpeechFailure {
+        String capturedOwner;
+        int currentRevision;
+        Settings currentSettings;
+        HostLease transport;
+        double defaultRate;
+        synchronized (lock) {
+            capturedOwner = owner;
+            currentRevision = revision;
+            currentSettings = settings;
+            transport = transportLease;
+            defaultRate = currentRate;
+        }
+        if (currentSettings == null || transport == null) throw SpeechFailure.of("invalid");
+        PlayRequest request = PlayRequest.parse(data, capturedOwner, currentRevision, defaultRate);
+        if (request.expectedHost != null && !request.expectedHost.equals(transport.scope())) {
+            throw SpeechFailure.of("cancelled");
+        }
+        if (!(currentSettings.visible || "auto-read".equals(request.source) || "settings-preview".equals(request.source))) {
+            throw SpeechFailure.of("invalid");
+        }
+        if (!isSpeechHostCurrent(transport)) throw SpeechFailure.of("cancelled");
+        stopForSupersede();
+        synchronized (lock) {
+            if (!owner.equals(capturedOwner)) throw SpeechFailure.of("cancelled");
+            revision = request.revision;
+            currentRate = request.rate;
+        }
+        runMediaSession(capturedOwner, request.revision, request.nodes, request.rate,
+                currentSettings.volume, request.title, request.subtitle, transport, false);
     }
 
     private void segment(Object data) throws SpeechFailure {
@@ -442,27 +799,41 @@ public final class SpeechPlaybackBridge {
         int currentRevision;
         Settings currentSettings;
         HostLease transport;
+        double defaultRate;
         synchronized (lock) {
             capturedOwner = owner;
             currentRevision = revision;
             currentSettings = settings;
             transport = transportLease;
+            defaultRate = currentRate;
         }
         if (currentSettings == null || transport == null) throw SpeechFailure.of("invalid");
         Segment segment = Segment.parse(data, capturedOwner, currentRevision, currentSettings.provider);
-        segment.validatePlayback(currentSettings.visible, transport.isCurrent(), foreground);
-        stop();
+        if (segment.expectedHost != null && !segment.expectedHost.equals(transport.scope())) {
+            throw SpeechFailure.of("cancelled");
+        }
+        if (!(currentSettings.visible || "auto-read".equals(segment.source) || "settings-preview".equals(segment.source))) {
+            throw SpeechFailure.of("invalid");
+        }
+        if (!isSpeechHostCurrent(transport)) throw SpeechFailure.of("cancelled");
+        stopForSupersede();
         synchronized (lock) {
+            if (!owner.equals(capturedOwner)) throw SpeechFailure.of("cancelled");
             revision = segment.revision;
         }
         final int next = segment.revision;
         final Settings capturedSettings = currentSettings;
         final HostLease capturedTransport = transport;
+        boolean handled = runMediaSession(capturedOwner, next, List.of(segment.text), defaultRate,
+                capturedSettings.volume, "", "", capturedTransport, true);
+        if (handled) return;
+
+        // Legacy fallback only when an older Host reports no direct-stream session route.
         Current current = () -> {
             synchronized (lock) {
                 if (!owner.equals(capturedOwner) || revision != next) return false;
             }
-            return capturedTransport.isCurrent() && foreground;
+            return isSpeechHostCurrent(capturedTransport);
         };
         try {
             byte[] bytes = null;
@@ -470,18 +841,11 @@ public final class SpeechPlaybackBridge {
             List<Map<String, Object>> subtitles = List.of();
             String route = capturedSettings.route();
             if (route != null) {
-                if (!(transport instanceof TextPost)) throw SpeechFailure.of("unavailable");
-                if (capturedSettings.provider.equals("volcengine")) {
-                    boolean streamed = playVolcengineStream(capturedTransport, segment.text, capturedOwner, next, current);
-                    if (streamed) {
-                        if (!current.get()) throw SpeechFailure.of("cancelled");
-                        return;
-                    }
-                }
+                if (!(capturedTransport instanceof TextPost)) throw SpeechFailure.of("unavailable");
                 HostLease.RawResponse response = null;
                 try {
                     if (!current.get()) throw SpeechFailure.of("cancelled");
-                    response = ((TextPost) transport).postText(route, segment.text);
+                    response = ((TextPost) capturedTransport).postText(route, segment.text);
                 } catch (Exception error) {
                     throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
                 }
@@ -503,243 +867,1066 @@ public final class SpeechPlaybackBridge {
         }
     }
 
-    /**
-     * Streams Volcengine 24 kHz mono PCM16LE straight into an AudioTrack once 400 ms is buffered,
-     * keeping socket receive decoupled from audio write so subtitles arrive ahead of playback.
-     */
-    private boolean playVolcengineStream(HostLease transport, String text, String capturedOwner, int next, Current current) throws SpeechFailure {
-        final byte[] EOF = new byte[0];
-        VolcengineTTS operation = new VolcengineTTS();
-        synchronized (lock) {
-            if (!current.get()) throw SpeechFailure.of("cancelled");
-            synthesis = operation;
+    private void pauseCommand(Object data) throws SpeechFailure {
+        MediaPlaybackSession session = resolveControlSession(data, Set.of("owner", "revision"));
+        if (session != null) session.pause();
+    }
+
+    private void resumeCommand(Object data) throws SpeechFailure {
+        MediaPlaybackSession session = resolveControlSession(data, Set.of("owner", "revision"));
+        if (session != null) session.resume();
+    }
+
+    private Map<String, Object> seekCommand(Object data) throws SpeechFailure {
+        if (!(data instanceof Map<?, ?> map)) throw SpeechFailure.of("invalid");
+        if (!Set.of("owner", "revision", "position", "delta").containsAll(map.keySet())) {
+            throw SpeechFailure.of("invalid");
         }
-        ArrayBlockingQueue<byte[]> pcmQueue = new ArrayBlockingQueue<>(8192);
-        AtomicInteger queuedBytes = new AtomicInteger();
-        AtomicBoolean started = new AtomicBoolean();
-        AtomicBoolean receiveEnded = new AtomicBoolean();
-        AtomicReference<Throwable> streamFailure = new AtomicReference<>();
-        AtomicReference<VolcengineTTS.StreamInfo> streamInfo = new AtomicReference<>();
-        List<Map<String, Object>> queuedSubtitles = new ArrayList<>();
-        CountDownLatch startedLatch = new CountDownLatch(1);
-        CountDownLatch readyToPlay = new CountDownLatch(1);
-        AtomicReference<AudioTrack> createdTrack = new AtomicReference<>();
-        AtomicLong totalWrittenFrames = new AtomicLong();
-        Future<?> playbackTask = null;
+        MediaPlaybackSession session = resolveControlSession(data, Set.of("owner", "revision", "position", "delta"));
+        Double position = optionalFiniteNumber(map.get("position"));
+        Double delta = optionalFiniteNumber(map.get("delta"));
+        if (position == null && delta == null) throw SpeechFailure.of("invalid");
+        if (session == null) return Map.of("position", 0.0);
+        double actual = session.seek(position, delta);
+        return Map.of("position", actual);
+    }
+
+    private Map<String, Object> setRateCommand(Object data) throws SpeechFailure {
+        if (!(data instanceof Map<?, ?> map)) throw SpeechFailure.of("invalid");
+        if (!Set.of("owner", "revision", "rate").containsAll(map.keySet()) || !map.containsKey("rate")) {
+            throw SpeechFailure.of("invalid");
+        }
+        Double rate = optionalFiniteNumber(map.get("rate"));
+        if (rate == null || rate < 0.5 || rate > 2.0) throw SpeechFailure.of("invalid");
+        MediaPlaybackSession session;
+        synchronized (lock) {
+            if (owner.isEmpty() || !owner.equals(map.get("owner"))) throw SpeechFailure.of("invalid");
+            if (map.containsKey("revision") && map.get("revision") != null) {
+                Long rev = TerminalProtocol.integer(map.get("revision"));
+                if (rev == null || rev.intValue() != revision) {
+                    currentRate = rate;
+                    return Map.of("rate", rate);
+                }
+            }
+            currentRate = rate;
+            session = activeSession;
+        }
+        if (session != null) session.setRate(rate);
+        return Map.of("rate", rate);
+    }
+
+    private void stopCommand(Object data) {
+        if (!(data instanceof Map<?, ?> value)) return;
+        if (!Set.of("owner", "revision").containsAll(value.keySet()) || !value.containsKey("owner")) return;
+        Long next = value.containsKey("revision") && value.get("revision") != null
+                ? TerminalProtocol.integer(value.get("revision")) : null;
+        synchronized (lock) {
+            if (!owner.equals(value.get("owner"))) return;
+            if (next != null) {
+                if (next < revision) return;
+                revision = next.intValue();
+            }
+        }
+        stop();
+    }
+
+    private MediaPlaybackSession resolveControlSession(Object data, Set<String> allowedKeys) throws SpeechFailure {
+        if (!(data instanceof Map<?, ?> map)) throw SpeechFailure.of("invalid");
+        if (!allowedKeys.containsAll(map.keySet()) || !map.containsKey("owner")) throw SpeechFailure.of("invalid");
+        Object rawOwner = map.get("owner");
+        Long requestedRev = null;
+        if (map.containsKey("revision") && map.get("revision") != null) {
+            requestedRev = TerminalProtocol.integer(map.get("revision"));
+            if (requestedRev == null) throw SpeechFailure.of("invalid");
+        }
+        synchronized (lock) {
+            if (owner.isEmpty() || !owner.equals(rawOwner)) throw SpeechFailure.of("invalid");
+            if (activeSession == null) return null;
+            if (requestedRev != null && requestedRev.intValue() != activeSession.revision) return null;
+            return activeSession;
+        }
+    }
+
+    private static Double optionalFiniteNumber(Object raw) throws SpeechFailure {
+        if (raw == null) return null;
+        if (!(raw instanceof Number) || raw instanceof Boolean) throw SpeechFailure.of("invalid");
+        double value = ((Number) raw).doubleValue();
+        if (Double.isNaN(value) || Double.isInfinite(value)) throw SpeechFailure.of("invalid");
+        return value;
+    }
+
+    /**
+     * Runs the unified background media playback session for both speech.play and speech.segment.
+     * Returns false only when allowLegacyFallback is true and an older Host lacks direct tickets.
+     */
+    private boolean runMediaSession(String capturedOwner, int next, List<String> nodes, double initialRate,
+            double initialVolume, String title, String subtitle, HostLease transport,
+            boolean allowLegacyFallback) throws SpeechFailure {
+        MediaPlaybackSession session = new MediaPlaybackSession(
+                capturedOwner, next, nodes, initialRate, initialVolume, title, subtitle, transport, allowLegacyFallback);
+        synchronized (lock) {
+            if (!owner.equals(capturedOwner) || revision != next || !isSpeechHostCurrent(transport)) {
+                throw SpeechFailure.of("cancelled");
+            }
+            activeSession = session;
+        }
         try {
-            playbackTask = io.submit(() -> {
-                AudioTrack local = null;
+            return session.run();
+        } finally {
+            boolean wasCurrent;
+            synchronized (lock) {
+                wasCurrent = activeSession == session;
+                if (wasCurrent) activeSession = null;
+            }
+            if (wasCurrent) stopMediaService();
+        }
+    }
+
+    /** Random-access 24 kHz mono PCM16LE paged buffer (64 KiB pages, up to 64 MiB ~22 min). */
+    private static final class PcmBuffer {
+        static final int PAGE_SIZE = 65_536;
+        static final int MAX_BYTES = 64 * 1024 * 1024;
+
+        private final List<byte[]> pages = new ArrayList<>();
+        private int totalBytes;
+        private int carry = -1;
+
+        synchronized int size() {
+            return totalBytes;
+        }
+
+        synchronized boolean isFull() {
+            return totalBytes >= MAX_BYTES;
+        }
+
+        synchronized boolean append(byte[] chunk) {
+            if (chunk == null || chunk.length == 0) return true;
+            if (totalBytes >= MAX_BYTES) return false;
+            byte[] aligned;
+            if (carry >= 0) {
+                aligned = new byte[chunk.length + 1];
+                aligned[0] = (byte) carry;
+                System.arraycopy(chunk, 0, aligned, 1, chunk.length);
+                carry = -1;
+            } else {
+                aligned = chunk;
+            }
+            int usable = aligned.length & ~1;
+            if (usable < aligned.length) carry = aligned[aligned.length - 1] & 0xff;
+            if (usable == 0) return true;
+            int writable = Math.min(usable, MAX_BYTES - totalBytes) & ~1;
+            int srcOff = 0;
+            while (srcOff < writable) {
+                int pageIndex = totalBytes / PAGE_SIZE;
+                int pageOff = totalBytes % PAGE_SIZE;
+                if (pageIndex >= pages.size()) pages.add(new byte[PAGE_SIZE]);
+                byte[] page = pages.get(pageIndex);
+                int copy = Math.min(writable - srcOff, PAGE_SIZE - pageOff);
+                System.arraycopy(aligned, srcOff, page, pageOff, copy);
+                srcOff += copy;
+                totalBytes += copy;
+            }
+            return totalBytes < MAX_BYTES;
+        }
+
+        synchronized int read(int byteOffset, byte[] dst, int maxLen) {
+            int alignedOffset = byteOffset & ~1;
+            if (alignedOffset < 0 || alignedOffset >= totalBytes || maxLen < 2) return 0;
+            int toRead = Math.min(maxLen, totalBytes - alignedOffset) & ~1;
+            int copied = 0;
+            int cursor = alignedOffset;
+            while (copied < toRead) {
+                int pageIndex = cursor / PAGE_SIZE;
+                int pageOff = cursor % PAGE_SIZE;
+                byte[] page = pages.get(pageIndex);
+                int step = Math.min(toRead - copied, PAGE_SIZE - pageOff);
+                System.arraycopy(page, pageOff, dst, copied, step);
+                copied += step;
+                cursor += step;
+            }
+            return copied;
+        }
+
+        synchronized void clear() {
+            pages.clear();
+            totalBytes = 0;
+            carry = -1;
+        }
+    }
+
+    /**
+     * Multi-node direct-stream media player session:
+     * - Independent fetch thread with N+1 prefetch, 45s ticket renewal, and 3-layer node compensation.
+     * - Playback thread driving AudioTrack (24 kHz mono PCM16LE) with real-time pitch-preserving PlaybackParams.
+     * - Exact byte-cursor timeline with instant pause, resume, seek, and rate updates.
+     */
+    private final class MediaPlaybackSession {
+        final String sessionOwner;
+        final int revision;
+        final List<String> nodes;
+        final String title;
+        final String subtitle;
+        final HostLease transport;
+        final boolean allowLegacyFallback;
+
+        private final Object stateLock = new Object();
+        private final PcmBuffer buffer = new PcmBuffer();
+        private final int[] nodeStartBytes;
+        private final List<Map<String, Object>> queuedSubtitles = new ArrayList<>();
+        private final AtomicReference<Runnable> activeCancel = new AtomicReference<>();
+
+        private AudioTrack audioTrack;
+        private String status = "loading";
+        private double rate;
+        private float volume;
+        private boolean ducked;
+        private boolean paused;
+        private boolean stopped;
+        private boolean superseded;
+        private boolean streamFinished;
+        private boolean startedPlayback;
+        private boolean retrying;
+        private boolean fallbackToLegacyHost;
+        private int failedNodes;
+        private int currentNodeIndex;
+        private long readPosBytes;
+        private long seekBaseBytes;
+        private long headAtBaseFrames;
+        private long writtenSinceBaseBytes;
+        private long pausedPositionBytes;
+        private int seekGeneration;
+        private String fatalError;
+        private VolcengineTTS.TtsTicket cachedTicket;
+
+        MediaPlaybackSession(String sessionOwner, int revision, List<String> nodes, double initialRate,
+                double initialVolume, String title, String subtitle, HostLease transport, boolean allowLegacyFallback) {
+            this.sessionOwner = sessionOwner;
+            this.revision = revision;
+            this.nodes = nodes;
+            this.rate = clampRate(initialRate);
+            this.volume = (float) Math.max(0.0, Math.min(1.0, initialVolume));
+            this.title = title == null ? "" : title;
+            this.subtitle = subtitle == null ? "" : subtitle;
+            this.transport = transport;
+            this.allowLegacyFallback = allowLegacyFallback;
+            this.nodeStartBytes = new int[nodes.size()];
+            Arrays.fill(this.nodeStartBytes, -1);
+        }
+
+        boolean isStopped() {
+            synchronized (stateLock) {
+                return stopped;
+            }
+        }
+
+        private boolean isAlive() {
+            synchronized (stateLock) {
+                if (stopped || fatalError != null || fallbackToLegacyHost) return false;
+            }
+            synchronized (lock) {
+                if (!owner.equals(sessionOwner) || SpeechPlaybackBridge.this.revision != revision) return false;
+            }
+            return !destroyed && isSpeechHostCurrent(transport);
+        }
+
+        boolean run() throws SpeechFailure {
+            emitState(true, true);
+            Future<?> fetchTask = io.submit(this::fetchLoop);
+            try {
+                playLoop();
+                String failureCode;
+                boolean wasStopped;
+                boolean legacyFallback;
+                synchronized (stateLock) {
+                    failureCode = fatalError;
+                    wasStopped = stopped;
+                    legacyFallback = fallbackToLegacyHost;
+                }
+                if (legacyFallback) return false;
+                if (wasStopped) throw SpeechFailure.of("cancelled");
+                if (failureCode != null) throw SpeechFailure.of(failureCode);
+                if (!isAlive()) throw SpeechFailure.of("cancelled");
+                return true;
+            } finally {
+                Runnable cancel = activeCancel.getAndSet(null);
+                if (cancel != null) cancel.run();
+                synchronized (stateLock) {
+                    stateLock.notifyAll();
+                }
+                fetchTask.cancel(true);
                 try {
-                    if (!readyToPlay.await(30, TimeUnit.SECONDS)) return;
-                    VolcengineTTS.StreamInfo info = streamInfo.get();
-                    if (info == null || !current.get()) return;
-                    double playbackRate = Math.pow(2.0, info.pitch() - 1.0);
-                    int targetSampleRate = Math.max(8000, Math.min(96000, (int) Math.round(VolcengineTTS.SAMPLE_RATE * playbackRate)));
-                    int minBuffer = AudioTrack.getMinBufferSize(targetSampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                    int bufferBytes = Math.max(Math.max(minBuffer, 4096), 48000);
-                    local = new AudioTrack.Builder()
-                        .setAudioAttributes(new AudioAttributes.Builder()
+                    fetchTask.get(2, TimeUnit.SECONDS);
+                } catch (Exception ignored) {
+                    // Fetch worker exits promptly once its WebSocket is aborted.
+                }
+                releaseTrack();
+                buffer.clear();
+            }
+        }
+
+        private void fetchLoop() {
+            String lastTransientError = null;
+            try {
+                for (int k = 0; k < nodes.size(); k++) {
+                    if (!waitForPrefetchWindow(k)) return;
+                    if (!isAlive()) return;
+                    if (buffer.isFull()) break;
+                    int nodeStart = buffer.size();
+                    synchronized (stateLock) {
+                        nodeStartBytes[k] = nodeStart;
+                    }
+                    String originalText = nodes.get(k);
+                    int consumedChars = 0;
+                    boolean nodeCompleted = false;
+                    int retryCount = 0;
+                    int totalAttempts = 0;
+                    boolean needBackoff = false;
+                    long nextBackoffMs = 0L;
+                    while (!nodeCompleted) {
+                        if (!isAlive()) return;
+                        if (needBackoff) {
+                            synchronized (stateLock) {
+                                retrying = true;
+                            }
+                            emitState(true, false);
+                            if (!sleepInterruptibly(nextBackoffMs)) return;
+                            // Force fresh ticket on retry.
+                            cachedTicket = null;
+                            needBackoff = false;
+                        }
+                        if (!isAlive()) return;
+                        totalAttempts++;
+                        try {
+                            ensureTicket();
+                        } catch (VolcengineTTS.StreamFailure failure) {
+                            if ("cancelled".equals(failure.code) || !isAlive()) return;
+                            if (failure.permanent) {
+                                failSession(failure.code);
+                                return;
+                            }
+                            lastTransientError = failure.code;
+                            if (retryCount < NODE_RETRY_BACKOFF_MS.length && totalAttempts < MAX_TOTAL_NODE_ATTEMPTS) {
+                                nextBackoffMs = NODE_RETRY_BACKOFF_MS[retryCount++];
+                                needBackoff = true;
+                                continue;
+                            }
+                            isolateFailedNode();
+                            break;
+                        }
+                        if (fallbackToLegacyHost) {
+                            synchronized (stateLock) { stateLock.notifyAll(); }
+                            return;
+                        }
+                        String remaining = remainingText(originalText, consumedChars);
+                        if (remaining.isEmpty()) {
+                            nodeCompleted = true;
+                            break;
+                        }
+                        int remainingBudget = PcmBuffer.MAX_BYTES - buffer.size();
+                        if (remainingBudget < 2) {
+                            nodeCompleted = true;
+                            break;
+                        }
+                        final int nodeIndex = k;
+                        final int attemptStartBytes = buffer.size();
+                        final double attemptOffsetSeconds = attemptStartBytes / (double) VolcengineTTS.BYTES_PER_SECOND;
+                        final int[] consumedHolder = { consumedChars };
+                        try {
+                            ttsProvider.synthesizeNode(cachedTicket, remaining, this::isAlive, remainingBudget,
+                                    new VolcengineTTS.StreamSink() {
+                                        @Override
+                                        public void onAudio(byte[] pcm) {
+                                            boolean accepted = buffer.append(pcm);
+                                            boolean clearRetry = false;
+                                            synchronized (stateLock) {
+                                                if (retrying) {
+                                                    retrying = false;
+                                                    clearRetry = true;
+                                                }
+                                                stateLock.notifyAll();
+                                            }
+                                            if (clearRetry) emitState(true, false);
+                                            if (!accepted) {
+                                                Runnable cancel = activeCancel.get();
+                                                if (cancel != null) cancel.run();
+                                            }
+                                        }
+
+                                        @Override
+                                        public void onSubtitle(Map<String, Object> subtitleFrame) {
+                                            if (!isAlive()) return;
+                                            Object captionObj = subtitleFrame.get("text");
+                                            if (captionObj instanceof String caption && !caption.isEmpty()) {
+                                                consumedHolder[0] = advanceSpokenOffset(originalText, consumedHolder[0], caption);
+                                            }
+                                            Map<String, Object> shifted = shiftSubtitle(subtitleFrame, attemptOffsetSeconds);
+                                            emitSubtitle(nodeIndex, attemptOffsetSeconds, shifted);
+                                        }
+                                    }, activeCancel);
+                            consumedChars = consumedHolder[0];
+                            synchronized (stateLock) {
+                                if (retrying) retrying = false;
+                            }
+                            nodeCompleted = true;
+                            break;
+                        } catch (VolcengineTTS.StreamFailure failure) {
+                            boolean madeProgress = consumedHolder[0] > consumedChars;
+                            consumedChars = consumedHolder[0];
+                            if ("cancelled".equals(failure.code) || !isAlive()) return;
+                            if (buffer.isFull()) {
+                                nodeCompleted = true;
+                                break;
+                            }
+                            if (failure.permanent) {
+                                failSession(failure.code);
+                                return;
+                            }
+                            lastTransientError = failure.code;
+                            if (madeProgress) {
+                                retryCount = 0;
+                            }
+                            if (retryCount < NODE_RETRY_BACKOFF_MS.length && totalAttempts < MAX_TOTAL_NODE_ATTEMPTS) {
+                                nextBackoffMs = madeProgress ? NODE_RETRY_BACKOFF_MS[0] : NODE_RETRY_BACKOFF_MS[retryCount++];
+                                needBackoff = true;
+                                continue;
+                            }
+                            isolateFailedNode();
+                            break;
+                        }
+                    }
+                    if (!nodeCompleted && !isAlive()) return;
+                }
+                if (!isAlive()) return;
+                if (buffer.size() == 0) {
+                    failSession(lastTransientError != null ? lastTransientError : "speech_unavailable");
+                    return;
+                }
+                synchronized (stateLock) {
+                    retrying = false;
+                    streamFinished = true;
+                    stateLock.notifyAll();
+                }
+                emitState(true, false);
+            } catch (Throwable error) {
+                if (isAlive()) failSession("speech_unavailable");
+            }
+        }
+
+        private void ensureTicket() throws VolcengineTTS.StreamFailure {
+            long now = System.currentTimeMillis();
+            if (cachedTicket != null && cachedTicket.expiresAt() - now >= TICKET_RENEW_WINDOW_MS) {
+                return;
+            }
+            VolcengineTTS.TtsTicket fresh = ttsProvider.fetchTicket(transport, this::isAlive);
+            if (fresh == null) {
+                if (allowLegacyFallback && buffer.size() == 0) {
+                    synchronized (stateLock) {
+                        fallbackToLegacyHost = true;
+                        stateLock.notifyAll();
+                    }
+                    return;
+                }
+                throw VolcengineTTS.StreamFailure.permanent("speech_not_configured");
+            }
+            cachedTicket = fresh;
+            synchronized (stateLock) {
+                volume = (float) Math.max(0.0, Math.min(1.0, fresh.volume()));
+                if (audioTrack != null) applyVolumeLocked(audioTrack);
+            }
+        }
+
+        private boolean waitForPrefetchWindow(int nextNodeIndex) {
+            if (nextNodeIndex == 0) return true;
+            synchronized (stateLock) {
+                while (isAlive()) {
+                    long played = currentPlayedBytesLocked();
+                    int playingNode = nodeIndexForBytesLocked(played);
+                    boolean nearFrontier = (buffer.size() - played) < PREFETCH_FRONTIER_BYTES;
+                    if (nextNodeIndex <= playingNode + 1 || nearFrontier) return true;
+                    try {
+                        stateLock.wait(250);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private boolean sleepInterruptibly(long millis) {
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+            synchronized (stateLock) {
+                while (isAlive()) {
+                    long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                    if (remainingMs <= 0) return true;
+                    try {
+                        stateLock.wait(Math.min(remainingMs, 100L));
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private void isolateFailedNode() {
+            synchronized (stateLock) {
+                failedNodes++;
+                retrying = false;
+                stateLock.notifyAll();
+            }
+            emitState(true, false);
+        }
+
+        private void failSession(String code) {
+            synchronized (stateLock) {
+                if (fatalError == null) fatalError = code;
+                retrying = false;
+                status = "error";
+                stateLock.notifyAll();
+            }
+            emitState(true, false);
+        }
+
+        private void playLoop() throws SpeechFailure {
+            // Wait for initial startup prebuffer or completion/error.
+            synchronized (stateLock) {
+                while (isAlive() && !streamFinished && buffer.size() < STARTUP_PREBUFFER_BYTES) {
+                    try {
+                        stateLock.wait(100);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                if (!isAlive() || fallbackToLegacyHost || fatalError != null) return;
+                if (buffer.size() == 0) {
+                    fatalError = "speech_unavailable";
+                    status = "error";
+                    return;
+                }
+            }
+
+            AudioTrack local = createAudioTrack();
+            synchronized (stateLock) {
+                if (!isAlive()) {
+                    try { local.release(); } catch (RuntimeException ignored) {}
+                    return;
+                }
+                audioTrack = local;
+                applyVolumeLocked(local);
+                if (!paused) {
+                    status = "playing";
+                    local.play();
+                    applyRateLocked(local);
+                } else {
+                    status = "paused";
+                }
+                startedPlayback = true;
+            }
+            emitPlayingEvent();
+            emitState(true, true);
+
+            byte[] chunk = new byte[WRITE_CHUNK_BYTES];
+            long lastEmitNanos = System.nanoTime();
+            while (isAlive()) {
+                boolean isPaused;
+                int gen;
+                int offset;
+                int readCount;
+                boolean finished;
+                boolean enteredBuffering = false;
+                boolean resumedFromBuffering = false;
+                synchronized (stateLock) {
+                    isPaused = paused;
+                    if (isPaused) {
+                        if (!"paused".equals(status)) status = "paused";
+                        try {
+                            stateLock.wait(200);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                        continue;
+                    }
+                    offset = (int) Math.min(readPosBytes, Integer.MAX_VALUE);
+                    readCount = buffer.read(offset, chunk, chunk.length);
+                    finished = streamFinished;
+                    gen = seekGeneration;
+                    if (readCount > 0) {
+                        if (!"playing".equals(status)) {
+                            status = "playing";
+                            resumedFromBuffering = true;
+                            if (local.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                                local.play();
+                            }
+                            applyRateLocked(local);
+                        }
+                    } else if (!finished) {
+                        if (!"buffering".equals(status)) {
+                            status = "buffering";
+                            enteredBuffering = true;
+                        }
+                        stateLock.notifyAll();
+                    }
+                }
+                if (enteredBuffering || resumedFromBuffering) {
+                    emitState(true, true);
+                    lastEmitNanos = System.nanoTime();
+                }
+                if (readCount > 0) {
+                    int written = 0;
+                    while (written < readCount && isAlive()) {
+                        synchronized (stateLock) {
+                            if (paused || seekGeneration != gen) break;
+                        }
+                        int step = local.write(chunk, written, readCount - written, AudioTrack.WRITE_BLOCKING);
+                        if (step < 0) {
+                            if (!isAlive()) return;
+                            failSession("audio");
+                            return;
+                        }
+                        if (step == 0) break;
+                        written += step;
+                        synchronized (stateLock) {
+                            if (seekGeneration != gen) break;
+                            readPosBytes += step;
+                            writtenSinceBaseBytes += step;
+                            currentNodeIndex = nodeIndexForBytesLocked(currentPlayedBytesLocked());
+                            stateLock.notifyAll();
+                        }
+                        long now = System.nanoTime();
+                        if (now - lastEmitNanos >= 100_000_000L) {
+                            lastEmitNanos = now;
+                            emitState(false, true);
+                        }
+                    }
+                    continue;
+                }
+                if (!finished) {
+                    synchronized (stateLock) {
+                        try {
+                            stateLock.wait(100);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
+                    long now = System.nanoTime();
+                    if (now - lastEmitNanos >= 100_000_000L) {
+                        lastEmitNanos = now;
+                        emitState(false, false);
+                    }
+                    continue;
+                }
+                // Stream finished and all buffered PCM has been written to AudioTrack: drain until played out.
+                if (drainUntilComplete(local)) {
+                    synchronized (stateLock) {
+                        status = "idle";
+                    }
+                    emitState(true, false);
+                    return;
+                }
+            }
+        }
+
+        private boolean drainUntilComplete(AudioTrack local) {
+            long drainStartNanos = System.nanoTime();
+            long lastEmitNanos = drainStartNanos;
+            long maxDrainMs;
+            synchronized (stateLock) {
+                long remainingBytes = Math.max(0L, buffer.size() - currentPlayedBytesLocked());
+                double remainingSec = remainingBytes / (double) VolcengineTTS.BYTES_PER_SECOND;
+                maxDrainMs = (long) Math.ceil((remainingSec / Math.max(0.5, rate)) * 1000.0) + 2500L;
+            }
+            while (isAlive()) {
+                long played;
+                int total;
+                synchronized (stateLock) {
+                    if (paused || readPosBytes < buffer.size()) {
+                        // User paused or sought backwards during drain; resume main play loop.
+                        return false;
+                    }
+                    total = buffer.size();
+                    played = currentPlayedBytesLocked();
+                    currentNodeIndex = nodeIndexForBytesLocked(played);
+                    if (played >= total) return true;
+                }
+                long now = System.nanoTime();
+                if (now - lastEmitNanos >= 100_000_000L) {
+                    lastEmitNanos = now;
+                    emitState(false, true);
+                }
+                if (TimeUnit.NANOSECONDS.toMillis(now - drainStartNanos) >= maxDrainMs) {
+                    return true;
+                }
+                synchronized (stateLock) {
+                    try {
+                        stateLock.wait(50);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private AudioTrack createAudioTrack() {
+            int minBuffer = AudioTrack.getMinBufferSize(
+                    VolcengineTTS.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            int bufferBytes = Math.max(Math.max(minBuffer, 4096), 24_000);
+            return new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build())
-                        .setAudioFormat(new AudioFormat.Builder()
+                    .setAudioFormat(new AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(targetSampleRate)
+                            .setSampleRate(VolcengineTTS.SAMPLE_RATE)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build())
-                        .setBufferSizeInBytes(bufferBytes)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build();
-                    local.setVolume((float) info.volume());
-                    createdTrack.set(local);
-                    synchronized (lock) {
-                        if (!current.get()) {
-                            local.release();
-                            return;
-                        }
-                        track = local;
-                    }
-                    int startupBytes = Math.max(2, ((int) Math.round(0.4 * playbackRate * 48000.0)) & ~1);
-                    ByteArrayOutputStream prebuffer = new ByteArrayOutputStream();
-                    int carry = -1;
-                    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(720_000L);
-                    while (current.get() && System.nanoTime() < deadline) {
-                        byte[] chunk = pcmQueue.poll(80, TimeUnit.MILLISECONDS);
-                        if (chunk == null) {
-                            if (started.get()) emitTrackPosition(local, capturedOwner, next);
-                            if (streamFailure.get() != null) return;
-                            continue;
-                        }
-                        if (chunk == EOF) break;
-                        queuedBytes.addAndGet(-chunk.length);
-                        byte[] aligned;
-                        if (carry >= 0) {
-                            aligned = new byte[chunk.length + 1];
-                            aligned[0] = (byte) carry;
-                            System.arraycopy(chunk, 0, aligned, 1, chunk.length);
-                            carry = -1;
-                        } else {
-                            aligned = chunk;
-                        }
-                        int usable = aligned.length & ~1;
-                        if (usable < aligned.length) carry = aligned[aligned.length - 1] & 0xff;
-                        if (usable == 0) continue;
-                        if (!started.get()) {
-                            prebuffer.write(aligned, 0, usable);
-                            if (prebuffer.size() < startupBytes) continue;
-                            byte[] initial = prebuffer.toByteArray();
-                            prebuffer.reset();
-                            startTrackPlayback(local, capturedOwner, next, started, queuedSubtitles);
-                            startedLatch.countDown();
-                            writeTrackPcm(local, initial, initial.length, capturedOwner, next, current, totalWrittenFrames);
-                        } else {
-                            writeTrackPcm(local, aligned, usable, capturedOwner, next, current, totalWrittenFrames);
-                        }
-                    }
-                    if (!current.get() || streamFailure.get() != null) return;
-                    if (carry >= 0) { streamFailure.compareAndSet(null, SpeechFailure.of("audio")); return; }
-                    if (prebuffer.size() > 0) {
-                        byte[] tail = prebuffer.toByteArray();
-                        prebuffer.reset();
-                        if (!started.get()) {
-                            startTrackPlayback(local, capturedOwner, next, started, queuedSubtitles);
-                            startedLatch.countDown();
-                        }
-                        writeTrackPcm(local, tail, tail.length, capturedOwner, next, current, totalWrittenFrames);
-                    }
-                    if (!started.get()) {
-                        streamFailure.compareAndSet(null, SpeechFailure.of("audio"));
-                        return;
-                    }
-                    long targetFrames = totalWrittenFrames.get();
-                    long drainDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(720_000L);
-                    while (current.get() && streamFailure.get() == null && System.nanoTime() < drainDeadline) {
-                        long played = local.getPlaybackHeadPosition() & 0xffffffffL;
-                        emitTrackPosition(local, capturedOwner, next);
-                        if (played >= targetFrames) break;
-                        Thread.sleep(60);
-                    }
-                } catch (InterruptedException ignored) {
-                    Thread.currentThread().interrupt();
-                } catch (Throwable error) {
-                    streamFailure.compareAndSet(null, error);
-                } finally {
-                    startedLatch.countDown();
-                    if (local != null) {
-                        synchronized (lock) {
-                            if (track == local) track = null;
-                        }
-                        try { local.stop(); } catch (RuntimeException ignored) {}
-                        try { local.release(); } catch (RuntimeException ignored) {}
-                    }
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+        }
+
+        void pause() {
+            AudioTrack local;
+            synchronized (stateLock) {
+                if (stopped || paused) return;
+                pausedPositionBytes = currentPlayedBytesLocked();
+                paused = true;
+                status = "paused";
+                local = audioTrack;
+                stateLock.notifyAll();
+            }
+            if (local != null) {
+                try { local.pause(); } catch (RuntimeException ignored) {}
+            }
+            emitState(true, true);
+        }
+
+        void resume() {
+            AudioTrack local;
+            synchronized (stateLock) {
+                if (stopped || !paused) return;
+                paused = false;
+                if (startedPlayback) {
+                    status = (readPosBytes < buffer.size() || streamFinished) ? "playing" : "buffering";
                 }
-            });
-
-            boolean handled;
-            try {
-                handled = operation.stream(transport, text, () -> current.get() && streamFailure.get() == null, info -> {
-                    streamInfo.set(info);
-                    readyToPlay.countDown();
-                }, new VolcengineTTS.StreamSink() {
-                    @Override public void onAudio(byte[] pcm) throws Exception {
-                        if (queuedBytes.addAndGet(pcm.length) > 24 * 1024 * 1024) {
-                            throw VoiceRecognitionFailure.of("limit");
-                        }
-                        while (current.get() && streamFailure.get() == null) {
-                            if (pcmQueue.offer(pcm, 100, TimeUnit.MILLISECONDS)) return;
-                        }
-                        throw VoiceRecognitionFailure.of("cancelled");
-                    }
-
-                    @Override public void onSubtitle(Map<String, Object> subtitle) {
-                        if (!current.get()) return;
-                        synchronized (queuedSubtitles) {
-                            if (!started.get()) {
-                                queuedSubtitles.add(subtitle);
-                                return;
-                            }
-                        }
-                        view.send("speech.subtitle", Map.of("owner", capturedOwner, "revision", (long) next, "subtitle", subtitle));
-                    }
-                });
-            } catch (Exception error) {
-                streamFailure.compareAndSet(null, error);
-                readyToPlay.countDown();
-                pcmQueue.offer(EOF);
-                AudioTrack active = createdTrack.get();
-                if (active != null) {
-                    try { active.pause(); active.flush(); } catch (RuntimeException ignored) {}
+                local = audioTrack;
+                if (local != null && "playing".equals(status)) {
+                    try {
+                        local.play();
+                        applyRateLocked(local);
+                    } catch (RuntimeException ignored) {}
                 }
-                throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
+                stateLock.notifyAll();
             }
-            if (!handled) {
-                readyToPlay.countDown();
-                pcmQueue.offer(EOF);
-                return false;
+            emitState(true, true);
+        }
+
+        double seek(Double absoluteSeconds, Double deltaSeconds) {
+            AudioTrack local;
+            double actualSeconds;
+            boolean shouldPlayAfter;
+            synchronized (stateLock) {
+                if (stopped) return 0.0;
+                double currentSec = currentPlayedBytesLocked() / (double) VolcengineTTS.BYTES_PER_SECOND;
+                double bufferedSec = buffer.size() / (double) VolcengineTTS.BYTES_PER_SECOND;
+                double upperBound = bufferedSec;
+                double target = absoluteSeconds != null ? absoluteSeconds : (currentSec + (deltaSeconds == null ? 0.0 : deltaSeconds));
+                boolean hitFrontier = !streamFinished && deltaSeconds != null && deltaSeconds > 0 && target >= upperBound;
+                target = Math.max(0.0, Math.min(upperBound, target));
+                long targetBytes = ((long) Math.round(target * VolcengineTTS.BYTES_PER_SECOND)) & ~1L;
+                targetBytes = Math.max(0L, Math.min(buffer.size() & ~1L, targetBytes));
+                seekGeneration++;
+                readPosBytes = targetBytes;
+                seekBaseBytes = targetBytes;
+                writtenSinceBaseBytes = 0;
+                pausedPositionBytes = targetBytes;
+                currentNodeIndex = nodeIndexForBytesLocked(targetBytes);
+                if (hitFrontier && !paused) {
+                    status = "buffering";
+                } else if (!paused && startedPlayback) {
+                    status = "playing";
+                }
+                local = audioTrack;
+                shouldPlayAfter = !paused && startedPlayback && "playing".equals(status);
+                actualSeconds = targetBytes / (double) VolcengineTTS.BYTES_PER_SECOND;
+                if (local != null) {
+                    try {
+                        local.pause();
+                        local.flush();
+                        headAtBaseFrames = local.getPlaybackHeadPosition() & 0xffffffffL;
+                        if (shouldPlayAfter) {
+                            local.play();
+                            applyRateLocked(local);
+                        }
+                    } catch (RuntimeException ignored) {}
+                }
+                stateLock.notifyAll();
             }
-            receiveEnded.set(true);
-            pcmQueue.offer(EOF);
+            emitState(true, true);
+            return actualSeconds;
+        }
+
+        void setRate(double nextRate) {
+            double clamped = clampRate(nextRate);
+            synchronized (stateLock) {
+                if (stopped) return;
+                rate = clamped;
+                if (audioTrack != null && !paused && audioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                    applyRateLocked(audioTrack);
+                }
+            }
+            emitState(true, false);
+        }
+
+        void setDucked(boolean value) {
+            synchronized (stateLock) {
+                if (ducked == value) return;
+                ducked = value;
+                if (audioTrack != null) applyVolumeLocked(audioTrack);
+            }
+        }
+
+        void stop(boolean emitIdle) {
+            AudioTrack local;
+            boolean alreadyStopped;
+            synchronized (stateLock) {
+                alreadyStopped = stopped;
+                stopped = true;
+                superseded = !emitIdle;
+                status = "idle";
+                local = audioTrack;
+                stateLock.notifyAll();
+            }
+            Runnable cancel = activeCancel.getAndSet(null);
+            if (cancel != null) cancel.run();
+            if (local != null) {
+                try { local.pause(); } catch (RuntimeException ignored) {}
+                try { local.flush(); } catch (RuntimeException ignored) {}
+                try { local.stop(); } catch (RuntimeException ignored) {}
+            }
+            if (emitIdle && !alreadyStopped) {
+                emitState(true, false);
+                stopMediaService();
+            }
+        }
+
+        void emitCurrentState() {
+            synchronized (stateLock) {
+                if (stopped) return;
+            }
+            emitState(true, true);
+        }
+
+        private void applyRateLocked(AudioTrack track) {
+            if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED) return;
             try {
-                playbackTask.get(720, TimeUnit.SECONDS);
-            } catch (Exception error) {
-                throw SpeechFailure.of(current.get() ? "audio" : "cancelled");
+                PlaybackParams params = new PlaybackParams();
+                params.setSpeed((float) rate);
+                params.setPitch(1.0f);
+                params.setAudioFallbackMode(PlaybackParams.AUDIO_FALLBACK_MODE_DEFAULT);
+                track.setPlaybackParams(params);
+            } catch (RuntimeException ignored) {
+                // Keep playing at existing rate if device audio HAL rejects transient params.
             }
-            if (!current.get()) throw SpeechFailure.of("cancelled");
-            if (streamFailure.get() != null) throw SpeechFailure.of("audio");
-            return true;
-        } finally {
-            readyToPlay.countDown();
-            if (!receiveEnded.get()) pcmQueue.offer(EOF);
-            if (playbackTask != null && !playbackTask.isDone()) playbackTask.cancel(true);
-            synchronized (lock) {
-                if (synthesis == operation) synthesis = null;
+        }
+
+        private void applyVolumeLocked(AudioTrack track) {
+            if (track == null || track.getState() != AudioTrack.STATE_INITIALIZED) return;
+            float effective = ducked ? volume * 0.25f : volume;
+            try { track.setVolume(effective); } catch (RuntimeException ignored) {}
+        }
+
+        private void releaseTrack() {
+            AudioTrack local;
+            synchronized (stateLock) {
+                local = audioTrack;
+                audioTrack = null;
             }
-            operation.cancel();
+            if (local != null) {
+                try { local.pause(); } catch (RuntimeException ignored) {}
+                try { local.flush(); } catch (RuntimeException ignored) {}
+                try { local.stop(); } catch (RuntimeException ignored) {}
+                try { local.release(); } catch (RuntimeException ignored) {}
+            }
+        }
+
+        private long currentPlayedBytesLocked() {
+            if (paused) return pausedPositionBytes;
+            AudioTrack local = audioTrack;
+            if (local == null || !startedPlayback) return seekBaseBytes;
+            try {
+                long head = local.getPlaybackHeadPosition() & 0xffffffffL;
+                long deltaFrames = (head - headAtBaseFrames) & 0xffffffffL;
+                long deltaBytes = Math.min(writtenSinceBaseBytes, deltaFrames * 2L);
+                return Math.min(buffer.size(), seekBaseBytes + deltaBytes);
+            } catch (IllegalStateException ignored) {
+                return Math.min(buffer.size(), seekBaseBytes + writtenSinceBaseBytes);
+            }
+        }
+
+        private int nodeIndexForBytesLocked(long bytePos) {
+            int resolved = 0;
+            for (int i = 0; i < nodeStartBytes.length; i++) {
+                if (nodeStartBytes[i] >= 0 && nodeStartBytes[i] <= bytePos) {
+                    resolved = i;
+                }
+            }
+            return resolved;
+        }
+
+        private void emitPlayingEvent() {
+            List<Map<String, Object>> initialSubtitles;
+            synchronized (queuedSubtitles) {
+                initialSubtitles = queuedSubtitles.isEmpty() ? List.of() : new ArrayList<>(queuedSubtitles);
+                queuedSubtitles.clear();
+            }
+            Map<String, Object> event = new LinkedHashMap<>();
+            event.put("owner", sessionOwner);
+            event.put("revision", (long) revision);
+            if (!initialSubtitles.isEmpty()) event.put("subtitles", initialSubtitles);
+            view.send("speech.playing", event);
+        }
+
+        private void emitSubtitle(int nodeIndex, double offsetSeconds, Map<String, Object> shiftedSubtitle) {
+            boolean sendNow;
+            synchronized (stateLock) {
+                sendNow = startedPlayback;
+            }
+            if (!sendNow) {
+                synchronized (queuedSubtitles) {
+                    queuedSubtitles.add(shiftedSubtitle);
+                }
+            }
+            Map<String, Object> event = new LinkedHashMap<>();
+            event.put("owner", sessionOwner);
+            event.put("revision", (long) revision);
+            event.put("nodeIndex", nodeIndex);
+            event.put("offsetSeconds", offsetSeconds);
+            event.put("subtitle", shiftedSubtitle);
+            view.send("speech.subtitle", event);
+        }
+
+        private void emitState(boolean updateServiceNow, boolean alsoPosition) {
+            Map<String, Object> payload = new LinkedHashMap<>();
+            MediaSnapshot snapshot;
+            double posSeconds;
+            boolean isActive;
+            boolean isSuperseded;
+            synchronized (stateLock) {
+                isSuperseded = superseded;
+                long played = currentPlayedBytesLocked();
+                int bufferedBytes = buffer.size();
+                posSeconds = played / (double) VolcengineTTS.BYTES_PER_SECOND;
+                double bufferedSeconds = bufferedBytes / (double) VolcengineTTS.BYTES_PER_SECOND;
+                Double durationSeconds = streamFinished ? bufferedSeconds : null;
+                int nodeIdx = nodeIndexForBytesLocked(played);
+                currentNodeIndex = nodeIdx;
+
+                payload.put("owner", sessionOwner);
+                payload.put("revision", (long) revision);
+                payload.put("status", status);
+                payload.put("position", posSeconds);
+                payload.put("buffered", bufferedSeconds);
+                payload.put("duration", durationSeconds);
+                payload.put("rate", rate);
+                payload.put("nodeIndex", nodeIdx);
+                payload.put("nodeCount", nodes.size());
+                payload.put("failedNodes", failedNodes);
+                payload.put("retrying", retrying);
+
+                isActive = !"idle".equals(status) && !"error".equals(status) && !stopped;
+                snapshot = new MediaSnapshot(
+                        isActive,
+                        !streamFinished && !stopped,
+                        status,
+                        title,
+                        subtitle,
+                        posSeconds,
+                        bufferedSeconds,
+                        durationSeconds,
+                        rate);
+            }
+            if (isSuperseded) return;
+            view.send("speech.state", payload);
+            if (alsoPosition && isActive) {
+                view.send("speech.position", Map.of(
+                        "owner", sessionOwner,
+                        "revision", (long) revision,
+                        "position", posSeconds));
+            }
+            if (updateServiceNow || isActive) {
+                if (isActive) {
+                    updateMediaService(snapshot);
+                } else {
+                    stopMediaService();
+                }
+            }
         }
     }
 
-    private void startTrackPlayback(AudioTrack local, String capturedOwner, int next, AtomicBoolean started, List<Map<String, Object>> queuedSubtitles) {
-        local.play();
-        List<Map<String, Object>> initialSubtitles;
-        synchronized (queuedSubtitles) {
-            started.set(true);
-            initialSubtitles = queuedSubtitles.isEmpty() ? List.of() : new ArrayList<>(queuedSubtitles);
-            queuedSubtitles.clear();
-        }
-        Map<String, Object> event = new LinkedHashMap<>();
-        event.put("owner", capturedOwner);
-        event.put("revision", (long) next);
-        if (!initialSubtitles.isEmpty()) event.put("subtitles", initialSubtitles);
-        view.send("speech.playing", event);
+    private static double clampRate(double rate) {
+        if (Double.isNaN(rate) || Double.isInfinite(rate)) return 1.0;
+        return Math.max(0.5, Math.min(2.0, rate));
     }
 
-    private void writeTrackPcm(AudioTrack local, byte[] data, int length, String capturedOwner, int next, Current current, AtomicLong totalWrittenFrames) throws SpeechFailure {
-        int offset = 0;
-        long lastTick = 0;
-        while (offset < length) {
-            if (!current.get()) throw SpeechFailure.of("cancelled");
-            int chunk = Math.min(length - offset, 4800);
-            int written = local.write(data, offset, chunk, AudioTrack.WRITE_BLOCKING);
-            if (written < 0) throw SpeechFailure.of("audio");
-            offset += written;
-            totalWrittenFrames.addAndGet(written / 2L);
-            long now = System.nanoTime();
-            if (now - lastTick >= 80_000_000L) {
-                lastTick = now;
-                emitTrackPosition(local, capturedOwner, next);
+    private static String remainingText(String original, int consumedChars) {
+        if (original == null) return "";
+        int start = Math.max(0, Math.min(consumedChars, original.length()));
+        return original.substring(start).trim();
+    }
+
+    private static int advanceSpokenOffset(String original, int currentOffset, String caption) {
+        if (original == null || caption == null || caption.isEmpty()) return currentOffset;
+        String trimmed = caption.trim();
+        if (trimmed.isEmpty()) return currentOffset;
+        int start = Math.max(0, Math.min(currentOffset, original.length()));
+        int direct = original.indexOf(trimmed, start);
+        if (direct >= 0) return Math.min(original.length(), direct + trimmed.length());
+        // Fallback: match the first few non-whitespace characters of caption inside remaining text.
+        String probe = trimmed.length() > 12 ? trimmed.substring(0, 12) : trimmed;
+        int partial = original.indexOf(probe, start);
+        if (partial >= 0) return Math.min(original.length(), partial + trimmed.length());
+        return Math.min(original.length(), start + trimmed.length());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> shiftSubtitle(Map<String, Object> subtitle, double offsetSeconds) {
+        if (subtitle == null) return Map.of();
+        Map<String, Object> shifted = new LinkedHashMap<>();
+        Object text = subtitle.get("text");
+        if (text != null) shifted.put("text", text);
+        Object rawWords = subtitle.get("words");
+        if (rawWords instanceof List<?> words) {
+            List<Map<String, Object>> shiftedWords = new ArrayList<>(words.size());
+            for (Object item : words) {
+                if (item instanceof Map<?, ?> word
+                        && word.get("word") instanceof String value
+                        && word.get("startTime") instanceof Number start
+                        && word.get("endTime") instanceof Number end) {
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    entry.put("word", value);
+                    entry.put("startTime", start.doubleValue() + offsetSeconds);
+                    entry.put("endTime", end.doubleValue() + offsetSeconds);
+                    shiftedWords.add(entry);
+                }
             }
+            shifted.put("words", shiftedWords);
+        } else {
+            shifted.put("words", List.of());
         }
+        return shifted;
     }
 
-    private void emitTrackPosition(AudioTrack local, String capturedOwner, int next) {
-        try {
-            if (local.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) return;
-            long frames = local.getPlaybackHeadPosition() & 0xffffffffL;
-            double seconds = frames / (double) VolcengineTTS.SAMPLE_RATE;
-            view.send("speech.position", Map.of("owner", capturedOwner, "revision", (long) next, "position", seconds));
-        } catch (IllegalStateException ignored) {
-            // Track may have just been stopped or released.
-        }
+    private void stopForSupersede() {
+        stopInternal(false);
     }
 
     /** Host audio: MediaPlayer, with speed and pitch moved together like Web playbackRate. */
@@ -929,31 +2116,31 @@ public final class SpeechPlaybackBridge {
     }
 
     private void stop() {
+        stopInternal(true);
+    }
+
+    private void stopInternal(boolean emitIdle) {
         CountDownLatch pending;
         MediaPlayer playing;
-        AudioTrack streamingTrack;
         File file;
         TextToSpeech engine;
-        VolcengineTTS operation;
+        MediaPlaybackSession session;
         synchronized (lock) {
-            operation = synthesis;
-            synthesis = null;
+            session = activeSession;
+            activeSession = null;
             pending = completion;
             completion = null;
             completionFailure = null;
             playing = player;
             player = null;
-            streamingTrack = track;
-            track = null;
             file = temporary;
             temporary = null;
             engine = tts;
         }
-        if (operation != null) operation.cancel();
-        if (streamingTrack != null) {
-            try { streamingTrack.pause(); } catch (RuntimeException ignored) {}
-            try { streamingTrack.flush(); } catch (RuntimeException ignored) {}
-            try { streamingTrack.stop(); } catch (RuntimeException ignored) {}
+        if (session != null) {
+            session.stop(emitIdle);
+        } else if (emitIdle) {
+            stopMediaService();
         }
         onMain(() -> {
             if (engine != null) {
@@ -984,8 +2171,15 @@ public final class SpeechPlaybackBridge {
         if (destroyed) return;
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                // A route addition need not stop playback; unplugging headphones must.
-                if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) invalidate();
+                // A route addition need not stop playback; unplugging headphones must pause media playback.
+                if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                    MediaPlaybackSession session = currentMediaSession();
+                    if (session != null) {
+                        session.pause();
+                    } else {
+                        forceInvalidate();
+                    }
+                }
             }
         };
         try {

@@ -2,8 +2,10 @@ import Foundation
 
 struct VolcengineTTSTicket {
     let speech: VolcengineSpeechTicket
+    let provider: String
     let voice: String
-    let speed: Double, pitch: Double, volume: Double
+    let speed: Double, playbackRate: Double, pitch: Double, volume: Double
+    let expiresAt: Double
 
     init(_ body: [String: Any]) throws {
         speech = try VolcengineSpeechTicket(body, path: "/api/v3/tts/bidirection")
@@ -11,7 +13,87 @@ struct VolcengineTTSTicket {
               let speed = VolcengineSpeechTicket.number(body["speed"], range: 0.5...2),
               let pitch = VolcengineSpeechTicket.number(body["pitch"], range: 0.5...2),
               let volume = VolcengineSpeechTicket.number(body["volume"], range: 0...1) else { throw VoiceRecognitionFailure.transport }
-        self.voice = voice; self.speed = speed; self.pitch = pitch; self.volume = volume
+        let providerValue = (body["provider"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "volcengine"
+        let playbackRateValue = VolcengineSpeechTicket.number(body["playbackRate"], range: 0.5...2) ?? speed
+        let expiresAtValue = VolcengineSpeechTicket.number(body["expiresAt"], range: 0...Double.greatestFiniteMagnitude)
+            ?? (Date().timeIntervalSince1970 * 1000 + 300_000)
+        self.provider = providerValue
+        self.voice = voice; self.speed = speed; self.playbackRate = playbackRateValue; self.pitch = pitch; self.volume = volume
+        self.expiresAt = expiresAtValue
+    }
+}
+
+@MainActor protocol NativeTtsStreamProvider: AnyObject {
+    var providerID: String { get }
+    var sampleRate: UInt32 { get }
+    var volume: Double { get }
+    func invalidateTicket()
+    func stream(
+        text: String,
+        refreshTicket: Bool,
+        current: @escaping () -> Bool,
+        limit: Int,
+        onAudio: @escaping (Data) async throws -> Void,
+        onSubtitle: @escaping ([String: Any]) -> Void
+    ) async throws
+}
+
+@MainActor final class VolcengineTtsStreamProvider: NativeTtsStreamProvider {
+    static let ticketRenewLeewayMs: Double = 45_000
+    let providerID = "volcengine"
+    let sampleRate: UInt32 = VolcengineTTS.sampleRate
+    private(set) var volume: Double
+    private let fetchTicket: () async throws -> SpeechDirectTicket
+    private let openSocket: (URL) async throws -> SpeechBinarySocket
+    private var cachedTicket: SpeechDirectTicket?
+
+    init(
+        defaultVolume: Double = 1.0,
+        fetchTicket: @escaping () async throws -> SpeechDirectTicket,
+        openSocket: @escaping (URL) async throws -> SpeechBinarySocket
+    ) {
+        self.volume = defaultVolume
+        self.fetchTicket = fetchTicket
+        self.openSocket = openSocket
+    }
+
+    func invalidateTicket() {
+        cachedTicket = nil
+    }
+
+    private func activeTicket(forceRefresh: Bool) async throws -> SpeechDirectTicket {
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        if !forceRefresh, let existing = cachedTicket, (existing.expiresAt - nowMs) >= Self.ticketRenewLeewayMs {
+            return existing
+        }
+        let fresh = try await fetchTicket()
+        cachedTicket = fresh
+        volume = fresh.volume
+        return fresh
+    }
+
+    func stream(
+        text: String,
+        refreshTicket: Bool,
+        current: @escaping () -> Bool,
+        limit: Int,
+        onAudio: @escaping (Data) async throws -> Void,
+        onSubtitle: @escaping ([String: Any]) -> Void
+    ) async throws {
+        let ticket = try await activeTicket(forceRefresh: refreshTicket)
+        guard current() else { throw CancellationError() }
+        let binarySocket = try await openSocket(ticket.url)
+        let socket = VolcengineSpeechSocket(receive: binarySocket.receive, send: binarySocket.send, close: binarySocket.close)
+        try await VolcengineTTS.stream(
+            text,
+            resource: ticket.resource,
+            voice: ticket.voice,
+            socket: socket,
+            current: current,
+            limit: limit,
+            onAudio: onAudio,
+            onSubtitle: onSubtitle
+        )
     }
 }
 
@@ -29,12 +111,20 @@ enum VolcengineTTS {
                                   limit: Int = streamAudioLimit,
                                   onAudio: @escaping (Data) async throws -> Void,
                                   onSubtitle: @escaping ([String: Any]) -> Void) async throws {
+        try await stream(text, resource: ticket.speech.resource, voice: ticket.voice, socket: socket, current: current, limit: limit, onAudio: onAudio, onSubtitle: onSubtitle)
+    }
+
+    @MainActor static func stream(_ text: String, resource: String, voice: String, socket: VolcengineSpeechSocket, current: () -> Bool,
+                                  limit: Int = streamAudioLimit,
+                                  onAudio: @escaping (Data) async throws -> Void,
+                                  onSubtitle: @escaping ([String: Any]) -> Void) async throws {
         defer { socket.close() }
         let session = UUID().uuidString
-        var audio: [String: Any] = ["format": "pcm", "sample_rate": sampleRate, "speech_rate": Int(floor((ticket.speed - 1) * 100 + 0.5))]
-        if ["seed-tts-2.0", "seed-icl-2.0"].contains(ticket.speech.resource) { audio["enable_subtitle"] = true }
-        var params: [String: Any] = ["speaker": ticket.voice, "audio_params": audio]
-        if ticket.speech.resource == "seed-tts-2.0", ticket.voice == "zh_female_vv_uranus_bigtts" {
+        // Server synthesis is always 1.0x (speech_rate = 0); client audio engine applies real-time pitch-preserving rate.
+        var audio: [String: Any] = ["format": "pcm", "sample_rate": sampleRate, "speech_rate": 0]
+        if ["seed-tts-2.0", "seed-icl-2.0"].contains(resource) { audio["enable_subtitle"] = true }
+        var params: [String: Any] = ["speaker": voice, "audio_params": audio]
+        if resource == "seed-tts-2.0", voice == "zh_female_vv_uranus_bigtts" {
             let additions = try JSONSerialization.data(withJSONObject: ["context_texts": ["请用自然、温暖的对话语气朗读，根据文本内容表达恰当的情感，保持清晰自然的停顿与重音，避免夸张的播音腔。"]])
             params["additions"] = String(decoding: additions, as: UTF8.self)
         }

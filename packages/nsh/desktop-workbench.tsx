@@ -84,7 +84,8 @@ import {
   type DesktopLoadedFile,
 } from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
-import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
+import { bindGlobalSpeechSurface } from './global-speech';
+import { createNativeSpeechFollow, NativeSpeechAction } from './speech';
 import { native, query, sessionPath, type RemoteRuntimeTarget } from './runtime';
 import { app, run } from './state';
 import { createLazyComponent } from './lazy-component';
@@ -1214,9 +1215,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   let markdownScrollRef: ScrollRef | null = null;
   const fileSpeechID = () => `file:${props.tab.path}`;
-  const fileSpeech = createNativeSpeech({
+  const fileSpeech = bindGlobalSpeechSurface({
     current: () => isVisibleActive() && isMarkdown(),
+    scopeKey: () => `workbench:${props.tab.path}`,
     operation: lane.lane,
+    title: () => props.tab.path.split('/').pop() || 'Yuri',
+    subtitle: () => 'Yuri',
     onError: key => {
       if (key === 'chat.messageBody.tts.notConfigured') {
         desktopShowToast(t(key), 'error', {
