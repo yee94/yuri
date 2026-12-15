@@ -101,6 +101,106 @@ mod macos {
             const { RefCell::new(None) };
         static POINTER_TRACKING: RefCell<Option<PointerTracking>> = const { RefCell::new(None) };
         static CURSOR_HIDDEN: Cell<bool> = const { Cell::new(false) };
+        static SECONDARY_HOLD: Cell<SecondaryHoldState> = const { Cell::new(SecondaryHoldState::new()) };
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(super) struct SecondaryHoldState {
+        pressed: bool,
+        suppress_next_up: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(super) struct SecondaryAction {
+        pub(super) phase: Option<&'static str>,
+        pub(super) consume: bool,
+    }
+
+    impl SecondaryHoldState {
+        pub(super) const fn new() -> Self {
+            Self {
+                pressed: false,
+                suppress_next_up: false,
+            }
+        }
+
+        pub(super) fn on_right_down(&mut self, held_dictation: bool) -> SecondaryAction {
+            if !held_dictation {
+                self.pressed = false;
+                self.suppress_next_up = false;
+                return SecondaryAction {
+                    phase: None,
+                    consume: false,
+                };
+            }
+            self.suppress_next_up = true;
+            let phase = if !self.pressed {
+                self.pressed = true;
+                Some("secondaryDown")
+            } else {
+                None
+            };
+            SecondaryAction {
+                phase,
+                consume: true,
+            }
+        }
+
+        pub(super) fn on_right_up(&mut self) -> SecondaryAction {
+            let suppress = self.suppress_next_up;
+            let was_pressed = self.pressed;
+            self.suppress_next_up = false;
+            self.pressed = false;
+            SecondaryAction {
+                phase: was_pressed.then_some("secondaryUp"),
+                consume: suppress || was_pressed,
+            }
+        }
+
+        pub(super) fn on_poll(
+            &mut self,
+            held_dictation: bool,
+            right_down: bool,
+        ) -> Option<&'static str> {
+            if !held_dictation {
+                return None;
+            }
+            if right_down {
+                self.suppress_next_up = true;
+                if !self.pressed {
+                    self.pressed = true;
+                    return Some("secondaryDown");
+                }
+            } else if self.pressed {
+                self.pressed = false;
+                self.suppress_next_up = false;
+                return Some("secondaryUp");
+            }
+            None
+        }
+
+        pub(super) fn on_left_down(&mut self, right_down: bool) {
+            if !right_down {
+                self.pressed = false;
+                self.suppress_next_up = false;
+            }
+        }
+
+        pub(super) fn on_pointer_end(&mut self, phase: &str) {
+            if phase != "up" {
+                self.pressed = false;
+                self.suppress_next_up = false;
+            }
+        }
+    }
+
+    fn update_secondary<R>(f: impl FnOnce(&mut SecondaryHoldState) -> R) -> R {
+        SECONDARY_HOLD.with(|cell| {
+            let mut state = cell.get();
+            let result = f(&mut state);
+            cell.set(state);
+            result
+        })
     }
 
     struct PointerTracking {
@@ -175,6 +275,7 @@ mod macos {
     fn end_pointer_tracking(host: &HostChannel, phase: &str) {
         HIDE_DICTATION_CURSOR.store(false, Ordering::Relaxed);
         set_cursor_hidden(false);
+        update_secondary(|state| state.on_pointer_end(phase));
         if let Some(tracking) = POINTER_TRACKING.with(|state| state.borrow_mut().take()) {
             tracking.timer.invalidate();
             let _ = host.send("desktop.pointer", json!({ "phase": phase }));
@@ -189,9 +290,16 @@ mod macos {
         let host = host.clone();
         // NSTextView consumes drag and release in a nested tracking loop, bypassing the local monitor.
         let sample = RcBlock::new(move |_: NonNull<NSTimer>| {
-            if NSEvent::pressedMouseButtons() & 1 == 0 {
+            let buttons = NSEvent::pressedMouseButtons();
+            if buttons & 1 == 0 {
                 end_pointer_tracking(&host, "up");
                 return;
+            }
+            let held_dictation = HIDE_DICTATION_CURSOR.load(Ordering::Relaxed);
+            if let Some(phase) =
+                update_secondary(|state| state.on_poll(held_dictation, (buttons & 2) != 0))
+            {
+                let _ = host.send("desktop.pointer", json!({ "phase": phase }));
             }
             POINTER_TRACKING.with(|state| {
                 let mut state = state.borrow_mut();
@@ -203,7 +311,7 @@ mod macos {
                     set_cursor_hidden(false);
                     return;
                 };
-                set_cursor_hidden(inside && HIDE_DICTATION_CURSOR.load(Ordering::Relaxed));
+                set_cursor_hidden(inside && held_dictation);
                 if tracking.last_position != position {
                     tracking.last_position = position;
                     let (x, y) = position;
@@ -280,6 +388,9 @@ mod macos {
                     }
                 }
                 NSEventType::LeftMouseDown => {
+                    update_secondary(|state| {
+                        state.on_left_down((NSEvent::pressedMouseButtons() & 2) != 0);
+                    });
                     if let Some(window) = MainThreadMarker::new().and_then(|mtm| e.window(mtm))
                         && let Some(((x, y), _)) = content_position(&window, e.locationInWindow())
                     {
@@ -307,6 +418,25 @@ mod macos {
                 NSEventType::LeftMouseUp => {
                     end_pointer_tracking(&monitor_host, "up");
                 }
+                NSEventType::RightMouseDown => {
+                    let held_dictation = HIDE_DICTATION_CURSOR.load(Ordering::Relaxed);
+                    let action = update_secondary(|state| state.on_right_down(held_dictation));
+                    if let Some(phase) = action.phase {
+                        let _ = monitor_host.send("desktop.pointer", json!({ "phase": phase }));
+                    }
+                    if action.consume {
+                        return ptr::null_mut();
+                    }
+                }
+                NSEventType::RightMouseUp => {
+                    let action = update_secondary(|state| state.on_right_up());
+                    if let Some(phase) = action.phase {
+                        let _ = monitor_host.send("desktop.pointer", json!({ "phase": phase }));
+                    }
+                    if action.consume {
+                        return ptr::null_mut();
+                    }
+                }
                 _ => {}
             }
             event.as_ptr()
@@ -315,7 +445,9 @@ mod macos {
         let mask = NSEventMask::FlagsChanged
             | NSEventMask::KeyDown
             | NSEventMask::LeftMouseDown
-            | NSEventMask::LeftMouseUp;
+            | NSEventMask::LeftMouseUp
+            | NSEventMask::RightMouseDown
+            | NSEventMask::RightMouseUp;
         // SAFETY: The handler returns either the incoming event unchanged or null when consuming
         // pure Cmd+Q for double-press quit confirmation (AppKit's documented local-monitor contract).
         let monitor =
@@ -385,7 +517,7 @@ pub fn install(_host: &HostChannel) {}
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::macos::matches_macos_quit_shortcut_key;
+    use super::macos::{SecondaryAction, SecondaryHoldState, matches_macos_quit_shortcut_key};
 
     #[test]
     fn matches_pure_cmd_q_by_keycode_or_character() {
@@ -398,5 +530,72 @@ mod tests {
         assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, false, false, true, false));
         assert!(!matches_macos_quit_shortcut_key(12, Some("q"), true, false, false, false, true));
         assert!(!matches_macos_quit_shortcut_key(13, Some("w"), true, false, false, false, false));
+    }
+
+    #[test]
+    fn secondary_hold_suppresses_right_click_only_during_held_dictation_and_trailing_release() {
+        let mut state = SecondaryHoldState::new();
+
+        // Idle right-click passes through untouched.
+        assert_eq!(
+            state.on_right_down(false),
+            SecondaryAction { phase: None, consume: false }
+        );
+        assert_eq!(
+            state.on_right_up(),
+            SecondaryAction { phase: None, consume: false }
+        );
+
+        // During held dictation: right-down enters edit mode and consumes the context menu event.
+        assert_eq!(
+            state.on_right_down(true),
+            SecondaryAction { phase: Some("secondaryDown"), consume: true }
+        );
+        // Releasing right-click while still holding left reverts back to send mode and consumes up.
+        assert_eq!(
+            state.on_right_up(),
+            SecondaryAction { phase: Some("secondaryUp"), consume: true }
+        );
+
+        // Pressing right again, releasing left first ("up"), then releasing right still consumes the trailing right-up.
+        assert_eq!(
+            state.on_right_down(true),
+            SecondaryAction { phase: Some("secondaryDown"), consume: true }
+        );
+        state.on_pointer_end("up");
+        assert_eq!(
+            state.on_right_up(),
+            SecondaryAction { phase: Some("secondaryUp"), consume: true }
+        );
+
+        // If right-up happened outside the window after left-up, the next idle right-down clears stale state.
+        assert_eq!(
+            state.on_right_down(true),
+            SecondaryAction { phase: Some("secondaryDown"), consume: true }
+        );
+        state.on_pointer_end("up");
+        assert_eq!(
+            state.on_right_down(false),
+            SecondaryAction { phase: None, consume: false }
+        );
+        assert_eq!(
+            state.on_right_up(),
+            SecondaryAction { phase: None, consume: false }
+        );
+
+        // Polling fallback mirrors right-button transitions while held dictation is active.
+        assert_eq!(state.on_poll(false, true), None);
+        assert_eq!(state.on_poll(true, true), Some("secondaryDown"));
+        assert_eq!(state.on_poll(true, true), None);
+        assert_eq!(state.on_poll(true, false), Some("secondaryUp"));
+        assert_eq!(state.on_poll(true, false), None);
+
+        // Cancel clears any active suppression.
+        assert_eq!(state.on_poll(true, true), Some("secondaryDown"));
+        state.on_pointer_end("cancel");
+        assert_eq!(
+            state.on_right_up(),
+            SecondaryAction { phase: None, consume: false }
+        );
     }
 }

@@ -224,6 +224,7 @@ import {
   DesktopDictationCaret,
   desktopDictationRingStyle,
   desktopVoiceInputPlaceholder,
+  desktopVoiceRecordingPlaceholder,
 } from './desktop-voice';
 import { NativeChatBackgroundWork } from './chat-background-work';
 import { DesktopWorkStatusPanel } from './desktop-work-status';
@@ -1770,6 +1771,7 @@ export function DesktopChat(props: DesktopChatProps) {
     onBeforeStart: () => {
       void speech.stop('lifecycle').catch(() => {});
     },
+    onSubmit: () => handleSubmit(),
     onError: (msg, meta) => {
       if (meta?.needsConfig) {
         showActionToast(msg, 'error', {
@@ -5308,7 +5310,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     paddingBottom: 10,
                     gap: 8,
                     ...desktopComposerShellAccentStyle(composer.isShellMode()),
-                    ...desktopDictationRingStyle(dictation.active()),
+                    ...desktopDictationRingStyle(dictation.listening()),
                   }}
                 >
                   <DesktopChromeSlot
@@ -5382,6 +5384,7 @@ export function DesktopChat(props: DesktopChatProps) {
                     onMouseMove={dictation.onInputMouseMove}
                     onPressUp={dictation.onInputPressUp}
                     onMouseUp={dictation.onInputPressUp}
+                    onContextMenu={dictation.onInputContextMenu}
                   >
                     <NativeSubmittedComposerText
                       text={submittedText()}
@@ -5490,7 +5493,11 @@ export function DesktopChat(props: DesktopChatProps) {
                           ? ''
                           : composer.isShellMode()
                             ? composer.placeholder()
-                            : desktopVoiceInputPlaceholder(asrSupported(), dictation.active())
+                            : desktopVoiceInputPlaceholder(asrSupported(), dictation.listening(), {
+                                heldMode: dictation.heldMode(),
+                                heldEditMode: dictation.heldEditMode(),
+                                autoSend: dictation.supportsAutoSend,
+                              })
                       }
                       style={{
                         minHeight: 44,
@@ -5900,7 +5907,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 testID="desktop-composer-card"
               style={{
                 ...desktopGlassPillStyle(24),
-                ...desktopDictationRingStyle(dictation.active()),
+                ...desktopDictationRingStyle(dictation.listening()),
                 minHeight: 44,
                 paddingLeft: 8,
                 paddingRight: 7,
@@ -5946,6 +5953,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 onMouseMove={dictation.onInputMouseMove}
                 onPressUp={dictation.onInputPressUp}
                 onMouseUp={dictation.onInputPressUp}
+                onContextMenu={dictation.onInputContextMenu}
               >
                 <NativeSubmittedComposerText
                   text={submittedText()}
@@ -5994,7 +6002,11 @@ export function DesktopChat(props: DesktopChatProps) {
                     submittedText()
                       ? ''
                       : dictation.active()
-                        ? t('chat.dictation.recordingPlaceholder')
+                        ? desktopVoiceRecordingPlaceholder({
+                            heldMode: dictation.heldMode(),
+                            heldEditMode: dictation.heldEditMode(),
+                            autoSend: dictation.supportsAutoSend,
+                          })
                         : t('assistants.contact.placeholder', {
                             name: text(resolvedContactBot().name) || props.target.title || t('assistants.title'),
                           })

@@ -465,6 +465,37 @@ export function createDesktopComposerController(options: DesktopComposerControll
   let commandsAttempted = false;
   let commandsInFlight = false;
   let previousScope: ReferenceScope | undefined;
+  let pendingEditTicket = 0;
+  let pendingEditActive = false;
+  let pendingSelectionRange: { start: number; end: number } | null = null;
+
+  const NON_EDIT_KEYS = new Set([
+    'Escape',
+    'Tab',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown',
+  ]);
+
+  function isTextEditKeyPress(event: {
+    key: string;
+    modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean };
+  }): boolean {
+    const mods = event.modifiers;
+    if (mods?.platform || mods?.control || mods?.alt) return false;
+    return typeof event.key === 'string' && event.key.length > 0 && !NON_EDIT_KEYS.has(event.key);
+  }
+
+  function clearPendingEditSelection() {
+    pendingEditTicket += 1;
+    pendingEditActive = false;
+    pendingSelectionRange = null;
+  }
 
   const mixedSearch = createMixedReferenceSearch(
     options.request,
@@ -497,6 +528,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
         if (!enabled && options.trackFocus === true) inputFocused.set(false);
         caret.set(null);
         selectedRange.set(undefined);
+        clearPendingEditSelection();
         composing.set(false);
         dismissedText.set(null);
         slashSelectedIndex.set(0);
@@ -854,6 +886,8 @@ export function createDesktopComposerController(options: DesktopComposerControll
   }
 
   function handleChange(nextValue: string) {
+    const deferredSelection = pendingSelectionRange;
+    clearPendingEditSelection();
     if (!isEnabled()) {
       options.setDraftText(nextValue);
       return;
@@ -941,6 +975,10 @@ export function createDesktopComposerController(options: DesktopComposerControll
     } else {
       options.setDraftText(value);
     }
+
+    if (nextPos === undefined && deferredSelection) {
+      applySelectionWithChipSnap(deferredSelection);
+    }
   }
 
   function handleFocus() {
@@ -948,6 +986,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
   }
 
   function handleBlur() {
+    clearPendingEditSelection();
     inputFocused.set(false);
     composing.set(false);
   }
@@ -960,6 +999,17 @@ export function createDesktopComposerController(options: DesktopComposerControll
     lastThinkingCycleAt = now;
     void options.onCycleThinkingVariant();
     return true;
+  }
+
+  function applySelectionWithChipSnap(range: { start: number; end: number }) {
+    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
+    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
+    if (snapped) {
+      caret.set(snapped);
+      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+      return;
+    }
+    caret.set(range);
   }
 
   function handleKeyPress(event: { key: string; modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean } }): boolean {
@@ -983,19 +1033,28 @@ export function createDesktopComposerController(options: DesktopComposerControll
       exitShellMode();
       return true;
     }
+    if (isTextEditKeyPress(event)) {
+      const ticket = ++pendingEditTicket;
+      pendingEditActive = true;
+      pendingSelectionRange = null;
+      queueMicrotask(() => {
+        if (disposed || pendingEditTicket !== ticket || !pendingEditActive) return;
+        pendingEditActive = false;
+        const deferred = pendingSelectionRange;
+        pendingSelectionRange = null;
+        if (deferred) applySelectionWithChipSnap(deferred);
+      });
+    }
     return false;
   }
 
   function handleSelectionChange(range: { start: number; end: number }) {
     selectedRange.set(undefined);
-    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
-    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
-    if (snapped) {
-      caret.set(snapped);
-      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+    if (pendingEditActive) {
+      pendingSelectionRange = range;
       return;
     }
-    caret.set(range);
+    applySelectionWithChipSnap(range);
   }
 
   function handleCompositionChange(event: { composing: boolean }) {

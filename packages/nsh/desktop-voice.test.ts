@@ -60,7 +60,18 @@ interface DesktopVoiceModule {
   }) => MockVNode;
   mergeDictationTranscript: (base: string, transcript: string) => string;
   resolveDesktopDictationError: (cause: unknown) => { message: string; needsConfig: boolean };
-  desktopVoiceInputPlaceholder: (asrSupported: boolean, dictationActive?: boolean) => string;
+  desktopVoiceRecordingPlaceholder: (options?: {
+    heldMode?: boolean;
+    heldEditMode?: boolean;
+    autoSend?: boolean;
+  }) => string;
+  desktopVoiceInputPlaceholder: (
+    asrSupported: boolean,
+    dictationActive?: boolean,
+    options?: { heldMode?: boolean; heldEditMode?: boolean; autoSend?: boolean },
+  ) => string;
+  mapDesktopListeningLevel: (rawLevel: number) => number;
+  computeDesktopListeningBars: (history: readonly [number, number, number]) => readonly [number, number, number, number];
   desktopDictationAvailable: () => boolean;
   createDesktopDictation: (options: {
     getText: () => string;
@@ -70,6 +81,7 @@ interface DesktopVoiceModule {
     getInputBoxRef?: () => { measure: () => Promise<{ pagePosition: { x: number; y: number }; bounds: { size: { width: number; height: number } } } | null> } | null | undefined;
     surfaceActive?: () => boolean;
     onBeforeStart?: () => void;
+    onSubmit?: () => void | Promise<void>;
     preferPrimaryAction?: () => boolean;
     onError?: (message: string, meta?: { needsConfig?: boolean }) => void;
     onRecordingChange?: (recording: boolean) => void;
@@ -80,6 +92,8 @@ interface DesktopVoiceModule {
     level: () => number;
     errorMessage: () => string | null;
     heldMode: () => boolean;
+    heldEditMode: () => boolean;
+    supportsAutoSend: boolean;
     cursorPos: () => { x: number; y: number } | null;
     caretBounds: () => { x: number; y: number; height: number } | null;
     heldCursorVisible: () => boolean;
@@ -89,15 +103,16 @@ interface DesktopVoiceModule {
     configuredProvider: () => 'local' | 'volcengine' | 'openai-compatible' | null | undefined;
     recording: () => boolean;
     starting: () => boolean;
+    listening: () => boolean;
     processing: () => boolean;
     loading: () => boolean;
     active: () => boolean;
     primaryAction: () => boolean;
     start: (opts?: { held?: boolean }) => Promise<void>;
-    finish: (opts?: { restoreFocus?: boolean }) => Promise<void>;
+    finish: (opts?: { restoreFocus?: boolean; autoSend?: boolean }) => Promise<void>;
     cancel: () => void;
     toggle: () => void;
-    onPressDown: () => void;
+    onPressDown: (e?: { pagePosition?: { x: number; y: number } }) => void;
     onPressUp: () => void;
     onPress: () => void;
     onInputPressDown: (e: {
@@ -106,7 +121,11 @@ interface DesktopVoiceModule {
       modifiers: { platform: boolean; control: boolean; alt: boolean; shift: boolean };
     }) => void;
     onInputMouseMove: (e: { pagePosition: { x: number; y: number } }) => void;
-    onInputPressUp: () => void;
+    onInputPressUp: (e?: { button?: 'left' | 'right' | 'middle' | 'back' | 'forward' | null }) => void;
+    onInputContextMenu: () => void;
+    onOverlayMouseMove: (e: { pagePosition: { x: number; y: number } }) => void;
+    onOverlayMouseUp: (e?: { button?: 'left' | 'right' | 'middle' | 'back' | 'forward' | null }) => void;
+    onOverlayContextMenu: () => void;
     cancelPendingInputHold: () => void;
     onCaretMove: (e: { bounds: { origin: { x: number; y: number }; size: { width: number; height: number } } }) => void;
   };
@@ -242,6 +261,23 @@ function loadDesktopVoice(options?: {
             };
           },
         },
+        Animated: {
+          timing: (val: { set: (v: number) => void }, cfg: { toValue: number }) => ({
+            start: () => { val.set(cfg.toValue); return Promise.resolve(); },
+            stop: () => {},
+          }),
+          parallel: (anims: Array<{ start: () => Promise<void>; stop: () => void }>) => ({
+            start: () => Promise.all(anims.map(a => a.start())),
+            stop: () => { for (const a of anims) a.stop(); },
+          }),
+        },
+        AnimatedValue: class {
+          value: number;
+          constructor(v: number) { this.value = v; }
+          set(v: number) { this.value = v; }
+          interpolate() { return this.value; }
+        },
+        Canvas: 'Canvas',
         createMotion: () => ({ style: {}, play: () => Promise.resolve(), stop: () => {}, reset: () => {} }),
         reduceMotion: () => false,
         Overlay: 'Overlay',
@@ -397,6 +433,15 @@ describe('desktop-voice', () => {
       expect(voice.desktopVoiceInputPlaceholder(true, true)).toBe(
         zhCN['chat.dictation.recordingPlaceholder'],
       );
+      expect(voice.desktopVoiceInputPlaceholder(true, true, { heldMode: true, heldEditMode: false })).toBe(
+        zhCN['chat.dictation.recordingPlaceholderSend'],
+      );
+      expect(voice.desktopVoiceInputPlaceholder(true, true, { heldMode: true, heldEditMode: true })).toBe(
+        zhCN['chat.dictation.recordingPlaceholderEdit'],
+      );
+      expect(voice.desktopVoiceInputPlaceholder(true, true, { heldMode: true, autoSend: false })).toBe(
+        zhCN['chat.dictation.recordingPlaceholder'],
+      );
     });
 
     it('uses locale-appropriate separators for English and Japanese', () => {
@@ -404,6 +449,12 @@ describe('desktop-voice', () => {
       expect(enVoice.desktopVoiceInputPlaceholder(false)).toBe(en['chat.chatInput.placeholder.chat']);
       expect(enVoice.desktopVoiceInputPlaceholder(true)).toBe(
         `${en['chat.chatInput.placeholder.chat']}, ${en['chat.dictation.holdHere']}`,
+      );
+      expect(enVoice.desktopVoiceRecordingPlaceholder({ heldMode: true, heldEditMode: false })).toBe(
+        en['chat.dictation.recordingPlaceholderSend'],
+      );
+      expect(enVoice.desktopVoiceRecordingPlaceholder({ heldMode: true, heldEditMode: true })).toBe(
+        en['chat.dictation.recordingPlaceholderEdit'],
       );
 
       const { voice: jaVoice } = loadDesktopVoice({ locale: 'ja' });
@@ -535,6 +586,11 @@ describe('desktop-voice', () => {
       });
 
       dictation.onPressDown();
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(1);
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('recording');
+      expect(dictation.heldMode()).toBe(false);
+
       vi.advanceTimersByTime(500);
       await flushMicrotasks();
       expect(dictation.status()).toBe('recording');
@@ -546,6 +602,22 @@ describe('desktop-voice', () => {
       expect(dictation.status()).toBe('idle');
       expect(draft).toBe('held speech');
       expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(1);
+
+      // Short press (<500ms) starts on press-down, keeps recording after release, and stops on next click
+      dictation.onPressDown();
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('recording');
+      dictation.onPressUp();
+      dictation.onPress();
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('recording');
+      expect(dictation.heldMode()).toBe(false);
+      dictation.onPressDown();
+      dictation.onPressUp();
+      dictation.onPress();
+      await flushMicrotasks();
+      expect(dictation.status()).toBe('idle');
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(2);
 
       env.dispose();
     });
@@ -774,14 +846,17 @@ describe('desktop-voice', () => {
       expect(dictation.heldCursorVisible()).toBe(true);
       expect(dictation.cursorPos()).toEqual({ x: 104, y: 22 });
       expect(dictation.captureReady()).toBe(false);
+      expect(dictation.listening()).toBe(false);
       env.emitHost('voiceRecognition.captureReady', {});
       expect(dictation.captureReady()).toBe(true);
+      expect(dictation.listening()).toBe(true);
 
       env.emitHost('desktop.pointer', { phase: 'move', x: 550, y: 140 });
       expect(dictation.cursorPos()).toEqual({ x: 550, y: 140 });
       env.emitHost('desktop.pointer', { phase: 'up' });
       expect(dictation.heldCursorVisible()).toBe(false);
       expect(dictation.captureReady()).toBe(false);
+      expect(dictation.listening()).toBe(false);
       expect(env.nativeCalls.map(call => call.name)).toContain('voiceRecognition.stopCapture');
 
       ready({ ok: true });
@@ -927,6 +1002,221 @@ describe('desktop-voice', () => {
       });
       expect(activeRing.borderWidth).toBeUndefined();
       expect(activeRing.padding).toBeUndefined();
+
+      env.dispose();
+    });
+
+    it('maps microphone audio level into resting silence and reactive 4-bar wave propagation', () => {
+      const env = loadDesktopVoice();
+      // Silence and low background noise stay completely still at 0
+      expect(env.voice.mapDesktopListeningLevel(0)).toBe(0);
+      expect(env.voice.mapDesktopListeningLevel(0.01)).toBe(0);
+      expect(env.voice.mapDesktopListeningLevel(0.014)).toBe(0);
+      expect(env.voice.computeDesktopListeningBars([0, 0, 0])).toEqual([0, 0, 0, 0]);
+
+      // Quiet speech still produces clear visual motion without saturating early
+      const whisper = env.voice.mapDesktopListeningLevel(0.05);
+      const normal = env.voice.mapDesktopListeningLevel(0.18);
+      expect(whisper).toBeGreaterThan(0.35);
+      expect(normal).toBeGreaterThan(whisper);
+      expect(normal).toBeLessThan(1);
+      expect(env.voice.mapDesktopListeningLevel(0.6)).toBe(1);
+
+      const onset = env.voice.computeDesktopListeningBars([normal, 0, 0]);
+      expect(onset[1]).toBe(normal);
+      expect(onset[2]).toBeCloseTo(normal * 0.92, 5);
+      expect(onset[0]).toBeLessThan(onset[1]);
+      expect(onset[3]).toBe(0);
+
+      const trailing = env.voice.computeDesktopListeningBars([0, whisper, normal]);
+      expect(trailing[1]).toBe(0);
+      expect(trailing[0]).toBeCloseTo(whisper * 0.9, 5);
+      expect(trailing[3]).toBeGreaterThan(trailing[0]);
+
+      env.dispose();
+    });
+
+    it('auto-sends on hold-to-talk release by default and switches live to edit mode while right-click is held', async () => {
+      vi.useFakeTimers();
+      const submitted: string[] = [];
+      const focusInput = vi.fn();
+      let nextFinal = '自动发送这句话';
+      const env = loadDesktopVoice({
+        locale: 'zh-CN',
+        dictationProvider: 'local',
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local'], streaming: true };
+          if (name === 'voiceRecognition.start') return { ok: true, owner: input.owner, revision: input.revision };
+          if (name === 'voiceRecognition.finish') return { text: nextFinal };
+          return true;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        getInputBoxRef: () => ({
+          measure: async () => ({
+            pagePosition: { x: 100, y: 400 },
+            bounds: { size: { width: 400, height: 80 } },
+          }),
+        }),
+        onSubmit: () => {
+          submitted.push(draft);
+          draft = '';
+        },
+        focusInput,
+      });
+      await flushMicrotasks();
+
+      const findNode = (node: unknown, match: (v: MockVNode) => boolean): MockVNode | null => {
+        if (!node || typeof node !== 'object') return null;
+        const v = node as MockVNode;
+        if (match(v)) return v;
+        if (v.props?.else) {
+          const inElse = findNode(v.props.else, match);
+          if (inElse) return inElse;
+        }
+        for (const child of v.children ?? []) {
+          const found = findNode(child, match);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      const mods = { platform: false, control: false, alt: false, shift: false };
+
+      // 1. Default hold-to-talk release auto-sends without refocusing for edit.
+      env.emitHost('desktop.pointer', { phase: 'down', x: 180, y: 430, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      expect(dictation.heldMode()).toBe(true);
+      expect(dictation.heldEditMode()).toBe(false);
+      expect(
+        env.voice.desktopVoiceInputPlaceholder(true, dictation.listening(), {
+          heldMode: dictation.heldMode(),
+          heldEditMode: dictation.heldEditMode(),
+          autoSend: dictation.supportsAutoSend,
+        }),
+      ).toBe(zhCN['chat.dictation.recordingPlaceholderSend']);
+
+      const sendHintTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
+      expect(findNode(sendHintTree, v => v.type === 'Text')?.children).toEqual([zhCN['chat.dictation.releaseSend']]);
+
+      env.emitHost('desktop.pointer', { phase: 'up', x: 180, y: 430 });
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话']);
+      expect(draft).toBe('');
+      expect(focusInput).not.toHaveBeenCalled();
+
+      // 2. Holding right-click switches live to edit mode; releasing left-click while right-click is held keeps draft and focuses input.
+      nextFinal = '先改一下再发';
+      env.emitHost('desktop.pointer', { phase: 'down', x: 180, y: 430, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      env.emitHost('desktop.pointer', { phase: 'secondaryDown' });
+      expect(dictation.heldEditMode()).toBe(true);
+      expect(
+        env.voice.desktopVoiceInputPlaceholder(true, dictation.listening(), {
+          heldMode: dictation.heldMode(),
+          heldEditMode: dictation.heldEditMode(),
+          autoSend: dictation.supportsAutoSend,
+        }),
+      ).toBe(zhCN['chat.dictation.recordingPlaceholderEdit']);
+
+      const editHintTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
+      expect(findNode(editHintTree, v => v.type === 'Text')?.children).toEqual([zhCN['chat.dictation.releaseEdit']]);
+
+      env.emitHost('desktop.pointer', { phase: 'up', x: 180, y: 430 });
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话']);
+      expect(draft).toBe('先改一下再发');
+      expect(focusInput).toHaveBeenCalledTimes(1);
+      // Trailing right-up after left release clears secondary state cleanly.
+      env.emitHost('desktop.pointer', { phase: 'secondaryUp' });
+      expect(dictation.heldEditMode()).toBe(false);
+
+      // 3. Releasing right-click keeps edit mode active during the 350ms grace window so near-simultaneous dual-button release still edits.
+      draft = '';
+      nextFinal = '几乎同时松开仍算编辑';
+      env.emitHost('desktop.pointer', { phase: 'down', x: 180, y: 430, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      env.emitHost('desktop.pointer', { phase: 'secondaryDown' });
+      expect(dictation.heldEditMode()).toBe(true);
+      env.emitHost('desktop.pointer', { phase: 'secondaryUp' });
+      // Within 350ms grace window: edit mode and placeholder stay active, and releasing left-click edits instead of auto-sending.
+      vi.advanceTimersByTime(200);
+      expect(dictation.heldEditMode()).toBe(true);
+      env.emitHost('desktop.pointer', { phase: 'up', x: 180, y: 430 });
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话']);
+      expect(draft).toBe('几乎同时松开仍算编辑');
+      expect(focusInput).toHaveBeenCalledTimes(2);
+
+      // 4. Releasing right-click and continuing to hold past the 350ms grace window reverts back to send mode before left release.
+      draft = '';
+      nextFinal = '恢复发送';
+      env.emitHost('desktop.pointer', { phase: 'down', x: 180, y: 430, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      dictation.onOverlayContextMenu();
+      expect(dictation.heldEditMode()).toBe(true);
+      // Right-button mouseUp on overlay starts the grace window and never finishes the left-button hold.
+      dictation.onOverlayMouseUp({ button: 'right' });
+      expect(dictation.heldEditMode()).toBe(true);
+      expect(dictation.status()).toBe('recording');
+      // Re-pressing right-click inside the grace window cancels the countdown cleanly.
+      vi.advanceTimersByTime(150);
+      dictation.onOverlayContextMenu();
+      vi.advanceTimersByTime(500);
+      expect(dictation.heldEditMode()).toBe(true);
+      // Releasing right-click and waiting out the 350ms grace window switches back to auto-send.
+      dictation.onOverlayMouseUp({ button: 'right' });
+      vi.advanceTimersByTime(350);
+      expect(dictation.heldEditMode()).toBe(false);
+      expect(dictation.status()).toBe('recording');
+      dictation.onOverlayMouseUp({ button: 'left' });
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话', '恢复发送']);
+
+      // 5. Empty transcription never auto-sends pre-existing draft text.
+      draft = '已有草稿';
+      nextFinal = '   ';
+      env.emitHost('desktop.pointer', { phase: 'down', x: 180, y: 430, clickCount: 1, modifiers: mods });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      await flushMicrotasks();
+      env.emitHost('desktop.pointer', { phase: 'up', x: 180, y: 430 });
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话', '恢复发送']);
+      expect(draft).toBe('已有草稿');
+      expect(focusInput).toHaveBeenCalledTimes(3);
+
+      // 6. Click/shortcut toggle recording (non-held) does not auto-send on Enter.
+      draft = '';
+      nextFinal = '单击确认编辑';
+      await dictation.start({ held: false });
+      env.keyBindings.get('enter')?.();
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话', '恢复发送']);
+      expect(draft).toBe('单击确认编辑');
+
+      // 7. Holding the microphone button 500ms also auto-sends unless right-click is held.
+      draft = '';
+      nextFinal = '按钮长按发送';
+      dictation.onPressDown({ pagePosition: { x: 20, y: 20 } });
+      await flushMicrotasks();
+      vi.advanceTimersByTime(500);
+      expect(dictation.heldMode()).toBe(true);
+      dictation.onPressUp();
+      await flushMicrotasks();
+      expect(submitted).toEqual(['自动发送这句话', '恢复发送', '按钮长按发送']);
 
       env.dispose();
     });
