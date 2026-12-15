@@ -198,6 +198,11 @@ describe('gui-customization session-skills', () => {
         remove: vi.fn(async ({ sessionID }) => {
           sessions.delete(sessionID);
         }),
+        move: vi.fn(async ({ sessionID, directory }) => {
+          const hit = sessions.get(sessionID);
+          if (!hit) throw Object.assign(new Error('not found'), { status: 404 });
+          sessions.set(sessionID, { ...hit, directory, location: { directory } });
+        }),
         import: vi.fn(async (transfer) => {
           const info = transfer.info as Record<string, unknown>;
           const record = { ...info, location: transfer.location };
@@ -208,6 +213,9 @@ describe('gui-customization session-skills', () => {
           entry: {
             put: vi.fn(async ({ sessionID, key, value }) => {
               instructions.set(`${sessionID}:${key}`, value);
+            }),
+            remove: vi.fn(async ({ sessionID, key }) => {
+              instructions.delete(`${sessionID}:${key}`);
             }),
           },
         },
@@ -337,6 +345,11 @@ describe('gui-customization session-skills', () => {
     const lifecycle = createProjectSessionLifecycle({
       sessionIndexService: sessionIndex,
       sessionMetadata,
+      createClient: () => mockClient,
+      readProjects: async () => {
+        const saved = (await settingsStore.read()) as { projects?: Array<{ id: string; path: string; paths?: string[]; label?: string }> };
+        return Array.isArray(saved.projects) ? saved.projects : [];
+      },
     });
 
     registerGuiCustomizationRoutes(router, {
@@ -484,6 +497,7 @@ describe('gui-customization session-skills', () => {
     expect(entry).toContain(`skill({"id":"${YURI_SKILL_ID}"})`);
     expect(entry).not.toContain('SKILL.md');
     expect(entry).toContain('Bound project helper:');
+    expect(entry).toContain('move-session');
     expect(entry).toContain('No bound SSH/Relay command is provided.');
     expect(entry).not.toContain(password);
   });
@@ -651,7 +665,68 @@ describe('gui-customization session-skills', () => {
     expect(archivedRemote.code).toBe(0);
     expect(archivedRemote.value.archived).toBe(true);
 
-    // 6. remove local project
+    // 6. move-session into multi-path workspace (same primary dir, cross-dir default current session, explicit member dir, and back to single-path)
+    const multiAdded = await runCommand(cmds.add!, { paths: [workspaceA, workspaceB], primaryPath: workspaceA, label: 'Multi Workspace' });
+    expect(multiAdded.code).toBe(0);
+    const multiId = multiAdded.value.project.id as string;
+    expect(multiId.startsWith('ws_')).toBe(true);
+
+    // 6a. Same primary directory (ceshiwa-app -> Multi Workspace): rebinds workspaceId without unnecessary OpenCode move, injects yuri.workspace
+    const movedSameDir = await runCommand(cmds['move-session']!, { sessionID: 'ses_active1', projectId: multiId });
+    expect(movedSameDir.code).toBe(0);
+    expect(movedSameDir.value.sessionID).toBe('ses_active1');
+    expect(movedSameDir.value.workspaceId).toBe(multiId);
+    expect(movedSameDir.value.directory).toBe(workspaceA);
+    expect(movedSameDir.value.directoryChanged).toBe(false);
+    expect(mockClient.session.move).not.toHaveBeenCalled();
+    expect(instructions.get('ses_active1:yuri.workspace')).toContain(workspaceA);
+    expect(instructions.get('ses_active1:yuri.workspace')).toContain(workspaceB);
+
+    const stateAfterMove = await runCommand(cmds['session-state']!, { sessionID: 'ses_active1' });
+    expect(stateAfterMove.code).toBe(0);
+    expect(stateAfterMove.value.workspaceId).toBe(multiId);
+
+    // 6b. Cross-directory move omitting sessionID defaults to current bound session (`ses_bound`) and calls OpenCode session.move
+    const prevBound = sessions.get('ses_bound')!;
+    const prevBoundMeta = (prevBound.metadata ?? {}) as { yuri?: Record<string, unknown> };
+    sessions.set('ses_bound', {
+      ...prevBound,
+      directory: workspaceB,
+      location: { directory: workspaceB },
+      metadata: { ...prevBoundMeta, yuri: { ...prevBoundMeta.yuri, worktree: { path: workspaceB, branch: 'old' } } },
+    });
+    const movedExplicitDir = await runCommand(cmds['move-session']!, { projectId: multiId, directory: workspaceA });
+    expect(movedExplicitDir.code).toBe(0);
+    expect(movedExplicitDir.value.sessionID).toBe('ses_bound');
+    expect(movedExplicitDir.value.workspaceId).toBe(multiId);
+    expect(movedExplicitDir.value.directory).toBe(workspaceA);
+    expect(movedExplicitDir.value.directoryChanged).toBe(true);
+    expect(mockClient.session.move).toHaveBeenCalledWith(
+      { sessionID: 'ses_bound', directory: workspaceA, delivery: 'steer' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect((sessions.get('ses_bound')?.metadata as { yuri?: { workspaceId?: string; worktree?: unknown } })?.yuri?.workspaceId).toBe(multiId);
+    expect((sessions.get('ses_bound')?.metadata as { yuri?: { worktree?: unknown } })?.yuri?.worktree).toBeUndefined();
+    expect(instructions.get('ses_bound:yuri.workspace')).toContain('Multi Workspace');
+
+    // 6c. Moving back to a single-path project clears `yuri.workspace` instruction
+    const singleDir = await fs.realpath(await fs.mkdtemp(path.join(root, 'single-')));
+    const singleAdded = await runCommand(cmds.add!, { path: singleDir, label: 'Single Only' });
+    expect(singleAdded.code).toBe(0);
+    const movedToSingle = await runCommand(cmds['move-session']!, { sessionID: 'ses_active1', projectId: singleAdded.value.project.id });
+    expect(movedToSingle.code).toBe(0);
+    expect(movedToSingle.value.directoryChanged).toBe(true);
+    expect(movedToSingle.value.directory).toBe(singleDir);
+    expect(movedToSingle.value.workspaceId).toBe(singleAdded.value.project.id);
+    expect(instructions.has('ses_active1:yuri.workspace')).toBe(false);
+
+    // 6d. Rejects directory outside target project and unknown projectId
+    const badDir = await runCommand(cmds['move-session']!, { sessionID: 'ses_active1', projectId: multiId, directory: singleDir });
+    expect(badDir.code).toBe(1);
+    const unknownProj = await runCommand(cmds['move-session']!, { sessionID: 'ses_active1', projectId: 'ws_missing' });
+    expect(unknownProj.code).toBe(1);
+
+    // 7. remove local project
     const removed = await runCommand(cmds.remove!, { projectId: added.value.project.id });
     expect(removed.code).toBe(0);
     expect(removed.value.removed).toBe(true);

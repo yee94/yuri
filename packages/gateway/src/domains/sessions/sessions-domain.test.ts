@@ -157,6 +157,13 @@ describe('session index', () => {
     const afterStaleRefresh = index.snapshot().directories;
     expect(afterStaleRefresh.find((d: Json) => d.directory === sourceDir)?.sessions ?? []).toEqual([]);
     expect(afterStaleRefresh.find((d: Json) => d.directory === targetDir)?.sessions.map((s: Json) => s.id)).toEqual(['ses_move']);
+
+    // Rebinding workspaceId on the same directory commits immediately and can later be cleared.
+    expect(index.move('ses_move', targetDir, moveAt + 1_000, { workspaceId: 'ws_combo' })).toBe(true);
+    expect(index.findBySessionId('ses_move')?.metadata?.yuri?.workspaceId).toBe('ws_combo');
+    expect(index.move('ses_move', targetDir, moveAt + 1_000, { workspaceId: 'ws_combo' })).toBe(false);
+    expect(index.move('ses_move', targetDir, moveAt + 2_000, { workspaceId: null })).toBe(true);
+    expect(index.findBySessionId('ses_move')?.metadata?.yuri?.workspaceId).toBeUndefined();
   });
 
   it('adopts OpenCode 2 flat session.created and session.forked events and publishes index tips', async () => {

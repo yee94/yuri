@@ -205,3 +205,34 @@ test('recentFiles rank through Web fileMentionSearch, appear on bare @, and dedu
   expect(state?.rows.some(r => r.candidate.value === 'cur')).toBe(false);
   search.dispose();
 });
+
+test('mixed reference search enriches API session hits with local workspace name and paths', async () => {
+  vi.useFakeTimers(); let state: MixedReferenceSearchState | undefined;
+  const search = createMixedReferenceSearch(
+    async path => path.startsWith('/api/session?')
+      ? { data: [{ id: 'ses_multi', title: '模型推荐能力', location: { directory: '/apps/ceshiwa-app' }, metadata: { yuri: { workspaceId: 'ws_wx' } } }] }
+      : response(path),
+    next => { state = next; },
+    180,
+    {
+      localSessions: () => [{
+        kind: 'session',
+        value: 'ses_multi',
+        label: '模型推荐能力',
+        directory: '/apps/ceshiwa-app',
+        workspaceId: 'ws_wx',
+        workspaceName: '微信哇',
+        workspacePaths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'],
+      }],
+    },
+  );
+  search.update(scope, '模型', true, 'cur'); await vi.advanceTimersByTimeAsync(180);
+  const hit = state?.rows.find(r => r.candidate.kind === 'session' && r.candidate.value === 'ses_multi');
+  expect(hit?.candidate).toMatchObject({
+    value: 'ses_multi',
+    workspaceId: 'ws_wx',
+    workspaceName: '微信哇',
+    workspacePaths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'],
+  });
+  search.dispose();
+});

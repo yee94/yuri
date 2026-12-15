@@ -1,14 +1,26 @@
-import { record, text, type CompiledSubmission } from './model';
+import { record, text, type CompiledSubmission, type Project, type Session } from './model';
+import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { buildSessionMentionInstruction, type SessionMentionContext } from '../ui/src/composer/session-mention-instruction';
 import { buildMentionRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import { DRAFT_COMPOSER_REFERENCE_LIMITS } from '../ui/src/sync/input-draft-types';
 import { rankFileMentionSearch, resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
+import { getWorkspacePaths, isBlankWorkspace, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 
 export type ReferenceKind = 'file' | 'directory' | 'agent' | 'skill' | 'session' | 'paste';
 export type ReferenceScope = { host: string; draft: string; directory: string };
-export type ReferenceCandidate = { kind: ReferenceKind; value: string; label: string; directory?: string; description?: string; scope?: ReferenceScope };
+export type ReferenceCandidate = {
+  kind: ReferenceKind;
+  value: string;
+  label: string;
+  directory?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspacePaths?: string[];
+  description?: string;
+  scope?: ReferenceScope;
+};
 export type NativeReference = ReferenceCandidate & { start: number; end: number; display: string };
 export type ReferenceDocument = { text: string; references: NativeReference[] };
 export type ScopedReferenceDocument = ReferenceDocument & { scope: ReferenceScope };
@@ -93,10 +105,52 @@ export function referenceCandidates(kind: ReferenceKind, response: unknown, quer
     if (kind === 'session' && !isVisibleGlobalSession({ title: text(row.title), metadata: record(row.metadata) }, { includeChildren: true })) continue;
     const value = text(isPathKind(kind) ? row.path : kind === 'agent' ? row.name : row.id), label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
     if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && !isPathKind(kind) && kind !== 'session')) continue;
-    result.push({ kind, value, label, ...(kind === 'session' ? { directory: text(record(row.location).directory) || text(row.directory) || directory } : {}), description: text(row.description) });
+    const workspaceId = kind === 'session' ? readSessionWorkspaceId({ metadata: row.metadata }) ?? undefined : undefined;
+    result.push({
+      kind,
+      value,
+      label,
+      ...(kind === 'session'
+        ? {
+            directory: text(record(row.location).directory) || text(row.directory) || directory,
+            ...(workspaceId ? { workspaceId } : {}),
+          }
+        : {}),
+      description: text(row.description),
+    });
     if (result.length === max) break;
   }
   return result;
+}
+
+/** Build local session reference candidates enriched with authoritative Yuri project/workspace ownership. */
+export function localSessionReferenceCandidates(
+  sessions: readonly Session[],
+  projects: readonly Project[],
+  currentSessionID?: string,
+): ReferenceCandidate[] {
+  const visible = sessions.filter(s => s.id && s.id !== currentSessionID);
+  if (!visible.length) return [];
+  const projectById = new Map(projects.map(p => [p.id, p]));
+  const registry = projects.map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths }));
+  const ownership = createSessionOwnershipIndex(visible, registry, new Map(), false);
+  return visible.map(s => {
+    const owner = ownership.bySessionId.get(s.id);
+    const project = owner ? projectById.get(owner.projectId) : undefined;
+    const workspaceId = project?.id ?? readSessionWorkspaceId(s) ?? undefined;
+    const workspaceName = project?.name?.trim() || project?.label?.trim() || undefined;
+    const attached = project ? getWorkspacePaths(project) : [];
+    const workspacePaths = project && (attached.length > 1 || isBlankWorkspace(project)) ? attached : undefined;
+    return {
+      kind: 'session' as const,
+      value: s.id,
+      label: s.title || s.id,
+      directory: s.directory,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(workspaceName ? { workspaceName } : {}),
+      ...(workspacePaths ? { workspacePaths } : {}),
+    };
+  });
 }
 const createSearchDebounce = (delay: number) => {
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
@@ -221,12 +275,23 @@ export function createMixedReferenceSearch(
         if (!valid(version)) return;
         const recentFiles = stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
         const extraSessions = stampScope([...(extras?.localSessions?.(captured, currentSessionID) ?? [])], captured).filter(r => r.kind === 'session' && r.value && r.value !== currentSessionID);
+        const extraByID = new Map(extraSessions.map(r => [r.value, r]));
         const mergedSessions: ReferenceCandidate[] = [];
         const seenSession = new Set<string>();
         for (const row of [...(buckets.session ?? []), ...extraSessions]) {
           if (seenSession.has(row.value)) continue;
           seenSession.add(row.value);
-          mergedSessions.push(row);
+          const extra = extraByID.get(row.value);
+          if (extra && extra !== row) {
+            mergedSessions.push({
+              ...row,
+              ...(row.workspaceId || extra.workspaceId ? { workspaceId: row.workspaceId ?? extra.workspaceId } : {}),
+              ...(row.workspaceName || extra.workspaceName ? { workspaceName: row.workspaceName ?? extra.workspaceName } : {}),
+              ...(row.workspacePaths || extra.workspacePaths ? { workspacePaths: row.workspacePaths ?? extra.workspacePaths } : {}),
+            });
+          } else {
+            mergedSessions.push(row);
+          }
         }
         const sessionList = needle ? mergedSessions : mergedSessions.slice(0, 5);
         /* Match Web source order before shared ranking; async response order never becomes a rank signal. */
@@ -270,7 +335,15 @@ export function compileNativeReferences(document: ScopedReferenceDocument, scope
     const key = `${r.kind}:${r.value}`; if (seen.has(key)) continue; seen.add(key);
     if (isPathKind(r.kind)) { const uri = fileUri(r.value, scope.directory); if (!files.some(f => f.kind !== 'contact' && f.uri === uri)) files.push({ uri, name: normSlash(r.value).replace(/\/$/, '').split('/').pop() }); }
     else if (r.kind === 'agent') agents.push({ name: r.value }); else if (r.kind === 'skill') skills.push({ id: r.value });
-    else sessions.push({ id: r.value, title: r.label, directory: r.directory || scope.directory, messages: [] });
+    else sessions.push({
+      id: r.value,
+      title: r.label,
+      directory: r.directory || scope.directory,
+      ...(r.workspaceId ? { workspaceId: r.workspaceId } : {}),
+      ...(r.workspaceName ? { workspaceName: r.workspaceName } : {}),
+      ...(r.workspacePaths ? { workspacePaths: r.workspacePaths } : {}),
+      messages: [],
+    });
   }
   authored = compiledText ?? (authored + document.text.slice(cursor));
   const instruction = buildSessionMentionInstruction(sessions);

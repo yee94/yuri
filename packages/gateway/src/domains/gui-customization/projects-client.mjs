@@ -41,7 +41,7 @@ async function main() {
   try {
     const [encoded, operation] = process.argv.slice(2);
     const binding = JSON.parse(Buffer.from(encoded, 'base64url').toString());
-    const lifecycle = ['task-sessions', 'session-state', 'settle-session', 'unsettle-session', 'archive-session', 'unarchive-session'];
+    const lifecycle = ['task-sessions', 'session-state', 'settle-session', 'unsettle-session', 'archive-session', 'unarchive-session', 'move-session'];
     const operations = ['list', 'add', 'update', 'remove', 'import-session', 'task-view', ...lifecycle, 'remote-hosts', 'add-remote', 'remote-projects', 'sessions', 'read-session', 'create-session', 'prompt-session', 'archive-remote-session', 'unarchive-remote-session'];
     if (!['describe', ...operations].includes(operation)) throw new Error();
     const origin = new URL(binding.hostOrigin);
@@ -92,6 +92,11 @@ async function main() {
     if (['archive-session', 'unarchive-session'].includes(operation)
       && (result.sessionID !== input.sessionID || result.archived !== (operation === 'archive-session')
         || !Number.isFinite(result.archivedAt) || (result.archivedAt > 0) !== result.archived)) throw new Error();
+    const expectedMoveSessionID = typeof input.sessionID === 'string' ? input.sessionID : binding.sessionID;
+    if (operation === 'move-session'
+      && (result.sessionID !== expectedMoveSessionID || result.workspaceId !== input.projectId
+        || typeof result.directory !== 'string' || !result.directory
+        || typeof result.directoryChanged !== 'boolean')) throw new Error();
     if (['archive-remote-session', 'unarchive-remote-session'].includes(operation)
       && (result.session?.sessionID !== input.sessionID || result.archived !== (operation === 'archive-remote-session')
         || !Number.isFinite(result.archivedAt) || (result.archivedAt > 0) !== result.archived)) throw new Error();

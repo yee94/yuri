@@ -155,4 +155,49 @@ describe('builtin-engine read-only catalog & active session endpoints', () => {
     expect(settledRes.status).toBe(200);
     expect(await settledRes.json()).toEqual({ data: {} });
   });
+
+  it('moves a session on POST /api/session/:id/move and emits session.moved', async () => {
+    const events: Array<{ type: string; directory?: string; properties: Record<string, unknown> }> = [];
+    const db = await openSqliteDb(':memory:');
+    const engine = createBuiltinEngine({
+      db,
+      bus: {
+        publish: (event: { type: string; directory?: string; properties: Record<string, unknown> }) => {
+          events.push(event);
+          return Effect.succeed({});
+        },
+      } as never,
+      instanceId: 'opencode:builtin',
+      version: '2.2.1',
+      directory: '/tmp/builtin-move-src',
+    });
+    cleanups.push(async () => {
+      await engine.close();
+      db.close();
+    });
+    const created = (await (
+      await engine.fetch(
+        new Request('http://opencode.internal/api/session', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: 'Move me' }),
+        }),
+      )
+    ).json()) as { data: { id: string } };
+
+    const moveRes = await engine.fetch(
+      new Request(`http://opencode.internal/api/session/${created.data.id}/move`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ directory: '/tmp/builtin-move-dst', delivery: 'steer' }),
+      }),
+    );
+    expect(moveRes.status).toBe(204);
+
+    const fetched = (await (
+      await engine.fetch(new Request(`http://opencode.internal/api/session/${created.data.id}`))
+    ).json()) as { data: { location: { directory: string } } };
+    expect(fetched.data.location.directory).toBe('/tmp/builtin-move-dst');
+    expect(events.some((e) => e.type === 'session.moved' && e.directory === '/tmp/builtin-move-dst')).toBe(true);
+  });
 });

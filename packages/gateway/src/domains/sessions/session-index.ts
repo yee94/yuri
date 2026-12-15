@@ -783,7 +783,12 @@ export const createSessionIndex = ({
       .run(title, at, runtimeKey(), sessionID, title).changes > 0;
   };
 
-  const move = (sessionID: string, rawDirectory: unknown, at: number, options?: { projectID?: unknown }): boolean => {
+  const move = (
+    sessionID: string,
+    rawDirectory: unknown,
+    at: number,
+    options?: { projectID?: unknown; workspaceId?: string | null },
+  ): boolean => {
     const targetDirectory = resolveDirectory(rawDirectory);
     if (!targetDirectory) return false;
     const key = runtimeKey();
@@ -796,14 +801,19 @@ export const createSessionIndex = ({
       const previous = findRow(sessionID);
       if (!previous) return false;
       const nextProjectId = bounded(options?.projectID, 256) ?? previous.project_id;
+      const nextWorkspaceId =
+        options?.workspaceId !== undefined
+          ? (options.workspaceId === null ? null : bounded(options.workspaceId, 256))
+          : previous.workspace_id;
       const sameDirectory = previous.directory === targetDirectory;
-      if (sameDirectory && previous.project_id === nextProjectId) return false;
+      if (sameDirectory && previous.project_id === nextProjectId && previous.workspace_id === nextWorkspaceId) return false;
       const next: SummaryRow = {
         ...previous,
         directory: targetDirectory,
         updated_at: Math.max(previous.updated_at, moveAt),
         activity_updated_at: Math.max(previous.activity_updated_at, moveAt),
         worktree_json: sameDirectory ? previous.worktree_json : null,
+        workspace_id: nextWorkspaceId,
         project_id: nextProjectId,
       };
       db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);

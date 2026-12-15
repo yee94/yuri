@@ -929,6 +929,23 @@ export function createBuiltinEngine(options: BuiltinEngineOptions) {
         return compact(session);
       case 'fork':
         return fork(session, typeof body.before === 'string' ? body.before : undefined);
+      case 'move': {
+        const rawDir = typeof body.directory === 'string' ? body.directory.trim() : '';
+        if (!rawDir) return invalid('directory is required');
+        const nextDir = path.resolve(session.location.directory, rawDir);
+        const nextProjectId = projectIdFor(resolveCanonicalGitRoot(nextDir));
+        session.location = { directory: nextDir };
+        session.projectID = nextProjectId;
+        session.time.updated = Date.now();
+        saveSession(session);
+        await publish({
+          sessionId,
+          directory: nextDir,
+          type: 'session.moved',
+          properties: { sessionID: sessionId, location: { directory: nextDir }, projectID: nextProjectId },
+        });
+        return new Response(null, { status: 204 });
+      }
       case 'agent':
         if (typeof body.agent !== 'string') return invalid('agent is required');
         session.agent = body.agent;

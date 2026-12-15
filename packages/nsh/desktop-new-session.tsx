@@ -36,6 +36,7 @@ import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
 import { openDraft } from './drafts';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
 import { magicCommand } from './composer';
+import { localSessionReferenceCandidates } from './composer-references';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
 import {
@@ -3272,9 +3273,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     localSessions: () =>
       untracked(remoteDraft)
         ? []
-        : untracked(app.sessions)
-        .filter(s => s.id)
-        .map(s => ({ kind: 'session' as const, value: s.id, label: s.title || s.id, directory: s.directory })),
+        : localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects)),
     setDraftText: newSessionDraft.setText,
     setReferenceDocument: newSessionDraft.setReferenceDocument,
     insertReference: newSessionDraft.insertReference,

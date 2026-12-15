@@ -775,7 +775,19 @@ export const registerSessionMetadataRoutes = (router: GatewayRouter, domain: Ses
     if (yuri?.titleAuthority?.source === 'manual' || yuri?.titleRefresh?.requestedAt === null) titles.cancel(params.id!);
     try {
       const result = await metadata.set(params.id!, body.patch);
-      if (result.metadata.yuri?.worker?.parentSessionID) index.remove(params.id!);
+      if (result.metadata.yuri?.worker?.parentSessionID) {
+        index.remove(params.id!);
+      } else if (yuri && Object.hasOwn(yuri, 'workspaceId')) {
+        const nextWorkspaceId =
+          typeof result.metadata.yuri?.workspaceId === 'string' && result.metadata.yuri.workspaceId.trim()
+            ? result.metadata.yuri.workspaceId.trim()
+            : null;
+        const dir = result.record.location?.directory ?? result.record.directory;
+        const moved = index.findBySessionId(params.id!)
+          ? index.move(params.id!, dir, Date.now(), { projectID: result.record.projectID, workspaceId: nextWorkspaceId })
+          : index.upsert(projectSessionWithMetadata(result.record, result.metadata));
+        if (moved) index.publishChange();
+      }
       publish('yuri:session-metadata', { sessionID: params.id!, metadata: result.metadata });
       if (typeof requestedAt === 'number' && Number.isFinite(requestedAt)) void titles.requestManual(params.id!, requestedAt);
       return json({ metadata: result.metadata });

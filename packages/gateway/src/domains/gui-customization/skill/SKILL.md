@@ -7,7 +7,7 @@ description: Operate Yuri projects, workspaces, sessions, archives, assistant tr
 
 Load only the matching reference. Bound helpers expose available operations via `describe`; references do not grant access.
 
-- [Projects](references/projects.md): register/edit/remove projects, manage task/session lifecycle (「归档」 / "settled", local and Remote Project sessions), discover remote hosts.
+- [Projects](references/projects.md): register/edit/remove projects, move a session into a Yuri project or multi-directory workspace (`ws_*`), manage task/session lifecycle (「归档」 / "settled", local and Remote Project sessions), discover remote hosts.
 - [Assistant automation](references/automation.md): read first for “盯一下”, session events, scheduled checks, or conditional delegation. Choose a trigger, wake the assistant, verify the setup.
 - [Scheduled tasks](references/scheduled-tasks.md): manage existing tasks, inspect history, subscribe to completion results, or schedule from an OpenCode session.
 - [Scripts](references/scripts.md): sandboxed `yuri.*` JS runtime — globals, limits, error codes, full API, running (`run_script` / `run-script`) and scheduling scripts.

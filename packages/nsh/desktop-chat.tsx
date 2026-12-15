@@ -50,6 +50,7 @@ import {
   getWorkspacePaths,
 } from '../ui/src/lib/workspacePaths';
 import { compileNativePrompt, magicCommand } from './composer';
+import { localSessionReferenceCandidates } from './composer-references';
 import {
   buildSessionContextUsage,
   scanContextTokenBaseline,
@@ -2968,14 +2969,7 @@ export function DesktopChat(props: DesktopChatProps) {
       return items;
     },
     localSessions: (_scope, currentID) =>
-      untracked(app.sessions)
-        .filter(s => s.id && s.id !== currentID)
-        .map(s => ({
-          kind: 'session' as const,
-          value: s.id,
-          label: s.title || s.id,
-          directory: s.directory,
-        })),
+      localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects), currentID),
     setDraftText: setComposerText,
     setReferenceDocument: (next, expected) => {
       if (untracked(displayingSubmittedDraft)) return false;

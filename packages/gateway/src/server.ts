@@ -2196,9 +2196,19 @@ export async function startGatewayServer(
     getAuthHeaders: getSkillAuthHeaders,
     getClientIp: resolveSkillClientIp,
   };
+  const readSettingsFromDiskStrict = async () =>
+    (await workspaceReg.settings.read()) as Record<string, unknown>;
   const sessionLifecycle = createProjectSessionLifecycle({
     sessionIndexService: services.sessions.index,
     sessionMetadata: services.sessions.metadata.metadata,
+    readProjects: async () =>
+      localProjects(await readSettingsFromDiskStrict()).map((project) => ({
+        id: project.id,
+        path: project.path,
+        ...(Array.isArray(project.paths) ? { paths: project.paths } : {}),
+        ...(typeof project.label === 'string' && project.label.trim() ? { label: project.label.trim() } : {}),
+      })),
+    createClient: () => openCodeClient() as unknown as SkillSessionClient,
     publishSessionIndexChange: () => services.sessions.index.publishChange(),
     publishEvent: (type, properties) => {
       void Effect.runPromise(
@@ -2211,8 +2221,6 @@ export async function startGatewayServer(
       ).catch(() => {});
     },
   });
-  const readSettingsFromDiskStrict = async () =>
-    (await workspaceReg.settings.read()) as Record<string, unknown>;
 
   customizationInstallerRef = registerGuiCustomizationRoutes(router, {
     yuriDataDir: config.dataDir,
