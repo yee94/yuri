@@ -91,6 +91,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './desktop-theme': { desktopPalette: () => ({ dark: false }), mobileComposerFrostBorderStyle: () => ({}) },
     './desktop-chrome-slot': { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false },
+    './welcome-hero-artwork': { WelcomeHeroArtwork: 'WelcomeHeroArtwork' },
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,

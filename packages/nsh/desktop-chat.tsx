@@ -1962,7 +1962,6 @@ export function DesktopChat(props: DesktopChatProps) {
     () => replyMotionEngaged() && scroll.following() && ui.listRevealed() && statusCurrent() && lifecycle() !== 'background',
     historyList.indexOf,
     scroll.viewport,
-    session ? () => replyMotionEngaged() && !scroll.following() && ui.listRevealed() && statusCurrent() : undefined,
     () => replyMotionEngaged() && mounted() && ui.listRevealed() && lifecycle() !== 'background',
   );
 
@@ -4295,20 +4294,12 @@ export function DesktopChat(props: DesktopChatProps) {
                   }}
                   onScroll={e => {
                     scroll.onScroll(e);
-                    if (e.size.height > 0) {
-                      replyMotion.scrolled({
-                        offset: e.offset.y,
-                        contentHeight: e.contentSize.height,
-                        viewportHeight: e.size.height,
-                      });
-                    }
                     if (!untracked(scroll.following) && untracked(sendFlight.pending)) sendFlight.cancel();
                     speechFollow.onScroll(e);
                     if (untracked(textSelection.open)) textSelection.dismiss();
                   }}
                   onScrollDragStart={() => {
                     scroll.onScrollDragStart();
-                    replyMotion.dragStart();
                     if (untracked(sendFlight.pending)) sendFlight.cancel();
                     speechFollow.onTouchStart();
                     speechFollow.pause();
@@ -4320,7 +4311,6 @@ export function DesktopChat(props: DesktopChatProps) {
                   onMomentumStart={scroll.onMomentumStart}
                   onMomentumEnd={scroll.onMomentumEnd}
                   onScrollEnd={e => {
-                    replyMotion.dragEnd();
                     scroll.onScrollEnd(e);
                   }}
                   onLoadMoreAtStart={() => {

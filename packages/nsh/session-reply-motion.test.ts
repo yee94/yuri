@@ -136,17 +136,27 @@ describe('reply motion in reading order', () => {
     expect(await motion.displacement('reply')).toBe(20);
   });
 
-  it('holds only for a released reader whose motion is off', () => {
-    let following = true, reduced = false;
-    const motion = createSessionReplyMotion(() => following, key => positions.get(key), undefined, () => !following);
-    expect(motion.holding()).toBe(false);
-    following = false;
-    expect(motion.holding()).toBe(true);
-    native.reduceMotion = () => reduced;
-    reduced = true; following = true;
-    expect(motion.holding()).toBe(false);
-    native.reduceMotion = () => false;
-    expect(createSessionReplyMotion(() => false, key => positions.get(key)).holding()).toBe(false);
+  it('settles large reasoning/Activity collapses directly without shifting rows off-screen while keeping small shrinks animated', async () => {
+    const { motion, rows, offsets } = setup(5_000);
+    // Start a prior streaming spring so we also verify stale bias is cleared on a large fold.
+    motion.schedule('reply', 40, () => {});
+    tick();
+    expect(await offsets()).toEqual([40, 40, 0, 0]);
+
+    const commitFold = vi.fn();
+    motion.schedule('reply', -3_750, commitFold);
+    tick();
+    expect(commitFold).toHaveBeenCalledOnce();
+    expect(await offsets()).toEqual([0, 0, 0, 0]);
+    expect(rows[0].translateY.setOffset).toHaveBeenLastCalledWith(0);
+    expect(rows[1].translateY.setOffset).toHaveBeenLastCalledWith(0);
+
+    // Small shrinks (such as reply status footer disappearing) still spring smoothly.
+    const commitStatus = vi.fn();
+    motion.schedule(tail, -38, commitStatus);
+    tick();
+    expect(commitStatus).toHaveBeenCalledOnce();
+    expect(await offsets()).toEqual([-38, -38, -38, -38]);
   });
 
   it('keeps the media row free of reply displacement while applying it to earlier rows', async () => {
@@ -168,7 +178,7 @@ describe('reply motion in reading order', () => {
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
 /** Renders the real motion box with tracked signals; NSH JSX is lowered to plain element records. */
-function reactiveMotionBox(options: { session: boolean }) {
+function reactiveMotionBox(options: { contentHeight?: number } = {}) {
   let listener: (() => void) | undefined;
   const created: Array<() => unknown> = [];
   const signal = <T,>(initial: T) => {
@@ -200,9 +210,9 @@ function reactiveMotionBox(options: { session: boolean }) {
     },
   });
   const following = signal(true);
+  const contentHeight = options.contentHeight ?? 5_000;
   const motion = exports.createSessionReplyMotion!(
-    () => following(), key => positions.get(key), () => ({ contentHeight: 2_000, viewportHeight }),
-    options.session ? () => !following() : undefined,
+    () => following(), key => positions.get(key), () => ({ contentHeight, viewportHeight }),
   );
   const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: false, gap: 0 }) as unknown as Element;
   const first = created.length;
@@ -213,132 +223,36 @@ function reactiveMotionBox(options: { session: boolean }) {
   return { following, height, layout, motion, values };
 }
 
-/** A scroll frame for a reader `distance` away from the end of a 2000pt transcript; a negative distance is overscroll. */
-const frame = (distance: number, contentHeight = 2_000) => ({ offset: contentHeight - viewportHeight - distance, contentHeight, viewportHeight });
+describe('reply footprint automatic settlement on collapse', () => {
+  it('releases locked height immediately when a reader detaches so a long reasoning fold never leaves a blank screen', () => {
+    const box = reactiveMotionBox();
+    box.layout(4_000);
+    expect(box.height()).toBe(4_000);
 
-describe('reply footprint for a reader away from the latest end', () => {
-  it('keeps a released reader in place when the tail folds, and settles once they follow again', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    expect(box.height()).toBe(500);
-
-    box.following.set(false);
-    expect(box.height()).toBe(500);
-    box.layout(700);
-    expect(box.height()).toBe(700);
-    // The reasoning block or Activity folds, or the streaming floor is released: the footprint stays.
-    box.layout(300);
-    expect(box.height()).toBe(700);
-
-    box.following.set(true);
-    expect(box.height()).toBe(700);
-    tick();
-    expect(box.height()).toBe(300);
-  });
-
-  it('gives back only the footprint below the reader when the tail folds', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    box.following.set(false);
-    box.layout(700);
-    box.motion.scrolled(frame(0));
-    expect(box.motion.distance()).toBe(0);
-    box.motion.scrolled(frame(100));
-    expect(box.motion.distance()).toBe(100);
-    box.layout(300);
-    // 400 folds away; only 100 lies below the viewport, so the other 300 stays under the reader.
-    expect(box.height()).toBe(600);
-    expect(box.motion.distance()).toBe(0);
-  });
-
-  it('spends the room below the reader once across boxes', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    box.following.set(false);
-    box.layout(700);
-    box.motion.scrolled(frame(100));
-    box.motion.claim(60);
-    box.layout(300);
-    expect(box.height()).toBe(660);
-  });
-
-  it('trims the footprint unseen as the reader moves away from the end', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    box.following.set(false);
-    box.layout(700);
-    box.layout(300);
-    expect(box.height()).toBe(700);
-    box.motion.scrolled(frame(0));
-    expect(box.height()).toBe(700);
-    box.motion.scrolled(frame(100));
-    expect(box.height()).toBe(600);
-    box.motion.scrolled(frame(500));
-    expect(box.height()).toBe(300);
-  });
-
-  it('releases the held footprint when the reader pushes toward the end, compensating the rows', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    box.following.set(false);
-    box.layout(700);
-    box.layout(300);
-    box.motion.scrolled(frame(0));
-    tick();
-    expect(box.height()).toBe(700);
-    // Overscroll past the held end.
-    box.motion.scrolled(frame(-40));
-    expect(box.height()).toBe(700);
-    tick();
-    expect(box.height()).toBe(300);
-    const reply = box.values[0];
-    expect(reply.setOffset).toHaveBeenLastCalledWith(-400);
-    tick();
-    expect(reply.spring).toHaveBeenLastCalledWith(400, expect.anything());
-  });
-
-  it('releases on lift when a drag never moved the transcript, and not after a moving drag', () => {
-    const idle = reactiveMotionBox({ session: true });
-    idle.layout(500);
-    idle.following.set(false);
-    idle.layout(700);
-    idle.layout(300);
-    idle.motion.scrolled(frame(0));
-    idle.motion.dragStart();
-    idle.motion.scrolled(frame(0));
-    idle.motion.dragEnd();
-    tick();
-    expect(idle.height()).toBe(300);
-
-    const moved = reactiveMotionBox({ session: true });
-    moved.layout(500);
-    moved.following.set(false);
-    moved.layout(700);
-    moved.layout(300);
-    moved.motion.scrolled(frame(0));
-    moved.motion.dragStart();
-    moved.motion.scrolled(frame(100));
-    moved.motion.dragEnd();
-    tick();
-    expect(moved.height()).toBe(600);
-  });
-
-  it('does not release for a reader who follows the end', () => {
-    const box = reactiveMotionBox({ session: true });
-    box.layout(500);
-    box.motion.scrolled(frame(0));
-    box.motion.scrolled(frame(-40));
-    box.motion.dragStart();
-    box.motion.dragEnd();
-    tick();
-    expect(box.height()).toBe(500);
-  });
-
-  it('leaves contact transcripts without a hold', () => {
-    const box = reactiveMotionBox({ session: false });
-    box.layout(500);
     box.following.set(false);
     expect(box.height()).toBeUndefined();
+
+    // Long reasoning grows further and then folds at turn end: height stays natural (undefined), never held at 4000+.
+    box.layout(4_500);
+    expect(box.height()).toBeUndefined();
+    box.layout(250);
+    expect(box.height()).toBeUndefined();
+
+    // Resuming follow picks up the collapsed natural height directly without reverting to pre-fold height.
+    box.following.set(true);
+    expect(box.height()).toBe(250);
+  });
+
+  it('commits a large collapse while following without throwing the collapsed reply off-screen', () => {
+    const box = reactiveMotionBox({ contentHeight: 5_000 });
+    box.layout(4_000);
+    expect(box.height()).toBe(4_000);
+
+    box.layout(250);
+    tick();
+    expect(box.height()).toBe(250);
+    expect(box.values[0].setOffset).not.toHaveBeenCalled();
+    expect(box.values[0].spring).not.toHaveBeenCalled();
   });
 
   it('uses an overdamped gentle compositor spring with zero overshoot', () => {
@@ -353,7 +267,7 @@ describe('reply footprint for a reader away from the latest end', () => {
   });
 
   it('ignores subpixel layout fluctuations under 0.5px without scheduling spring motion', () => {
-    const box = reactiveMotionBox({ session: true });
+    const box = reactiveMotionBox();
     box.layout(96);
     expect(box.height()).toBe(96);
     box.layout(96.3);
@@ -362,13 +276,14 @@ describe('reply footprint for a reader away from the latest end', () => {
     expect(box.values[0].setOffset).not.toHaveBeenCalled();
   });
 
-  it('enables compositor reply motion and streaming height floor on desktop during streaming', () => {
+  it('enables compositor reply motion and streaming height floor on desktop without scroll-deferred footprint hold', () => {
     const desktopChat = readFileSync(new URL('./desktop-chat.tsx', import.meta.url), 'utf8');
     expect(desktopChat).not.toContain('desktopStreamingLock');
     expect(desktopChat).toContain('nextStreamingHeightFloor');
-    expect(desktopChat).toContain('replyMotion.scrolled(');
-    expect(desktopChat).toContain('replyMotion.dragStart()');
-    expect(desktopChat).toContain('replyMotion.dragEnd()');
+    expect(desktopChat).toContain('createSessionReplyMotion');
+    expect(desktopChat).not.toContain('replyMotion.scrolled(');
+    expect(desktopChat).not.toContain('replyMotion.dragStart()');
+    expect(desktopChat).not.toContain('replyMotion.dragEnd()');
   });
 
   it('keeps bindings warm under retainBindings and skips zeroing rows that never moved', () => {
@@ -420,7 +335,6 @@ describe('reply footprint for a reader away from the latest end', () => {
     const motion = localExports.createSessionReplyMotion!(
       () => active(),
       key => positions.get(key),
-      undefined,
       undefined,
       () => retainBindings,
     );

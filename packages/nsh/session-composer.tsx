@@ -80,7 +80,7 @@ export function NativeSessionComposer(props: {
   onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
-  dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean;
+  dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean; secondaryDictation?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
   accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
@@ -174,7 +174,7 @@ export function NativeSessionComposer(props: {
           </Button>
         </If>
         {props.modeControl}
-        <If when={props.hasContent && props.dictation?.enabled()}>
+        <If when={(props.secondaryDictation ?? props.hasContent) && props.dictation?.enabled()}>
           <Button
             testID={props.dictationID ?? 'composer-dictation'}
             class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"

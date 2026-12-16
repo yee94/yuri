@@ -1,0 +1,920 @@
+import { signal, computed, component } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  Sun,
+  Moon,
+  Shuffle,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Scale,
+  Target,
+  Folder,
+  GitBranch,
+  Mic,
+  Paperclip,
+  ArrowUp,
+  Smartphone,
+  Monitor,
+  Check,
+  Sparkles,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'dark' | 'light';
+type ToneMode = 'mono' | 'tint';
+type SizePreset = 'sm' | 'md' | 'lg';
+type SubtletyPreset = 'whisper' | 'balanced' | 'crisp';
+type PreviewSurface = 'mobile' | 'desktop';
+
+type ArtworkId =
+  | 'hi-bubble'
+  | 'yuri-peek'
+  | 'soft-wave'
+  | 'morning-tea'
+  | 'dawn-horizon'
+  | 'letter-open'
+  | 'paper-plane';
+
+interface ArtworkMeta {
+  id: ArtworkId;
+  name: string;
+  en: string;
+  note: string;
+  tag: string;
+}
+
+const ARTWORKS: readonly ArtworkMeta[] = [
+  {
+    id: 'hi-bubble',
+    name: '轻声问好',
+    en: 'Quiet Hello',
+    note: '柔和圆角气泡与极简「hi.」，轻轻打个招呼',
+    tag: '问候',
+  },
+  {
+    id: 'yuri-peek',
+    name: '探头致意',
+    en: 'Yuri Peek',
+    note: '小圆体从地平线微微探头，弯眼笑意与轻量气泡',
+    tag: '陪伴',
+  },
+  {
+    id: 'soft-wave',
+    name: '轻轻招手',
+    en: 'Gentle Wave',
+    note: '极简细线招手轮廓与两道轻弧，克制而有温度',
+    tag: '招手',
+  },
+  {
+    id: 'morning-tea',
+    name: '案头清茶',
+    en: 'Warm Cup',
+    note: '一杯热茶与三缕轻烟，像坐下来聊天的淡雅开场',
+    tag: '松弛',
+  },
+  {
+    id: 'dawn-horizon',
+    name: '晨光微启',
+    en: 'Soft Dawn',
+    note: '地平线上缓缓升起的微光与细线射线，轻声道早安',
+    tag: '晨意',
+  },
+  {
+    id: 'letter-open',
+    name: '展信见好',
+    en: 'Greeting Note',
+    note: '微倾拆开的信封与星芒小笺，延续 Yuri 卡片线稿语言',
+    tag: '来信',
+  },
+  {
+    id: 'paper-plane',
+    name: '折纸寄语',
+    en: 'Paper Greeting',
+    note: '轻盈折纸与虚线航迹，把问候和「穿越去哪」自然衔接',
+    tag: '启程',
+  },
+];
+
+const appearance = signal<Appearance>('dark');
+const toneMode = signal<ToneMode>('mono');
+const sizePreset = signal<SizePreset>('md');
+const subtlety = signal<SubtletyPreset>('balanced');
+const previewSurface = signal<PreviewSurface>('mobile');
+const selectedId = signal<ArtworkId>('hi-bubble');
+const favorites = signal<ArtworkId[]>([
+  'hi-bubble',
+  'yuri-peek',
+  'soft-wave',
+  'morning-tea',
+  'dawn-horizon',
+]);
+
+const SIZE_MAP: Record<SizePreset, { w: number; h: number; label: string }> = {
+  sm: { w: 112, h: 82, label: '精巧 112' },
+  md: { w: 140, h: 102, label: '标准 140' },
+  lg: { w: 168, h: 122, label: '舒展 168' },
+};
+
+const SUBTLETY_MAP: Record<SubtletyPreset, { alpha: number; label: string }> = {
+  whisper: { alpha: 0.72, label: '极淡' },
+  balanced: { alpha: 0.88, label: '淡雅' },
+  crisp: { alpha: 1, label: '清晰' },
+};
+
+const isDark = computed(() => appearance.value === 'dark');
+
+const theme = computed(() => {
+  if (isDark.value) {
+    return {
+      pageBg: '#0c0c0e',
+      panelBg: '#141417',
+      panelBorder: 'rgba(255, 255, 255, 0.08)',
+      screenBg: '#121212',
+      text: '#f1ece8',
+      mutedText: '#9f9a96',
+      subtleText: '#6f6b68',
+      cardBg: 'rgba(28, 28, 30, 0.9)',
+      cardBorder: 'rgba(255, 255, 255, 0.09)',
+      pillBg: 'rgba(255, 255, 255, 0.06)',
+      pillActiveBg: 'rgba(255, 255, 255, 0.14)',
+      headerPillBg: 'rgba(34, 34, 38, 0.78)',
+      headerPillBorder: 'rgba(255, 255, 255, 0.10)',
+      composerBg: 'rgba(30, 30, 34, 0.86)',
+      composerBorder: 'rgba(255, 255, 255, 0.11)',
+      sendBg: '#f1ece8',
+      sendFg: '#141414',
+      svg: {
+        dark: true,
+        fg: '#f1ece8',
+        mutedFg: '#9f9a96',
+        card: '#1c1c1f',
+        border: '#34343a',
+        accent: '#8da9d8',
+      },
+    };
+  }
+  return {
+    pageBg: '#f2f2f5',
+    panelBg: '#ffffff',
+    panelBorder: 'rgba(0, 0, 0, 0.08)',
+    screenBg: '#f7f7f8',
+    text: '#1c1c1e',
+    mutedText: '#666461',
+    subtleText: '#96938f',
+    cardBg: 'rgba(255, 255, 255, 0.95)',
+    cardBorder: 'rgba(0, 0, 0, 0.08)',
+    pillBg: 'rgba(0, 0, 0, 0.045)',
+    pillActiveBg: 'rgba(0, 0, 0, 0.10)',
+    headerPillBg: 'rgba(255, 255, 255, 0.86)',
+    headerPillBorder: 'rgba(0, 0, 0, 0.07)',
+    composerBg: 'rgba(255, 255, 255, 0.94)',
+    composerBorder: 'rgba(0, 0, 0, 0.09)',
+    sendBg: '#1c1c1e',
+    sendFg: '#ffffff',
+    svg: {
+      dark: false,
+      fg: '#1c1c1e',
+      mutedFg: '#666461',
+      card: '#ffffff',
+      border: '#dcdce2',
+      accent: '#5c7aa8',
+    },
+  };
+});
+
+interface SvgPalette {
+  dark: boolean;
+  fg: string;
+  mutedFg: string;
+  card: string;
+  border: string;
+  accent: string;
+}
+
+function sparkle(cx: number, cy: number, r: number, fill: string, opacity: string): string {
+  return `<path d="M${cx} ${cy - r} Q${cx} ${cy} ${cx - r} ${cy} Q${cx} ${cy} ${cx} ${cy + r} Q${cx} ${cy} ${cx + r} ${cy} Q${cx} ${cy} ${cx} ${cy - r} Z" fill="${fill}" fill-opacity="${opacity}"/>`;
+}
+
+/**
+ * Pure NSH-compatible SVG artwork builder (160x116).
+ * Strictly follows Yuri's existing geometric line-art language
+ * (`desktop-illustrations.tsx`, `tasksAllDoneArtwork`, `chat-btw.tsx`):
+ * 6% soft ambient disc, 3-5 dashed orbital halo, hairline strokes,
+ * layered theme-token surfaces, and signature four-point sparkles.
+ */
+function buildWelcomeArtworkUri(id: ArtworkId, p: SvgPalette, mode: ToneMode): string {
+  const k = p.dark ? 1 : 1.18;
+  const op = (n: number) => Math.min(0.92, n * k).toFixed(2);
+  const accent = mode === 'tint' ? p.accent : p.fg;
+  const accentSoft = mode === 'tint' ? p.accent : p.mutedFg;
+
+  let body = '';
+
+  switch (id) {
+    case 'hi-bubble': {
+      body =
+        `<circle cx="80" cy="58" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="58" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.11)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<rect x="64" y="25" width="52" height="36" rx="14" transform="rotate(5 90 43)" fill="${p.card}" fill-opacity="0.54" stroke="${p.border}" stroke-width="1.25"/>` +
+        `<g transform="rotate(-3 78 60)">` +
+        `<path d="M58 38 h44 a14 14 0 0 1 14 14 v16 a14 14 0 0 1 -14 14 h-54 a4 4 0 0 1 -4 -4 v-26 a14 14 0 0 1 14 -14 Z" fill="${p.card}" stroke="${p.border}" stroke-width="1.5" stroke-linejoin="round"/>` +
+        `<path d="M58 43 h44 a9 9 0 0 1 9 9 v16 a9 9 0 0 1 -9 9 h-50 a2 2 0 0 1 -2 -2 v-23 a9 9 0 0 1 8 -9 Z" stroke="${p.mutedFg}" stroke-opacity="${op(0.14)}" stroke-width="1" stroke-dasharray="3 4"/>` +
+        `<path d="M66 51 v18" stroke="${p.fg}" stroke-opacity="${op(0.76)}" stroke-width="2.1" stroke-linecap="round"/>` +
+        `<path d="M66 60 c0-4.4 3.1-6.2 6.0-6.2 s5.5 1.9 5.5 6.2 v9" stroke="${p.fg}" stroke-opacity="${op(0.76)}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `<circle cx="86" cy="52" r="1.45" fill="${accent}" fill-opacity="${op(0.84)}"/>` +
+        `<path d="M86 57.5 v11.5" stroke="${p.fg}" stroke-opacity="${op(0.76)}" stroke-width="2.1" stroke-linecap="round"/>` +
+        `<circle cx="93.5" cy="67.5" r="1.55" fill="${accent}" fill-opacity="${op(0.72)}"/>` +
+        `</g>` +
+        `<path d="M121 36 a8 8 0 0 1 5 7" stroke="${accent}" stroke-opacity="${op(0.45)}" stroke-width="1.35" stroke-linecap="round"/>` +
+        `<path d="M125 31 a14 14 0 0 1 8 11" stroke="${p.mutedFg}" stroke-opacity="${op(0.24)}" stroke-width="1.2" stroke-linecap="round"/>` +
+        sparkle(34, 34, 4.0, accent, op(0.54)) +
+        sparkle(126, 76, 3.0, p.mutedFg, op(0.42)) +
+        `<circle cx="30" cy="74" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.30)}"/>` +
+        `<circle cx="114" cy="22" r="1.5" fill="${p.mutedFg}" fill-opacity="${op(0.26)}"/>`;
+      break;
+    }
+
+    case 'yuri-peek': {
+      body =
+        `<circle cx="80" cy="60" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="60" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.10)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<line x1="34" y1="84" x2="126" y2="84" stroke="${p.mutedFg}" stroke-opacity="${op(0.32)}" stroke-width="1.45" stroke-linecap="round"/>` +
+        `<line x1="52" y1="90" x2="108" y2="90" stroke="${p.mutedFg}" stroke-opacity="${op(0.14)}" stroke-width="1.2" stroke-linecap="round"/>` +
+        `<path d="M53 84 V66 C53 49 64 41 80 41 C96 41 107 49 107 66 V84 Z" fill="${p.card}" stroke="${p.border}" stroke-width="1.55" stroke-linejoin="round"/>` +
+        `<path d="M62 52 C67 46 74 44.5 82 44.5" stroke="${p.mutedFg}" stroke-opacity="${op(0.18)}" stroke-width="1.2" stroke-linecap="round"/>` +
+        `<path d="M67 64 Q71 59.5 75 64" stroke="${p.fg}" stroke-opacity="${op(0.74)}" stroke-width="1.85" stroke-linecap="round"/>` +
+        `<path d="M85 64 Q89 59.5 93 64" stroke="${p.fg}" stroke-opacity="${op(0.74)}" stroke-width="1.85" stroke-linecap="round"/>` +
+        `<circle cx="64.5" cy="69" r="2.2" fill="${accentSoft}" fill-opacity="${op(0.16)}"/>` +
+        `<circle cx="95.5" cy="69" r="2.2" fill="${accentSoft}" fill-opacity="${op(0.16)}"/>` +
+        `<path d="M61 84 a4.5 3.4 0 0 1 9 0" fill="${p.card}" stroke="${p.mutedFg}" stroke-opacity="${op(0.50)}" stroke-width="1.35"/>` +
+        `<path d="M90 84 a4.5 3.4 0 0 1 9 0" fill="${p.card}" stroke="${p.mutedFg}" stroke-opacity="${op(0.50)}" stroke-width="1.35"/>` +
+        `<path d="M106 23 h16 a7.5 7.5 0 0 1 0 15 h-17 a2.5 2.5 0 0 1 -2.5 -2.5 v-5 a7.5 7.5 0 0 1 3.5 -7.5 Z" fill="${p.card}" stroke="${p.border}" stroke-width="1.3" stroke-linejoin="round"/>` +
+        `<circle cx="109.5" cy="30.5" r="1.3" fill="${accent}" fill-opacity="${op(0.74)}"/>` +
+        `<circle cx="114.5" cy="30.5" r="1.3" fill="${accent}" fill-opacity="${op(0.50)}"/>` +
+        `<circle cx="119.5" cy="30.5" r="1.3" fill="${accent}" fill-opacity="${op(0.30)}"/>` +
+        sparkle(40, 36, 4.0, accent, op(0.54)) +
+        sparkle(125, 60, 3.0, p.mutedFg, op(0.42)) +
+        `<circle cx="32" cy="69" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.30)}"/>` +
+        `<circle cx="129" cy="76" r="1.6" fill="${p.mutedFg}" fill-opacity="${op(0.24)}"/>`;
+      break;
+    }
+
+    case 'soft-wave': {
+      body =
+        `<circle cx="80" cy="58" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="58" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.11)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<circle cx="80" cy="58" r="31" fill="${p.card}" fill-opacity="0.72" stroke="${p.border}" stroke-width="1.35"/>` +
+        `<g transform="translate(55 34) rotate(-8 25 25) scale(2.05)" stroke="${p.fg}" stroke-opacity="${op(0.70)}" stroke-width="0.82" stroke-linecap="round" stroke-linejoin="round">` +
+        `<path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" fill="${p.card}"/>` +
+        `<path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" fill="${p.card}"/>` +
+        `<path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" fill="${p.card}"/>` +
+        `<path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" fill="${p.card}"/>` +
+        `</g>` +
+        `<path d="M44 49 A28 28 0 0 1 53 33" stroke="${accent}" stroke-opacity="${op(0.55)}" stroke-width="1.45" stroke-linecap="round"/>` +
+        `<path d="M38 46 A35 35 0 0 1 46 29" stroke="${p.mutedFg}" stroke-opacity="${op(0.28)}" stroke-width="1.25" stroke-linecap="round"/>` +
+        `<path d="M108 35 A26 26 0 0 1 116 49" stroke="${accent}" stroke-opacity="${op(0.42)}" stroke-width="1.35" stroke-linecap="round"/>` +
+        sparkle(34, 29, 3.8, p.mutedFg, op(0.46)) +
+        sparkle(125, 32, 3.8, accent, op(0.56)) +
+        `<circle cx="30" cy="74" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.28)}"/>` +
+        `<circle cx="127" cy="72" r="1.9" fill="${p.mutedFg}" fill-opacity="${op(0.26)}"/>`;
+      break;
+    }
+
+    case 'morning-tea': {
+      body =
+        `<circle cx="80" cy="60" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="60" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.10)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<line x1="36" y1="89" x2="124" y2="89" stroke="${p.mutedFg}" stroke-opacity="${op(0.28)}" stroke-width="1.4" stroke-linecap="round"/>` +
+        `<path d="M52 86 Q80 91 108 86" stroke="${p.mutedFg}" stroke-opacity="${op(0.40)}" stroke-width="1.35" stroke-linecap="round"/>` +
+        `<path d="M99 59 h5.5 a7 7 0 0 1 0 14 H98" stroke="${p.fg}" stroke-opacity="${op(0.52)}" stroke-width="1.5" stroke-linecap="round"/>` +
+        `<path d="M58 55 h42 v15 a16 16 0 0 1 -16 16 h-10 a16 16 0 0 1 -16 -16 Z" fill="${p.card}" stroke="${p.fg}" stroke-opacity="${op(0.58)}" stroke-width="1.5" stroke-linejoin="round"/>` +
+        `<path d="M65 64 h26" stroke="${p.mutedFg}" stroke-opacity="${op(0.20)}" stroke-width="1.25" stroke-linecap="round"/>` +
+        `<path d="M69 48 C66 42 73 39 70 33" stroke="${p.mutedFg}" stroke-opacity="${op(0.36)}" stroke-width="1.35" stroke-linecap="round"/>` +
+        `<path d="M79 47 C76 40 83 36 80 28" stroke="${accent}" stroke-opacity="${op(0.58)}" stroke-width="1.45" stroke-linecap="round"/>` +
+        `<path d="M89 48 C86 43 92 40 90 34" stroke="${p.mutedFg}" stroke-opacity="${op(0.28)}" stroke-width="1.25" stroke-dasharray="2.5 3.5" stroke-linecap="round"/>` +
+        sparkle(80, 20, 3.6, accent, op(0.56)) +
+        sparkle(38, 38, 3.8, p.mutedFg, op(0.44)) +
+        `<circle cx="122" cy="40" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.28)}"/>` +
+        `<circle cx="34" cy="74" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.28)}"/>` +
+        `<circle cx="126" cy="74" r="1.6" fill="${p.mutedFg}" fill-opacity="${op(0.24)}"/>`;
+      break;
+    }
+
+    case 'dawn-horizon': {
+      body =
+        `<circle cx="80" cy="60" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<path d="M32 76 A48 48 0 0 1 128 76" stroke="${p.mutedFg}" stroke-opacity="${op(0.11)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<path d="M80 48 V40 M66 52 L62 45 M94 52 L98 45 M56 62 L49 58 M104 62 L111 58" stroke="${accent}" stroke-opacity="${op(0.50)}" stroke-width="1.4" stroke-linecap="round"/>` +
+        `<path d="M59 76 A21 21 0 0 1 101 76 Z" fill="${p.card}" stroke="${p.fg}" stroke-opacity="${op(0.58)}" stroke-width="1.5" stroke-linejoin="round"/>` +
+        `<path d="M64 76 A16 16 0 0 1 96 76 Z" fill="${accentSoft}" fill-opacity="${op(0.14)}"/>` +
+        `<path d="M32 76 H128" stroke="${p.mutedFg}" stroke-opacity="${op(0.36)}" stroke-width="1.45" stroke-linecap="round"/>` +
+        `<path d="M46 84 H114" stroke="${p.mutedFg}" stroke-opacity="${op(0.20)}" stroke-width="1.3" stroke-linecap="round"/>` +
+        `<path d="M62 91 H98" stroke="${p.mutedFg}" stroke-opacity="${op(0.13)}" stroke-width="1.2" stroke-linecap="round"/>` +
+        `<path d="M103 69 h16 a4 4 0 0 0 0-8 a5.5 5.5 0 0 0-10-1 a3.5 3.5 0 0 0-6 9 Z" fill="${p.card}" stroke="${p.border}" stroke-width="1.25"/>` +
+        sparkle(42, 34, 4.0, p.mutedFg, op(0.46)) +
+        sparkle(120, 32, 3.4, accent, op(0.54)) +
+        `<circle cx="32" cy="61" r="1.7" fill="${p.mutedFg}" fill-opacity="${op(0.28)}"/>` +
+        `<circle cx="128" cy="51" r="1.6" fill="${p.mutedFg}" fill-opacity="${op(0.24)}"/>`;
+      break;
+    }
+
+    case 'letter-open': {
+      body =
+        `<circle cx="80" cy="58" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="58" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.11)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<g transform="rotate(-3 80 60)">` +
+        `<path d="M46 53 L76 31 Q80 28 84 31 L114 53 Z" fill="${p.card}" fill-opacity="0.65" stroke="${p.border}" stroke-width="1.35" stroke-linejoin="round"/>` +
+        `<rect x="54" y="34" width="52" height="44" rx="8" fill="${p.card}" stroke="${p.border}" stroke-width="1.4"/>` +
+        sparkle(67, 46, 4.2, accent, op(0.68)) +
+        `<path d="M77 44 h19 M77 50 h13" stroke="${p.mutedFg}" stroke-opacity="${op(0.36)}" stroke-width="1.5" stroke-linecap="round"/>` +
+        `<path d="M46 53 L80 72 L114 53 V80 a8 8 0 0 1 -8 8 H54 a8 8 0 0 1 -8 -8 Z" fill="${p.card}" stroke="${p.fg}" stroke-opacity="${op(0.56)}" stroke-width="1.45" stroke-linejoin="round"/>` +
+        `<path d="M49 85 L68 68 M111 85 L92 68" stroke="${p.mutedFg}" stroke-opacity="${op(0.22)}" stroke-width="1.15" stroke-linecap="round"/>` +
+        `</g>` +
+        sparkle(34, 34, 4.0, accent, op(0.54)) +
+        sparkle(126, 30, 3.0, p.mutedFg, op(0.42)) +
+        `<circle cx="28" cy="72" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.30)}"/>` +
+        `<circle cx="128" cy="70" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.26)}"/>`;
+      break;
+    }
+
+    case 'paper-plane': {
+      body =
+        `<circle cx="80" cy="58" r="39" fill="${p.mutedFg}" fill-opacity="${op(0.06)}"/>` +
+        `<circle cx="80" cy="58" r="49" stroke="${p.mutedFg}" stroke-opacity="${op(0.10)}" stroke-width="1" stroke-dasharray="3 5"/>` +
+        `<path d="M32 86 C46 92 54 76 68 72" stroke="${p.mutedFg}" stroke-opacity="${op(0.36)}" stroke-width="1.45" stroke-dasharray="3.5 4.5" stroke-linecap="round"/>` +
+        `<path d="M24 80 C30 83 35 84 40 81" stroke="${p.mutedFg}" stroke-opacity="${op(0.18)}" stroke-width="1.15" stroke-linecap="round"/>` +
+        `<path d="M118 35 L56 58 L76 65 Z" fill="${p.card}" stroke="${p.fg}" stroke-opacity="${op(0.62)}" stroke-width="1.45" stroke-linejoin="round"/>` +
+        `<path d="M118 35 L76 65 L86 79 Z" fill="${accentSoft}" fill-opacity="${op(0.12)}" stroke="${p.fg}" stroke-opacity="${op(0.56)}" stroke-width="1.45" stroke-linejoin="round"/>` +
+        `<path d="M76 65 L79 76 L86 79 Z" fill="${p.mutedFg}" fill-opacity="${op(0.22)}" stroke="${p.mutedFg}" stroke-opacity="${op(0.44)}" stroke-width="1.15" stroke-linejoin="round"/>` +
+        `<path d="M114 38 L79 64" stroke="${accent}" stroke-opacity="${op(0.48)}" stroke-width="1.15" stroke-linecap="round"/>` +
+        `<path d="M98 87 h18 a4.5 4.5 0 0 0 0-9 a6.5 6.5 0 0 0-12-1.5 a4 4 0 0 0-6 10.5 Z" fill="${p.card}" fill-opacity="0.78" stroke="${p.border}" stroke-width="1.25"/>` +
+        `<path d="M38 44 h13" stroke="${p.mutedFg}" stroke-opacity="${op(0.24)}" stroke-width="1.3" stroke-linecap="round"/>` +
+        sparkle(128, 28, 4.2, accent, op(0.58)) +
+        sparkle(42, 34, 3.0, p.mutedFg, op(0.42)) +
+        `<circle cx="126" cy="63" r="1.8" fill="${p.mutedFg}" fill-opacity="${op(0.28)}"/>` +
+        `<circle cx="52" cy="92" r="1.5" fill="${p.mutedFg}" fill-opacity="${op(0.24)}"/>`;
+      break;
+    }
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="116" viewBox="0 0 160 116" fill="none">${body}</svg>`;
+  return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+
+function stepArtwork(delta: number) {
+  const idx = ARTWORKS.findIndex((a) => a.id === selectedId.value);
+  const next = (idx + delta + ARTWORKS.length) % ARTWORKS.length;
+  selectedId.value = ARTWORKS[next].id;
+}
+
+function shuffleArtwork() {
+  const others = ARTWORKS.filter((a) => a.id !== selectedId.value);
+  const pick = others[Math.floor(Math.random() * others.length)];
+  if (pick) selectedId.value = pick.id;
+}
+
+function toggleFavorite(id: ArtworkId) {
+  const cur = favorites.value;
+  if (cur.includes(id)) {
+    favorites.value = cur.filter((item) => item !== id);
+  } else {
+    favorites.value = [...cur, id];
+  }
+}
+
+const currentMeta = computed(
+  () => ARTWORKS.find((a) => a.id === selectedId.value) ?? ARTWORKS[0],
+);
+
+const LivePreview = component(() => {
+  const t = theme.value;
+  const meta = currentMeta.value;
+  const dims = SIZE_MAP[sizePreset.value];
+  const opacity = SUBTLETY_MAP[subtlety.value].alpha;
+  const src = buildWelcomeArtworkUri(meta.id, t.svg, toneMode.value);
+
+  if (previewSurface.value === 'desktop') {
+    return (
+      <div
+        className="w-full rounded-2xl overflow-hidden transition-colors"
+        style={{
+          background: t.screenBg,
+          border: `1px solid ${t.cardBorder}`,
+        }}
+      >
+        <div
+          className="h-9 px-3.5 flex items-center justify-between"
+          style={{ borderBottom: `1px solid ${t.cardBorder}` }}
+        >
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full" style={{ background: t.pillActiveBg }} />
+            <span className="w-2.5 h-2.5 rounded-full" style={{ background: t.pillActiveBg }} />
+            <span className="w-2.5 h-2.5 rounded-full" style={{ background: t.pillActiveBg }} />
+          </div>
+          <span className="text-[11px]" style={{ color: t.subtleText }}>
+            桌面端 · 新会话欢迎页
+          </span>
+          <div className="w-10" />
+        </div>
+
+        <div className="px-6 py-10 sm:py-12 flex flex-col items-center">
+          <button
+            type="button"
+            onClick={() => stepArtwork(1)}
+            title="点击切换下一幅插画"
+            className="mb-3 rounded-xl cursor-pointer transition-transform active:scale-95 focus:outline-none"
+            style={{ background: 'transparent' }}
+          >
+            <img
+              src={src}
+              alt={meta.name}
+              style={{
+                width: dims.w,
+                height: dims.h,
+                opacity,
+                display: 'block',
+              }}
+            />
+          </button>
+
+          <div
+            className="text-[24px] sm:text-[28px] font-normal tracking-tight text-center mb-6"
+            style={{ color: t.text }}
+          >
+            今天想跟 <span className="font-medium">yuri</span> 穿越去哪？
+          </div>
+
+          <div className="w-full max-w-[520px]">
+            <div
+              className="flex items-center gap-3 text-[12px] px-1 mb-2"
+              style={{ color: t.mutedText }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Folder className="w-3.5 h-3.5 opacity-75" />
+                yuri
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <GitBranch className="w-3.5 h-3.5 opacity-75" />
+                main
+              </span>
+            </div>
+
+            <div
+              className="rounded-2xl p-3.5 flex flex-col gap-3"
+              style={{
+                background: t.composerBg,
+                border: `1px solid ${t.composerBorder}`,
+              }}
+            >
+              <div className="text-[13px]" style={{ color: t.subtleText }}>
+                输入消息，或用 @ 引用文件、/ 运行命令...
+              </div>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2" style={{ color: t.mutedText }}>
+                  <Paperclip className="w-4 h-4 opacity-75" />
+                  <Mic className="w-4 h-4 opacity-75" />
+                  <span
+                    className="text-[11px] px-2 py-0.5 rounded-md"
+                    style={{ background: t.pillBg }}
+                  >
+                    build
+                  </span>
+                </div>
+                <div
+                  className="w-7 h-7 rounded-full flex items-center justify-center"
+                  style={{ background: t.sendBg, color: t.sendFg }}
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </div>
+              </div>
+            </div>
+
+            <div
+              className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px] mt-4"
+              style={{ color: t.mutedText }}
+            >
+              <span className="inline-flex items-center gap-1">
+                <Compass className="w-3.5 h-3.5 opacity-70" />
+                探索代码库
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Scale className="w-3.5 h-3.5 opacity-70" />
+                权衡方案选择
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Target className="w-3.5 h-3.5 opacity-70" />
+                创建 Goal
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="w-full flex justify-center">
+      <div
+        className="w-full max-w-[376px] rounded-[34px] p-3.5 flex flex-col justify-between min-h-[540px] transition-colors"
+        style={{
+          background: t.screenBg,
+          border: `1px solid ${t.cardBorder}`,
+          boxShadow: isDark.value
+            ? '0 20px 44px -16px rgba(0, 0, 0, 0.7)'
+            : '0 18px 40px -16px rgba(0, 0, 0, 0.14)',
+        }}
+      >
+        {/* Mobile Header */}
+        <div className="flex items-center justify-between pt-1">
+          <div
+            className="w-9 h-9 rounded-full flex items-center justify-center"
+            style={{
+              background: t.headerPillBg,
+              border: `1px solid ${t.headerPillBorder}`,
+              color: t.text,
+            }}
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </div>
+          <span className="text-[14px] font-semibold tracking-tight" style={{ color: t.text }}>
+            新建聊天
+          </span>
+          <div className="w-9" />
+        </div>
+
+        {/* Center Hero */}
+        <div className="flex flex-col items-center text-center my-auto py-6">
+          <button
+            type="button"
+            onClick={() => stepArtwork(1)}
+            title="点击切换下一幅插画"
+            className="mb-3 rounded-xl cursor-pointer transition-transform active:scale-95 focus:outline-none"
+            style={{ background: 'transparent' }}
+          >
+            <img
+              src={src}
+              alt={meta.name}
+              style={{
+                width: dims.w,
+                height: dims.h,
+                opacity,
+                display: 'block',
+              }}
+            />
+          </button>
+
+          <div
+            className="text-[22px] font-medium tracking-tight mb-5 px-2"
+            style={{ color: t.text }}
+          >
+            今天想跟 yuri 穿越去哪？
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px]"
+            style={{ color: t.mutedText }}
+          >
+            <span className="inline-flex items-center gap-1">
+              <Compass className="w-3.5 h-3.5 opacity-70" />
+              探索代码库
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Scale className="w-3.5 h-3.5 opacity-70" />
+              权衡方案选择
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Target className="w-3.5 h-3.5 opacity-70" />
+              创建 Goal
+            </span>
+          </div>
+        </div>
+
+        {/* Context + Composer */}
+        <div className="space-y-2">
+          <div
+            className="flex items-center gap-3 text-[12px] px-1.5"
+            style={{ color: t.mutedText }}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Folder className="w-3.5 h-3.5 opacity-75" />
+              yuri
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <GitBranch className="w-3.5 h-3.5 opacity-75" />
+              main
+            </span>
+          </div>
+
+          <div
+            className="rounded-[24px] px-3.5 py-2.5 flex items-center justify-between gap-2"
+            style={{
+              background: t.composerBg,
+              border: `1px solid ${t.composerBorder}`,
+            }}
+          >
+            <span className="text-[13px] truncate" style={{ color: t.subtleText }}>
+              发消息给 yuri...
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <Mic className="w-4 h-4" style={{ color: t.mutedText }} />
+              <div
+                className="w-7 h-7 rounded-full flex items-center justify-center"
+                style={{ background: t.sendBg, color: t.sendFg }}
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const App = component(() => {
+  const t = theme.value;
+  const meta = currentMeta.value;
+  const favs = favorites.value;
+  const opacity = SUBTLETY_MAP[subtlety.value].alpha;
+
+  return (
+    <div
+      className="min-h-screen w-full transition-colors"
+      style={{ background: t.pageBg, color: t.text }}
+    >
+      <div className="max-w-5xl mx-auto px-3.5 sm:px-6 py-4 sm:py-6 space-y-5">
+        {/* Header & Controls */}
+        <div
+          className="rounded-2xl p-3.5 sm:p-4 space-y-3"
+          style={{ background: t.panelBg, border: `1px solid ${t.panelBorder}` }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="text-[16px] sm:text-[18px] font-semibold tracking-tight">
+                新建聊天 · 淡淡打招呼 SVG 插画集
+              </h1>
+              <p className="text-[12px] mt-0.5" style={{ color: t.mutedText }}>
+                延续 Yuri 现有几何线稿风格（细线、6% 柔光底圆、虚线轨道、四角星芒），轻柔问候不抢焦
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  appearance.value = isDark.value ? 'light' : 'dark';
+                }}
+                className="h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                style={{ background: t.pillBg, color: t.text }}
+              >
+                {isDark.value ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                {isDark.value ? '深色' : '浅色'}
+              </button>
+              <button
+                type="button"
+                onClick={shuffleArtwork}
+                className="h-8 px-2.5 rounded-lg text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
+                style={{ background: t.pillBg, color: t.text }}
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                随机
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+            {/* Surface toggle */}
+            <div className="inline-flex rounded-lg p-0.5" style={{ background: t.pillBg }}>
+              <button
+                type="button"
+                onClick={() => {
+                  previewSurface.value = 'mobile';
+                }}
+                className="px-2.5 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                style={{
+                  background: previewSurface.value === 'mobile' ? t.pillActiveBg : 'transparent',
+                  color: previewSurface.value === 'mobile' ? t.text : t.mutedText,
+                }}
+              >
+                <Smartphone className="w-3 h-3" />
+                移动端
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  previewSurface.value = 'desktop';
+                }}
+                className="px-2.5 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                style={{
+                  background: previewSurface.value === 'desktop' ? t.pillActiveBg : 'transparent',
+                  color: previewSurface.value === 'desktop' ? t.text : t.mutedText,
+                }}
+              >
+                <Monitor className="w-3 h-3" />
+                桌面端
+              </button>
+            </div>
+
+            {/* Tone toggle */}
+            <div className="inline-flex rounded-lg p-0.5" style={{ background: t.pillBg }}>
+              <button
+                type="button"
+                onClick={() => {
+                  toneMode.value = 'mono';
+                }}
+                className="px-2.5 py-1 rounded-md cursor-pointer"
+                style={{
+                  background: toneMode.value === 'mono' ? t.pillActiveBg : 'transparent',
+                  color: toneMode.value === 'mono' ? t.text : t.mutedText,
+                }}
+              >
+                纯素淡雅
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  toneMode.value = 'tint';
+                }}
+                className="px-2.5 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer"
+                style={{
+                  background: toneMode.value === 'tint' ? t.pillActiveBg : 'transparent',
+                  color: toneMode.value === 'tint' ? t.text : t.mutedText,
+                }}
+              >
+                <Sparkles className="w-3 h-3" />
+                微光点缀
+              </button>
+            </div>
+
+            {/* Size preset */}
+            <div className="inline-flex rounded-lg p-0.5" style={{ background: t.pillBg }}>
+              {(['sm', 'md', 'lg'] as SizePreset[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    sizePreset.value = key;
+                  }}
+                  className="px-2 py-1 rounded-md cursor-pointer"
+                  style={{
+                    background: sizePreset.value === key ? t.pillActiveBg : 'transparent',
+                    color: sizePreset.value === key ? t.text : t.mutedText,
+                  }}
+                >
+                  {SIZE_MAP[key].label}
+                </button>
+              ))}
+            </div>
+
+            {/* Subtlety preset */}
+            <div className="inline-flex rounded-lg p-0.5" style={{ background: t.pillBg }}>
+              {(['whisper', 'balanced', 'crisp'] as SubtletyPreset[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    subtlety.value = key;
+                  }}
+                  className="px-2 py-1 rounded-md cursor-pointer"
+                  style={{
+                    background: subtlety.value === key ? t.pillActiveBg : 'transparent',
+                    color: subtlety.value === key ? t.text : t.mutedText,
+                  }}
+                >
+                  {SUBTLETY_MAP[key].label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Live Hero Stage */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="text-[13px] font-medium">{meta.name}</span>
+              <span className="text-[11.5px]" style={{ color: t.mutedText }}>
+                {meta.note}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => stepArtwork(-1)}
+                aria-label="上一幅"
+                className="w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                style={{ background: t.pillBg, color: t.text }}
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => stepArtwork(1)}
+                aria-label="下一幅"
+                className="w-7 h-7 rounded-lg inline-flex items-center justify-center cursor-pointer"
+                style={{ background: t.pillBg, color: t.text }}
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <LivePreview />
+        </div>
+
+        {/* Full 7-Artwork Gallery */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-[14px] font-semibold">全部 7 款「淡淡打招呼」候选</h2>
+            <span className="text-[12px]" style={{ color: t.mutedText }}>
+              已勾选 {favs.length} / {ARTWORKS.length}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
+            {ARTWORKS.map((item) => {
+              const active = selectedId.value === item.id;
+              const picked = favs.includes(item.id);
+              const uri = buildWelcomeArtworkUri(item.id, t.svg, toneMode.value);
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => {
+                    selectedId.value = item.id;
+                  }}
+                  className="rounded-2xl p-3 flex flex-col items-center cursor-pointer transition-all relative"
+                  style={{
+                    background: t.screenBg,
+                    border: active
+                      ? `1.5px solid ${t.svg.fg}`
+                      : `1px solid ${t.cardBorder}`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleFavorite(item.id);
+                    }}
+                    aria-label={picked ? '移出备选' : '加入备选'}
+                    className="absolute top-2.5 right-2.5 w-5 h-5 rounded-full flex items-center justify-center cursor-pointer"
+                    style={{
+                      background: picked ? t.sendBg : t.pillBg,
+                      color: picked ? t.sendFg : t.mutedText,
+                    }}
+                  >
+                    <Check className="w-3 h-3" style={{ opacity: picked ? 1 : 0.3 }} />
+                  </button>
+
+                  <div className="py-2 flex items-center justify-center">
+                    <img
+                      src={uri}
+                      alt={item.name}
+                      style={{
+                        width: 120,
+                        height: 87,
+                        opacity,
+                        display: 'block',
+                      }}
+                    />
+                  </div>
+
+                  <div className="w-full pt-1.5 text-center">
+                    <div className="text-[13px] font-medium leading-snug">{item.name}</div>
+                    <div
+                      className="text-[11px] mt-0.5 line-clamp-1"
+                      style={{ color: t.mutedText }}
+                    >
+                      {item.tag} · {item.en}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Design Notes Footer */}
+        <div
+          className="rounded-2xl p-3.5 sm:p-4 text-[12px] leading-relaxed space-y-1.5"
+          style={{
+            background: t.panelBg,
+            border: `1px solid ${t.panelBorder}`,
+            color: t.mutedText,
+          }}
+        >
+          <div className="font-medium" style={{ color: t.text }}>
+            接入说明（确认选型后再落代码）
+          </div>
+          <div>
+            • 所有插画均为纯 SVG data URI，与现有 Git 空态、任务全完成、BTW 侧聊线稿同源，实时跟随深浅色与宿主主题配色。
+          </div>
+          <div>
+            • 作为默认新建会话的欢迎插画渲染；当圣诞等限定皮肤启用 <code className="px-1 py-0.5 rounded" style={{ background: t.pillBg }}>welcome.hero</code> 时自动让位，不产生冲突。
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+export default App;

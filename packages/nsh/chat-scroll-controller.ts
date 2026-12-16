@@ -18,8 +18,6 @@ export type ChatScrollControllerDeps = {
   streamingCount: () => number; replyStatusDisplayed: () => boolean; searchOpen: () => boolean; focusLoading: () => boolean; editorFocused: () => boolean;
   onReadHistory?: () => void; composerHeight?: Signal<number>; footerExperiment?: Signal<boolean>; footerContentKey: () => string;
   speechFollow?: () => SpeechFollowHooks | undefined; clearQuoteSelection?: () => void;
-  /** Reports transcript scrolling to the reply footprint owner; it may be absent while that owner is still being created. */
-  transcriptMotion?: { scrolled: (frame: { offset: number; contentHeight: number; viewportHeight: number } | null) => void; dragStart: () => void; dragEnd: () => void };
   /** Reports transcript scrolling to the mobile turn-jump handle controller. */
   turnHandleObserver?: {
     onDragStart: (frame: { offset: { y: number } }) => void;
@@ -96,7 +94,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
     do { const rest = historyScroll.waitForRest(); if (rest) await rest; const afterCommit = await readingHold.prepare(); if (historyScroll.idle()) return afterCommit; } while (deps.current() && deps.active());
   }
 
-  const resetOnHostChange = () => { scrollMetrics = null; deps.transcriptMotion?.scrolled(null); deps.turnHandleObserver?.reset(); untracked(chrome.reset); };
+  const resetOnHostChange = () => { scrollMetrics = null; deps.turnHandleObserver?.reset(); untracked(chrome.reset); };
   const stopHistory = () => { historyScroll.reset(); readingHold.cancel(); };
   effect(() => { deps.historyGeneration(); resetOnHostChange(); });
   effect(() => { if (!isLive()) stopHistory(); });
@@ -108,13 +106,13 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
     return {
       onScrollDragStart: (e: Parameters<typeof historyScroll.onScrollDragStart>[0]) => {
         if (!admitted()) return;
-        deps.clearQuoteSelection?.(); deps.speechFollow?.()?.pause(); following.set(false); deps.transcriptMotion?.dragStart(); deps.turnHandleObserver?.onDragStart(e);
+        deps.clearQuoteSelection?.(); deps.speechFollow?.()?.pause(); following.set(false); deps.turnHandleObserver?.onDragStart(e);
         if (deps.sendFlightPending()) deps.cancelSendFlight?.();
         events.onScrollDragStart(e); historyScroll.onScrollDragStart(e); chrome.begin(e);
       },
       onScroll: (e: Parameters<typeof historyScroll.onScroll>[0]) => {
         if (!admitted()) return;
-        if (e.size.height > 0) { viewportHeight = e.size.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; deps.transcriptMotion?.scrolled({ offset: e.offset.y, ...scrollMetrics }); }
+        if (e.size.height > 0) { viewportHeight = e.size.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; }
         deps.turnHandleObserver?.onScroll(e);
         deps.speechFollow?.()?.onScroll(e);
         if (deps.mode.isAssistant) contactEndOffset = Math.max(0, e.contentSize.height - e.size.height);
@@ -123,7 +121,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
       onScrollEnd: (e: { offset: { y: number } }) => {
         if (!admitted()) return;
         if (deps.mode.isAssistant) following.set(contactEndOffset - e.offset.y <= 8);
-        deps.transcriptMotion?.dragEnd(); deps.turnHandleObserver?.onScrollEnd(); events.onScrollEnd(e); historyScroll.onScrollEnd(); chrome.end(e);
+        deps.turnHandleObserver?.onScrollEnd(); events.onScrollEnd(e); historyScroll.onScrollEnd(); chrome.end(e);
         if (!deps.mode.isAssistant) following.set(chrome.atLatest());
       },
       onMomentumEnd: () => { if (admitted()) { deps.turnHandleObserver?.onMomentumEnd(); chrome.end(); } },

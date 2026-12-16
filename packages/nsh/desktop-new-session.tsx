@@ -39,6 +39,7 @@ import { magicCommand } from './composer';
 import { localSessionReferenceCandidates } from './composer-references';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { WelcomeHeroArtwork } from './welcome-hero-artwork';
 import {
   DesktopComposerPopups,
   DesktopComposerReferenceChips,
@@ -3533,7 +3534,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
           >
             <If when={!miniChat}>
               <View style={{ position: 'absolute', top: -102, width: '100%', alignItems: 'center', pointerEvents: 'box-none' }}>
-                <DesktopChromeSlot slot="welcome.hero" active={isDraftActive} containerStyle={{ position: 'relative' }} />
+                <WelcomeHeroArtwork active={isDraftActive} rotateActive={isDraftActive} />
               </View>
             </If>
             <Text
