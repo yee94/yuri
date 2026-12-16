@@ -12,7 +12,7 @@ import type { createPageOperations, PageOperation } from './page-operations';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
-import { bindGlobalSpeechSurface } from './global-speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
 import { createNativeSpeechFollow } from './speech';
 import { app, epoch, reportOwnedError, run, type createChat } from './state';
 import type { NativeBodyRow } from './transcript-body-model';
@@ -89,6 +89,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     current: () => deps.statusCurrent() && !deps.hasSessionResource(), owns: () => !deps.hasSessionResource(),
     reveal: id => { const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id)), index = row ? deps.indexOfRow(row.key) : undefined; if (index !== undefined) { deps.setFollowing(false); deps.transcriptRef()?.scrollToIndex({ index, animated: false, viewPosition: .5 }); } },
   });
+  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => deps.statusCurrent() && !deps.hasSessionResource()));
 
   const stopReply = () => { if (isSession) deps.cancelSendDispatch(); void run(chat.stop); };
   const voiceProvider = signal<SpeechSettings['sttProvider'] | null>(null);

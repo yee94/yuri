@@ -218,4 +218,28 @@ describe('createSpeechController media mode', () => {
     expect(androidBridge).toContain('keepLiveMedia = ownerValue.equals(this.owner) && activeSession != null');
     expect(androidBridge).toContain('if (!keepLiveMedia) forceInvalidate();');
   });
+
+  test('integrates follow/anchor control with green active fill inside the global player console', () => {
+    const fs = require('node:fs') as typeof import('node:fs');
+    const path = require('node:path') as typeof import('node:path');
+    const dir = path.dirname(new URL(import.meta.url).pathname);
+
+    const playerTsx = fs.readFileSync(path.join(dir, 'tts-media-player.tsx'), 'utf8');
+    expect(playerTsx).toContain('testID="tts-player-follow"');
+    expect(playerTsx).toContain("token('voice-active-fill')");
+    expect(playerTsx).toContain('global.toggleFollow()');
+    expect(playerTsx).toContain('<MenuButton');
+    expect(playerTsx).toContain('testID="tts-player-rate"');
+
+    const globalSpeech = fs.readFileSync(path.join(dir, 'global-speech.ts'), 'utf8');
+    expect(globalSpeech).toContain('toggleFollow()');
+    expect(globalSpeech).toContain('registerFollowResume(');
+
+    for (const file of ['chat-voice-controller.ts', 'desktop-chat.tsx', 'resources.tsx', 'desktop-workbench.tsx']) {
+      expect(fs.readFileSync(path.join(dir, file), 'utf8')).toContain('registerFollowResume(');
+    }
+    for (const file of ['chat-page.tsx', 'desktop-chat.tsx', 'resources.tsx']) {
+      expect(fs.readFileSync(path.join(dir, file), 'utf8')).not.toContain('NativeSpeechFollowButton');
+    }
+  });
 });

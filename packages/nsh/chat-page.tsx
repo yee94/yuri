@@ -89,7 +89,6 @@ import { CompactComposerPreview, MobilePromptHint, NativeSessionComposer } from 
 import { createNextPrompt } from './chat-next-prompt';
 import { createSessionReplyMotion, SessionReplyMotionRow, SessionReplyMotionTail } from './session-reply-motion';
 import { createSessionSwitcherSheet, NativeSessionSwitcherSheet } from './session-switcher';
-import { NativeSpeechFollowButton } from './speech';
 import { app, createChat, epoch, report, reportOwnedError, run, sessionWork } from './state';
 import { nextStreamingHeightFloor } from './streaming-height-floor';
 import { createNativeTranscriptHistory, NativeFailedUserActions, NativeMessageActions } from './transcript-actions';
@@ -758,8 +757,7 @@ export function Chat(props: ChatPageProps) {
         <If when={!openingHistory() && scroll.historyLoadingVisible() && chat.olderLoading() && statusCurrent() && !overlays.resizedComposer() && !sessionSheet.modal() && !overlays.voiceOverlayVisible()}><NativeHistoryLoading topInset={mode.headerBottom()} active={statusCurrent()} /></If>
         <If when={!!pageUi.focusState() && !['idle', 'loading', 'revealed', 'cancelled'].includes(pageUi.focusState()!.status)}><View class="px-3 py-2 gap-2"><Text testID="history-focus-status" class="text-sm text-muted-foreground">{t(pageUi.focusState()?.status === 'not-found' ? 'chat.history.focusMissing' : pageUi.focusState()?.status === 'hidden' ? 'chat.history.focusHidden' : 'commandPalette.error.messages')}</Text><If when={pageUi.focusState()?.status === 'error'}><Button testID="history-focus-retry" class={appClass.quiet} onPress={() => { void messageFocus.retry(); }}><Text class="text-foreground">{t('chat.questionDelegate.retry')}</Text></Button></If></View></If>
         <If when={!session && !overlays.voiceOverlayVisible()}><AssistantConversationHeader bot={contactBot()} active={chat.active()} pauseAvatar={!!dispatch.contactFlight?.pending()} nativeBack={nativeBotBack} onBack={goBack} onOpenSettings={openSelection} /></If>
-        <If when={statusCurrent() && (scroll.chromeState().dock === 0 || scroll.chromeState().dock === 1) && voice.speechFollow.visible()}><View class="absolute" style={{ right: safeArea().right + 16, bottom: scroll.composerHeight() + (getGlobalSpeech().visible() ? 70 : 8), zIndex: 1, pointerEvents: 'box-none' }}><NativeSpeechFollowButton speech={voice.messageSpeech} resume={voice.speechFollow.resume} /></View></If>
-        <If when={!!turnHandle}><NativeChatTurnHandle controller={turnHandle!} bottom={scroll.composerHeight() + (getGlobalSpeech().visible() ? 64 : 0) + (voice.speechFollow.visible() ? 52 : 14)} /></If>
+        <If when={!!turnHandle}><NativeChatTurnHandle controller={turnHandle!} bottom={scroll.composerHeight() + (getGlobalSpeech().visible() ? 66 : 14)} /></If>
 
         {/* Composer dock (read-only / assistant / session) */}
         <If when={readOnlyPrompt()}>

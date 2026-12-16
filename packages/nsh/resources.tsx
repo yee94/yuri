@@ -8,7 +8,7 @@ import { createActive, createStore, createTimeout } from './kit';
 import { NativeMessageText } from './message-text';
 import { nativeMarkdownTableStyles } from './transcript-body-markdown';
 import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
-import { createNativeSpeechFollow, NativeSpeechAction, NativeSpeechFollowButton, type NativeSpeech } from './speech';
+import { createNativeSpeechFollow, NativeSpeechAction, type NativeSpeech } from './speech';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeAttachmentCard } from './attachment-card';
 import { bindRemoteRequest, bindRequest, native, type RemoteRuntimeTarget } from './runtime';
@@ -219,6 +219,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     onError: notifyError,
   }) : undefined);
   const speechFollow = speech && createNativeSpeechFollow({ speech, viewport: state.speechScroll, current: canReadAloud, owns: owner => owner === speechDocumentID() });
+  if (speechFollow) cleanup(getGlobalSpeech().registerFollowResume(speechDocumentID, speechFollow.resume, canReadAloud));
 
   const conn = app.connection(), appearanceScope = conn ? Object.freeze({ hostID: conn.id, generation, url: conn.url }) : null;
   const appearanceRelation = (v: ReturnType<typeof nativeAppearance.current>) => { const src = v?.sourceHost; return !appearanceScope || !src || src.hostID !== appearanceScope.hostID || src.url !== appearanceScope.url ? 'none' : src.generation === appearanceScope.generation ? 'match' : src.generation < appearanceScope.generation ? 'rebind' : 'none'; };
@@ -416,7 +417,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         if (link?.kind === 'file' && ['audio', 'video'].includes(resourceKind(link.path)) && resourceWithin(link.path, resourcePath(file.directory))) { if (file.onOpen) file.onOpen(link.path); else if (!remote) void openMarkdownMedia({ path: link.path }); return; }
         const p = resolveResourceLink(file.path, e.url, file.directory);
         if (p) file.onOpen?.(p); else if (resourceWebPreviewIntent({ directory: file.directory, href: e.url }).supported) previewHTML(e.url);
-      }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4" style={{ bottom: getGlobalSpeech().visible() ? 88 : 16 }}>{speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}</View></If></View></If>;
+      }} /></Scroll></View></If>;
   };
 
   const previewUnavailable = () => { const v = state.content(); return !!v && contentSource === sourceKey() && !state.guiState().matched && !['text', 'svg', 'image'].includes(v.kind) && (v.kind === 'binary' || v.preview === 'unsupported'); };

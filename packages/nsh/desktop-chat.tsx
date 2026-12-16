@@ -292,7 +292,6 @@ import {
 } from './global-speech';
 import {
   createNativeSpeechFollow,
-  NativeSpeechFollowButton,
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
 import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
@@ -1710,6 +1709,7 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     },
   });
+  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => !remote && viewActive() && chat.active()));
 
   // History focus reveal (global content-search jump to exact messageID across paginated turns).
   const focusScope = () =>
@@ -5105,9 +5105,6 @@ export function DesktopChat(props: DesktopChatProps) {
             zIndex: 10,
           }}
         >
-          <If when={!remote && !props.miniChat && speechFollow.visible()}>
-            <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} />
-          </If>
           <DesktopFadeSlide open={() => scroll.showJumpToBottom()} offsetY={8}>
             <Button
               testID="desktop-scroll-to-bottom"

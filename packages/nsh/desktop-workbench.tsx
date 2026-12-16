@@ -84,7 +84,7 @@ import {
   type DesktopLoadedFile,
 } from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
-import { bindGlobalSpeechSurface } from './global-speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
 import { createNativeSpeechFollow, NativeSpeechAction } from './speech';
 import { native, query, sessionPath, type RemoteRuntimeTarget } from './runtime';
 import { app, run } from './state';
@@ -1240,6 +1240,11 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     current: () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
     owns: id => id === fileSpeechID(),
   });
+  cleanup(getGlobalSpeech().registerFollowResume(
+    () => `workbench:${props.tab.path}`,
+    fileSpeechFollow.resume,
+    () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
+  ));
 
   effect(() => {
     if (!isVisibleActive()) return;

@@ -1,5 +1,5 @@
 import { host, Image, nativeComponent, platform, safeArea, signal, Text, View, type PressEvent, type ViewStyle } from 'nsh';
-import { Button, Menu, MenuItem } from 'nsh/base';
+import { Button, Menu, MenuButton, MenuItem } from 'nsh/base';
 import { colorScheme, token } from './appearance-colors';
 import { desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle } from './desktop-theme';
 import { androidFloatingSurface } from './glass-surface';
@@ -52,8 +52,13 @@ function pillSurfaceStyle(): ViewStyle {
       overflow: 'hidden',
     };
   }
-  return platform.os === 'ios'
-    ? hasNativeIosPlayerGlass()
+  return platform.os === 'android'
+    ? {
+        borderRadius: 999,
+        ...androidFloatingSurface(),
+        overflow: 'hidden',
+      }
+    : hasNativeIosPlayerGlass()
       ? {
           borderRadius: 999,
           backgroundColor: 'transparent',
@@ -67,12 +72,7 @@ function pillSurfaceStyle(): ViewStyle {
           borderWidth: 0.5,
           borderColor: `color-mix(in srgb, ${token('border')} 72%, transparent)`,
           overflow: 'hidden',
-        }
-    : {
-        borderRadius: 999,
-        ...androidFloatingSurface(),
-        overflow: 'hidden',
-      };
+        };
 }
 
 function innerChipFill(): string {
@@ -91,7 +91,7 @@ function innerChipActiveFill(): string {
 
 type TtsPlayerController = Pick<
   ReturnType<typeof getGlobalSpeech>,
-  'state' | 'visible' | 'rate' | 'togglePlayPause' | 'seekBy' | 'seek' | 'cycleRate' | 'setRate' | 'revealSource' | 'stop'
+  'state' | 'visible' | 'rate' | 'following' | 'togglePlayPause' | 'seekBy' | 'seek' | 'cycleRate' | 'setRate' | 'revealSource' | 'toggleFollow' | 'stop'
 >;
 
 function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
@@ -103,6 +103,7 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
   const status = () => state().status;
   const isPaused = () => status() === 'paused';
   const isBusy = () => status() === 'loading' || status() === 'buffering';
+  const isFollowing = () => global.following();
   const position = () => Math.max(0, state().position ?? 0);
   const buffered = () => Math.max(position(), state().buffered ?? 0);
   const duration = () => {
@@ -150,7 +151,7 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
   const speedLabel = () => t('chat.ttsPlayer.speed', { rate: rateText().replace(/x$/, '') });
   const pillHeight = desktop ? 46 : 52;
   const mainBtnSize = desktop ? 32 : 36;
-  const iconBtnSize = desktop ? 30 : 34;
+  const iconBtnSize = desktop ? 28 : 32;
 
   const pillContent = (
     <View
@@ -160,8 +161,8 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
         height: pillHeight,
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: desktop ? 8 : 10,
-        gap: desktop ? 4 : 6,
+        paddingHorizontal: 8,
+        gap: 4,
         ...pillSurfaceStyle(),
       }}
     >
@@ -233,11 +234,11 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
         <Skip15Icon direction="forward" size={desktop ? 20 : 22} color={fg()} />
       </Button>
 
-      {/* Playback rate pill */}
+      {/* Playback rate selector (native UIMenu / Liquid Glass on iOS, native PopupMenu on Android, Liquid Glass Menu on Desktop) */}
       <If
         when={desktop}
         else={
-          <Button
+          <MenuButton
             testID="tts-player-rate"
             accessibilityLabel={speedLabel()}
             style={{
@@ -249,9 +250,14 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
               justifyContent: 'center',
               backgroundColor: innerChipFill(),
             }}
-            activeStyle={{ backgroundColor: innerChipActiveFill(), opacity: 0.85 }}
-            onPress={() => {
-              void global.cycleRate().catch(() => {});
+            items={TTS_SPEED_PRESETS.map(preset => ({
+              id: String(preset),
+              label: formatSpeechRate(preset),
+              checked: Math.abs(global.rate() - preset) < 0.01,
+            }))}
+            onSelect={({ id }) => {
+              const parsed = Number(id);
+              if (Number.isFinite(parsed)) void global.setRate(parsed).catch(() => {});
             }}
           >
             <Text
@@ -265,7 +271,7 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
             >
               {rateText()}
             </Text>
-          </Button>
+          </MenuButton>
         }
       >
         <Menu
@@ -344,7 +350,7 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
         tooltip={desktop ? (retrying() ? t('chat.ttsPlayer.retrying') : t('chat.ttsPlayer.jumpToMessage')) : undefined}
         style={{
           height: iconBtnSize,
-          paddingHorizontal: 6,
+          paddingHorizontal: 4,
           borderRadius: 12,
           flexDirection: 'row',
           alignItems: 'center',
@@ -379,6 +385,40 @@ function TtsPlayerPillBody(props: { controller?: TtsPlayerController } = {}) {
         >
           {timeText()}
         </Text>
+      </Button>
+
+      {/* Follow / anchor toggle button (green active fill when auto-follow is engaged) */}
+      <Button
+        testID="tts-player-follow"
+        accessibilityLabel={t('chat.messageBody.tts.follow')}
+        tooltip={desktop ? t('chat.messageBody.tts.follow') : undefined}
+        selected={isFollowing()}
+        style={{
+          width: iconBtnSize,
+          height: iconBtnSize,
+          borderRadius: iconBtnSize / 2,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: isFollowing() ? String(token('voice-active-fill')) : 'transparent',
+        }}
+        hoverStyle={
+          desktop
+            ? { backgroundColor: isFollowing() ? String(token('voice-active-fill')) : desktopGlassHoverFill(), opacity: isFollowing() ? 0.9 : 1 }
+            : undefined
+        }
+        activeStyle={{
+          backgroundColor: isFollowing() ? String(token('voice-active-fill')) : innerChipFill(),
+          opacity: 0.82,
+        }}
+        onPress={() => {
+          global.toggleFollow();
+        }}
+      >
+        <Icon
+          name="target"
+          size={desktop ? 15 : 17}
+          color={isFollowing() ? String(token('primary-foreground')) : fg()}
+        />
       </Button>
 
       {/* Close / stop button */}

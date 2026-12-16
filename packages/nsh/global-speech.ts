@@ -246,6 +246,8 @@ type GlobalSpeechInternal = {
   awake: (enabled: boolean) => Promise<boolean>;
   subscribeIntent: (fn: (intent: SpeechIntent) => void) => () => void;
   revealSource: () => void;
+  toggleFollow: () => void;
+  registerFollowResume: (scopeKey: () => string, resume: () => void, active: () => boolean) => () => void;
   refreshSurfaceBinding: (scopeKey: string, onReveal?: (messageID: string) => void, onError?: (key: GlobalSpeechErrorKey) => void) => void;
 };
 
@@ -292,6 +294,7 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       : null,
   );
   const listeners = new Set<(intent: SpeechIntent) => void>();
+  const followHandlers = new Set<{ scopeKey: () => string; resume: () => void; active: () => boolean }>();
 
   let controller: ReturnType<typeof createSpeechController> | undefined;
   let boundScope: RuntimeScope | null = null;
@@ -629,6 +632,40 @@ export function getGlobalSpeech(): GlobalSpeechInternal {
       if (!active) return;
       following.set(true);
       (activeRevealHandler ?? active.onReveal)?.();
+    },
+    toggleFollow() {
+      const active = source();
+      const matches = (entry: { scopeKey: () => string; active: () => boolean }) => {
+        if (!active) return false;
+        const key = entry.scopeKey();
+        return key === active.scopeKey || key === active.messageID;
+      };
+      const matched = active
+        ? [...followHandlers].find(entry => matches(entry) && entry.active()) ?? [...followHandlers].find(matches)
+        : undefined;
+      if (matched && matched.active()) {
+        if (following()) {
+          following.set(false);
+        } else {
+          matched.resume();
+        }
+        return;
+      }
+      // When away from the playing surface, tapping follow reveals it and enables auto-follow.
+      if (active) {
+        following.set(true);
+        (activeRevealHandler ?? active.onReveal)?.();
+        matched?.resume();
+      } else {
+        following.set(!following());
+      }
+    },
+    registerFollowResume(scopeKey: () => string, resume: () => void, active: () => boolean) {
+      const entry = { scopeKey, resume, active };
+      followHandlers.add(entry);
+      return () => {
+        followHandlers.delete(entry);
+      };
     },
     refreshSurfaceBinding(scopeKey: string, onReveal?: (messageID: string) => void, onError?: (key: GlobalSpeechErrorKey) => void) {
       const cur = untracked(source);
