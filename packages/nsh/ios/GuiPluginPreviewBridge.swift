@@ -524,6 +524,94 @@ struct GuiPluginPreviewResponse {
     }
 }
 
+/// Serializes background SWR revalidations onto at most one in-flight Host read at a time and
+/// yields to foreground plugin requests so cache refreshes never starve the 8-lane RuntimeBridge
+/// GUI budget or fan out parallel Relay handshakes.
+@MainActor final class GuiPluginRevalidationQueue {
+    private struct Item {
+        let key: GuiPluginResponseCache.Key
+        let request: GuiPluginPreviewRequest
+        let generation: UUID
+    }
+    private var pending: [Item] = []
+    private var active: (token: UUID, item: Item, task: Task<Void, Never>)?
+    private var yielding: Task<Void, Never>?
+    private var pendingChanged = false
+    private let canStart: () -> Bool
+    private let run: (GuiPluginResponseCache.Key, GuiPluginPreviewRequest, UUID) async -> Bool
+    private let onChanged: (UUID) -> Void
+
+    init(
+        canStart: @escaping () -> Bool,
+        run: @escaping (GuiPluginResponseCache.Key, GuiPluginPreviewRequest, UUID) async -> Bool,
+        onChanged: @escaping (UUID) -> Void
+    ) {
+        self.canStart = canStart
+        self.run = run
+        self.onChanged = onChanged
+    }
+
+    var inFlightCount: Int { (active != nil || yielding != nil) ? 1 : 0 }
+    var queuedCount: Int { pending.count }
+
+    func enqueue(key: GuiPluginResponseCache.Key, request: GuiPluginPreviewRequest, generation: UUID) {
+        if active?.item.key == key && active?.item.generation == generation { return }
+        if pending.contains(where: { $0.key == key && $0.generation == generation }) { return }
+        pending.append(Item(key: key, request: request, generation: generation))
+        pump()
+    }
+
+    /// Preempts an active background revalidation and waits for it to release its RuntimeBridge
+    /// slot before foreground requests take the remaining budget.
+    func yieldAndWait() async {
+        if let current = active {
+            active = nil
+            current.task.cancel()
+            if !pending.contains(where: { $0.key == current.item.key && $0.generation == current.item.generation }) {
+                pending.insert(current.item, at: 0)
+            }
+            yielding = current.task
+            await current.task.value
+            if yielding == current.task { yielding = nil }
+        } else if let draining = yielding {
+            await draining.value
+        }
+    }
+
+    func pump() {
+        guard active == nil, yielding == nil, !pending.isEmpty, canStart() else { return }
+        let item = pending.removeFirst()
+        let token = UUID()
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let changed = await self.run(item.key, item.request, item.generation)
+            guard !Task.isCancelled, self.active?.token == token else { return }
+            self.active = nil
+            if changed { self.pendingChanged = true }
+            if self.pending.isEmpty {
+                if self.pendingChanged {
+                    self.pendingChanged = false
+                    self.onChanged(item.generation)
+                }
+            } else if self.canStart() {
+                self.pump()
+            } else if self.pendingChanged {
+                self.pendingChanged = false
+                self.onChanged(item.generation)
+            }
+        }
+        active = (token, item, task)
+    }
+
+    func cancelAll() {
+        pending.removeAll()
+        pendingChanged = false
+        active?.task.cancel()
+        active = nil
+        yielding?.cancel()
+    }
+}
+
 /// Host-lease scoped inventory cache: avoids spinning up an offscreen WKWebView on every ordinary
 /// file preview when the current Host has zero enabled GUI plugins, and avoids re-fetching /api/plugin
 /// repeatedly during the same Host lease while still refreshing when plugins change.
@@ -1317,9 +1405,10 @@ import Network
     private var sheetHandoff: SheetWebViewHandoff?
     private weak var entryNavigation: WKNavigation?
     private var tasks: [UUID: Task<Void, Never>] = [:]
-    private var revalidations: [GuiPluginResponseCache.Key: Task<Void, Never>] = [:]
+    private var revalidationQueue: GuiPluginRevalidationQueue?
     private var requestsByID: [String: UUID] = [:]
     private var streams: [String: GuiPluginPreviewStreamLease] = [:]
+    private var activeGuiSlots: Int { Set(requestsByID.keys).union(streams.keys).count }
     private var schemes: [ObjectIdentifier: UUID] = [:]
     private var stopped = false
     private var bytes = 0, requests = 0
@@ -1457,7 +1546,7 @@ import Network
         // Native system controls supply localized labels; raw plugin errors never cross to UIKit.
         if let close = navigationItem.rightBarButtonItems?.first, let retryButton { navigationItem.rightBarButtonItems = [close, retryButton] }
     }
-    private func cancelAll() { resourceResolver?.stop(); resourceResolver = nil; device?.stop(); device = nil; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); revalidations.values.forEach { $0.cancel() }; revalidations.removeAll(); schemes.removeAll(); requestsByID.removeAll(); streams.values.forEach { $0.stop() }; streams.removeAll(); web?.stopLoading() }
+    private func cancelAll() { resourceResolver?.stop(); resourceResolver = nil; device?.stop(); device = nil; tasks.values.forEach { $0.cancel() }; tasks.removeAll(); revalidationQueue?.cancelAll(); schemes.removeAll(); requestsByID.removeAll(); streams.values.forEach { $0.stop() }; streams.removeAll(); web?.stopLoading() }
     func stop() {
         guard !stopped else { return }; stopped = true; lease.close(); cancelAll()
         if networkReady { web?.configuration.userContentController.add(rules) }
@@ -1545,22 +1634,39 @@ import Network
     /// Triggers an in-place live plugin refresh for an active non-catalog surface.
     func refreshLive() {
         guard !stopped, !intent.isCatalog, current() else { return }
-        revalidations.values.forEach { $0.cancel() }
-        revalidations.removeAll()
+        revalidationQueue?.cancelAll()
         web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", arguments: [:], in: nil, in: .page, completionHandler: nil)
+    }
+    private func revalidator() -> GuiPluginRevalidationQueue {
+        if let revalidationQueue { return revalidationQueue }
+        let queue = GuiPluginRevalidationQueue(
+            canStart: { [weak self] in
+                guard let self else { return false }
+                return !self.stopped && self.current() && self.activeGuiSlots < 7
+            },
+            run: { [weak self] key, request, generation in
+                guard let self else { return false }
+                guard let fresh = try? await self.fetchCacheable(request, generation: generation), !Task.isCancelled,
+                      !self.stopped, self.current(), self.documentGeneration == generation, let cache = self.captured.responseCache else { return false }
+                return cache.store(key, fresh)
+            },
+            onChanged: { [weak self] generation in
+                guard let self, !self.stopped, self.current(), self.documentGeneration == generation else { return }
+                self.web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", arguments: [:], in: nil, in: .page, completionHandler: nil)
+            }
+        )
+        revalidationQueue = queue
+        return queue
     }
     /// Background check after a cache hit; a changed answer refreshes the live document in place.
     private func revalidate(_ request: GuiPluginPreviewRequest, key: GuiPluginResponseCache.Key, generation: UUID) {
-        guard revalidations[key] == nil else { return }
-        revalidations[key] = Task { [weak self] in
-            guard let self else { return }
-            defer { if !Task.isCancelled { self.revalidations.removeValue(forKey: key) } }
-            guard let fresh = try? await self.fetchCacheable(request, generation: generation), !Task.isCancelled,
-                  !self.stopped, self.current(), self.documentGeneration == generation, let cache = self.captured.responseCache else { return }
-            if cache.store(key, fresh) {
-                self.web?.callAsyncJavaScript("window.dispatchEvent(new CustomEvent('yuri.gui.refresh'))", arguments: [:], in: nil, in: .page, completionHandler: nil)
-            }
-        }
+        revalidator().enqueue(key: key, request: request, generation: generation)
+    }
+    private func yieldRevalidationIfNeeded(generation: UUID) async throws {
+        guard activeGuiSlots + (revalidationQueue?.inFlightCount ?? 0) >= 8 else { return }
+        await revalidationQueue?.yieldAndWait()
+        try Task.checkCancellation()
+        guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
     }
     func receive(_ message: WKScriptMessage, reply: @escaping (Any?, String?) -> Void) {
         guard !stopped, current(), message.frameInfo.isMainFrame, message.webView === web,
@@ -1617,15 +1723,16 @@ import Network
             guard Set(args.keys) == ["name", "expectedHost", "id"], let requestID = args["id"] as? String else { reply(nil, GuiPluginPreviewFailure.invalid.rawValue); return }
             if let taskID = requestsByID.removeValue(forKey: requestID) { tasks[taskID]?.cancel() }
             streams.removeValue(forKey: requestID)?.stop()
+            revalidationQueue?.pump()
             reply(true, nil); return
         }
         if name == "chunk" {
-            guard Set(args.keys) == ["name", "expectedHost", "id"], let requestID = args["id"] as? String, let stream = streams[requestID], tasks.count < 8, requestsByID[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
+            guard Set(args.keys) == ["name", "expectedHost", "id"], let requestID = args["id"] as? String, let stream = streams[requestID], tasks.count < 16, requestsByID[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
             let taskID = UUID(), generation = documentGeneration.uuidString
             requestsByID[requestID] = taskID
             tasks[taskID] = Task { [weak self] in
                 guard let self else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
-                defer { tasks.removeValue(forKey: taskID); if requestsByID[requestID] == taskID { requestsByID.removeValue(forKey: requestID) } }
+                defer { tasks.removeValue(forKey: taskID); if requestsByID[requestID] == taskID { requestsByID.removeValue(forKey: requestID) }; revalidationQueue?.pump() }
                 do {
                     let data = try await stream.next()
                     try Task.checkCancellation(); guard !stopped, current(), documentGeneration.uuidString == generation else { throw GuiPluginPreviewFailure.stale }
@@ -1656,13 +1763,13 @@ import Network
             if phase == "error" || phase == "unmatched" { failed() }
             reply(true, nil); return
         }
-        guard name == "request", Set(args.keys) == ["name", "expectedHost", "id", "input"], tasks.count + streams.count < 8, let requestID = args["id"] as? String, requestID.utf8.count <= 64,
+        guard name == "request", Set(args.keys) == ["name", "expectedHost", "id", "input"], activeGuiSlots < 8, tasks.count < 16, let requestID = args["id"] as? String, requestID.utf8.count <= 64,
               requestID.range(of: "^[0-9]+$", options: .regularExpression) != nil, requestsByID[requestID] == nil, streams[requestID] == nil else { reply(nil, GuiPluginPreviewFailure.unsupported.rawValue); return }
         let id = UUID(), generation = documentGeneration
         requestsByID[requestID] = id
         tasks[id] = Task { [weak self] in
             guard let self else { reply(nil, GuiPluginPreviewFailure.stale.rawValue); return }
-            defer { tasks.removeValue(forKey: id); if requestsByID[requestID] == id { requestsByID.removeValue(forKey: requestID) } }
+            defer { tasks.removeValue(forKey: id); if requestsByID[requestID] == id { requestsByID.removeValue(forKey: requestID) }; revalidationQueue?.pump() }
             do {
                 let request = try GuiPluginPreviewRequest(args["input"])
                 if intent.inventoryOnly {
@@ -1676,6 +1783,7 @@ import Network
                         response = hit
                         if responseCache.shouldRevalidate(cacheKey) { revalidate(request, key: cacheKey, generation: generation) }
                     } else {
+                        try await yieldRevalidationIfNeeded(generation: generation)
                         let fresh = try await fetchCacheable(request, generation: generation)
                         try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
                         responseCache.store(cacheKey, fresh)
@@ -1686,11 +1794,13 @@ import Network
                     return
                 }
                 if captured.bundleCache != nil, GuiPluginBundleCodeCache.pluginID(from: request) != nil {
+                    try await yieldRevalidationIfNeeded(generation: generation)
                     let resolved = try await fetchCacheable(request, generation: generation)
                     reply(["status": resolved.status, "mime": resolved.mime, "headers": resolved.headers, "base64": resolved.data.base64EncodedString()], nil)
                     return
                 }
                 if let open = captured.openGui {
+                    try await yieldRevalidationIfNeeded(generation: generation)
                     if intent.kind == .file, request.method == "GET", request.route == "/api/plugin" {
                         let result = try await lease.read(request)
                         try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
@@ -1712,6 +1822,7 @@ import Network
                     } catch { raw.cancel(); throw error }
                     return
                 }
+                try await yieldRevalidationIfNeeded(generation: generation)
                 let result = try await lease.read(request)
                 try Task.checkCancellation(); guard !stopped, current(), documentGeneration == generation else { throw GuiPluginPreviewFailure.stale }
                 if request.method == "GET", request.route == "/api/plugin",

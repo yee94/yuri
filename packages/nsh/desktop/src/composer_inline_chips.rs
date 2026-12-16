@@ -439,7 +439,7 @@ pub fn rect_differs(
 }
 
 #[cfg(target_os = "macos")]
-mod macos {
+pub(crate) mod macos {
     use std::cell::{Cell, OnceCell, RefCell};
     use std::collections::HashMap;
     use std::ptr::{self, NonNull};
@@ -838,7 +838,11 @@ mod macos {
                 let applying = Rc::clone(&self.applying);
                 let block = RcBlock::new(move |_: NonNull<NSNotification>| {
                     if !applying.get() {
-                        reposition_from_live_markers(owner_id);
+                        // Do NOT query `NSLayoutManager` synchronously here: AppKit delivers
+                        // `NSTextStorageDidProcessEditingNotification` inside `processEditing`
+                        // before layout managers finish synchronizing the edit, so calling
+                        // `ensureLayoutForCharacterRange:` re-entrantly throws an uncaught
+                        // UIFoundation `NSException` (`_fillGlyphHoleForCharacterRange:`).
                         schedule(owner_id);
                     }
                 });
@@ -1425,22 +1429,6 @@ mod macos {
         });
     }
 
-    fn reposition_from_live_markers(owner_id: u64) {
-        let Some(rc) = owner_rc(owner_id) else {
-            return;
-        };
-        let Ok(state) = rc.try_borrow() else {
-            return;
-        };
-        if state.removed || state.applied.is_empty() || state.icon_views.is_empty() {
-            return;
-        }
-        let Some(editor) = state.editor.as_ref().and_then(ObjcWeak::load) else {
-            return;
-        };
-        state.position_icons_from_markers(&editor);
-    }
-
     fn retry_later(owner_id: u64) {
         const DELAYS_MS: [u64; 4] = [16, 48, 120, 240];
         let Some(rc) = owner_rc(owner_id) else {
@@ -1881,10 +1869,7 @@ mod macos {
     }
 
     #[cfg(test)]
-    pub(super) fn run_appkit_typing_stability_test() {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
+    pub(crate) fn run_appkit_typing_stability_test(mtm: MainThreadMarker) {
         let editor = NSTextView::initWithFrame(
             NSTextView::alloc(mtm),
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(500.0, 100.0)),
@@ -2062,6 +2047,145 @@ mod macos {
         assert!(editor.hasMarkedText());
         assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
         assert!(state.icon_views[0].frame().origin.x > before_ime_x);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_appkit_observer_reentrancy_test(mtm: MainThreadMarker) {
+        let editor = NSTextView::initWithFrame(
+            NSTextView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(500.0, 100.0)),
+        );
+        editor.setRichText(false);
+        let font = NSFont::systemFontOfSize(14.0);
+        editor.setFont(Some(&font));
+        let base = ns_color_from_hex("#212121").expect("base color");
+        editor.setTextColor(Some(&base));
+
+        let owner_id = NEXT_OWNER_ID.fetch_add(1, Ordering::Relaxed);
+        let registration = RegistrationView::new(mtm);
+        let owner = Rc::new(RefCell::new(OwnerState::new(mtm, &registration)));
+        OWNERS.with(|map| {
+            map.borrow_mut().insert(owner_id, Rc::downgrade(&owner));
+        });
+
+        let plan0 = PlanConfig {
+            owner_id: "desktop-composer-editor".into(),
+            input_id: "desktop-composer-input".into(),
+            text_length: 12,
+            chips: vec![Chip {
+                start: 1,
+                end: 11,
+                kind: "attachment".into(),
+                icon: "file-image".into(),
+                color: "#0072c3".into(),
+                avatar_key: None,
+            }],
+        };
+
+        editor.setString(&NSString::from_str(" [shot.png] "));
+        let first_icon_ptr = {
+            let mut state = owner.borrow_mut();
+            state.foreground = Some(base.clone());
+            state.plan = Some(plan0.clone());
+            state.editor = Some(ObjcWeak::new(&editor));
+            state.observe(&editor, owner_id);
+            assert_eq!(
+                state.reconcile_with_editor(&editor, &plan0),
+                ReconcileOutcome::Rewritten
+            );
+            assert_eq!(state.icon_views.len(), 1);
+            assert!(!state.scheduled);
+            Retained::as_ptr(&state.icon_views[0])
+        };
+
+        // Reproduces the DisplayLink color sync crash (`-[NSTextView setTextColor:]`).
+        // `NSTextStorageDidProcessEditingNotification` fires synchronously inside
+        // `-[NSTextStorage processEditing]` before `NSLayoutManager` finishes synchronizing;
+        // the observer must only schedule an async reconcile and never invoke layout.
+        let alt = ns_color_from_hex("#222222").expect("alt color");
+        editor.setTextColor(Some(&alt));
+        assert!(
+            owner.borrow().scheduled,
+            "NSTextStorageDidProcessEditingNotification must schedule an async reconcile"
+        );
+
+        // Reconciling outside `processEditing` repairs chip colors cleanly and returns to FastPath.
+        {
+            let mut state = owner.borrow_mut();
+            state.scheduled = false;
+            assert_eq!(
+                state.reconcile_with_editor(&editor, &plan0),
+                ReconcileOutcome::Rewritten
+            );
+            assert_eq!(
+                state.reconcile_with_editor(&editor, &plan0),
+                ReconcileOutcome::FastPath
+            );
+            assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        }
+
+        // Font change + setTextColor + prefix typing while observed must not re-enter layout.
+        let font2 = NSFont::systemFontOfSize(15.0);
+        editor.setFont(Some(&font2));
+        editor.setTextColor(Some(&base));
+        editor.setSelectedRange(NSRange::new(0, 0));
+        unsafe {
+            editor.insertText_replacementRange(
+                &NSString::from_str("hi "),
+                NSRange::new(NSNotFound as usize, 0),
+            );
+        }
+
+        let plan_shifted = PlanConfig {
+            text_length: 15,
+            chips: vec![Chip {
+                start: 4,
+                end: 14,
+                ..plan0.chips[0].clone()
+            }],
+            ..plan0
+        };
+        {
+            let mut state = owner.borrow_mut();
+            state.scheduled = false;
+            assert_eq!(
+                state.reconcile_with_editor(&editor, &plan_shifted),
+                ReconcileOutcome::Rewritten
+            );
+            assert_eq!(state.icon_views.len(), 1);
+            assert_eq!(Retained::as_ptr(&state.icon_views[0]), first_icon_ptr);
+        }
+
+        // IME marked text before the chip must not crash during notification and repositions
+        // safely when reconciled outside `processEditing`.
+        let before_ime_x = owner.borrow().icon_views[0].frame().origin.x;
+        editor.setSelectedRange(NSRange::new(0, 0));
+        unsafe {
+            let marked = NSString::from_str("nihao");
+            let _: () = msg_send![
+                &editor,
+                setMarkedText: &*marked,
+                selectedRange: NSRange::new(5, 0),
+                replacementRange: NSRange::new(NSNotFound as usize, 0)
+            ];
+        }
+        assert!(editor.hasMarkedText());
+        {
+            let mut state = owner.borrow_mut();
+            state.scheduled = false;
+            assert_eq!(
+                state.reconcile_with_editor(&editor, &plan_shifted),
+                ReconcileOutcome::Noop
+            );
+            assert!(state.icon_views[0].frame().origin.x > before_ime_x);
+            state.removed = true;
+            state.clear();
+            state.detach_observers();
+            state.editor = None;
+        }
+        OWNERS.with(|map| {
+            map.borrow_mut().remove(&owner_id);
+        });
     }
 }
 
@@ -2412,6 +2536,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn appkit_inline_chips_stay_on_fast_path_across_suffix_and_prefix_typing() {
-        super::macos::run_appkit_typing_stability_test();
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            super::macos::run_appkit_typing_stability_test(mtm);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn appkit_text_storage_observer_does_not_reenter_layout_on_set_text_color() {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            super::macos::run_appkit_observer_reentrancy_test(mtm);
+        }
     }
 }

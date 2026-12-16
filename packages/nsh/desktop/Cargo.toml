@@ -95,3 +95,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 
 [target.'cfg(target_os = "windows")'.dependencies]
 nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "7183348247db189fdea6a0bf491f6b78f6a63c58", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }
+
+[[test]]
+name = "macos_composer_inline_chips"
+path = "tests/macos_composer_inline_chips.rs"
+harness = false
