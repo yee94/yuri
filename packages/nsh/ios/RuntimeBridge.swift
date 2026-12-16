@@ -23,6 +23,28 @@ struct SpeechStreamSession {
     let volume: Double
     let run: @MainActor (_ onAudio: @escaping (Data) async throws -> Void, _ onSubtitle: @escaping ([String: Any]) -> Void) async throws -> Void
 }
+enum SpeechTicketFailure: Error {
+    case notConfigured
+    case authDenied
+    case legacyHost
+    case transient
+}
+struct SpeechDirectTicket {
+    let provider: String
+    let url: URL
+    let resource: String
+    let voice: String
+    let speed: Double
+    let playbackRate: Double
+    let pitch: Double
+    let volume: Double
+    let expiresAt: Double
+}
+struct SpeechBinarySocket {
+    let receive: @MainActor () async throws -> Data
+    let send: @MainActor (Data) async throws -> Void
+    let close: @MainActor () -> Void
+}
 @MainActor struct ResourceTransport {
     nonisolated static let binaryLimit = 25 * 1024 * 1024
     let read: (_ route: String, _ limit: Int) async throws -> (status: Int, mime: String, data: Data)
@@ -32,6 +54,9 @@ struct SpeechStreamSession {
     var speech: ((_ route: String, _ text: String?) async throws -> SpeechResourceResponse)? = nil
     var synthesizeVolcengine: ((_ text: String) async throws -> SpeechResourceResponse?)? = nil
     var streamVolcengine: ((_ text: String) async throws -> SpeechStreamSession?)? = nil
+    var isMediaCurrent: (() -> Bool)? = nil
+    var fetchTtsTicket: (() async throws -> SpeechDirectTicket)? = nil
+    var openTtsSocket: ((_ url: URL) async throws -> SpeechBinarySocket)? = nil
 }
 
 @MainActor struct NativeIOSPushTransport {
@@ -105,6 +130,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var remoteGuiNetworkTarget: RemoteTarget?
     private var speechTasks: [UUID: Task<SpeechResourceResponse, Error>] = [:]
     private var voiceSettingsFlight: (id: UUID, task: Task<SpeechResourceResponse, Error>)?
+    private var mediaSessionGeneration = 0
+    private var mediaSpeechResources: [UUID: () -> Void] = [:]
+    var onVoiceSettingsChanged: (() -> Void)?
     private var desktopSockets: [UUID: () -> Void] = [:]
     private var desktopRequests: [UUID: Task<(Int, Any), Error>] = [:]
     private var recognitionResources: [UUID: () -> Void] = [:]
@@ -340,6 +368,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         previousRecognition.forEach { $0() }
         let previousTerminal = Array(terminalResources.values); terminalResources.removeAll()
         previousTerminal.forEach { $0() }
+        if !preserveAppearance {
+            mediaSessionGeneration += 1
+            let previousMediaSpeech = Array(mediaSpeechResources.values); mediaSpeechResources.removeAll()
+            previousMediaSpeech.forEach { $0() }
+        }
         onInvalidate?(preserveAppearance)
         guard !keepTunnels else { return }
         parkedNetworkSignature = nil
@@ -653,9 +686,16 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return ["status": status, "body": value]
         }
         let writesVoiceSettings = method == "PUT" && ["/api/voice/settings", "/api/voice/volcengine"].contains(path)
+        let rateOnlyVoiceSettingsWrite: Bool = {
+            guard writesVoiceSettings, path == "/api/voice/settings", let body = args["body"] as? [String: Any] else { return false }
+            return Set(body.keys) == ["speechRate"]
+        }()
         if writesVoiceSettings { voiceSettingsFlight = nil }
         defer { if writesVoiceSettings { voiceSettingsFlight = nil } }
         let (status, value) = try await scopedJSON(makeRequest(path, connection: connection, method: method, body: args["body"]), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+        if writesVoiceSettings, !rateOnlyVoiceSettingsWrite, (200..<300).contains(status) {
+            onVoiceSettingsChanged?()
+        }
         return ["status": status, "body": value]
     }
 
@@ -1071,6 +1111,100 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             opened?.close()
             recognitionResources.removeValue(forKey: id)
             throw error
+        }
+    }
+    private func mediaSpeechTicket(connection: SavedConnection, current: @escaping () -> Bool) async throws -> SpeechDirectTicket {
+        var request = try makeRequest(VolcengineSpeechTicket.path, connection: connection, method: "POST", body: ["kind": "tts"])
+        request.timeoutInterval = 20
+        let response: VoiceRecognitionResponse
+        do {
+            response = try await mediaSpeechHTTP(request, connection: connection, current: current, limit: VoiceRecognitionWire.settingsLimit)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SpeechTicketFailure.transient
+        }
+        if response.status == 400 { throw SpeechTicketFailure.notConfigured }
+        if response.status == 401 || response.status == 403 { throw SpeechTicketFailure.authDenied }
+        if response.status == 404 { throw SpeechTicketFailure.legacyHost }
+        guard (200..<300).contains(response.status) else { throw SpeechTicketFailure.transient }
+        if response.mime.lowercased().contains("text/html") { throw SpeechTicketFailure.legacyHost }
+        guard response.data.count <= 65536,
+              response.mime.lowercased().hasPrefix("application/json"),
+              let body = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
+            throw SpeechTicketFailure.transient
+        }
+        if body["transport"] as? String == "host" { throw SpeechTicketFailure.legacyHost }
+        do {
+            let ticket = try VolcengineTTSTicket(body)
+            return SpeechDirectTicket(
+                provider: ticket.provider,
+                url: ticket.speech.url,
+                resource: ticket.speech.resource,
+                voice: ticket.voice,
+                speed: ticket.speed,
+                playbackRate: ticket.playbackRate,
+                pitch: ticket.pitch,
+                volume: ticket.volume,
+                expiresAt: ticket.expiresAt
+            )
+        } catch {
+            throw SpeechTicketFailure.transient
+        }
+    }
+    private func openMediaVolcengineSocket(_ url: URL, current: @escaping () -> Bool) async throws -> SpeechBinarySocket {
+        try Task.checkCancellation(); guard current() else { throw CancellationError() }
+        let id = UUID(), pending = VoiceRecognitionPending<VolcengineSpeechSocket>()
+        var opened: VolcengineSpeechSocket?
+        mediaSpeechResources[id] = { pending.cancel() }
+        do {
+            let socket = try await pending.run(seconds: 20) {
+                let socket = try await self.connectVolcengineSocket(URLRequest(url: url))
+                guard current(), !Task.isCancelled else { socket.close(); throw CancellationError() }
+                opened = socket
+                return socket
+            }
+            guard current(), !Task.isCancelled else { throw CancellationError() }
+            let close: @MainActor () -> Void = { [weak self] in
+                self?.mediaSpeechResources.removeValue(forKey: id)
+                socket.close()
+            }
+            mediaSpeechResources[id] = close
+            return SpeechBinarySocket(receive: socket.receive, send: socket.send, close: close)
+        } catch {
+            opened?.close()
+            mediaSpeechResources.removeValue(forKey: id)
+            throw error
+        }
+    }
+    private func mediaSpeechHTTP(_ input: URLRequest, connection: SavedConnection, current: @escaping () -> Bool, limit: Int) async throws -> VoiceRecognitionResponse {
+        try Task.checkCancellation(); guard current() else { throw CancellationError() }
+        let ticket = UUID(), pending = VoiceRecognitionPending<VoiceRecognitionResponse>()
+        mediaSpeechResources[ticket] = { pending.cancel() }
+        defer { mediaSpeechResources.removeValue(forKey: ticket) }
+        let request = input
+        do {
+            let result = try await pending.run(seconds: request.timeoutInterval) { [self] in
+                try Task.checkCancellation(); guard current() else { throw CancellationError() }
+                let value: VoiceRecognitionResponse
+                if let io = self.recognitionIO { value = try await io.http(request, connection.relay, limit) }
+                else if let relay = connection.relay {
+                    let buffer = ResourceBytesBuffer(limit: limit)
+                    let response = try await self.tunnel(for: relay).stream(path: self.route(request), method: request.httpMethod ?? "GET", headers: request.allHTTPHeaderFields ?? [:], body: request.httpBody, timeout: request.timeoutInterval,
+                        onResponse: { _, _ in }, onData: { try await buffer.receive($0) })
+                    value = VoiceRecognitionResponse(status: response.status, mime: response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value ?? "", data: await buffer.value())
+                } else {
+                    let (response, bytes) = try await Self.boundedBytes(request, session: self.session, limit: limit)
+                    value = VoiceRecognitionResponse(status: response.statusCode, mime: response.value(forHTTPHeaderField: "Content-Type") ?? "", data: bytes)
+                }
+                try Task.checkCancellation(); guard current() else { throw CancellationError() }
+                return value
+            }
+            try Task.checkCancellation(); guard current() else { throw CancellationError() }; return result
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw SpeechTicketFailure.transient
         }
     }
     private func connectVolcengineSocket(_ request: URLRequest) async throws -> VolcengineSpeechSocket {
@@ -1581,10 +1715,14 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
 
     func resourceTransport(expectedHost: RuntimeHostScope? = nil) throws -> ResourceTransport {
         let admission = try admit(expectedHost, required: expectedHost != nil)
-        let connection = admission.connection, scope = admission.generation
+        let connection = admission.connection, scope = admission.generation, mediaScope = mediaSessionGeneration
         let current = { [weak self] in
             guard let self else { return false }
             return (try? self.checkHost(connection, generation: scope, expected: admission.expectedHost)) != nil
+        }
+        let mediaCurrent = { [weak self] in
+            guard let self, self.mediaSessionGeneration == mediaScope, let selected = self.store.selected else { return false }
+            return selected.id == connection.id && selected.url == connection.url && selected.token == connection.token && selected.relay == connection.relay && selected.authorizationID == connection.authorizationID
         }
         var transport = ResourceTransport(read: { [weak self] path, limit in
             guard let self, current() else { throw CancellationError() }
@@ -1674,6 +1812,15 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             return SpeechStreamSession(pitch: ticket.pitch, volume: ticket.volume, run: { onAudio, onSubtitle in
                 try await VolcengineTTS.stream(text, ticket: ticket, socket: socket, current: current, onAudio: onAudio, onSubtitle: onSubtitle)
             })
+        }
+        transport.isMediaCurrent = mediaCurrent
+        transport.fetchTtsTicket = { [weak self] in
+            guard let self, mediaCurrent() else { throw CancellationError() }
+            return try await self.mediaSpeechTicket(connection: connection, current: mediaCurrent)
+        }
+        transport.openTtsSocket = { [weak self] url in
+            guard let self, mediaCurrent() else { throw CancellationError() }
+            return try await self.openMediaVolcengineSocket(url, current: mediaCurrent)
         }
         return transport
     }

@@ -28,12 +28,12 @@ function fixture() {
 test('the production owner saves the edited local manager values and returns complete parsed authority, not page-field projection', async () => {
   const h = fixture(); await h.owner.load();
   expect(h.owner.snapshot().data.apiKey).toBe('');
-  h.owner.update('sttLocalModel', 'fixture-selected-model'); h.owner.update('localTtsVoiceId', '7'); h.owner.update('voiceProvider', 'say');
+  h.owner.update('sttLocalModel', 'fixture-selected-model'); h.owner.update('voice', 'zh_male_custom'); h.owner.update('ttsInputMode', 'sanitized');
   const receipt = await h.owner.confirm('tts');
-  expect(h.calls).toEqual([{ method: 'GET' }, { method: 'PUT', body: { sttLocalModel: 'fixture-selected-model', localTtsVoiceId: 7, voiceProvider: 'say' } }, { method: 'GET' }]);
+  expect(h.calls).toEqual([{ method: 'GET' }, { method: 'PUT', body: { sttLocalModel: 'fixture-selected-model', voice: 'zh_male_custom', ttsInputMode: 'sanitized' } }, { method: 'GET' }]);
   expect(receipt).toEqual({ settings: parseSpeechSettings(h.settings), draftRevision: 3 });
   expect(receipt!.settings).toMatchObject({ sayVoice: 'Full authority say', browserVoice: 'Full authority browser', configured: true, apiKey: '' });
-  expect(h.owner.snapshot()).toMatchObject({ changes: {}, data: { sttLocalModel: 'fixture-selected-model', localTtsVoiceId: 7 } });
+  expect(h.owner.snapshot()).toMatchObject({ changes: {}, data: { sttLocalModel: 'fixture-selected-model', voice: 'zh_male_custom', ttsInputMode: 'sanitized' } });
 });
 
 test('ACK followed by failed or incomplete GET can only retry GET; the secret clears only after complete confirmation', async () => {
@@ -49,11 +49,11 @@ test('ACK followed by failed or incomplete GET can only retry GET; the secret cl
 });
 
 test.each([null, {}, true, { ok: true }])('unknown PUT ACK %j is never treated as a receipt or blindly replayed', async ack => {
-  const h = fixture(); await h.owner.load(); h.owner.update('speechRate', '1.25'); h.write(async () => ack);
+  const h = fixture(); await h.owner.load(); h.owner.update('voice', 'zh_female_test'); h.write(async () => ack);
   await expect(h.owner.confirm('tts')).rejects.toThrow();
-  expect(h.owner.snapshot().changes).toEqual({ speechRate: '1.25' });
+  expect(h.owner.snapshot().changes).toEqual({ voice: 'zh_female_test' });
   const receipt = await h.owner.confirm('tts');
-  expect(receipt!.settings.speechRate).toBe(1.25);
+  expect(receipt!.settings.voice).toBe('zh_female_test');
   expect(h.calls.map(call => call.method)).toEqual(['GET', 'PUT', 'GET']);
 });
 
@@ -68,14 +68,14 @@ test('a dropped PUT response with a credential stays unknown: configured:true ca
 });
 
 test('a stale read cannot clear or mark clean a new draft, including a retyped identical secret', async () => {
-  const h = fixture(); await h.owner.load(); h.owner.update('apiKey', 'synthetic-secret'); h.owner.update('openaiApiKey', 'synthetic-other');
+  const h = fixture(); await h.owner.load(); h.owner.update('apiKey', 'synthetic-secret'); h.owner.update('sttApiKey', 'synthetic-other');
   const gate = deferred<unknown>(); h.read(() => gate.promise);
   const pending = h.owner.confirm('tts'); await flush();
   h.owner.update('apiKey', 'synthetic-secret'); h.owner.update('sttLocalModel', 'new-selection');
   gate.resolve({ ...h.settings }); expect(await pending).toBeNull();
-  expect(h.owner.snapshot()).toMatchObject({ draftRevision: 4, changes: { apiKey: 'synthetic-secret', sttLocalModel: 'new-selection' }, data: { apiKey: 'synthetic-secret', openaiApiKey: '', sttLocalModel: 'new-selection' } });
+  expect(h.owner.snapshot()).toMatchObject({ draftRevision: 4, changes: { apiKey: 'synthetic-secret', sttLocalModel: 'new-selection' }, data: { apiKey: 'synthetic-secret', sttApiKey: '', sttLocalModel: 'new-selection' } });
   h.read(null); expect((await h.owner.confirm('asr'))!.draftRevision).toBe(4);
-  expect(h.calls.filter(call => call.method === 'PUT').map(call => call.body)).toEqual([{ apiKey: 'synthetic-secret', openaiApiKey: 'synthetic-other' }, { apiKey: 'synthetic-secret', sttLocalModel: 'new-selection' }]);
+  expect(h.calls.filter(call => call.method === 'PUT').map(call => call.body)).toEqual([{ apiKey: 'synthetic-secret', sttApiKey: 'synthetic-other' }, { apiKey: 'synthetic-secret', sttLocalModel: 'new-selection' }]);
 });
 
 test('editing while an ACK read is failing does not replay the old write or clear the newer secret', async () => {
@@ -98,13 +98,13 @@ test('empty secret is an explicit clear, whereas public masks are never loaded i
 });
 
 test.each(['host', 'hidden', 'dispose', 'hidden-resume'] as const)('%s fences late GET and prevents stale draft confirmation', async boundary => {
-  const h = fixture(); await h.owner.load(); h.owner.update('speechRate', 1.2);
+  const h = fixture(); await h.owner.load(); h.owner.update('voice', 'zh_female_test');
   const gate = deferred<unknown>(); h.read(() => gate.promise); const pending = h.owner.confirm('tts'); await flush();
   if (boundary === 'host') h.current(false);
   else if (boundary === 'dispose') h.owner.dispose();
   else { h.active(false); if (boundary === 'hidden-resume') h.active(true); }
   gate.resolve({ ...h.settings }); expect(await pending).toBeNull();
-  if (boundary !== 'dispose') expect(h.owner.snapshot().changes).toEqual({ speechRate: 1.2 });
+  if (boundary !== 'dispose') expect(h.owner.snapshot().changes).toEqual({ voice: 'zh_female_test' });
   expect(h.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
 });
 
@@ -115,7 +115,7 @@ test('initial GET cannot overwrite a concurrently edited local model choice', as
 });
 
 test('parallel confirmations cannot submit a duplicate PUT', async () => {
-  const h = fixture(); await h.owner.load(); h.owner.update('speechRate', 1.2);
+  const h = fixture(); await h.owner.load(); h.owner.update('voice', 'zh_female_test');
   const gate = deferred<unknown>(); h.read(() => gate.promise); const first = h.owner.confirm('tts'); await flush();
   expect(await h.owner.confirm('asr')).toBeNull(); gate.resolve(h.settings); expect(await first).not.toBeNull();
   expect(h.calls.filter(call => call.method === 'PUT')).toHaveLength(1);
@@ -131,10 +131,10 @@ test('a known credential ACK received while covered is preserved, but only an ac
 });
 
 test('late public authority that contradicts the acknowledged snapshot cannot certify or clear it', async () => {
-  const h = fixture(); await h.owner.load(); h.owner.update('speechRate', 1.2); h.owner.update('apiKey', 'synthetic-secret');
-  h.read(async () => ({ ...h.settings, speechRate: 0.75 }));
+  const h = fixture(); await h.owner.load(); h.owner.update('voice', 'zh_female_test'); h.owner.update('apiKey', 'synthetic-secret');
+  h.read(async () => ({ ...h.settings, voice: 'zh_female_other' }));
   await expect(h.owner.confirm('tts')).rejects.toThrow('voice-save-unconfirmed');
-  expect(h.owner.snapshot().changes).toEqual({ speechRate: 1.2, apiKey: 'synthetic-secret' });
+  expect(h.owner.snapshot().changes).toEqual({ voice: 'zh_female_test', apiKey: 'synthetic-secret' });
   h.read(null); expect(await h.owner.confirm('tts')).not.toBeNull();
   expect(h.calls.map(call => call.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
 });

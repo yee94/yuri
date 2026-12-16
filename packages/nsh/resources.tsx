@@ -7,7 +7,8 @@ import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
 import { createActive, createStore, createTimeout } from './kit';
 import { NativeMessageText } from './message-text';
 import { nativeMarkdownTableStyles } from './transcript-body-markdown';
-import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction, NativeSpeechFollowButton, type NativeSpeech } from './speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
+import { createNativeSpeechFollow, NativeSpeechAction, type NativeSpeech } from './speech';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { NativeAttachmentCard } from './attachment-card';
 import { bindRemoteRequest, bindRequest, native, type RemoteRuntimeTarget } from './runtime';
@@ -209,10 +210,16 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   const markdown = () => props.kind !== 'media' && (/\.(md|mdx|markdown)$/i.test(name()) || (props.kind === 'contact' && props.file.mime.split(';')[0].trim().toLowerCase() === 'text/markdown'));
   const rich = () => markdown() && !state.source() && targetLine() === undefined, markdownBody = computed(() => (markdown() && state.content()?.kind === 'text' ? stripLeadingFrontmatter(state.content()?.text ?? '') : ''));
   const canReadAloud = () => active() && contentSource === sourceKey() && rich() && !!markdownBody().trim(), notifyError = (key: Parameters<typeof t>[0] = 'mobile.files.error.readUnavailable') => setState('speechNotice', { kind: 'error', title: t(key) });
-  const speech = fs()?.speech ?? (markdown() && targetLine() === undefined ? createNativeSpeech({ current: canReadAloud, onError: notifyError }) : undefined);
-  const speechFollow = speech && createNativeSpeechFollow({ speech, viewport: state.speechScroll, current: canReadAloud, owns: owner => owner === viewerOwner });
-  let previousMarkdown = '';
-  effect(() => { if (!speech) return; const text = canReadAloud() ? markdownBody() : ''; if (previousMarkdown && text !== previousMarkdown) untracked(() => { if (speech.target() === viewerOwner) void speech.stop('lifecycle').catch(() => {}); }); previousMarkdown = text; });
+  const speechDocumentID = () => `resource:${sourceKey()}`;
+  const speech = fs()?.speech ?? (markdown() && targetLine() === undefined ? bindGlobalSpeechSurface({
+    current: canReadAloud,
+    scopeKey: speechDocumentID,
+    title: () => name() || 'Yuri',
+    subtitle: () => 'Yuri',
+    onError: notifyError,
+  }) : undefined);
+  const speechFollow = speech && createNativeSpeechFollow({ speech, viewport: state.speechScroll, current: canReadAloud, owns: owner => owner === speechDocumentID() });
+  if (speechFollow) cleanup(getGlobalSpeech().registerFollowResume(speechDocumentID, speechFollow.resume, canReadAloud));
 
   const conn = app.connection(), appearanceScope = conn ? Object.freeze({ hostID: conn.id, generation, url: conn.url }) : null;
   const appearanceRelation = (v: ReturnType<typeof nativeAppearance.current>) => { const src = v?.sourceHost; return !appearanceScope || !src || src.hostID !== appearanceScope.hostID || src.url !== appearanceScope.url ? 'none' : src.generation === appearanceScope.generation ? 'match' : src.generation < appearanceScope.generation ? 'rebind' : 'none'; };
@@ -249,7 +256,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     readAuthority = false; guiAwaitingAppearance = null; if (alive()) setState({ mediaActive: false, busy: false });
     watcher?.dispose(); fence.cancel(); cancelRead(); clearProgress(); const lease = cleanupLease;
     return retirement = Promise.resolve().then(async () => {
-      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), closeMarkdownMedia(), lease ? native('resources.close', { lease }) : undefined, speech?.state().messageID === viewerOwner ? speech.stop('lifecycle') : undefined]);
+      await Promise.all([gui?.dispose(), webPreview?.close(), htmlController?.dispose(), imageViewer?.close(), closeMarkdownMedia(), lease ? native('resources.close', { lease }) : undefined]);
       if (lease) await native('resources.release', { lease });
       cleanupLease = undefined; retired = true;
     }).catch(cause => { if (alive()) setState('error', String(cause)); throw cause; }).finally(() => { retirement = undefined; });
@@ -376,7 +383,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
   </>;
   const actions = (owner?: ResourceHtmlDialog) => owner ? <View class="flex-row items-center gap-2">{saveShare(() => state.busy() || !state.content() || state.presenterReady() !== presentationKey(owner), owner)}</View>
     : <View testID="resource-inline-actions" class="flex-row shrink-0 items-center gap-2">
-      <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={viewerOwner} text={markdownBody()} file buttonClass={sheetIconAction()} iconSize={18} current={canReadAloud} /> : null}</If>
+      <If when={!!speech && canReadAloud()}>{() => speech ? <NativeSpeechAction speech={speech} messageID={speechDocumentID()} text={markdownBody()} file buttonClass={sheetIconAction()} iconSize={18} current={canReadAloud} /> : null}</If>
       <If when={!sheetClose}><ActionBtn testID="resource-preview-refresh" disabled={state.busy()} label={t('mobile.files.refreshAria')} icon="refresh" onPress={() => void load()} /></If>
       <If when={showGuiAction()}><ActionBtn testID="resource-gui-preview" disabled={state.busy()} label={t(state.guiState().preparing ? 'filesView.editor.switchToEditMode' : 'filesView.editor.switchToPreviewMode')} icon={state.guiState().preparing ? 'file-code' : 'eye'} onPress={() => { void chooseGUI(); }} /></If>
       <If when={!!remote && /\.html?$/i.test(name())}><ActionBtn testID="resource-remote-html-preview" disabled={state.busy()} label={t('mobile.files.html.viewPreviewAria')} icon="eye" onPress={() => previewHTML()} /></If>
@@ -395,7 +402,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
     if (content?.kind !== 'text') return null;
     if (content.text === undefined) return <NativeFilePreviewUnavailable testID="resource-source-unavailable" message={t('mobile.files.error.readUnavailable')} />;
     return <If when={rich()} else={<ResourceSourceEditor value={state.content()?.text ?? ''} name={name()} targetLine={targetLine()} />}><View class="flex-1"><Scroll class="flex-1" contentClass="p-4" ref={speechFollow ? v => setState('speechScroll', v) : undefined} onScroll={speechFollow?.onScroll} onScrollDragStart={speechFollow?.pause} onTouchStartCapture={speechFollow?.onTouchStart} onTouchEndCapture={speechFollow?.onTouchEnd} onTouchCancelCapture={speechFollow?.onTouchEnd}>
-    <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()} speech={speech} speechMessageID={viewerOwner} speechFollow={speechFollow}
+    <NativeMessageText selectable links="report" current={active} styles={{ ...nativeCodeTextViewStyles(), ...nativeMarkdownTableStyles() }} markdown={markdownBody()} speech={speech} speechMessageID={speechDocumentID()} speechFollow={speechFollow}
       renderImage={img => {
         const file = fs();
         if (!file) return active() && contentSource === sourceKey() && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(img.src) ? <Image class="w-full h-64" src={img.src} /> : <Text>{t('mobile.files.error.readUnavailable')}</Text>;
@@ -410,7 +417,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
         if (link?.kind === 'file' && ['audio', 'video'].includes(resourceKind(link.path)) && resourceWithin(link.path, resourcePath(file.directory))) { if (file.onOpen) file.onOpen(link.path); else if (!remote) void openMarkdownMedia({ path: link.path }); return; }
         const p = resolveResourceLink(file.path, e.url, file.directory);
         if (p) file.onOpen?.(p); else if (resourceWebPreviewIntent({ directory: file.directory, href: e.url }).supported) previewHTML(e.url);
-      }} /></Scroll><If when={!!speech && canReadAloud() && !!speechFollow?.visible()}><View class="absolute right-4 bottom-4">{speech && speechFollow ? <NativeSpeechFollowButton speech={speech} resume={speechFollow.resume} /> : null}</View></If></View></If>;
+      }} /></Scroll></View></If>;
   };
 
   const previewUnavailable = () => { const v = state.content(); return !!v && contentSource === sourceKey() && !state.guiState().matched && !['text', 'svg', 'image'].includes(v.kind) && (v.kind === 'binary' || v.preview === 'unsupported'); };

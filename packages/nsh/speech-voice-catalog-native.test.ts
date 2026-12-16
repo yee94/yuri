@@ -162,6 +162,6 @@ test.skipIf(process.platform !== 'darwin')('production voice handler and playbac
   }, capture: transport)
 }`);
     run(['swiftc', ...flags, '-I', temporary, '-parse-as-library', '-typecheck',
-      ...['RuntimeHostScope.swift', 'SpeechVoiceCatalogPolicy.swift', 'SpeechPlaybackBridge.swift'].map(file => path.join(directory, 'ios', file)), transport, assembly]);
+      ...['RuntimeHostScope.swift', 'SpeechVoiceCatalogPolicy.swift', 'VoiceRecognitionCore.swift', 'VolcengineTTS.swift', 'SpeechPlaybackBridge.swift'].map(file => path.join(directory, 'ios', file)), transport, assembly]);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }, 130000);

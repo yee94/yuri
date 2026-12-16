@@ -13,7 +13,10 @@ use tokio::sync::oneshot;
 
 use crate::bridge::{BridgeState, handle_async, perform_http_raw};
 use crate::os::{random_uuid, write_atomic_private};
-use crate::volcengine_voice::{VolcengineTtsEvent, request_tts_ticket, stream_volcengine_tts};
+use crate::tts_media::{
+    MediaPlayerController, MediaSessionRequest, MediaStatus, VolcengineTtsProvider,
+    create_media_session, run_media_session,
+};
 
 const ALLOWED_TTS_PROVIDERS: [&str; 6] = [
     "browser",
@@ -144,6 +147,7 @@ impl SpeechConfig {
             "visible": self.visible,
             "provider": self.provider,
             "mode": self.mode,
+            "rate": self.speech_rate,
         })
     }
 }
@@ -217,457 +221,12 @@ impl ChildSlot {
     }
 }
 
-// ---- macOS AudioToolbox 24 kHz mono PCM16LE Streaming Output ----
-
-#[cfg(target_os = "macos")]
-mod pcm_output {
-    use std::collections::VecDeque;
-    use std::ffi::c_void;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Condvar, Mutex};
-    use std::time::Duration;
-
-    use crate::volcengine_voice::VOLCENGINE_TTS_SAMPLE_RATE;
-
-    type OSStatus = i32;
-    type AudioQueueRef = *mut c_void;
-
-    const AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
-    const LINEAR_PCM_FLAG_SIGNED_INT: u32 = 1 << 2;
-    const LINEAR_PCM_FLAG_PACKED: u32 = 1 << 3;
-    const K_AUDIO_QUEUE_PARAM_VOLUME: u32 = 1;
-    const K_AUDIO_TIME_STAMP_SAMPLE_TIME_VALID: u32 = 1 << 0;
-    const OUTPUT_BUFFER_BYTES: u32 = 16_384; // ~341ms at 24 kHz mono PCM16LE
-    const OUTPUT_BUFFER_COUNT: usize = 8;
-
-    #[repr(C)]
-    struct AudioStreamBasicDescription {
-        m_sample_rate: f64,
-        m_format_id: u32,
-        m_format_flags: u32,
-        m_bytes_per_packet: u32,
-        m_frames_per_packet: u32,
-        m_bytes_per_frame: u32,
-        m_channels_per_frame: u32,
-        m_bits_per_channel: u32,
-        m_reserved: u32,
-    }
-
-    #[repr(C)]
-    struct AudioQueueBuffer {
-        m_audio_data_bytes_capacity: u32,
-        m_audio_data: *mut c_void,
-        m_audio_data_byte_size: u32,
-        m_user_data: *mut c_void,
-        m_packet_description_capacity: u32,
-        m_packet_descriptions: *mut c_void,
-        m_packet_description_count: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct SmpteTime {
-        m_subframes: i16,
-        m_subframe_divisor: i16,
-        m_counter: u32,
-        m_type: u32,
-        m_flags: u32,
-        m_hours: i16,
-        m_minutes: i16,
-        m_seconds: i16,
-        m_frames: i16,
-    }
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct AudioTimeStamp {
-        m_sample_time: f64,
-        m_host_time: u64,
-        m_rate_scalar: f64,
-        m_word_clock_time: u64,
-        m_smpte_time: SmpteTime,
-        m_flags: u32,
-        m_reserved: u32,
-    }
-
-    type AudioQueueOutputCallback = unsafe extern "C" fn(
-        in_user_data: *mut c_void,
-        in_aq: AudioQueueRef,
-        in_buffer: *mut AudioQueueBuffer,
-    );
-
-    #[link(name = "AudioToolbox", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioQueueNewOutput(
-            in_format: *const AudioStreamBasicDescription,
-            in_callback_proc: AudioQueueOutputCallback,
-            in_user_data: *mut c_void,
-            in_callback_run_loop: *const c_void,
-            in_callback_run_loop_mode: *const c_void,
-            in_flags: u32,
-            out_aq: *mut AudioQueueRef,
-        ) -> OSStatus;
-        fn AudioQueueAllocateBuffer(
-            in_aq: AudioQueueRef,
-            in_buffer_byte_size: u32,
-            out_buffer: *mut *mut AudioQueueBuffer,
-        ) -> OSStatus;
-        fn AudioQueueEnqueueBuffer(
-            in_aq: AudioQueueRef,
-            in_buffer: *mut AudioQueueBuffer,
-            in_num_packet_descs: u32,
-            in_packet_descs: *const c_void,
-        ) -> OSStatus;
-        fn AudioQueueSetParameter(
-            in_aq: AudioQueueRef,
-            in_param_id: u32,
-            in_value: f32,
-        ) -> OSStatus;
-        fn AudioQueueStart(in_aq: AudioQueueRef, in_start_time: *const c_void) -> OSStatus;
-        fn AudioQueueFlush(in_aq: AudioQueueRef) -> OSStatus;
-        fn AudioQueueStop(in_aq: AudioQueueRef, in_immediate: u8) -> OSStatus;
-        fn AudioQueueDispose(in_aq: AudioQueueRef, in_immediate: u8) -> OSStatus;
-        fn AudioQueueGetCurrentTime(
-            in_aq: AudioQueueRef,
-            in_timeline: *const c_void,
-            out_time_stamp: *mut AudioTimeStamp,
-            out_timeline_discontinuity: *mut u8,
-        ) -> OSStatus;
-    }
-
-    struct BufferPoolState {
-        free: VecDeque<usize>,
-        in_flight: usize,
-        disposed: bool,
-    }
-
-    struct OutputCallbackCtx {
-        state: Mutex<BufferPoolState>,
-        cvar: Condvar,
-    }
-
-    unsafe extern "C" fn audio_output_callback(
-        in_user_data: *mut c_void,
-        _in_aq: AudioQueueRef,
-        in_buffer: *mut AudioQueueBuffer,
-    ) {
-        if in_user_data.is_null() || in_buffer.is_null() {
-            return;
-        }
-        // SAFETY: `in_user_data` points to an `OutputCallbackCtx` alive until after `AudioQueueDispose`.
-        let ctx = unsafe { &*(in_user_data as *const OutputCallbackCtx) };
-        let mut guard = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-        guard.in_flight = guard.in_flight.saturating_sub(1);
-        if !guard.disposed {
-            guard.free.push_back(in_buffer as usize);
-        }
-        ctx.cvar.notify_all();
-    }
-
-    struct InnerOutput {
-        queue: AudioQueueRef,
-        ctx_ptr: *mut OutputCallbackCtx,
-        started: bool,
-        disposed: bool,
-    }
-
-    // SAFETY: Access to `InnerOutput` is serialized by `Mutex<InnerOutput>`.
-    unsafe impl Send for InnerOutput {}
-
-    impl InnerOutput {
-        fn stop_and_dispose(&mut self) {
-            if self.disposed {
-                return;
-            }
-            self.disposed = true;
-            // SAFETY: `ctx_ptr` is valid until dropped below, after `AudioQueueDispose`.
-            let ctx = unsafe { &*self.ctx_ptr };
-            {
-                let mut guard = ctx.state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.disposed = true;
-                guard.free.clear();
-                ctx.cvar.notify_all();
-            }
-            // SAFETY: `self.queue` is valid and disposed once; `inImmediate = 1` waits for callbacks.
-            unsafe {
-                let _ = AudioQueueStop(self.queue, 1);
-                let _ = AudioQueueDispose(self.queue, 1);
-            }
-            // SAFETY: queue is disposed; no callback can access `ctx_ptr`.
-            unsafe {
-                drop(Box::from_raw(self.ctx_ptr));
-            }
-            self.queue = std::ptr::null_mut();
-            self.ctx_ptr = std::ptr::null_mut();
-        }
-    }
-
-    impl Drop for InnerOutput {
-        fn drop(&mut self) {
-            self.stop_and_dispose();
-        }
-    }
-
-    pub(super) struct MacAudioOutput {
-        inner: Mutex<InnerOutput>,
-        ctx_wake: Arc<AtomicBool>,
-    }
-
-    impl MacAudioOutput {
-        pub(super) fn new(pitch: f64, volume: f64) -> Result<Arc<Self>, String> {
-            let playback_rate = 2.0_f64.powf(pitch.clamp(0.5, 2.0) - 1.0);
-            let sample_rate = (f64::from(VOLCENGINE_TTS_SAMPLE_RATE) * playback_rate).clamp(8_000.0, 96_000.0);
-            let ctx = Box::new(OutputCallbackCtx {
-                state: Mutex::new(BufferPoolState {
-                    free: VecDeque::with_capacity(OUTPUT_BUFFER_COUNT),
-                    in_flight: 0,
-                    disposed: false,
-                }),
-                cvar: Condvar::new(),
-            });
-            let ctx_ptr = Box::into_raw(ctx);
-
-            let format = AudioStreamBasicDescription {
-                m_sample_rate: sample_rate,
-                m_format_id: AUDIO_FORMAT_LINEAR_PCM,
-                m_format_flags: LINEAR_PCM_FLAG_SIGNED_INT | LINEAR_PCM_FLAG_PACKED,
-                m_bytes_per_packet: 2,
-                m_frames_per_packet: 1,
-                m_bytes_per_frame: 2,
-                m_channels_per_frame: 1,
-                m_bits_per_channel: 16,
-                m_reserved: 0,
-            };
-
-            let mut queue: AudioQueueRef = std::ptr::null_mut();
-            // SAFETY: `format` is valid for call duration; `ctx_ptr` outlives `queue`.
-            let status = unsafe {
-                AudioQueueNewOutput(
-                    &format,
-                    audio_output_callback,
-                    ctx_ptr as *mut c_void,
-                    std::ptr::null(),
-                    std::ptr::null(),
-                    0,
-                    &mut queue,
-                )
-            };
-            if status != 0 || queue.is_null() {
-                // SAFETY: queue was not created; drop `ctx_ptr`.
-                unsafe {
-                    drop(Box::from_raw(ctx_ptr));
-                }
-                return Err(format!("audio_queue_new_output_failed:{status}"));
-            }
-
-            let mut inner = InnerOutput {
-                queue,
-                ctx_ptr,
-                started: false,
-                disposed: false,
-            };
-
-            let clamped_vol = volume.clamp(0.0, 1.0) as f32;
-            // SAFETY: `inner.queue` is a valid output queue.
-            unsafe {
-                let _ = AudioQueueSetParameter(inner.queue, K_AUDIO_QUEUE_PARAM_VOLUME, clamped_vol);
-            }
-
-            for _ in 0..OUTPUT_BUFFER_COUNT {
-                let mut buf: *mut AudioQueueBuffer = std::ptr::null_mut();
-                // SAFETY: `inner.queue` is valid.
-                let alloc_status = unsafe {
-                    AudioQueueAllocateBuffer(inner.queue, OUTPUT_BUFFER_BYTES, &mut buf)
-                };
-                if alloc_status != 0 || buf.is_null() {
-                    inner.stop_and_dispose();
-                    return Err(format!("audio_queue_output_alloc_failed:{alloc_status}"));
-                }
-                // SAFETY: `ctx_ptr` is valid and owned by `inner`.
-                let ctx_ref = unsafe { &*inner.ctx_ptr };
-                let mut guard = ctx_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                guard.free.push_back(buf as usize);
-            }
-
-            Ok(Arc::new(Self {
-                inner: Mutex::new(inner),
-                ctx_wake: Arc::new(AtomicBool::new(false)),
-            }))
-        }
-
-        pub(super) fn start(&self) -> Result<(), String> {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.disposed || self.ctx_wake.load(Ordering::SeqCst) {
-                return Err("cancelled".to_owned());
-            }
-            if inner.started {
-                return Ok(());
-            }
-            // SAFETY: `inner.queue` is valid and buffers may already be enqueued.
-            let status = unsafe { AudioQueueStart(inner.queue, std::ptr::null()) };
-            if status != 0 {
-                return Err(format!("audio_queue_output_start_failed:{status}"));
-            }
-            inner.started = true;
-            Ok(())
-        }
-
-        pub(super) fn enqueue_pcm(&self, pcm: &[u8], cancelled: &AtomicBool) -> Result<(), String> {
-            let mut offset = 0usize;
-            while offset < pcm.len() {
-                if cancelled.load(Ordering::SeqCst) || self.ctx_wake.load(Ordering::SeqCst) {
-                    return Err("cancelled".to_owned());
-                }
-                let take = (pcm.len() - offset).min(OUTPUT_BUFFER_BYTES as usize) & !1;
-                if take == 0 {
-                    break;
-                }
-                let slice = &pcm[offset..offset + take];
-
-                let buf_addr = loop {
-                    if cancelled.load(Ordering::SeqCst) || self.ctx_wake.load(Ordering::SeqCst) {
-                        return Err("cancelled".to_owned());
-                    }
-                    let (ctx_ptr, disposed) = {
-                        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        (inner.ctx_ptr, inner.disposed)
-                    };
-                    if disposed || ctx_ptr.is_null() {
-                        return Err("cancelled".to_owned());
-                    }
-                    // Acquire buffer under inner lock to prevent concurrent dispose while referencing ctx_ptr.
-                    let maybe_buf = {
-                        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if inner.disposed || inner.ctx_ptr.is_null() {
-                            return Err("cancelled".to_owned());
-                        }
-                        // SAFETY: `inner` mutex guarantees `ctx_ptr` cannot be disposed while held.
-                        let ctx_ref = unsafe { &*inner.ctx_ptr };
-                        let mut st = ctx_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                        if st.disposed {
-                            return Err("cancelled".to_owned());
-                        }
-                        st.free.pop_front()
-                    };
-                    if let Some(addr) = maybe_buf {
-                        break addr;
-                    }
-                    std::thread::sleep(Duration::from_millis(12));
-                };
-
-                {
-                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if inner.disposed
-                        || cancelled.load(Ordering::SeqCst)
-                        || self.ctx_wake.load(Ordering::SeqCst)
-                    {
-                        return Err("cancelled".to_owned());
-                    }
-                    let buf = buf_addr as *mut AudioQueueBuffer;
-                    // SAFETY: `buf` came from `AudioQueueAllocateBuffer` with capacity `OUTPUT_BUFFER_BYTES >= take`.
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(
-                            slice.as_ptr(),
-                            (*buf).m_audio_data as *mut u8,
-                            take,
-                        );
-                        (*buf).m_audio_data_byte_size = take as u32;
-                    }
-                    // SAFETY: `inner.ctx_ptr` is valid while `inner` lock is held.
-                    let ctx_ref = unsafe { &*inner.ctx_ptr };
-                    {
-                        let mut st = ctx_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.in_flight += 1;
-                    }
-                    // SAFETY: `inner.queue` and `buf` are valid.
-                    let status = unsafe {
-                        AudioQueueEnqueueBuffer(inner.queue, buf, 0, std::ptr::null())
-                    };
-                    if status != 0 {
-                        let mut st = ctx_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                        st.in_flight = st.in_flight.saturating_sub(1);
-                        st.free.push_back(buf_addr);
-                        return Err(format!("audio_queue_output_enqueue_failed:{status}"));
-                    }
-                }
-
-                offset += take;
-            }
-            Ok(())
-        }
-
-        pub(super) fn drain(&self, cancelled: &AtomicBool) -> Result<(), String> {
-            {
-                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                if inner.disposed || cancelled.load(Ordering::SeqCst) {
-                    return Ok(());
-                }
-                // SAFETY: `inner.queue` is valid.
-                unsafe {
-                    let _ = AudioQueueFlush(inner.queue);
-                }
-            }
-            loop {
-                if cancelled.load(Ordering::SeqCst) || self.ctx_wake.load(Ordering::SeqCst) {
-                    return Ok(());
-                }
-                let remaining = {
-                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    if inner.disposed || inner.ctx_ptr.is_null() {
-                        return Ok(());
-                    }
-                    // SAFETY: `inner.ctx_ptr` is alive while `inner` lock is held.
-                    let ctx_ref = unsafe { &*inner.ctx_ptr };
-                    let st = ctx_ref.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.in_flight
-                };
-                if remaining == 0 {
-                    return Ok(());
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-
-        pub(super) fn current_position_secs(&self) -> Option<f64> {
-            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.disposed || !inner.started || inner.queue.is_null() {
-                return None;
-            }
-            let mut ts = AudioTimeStamp::default();
-            // SAFETY: `inner.queue` is valid; `ts` is initialized.
-            let status = unsafe {
-                AudioQueueGetCurrentTime(
-                    inner.queue,
-                    std::ptr::null(),
-                    &mut ts,
-                    std::ptr::null_mut(),
-                )
-            };
-            if status == 0
-                && (ts.m_flags & K_AUDIO_TIME_STAMP_SAMPLE_TIME_VALID) != 0
-                && ts.m_sample_time.is_finite()
-                && ts.m_sample_time >= 0.0
-            {
-                Some(ts.m_sample_time / f64::from(VOLCENGINE_TTS_SAMPLE_RATE))
-            } else {
-                None
-            }
-        }
-
-        pub(super) fn stop(&self) {
-            self.ctx_wake.store(true, Ordering::SeqCst);
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.stop_and_dispose();
-        }
-    }
-}
-
 struct ActivePlayback {
     owner: String,
+    revision: i64,
     token: u64,
     slot: Arc<ChildSlot>,
-    #[cfg(target_os = "macos")]
-    pcm_out: Option<Arc<pcm_output::MacAudioOutput>>,
+    media: Option<Arc<MediaPlayerController>>,
     temp_file: Option<PathBuf>,
     cancelled: Arc<AtomicBool>,
     cancel_tx: Option<oneshot::Sender<()>>,
@@ -679,9 +238,8 @@ impl ActivePlayback {
         if let Some(tx) = self.cancel_tx.take() {
             let _ = tx.send(());
         }
-        #[cfg(target_os = "macos")]
-        if let Some(out) = self.pcm_out.take() {
-            out.stop();
+        if let Some(media) = self.media.take() {
+            media.stop();
         }
         self.slot.kill_and_reap();
         if let Some(path) = self.temp_file.take() {
@@ -706,6 +264,7 @@ impl ActiveSystemSpeech {
 struct SpeechManager {
     prepared: HashMap<String, (Value, SpeechConfig)>,
     preparing: HashMap<String, u64>,
+    last_revision: HashMap<String, i64>,
     next_token: u64,
     active: Option<ActivePlayback>,
     system_speech: Option<ActiveSystemSpeech>,
@@ -716,6 +275,7 @@ impl SpeechManager {
         Self {
             prepared: HashMap::new(),
             preparing: HashMap::new(),
+            last_revision: HashMap::new(),
             next_token: 0,
             active: None,
             system_speech: None,
@@ -734,20 +294,67 @@ impl SpeechManager {
         Ok(prepared)
     }
 
+    fn check_and_advance_revision(&mut self, owner: &str, revision: i64) -> Result<(), &'static str> {
+        let prev = self.last_revision.get(owner).copied().unwrap_or(0);
+        if revision <= prev {
+            return Err("speech_stale_revision");
+        }
+        self.last_revision.insert(owner.to_owned(), revision);
+        Ok(())
+    }
+
+    fn update_prepared_rate(&mut self, owner: &str, rate: f64) {
+        if let Some((_, cfg)) = self.prepared.get_mut(owner) {
+            cfg.speech_rate = rate.clamp(0.5, 2.0);
+        }
+    }
+
+    fn active_media_for(
+        &self,
+        owner: &str,
+        revision: Option<i64>,
+    ) -> Option<Arc<MediaPlayerController>> {
+        let active = self.active.as_ref()?;
+        if active.owner != owner {
+            return None;
+        }
+        if let Some(rev) = revision
+            && active.revision != rev
+        {
+            return None;
+        }
+        active.media.clone()
+    }
+
     fn alloc_token(&mut self) -> u64 {
         self.next_token = self.next_token.wrapping_add(1);
         self.next_token
     }
 
     fn stop_active(&mut self, matching_owner: Option<&str>) {
-        let should_stop = match (&self.active, matching_owner) {
-            (Some(active), Some(owner)) => active.owner == owner,
-            (Some(_), None) => true,
-            (None, _) => false,
+        self.stop_active_matching(matching_owner, None);
+    }
+
+    fn stop_active_matching(
+        &mut self,
+        matching_owner: Option<&str>,
+        matching_revision: Option<i64>,
+    ) -> Option<Arc<MediaPlayerController>> {
+        let should_stop = match (&self.active, matching_owner, matching_revision) {
+            (Some(active), Some(owner), Some(rev)) => {
+                active.owner == owner && active.revision == rev
+            }
+            (Some(active), Some(owner), None) => active.owner == owner,
+            (Some(active), None, Some(rev)) => active.revision == rev,
+            (Some(_), None, None) => true,
+            (None, _, _) => false,
         };
         if should_stop && let Some(active) = self.active.take() {
+            let media = active.media.clone();
             active.stop();
+            return media;
         }
+        None
     }
 
     fn stop_system_speech(&mut self) {
@@ -760,8 +367,35 @@ impl SpeechManager {
         self.stop_active(None);
         self.stop_system_speech();
         self.preparing.clear();
+        self.last_revision.clear();
         self.prepared.drain().map(|(owner, _)| owner).collect()
     }
+}
+
+fn validate_play_nodes(raw: Option<&Value>) -> Result<Vec<String>, &'static str> {
+    let arr = raw.and_then(Value::as_array).ok_or("speech_invalid_nodes")?;
+    if arr.is_empty() || arr.len() > 200 {
+        return Err("speech_invalid_nodes");
+    }
+    let mut nodes = Vec::with_capacity(arr.len());
+    let mut total_utf16 = 0usize;
+    for item in arr {
+        let s = item
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or("speech_invalid_nodes")?;
+        let utf16_len = s.encode_utf16().count();
+        if utf16_len > 4_000 {
+            return Err("speech_text_too_long");
+        }
+        total_utf16 = total_utf16.saturating_add(utf16_len);
+        if total_utf16 > 50_000 {
+            return Err("speech_text_too_long");
+        }
+        nodes.push(s.to_owned());
+    }
+    Ok(nodes)
 }
 
 #[derive(Clone)]
@@ -4225,6 +3859,158 @@ pub(crate) fn register(
         });
     }
 
+    // ---- speech.play ----
+    {
+        let bridge = Arc::clone(&bridge);
+        let speech = Arc::clone(&speech);
+        let host_ev = host.clone();
+        handle_async(host, "speech.play", rt.clone(), move |call| {
+            let bridge = Arc::clone(&bridge);
+            let speech = Arc::clone(&speech);
+            let host_ev = host_ev.clone();
+            async move {
+                let owner = call
+                    .data()
+                    .get("owner")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default")
+                    .to_owned();
+                let Some(revision) = call.data().get("revision").and_then(Value::as_i64) else {
+                    call.reject("speech_invalid_revision");
+                    return;
+                };
+                let nodes = match validate_play_nodes(call.data().get("nodes")) {
+                    Ok(v) => v,
+                    Err(err) => {
+                        call.reject(err);
+                        return;
+                    }
+                };
+                let source = call
+                    .data()
+                    .get("source")
+                    .and_then(Value::as_str)
+                    .unwrap_or("manual")
+                    .to_owned();
+                if !matches!(source.as_str(), "manual" | "auto-read" | "settings-preview") {
+                    call.reject("speech_invalid_source");
+                    return;
+                }
+                let requested_rate = match call.data().get("rate") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => match v.as_f64() {
+                        Some(r) if r.is_finite() && (0.5..=2.0).contains(&r) => Some(r),
+                        _ => {
+                            call.reject("speech_invalid_rate");
+                            return;
+                        }
+                    },
+                };
+
+                let (connection, tunnel, config, token, cancelled, controller, buffer) = {
+                    let mut st = bridge.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                    let (scope, cfg) =
+                        match mgr.segment_settings(&owner, call.data().get("expectedHost")) {
+                            Ok(prepared) => prepared,
+                            Err(error) => {
+                                call.reject(error);
+                                return;
+                            }
+                        };
+                    let Ok((connection, tunnel)) = st.verify_scope_and_tunnel(Some(scope), true)
+                    else {
+                        call.reject("host_scope_stale");
+                        return;
+                    };
+                    drop(st);
+                    let cfg = cfg.clone();
+                    if !cfg.visible && source != "auto-read" && source != "settings-preview" {
+                        call.reject("speech_unavailable");
+                        return;
+                    }
+                    if let Err(err) = mgr.check_and_advance_revision(&owner, revision) {
+                        call.reject(err);
+                        return;
+                    }
+                    let rate = requested_rate.unwrap_or(cfg.speech_rate);
+                    if requested_rate.is_some() {
+                        mgr.update_prepared_rate(&owner, rate);
+                    }
+                    mgr.stop_active(None);
+                    let token = mgr.alloc_token();
+                    let slot = ChildSlot::new();
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    let req = MediaSessionRequest {
+                        owner: owner.clone(),
+                        revision,
+                        nodes: nodes.clone(),
+                        initial_rate: rate,
+                        fallback_pitch: cfg.speech_pitch,
+                        fallback_volume: cfg.speech_volume,
+                    };
+                    let (controller, buffer) =
+                        create_media_session(&req, Arc::clone(&cancelled), host_ev.clone());
+                    mgr.active = Some(ActivePlayback {
+                        owner: owner.clone(),
+                        revision,
+                        token,
+                        slot,
+                        media: Some(Arc::clone(&controller)),
+                        temp_file: None,
+                        cancelled: Arc::clone(&cancelled),
+                        cancel_tx: None,
+                    });
+                    (connection, tunnel, cfg, token, cancelled, controller, buffer)
+                };
+
+                let clear_active = |speech: &Arc<Mutex<SpeechManager>>, token: u64| {
+                    let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                    if mgr.active.as_ref().is_some_and(|a| a.token == token)
+                        && let Some(active) = mgr.active.take()
+                    {
+                        if let Some(media) = active.media {
+                            media.stop();
+                        }
+                        if let Some(path) = active.temp_file {
+                            let _ = std::fs::remove_file(path);
+                        }
+                    }
+                };
+
+                let provider = Arc::new(VolcengineTtsProvider::new(connection, tunnel));
+                let req = MediaSessionRequest {
+                    owner,
+                    revision,
+                    nodes,
+                    initial_rate: requested_rate.unwrap_or(config.speech_rate),
+                    fallback_pitch: config.speech_pitch,
+                    fallback_volume: config.speech_volume,
+                };
+                let res = run_media_session(
+                    provider,
+                    req,
+                    controller,
+                    buffer,
+                    Arc::clone(&cancelled),
+                    host_ev,
+                )
+                .await;
+
+                clear_active(&speech, token);
+                match res {
+                    Ok(()) => call.resolve(Value::Null),
+                    Err(err) if err == "host_direct_tts_unsupported" => {
+                        call.reject("speech_unavailable");
+                    }
+                    Err(err) => call.reject(err),
+                }
+            }
+        });
+    }
+
     // ---- speech.segment ----
     {
         let bridge = Arc::clone(&bridge);
@@ -4306,10 +4092,10 @@ pub(crate) fn register(
                     let (cancel_tx, cancel_rx) = oneshot::channel();
                     mgr.active = Some(ActivePlayback {
                         owner: owner.clone(),
+                        revision,
                         token,
                         slot: Arc::clone(&slot),
-                        #[cfg(target_os = "macos")]
-                        pcm_out: None,
+                        media: None,
                         temp_file: None,
                         cancelled: Arc::clone(&cancelled),
                         cancel_tx: Some(cancel_tx),
@@ -4322,9 +4108,8 @@ pub(crate) fn register(
                     if mgr.active.as_ref().is_some_and(|a| a.token == token)
                         && let Some(active) = mgr.active.take()
                     {
-                        #[cfg(target_os = "macos")]
-                        if let Some(out) = active.pcm_out {
-                            out.stop();
+                        if let Some(media) = active.media {
+                            media.stop();
                         }
                         if let Some(path) = active.temp_file {
                             let _ = std::fs::remove_file(path);
@@ -4332,220 +4117,75 @@ pub(crate) fn register(
                     }
                 };
 
+                // ---- Volcengine Direct Streaming Media Engine (macOS + Windows) ----
+                if config.provider == "volcengine" {
+                    let req = MediaSessionRequest {
+                        owner: owner.clone(),
+                        revision,
+                        nodes: vec![text.clone()],
+                        initial_rate: config.speech_rate,
+                        fallback_pitch: config.speech_pitch,
+                        fallback_volume: config.speech_volume,
+                    };
+                    let (controller, buffer) =
+                        create_media_session(&req, Arc::clone(&cancelled), host_ev.clone());
+                    {
+                        let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(active) = mgr.active.as_mut()
+                            && active.token == token
+                        {
+                            active.media = Some(Arc::clone(&controller));
+                        } else {
+                            controller.stop();
+                            call.resolve(Value::Null);
+                            return;
+                        }
+                    }
+                    let provider = Arc::new(VolcengineTtsProvider::new(
+                        connection.clone(),
+                        tunnel.clone(),
+                    ));
+                    let res = run_media_session(
+                        provider,
+                        req,
+                        controller,
+                        buffer,
+                        Arc::clone(&cancelled),
+                        host_ev.clone(),
+                    )
+                    .await;
+                    match res {
+                        Ok(()) => {
+                            clear_active(&speech, token);
+                            call.resolve(Value::Null);
+                            return;
+                        }
+                        Err(ref e) if e == "cancelled" => {
+                            clear_active(&speech, token);
+                            call.resolve(Value::Null);
+                            return;
+                        }
+                        Err(ref e) if e == "host_direct_tts_unsupported" => {
+                            // Older Host without `/api/voice/session`: fall through to `/api/tts/speak`.
+                            let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some(active) = mgr.active.as_mut()
+                                && active.token == token
+                            {
+                                active.media = None;
+                            }
+                        }
+                        Err(err) => {
+                            clear_active(&speech, token);
+                            call.reject(err);
+                            return;
+                        }
+                    }
+                }
+
                 if !cfg!(target_os = "macos") {
                     clear_active(&speech, token);
                     call.reject("speech_unsupported_platform");
                     return;
-                }
-
-                // ---- Volcengine Direct Streaming TTS + Subtitles + Position Clock (macOS) ----
-                #[cfg(target_os = "macos")]
-                if config.provider == "volcengine" {
-                    {
-                        match request_tts_ticket(&connection, tunnel.clone()).await {
-                            Ok(Some(ticket)) => {
-                                if cancelled.load(Ordering::SeqCst) {
-                                    clear_active(&speech, token);
-                                    call.resolve(Value::Null);
-                                    return;
-                                }
-                                let output =
-                                    match pcm_output::MacAudioOutput::new(ticket.pitch, ticket.volume) {
-                                        Ok(out) => out,
-                                        Err(err) => {
-                                            clear_active(&speech, token);
-                                            call.reject(err);
-                                            return;
-                                        }
-                                    };
-                                {
-                                    let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
-                                    if let Some(active) = mgr.active.as_mut()
-                                        && active.token == token
-                                    {
-                                        active.pcm_out = Some(Arc::clone(&output));
-                                    } else {
-                                        output.stop();
-                                        call.resolve(Value::Null);
-                                        return;
-                                    }
-                                }
-
-                                let playback_rate =
-                                    2.0_f64.powf(ticket.pitch.clamp(0.5, 2.0) - 1.0);
-                                let startup_bytes = (((0.4 * playback_rate * 48_000.0).round()
-                                    as usize)
-                                    .max(2))
-                                    & !1;
-                                let mut pending_pcm: Vec<u8> = Vec::new();
-                                let mut carry: Option<u8> = None;
-                                let mut started = false;
-                                let mut queued_subtitles: Vec<Value> = Vec::new();
-                                let mut clock_task: Option<tokio::task::JoinHandle<()>> = None;
-
-                                let start_playback = |started: &mut bool,
-                                                      queued_subtitles: &mut Vec<Value>,
-                                                      clock_task: &mut Option<
-                                    tokio::task::JoinHandle<()>,
-                                >|
-                                 -> Result<(), String> {
-                                    if *started {
-                                        return Ok(());
-                                    }
-                                    *started = true;
-                                    output.start()?;
-                                    let mut ev = json!({
-                                        "owner": owner,
-                                        "revision": revision,
-                                    });
-                                    if !queued_subtitles.is_empty()
-                                        && let Some(obj) = ev.as_object_mut()
-                                    {
-                                        obj.insert(
-                                            "subtitles".into(),
-                                            Value::Array(std::mem::take(queued_subtitles)),
-                                        );
-                                    }
-                                    let _ = host_ev.send("speech.playing", ev);
-                                    let out_clock = Arc::clone(&output);
-                                    let host_clock = host_ev.clone();
-                                    let owner_clock = owner.clone();
-                                    let cancel_clock = Arc::clone(&cancelled);
-                                    *clock_task = Some(tokio::spawn(async move {
-                                        while !cancel_clock.load(Ordering::SeqCst) {
-                                            if let Some(pos) = out_clock.current_position_secs() {
-                                                let _ = host_clock.send(
-                                                    "speech.position",
-                                                    json!({
-                                                        "owner": owner_clock,
-                                                        "revision": revision,
-                                                        "position": pos,
-                                                    }),
-                                                );
-                                            }
-                                            tokio::time::sleep(Duration::from_millis(80)).await;
-                                        }
-                                    }));
-                                    Ok(())
-                                };
-
-                                let stream_res = stream_volcengine_tts(
-                                    &ticket,
-                                    &text,
-                                    &cancelled,
-                                    |ev| match ev {
-                                        VolcengineTtsEvent::Audio(chunk) => {
-                                            let mut combined = Vec::with_capacity(
-                                                chunk.len() + usize::from(carry.is_some()),
-                                            );
-                                            if let Some(b) = carry.take() {
-                                                combined.push(b);
-                                            }
-                                            combined.extend_from_slice(&chunk);
-                                            if !combined.len().is_multiple_of(2) {
-                                                carry = combined.pop();
-                                            }
-                                            if combined.is_empty() {
-                                                return Ok(());
-                                            }
-                                            if !started {
-                                                pending_pcm.extend_from_slice(&combined);
-                                                if pending_pcm.len() >= startup_bytes {
-                                                    let initial = std::mem::take(&mut pending_pcm);
-                                                    tokio::task::block_in_place(|| {
-                                                        output.enqueue_pcm(&initial, &cancelled)
-                                                    })?;
-                                                    start_playback(
-                                                        &mut started,
-                                                        &mut queued_subtitles,
-                                                        &mut clock_task,
-                                                    )?;
-                                                }
-                                            } else {
-                                                tokio::task::block_in_place(|| {
-                                                    output.enqueue_pcm(&combined, &cancelled)
-                                                })?;
-                                            }
-                                            Ok(())
-                                        }
-                                        VolcengineTtsEvent::Subtitle(subtitle) => {
-                                            if cancelled.load(Ordering::SeqCst) {
-                                                return Ok(());
-                                            }
-                                            if !started {
-                                                queued_subtitles.push(subtitle);
-                                            } else {
-                                                let _ = host_ev.send(
-                                                    "speech.subtitle",
-                                                    json!({
-                                                        "owner": owner,
-                                                        "revision": revision,
-                                                        "subtitle": subtitle,
-                                                    }),
-                                                );
-                                            }
-                                            Ok(())
-                                        }
-                                    },
-                                )
-                                .await;
-
-                                let final_res: Result<(), String> = match stream_res {
-                                    Ok(()) => async {
-                                        if carry.is_some() {
-                                            return Err("volcengine_tts_odd_pcm".to_owned());
-                                        }
-                                        if !pending_pcm.is_empty() {
-                                            let tail = std::mem::take(&mut pending_pcm);
-                                            output.enqueue_pcm(&tail, &cancelled)?;
-                                        }
-                                        if !started {
-                                            start_playback(
-                                                &mut started,
-                                                &mut queued_subtitles,
-                                                &mut clock_task,
-                                            )?;
-                                        }
-                                        let out_drain = Arc::clone(&output);
-                                        let cancel_drain = Arc::clone(&cancelled);
-                                        tokio::task::spawn_blocking(move || {
-                                            out_drain.drain(&cancel_drain)
-                                        })
-                                        .await
-                                        .map_err(|e| format!("pcm_drain_join: {e}"))
-                                        .and_then(|r| r)
-                                    }
-                                    .await,
-                                    Err(err) => Err(err),
-                                };
-
-                                if let Some(task) = clock_task.take() {
-                                    task.abort();
-                                }
-                                output.stop();
-                                clear_active(&speech, token);
-
-                                if cancelled.load(Ordering::SeqCst) {
-                                    call.resolve(Value::Null);
-                                    return;
-                                }
-                                match final_res {
-                                    Ok(()) => call.resolve(Value::Null),
-                                    Err(ref e) if e == "cancelled" => call.resolve(Value::Null),
-                                    Err(err) => call.reject(err),
-                                }
-                                return;
-                            }
-                            Ok(None) => {
-                                // Older Host without `/api/voice/session`: fall through to `/api/tts/speak`.
-                            }
-                            Err(err) => {
-                                clear_active(&speech, token);
-                                call.reject(err);
-                                return;
-                            }
-                        }
-                    }
                 }
 
                 let mut temp_file: Option<PathBuf> = None;
@@ -4723,6 +4363,130 @@ pub(crate) fn register(
         });
     }
 
+    // ---- speech.pause ----
+    {
+        let speech = Arc::clone(&speech);
+        host.handle("speech.pause", move |call| {
+            let owner = call
+                .data()
+                .get("owner")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let revision = call.data().get("revision").and_then(Value::as_i64);
+            let media = {
+                let mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.active_media_for(owner, revision)
+            };
+            if let Some(media) = media {
+                media.pause();
+            }
+            call.resolve(Value::Null);
+        });
+    }
+
+    // ---- speech.resume ----
+    {
+        let speech = Arc::clone(&speech);
+        host.handle("speech.resume", move |call| {
+            let owner = call
+                .data()
+                .get("owner")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let revision = call.data().get("revision").and_then(Value::as_i64);
+            let media = {
+                let mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.active_media_for(owner, revision)
+            };
+            if let Some(media) = media {
+                media.resume();
+            }
+            call.resolve(Value::Null);
+        });
+    }
+
+    // ---- speech.seek ----
+    {
+        let speech = Arc::clone(&speech);
+        host.handle("speech.seek", move |call| {
+            let owner = call
+                .data()
+                .get("owner")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let revision = call.data().get("revision").and_then(Value::as_i64);
+            let position = call
+                .data()
+                .get("position")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite());
+            let delta = call
+                .data()
+                .get("delta")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite());
+            if position.is_none() && delta.is_none() {
+                call.reject("speech_invalid_seek");
+                return;
+            }
+            let media = {
+                let mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.active_media_for(owner, revision)
+            };
+            let Some(media) = media else {
+                call.reject("speech_unavailable");
+                return;
+            };
+            let new_pos = if let Some(pos) = position {
+                media.seek_to(pos)
+            } else {
+                media.seek_by_delta(delta.unwrap_or(0.0))
+            };
+            call.resolve(json!({ "position": new_pos }));
+        });
+    }
+
+    // ---- speech.setRate ----
+    {
+        let speech = Arc::clone(&speech);
+        host.handle("speech.setRate", move |call| {
+            let owner = call
+                .data()
+                .get("owner")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default");
+            let revision = call.data().get("revision").and_then(Value::as_i64);
+            let Some(rate) = call
+                .data()
+                .get("rate")
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite() && (0.5..=2.0).contains(v))
+            else {
+                call.reject("speech_invalid_rate");
+                return;
+            };
+            let media = {
+                let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.update_prepared_rate(owner, rate);
+                mgr.active_media_for(owner, revision)
+            };
+            let applied = if let Some(media) = media {
+                media.set_rate(rate)
+            } else {
+                rate
+            };
+            call.resolve(json!({ "rate": applied }));
+        });
+    }
+
     // ---- speech.stop ----
     {
         let speech = Arc::clone(&speech);
@@ -4733,8 +4497,14 @@ pub(crate) fn register(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.stop_active(owner);
+            let revision = call.data().get("revision").and_then(Value::as_i64);
+            let stopped_media = {
+                let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                mgr.stop_active_matching(owner, revision)
+            };
+            if let Some(media) = stopped_media {
+                media.emit_state(Some(MediaStatus::Idle));
+            }
             call.resolve(Value::Null);
         });
     }
@@ -4749,14 +4519,22 @@ pub(crate) fn register(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
-            let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.stop_active(owner);
-            if let Some(owner) = owner {
-                mgr.preparing.remove(owner);
-                mgr.prepared.remove(owner);
-            } else {
-                mgr.preparing.clear();
-                mgr.prepared.clear();
+            let stopped_media = {
+                let mut mgr = speech.lock().unwrap_or_else(|e| e.into_inner());
+                let stopped = mgr.stop_active_matching(owner, None);
+                if let Some(owner) = owner {
+                    mgr.preparing.remove(owner);
+                    mgr.prepared.remove(owner);
+                    mgr.last_revision.remove(owner);
+                } else {
+                    mgr.preparing.clear();
+                    mgr.prepared.clear();
+                    mgr.last_revision.clear();
+                }
+                stopped
+            };
+            if let Some(media) = stopped_media {
+                media.emit_state(Some(MediaStatus::Idle));
             }
             call.resolve(Value::Null);
         });
@@ -4998,6 +4776,38 @@ mod tests {
         assert!((cfg.speech_volume - 0.8).abs() < f64::EPSILON);
         assert_eq!(cfg.say_voice, "Samantha");
         assert_eq!(cfg.browser_voice, "Tingting");
+        let public = cfg.public_value();
+        assert_eq!(public.get("rate").and_then(Value::as_f64), Some(1.25));
+    }
+
+    #[test]
+    fn play_nodes_validation_and_revision_monotonicity() {
+        assert_eq!(
+            validate_play_nodes(Some(&json!(["  hello ", "world"]))).unwrap(),
+            vec!["hello".to_owned(), "world".to_owned()]
+        );
+        assert!(validate_play_nodes(Some(&json!([]))).is_err());
+        assert!(validate_play_nodes(Some(&json!(["  "]))).is_err());
+        let too_many: Vec<Value> = (0..201).map(|i| json!(format!("n{i}"))).collect();
+        assert!(validate_play_nodes(Some(&Value::Array(too_many))).is_err());
+        let long_node = "a".repeat(4001);
+        assert_eq!(
+            validate_play_nodes(Some(&json!([long_node]))).unwrap_err(),
+            "speech_text_too_long"
+        );
+
+        let mut mgr = SpeechManager::new();
+        assert!(mgr.check_and_advance_revision("o1", 0).is_err());
+        assert!(mgr.check_and_advance_revision("o1", 1).is_ok());
+        assert!(mgr.check_and_advance_revision("o1", 1).is_err());
+        assert!(mgr.check_and_advance_revision("o1", 2).is_ok());
+
+        mgr.prepared.insert(
+            "o1".into(),
+            (json!({"id": "h1"}), SpeechConfig::fallback_default()),
+        );
+        mgr.update_prepared_rate("o1", 1.5);
+        assert!((mgr.prepared.get("o1").unwrap().1.speech_rate - 1.5).abs() < f64::EPSILON);
     }
 
     #[test]

@@ -13,7 +13,8 @@ import type { createPageOperations, PageOperation } from './page-operations';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
-import { createNativeSpeech, createNativeSpeechFollow } from './speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
+import { createNativeSpeechFollow } from './speech';
 import { app, epoch, reportOwnedError, run, type createChat } from './state';
 import type { NativeBodyRow } from './transcript-body-model';
 import { nextVoiceRecognitionOwner, observeNativeVoiceSettings } from './voice-settings';
@@ -52,7 +53,34 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const { target, chat, operations } = deps, remote = target.remote, isSession = target.kind === 'session', current = operations.displayCurrent;
   const voiceSettings = observeNativeVoiceSettings(() => operations.operation()?.scope);
 
-  const messageSpeech = createNativeSpeech({ current: () => !remote && current() && chat.active(), operation: operations.operation, settings: () => voiceSettings()?.playback, onError: deps.showChatError });
+  const speechScopeKey = () => JSON.stringify([app.connection()?.id, target.kind, target.directory, target.id]);
+  const revealPlayingMessage = (id: string) => {
+    const top = displayedRoute(nav.routes().at(-1));
+    if (top !== deps.route) {
+      const idx = nav.routes().findIndex(r => displayedRoute(r) === deps.route);
+      if (idx >= 0) {
+        while (nav.routes().length - 1 > idx) nav.pop();
+      } else {
+        nav.push({ kind: 'chat', target: deps.target, messageID: id });
+      }
+    }
+    const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id));
+    const index = row ? deps.indexOfRow(row.key) : undefined;
+    if (index !== undefined) {
+      deps.setFollowing(false);
+      deps.transcriptRef()?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+    }
+  };
+  const messageSpeech = bindGlobalSpeechSurface({
+    current: () => !remote && current(),
+    scopeKey: speechScopeKey,
+    operation: operations.operation,
+    settings: () => voiceSettings()?.playback,
+    title: () => (isSession ? chat.title?.() || 'Yuri' : target.id || 'Yuri'),
+    subtitle: () => 'Yuri',
+    onReveal: revealPlayingMessage,
+    onError: deps.showChatError,
+  });
   const autoReadScope = () => JSON.stringify([app.connection()?.id, epoch(), target.kind, target.directory, target.id, chat.historyGeneration()]);
   const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: !remote && isSession && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
   const autoReadHeader = () => !remote && isSession ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
@@ -62,6 +90,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     current: () => deps.statusCurrent() && !deps.hasSessionResource(), owns: () => !deps.hasSessionResource(),
     reveal: id => { const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id)), index = row ? deps.indexOfRow(row.key) : undefined; if (index !== undefined) { deps.setFollowing(false); deps.transcriptRef()?.scrollToIndex({ index, animated: false, viewPosition: .5 }); } },
   });
+  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => deps.statusCurrent() && !deps.hasSessionResource()));
 
   const stopReply = () => { if (isSession) deps.cancelSendDispatch(); void run(chat.stop); };
   const voiceProvider = signal<SpeechSettings['sttProvider'] | null>(null);

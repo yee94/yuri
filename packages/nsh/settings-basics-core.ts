@@ -15,21 +15,9 @@ export const settingsBasicFieldVisible = (field: Pick<SettingsBasicField, 'visib
 export const settingsVoiceGroups: readonly { label: I18nKey; fields: readonly SettingsBasicField[] }[] = [
   { label: 'settings.voice.page.section.playbackAndSummary', fields: [
     bf('showMessageTTSButtons', 'settings.voice.page.field.messageReadAloudButton', 'boolean'),
-    bf('voiceProvider', 'settings.voice.page.section.playbackAndSummary', 'text', { label: 'settings.voice.page.field.provider', options: ['volcengine', 'local', 'openai', 'openai-compatible', 'browser', 'say'] }),
-    bf('sayVoice', 'settings.voice.page.field.voice', 'text', { managed: true }),
-    bf('browserVoice', 'settings.voice.page.field.voice', 'text', { managed: true }),
-    bf('localTtsVoiceId', 'settings.voice.page.field.voice', 'number', { min: 0, max: 10, managed: true }),
-    bf('openaiApiKey', 'settings.voice.page.field.apiKey', 'secret', { visibleWhen: { voiceProvider: 'openai' } }),
-    bf('openaiVoice', 'settings.voice.page.field.voice', 'text', { visibleWhen: { voiceProvider: 'openai' } }),
-    bf('openaiCompatibleUrl', 'settings.voice.page.field.serverUrl', 'text', { visibleWhen: { voiceProvider: 'openai-compatible' } }),
-    bf('openaiCompatibleApiKey', 'settings.voice.page.field.apiKey', 'secret', { visibleWhen: { voiceProvider: 'openai-compatible' } }),
-    bf('openaiCompatibleTtsModel', 'settings.voice.page.field.model', 'text', { visibleWhen: { voiceProvider: 'openai-compatible' } }),
-    bf('openaiCompatibleVoice', 'settings.voice.page.field.voice', 'text', { visibleWhen: { voiceProvider: 'openai-compatible' } }),
+    bf('voiceProvider', 'settings.voice.page.section.playbackAndSummary', 'text', { label: 'settings.voice.page.field.provider', options: ['volcengine'] }),
     bf('voice', 'settings.voice.volcengine.speaker', 'text', { visibleWhen: { voiceProvider: 'volcengine' } }),
     bf('resourceId', 'settings.voice.volcengine.resource', 'text', { visibleWhen: { voiceProvider: 'volcengine' } }),
-    bf('speechRate', 'settings.voice.page.field.speechRate', 'number'),
-    bf('speechPitch', 'settings.voice.page.field.speechPitch', 'number'),
-    bf('speechVolume', 'settings.voice.page.field.speechVolume', 'number'),
     bf('ttsInputMode', 'settings.voice.page.field.ttsInputMode', 'text', { options: ['final', 'sanitized', 'raw', 'summarized'] }),
   ] },
   { label: 'settings.voice.page.section.speechRecognition', fields: [

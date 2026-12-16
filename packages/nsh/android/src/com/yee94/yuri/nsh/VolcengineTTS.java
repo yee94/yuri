@@ -11,10 +11,12 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 final class VolcengineTTS {
     static final int SAMPLE_RATE = 24000;
+    static final int BYTES_PER_SECOND = SAMPLE_RATE * 2;
     static final int STREAM_AUDIO_LIMIT = 32 * 1024 * 1024;
     private static final int AUDIO_LIMIT = 16 * 1024 * 1024 - 44;
     private static final byte[] CLOSED = new byte[0];
@@ -22,6 +24,130 @@ final class VolcengineTTS {
     private final AtomicInteger queuedBytes = new AtomicInteger();
     private volatile RuntimeBridgeWebSocket wire;
     private volatile boolean cancelled;
+
+    /** Short-lived direct-stream synthesis ticket returned by Host /api/voice/session. */
+    record TtsTicket(
+            String provider,
+            String url,
+            String resource,
+            String voice,
+            double playbackRate,
+            double pitch,
+            double volume,
+            long expiresAt) {}
+
+    /** Failure classification distinguishing permanent config/auth errors from retryable transport drops. */
+    static final class StreamFailure extends Exception {
+        final String code;
+        final boolean permanent;
+
+        StreamFailure(String code, boolean permanent) {
+            super(code);
+            this.code = code;
+            this.permanent = permanent;
+        }
+
+        static StreamFailure permanent(String code) {
+            return new StreamFailure(code, true);
+        }
+
+        static StreamFailure retryable(String code) {
+            return new StreamFailure(code, false);
+        }
+    }
+
+    /** Direct-stream TTS provider abstraction; Volcengine is the Phase 1 implementation. */
+    interface TtsStreamProvider {
+        String providerId();
+
+        TtsTicket fetchTicket(HostLease lease, BooleanSupplier current) throws StreamFailure;
+
+        void synthesizeNode(TtsTicket ticket, String text, BooleanSupplier current, int maxBytes,
+                StreamSink sink, AtomicReference<Runnable> cancelHook) throws StreamFailure;
+    }
+
+    /** Phase 1 direct-stream provider backed by Volcengine bidirectional WebSocket TTS. */
+    static final class VolcengineTtsStreamProvider implements TtsStreamProvider {
+        @Override
+        public String providerId() {
+            return "volcengine";
+        }
+
+        @Override
+        public TtsTicket fetchTicket(HostLease lease, BooleanSupplier current) throws StreamFailure {
+            if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw StreamFailure.permanent("cancelled");
+            }
+            if (!(lease instanceof VolcengineSpeechTicket.Source)) {
+                throw StreamFailure.retryable("speech_unavailable");
+            }
+            HostLease.RawResponse response;
+            try {
+                response = ((VolcengineSpeechTicket.Source) lease).requestSpeechTicket("tts");
+            } catch (Exception error) {
+                if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                    throw StreamFailure.permanent("cancelled");
+                }
+                throw StreamFailure.retryable("speech_unavailable");
+            }
+            if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw StreamFailure.permanent("cancelled");
+            }
+            if (response == null) throw StreamFailure.retryable("speech_unavailable");
+            if (response.status == 400 || response.status == 401 || response.status == 403) {
+                throw StreamFailure.permanent("speech_not_configured");
+            }
+            if (response.status == 404) return null;
+            if (response.status < 200 || response.status >= 300
+                    || response.data == null || response.data.length > VolcengineSpeechTicket.TICKET_LIMIT) {
+                throw StreamFailure.retryable("speech_unavailable");
+            }
+            String mime = response.mime == null ? ""
+                    : response.mime.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+            if ("text/html".equals(mime)) return null;
+            if (!"application/json".equals(mime)) {
+                throw StreamFailure.retryable("speech_unavailable");
+            }
+            try {
+                Map<String, Object> body = VolcengineSpeechTicket.json(response.data);
+                if ("host".equals(body.get("transport"))) return null;
+                VolcengineSpeechTicket parsed = new VolcengineSpeechTicket(body, "/api/v3/tts/bidirection");
+                String voice = VolcengineSpeechTicket.field(body, "voice", "[A-Za-z0-9_-]{1,200}", 200);
+                long expiresAt = Math.round(VolcengineSpeechTicket.number(body.get("expiresAt"),
+                        System.currentTimeMillis() + 5000.0, System.currentTimeMillis() + 360000.0));
+                double playbackRate = optionalNumber(body.get("playbackRate"), 0.5, 2.0, 1.0);
+                double pitch = optionalNumber(body.get("pitch"), 0.5, 2.0, 1.0);
+                double volume = optionalNumber(body.get("volume"), 0.0, 1.0, 1.0);
+                Object rawProvider = body.get("provider");
+                String provider = rawProvider instanceof String && !((String) rawProvider).isEmpty()
+                        ? (String) rawProvider : "volcengine";
+                return new TtsTicket(provider, parsed.url, parsed.resource, voice, playbackRate, pitch, volume, expiresAt);
+            } catch (VoiceRecognitionFailure error) {
+                throw StreamFailure.retryable("speech_unavailable");
+            }
+        }
+
+        @Override
+        public void synthesizeNode(TtsTicket ticket, String text, BooleanSupplier current, int maxBytes,
+                StreamSink sink, AtomicReference<Runnable> cancelHook) throws StreamFailure {
+            VolcengineTTS operation = new VolcengineTTS();
+            Runnable cancel = operation::cancel;
+            if (cancelHook != null) cancelHook.set(cancel);
+            try {
+                operation.streamWithTicket(ticket, text, current, maxBytes, sink);
+            } finally {
+                if (cancelHook != null) cancelHook.compareAndSet(cancel, null);
+                operation.cancel();
+            }
+        }
+
+        private static double optionalNumber(Object value, double min, double max, double fallback) {
+            if (!(value instanceof Number) || value instanceof Boolean) return fallback;
+            double parsed = ((Number) value).doubleValue();
+            if (!Double.isFinite(parsed) || parsed < min || parsed > max) return fallback;
+            return parsed;
+        }
+    }
 
     interface Socket {
         void send(byte[] frame) throws IOException;
@@ -72,6 +198,60 @@ final class VolcengineTTS {
                 }
             }, () -> !cancelled && current.getAsBoolean(), STREAM_AUDIO_LIMIT, sink);
             return true;
+        } finally {
+            cancel();
+        }
+    }
+
+    /**
+     * Streams a single text node using a pre-fetched direct ticket. Server synthesis rate is
+     * always 1.0x (speech_rate = 0); playback speed is applied client-side via AudioTrack.
+     */
+    void streamWithTicket(TtsTicket ticket, String text, BooleanSupplier current, int maxBytes, StreamSink sink)
+            throws StreamFailure {
+        if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+            throw StreamFailure.permanent("cancelled");
+        }
+        int limit = Math.max(2, Math.min(maxBytes, 64 * 1024 * 1024));
+        try {
+            wire = RuntimeBridgeWebSocket.connect(ticket.url(), Map.of(), 10000, VolcengineSpeechTicket.FRAME_LIMIT,
+                new RuntimeBridgeWebSocket.Listener() {
+                    @Override public void onOpen() {}
+                    @Override public void onText(String value) { cancel(); }
+                    @Override public void onBinary(byte[] data) {
+                        if (!cancelled && (queuedBytes.addAndGet(data.length) > STREAM_AUDIO_LIMIT || !inbox.offer(data))) {
+                            cancel();
+                        }
+                    }
+                    @Override public void onClosed(int code, String reason, Throwable error) { inbox.offer(CLOSED); }
+                }, true);
+            RuntimeBridgeWebSocket connected = wire;
+            synthesizeStream(text, ticket.voice(), ticket.resource(), 1.0, new Socket() {
+                @Override public void send(byte[] frame) throws IOException { connected.sendBinary(frame); }
+                @Override public byte[] receive() throws IOException, InterruptedException {
+                    byte[] frame = inbox.poll(60, TimeUnit.SECONDS);
+                    if (frame == null || frame == CLOSED) throw new IOException("speech connection ended");
+                    queuedBytes.addAndGet(-frame.length);
+                    return frame;
+                }
+            }, () -> !cancelled && current.getAsBoolean(), limit, sink);
+        } catch (VoiceRecognitionFailure error) {
+            if ("cancelled".equals(error.code) || !current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw StreamFailure.permanent("cancelled");
+            }
+            if ("speech_not_configured".equals(error.code)) {
+                throw StreamFailure.permanent("speech_not_configured");
+            }
+            throw StreamFailure.retryable("speech_unavailable");
+        } catch (Exception error) {
+            if (!current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                throw StreamFailure.permanent("cancelled");
+            }
+            String message = error.getMessage();
+            if (message != null && (message.contains("401") || message.contains("403"))) {
+                throw StreamFailure.permanent("speech_not_configured");
+            }
+            throw StreamFailure.retryable("speech_unavailable");
         } finally {
             cancel();
         }

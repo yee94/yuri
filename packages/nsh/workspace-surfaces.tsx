@@ -13,12 +13,19 @@ import type { PageOperation } from './page-operations';
 import { query } from './runtime';
 import { SettingsPage } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
-import { createNativeSpeech } from './speech';
+import { bindGlobalSpeechSurface } from './global-speech';
 import { app, refresh, reportOwnedError, run } from './state';
 
 export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; active: boolean }) {
   const current = () => props.active && props.route.active();
-  const speech = createNativeSpeech({ current, operation: props.route.operation, onError: key => reportOwnedError(undefined, { current, scope: props.route.operation()?.scope ?? null }, key) });
+  const speech = bindGlobalSpeechSurface({
+    current,
+    scopeKey: () => `btw:${props.route.target.id}`,
+    operation: props.route.operation,
+    title: () => props.route.target.title || 'Yuri',
+    subtitle: () => 'Yuri',
+    onError: key => reportOwnedError(undefined, { current, scope: props.route.operation()?.scope ?? null }, key),
+  });
   return <NativeBtwPage owner={props.route.owner} state={props.route.state} target={props.route.target} speech={speech} model={props.route.model()} onOpenLink={props.route.onOpenLink} active={current()} />;
 }
 

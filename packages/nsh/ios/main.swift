@@ -313,11 +313,14 @@ import CryptoKit
                     return try bridge.remoteDesktopTransport()
                 })
                 self.remoteDesktop = remoteDesktop
+                bridge.onVoiceSettingsChanged = { [weak speech] in
+                    speech?.invalidate()
+                }
                 bridge.onInvalidate = { [weak self, weak resources, weak appearance, weak speech, weak systemSpeech, weak recognition, weak asrDirect, weak remoteDesktop, weak terminal, weak terminalPage, weak resourceWebPreview, weak guiPluginPreview, weak diagnostics, weak notifications] preserveAppearance in
                     resources?.invalidate()
                     resourceWebPreview?.invalidate()
                     guiPluginPreview?.invalidate()
-                    speech?.invalidate()
+                    if !preserveAppearance { speech?.invalidate() }
                     systemSpeech?.invalidate()
                     recognition?.invalidate()
                     asrDirect?.invalidate()
@@ -401,6 +404,7 @@ import CryptoKit
             NativeAssistantComposerGlass.install(on: surface)
             NativeSessionComposerGlass.install(on: surface)
             NativeUsageOrbGlass.install(on: surface)
+            NativeTtsPlayerGlass.install(on: surface)
             NativeComposerInlineChips.install(on: surface)
             NativeSendRowSnapshot.install(on: surface)
             #if YURI_NSH_DEV

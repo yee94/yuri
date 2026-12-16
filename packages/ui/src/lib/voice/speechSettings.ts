@@ -49,10 +49,20 @@ export function parseAsrProviders(value: unknown): AsrProviderInfo[] {
     return out;
 }
 
+export type OnlineTtsProvider = 'volcengine';
+export const ONLINE_TTS_PROVIDERS: readonly OnlineTtsProvider[] = ['volcengine'];
+const LEGACY_TTS_PROVIDERS = new Set(['browser', 'local', 'say', 'openai', 'openai-compatible']);
+
+export function normalizeVoiceProvider(value: unknown): OnlineTtsProvider | null {
+    if (value === 'volcengine') return 'volcengine';
+    if (typeof value === 'string' && LEGACY_TTS_PROVIDERS.has(value)) return 'volcengine';
+    return null;
+}
+
 export const speechDefaults = {
     asrContext: 'The speaker is discussing software development and technical tasks with an AI assistant. Speech may mix Mandarin Chinese and English within the same sentence. The conversation may cover requirements, system design, implementation, debugging, testing, deployment, and maintenance. Common software engineering terms include alpha, beta, release, stable, version, build, branch, commit, merge, pull request, code review, bug, fix, hotfix, patch, refactor, rollback, deploy, CI/CD, API, SDK, and CLI. Technical terms, product names, acronyms, and code identifiers may be spoken in English within otherwise Chinese sentences.',
     showMessageTTSButtons: false,
-    voiceProvider: 'browser' as 'browser' | 'local' | 'openai' | 'openai-compatible' | 'say' | 'volcengine',
+    voiceProvider: 'volcengine' as OnlineTtsProvider | 'browser' | 'local' | 'openai' | 'openai-compatible' | 'say',
     speechRate: 1, speechPitch: 1, speechVolume: 1,
     ttsInputMode: 'final' as 'final' | 'sanitized' | 'raw' | 'summarized',
     sayVoice: 'Samantha', localTtsVoiceId: 0, browserVoice: '',
@@ -82,8 +92,10 @@ export function parseSpeechSettings(value: unknown): SpeechSettings {
         if (typeof record[key] !== typeof speechDefaults[key]) throw new Error('Invalid speech settings');
         Object.assign(result, { [key]: record[key] });
     }
-    if (!['browser', 'local', 'openai', 'openai-compatible', 'say', 'volcengine'].includes(result.voiceProvider)
+    const normalizedVoiceProvider = normalizeVoiceProvider(result.voiceProvider);
+    if (!normalizedVoiceProvider
         || !isValidSttProvider(result.sttProvider)
         || !['final', 'sanitized', 'raw', 'summarized'].includes(result.ttsInputMode)) throw new Error('Invalid speech settings');
+    result.voiceProvider = normalizedVoiceProvider;
     return result;
 }

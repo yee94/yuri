@@ -2079,7 +2079,11 @@ pub fn register(
 
                 match perform_http(&conn, tunnel, path, &method, body, HashMap::new(), 60).await {
                     Ok((status, ct, bytes)) => {
+                        let skip_speech_invalidate = method == "PUT"
+                            && matches!(path, "/api/voice/settings" | "/api/voice/volcengine")
+                            && is_speech_rate_only_body(body);
                         if (200..300).contains(&status)
+                            && !skip_speech_invalidate
                             && ((method == "PUT"
                                 && (matches!(path, "/api/voice/settings" | "/api/voice/volcengine")
                                     || path.starts_with("/api/voice/asr-plugins/")))
@@ -5314,13 +5318,33 @@ pub fn register(
     }
 }
 
+fn is_speech_rate_only_body(body: Option<&Value>) -> bool {
+    match body.and_then(Value::as_object) {
+        Some(map) => map.len() == 1 && map.contains_key("speechRate"),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         collect_pasted_attachments, collect_pasted_attachments_classified, heic_filename_to_jpeg,
-        is_heic_image, sanitize_attachment_filename, sniff_image_mime_from_header,
+        is_heic_image, is_speech_rate_only_body, sanitize_attachment_filename,
+        sniff_image_mime_from_header,
     };
     use serde_json::json;
+
+    #[test]
+    fn speech_rate_only_body_skips_invalidation() {
+        assert!(is_speech_rate_only_body(Some(&json!({ "speechRate": 1.25 }))));
+        assert!(!is_speech_rate_only_body(Some(&json!({
+            "speechRate": 1.25,
+            "voice": "zh_female_vv_uranus_bigtts"
+        }))));
+        assert!(!is_speech_rate_only_body(Some(&json!({ "apiKey": "secret" }))));
+        assert!(!is_speech_rate_only_body(Some(&json!({}))));
+        assert!(!is_speech_rate_only_body(None));
+    }
 
     #[test]
     fn detects_and_renames_heic_attachments_for_jpeg_upload() {

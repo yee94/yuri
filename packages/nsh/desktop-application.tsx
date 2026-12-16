@@ -38,6 +38,7 @@ import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
 import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
+import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import { language, setWindowLanguageReader, t } from './i18n';
 import {
   createActive,
@@ -2450,6 +2451,7 @@ function YuriDesktopShell(props: {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                   {platform.os === 'windows' && workspaceHeader()}
+                  <NativeDesktopTtsMediaPlayer windowId={props.windowId} />
                 </View>
               </View>
             </ResizablePanel>

@@ -200,6 +200,7 @@ const plist = {
   NSLocalNetworkUsageDescription: '连接你选择的局域网 Yuri Host。',
   NSPhotoLibraryAddUsageDescription: photoUsage.en,
   NSAppTransportSecurity: { NSAllowsArbitraryLoads: true },
+  UIBackgroundModes: ['audio'],
   NSSupportsLiveActivities: !device || !process.env.NSH_SIGN_IDENTITY || Boolean(process.env.NSH_WIDGET_PROVISIONING_PROFILE),
   CFBundleURLTypes: [{ CFBundleURLName: 'com.yee94.yuri.nsh.pairing', CFBundleURLSchemes: schemes },
     { CFBundleURLName: widgetBundleID, CFBundleURLSchemes: ['yuri-nsh'] }],
