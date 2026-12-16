@@ -385,13 +385,13 @@ export function DesktopPromptNavigatorRail(props: DesktopPromptNavigatorRailProp
     return props.entries()[idx];
   });
 
-  const promptPreviewStyles = computed<TextViewStyles>(() => ({
+  const promptPreviewStyles = computed((): TextViewStyles => ({
     root: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground },
     paragraph: { fontSize: 12.5, lineHeight: 19, fontWeight: 500, color: p().foreground, marginTop: 0, marginBottom: 0 },
     code: { fontSize: '1em', color: p().foreground },
   }));
 
-  const replyPreviewStyles = computed<TextViewStyles>(() => ({
+  const replyPreviewStyles = computed((): TextViewStyles => ({
     root: { fontSize: 12, lineHeight: 18.5, color: p().mutedForeground },
     paragraph: { fontSize: 12, lineHeight: 18.5, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },
     heading1: { fontSize: 12.5, lineHeight: 18.5, fontWeight: 600, color: p().mutedForeground, marginTop: 0, marginBottom: 4 },

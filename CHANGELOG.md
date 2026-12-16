@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.4-beta.18] - 2026-12-16
+
+- 🛠️ 桌面和移动端升级到 NSH 0.10.0，纳入上游的界面渲染、输入和导航修复。
+
 ## [0.4.4-beta.17] - 2026-12-16
 
 - ⚡ SSH 远端托管、Linux Portable 发行包与 `yuri serve` 守护进程全面切换为 Bun + Rust（`gateway-native` FFI）高性能运行时，原生存活 `Bun.Terminal` PTY，并自动将既有的 Node 托管远端升级重启至 Bun；同步为桌面端远程项目打通终端 `remoteTarget` 透传，修复 SSH 远端终端 `Failed to start terminal session`。

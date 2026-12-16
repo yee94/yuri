@@ -1215,7 +1215,7 @@ function AppleLeaderboardCard(props: {
         <View style={{ gap: 6 }}>
           <Each of={props.entries()} key={row => row.key}>
             {row => {
-              const sharePct = computed<`${number}%`>(() => `${Math.max(3, Math.round(row().share * 100))}%`);
+              const sharePct = computed((): `${number}%` => `${Math.max(3, Math.round(row().share * 100))}%`);
               return (
                 <Button
                   disabled={row().disabled}
@@ -2219,23 +2219,23 @@ export function DesktopUsageView() {
 
   const isRefreshing = computed(() => ui.manualRefreshing() || s.analyticsRefreshing() || s.analyticsLoading() || s.usage().refreshing);
 
-  const tabOptions = computed<readonly SegmentOption<UsageInsightsSegment>[]>(() => [
+  const tabOptions = computed((): readonly SegmentOption<UsageInsightsSegment>[] => [
     { value: 'overview', label: t('usageInsights.tabs.overview'), testID: 'desktop-usage-tab-overview' },
     { value: 'limits', label: t('usageInsights.tabs.limits'), dot: lowQuotaCount() > 0, testID: 'desktop-usage-tab-limits' },
   ]);
-  const rangeOptions = computed<readonly SegmentOption<UsageAnalyticsRange>[]>(() => [
+  const rangeOptions = computed((): readonly SegmentOption<UsageAnalyticsRange>[] => [
     { value: '24h', label: t('usageInsights.range.24h'), testID: 'desktop-usage-range-24h' },
     { value: '7d', label: t('usageInsights.range.7d'), testID: 'desktop-usage-range-7d' },
     { value: '30d', label: t('usageInsights.range.30d'), testID: 'desktop-usage-range-30d' },
     { value: '90d', label: t('usageInsights.range.90d'), testID: 'desktop-usage-range-90d' },
   ]);
-  const groupByOptions = computed<readonly SegmentOption<UsageAnalyticsGroupBy>[]>(() => [
+  const groupByOptions = computed((): readonly SegmentOption<UsageAnalyticsGroupBy>[] => [
     { value: 'total', label: t('usageInsights.groupBy.total'), testID: 'desktop-usage-groupby-total' },
     { value: 'provider', label: t('usageInsights.groupBy.provider'), testID: 'desktop-usage-groupby-provider' },
     { value: 'model', label: t('usageInsights.groupBy.model'), testID: 'desktop-usage-groupby-model' },
     { value: 'project', label: t('usageInsights.groupBy.project'), testID: 'desktop-usage-groupby-project' },
   ]);
-  const limitsFilterOptions = computed<readonly SegmentOption<UsageLimitsFilter>[]>(() => [
+  const limitsFilterOptions = computed((): readonly SegmentOption<UsageLimitsFilter>[] => [
     {
       value: 'all',
       label: t('usageInsights.limits.filterAll'),
@@ -2259,7 +2259,7 @@ export function DesktopUsageView() {
         ]
       : []),
   ]);
-  const limitsModeOptions = computed<readonly SegmentOption<'remaining' | 'usage'>[]>(() => [
+  const limitsModeOptions = computed((): readonly SegmentOption<'remaining' | 'usage'>[] => [
     { value: 'remaining', label: t('usageInsights.limits.modeRemaining'), testID: 'desktop-usage-limits-mode-remaining' },
     { value: 'usage', label: t('usageInsights.limits.modeUsed'), testID: 'desktop-usage-limits-mode-usage' },
   ]);
@@ -2303,7 +2303,7 @@ export function DesktopUsageView() {
     }));
   });
 
-  const spendFacts = computed<readonly MeasureFact[]>(() => {
+  const spendFacts = computed((): readonly MeasureFact[] => {
     const sum = s.analytics()?.summary;
     if (!sum) return [];
     return [
@@ -2314,7 +2314,7 @@ export function DesktopUsageView() {
     ];
   });
 
-  const activityFacts = computed<readonly MeasureFact[]>(() => {
+  const activityFacts = computed((): readonly MeasureFact[] => {
     const sum = s.analytics()?.summary;
     if (!sum) return [];
     return [

@@ -388,10 +388,8 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
 }`,
     ],
     [
-      `impl Term {
-    fn write(&self, bytes: &[u8]) {`,
-      `impl Term {
-    fn flush_pending_hover_link(&self) {
+      `    fn write(&self, bytes: &[u8]) {`,
+      `    fn flush_pending_hover_link(&self) {
         if let Some(next) = self.pending_hover_link.take()
             && self.hover_link.get_untracked() != next
         {
@@ -437,8 +435,8 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
         .overflow_hidden()
         .font_family(family)
         .text_size(move || Length::from(props.font_size.get()))
-        .text_color(move || theme().foreground)
-        .on_press(move |_: &PressEvent| press_term.sink.focus())`,
+        .text_color(move || foreground(props))
+        .on_press(move |_: &PressEvent| press_term.focus())`,
       `    let (layout_term, press_term, leave_term) = (term.clone(), term.clone(), term.clone());
     let (press_cw, press_lh) = (cell_width, lh);
     let rows_hover_link = term.hover_link;
@@ -446,7 +444,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
         .overflow_hidden()
         .font_family(family)
         .text_size(move || Length::from(props.font_size.get()))
-        .text_color(move || theme().foreground)
+        .text_color(move || foreground(props))
         .on_mouse_leave(move |_: &nsh_core::MouseEvent| {
             leave_term.last_hover_cell.set(None);
             leave_term.last_hover_emitted.set(None);
@@ -470,7 +468,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
             });
         })
         .on_press(move |event: &PressEvent| {
-            press_term.sink.focus();
+            press_term.focus();
             if event.clicks != 1 {
                 press_term.last_row_hit.set(None);
                 return;
@@ -521,8 +519,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
         })`,
     ],
     [
-      `            rows.selectable(true)
-                .flex_1()`,
+      `            rows.selectable(true)`,
       `            rows.selectable(true)
                 .cursor(move || {
                     if rows_hover_link.get().is_some() {
@@ -530,8 +527,7 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
                     } else {
                         nsh_core::Cursor::Auto
                     }
-                })
-                .flex_1()`,
+                })`,
     ],
     [
       `    let line = {
@@ -551,12 +547,10 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
         let term = term.clone();`,
     ],
     [
-      `    let backgrounds = line;
-    view()
+      `    view()
         .h(move || Length::from(lh.get()))
         .justify_center()`,
-      `    let backgrounds = line;
-    view()
+      `    view()
         .h(move || Length::from(lh.get()))
         .justify_center()
         .on_mouse_move(move |e: &nsh_core::MouseEvent| {
@@ -652,19 +646,11 @@ fn notify_terminal_cell_hover(event: TerminalCellHover) {
   editFile(nshBaseDir, 'src/lib.rs', [
     [
       `#[cfg(feature = "term")]
-pub use crate::term::{
-    Terminal, TerminalApi, TerminalColor, TerminalCursor, TerminalElement, TerminalEmulator,
-    TerminalEmulatorEvent, TerminalEmulatorFactory, TerminalEvent, TerminalLine, TerminalModes,
-    TerminalProps, TerminalRun, TerminalSize, TerminalStyle, VtEmulator, terminal,
-};`,
+pub use crate::term::{`,
       `#[cfg(feature = "term")]
 pub use crate::term::{
-    Terminal, TerminalApi, TerminalCellHover, TerminalCellPress, TerminalColor, TerminalCursor,
-    TerminalElement, TerminalEmulator, TerminalEmulatorEvent, TerminalEmulatorFactory,
-    TerminalEvent, TerminalLine, TerminalModes, TerminalProps, TerminalRun, TerminalSize,
-    TerminalStyle, VtEmulator, set_terminal_cell_hover_handler, set_terminal_cell_press_handler,
-    set_terminal_hover_link, terminal, trigger_terminal_hover_modifier,
-};`,
+    TerminalCellHover, TerminalCellPress, set_terminal_cell_hover_handler,
+    set_terminal_cell_press_handler, set_terminal_hover_link, trigger_terminal_hover_modifier,`,
     ],
   ]);
 }

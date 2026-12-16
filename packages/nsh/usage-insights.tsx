@@ -454,7 +454,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   const headerMotion = computed(() => mobileTabHeaderMotion(headerCollapse.progress(), reduceMotion())), quotaRefreshing = computed(() => s.usage().refreshing), refreshDisabled = () => !lane.current() || quotaRefreshing();
   const lowQuotaCount = computed(() => s.quotaCards().filter((c) => c.hasLowQuota).length), magpieCount = computed(() => s.quotaCards().filter((c) => c.isMagpie).length);
   const visibleQuotaCards = computed(() => (s.limitsFilter() === 'low' ? s.quotaCards().filter((c) => c.hasLowQuota) : s.limitsFilter() === 'magpie' ? s.quotaCards().filter((c) => c.isMagpie) : s.quotaCards()));
-  const limitFilters = computed<Array<{ id: UsageLimitsFilter; label: string; count: number }>>(() => [{ id: 'all', label: t('usageInsights.limits.filterAll'), count: s.quotaCards().length }, { id: 'low', label: t('usageInsights.limits.filterLow'), count: lowQuotaCount() }, ...(magpieCount() > 0 ? [{ id: 'magpie' as const, label: 'Magpie', count: magpieCount() }] : [])]);
+  const limitFilters = computed((): Array<{ id: UsageLimitsFilter; label: string; count: number }> => [{ id: 'all', label: t('usageInsights.limits.filterAll'), count: s.quotaCards().length }, { id: 'low', label: t('usageInsights.limits.filterLow'), count: lowQuotaCount() }, ...(magpieCount() > 0 ? [{ id: 'magpie' as const, label: 'Magpie', count: magpieCount() }] : [])]);
 
   const hasIos26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const segTopPadding = () => (isRootTab() ? Math.max(0, outerHeaderContentTop(props.topInset) - outerHeaderHeight(props.topInset)) : Math.max(8, settingsPageContent().paddingTop));

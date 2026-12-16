@@ -35,7 +35,7 @@ function NativeJsonTreeNode(props: { path: string; keyName?: string; value: unkn
   const isObj = () => props.value !== null && typeof props.value === 'object', isArr = () => Array.isArray(props.value);
   const primitiveText = () => typeof props.value === 'string' ? `"${props.value}"` : props.value === null ? 'null' : String(props.value);
   const primitiveColor = () => { const v = props.value, c = inspectorPalette(); return typeof v === 'string' ? c.syntaxString : typeof v === 'number' ? c.syntaxNumber : typeof v === 'boolean' ? c.syntaxBoolean : c.syntaxNull; };
-  const entries = computed<[string, unknown][]>(() => !isObj() ? [] : Array.isArray(props.value) ? props.value.map((v, i) => [String(i), v]) : Object.entries(props.value as Record<string, unknown>));
+  const entries = computed((): [string, unknown][] => !isObj() ? [] : Array.isArray(props.value) ? props.value.map((v, i) => [String(i), v]) : Object.entries(props.value as Record<string, unknown>));
   const expanded = () => (props.depth < 1) !== props.toggled.has(props.path);
   const preview = () => {
     const list = entries();

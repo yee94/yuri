@@ -32,7 +32,7 @@ export const homeSurface = computed(() => homeSurfacePhase({
   online: app.online(), authExpired: appFlag('authExpired', false), relayAuthFailed: appFlag('relayAuthFailed', false),
   everConnectedForHost: appFlag('everConnectedForHost', false), recoveryElapsed: recoveryElapsed(),
 }));
-export const activePendingWelcome = computed<PendingWelcomeConnection>(() => {
+export const activePendingWelcome = computed((): PendingWelcomeConnection => {
   const pw = pendingPasswordTarget();
   if (pw) return { id: pw.id, label: pw.label, reason: 'password' };
   const s = homeSurface(), conn = app.connection();

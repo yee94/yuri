@@ -705,7 +705,7 @@ export function bindGlobalSpeechSurface(input: {
     return !!active && active.scopeKey === input.scopeKey();
   });
 
-  const state = computed<SpeechState>(() => {
+  const state = computed((): SpeechState => {
     const g = global.state();
     const s = input.current() ? (ownsPlayback() ? g.settings ?? publicSettings() : publicSettings()) : undefined;
     if (ownsPlayback()) {

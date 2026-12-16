@@ -213,7 +213,7 @@ export function createPullToRefresh(onRefresh: () => Promise<unknown> | void, op
 
 /** Preserves ToastMessage identity when kind/title/description are unchanged so toasts do not re-trigger. */
 export function createToastSignal(read: () => ToastMessage | null): Accessor<ToastMessage | null> {
-  return computed<ToastMessage | null>(prev => {
+  return computed((prev: ToastMessage | null | undefined): ToastMessage | null => {
     const next = read();
     return next && prev && next.kind === prev.kind && next.title === prev.title && next.description === prev.description ? prev : next;
   });

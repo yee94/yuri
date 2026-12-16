@@ -1423,7 +1423,7 @@ export function DesktopChat(props: DesktopChatProps) {
       ? buildDesktopPromptNavigatorModel(windowedMessages(), coldOpeningRows(), remote ? undefined : app.sessions())
       : EMPTY_PROMPT_NAVIGATOR_MODEL,
   );
-  const visiblePromptTurnIds = computed<ReadonlySet<string>>(previous => {
+  const visiblePromptTurnIds = computed((previous: ReadonlySet<string> | undefined): ReadonlySet<string> => {
     const model = promptNavigatorModel();
     const rowKeys = visibleRowKeys();
     if (model.entries.length === 0 || rowKeys.size === 0) {

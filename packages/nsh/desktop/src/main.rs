@@ -204,7 +204,12 @@ fn main() -> ExitCode {
             Some((bundle, bundle_dir.join("assets"), false))
         } else {
             let support_dir = nsh_engine::support_dir();
-            let launch = nsh_engine::updates::launch(bundle, &bundle_dir, support_dir.as_deref());
+            let launch = nsh_engine::updates::launch(
+                bundle,
+                &bundle_dir,
+                support_dir.as_deref(),
+                &platform::host_profile(),
+            );
             if launch.bundle.trial.is_some() {
                 update_trial_dir = support_dir
                     .as_ref()

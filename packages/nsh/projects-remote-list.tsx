@@ -642,7 +642,7 @@ export function RemoteProjectCard(props: {
             indexedCheckout: co ? { path: co.path, linked: co.linked, branch: co.branch || null } : undefined,
           });
         });
-        const actions = computed<TaskRailAction[]>(() => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
+        const actions = computed((): TaskRailAction[] => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
           { id: 'read', icon: hasUnread() ? 'mail-open' : 'mail', label: hasUnread() ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread', disabled: ui.pending(), fullSwipe: false },
           { id: 'pin', icon: pinned().has(row().id) ? 'unpin' : 'pushpin', label: pinned().has(row().id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: ui.pending() },
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },

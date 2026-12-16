@@ -180,7 +180,7 @@ export function NativeMessageText(props: TextViewProps & {
 }) {
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
-  const options = computed<NonNullable<TextViewProps['options']>>(previous => {
+  const options = computed((previous: NonNullable<TextViewProps['options']> | undefined): NonNullable<TextViewProps['options']> => {
     const incoming = props.options;
     if (!incoming) return defaultMarkdownOptions;
     const cached = mergedOptionsCache.get(incoming);
