@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +53,13 @@ async function resolveDesktopNshBin() {
 const nshBin = await resolveDesktopNshBin();
 const exeName = process.platform === 'win32' ? 'yuri-nsh-desktop.exe' : 'yuri-nsh-desktop';
 const hostBin = path.join(packageRoot, 'desktop', 'target', 'debug', exeName);
+
+if (process.platform === 'darwin') {
+  // app_icon.rs looks for ../Resources/icon.icns relative to the host executable.
+  const resources = path.resolve(path.dirname(hostBin), '..', 'Resources');
+  mkdirSync(resources, { recursive: true });
+  copyFileSync(new URL('./macos-app.icns', import.meta.url), path.join(resources, 'icon.icns'));
+}
 
 const devServer = spawn(nshBin, ['dev', 'App.tsx', '--server-only', '--release', '--host', '127.0.0.1', '--port', port], {
   cwd: packageRoot,
