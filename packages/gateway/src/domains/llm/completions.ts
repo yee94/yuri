@@ -353,15 +353,20 @@ export async function runChatCompletion({
           : 'LLM attachment generation is unavailable',
       );
     }
+    const providerFailure = error?.type === 'generation_failed' && isRecord(error.data) ? error.data : null;
+    const failureReason = typeof providerFailure?.reason === 'string' ? providerFailure.reason.trim() : '';
+    const failureStatus = Number.isInteger(providerFailure?.status) ? `HTTP ${providerFailure.status}` : '';
+    const failureSuffix = [failureReason, failureStatus].filter(Boolean).join(', ');
+    const baseMessage = typeof error?.message === 'string' && error.message.trim()
+      ? error.message
+      : 'OpenCode generate failed';
     const failure = new LlmError(
       'upstream_error',
       502,
-      typeof error?.message === 'string' && error.message.trim()
-        ? error.message
-        : 'OpenCode generate failed',
+      failureSuffix && !baseMessage.includes(failureSuffix) ? `${baseMessage} (${failureSuffix})` : baseMessage,
     );
-    if (error?.type === 'generation_failed' && isRecord(error.data)) {
-      failure.providerFailure = error.data;
+    if (providerFailure) {
+      failure.providerFailure = providerFailure;
     }
     if (typeof error?.type === 'string' && error.type.trim()) {
       failure.bridgeErrorType = error.type.trim();
