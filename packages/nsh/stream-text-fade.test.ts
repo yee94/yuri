@@ -492,7 +492,7 @@ describe('NativeMessageText streaming fade integration', () => {
       if (id === './message-references') {
         return { decorateNativeMessageDocument: (d: unknown) => d, nativeReferenceLabel: () => '', nativeReferenceNode: 'ref' };
       }
-      if (id === './message-mermaid') return { NativeMessageMermaid: 'Mermaid' };
+      if (id === './message-code-blocks') return { defaultBlocks: [], assistantBlocks: [], renderMessageBlock: () => undefined };
       if (id === './i18n') return { t: (k: string) => k };
       if (id === './speech-document') return { indexSpeechDocument: () => () => undefined, speechAnchor: 'anchor' };
       throw new Error(`Unexpected dependency in message-text.tsx: ${id}`);
@@ -567,7 +567,7 @@ describe('NativeMessageText streaming fade integration', () => {
         if (id === './appearance') return { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({ fontSize: 14, lineHeight: 22 }) };
         if (id === './composer-inline-chips') return { referenceChipColors: () => ({ skill: '#000', primary: '#000' }) };
         if (id === './message-references') return { decorateNativeMessageDocument: (d: unknown) => d, nativeReferenceLabel: () => '', nativeReferenceNode: 'ref' };
-        if (id === './message-mermaid') return { NativeMessageMermaid: 'Mermaid' };
+        if (id === './message-code-blocks') return { defaultBlocks: [], assistantBlocks: [], renderMessageBlock: () => undefined };
         if (id === './i18n') return { t: (k: string) => k };
         if (id === './speech-document') return { indexSpeechDocument: () => () => undefined, speechAnchor: 'anchor' };
         throw new Error(`Unexpected dependency: ${id}`);

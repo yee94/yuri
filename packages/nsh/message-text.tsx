@@ -11,7 +11,7 @@ import * as appearanceModule from './appearance';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
 import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode } from './message-references';
-import { NativeMessageMermaid } from './message-mermaid';
+import { assistantBlocks, defaultBlocks, renderMessageBlock } from './message-code-blocks';
 import { t } from './i18n';
 import { indexSpeechDocument, speechAnchor } from './speech-document';
 import type { SpeechPassage } from './speech-core';
@@ -34,8 +34,6 @@ import {
   type StreamFadeSyncMode,
 } from './stream-text-fade';
 
-const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
-const mermaidExtensions = [mermaidExtension];
 const defaultMarkdownOptions: NonNullable<TextViewProps['options']> = { math: true };
 const mergedOptionsCache = new WeakMap<object, NonNullable<TextViewProps['options']>>();
 const themeColors = () => {
@@ -173,6 +171,7 @@ function extractStyleColor(style: unknown): string | undefined {
 
 /** Keeps the cheap native Markdown path when there are no reference decorations or active stream fades. */
 export function NativeMessageText(props: TextViewProps & {
+  assistantBlocks?: boolean;
   referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void;
   current?: () => boolean; speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void;
@@ -190,15 +189,16 @@ export function NativeMessageText(props: TextViewProps & {
     mergedOptionsCache.set(incoming, next);
     return next;
   });
-  let prevExtensions: { incoming: TextViewProps['extensions']; result: MarkdownExtension[] } | undefined;
+  let prevExtensions: { builtins: MarkdownExtension[]; incoming: MarkdownExtension[]; result: MarkdownExtension[] } | undefined;
   const extensions = computed(() => {
+    const builtins = props.assistantBlocks ? assistantBlocks : defaultBlocks;
     const incoming = props.extensions;
-    if (!incoming) return mermaidExtensions;
-    if (prevExtensions && (prevExtensions.incoming === incoming || (prevExtensions.incoming && prevExtensions.incoming.length === incoming.length && prevExtensions.incoming.every((ext, i) => ext === incoming[i])))) {
+    if (!incoming) return builtins;
+    if (prevExtensions?.builtins === builtins && prevExtensions.incoming.length === incoming.length && prevExtensions.incoming.every((ext, i) => ext === incoming[i])) {
       return prevExtensions.result;
     }
-    const result = [...incoming, mermaidExtension];
-    prevExtensions = { incoming, result };
+    const result = [...incoming, ...builtins];
+    prevExtensions = { builtins, incoming, result };
     return result;
   });
   const referenceDocument = computed(() => {
@@ -380,8 +380,7 @@ export function NativeMessageText(props: TextViewProps & {
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => node.name === speechAnchor ? <SpeechAnchor passage={passage()} follow={props.speechFollow} />
       : node.name === nativeReferenceNode ? <NativeMessageReference decoration={node.data as MessageReferenceDecoration} rawText={node.text} textMetrics={referenceTextMetrics()} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
-      : node.name === mermaidExtension.name ? <NativeMessageMermaid source={node.text ?? ''} meta={node.attributes?.meta} current={props.current} styles={props.styles} />
-      : props.renderCustom?.(node)} />;
+      : renderMessageBlock(node, props) ?? props.renderCustom?.(node)} />;
 }
 
 export function nativeQuoteBorderColor(): string {
