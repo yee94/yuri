@@ -1078,12 +1078,24 @@ async function main() {
   process.stdin.on('close', () => { void shutdown(); });
 }
 
+function comparableEntryPath(value) {
+  // Windows canonicalized paths carry a verbatim prefix (`\\?\F:\...`); Node 26 keeps
+  // it in argv while `__filename` is plain, so strip it before comparing.
+  const resolved = path.resolve(value);
+  const plain = resolved.startsWith('\\\\?\\UNC\\')
+    ? `\\\\${resolved.slice(8)}`
+    : resolved.startsWith('\\\\?\\')
+      ? resolved.slice(4)
+      : resolved;
+  return process.platform === 'win32' ? plain.toLowerCase() : plain;
+}
+
 function isMainEntry() {
   if (!process.argv[1]) return false;
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+    return comparableEntryPath(fs.realpathSync(process.argv[1])) === comparableEntryPath(fs.realpathSync(__filename));
   } catch {
-    return path.resolve(process.argv[1]) === __filename;
+    return comparableEntryPath(process.argv[1]) === comparableEntryPath(__filename);
   }
 }
 
