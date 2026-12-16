@@ -633,6 +633,30 @@ describe('bridge plugin', () => {
       }));
     });
 
+    it('normalizes a 2.5.1 object usage.cost before decoding the host API stream', async () => {
+      const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
+      const events = [
+        { type: 'text-end', id: 'text', text: 'host 2.5.1' },
+        { type: 'finish', reason: 'stop', usage: { inputTokens: 12, outputTokens: 3, cacheReadInputTokens: 4, cost: { usd: 0.0025, source: 'provider' } } },
+      ];
+      const record = {
+        name: 'fixture', kind: 'language', baseURL: 'https://fixture.example/v1', path: '/chat/completions',
+        protocol: {
+          id: 'openai-compatible',
+          body: { schema: Schema.Unknown, from: vi.fn(() => Effect.succeed({ fixture: true })) },
+          stream: { event: Schema.Number, initial: () => 0, step: (state, frame) => Effect.succeed([state + 1, [events[frame]]]) },
+        },
+        transport: {
+          id: 'fixture', prepare: vi.fn(args => Effect.succeed(args)),
+          execute: () => Effect.succeed({ frames: Stream.fromIterable(events.keys()) }),
+        },
+      };
+      const view = { name: record.name, kind: record.kind, baseURL: record.baseURL, with() {}, [Symbol('opencode.ai.api')]: record };
+      resolve.mockImplementation(ref => Effect.succeed({ ref, model: { id: 'fixture', provider: 'fixture', api: view, auth: { type: 'none' } } }));
+      trigger.mockImplementation((_domain, _name, event) => Effect.succeed(event));
+      expect(await run(input)).toMatchObject({ text: 'host 2.5.1', finishReason: 'stop', usage: { inputTokens: 12, outputTokens: 3, cacheReadInputTokens: 4 } });
+    });
+
     it.each(['model', 'api'])('rejects context injection in 2.4.5 %s options', async (owner) => {
       const { input, resolve, trigger, run } = await fixture({ role: 'assistant', content: 'unused' });
       const options = { http: { body: { instructions: 'foreign context' } } };
@@ -1016,6 +1040,21 @@ describe('completions', () => {
       };
       await expect(runChatCompletion(input)).rejects.toMatchObject({ code: 'upstream_error' });
       await expect(runChatCompletion({ ...input, validateToolCalls: false })).resolves.toMatchObject({ completion: { choices: [{ message: { tool_calls: [{ id: 'bad' }] } }] } });
+    });
+    it('includes allowlisted provider failure category and status in the error message', async () => {
+      const error = Object.assign(new Error('LLM provider generation failed'), {
+        type: 'generation_failed',
+        data: { reason: 'Authentication', status: 403 },
+      });
+      await expect(runChatCompletion({
+        body: { model: 'p/m', messages: [{ role: 'user', content: 'hi' }] },
+        loadCatalog: async () => ({ models: [{ providerID: 'p', modelID: 'm' }] }),
+        generateText: async () => { throw error; },
+      })).rejects.toMatchObject({
+        code: 'upstream_error',
+        message: 'LLM provider generation failed (Authentication, HTTP 403)',
+        providerFailure: { reason: 'Authentication', status: 403 },
+      });
     });
     it.each([{}, [{ id: 1, function: { name: 'read', arguments: '{}' } }]])('rejects malformed native tool calls before inference: %j', async (tool_calls) => {
       const generateText = vi.fn();

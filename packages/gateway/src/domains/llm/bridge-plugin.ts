@@ -41,9 +41,18 @@ const flatRequest = (request: any, model: any) => {
   const { headers, timeout, headerTimeout, chunkTimeout, ...wire } = http ?? {};
   return { ...rest, ...generation, model, headers, http: wire, timeout: { total: timeout, headers: headerTimeout, chunk: chunkTimeout } };
 };
+// OpenCode 2.5.1 reports usage.cost as { usd, source }; the bundled SDK schema only accepts a numeric cost.
+const bundledUsage = (usage: any): any => {
+  const cost = usage?.cost;
+  if (typeof cost === 'number' || cost === undefined) return Usage.from(usage);
+  const normalized = { ...usage };
+  const usd = typeof cost?.usd === 'number' && Number.isFinite(cost.usd) ? cost.usd : undefined;
+  if (usd === undefined) delete normalized.cost; else normalized.cost = usd;
+  return Usage.from(normalized);
+};
 // OpenCode 2.4.4 flattened finish reasons; the bundled SDK folds only the nested shape.
 const bundledEvent = (event: any) => {
-  if (event.usage && !(event.usage instanceof Usage)) event = { ...event, usage: Usage.from(event.usage) };
+  if (event.usage && !(event.usage instanceof Usage)) event = { ...event, usage: bundledUsage(event.usage) };
   if ((event.type !== 'finish' && event.type !== 'step-finish') || typeof event.reason !== 'string') return event;
   const { reason, raw, detail, ...rest } = event;
   return { ...rest, reason: { normalized: reason, raw, explanation: detail } };
