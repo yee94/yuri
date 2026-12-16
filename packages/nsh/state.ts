@@ -15,7 +15,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft, inboxRequeueBody, planInboxReorder } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -2391,7 +2391,7 @@ export function createChat(target: ChatTarget, dependencies: {
         const uploadedName = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : (file.name ?? original.name);
         const uploadedMime = typeof uploaded.mime === 'string' && uploaded.mime ? uploaded.mime : original.mime;
         const uploadedSize = typeof uploaded.size === 'number' ? uploaded.size : undefined;
-        const referenceOnly = isOversizedImageAttachment({ uri: uploaded.uri, name: uploadedName, mime: uploadedMime, size: uploadedSize });
+        const referenceOnly = isOversizedHostFileReference({ uri: uploaded.uri, name: uploadedName, mime: uploadedMime, size: uploadedSize });
         files[index] = {
           uri: uploaded.uri,
           name: uploadedName,

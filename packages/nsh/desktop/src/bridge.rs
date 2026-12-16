@@ -574,6 +574,111 @@ pub(crate) async fn relay_host_request(
     Ok(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
 }
 
+/// Streaming prompt attachment upload cap for Direct / SSH / Local Hub connections (2 GiB).
+const PROMPT_ATTACHMENT_UPLOAD_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+/// Buffered prompt attachment upload cap for E2EE Relay connections (100 MiB).
+const RELAY_ATTACHMENT_UPLOAD_LIMIT: u64 = 100 * 1024 * 1024;
+
+fn hash_file_streaming(
+    path: &std::path::Path,
+    max_bytes: u64,
+) -> Result<(u64, String), (&'static str, String)> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| ("attachment_read_failed", format!("metadata:{:?}", e.kind())))?;
+    if meta.len() == 0 {
+        return Err(("attachment_empty", "empty_file".to_owned()));
+    }
+    if meta.len() > max_bytes {
+        return Err(("attachment_too_large", format!("size:{}", meta.len())));
+    }
+    let mut file = std::fs::File::open(path)
+        .map_err(|e| ("attachment_read_failed", format!("open:{:?}", e.kind())))?;
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| ("attachment_read_failed", format!("read:{:?}", e.kind())))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err(("attachment_too_large", format!("size:{total}")));
+        }
+        ctx.update(&buf[..n]);
+    }
+    if total == 0 {
+        return Err(("attachment_empty", "empty_file".to_owned()));
+    }
+    let digest = ctx.finish();
+    let mut hex = String::with_capacity(64);
+    for byte in digest.as_ref() {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok((total, hex))
+}
+
+async fn perform_http_put_file(
+    connection: &SavedConnection,
+    path: &str,
+    file_path: std::path::PathBuf,
+    content_length: u64,
+    extra_headers: HashMap<String, String>,
+) -> Result<(u16, String, Vec<u8>), String> {
+    if !path.starts_with('/') || path.starts_with("//") {
+        return Err("invalid_path".to_owned());
+    }
+    let mut headers = extra_headers;
+    headers
+        .entry("accept".into())
+        .or_insert_with(|| "application/json".into());
+    headers.insert("content-length".into(), content_length.to_string());
+    if !connection.token.is_empty() {
+        headers.insert(
+            "authorization".into(),
+            format!("Bearer {}", connection.token),
+        );
+    }
+    let full_url = format!("{}{}", connection.url.trim_end_matches('/'), path);
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(&file_path)
+            .map_err(|e| format!("open_file: {e}"))?;
+        let reader = std::io::Read::take(file, content_length);
+        let agent = shared_http_agent();
+        let mut req = agent
+            .put(&full_url)
+            .config()
+            .timeout_global(None)
+            .timeout_recv_response(Some(Duration::from_secs(300)))
+            .build();
+        for (k, v) in &headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let mut resp = req
+            .send(ureq::SendBody::from_owned_reader(reader))
+            .map_err(|e| format!("http_error: {e}"))?;
+        let status = resp.status().as_u16();
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let mut bytes = Vec::new();
+        let _ = resp
+            .body_mut()
+            .as_reader()
+            .take(1024 * 1024)
+            .read_to_end(&mut bytes);
+        Ok((status, ct, bytes))
+    })
+    .await
+    .map_err(|e| format!("join_error: {e}"))?
+}
+
 async fn perform_http_bytes(
     connection: &SavedConnection,
     tunnel: Option<RelayTunnel>,
@@ -902,11 +1007,21 @@ fn collect_pasted_attachments_classified(
         .get("imageOnlyUris")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let classify_uris = args
+        .get("classifyUris")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let uri_max_bytes = args
         .get("imageMaxBytes")
         .and_then(Value::as_u64)
         .filter(|&v| v > 0)
         .map(|v| v.min(RESOURCE_BINARY_LIMIT as u64))
+        .unwrap_or(RESOURCE_BINARY_LIMIT as u64);
+    let file_uri_max_bytes = args
+        .get("fileMaxBytes")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| v.min(PROMPT_ATTACHMENT_UPLOAD_LIMIT))
         .unwrap_or(RESOURCE_BINARY_LIMIT as u64);
 
     let mut staged = Vec::new();
@@ -1023,6 +1138,15 @@ fn collect_pasted_attachments_classified(
             });
             continue;
         }
+        if path.is_dir() {
+            if classify_uris {
+                fallback_paths.push(FallbackPastedPath {
+                    path: path.to_string_lossy().into_owned(),
+                    is_directory: true,
+                });
+            }
+            continue;
+        }
         if staged.len() >= MAX_ATTACHMENT_BATCH {
             break;
         }
@@ -1031,7 +1155,11 @@ fn collect_pasted_attachments_classified(
                 Ok(m) => m,
                 Err(_) => continue,
             };
-            if meta.len() == 0 || meta.len() > RESOURCE_BINARY_LIMIT as u64 {
+            if meta.len() == 0 {
+                cleanup_all(&staged);
+                return Err("attachment_empty");
+            }
+            if meta.len() > file_uri_max_bytes {
                 cleanup_all(&staged);
                 return Err("attachment_too_large");
             }
@@ -2575,24 +2703,73 @@ pub fn register(
                         .and_then(|v| v.get("hostId"))
                         .and_then(Value::as_str)
                         .map(str::to_owned);
-                    let (bytes, name, mime) = match tokio::task::spawn_blocking(move || {
+                    let is_relay = tunnel.is_some();
+                    let max_upload_bytes = if is_relay {
+                        RELAY_ATTACHMENT_UPLOAD_LIMIT
+                    } else {
+                        PROMPT_ATTACHMENT_UPLOAD_LIMIT
+                    };
+                    let needs_heic_transcode = is_heic_image(&raw_mime, &raw_name);
+                    enum PreparedUpload {
+                        StreamFile {
+                            path: std::path::PathBuf,
+                            size: u64,
+                            digest: String,
+                            name: String,
+                            mime: String,
+                        },
+                        Bytes {
+                            bytes: Vec<u8>,
+                            size: u64,
+                            digest: String,
+                            name: String,
+                            mime: String,
+                        },
+                    }
+                    let prepared = match tokio::task::spawn_blocking(move || {
+                        if !is_relay && !needs_heic_transcode {
+                            let (size, digest) = hash_file_streaming(&read_path, max_upload_bytes)?;
+                            return Ok(PreparedUpload::StreamFile {
+                                path: read_path,
+                                size,
+                                digest,
+                                name: raw_name,
+                                mime: raw_mime,
+                            });
+                        }
                         let meta = std::fs::metadata(&read_path).map_err(|e| {
                             ("attachment_read_failed", format!("metadata:{:?}", e.kind()))
                         })?;
                         if meta.len() == 0 {
                             return Err(("attachment_empty", "empty_file".to_owned()));
                         }
-                        if meta.len() > RESOURCE_BINARY_LIMIT as u64 {
+                        if meta.len() > max_upload_bytes {
                             return Err(("attachment_too_large", format!("size:{}", meta.len())));
                         }
                         let raw_bytes = std::fs::read(&read_path).map_err(|e| {
                             ("attachment_read_failed", format!("read:{:?}", e.kind()))
                         })?;
-                        Ok(transcode_heic_to_jpeg_if_needed(&read_path, raw_bytes, raw_name, raw_mime))
+                        let (bytes, name, mime) =
+                            transcode_heic_to_jpeg_if_needed(&read_path, raw_bytes, raw_name, raw_mime);
+                        if bytes.is_empty() {
+                            return Err(("attachment_empty", "empty_after_transcode".to_owned()));
+                        }
+                        if (bytes.len() as u64) > max_upload_bytes {
+                            return Err(("attachment_too_large", format!("size:{}", bytes.len())));
+                        }
+                        let size = bytes.len() as u64;
+                        let digest = sha256_hex(&bytes);
+                        Ok(PreparedUpload::Bytes {
+                            bytes,
+                            size,
+                            digest,
+                            name,
+                            mime,
+                        })
                     })
                     .await
                     {
-                        Ok(Ok(tuple)) => tuple,
+                        Ok(Ok(prepared)) => prepared,
                         Ok(Err((code, detail))) => {
                             eprintln!(
                                 "[attachments] uploadStagedAttachment local read failed: code={code} detail={detail} remote={} host_id={}",
@@ -2617,27 +2794,12 @@ pub fn register(
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .unwrap_or_else(random_uuid);
-                    if bytes.is_empty() {
-                        eprintln!(
-                            "[attachments] uploadStagedAttachment empty bytes after transcode: remote={} host_id={}",
-                            remote_target.is_some(),
-                            remote_host_id.as_deref().unwrap_or(&conn.id),
-                        );
-                        call.reject("attachment_empty");
-                        return;
-                    }
-                    if bytes.len() > RESOURCE_BINARY_LIMIT {
-                        eprintln!(
-                            "[attachments] uploadStagedAttachment too large after transcode: size={} remote={} host_id={}",
-                            bytes.len(),
-                            remote_target.is_some(),
-                            remote_host_id.as_deref().unwrap_or(&conn.id),
-                        );
-                        call.reject("attachment_too_large");
-                        return;
-                    }
-                    let size = bytes.len();
-                    let digest = sha256_hex(&bytes);
+                    let (size, digest, name, mime) = match &prepared {
+                        PreparedUpload::StreamFile { size, digest, name, mime, .. }
+                        | PreparedUpload::Bytes { size, digest, name, mime, .. } => {
+                            (*size, digest.clone(), name.clone(), mime.clone())
+                        }
+                    };
                     let mut extra = HashMap::new();
                     let upload_path = if let Some(remote_target) = remote_target {
                         let (prefix, remote_headers) = match remote_headers_and_prefix(remote_target) {
@@ -2661,23 +2823,31 @@ pub fn register(
                     extra.insert("x-yuri-content-length".into(), size.to_string());
                     extra.insert("x-yuri-sha256".into(), digest.clone());
                     extra.insert("x-yuri-filename".into(), encode_uri_component(&name));
-                    match perform_http_bytes(
-                        &conn,
-                        tunnel,
-                        &upload_path,
-                        "PUT",
-                        Some(bytes),
-                        extra,
-                        120,
-                    )
-                    .await
+                    let upload_result = match prepared {
+                        PreparedUpload::StreamFile { path, size, .. } => {
+                            perform_http_put_file(&conn, &upload_path, path, size, extra).await
+                        }
+                        PreparedUpload::Bytes { bytes, .. } => {
+                            perform_http_bytes(
+                                &conn,
+                                tunnel,
+                                &upload_path,
+                                "PUT",
+                                Some(bytes),
+                                extra,
+                                300,
+                            )
+                            .await
+                        }
+                    };
+                    match upload_result
                     {
                         Ok((status, ct, resp_bytes)) if (200..300).contains(&status) => {
                             let decoded = decode_response_body(&ct, &resp_bytes);
                             let ok = decoded.get("success").and_then(Value::as_bool) == Some(true);
                             let host_path = decoded.get("path").and_then(Value::as_str).unwrap_or("");
                             let resp_sha = decoded.get("sha256").and_then(Value::as_str).unwrap_or("");
-                            let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let resp_size = decoded.get("size").and_then(Value::as_u64).unwrap_or(0);
                             if !ok || resp_sha != digest || resp_size != size {
                                 eprintln!(
                                     "[attachments] uploadStagedAttachment verification failed: status={status} ok={ok} sha_match={} size_match={} remote={} host_id={}",
@@ -5491,5 +5661,126 @@ mod tests {
             }
         }));
         assert!(sanitized.is_empty());
+    }
+
+    #[test]
+    fn stages_remote_non_image_file_uris_up_to_file_max_bytes_and_classifies_directories() {
+        let dir = std::env::temp_dir().join(format!("yuri-remote-paste-{}", std::process::id()));
+        let sub_dir = dir.join("folder");
+        let _ = std::fs::create_dir_all(&sub_dir);
+        let zip_path = dir.join("archive.zip");
+        std::fs::write(&zip_path, b"PK\x03\x04hello-zip").expect("write zip");
+
+        let to_url = |p: &std::path::Path| url::Url::from_file_path(p).expect("file url").to_string();
+        let collected = collect_pasted_attachments_classified(&json!({
+            "files": [],
+            "uris": [to_url(&zip_path), to_url(&sub_dir)],
+            "imageOnlyUris": false,
+            "classifyUris": true,
+            "fileMaxBytes": super::PROMPT_ATTACHMENT_UPLOAD_LIMIT,
+        }))
+        .expect("stage remote zip");
+
+        assert_eq!(collected.staged.len(), 1);
+        assert_eq!(collected.staged[0].path, zip_path);
+        assert_eq!(collected.fallback_paths.len(), 1);
+        assert!(collected.fallback_paths[0].is_directory);
+
+        let too_large = collect_pasted_attachments_classified(&json!({
+            "files": [],
+            "uris": [to_url(&zip_path)],
+            "imageOnlyUris": false,
+            "classifyUris": true,
+            "fileMaxBytes": 4,
+        }));
+        assert!(matches!(too_large, Err("attachment_too_large")));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn streams_file_hash_and_http_put_with_exact_content_length() {
+        use std::io::{Read, Write};
+        let dir = std::env::temp_dir().join(format!("yuri-stream-put-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join("payload.zip");
+        let payload = vec![0x5a_u8; 200 * 1024 + 13];
+        std::fs::write(&file_path, &payload).expect("write payload");
+
+        let (size, digest) =
+            super::hash_file_streaming(&file_path, super::PROMPT_ATTACHMENT_UPLOAD_LIMIT)
+                .expect("stream hash");
+        assert_eq!(size, payload.len() as u64);
+        assert_eq!(digest, crate::resources::sha256_hex(&payload));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let expected_len = payload.len();
+        let expected_digest = digest.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            let header_end = loop {
+                let n = stream.read(&mut buf).expect("read head");
+                assert!(n > 0);
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos + 4;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+            assert!(head.contains(&format!("content-length: {expected_len}\r\n")));
+            assert!(head.contains(&format!("x-yuri-sha256: {expected_digest}\r\n")));
+            let mut body = raw[header_end..].to_vec();
+            while body.len() < expected_len {
+                let n = stream.read(&mut buf).expect("read body");
+                assert!(n > 0);
+                body.extend_from_slice(&buf[..n]);
+            }
+            assert_eq!(body.len(), expected_len);
+            let resp_body = format!(
+                r#"{{"success":true,"path":"/tmp/yuri-prompt-attachments/{expected_digest}.zip","size":{expected_len},"sha256":"{expected_digest}"}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp_body.len(),
+                resp_body
+            );
+            stream.write_all(resp.as_bytes()).expect("write resp");
+        });
+
+        let conn = crate::store::SavedConnection {
+            id: "ssh:box".to_owned(),
+            label: "Box".to_owned(),
+            url: format!("http://{addr}"),
+            token: String::new(),
+            last_used_at: 0.0,
+            relay: None,
+            ssh_host_id: Some("box".to_owned()),
+            editor_version: None,
+            authorization_id: None,
+            transport_id: None,
+        };
+        let mut extra = std::collections::HashMap::new();
+        extra.insert("content-type".to_owned(), "application/zip".to_owned());
+        extra.insert("x-yuri-sha256".to_owned(), digest.clone());
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+        let (status, _ct, resp_bytes) = rt
+            .block_on(super::perform_http_put_file(
+                &conn,
+                "/api/fs/prompt-attachments/att-1?storage=temporary",
+                file_path.clone(),
+                size,
+                extra,
+            ))
+            .expect("put file");
+        server.join().expect("server join");
+        assert_eq!(status, 200);
+        let decoded: serde_json::Value = serde_json::from_slice(&resp_bytes).expect("json");
+        assert_eq!(decoded["size"].as_u64(), Some(size));
+        assert_eq!(decoded["sha256"].as_str(), Some(digest.as_str()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -364,6 +364,73 @@ describe('workspace read boundary', () => {
     }
   });
 
+  it('streams temporary prompt attachments, preserves safe filename extension, cleans up temp files on mismatch, and enforces 2 GiB cap', async () => {
+    const payload = Buffer.from('PK\x03\x04remote-zip-content');
+    const sha256 = nodeCrypto.createHash('sha256').update(payload).digest('hex');
+    const uploaded = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-zip-1?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-mime': 'application/zip',
+            'x-yuri-content-length': String(payload.length),
+            'x-yuri-sha256': sha256,
+            'x-yuri-filename': encodeURIComponent('归档 7.zip'),
+          },
+          body: payload,
+        }),
+      ),
+    );
+    expect(uploaded.status).toBe(200);
+    const body = (await uploaded.json()) as { success: boolean; path: string; size: number; sha256: string };
+    expect(body.success).toBe(true);
+    expect(body.path.endsWith('.zip')).toBe(true);
+    expect(body.size).toBe(payload.length);
+    expect(body.sha256).toBe(sha256);
+    try {
+      expect(fs.readFileSync(body.path)).toEqual(payload);
+    } finally {
+      fs.rmSync(body.path, { force: true });
+    }
+
+    const tempRoot = path.join(os.tmpdir(), 'yuri-prompt-attachments');
+    const beforeTmp = new Set(fs.existsSync(tempRoot) ? fs.readdirSync(tempRoot).filter((f) => f.endsWith('.tmp')) : []);
+    const badHash = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-zip-bad?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-content-length': String(payload.length),
+            'x-yuri-sha256': '0'.repeat(64),
+            'x-yuri-filename': 'bad.zip',
+          },
+          body: payload,
+        }),
+      ),
+    );
+    expect(badHash.status).toBe(400);
+    const afterTmp = fs.existsSync(tempRoot) ? fs.readdirSync(tempRoot).filter((f) => f.endsWith('.tmp')) : [];
+    expect(afterTmp.filter((f) => !beforeTmp.has(f))).toEqual([]);
+
+    const overTwoGib = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-huge?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-content-length': String(2 * 1024 * 1024 * 1024 + 1),
+            'x-yuri-sha256': 'a'.repeat(64),
+          },
+          body: null,
+        }),
+      ),
+    );
+    expect(overTwoGib.status).toBe(413);
+    expect((await overTwoGib.json() as { code?: string }).code).toBe('attachment_too_large');
+  });
+
   it('allows reading temporary OpenCode output files via stat/read/raw while keeping serve restricted', async () => {
     const opencodeRoot = path.join(os.tmpdir(), 'opencode');
     fs.mkdirSync(opencodeRoot, { recursive: true });

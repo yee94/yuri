@@ -3635,6 +3635,7 @@ export function DesktopChat(props: DesktopChatProps) {
   function applyPastedPaths(
     entries: readonly PastedPathEntry[],
     selection?: PasteSelectionRange,
+    remoteTarget = false,
   ): PasteSelectionRange | undefined {
     const shellMode = !assistantSurface() && composer.isShellMode();
     const nextSel = insertPastedPaths({
@@ -3643,7 +3644,7 @@ export function DesktopChat(props: DesktopChatProps) {
       workspaceDirectory: props.target.directory,
       shellMode,
       insertReference:
-        !assistantSurface() && !shellMode
+        !remoteTarget && !assistantSurface() && !shellMode
           ? (candidate, start, end) => chat.insertReference(candidate, start, end)
           : undefined,
       getDraft: () => displayedDraft(),
@@ -3727,7 +3728,7 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     }
     if (plan.pathsToInsert.length > 0) {
-      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection) ?? targetSelection;
+      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection, remotePaste) ?? targetSelection;
     }
     if (!plan.hasFiles) {
       if (plan.hasTooLarge) {
@@ -3745,7 +3746,7 @@ export function DesktopChat(props: DesktopChatProps) {
         return;
       }
       if (result.fallbackPaths.length > 0) {
-        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection) ?? targetSelection;
+        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection, remotePaste) ?? targetSelection;
       }
       if (result.staged.length > 0) {
         const selection = assistantSurface()

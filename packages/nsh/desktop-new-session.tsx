@@ -1981,6 +1981,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   function applyPastedPaths(
     entries: readonly PastedPathEntry[],
     selection?: PasteSelectionRange,
+    remoteTarget = false,
   ): PasteSelectionRange | undefined {
     const shellMode = composer.isShellMode();
     const nextSel = insertPastedPaths({
@@ -1988,7 +1989,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       selection,
       workspaceDirectory: untracked(newSessionDraft.referenceScope).directory,
       shellMode,
-      insertReference: !shellMode
+      insertReference: !remoteTarget && !shellMode
         ? (candidate, start, end) => newSessionDraft.insertReference(candidate, start, end)
         : undefined,
       getDraft: () => untracked(newSessionDraft.text),
@@ -2056,7 +2057,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       newSessionDraft.setText(spliced.text);
     }
     if (plan.pathsToInsert.length > 0) {
-      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection) ?? targetSelection;
+      targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection, remotePaste) ?? targetSelection;
     }
     if (!plan.hasFiles) {
       if (plan.hasTooLarge) {
@@ -2072,7 +2073,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         return;
       }
       if (result.fallbackPaths.length > 0) {
-        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection) ?? targetSelection;
+        targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection, remotePaste) ?? targetSelection;
       }
       if (result.staged.length > 0) {
         const selection = clampPasteSelection(untracked(newSessionDraft.text), targetSelection);

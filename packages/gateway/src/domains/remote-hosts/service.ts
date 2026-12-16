@@ -8,6 +8,7 @@ import { body, fail, isRecord, json, required, route, text, type Body } from '..
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const OPERATION_TIMEOUT_MS = 5 * 60 * 1000;
+const ATTACHMENT_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 const MAX_CONTENT_LEASES = 8;
 const MAX_MODEL_FAVORITES = 64;
 const MAX_PENDING_WS_FRAMES = 256;
@@ -412,18 +413,27 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     if (fenced && generation && generation !== connection.scopeGeneration) throw unavailable('stale_host', 409);
 
     const headers = new Headers(ctx.headers);
-    for (const name of ['authorization', 'cookie', 'host', 'origin', 'referer', 'connection', 'content-length', 'accept-encoding', 'x-yuri-target-instance', 'x-yuri-target-scope-generation']) {
+    const isAttachmentUpload = method === 'PUT' && /^\/api\/fs\/prompt-attachments\/[^/]+$/.test(raw);
+    const streamUpload = isAttachmentUpload && !connection.transport.fetch && ctx.request.body != null;
+    for (const name of ['authorization', 'cookie', 'host', 'origin', 'referer', 'connection', ...(streamUpload ? [] : ['content-length']), 'accept-encoding', 'x-yuri-target-instance', 'x-yuri-target-scope-generation']) {
       headers.delete(name);
     }
     const query = new URLSearchParams(ctx.url.search);
     for (const key of ['yuri_url_token', 'yuri_client_token', 'oc_client_token']) query.delete(key);
     const read = method === 'GET' || method === 'HEAD';
+    const requestInit: RequestInit = read
+      ? { method, headers, signal: ctx.request.signal }
+      : streamUpload
+        ? ({ method, headers, signal: ctx.request.signal, body: ctx.request.body, duplex: 'half' } as RequestInit)
+        : { method, headers, signal: ctx.request.signal, body: await ctx.request.arrayBuffer() };
     const upstream = await dispatch(
       hostId,
       connection,
       `${raw}${query.size ? `?${query}` : ''}`,
-      { method, headers, signal: ctx.request.signal, ...(read ? {} : { body: await ctx.request.arrayBuffer() }) },
-      read && !/^\/api\/(fs|preview)\//.test(raw) ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS,
+      requestInit,
+      isAttachmentUpload
+        ? ATTACHMENT_UPLOAD_TIMEOUT_MS
+        : read && !/^\/api\/(fs|preview)\//.test(raw) ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS,
     );
     const result = new Headers(upstream.headers);
     for (const name of ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']) result.delete(name);

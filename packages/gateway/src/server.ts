@@ -6,6 +6,7 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { OpenCode } from '@opencode/client';
@@ -727,10 +728,16 @@ async function startBunListener(
     return wrapper;
   };
 
+  const MAX_PROMPT_ATTACHMENT_REQUEST_BODY_BYTES = 2 * 1024 * 1024 * 1024 + 1024 * 1024;
+  const isPromptAttachmentUploadRequest = (method: string, pathname: string): boolean =>
+    method.toUpperCase() === 'PUT' &&
+    /^(\/api\/hosts\/[^/]+)?\/api\/fs\/prompt-attachments\/[^/]+$/.test(pathname);
+
   const server = BunGlobal.serve({
     hostname: host,
     port,
     idleTimeout: 120,
+    maxRequestBodySize: MAX_PROMPT_ATTACHMENT_REQUEST_BODY_BYTES,
     async fetch(
       request: Request,
       srv: {
@@ -796,7 +803,12 @@ async function startBunListener(
         if (upgraded) return undefined as unknown as Response;
         return Response.json({ error: 'WebSocket upgrade failed' }, { status: 400 });
       }
-      if (isSessionGenerateRequest(request.method, url.pathname)) srv.timeout(request, 0);
+      if (
+        isSessionGenerateRequest(request.method, url.pathname) ||
+        isPromptAttachmentUploadRequest(request.method, url.pathname)
+      ) {
+        srv.timeout(request, 0);
+      }
       return Effect.runPromise(router.handle(request));
     },
     websocket: {
@@ -876,19 +888,32 @@ async function startNodeListener(
       const url = new URL(req.url || '/', origin);
       const headers = buildRequestHeaders(req.headers);
       const method = (req.method || 'GET').toUpperCase();
-      let body: Uint8Array | undefined;
-      if (method !== 'GET' && method !== 'HEAD') {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const streamUpload =
+        method === 'PUT' &&
+        /^(\/api\/hosts\/[^/]+)?\/api\/fs\/prompt-attachments\/[^/]+$/.test(url.pathname);
+      let request: Request;
+      if (streamUpload) {
+        request = new Request(url.toString(), {
+          method,
+          headers,
+          body: Readable.toWeb(req) as unknown as BodyInit,
+          duplex: 'half',
+        } as RequestInit);
+      } else {
+        let body: Uint8Array | undefined;
+        if (method !== 'GET' && method !== 'HEAD') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          if (chunks.length > 0) body = Buffer.concat(chunks);
         }
-        if (chunks.length > 0) body = Buffer.concat(chunks);
+        request = new Request(url.toString(), {
+          method,
+          headers,
+          body: body ? (body as unknown as BodyInit) : undefined,
+        });
       }
-      const request = new Request(url.toString(), {
-        method,
-        headers,
-        body: body ? (body as unknown as BodyInit) : undefined,
-      });
       if (req.socket?.remoteAddress) {
         peerIps.set(request, req.socket.remoteAddress);
       }

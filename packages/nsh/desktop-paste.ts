@@ -9,6 +9,8 @@ const MAX_PASTED_FILES = 10;
 /** Raster images up to 20 MiB auto-attach on paste; larger local files fall back to path references. */
 export const DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES = MAX_INLINE_IMAGE_BYTES;
 export const DESKTOP_PASTE_MAX_BYTES = 25 * 1024 * 1024;
+/** Remote session file URI staging/upload limit (2 GiB; streamed over HTTP/SSH without full-file buffering). */
+export const DESKTOP_REMOTE_FILE_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_NATIVE_REFERENCES = 64;
 
 export type PasteSelectionRange = { start: number; end: number };
@@ -21,6 +23,8 @@ export type DesktopPastePlan = {
   pathsToInsert: PastedPathEntry[];
   attachFiles: File[];
   candidateImageUris: string[];
+  candidateFileUris: string[];
+  remote: boolean;
 };
 export type StagedPasteResult = {
   staged: unknown[];
@@ -160,15 +164,30 @@ function appendUniquePathEntry(list: PastedPathEntry[], seen: Set<string>, entry
 }
 
 export type DesktopPasteOptions = {
-  /** When true, pasted non-image files that carry substantive clipboard bytes are attached for upload instead of downgraded to local paths. */
+  /** When true, pasted local files (bytes or file:// URIs) are staged for upload instead of downgraded to unreachable local paths. */
   remote?: boolean;
 };
 
+function isLoopbackHostUrl(rawUrl?: string): boolean {
+  if (!rawUrl) return false;
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 export function isRemoteDesktopPasteTarget(
-  connection: { transport?: string } | null | undefined,
+  connection: { id?: string; url?: string; transport?: string; sshHostId?: string } | null | undefined,
   remote?: unknown,
 ): boolean {
-  return Boolean(remote) || connection?.transport === 'ssh' || connection?.transport === 'relay';
+  if (Boolean(remote)) return true;
+  if (!connection) return false;
+  if (connection.transport === 'ssh' || connection.transport === 'relay' || Boolean(connection.sshHostId)) {
+    return true;
+  }
+  return Boolean(connection.id && connection.id !== 'local' && connection.url && !isLoopbackHostUrl(connection.url));
 }
 
 /**
@@ -180,10 +199,11 @@ export function isRemoteDesktopPasteTarget(
  * Local files copied from Finder / Explorer default to path references; only raster images
  * within `DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES` (20 MiB) auto-attach as image attachments,
  * and oversized local files fall back to path references instead of showing an error toast.
- * For remote targets, non-image files that already carry substantive clipboard bytes are attached
- * for upload; URI-only entries without bytes are never forced into disk uploads.
+ * For remote targets, local file URIs and clipboard file bytes are staged for upload (up to
+ * `DESKTOP_REMOTE_FILE_MAX_BYTES` for streamed file URIs) instead of inserting unreachable local paths.
  */
 export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOptions): DesktopPastePlan {
+  const remote = options?.remote === true;
   const rawText = event.text ?? '';
   const validUris = (event.uris ?? []).filter((uri): uri is string => typeof uri === 'string' && uri.trim().length > 0);
   const rawFiles = event.files ?? [];
@@ -197,6 +217,8 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
       pathsToInsert: [],
       attachFiles: [],
       candidateImageUris: [],
+      candidateFileUris: [],
+      remote,
     };
   }
 
@@ -221,8 +243,10 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     return undefined;
   };
 
-  // Oversized files that have a local file:// URI fall back to path references instead of erroring.
+  // Oversized files that have a local file:// URI fall back to path references on local targets;
+  // on remote targets, files within DESKTOP_REMOTE_FILE_MAX_BYTES stage from disk via their URI.
   const forcedPathUris = new Set<string>();
+  const attachedUris = new Set<string>();
   let hasUnmatchedTooLarge = false;
   for (const oversized of rawTooLarge) {
     const matchedUri = findMatchingUri(
@@ -231,7 +255,16 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
       oversized.type.trim().toLowerCase().startsWith('image/'),
     );
     if (matchedUri) {
-      forcedPathUris.add(matchedUri);
+      if (remote) {
+        const size = typeof oversized.size === 'number' && Number.isFinite(oversized.size) ? oversized.size : 0;
+        if (size > DESKTOP_REMOTE_FILE_MAX_BYTES) {
+          hasUnmatchedTooLarge = true;
+          attachedUris.add(matchedUri);
+        }
+        // Otherwise keep matchedUri eligible for streamed URI staging below.
+      } else {
+        forcedPathUris.add(matchedUri);
+      }
     } else {
       hasUnmatchedTooLarge = true;
     }
@@ -239,7 +272,6 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
 
   const attachFiles: File[] = [];
   const attachedFileNames = new Set<string>();
-  const attachedUris = new Set<string>();
   let hasAttachedRasterImageBytes = false;
 
   for (const file of rawFiles) {
@@ -254,12 +286,21 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
           hasAttachedRasterImageBytes = true;
           const base = normalizeNameKey(file.name);
           if (base) attachedFileNames.add(base);
-        } else if (matchedUri) {
+          if (remote && matchedUri) attachedUris.add(matchedUri);
+        } else if (matchedUri && !remote) {
           forcedPathUris.add(matchedUri);
         }
       } else if (matchedUri) {
-        // Local raster image exceeds the inline attachment threshold -> fall back to path.
-        forcedPathUris.add(matchedUri);
+        if (remote) {
+          if (size > DESKTOP_REMOTE_FILE_MAX_BYTES) {
+            hasUnmatchedTooLarge = true;
+            attachedUris.add(matchedUri);
+          }
+          // Otherwise let validUris stage the large image from disk via URI.
+        } else {
+          // Local raster image exceeds the inline attachment threshold -> fall back to path.
+          forcedPathUris.add(matchedUri);
+        }
       } else if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
         // Pure in-memory image (20-25 MiB) with no local path on disk; state.ts handles >20 MiB on send.
         if (attachFiles.length < MAX_PASTED_FILES) {
@@ -274,8 +315,9 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
       continue;
     }
 
-    // Remote targets cannot read local file paths; keep substantive clipboard bytes for upload.
-    if (options?.remote) {
+    // Remote targets cannot read local file paths; keep substantive clipboard bytes for upload,
+    // or stage oversized files that have a local file:// URI from disk up to DESKTOP_REMOTE_FILE_MAX_BYTES.
+    if (remote) {
       if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
         if (attachFiles.length < MAX_PASTED_FILES) {
           attachFiles.push(file);
@@ -284,6 +326,9 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
           if (matchedUri) attachedUris.add(matchedUri);
           continue;
         }
+      } else if (matchedUri && size > 0 && size <= DESKTOP_REMOTE_FILE_MAX_BYTES) {
+        // Stream from disk via URI instead of encoding >25 MiB through JS base64.
+        continue;
       } else {
         hasUnmatchedTooLarge = true;
         if (matchedUri) attachedUris.add(matchedUri);
@@ -312,6 +357,7 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
   const pathsToInsert: PastedPathEntry[] = [];
   const seenPaths = new Set<string>();
   const candidateImageUris: string[] = [];
+  const candidateFileUris: string[] = [];
 
   for (const uri of validUris) {
     if (attachedUris.has(uri)) {
@@ -320,7 +366,7 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     const base = basenameFromUri(uri);
     // Matches Electron ChatInput precedence: when clipboard already provides raster image bytes,
     // drop redundant accompanying image file URIs (e.g. Raycast/Windows CF_DIB + CF_HDROP)
-    // while keeping distinct non-image file URIs as path references.
+    // while keeping distinct non-image file URIs as path references (or remote uploads).
     if (
       hasAttachedRasterImageBytes &&
       !forcedPathUris.has(uri) &&
@@ -330,19 +376,22 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     }
 
     const entry = uriToPathEntry(uri);
+    const totalStaged = attachFiles.length + candidateImageUris.length + candidateFileUris.length;
     const eligibleForImageAttachment =
       !forcedPathUris.has(uri) &&
       !entry.isDirectory &&
       (isRasterImageUri(uri) || isTempClipboardBlobUri(uri));
 
-    if (eligibleForImageAttachment && attachFiles.length + candidateImageUris.length < MAX_PASTED_FILES) {
+    if (eligibleForImageAttachment && totalStaged < MAX_PASTED_FILES) {
       candidateImageUris.push(uri);
+    } else if (remote && !entry.isDirectory && !forcedPathUris.has(uri) && totalStaged < MAX_PASTED_FILES) {
+      candidateFileUris.push(uri);
     } else {
       appendUniquePathEntry(pathsToInsert, seenPaths, entry);
     }
   }
 
-  const hasFiles = attachFiles.length > 0 || candidateImageUris.length > 0;
+  const hasFiles = attachFiles.length > 0 || candidateImageUris.length > 0 || candidateFileUris.length > 0;
   const textToInsert =
     rawText && !shouldReplaceAccompanyingPasteText(rawText, event) ? rawText : '';
 
@@ -353,6 +402,8 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     pathsToInsert,
     attachFiles,
     candidateImageUris,
+    candidateFileUris,
+    remote,
   };
 }
 
@@ -596,8 +647,10 @@ function parseStageResult(raw: unknown, candidateImageUris: readonly string[], h
 }
 
 /**
- * Stages pasted images in the desktop host (or uploads contact attachments).
- * Oversized or non-image local URIs are returned as `fallbackPaths` instead of failing with `attachment_too_large`.
+ * Stages pasted images/files in the desktop host (or uploads contact attachments).
+ * On local targets, oversized or non-image local URIs are returned as `fallbackPaths` instead of
+ * failing with `attachment_too_large`. On remote targets, local file URIs stage up to
+ * `DESKTOP_REMOTE_FILE_MAX_BYTES` (2 GiB) for streamed upload.
  */
 export async function stagePastedAttachments(
   event: PasteEvent,
@@ -606,20 +659,31 @@ export async function stagePastedAttachments(
   planInput?: DesktopPastePlan,
 ): Promise<StagedPasteResult> {
   const plan = planInput ?? planDesktopPaste(event);
+  const remoteFileUris = !assistant && (plan.remote || (plan.candidateFileUris?.length ?? 0) > 0);
   const files = await encodePastedFiles(plan.attachFiles);
-  const uris = plan.candidateImageUris.slice(0, Math.max(0, MAX_PASTED_FILES - files.length));
+  const combinedUris = remoteFileUris
+    ? [...plan.candidateImageUris, ...(plan.candidateFileUris ?? [])]
+    : plan.candidateImageUris;
+  const uris = combinedUris.slice(0, Math.max(0, MAX_PASTED_FILES - files.length));
   if (files.length === 0 && uris.length === 0) {
     return { staged: [], fallbackPaths: [] };
   }
 
-  const basePayload = {
-    expectedHost,
-    imageOnlyUris: true,
-    imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
-    ...(assistant
-      ? { assistantID: assistant.assistantID, contactGeneration: assistant.contactGeneration }
-      : { classifyUris: true }),
-  };
+  const basePayload = remoteFileUris
+    ? {
+        expectedHost,
+        imageOnlyUris: false,
+        fileMaxBytes: DESKTOP_REMOTE_FILE_MAX_BYTES,
+        classifyUris: true,
+      }
+    : {
+        expectedHost,
+        imageOnlyUris: true,
+        imageMaxBytes: DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
+        ...(assistant
+          ? { assistantID: assistant.assistantID, contactGeneration: assistant.contactGeneration }
+          : { classifyUris: true }),
+      };
 
   try {
     const raw = await native('runtime.stagePastedAttachments', {
@@ -631,9 +695,10 @@ export async function stagePastedAttachments(
   } catch (failure) {
     const msg = failure instanceof Error ? failure.message : String(failure);
     // Compatibility fallback for older native desktop shells running newer JS via OTA:
-    // if an oversized local URI caused `attachment_too_large`, convert URIs to path fallbacks
-    // and still preserve any accompanying in-memory image bytes.
-    if (uris.length > 0 && msg.includes('attachment_too_large')) {
+    // on local targets, if an oversized local URI caused `attachment_too_large`, convert URIs to
+    // path fallbacks while preserving any accompanying in-memory image bytes.
+    // On remote targets, surface `attachment_too_large` instead of inserting unreachable local paths.
+    if (!remoteFileUris && uris.length > 0 && msg.includes('attachment_too_large')) {
       const fallbackPaths = uris.map(uriToPathEntry);
       if (files.length === 0) {
         return { staged: [], fallbackPaths };

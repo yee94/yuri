@@ -20,12 +20,14 @@ import {
   clampPasteSelection,
   DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES,
   DESKTOP_PASTE_MAX_BYTES,
+  DESKTOP_REMOTE_FILE_MAX_BYTES,
   discardStagedResults,
   formatPastedPathForComposer,
   formatPastedPathsAsPlainText,
   hasPastedFiles,
   hasTooLargePastedFiles,
   insertPastedPaths,
+  isRemoteDesktopPasteTarget,
   pastedFilePathFromUri,
   planDesktopPaste,
   resolvePastedSelection,
@@ -525,7 +527,7 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
     expect(newSessionSource).toContain('firstSend: handoff');
   });
 
-  it('attaches substantive non-image clipboard bytes for remote targets without forcing URI-only local files to upload', () => {
+  it('stages non-image bytes and local file URIs up to 2 GiB on remote targets instead of inserting unreachable local paths', async () => {
     const mdFile = makeFakeFile('onboarding.md', 'text/markdown', new Uint8Array([35, 32, 72, 105]));
     const withBytesAndUri = makePasteEvent({
       files: [mdFile],
@@ -537,6 +539,7 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
     expect(planDesktopPaste(withBytesAndUri, { remote: false })).toMatchObject({
       hasFiles: false,
       attachFiles: [],
+      candidateFileUris: [],
       pathsToInsert: [{ path: '/Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md', isDirectory: false }],
     });
 
@@ -547,22 +550,48 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
       attachFiles: [mdFile],
       pathsToInsert: [],
       candidateImageUris: [],
+      candidateFileUris: [],
+      remote: true,
     });
 
-    // URI-only non-image clipboard entries have no substantive bytes and never force disk uploads on remote targets.
+    // Finder URI-only non-image files (e.g. .zip) stage from disk via candidateFileUris on remote targets.
+    const zipUri = 'file:///Users/demo/Downloads/%E5%BD%92%E6%A1%A3%207.zip';
     const uriOnly = makePasteEvent({
-      uris: ['file:///Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md'],
-      text: 'onboarding.md',
+      uris: [zipUri],
+      text: '归档 7.zip',
     });
-    expect(planDesktopPaste(uriOnly, { remote: true })).toMatchObject({
-      hasFiles: false,
+    const uriPlan = planDesktopPaste(uriOnly, { remote: true });
+    expect(uriPlan).toMatchObject({
+      hasFiles: true,
+      hasTooLarge: false,
       attachFiles: [],
       candidateImageUris: [],
-      pathsToInsert: [{ path: '/Users/demo/Library/Containers/com.tencent.WeWorkMac/onboarding.md', isDirectory: false }],
+      candidateFileUris: [zipUri],
+      pathsToInsert: [],
+      remote: true,
     });
 
-    // Oversized non-image bytes on remote target report tooLarge instead of falling back to an unreadable local path.
-    const hugeMd = makeFakeFile('huge.md', 'text/markdown', new Uint8Array([1]), DESKTOP_PASTE_MAX_BYTES + 1);
+    // Oversized clipboard entries (>25 MiB, <=2 GiB) with a matching local file:// URI stage via URI on remote targets.
+    const largeZipBytes = 500 * 1024 * 1024;
+    expect(
+      planDesktopPaste(
+        makePasteEvent({
+          uris: [zipUri],
+          tooLarge: [{ name: '归档 7.zip', type: 'application/zip', size: largeZipBytes }],
+          text: '归档 7.zip',
+        }),
+        { remote: true },
+      ),
+    ).toMatchObject({
+      hasFiles: true,
+      hasTooLarge: false,
+      attachFiles: [],
+      candidateFileUris: [zipUri],
+      pathsToInsert: [],
+    });
+
+    // Files exceeding 2 GiB report tooLarge on remote targets instead of falling back to unreachable local paths.
+    const hugeMd = makeFakeFile('huge.md', 'text/markdown', new Uint8Array([1]), DESKTOP_REMOTE_FILE_MAX_BYTES + 1);
     expect(
       planDesktopPaste(
         makePasteEvent({ files: [hugeMd], uris: ['file:///Users/demo/huge.md'], text: 'huge.md' }),
@@ -572,7 +601,35 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
       hasFiles: false,
       hasTooLarge: true,
       attachFiles: [],
+      candidateFileUris: [],
       pathsToInsert: [],
     });
+
+    // stagePastedAttachments forwards imageOnlyUris: false and fileMaxBytes: 2 GiB for remote plans.
+    const scope = { hostID: 'host-remote', lease: 'lease-r' };
+    nativeMock.mockReset();
+    nativeMock.mockResolvedValueOnce({
+      staged: [{ uri: 'local-attachment:22222222-2222-4222-8222-222222222222', name: '归档 7.zip', mime: 'application/zip' }],
+      fallbackPaths: [],
+    });
+    const staged = await stagePastedAttachments(uriOnly, scope, undefined, uriPlan);
+    expect(nativeMock).toHaveBeenCalledWith('runtime.stagePastedAttachments', {
+      expectedHost: scope,
+      imageOnlyUris: false,
+      fileMaxBytes: DESKTOP_REMOTE_FILE_MAX_BYTES,
+      classifyUris: true,
+      files: [],
+      uris: [zipUri],
+    });
+    expect(staged.staged).toHaveLength(1);
+    expect(staged.fallbackPaths).toEqual([]);
+
+    // Remote target detection includes Hub remote targets, SSH, Relay, and non-loopback direct URLs.
+    expect(isRemoteDesktopPasteTarget({ id: 'local', url: 'http://127.0.0.1:3456', transport: 'direct' }, undefined)).toBe(false);
+    expect(isRemoteDesktopPasteTarget({ id: 'desktop-fixture', url: 'http://127.0.0.1:3456', transport: 'direct' }, undefined)).toBe(false);
+    expect(isRemoteDesktopPasteTarget({ id: 'ssh:box', url: 'http://127.0.0.1:43456', transport: 'ssh', sshHostId: 'box' }, undefined)).toBe(true);
+    expect(isRemoteDesktopPasteTarget({ id: 'relay-1', url: 'https://relay.example', transport: 'relay' }, undefined)).toBe(true);
+    expect(isRemoteDesktopPasteTarget({ id: 'office', url: 'http://10.0.0.5:3456', transport: 'direct' }, undefined)).toBe(true);
+    expect(isRemoteDesktopPasteTarget({ id: 'local', url: 'http://127.0.0.1:3456', transport: 'direct' }, { hostId: 'h1' })).toBe(true);
   });
 });

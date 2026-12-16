@@ -2055,6 +2055,38 @@ describe('native chat authority and lifecycle', () => {
     expect(post.body.text).toContain('Attachment "huge.png": "/tmp/yuri/huge.png"');
     expect(post.body.text).not.toContain('Attachment "small.png"');
   });
+  it('demotes uploaded > 1 MB non-image files (e.g. remote zip archives) to <system-reminder> references', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const remoteTarget = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'scope' };
+    const largeZip = { uri: 'local-attachment:00000000-0000-4000-8000-000000000099', name: '归档 7.zip', mime: 'application/zip' };
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') {
+        return {
+          uri: 'file:///tmp/yuri-prompt-attachments/deadbeef.zip',
+          name: '归档 7.zip',
+          mime: 'application/zip',
+          size: 50 * 1024 * 1024,
+        };
+      }
+      if (name === 'runtime.remoteRequest') {
+        if (input.path.includes('/prompt?')) return { status: 200, body: { id: input.body.id, sessionID: 's', type: 'user', payload: { text: input.body.text } } };
+        if (input.path.includes('/delivery?')) return { status: 200, body: { compactionRunning: false, data: [] } };
+        return { status: 200, body: await handle(input.path, input.method, input.body) };
+      }
+      return bridge(name, input);
+    });
+    const chat = state.createChat({ ...target, remote: remoteTarget });
+    await chat.draftReady;
+    expect(chat.captureAttachment({ scope: fixtureScope, current: () => true }).adopt(largeZip)).toBe(true);
+    expect(await chat.send(), chat.error()).toBe(true);
+    const prompt = harness.call.mock.calls.find(([name, input]) => name === 'runtime.remoteRequest' && input.path.includes('/prompt?'));
+    expect(prompt?.[1].body.files).toBeUndefined();
+    expect(prompt?.[1].body.text).toContain('[归档 7.zip]');
+    expect(prompt?.[1].body.text).toContain('<system-reminder>');
+    expect(prompt?.[1].body.text).toContain('Attachment "归档 7.zip": "/tmp/yuri-prompt-attachments/deadbeef.zip"');
+  });
   it('stats already-hosted file:// images and turns > 20 MiB host images into <system-reminder> references', async () => {
     const state = await import('./state');
     await state.loadConnections();
