@@ -184,6 +184,9 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `transcript-body*.ts*` / `transcript-time.tsx` | 原始 content 顺序、Activity/工具组折叠及共享消息时间格式 |
 | `message-text.tsx` / `message-references.ts` | 原生 Markdown 的 inline skill/command/file/session/citation 展示；复用 Web reference detector，不改原文和发送语义 |
 | `message-mermaid.tsx` | Markdown 围栏的原生图块、主题色转换、源码复制和全屏预览，复用 Web 的 Pele 布局 |
+| `openui-language.ts`、`openui-catalog.ts`、`openui.ts` | 官方 OpenUI Lang 语法解析、展示组件参数表、原生展示模型 |
+| `message-openui.tsx`、`openui-line.tsx` | 原生数据卡片和 Canvas 折线图，见下方示例 |
+| `message-html-preview.tsx`、`message-html-sandbox.ts` | 点击打开的 HTML 预览和沙箱文档 |
 | `attachment-card.tsx` / `attachment-presentation.ts` | Chat/新会话附件缩略图、消息文件与 Markdown 图片接线；固定消息 frame、串行资源读取、exact scope/source 生命周期与失败重试，不拥有上传 receipt |
 | `native-image-preview.tsx` / `native-image-preview-model.ts` / `native-media-gallery*.ts*` / `native-media-save*.ts*` | 全屏媒体画廊（图片 + 视频 + 音频/mp3），按平台严格分离桌面与移动端按钮及布局：桌面端保留顶部标题胶囊、左右导航球、底部胶片缩略图与液态玻璃控制胶囊（含保存）；移动端对齐 WebView 风格，顶部仅保留右上角关闭按钮，移除 PC 胶片缩略图与居中大胶囊，右下角使用 36px 触控区 / 32px 无边框无阴影扁平圆形控件（多图计数、缩放 `−`/`↺ 100%`/`+`、视频/音频紧凑播放条与下载按钮）；下载按钮通过 `NativeMediaSaveButton` 支持 `download-2-fill` → 圆环进度（监听原生 `resources.progress` 字节百分比，未知长度旋转弧）→ `check` 完成与切图取消，且 Android `ResourceBridge` 原生媒体对话框同步在右下角提供同款 32dp 扁平圆形下载与 Canvas 圆环进度；移动端 `ResourceBridge` 保存栅格图片与兼容视频时直接写入系统相册（iOS 经 `PHPhotoLibrary` `.addOnly` 写入，不兼容的视频容器如 WebM 回退系统文件选择器；Android 10+ 经 `MediaStore` `Pictures/Yuri` / `Movies/Yuri` 原子写入，Android 9 与音频/SVG/文档继续使用系统文件选择器） |
 | `resource-raster.tsx` / `resource-raster-presentation.tsx` / `ios/ResourceRasterImage*.swift` / `android/ResourceRasterImageComponent.java` | opaque 原件 lease 的原生图片解码、像素预算、尺寸事件与退役；展示层提供本地 decode 重试，同一个 ResourceBridge 拥有原件和读取授权 |
@@ -746,3 +749,52 @@ NSH headless 已测 402×874 的 Logo／状态位置、恢复返回欢迎页、�
 选项弹层的 headless 验证覆盖 402×874 贴边、短视口安全区与滚动、横屏居中、手柄吸附、短拖回弹、正文下拖、输入拖动隔离、忙态、外点和退役；跟踪确认选项退出完成后才启动历史入场，并记录无障碍聚焦命令。VM 测试验证键盘 inset 接线，以及空间缩小时只滚入仍聚焦的输入。简中字体折行、软键盘实际避让／收起和 VoiceOver 焦点仍以同设备 UIKit 复拍为准。
 
 同设备 UIKit 已确认贴边、折行和软键盘基本对齐。`serve-sim /ax` 转发系统 AX 的 label/identifier，且在缺少 identifier 时用树路径填 `id`；NSH 将 Input 的 TSX label/testID 写在外容器，聚焦后 AX 暴露的内层 `UITextField` 因此可能缺两项。iOS 链接输入用已有 metadata owner 给实际 `UITextField` 设置同一国际化名称及每次挂载唯一的编辑器 identifier；原 Input testID 保持用于 NSH 容器。Headless 覆盖深浅色布局及标题聚焦 → 关闭时输入失焦 → 退场完成还焦到入口；修复后 UIKit AX 导出和 VoiceOver 实际播报待同设备复测。
+
+## 聊天中的 OpenUI 与 HTML 预览
+
+原生桌面端和移动端在助手回复结束后识别 `openui` 和 `openui-lang` 围栏。`message-code-blocks.tsx` 统一注册内置代码块渲染器；Mermaid 沿用原来的显示范围，OpenUI 和 HTML 预览仅在助手正文中启用。组件跟随聊天主题直接显示，不附源码工具栏。可将以下约定交给模型：
+
+> 数据适合图示时输出一个 `openui-lang` 围栏。首行 `root = Stack([组件或引用, ...])`，之后每行一条 `名字 = 组件(位置参数)`。名字区分大小写，可先引用后定义；组件可直接嵌套，字符串使用双引号。不要用命名参数、函数表达式或导入。说明文字放在围栏外。趋势用 LineChart，分类比较用 BarChart，数据缺失用 null，不要补零。
+
+```openui
+root = Stack([p, k, chart])
+p = Progress("任务进度", 75, 100)
+k = KeyValue([{label:"已完成",value:"75 项"},{label:"剩余",value:"25 项"}])
+chart = LineChart(["1","2","3","4"], [train, valid])
+train = Series("训练损失", [1.92,1.51,1.24,1.08])
+valid = Series("验证损失", [2.03,null,1.41,1.32])
+```
+
+### Yuri 展示组件 v1
+
+语法来自 [OpenUI Lang](https://openui.com/docs/openui-lang)，由 `@openuidev/lang-core` 的 `tokenize`、`split`、`parseExpression` 解析。`openui-language.ts` 只接受静态字面量、数组、对象、引用和组件调用，限制深度与展开规模，不挂载查询、动作或状态运行时。命名引用可指向数据或组件，支持前向引用。流式输出结束后再解析，避免把半个表达式显示成有效图表。
+
+组件名和位置参数由 Yuri 的展示库定义。新增组件时先更新 `openui-catalog.ts`，再补 `openui.ts` 的数据校验和 NSH 视图，最后在 `openui.test.ts` 的官方解析器对照用例中加入示例。旧消息的 `TextContent`、`Chart` 和单参数进度条在转换层兼容。
+
+以下是位置参数，`?` 表示可从末尾省略。`items` 是组件数组；`tone` 取 `"neutral"`、`"info"`、`"success"`、`"warning"` 或 `"error"`。组件内的文字按纯文本显示。
+
+| 签名 | 语义 |
+| --- | --- |
+| `Stack(items)`、`Row(items)` | 纵向排列、横向自动换行 |
+| `Card(title, items)`、`Details(title, items)` | 标题分组、默认收起的详情 |
+| `Tabs([Tab(label, items), ...])` | 本地切换内容，不发送消息 |
+| `Text(text)`、`Badge(label, tone?)`、`Callout(text, tone?, title?)` | 文字、状态标签、提示框 |
+| `KeyValue([{label, value}, ...])`、`Stat(label, value, delta?, tone?)` | 字符串或数字指标；变化量可写 `"+12%"` |
+| `Table(columns, rows)` | 表头数组与等宽二维数组，单元格为字符串或数字 |
+| `Progress(label, value, max?)` | 默认上限 100，`0 ≤ value ≤ max`，上限必须为正 |
+| `Steps([{title, markdown?, status?}, ...], direction?)` | 状态取 `"done"`、`"current"`、`"todo"`、`"blocked"`；方向为 `"column"` 或 `"row"` |
+| `LineChart(labels, series, unit?)` | 共享纵轴，允许负数；单组填充面积。缺失处断线，图例显示最后一个采样位置的值 |
+| `BarChart(labels, series, unit?, whole?)` | 非负分类比较，`whole=true` 时用一组完整数据展示总量及各项占比 |
+| `Series(name, values)` | 用在图表的 `series` 数组内；每组数字或 `null` 必须与横轴标签逐项对应 |
+
+兼容简写：`TextContent` 等同于 `Text`，`key` 可代替 `KeyValue` 的 `label`，`Progress(75)` 表示 75%，`Chart` 等同于 `BarChart`。单组图可直接传数值数组，例如 `LineChart(["甲","乙"], [2,3])`。
+
+每个围栏最多 16,384 字符、2,048 个词法单元、96 个展开后的展示项。表格最多 12 列，图表最多 6 组，表格单元、步骤和图表采样点共享 512 项预算。未知组件显示名称和简单参数。语法错误、循环引用、数据长度不匹配或超出预算时显示可复制的源码。
+
+### HTML 预览
+
+交互示例用 `html-preview`，普通 `html` 围栏仍然显示代码。点击预览后，独立 WebView 中的沙箱 iframe 才执行内联脚本；不提供 Host 回调、外部资源加载或表单提交。点击关闭可收起预览。超过 65,536 个字符只显示源码。
+
+```html-preview
+<button onclick="this.textContent=Number(this.textContent)+1">0</button>
+```

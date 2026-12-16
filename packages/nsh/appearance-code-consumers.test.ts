@@ -68,7 +68,7 @@ function textViews(file: string) {
          ...(color !== undefined ? { color } : {}),
        }),
        stableTranscriptMarkdownStyles: (styleRole: 'user' | 'assistant', compact?: boolean, color?: string) => nativeTranscriptMarkdownStyles(styleRole, compact, color),
-       CODE_BLOCK_ACTIONS: [{ id: 'copy' }],
+       CODE_BLOCK_ACTIONS: [{ id: 'copy' }], completedAssistant: () => role === 'assistant',
        token: (key: string) => nativeAppearance.current()?.cssVars.light[key],
       text: (value: unknown) => String(value ?? ''), record: (value: unknown) => value ?? {}, t: (key: string) => key,
       task: () => ({ execution: { prompt: 'task `inline`\n```ts\nconst task = 1\n```' } }),
@@ -93,7 +93,7 @@ function textViews(file: string) {
       content: () => file === 'resources.tsx' ? { text: 'resource `inline`\n```ts\nconst resource = 1\n```' } : 'content `inline`\n```ts\nconst content = 1\n```',
        rich: () => richMode, name: () => 'fixture.ts', active: () => true,
        markdownBody: () => 'resource `inline`\n```ts\nconst resource = 1\n```',
-       speech: undefined, viewerOwner: 'resource-preview', speechFollow: undefined,
+       speech: undefined, viewerOwner: 'resource-preview', speechDocumentID: () => 'resource:fixture', speechFollow: undefined,
       readme: () => ({ readme: '# README\n```ts\nconst readme = 1\n```' }), readmeLink: boundary.readmeLink,
       ui: { readme: () => ({ readme: '# README\n```ts\nconst readme = 1\n```' }) },
       runLink: (work: () => Promise<void>) => work(),
@@ -134,6 +134,7 @@ it('discovers every production TextView, including import aliases, and explicitl
     'search-output-inspector.tsx': 1, 'settings-archive.tsx': 2, 'settings-collections.tsx': 1,
     'settings-plugin-runtime.tsx': 1, 'settings-skill-files.tsx': 1, 'setup-tour.tsx': 1,
     'transcript-body.tsx': 6, 'transcript-tools.tsx': 3, 'message-text.tsx': 3, 'message-mermaid.tsx': 1,
+    'message-openui.tsx': 1, 'message-html-preview.tsx': 1,
     'settings-about-update-view.tsx': 1, 'settings-voice-test.tsx': 1, 'shell-output-inspector.tsx': 2,
   });
   expect(textViews('settings-about-update-view.tsx')[0]()).toMatchObject({ markdown: 'Release `notes`', links: 'report' });
