@@ -381,6 +381,9 @@ function titleBarLeftInset(): number {
   });
 }
 
+// Matches the paddingLeft of the right workbench panel in desktop-workbench.tsx.
+const WORKBENCH_PANEL_LEFT_INSET = 4;
+
 export function titleBarRightInset(zoom?: number): number {
   const width = windowsCaption().right;
   return width ? Math.ceil(width / (zoom ?? desktopState.zoomFactor())) : 0;
@@ -1343,8 +1346,11 @@ export function DesktopHeader(props: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: 'transparent',
-        paddingLeft: 10,
-        paddingRight: 12 + titleBarRightInset(),
+        paddingLeft: desktopState.sidebarOpen() ? 0 : 10,
+        paddingRight:
+          (DESKTOP_GEOMETRY.headerHeight - 34) / 2 -
+          (!isWindows() && desktopState.contextPanelOpen() ? WORKBENCH_PANEL_LEFT_INSET : 0) +
+          titleBarRightInset(),
       }}
     >
       {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
