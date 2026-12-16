@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.4-beta.14",
+  "notes": "## [0.4.4-beta.15] - 2026-12-16\n\n- 🎨 统一桌面端顶部标题栏的间距：右上角工具胶囊离右侧窗口边缘与离顶部保持一致，右侧工作台面板打开时与面板卡片的间距同步对齐，侧边栏展开时会话标题胶囊更靠近侧边栏。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.4-beta.14/Yuri-0.4.4-beta.14-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.4-beta.14",
-    "build": 1232,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/54/bundles/yuri-nsh-desktop-beta-1232.nshpkg",
-    "sha256": "e4cc2709739d9a42c81e9cb71376b37a10ea3c3b0b1c75a18b60024609ceeaa9",
-    "size": 25156846,
+    "version": "0.4.4-beta.15",
+    "build": 1233,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/54/bundles/yuri-nsh-desktop-beta-1233.nshpkg",
+    "sha256": "b24cd881f6f6a4c26d6e308ad90587aed7ae2d6b0ed80f84ef3ce928ceac304d",
+    "size": 25157048,
     "minRuntime": "0.9.0"
   }
 }
