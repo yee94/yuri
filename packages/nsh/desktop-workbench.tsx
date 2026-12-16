@@ -36,6 +36,7 @@ import {
   changeGroups,
   changesSnapshot,
   HistoricalDiffUnavailable,
+  historicalWriteFallback,
   nativeChangeLocation,
   nativeSourceHunks,
   sameChangesSnapshot,
@@ -2348,8 +2349,8 @@ async function fetchHydratedTurnFiles(
       merged.push({
         ...fetched,
         ...existing,
-        additions: existing.additions ?? fetched.additions,
-        deletions: existing.deletions ?? fetched.deletions,
+        additions: existing.writeFallback ? (fetched.additions ?? existing.additions) : (existing.additions ?? fetched.additions),
+        deletions: existing.writeFallback ? (fetched.deletions ?? existing.deletions) : (existing.deletions ?? fetched.deletions),
         status: existing.status ?? fetched.status,
         patch: existing.patch || fetched.patch,
         before: existing.before !== undefined ? existing.before : fetched.before,
@@ -2446,6 +2447,10 @@ async function fetchDiffBody(
       return { kind: 'ok', data: normalizeBinaryPatch(resolved) };
     } catch (cause) {
       if (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(record(cause).status))) {
+        const fallback = historicalWriteFallback(item.historical);
+        if (fallback) {
+          return { kind: 'ok', data: normalizeBinaryPatch(fallback) };
+        }
         return { kind: 'unavailable' };
       }
       throw cause;
@@ -3035,7 +3040,9 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
   });
 
   effect(() => {
-    const preferred = preferredDiffLayout(activeFileItem()?.isNew ?? false);
+    const preferred = preferredDiffLayout(
+      (activeFileItem()?.isNew ?? false) || resolvedDiff()?.status === 'added',
+    );
     if (!userToggledLayout) {
       untracked(() => setUi('layout', preferred));
     }

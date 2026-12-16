@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; dictation?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -62,6 +62,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
       const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
       const createdWriteTool = ${JSON.stringify(options?.createdWriteTool === true)};
+      const overwrittenWriteTool = ${JSON.stringify(options?.overwrittenWriteTool === true)};
       const configSyncApplies = [];
       let recentSearches = [];
       let qadRevision = 1;
@@ -457,6 +458,21 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                           content: 'export const oauth = true;\\nexport const scope = "read";\\n',
                         },
                         content: [{ type: 'text', text: 'Created file successfully: /external/worktree/oauth.ts' }],
+                        metadata: { truncated: false },
+                      },
+                    }] : []),
+                    ...(overwrittenWriteTool ? [{
+                      type: 'tool',
+                      id: 'tool_write_overwrite',
+                      name: 'write',
+                      executed: true,
+                      state: {
+                        status: 'completed',
+                        input: {
+                          path: '/workspace/yuri/nsh.json',
+                          content: '{\\n  "name": "BetterMac",\\n  "version": "1.0.0"\\n}\\n',
+                        },
+                        content: [{ type: 'text', text: 'Wrote file successfully: nsh.json' }],
                         metadata: { truncated: false },
                       },
                     }] : []),
@@ -3245,6 +3261,25 @@ describe('Yuri NSH Desktop PC client', () => {
       expect(visible).toContain("A");
       expect(visible).toContain("+2");
     `, { platform: 'macos', createdWriteTool: true });
+  }, 60_000);
+
+  test('previews an overwritten write tool file when the Host has no recorded diff for it', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("Used");
+      await app.press("Used");
+      await app.waitFor("nsh.json");
+      await app.press("nsh.json");
+      await app.waitFor("id:desktop-diff-pane");
+      await app.waitFor("id:desktop-diff-file-header-/workspace/yuri/nsh.json");
+      await app.waitFor("id:desktop-native-diff-view");
+      expect(app.shows("id:desktop-diff-preview-error")).toBe(false);
+      const visible = app.texts().join("\\n");
+      expect(visible).toContain("+4");
+    `, { platform: 'macos', overwrittenWriteTool: true });
   }, 60_000);
 
   test('reveals top-right header context usage text with interruptible easing on hover and stays open when active', () => {

@@ -160,15 +160,59 @@ describe('production native tool projection', () => {
     expect(hasUsableDiffBody(emptyCreated[0])).toBe(true);
 
     // Overwriting an existing file, or failed/running writes, must NOT fabricate before: '' and still hydrate.
-    for (const nonCreated of [
-      { name: 'write', state: { status: 'completed', input: { path: 'existing.ts', content: newBody }, content: [{ type: 'text', text: 'Wrote file successfully: existing.ts' }], metadata: { truncated: false } } },
-      { tool: 'write', state: { status: 'completed', input: { filePath: 'existing.ts', content: newBody }, output: 'Wrote file successfully.', metadata: { exists: true } } },
+    const completedOverwrites = [
+      { name: 'write', state: { status: 'completed', input: { path: '/fixture/existing.ts', content: newBody }, content: [{ type: 'text', text: 'Wrote file successfully: existing.ts' }], metadata: { truncated: false } } },
+      { tool: 'write', state: { status: 'completed', input: { filePath: '/fixture/existing.ts', content: newBody }, output: 'Wrote file successfully.', metadata: { exists: true } } },
+    ];
+    for (const part of completedOverwrites) {
+      const files = nativeToolDetails(part).files;
+      expect(files[0].before).toBeUndefined();
+      expect(files[0].status).toBeUndefined();
+      expect(files[0].writeFallback).toBe(true);
+      expect(files[0].additions).toBe(2);
+      expect(files[0].deletions).toBe(0);
+      expect(hasUsableDiffBody(files[0])).toBe(false);
+
+      // Hydrates first via workspace-relative path when the Host has a recorded diff.
+      const hydrateCalls: string[] = [];
+      const hydratedReader = createChangesReader(
+        { kind: 'turn', directory: '/fixture', sessionID: 'original', messageID: 'turn', files },
+        async path => { hydrateCalls.push(path); return { diff: { file: 'existing.ts', status: 'modified', before: 'old line\n', after: newBody } }; },
+      );
+      await hydratedReader.select('/fixture/existing.ts');
+      expect(hydrateCalls).toEqual(['/api/yuri/sessions/original/changes?directory=%2Ffixture&messageID=turn&file=existing.ts']);
+      expect(hydratedReader.state().diff).toMatchObject({ path: '/fixture/existing.ts', status: 'modified', before: 'old line\n', after: newBody });
+      expect(hydratedReader.state().diffError).toBe('');
+
+      // Falls back to written content when the Host recorded no diff (e.g. non-Git directory).
+      const fallbackSource: ChangesSource = { kind: 'turn', directory: '/fixture', sessionID: 'original', messageID: 'turn', files };
+      const fallbackReader = createChangesReader(fallbackSource, async path => {
+        if (path.includes('/changes?')) throw Object.assign(new Error('HTTP 404: change_not_found'), { status: 404 });
+        return { data: [] };
+      });
+      await fallbackReader.select('/fixture/existing.ts');
+      expect(fallbackReader.state().diffError).toBe('');
+      expect(fallbackReader.state().diffUnavailable).toBe(false);
+      expect(fallbackReader.state().diff).toMatchObject({ path: '/fixture/existing.ts', status: 'added', before: '', after: newBody });
+      expect(nativeDiffIsNew(fallbackSource, null, '/fixture/existing.ts', fallbackReader.state().diff)).toBe(true);
+      expect(nativeDiffLayout('dynamic', 1600, nativeDiffIsNew(fallbackSource, null, '/fixture/existing.ts', fallbackReader.state().diff))).toBe('unified');
+
+      // Transient Host outages stay retryable instead of silently falling back.
+      const outageReader = createChangesReader(fallbackSource, async () => {
+        throw Object.assign(new Error('HTTP 502: upstream'), { status: 502 });
+      });
+      await outageReader.select('/fixture/existing.ts');
+      expect(outageReader.state()).toMatchObject({ diff: null, diffError: 'HTTP 502: upstream', diffUnavailable: false });
+    }
+
+    for (const nonCompleted of [
       { name: 'write', state: { status: 'error', input: { path: 'existing.ts', content: newBody }, metadata: { exists: false } } },
       { name: 'create', state: { status: 'running', input: { path: 'existing.ts', content: newBody } } },
     ]) {
-      const files = nativeToolDetails(nonCreated).files;
+      const files = nativeToolDetails(nonCompleted).files;
       expect(files[0].before).toBeUndefined();
       expect(files[0].status).toBeUndefined();
+      expect(files[0].writeFallback).toBeUndefined();
       expect(hasUsableDiffBody(files[0])).toBe(false);
     }
   });

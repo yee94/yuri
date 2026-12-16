@@ -77,6 +77,9 @@ describe('desktop-diff-core', () => {
     const openB = makeTurnSource({ path: 'src/b.ts', revision: 'rev-1', files });
 
     expect(computeDesktopTurnSourceKey(openA)).toBe(computeDesktopTurnSourceKey(openB));
+    const runningWrite = makeTurnSource({ path: 'nsh.json', files: [{ path: 'nsh.json', patch: '', after: '{"a":1}' }] });
+    const completedWrite = makeTurnSource({ path: 'nsh.json', files: [{ path: 'nsh.json', patch: '', after: '{"a":1}', writeFallback: true }] });
+    expect(computeDesktopTurnSourceKey(runningWrite)).not.toBe(computeDesktopTurnSourceKey(completedWrite));
   });
 
   it('detects usable diff bodies and complete inline turn sources accurately', () => {

@@ -2,7 +2,7 @@ import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { errMsg, record } from './model';
 
 export type ChangesSnapshot = { isClean: boolean; current?: string; tracking?: string | null; ahead?: number; behind?: number; oversized?: boolean; revision?: string; files: Array<{ path: string; index: string; working_dir: string }>; diffStats?: Record<string, { insertions: number; deletions: number }> };
-export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed' };
+export type HistoricalChange = { path: string; repoDirectory?: string; repoRelativePath?: string; patch?: string; before?: string; after?: string; isBinary?: boolean; additions?: number; deletions?: number; status?: 'added' | 'deleted' | 'modified' | 'renamed'; writeFallback?: boolean };
 export type ChangesSource = ({ kind: 'workspace'; directory: string; workspaceDirectories?: readonly string[]; path?: string; staged?: boolean; targetLine?: number } | { kind: 'turn'; directory: string; sessionID: string; messageID: string; files: HistoricalChange[]; path?: string; targetLine?: number; revision?: string | number; loadFile?: (path: string) => Promise<HistoricalChange | undefined> }) & { remote?: import('./runtime').RemoteRuntimeTarget };
 export type ChangesRead = (path: string) => Promise<unknown>;
 export type PatchLine = { text: string; kind: 'meta' | 'context' | 'added' | 'removed'; oldLine: number | null; newLine: number | null };
@@ -14,6 +14,20 @@ export const nextChangesAuthorityRevision = () => ++authorityRevision;
 class DiffTooLarge extends Error {}
 /** The turn recorded no authoritative body for this file; retrying the same read cannot produce one. */
 export class HistoricalDiffUnavailable extends Error {}
+
+export function relativeDiffPath(filePath: string, directory: string): string {
+  const normFile = filePath.replace(/\\/g, '/').trim();
+  const normDir = directory.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (normDir && normFile.startsWith(`${normDir}/`)) return normFile.slice(normDir.length + 1);
+  return normFile;
+}
+
+/** Fallback diff body when the Host recorded no historical diff for a completed write tool. */
+export function historicalWriteFallback(file: HistoricalChange | null | undefined): HistoricalChange | null {
+  if (!file || file.writeFallback !== true || typeof file.after !== 'string') return null;
+  const { patch: _patch, writeFallback: _fallback, ...rest } = file;
+  return { ...rest, before: '', after: file.after, status: file.status ?? 'added' };
+}
 
 // Check before splitting a patch or creating DiffView's virtual rows and intraline data.
 function requireBoundedDiff(raster: boolean, ...texts: string[]) {
@@ -204,10 +218,23 @@ export function createChangesReader(source: ChangesSource, read: ChangesRead, cu
       } else {
         const file = source.files.find(f => f.path === path);
         if (!file) throw new HistoricalDiffUnavailable('Historical file unavailable');
-        const available = historicalBody(file), loaded = available ? undefined : await source.loadFile?.(path);
-        const body = available ?? historicalBody(loaded ?? await historicalFile(source, file.repoRelativePath ?? path, read, valid).then(d => ({ ...d, path })));
-        if (!body || body.path !== path) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
-        diff = body;
+        const available = historicalBody(file);
+        if (available) {
+          diff = available;
+        } else {
+          const queryPath = file.repoRelativePath ?? relativeDiffPath(path, source.directory);
+          let hydrated: HistoricalChange | null = null;
+          try {
+            const loaded = await source.loadFile?.(path);
+            hydrated = historicalBody(loaded ?? await historicalFile(source, queryPath, read, valid).then(d => ({ ...d, path })));
+          } catch (cause) {
+            if (!unavailable(cause)) throw cause;
+          }
+          const fallback = hydrated ? null : historicalWriteFallback(file);
+          const body = hydrated ?? (fallback ? historicalBody(fallback) : null);
+          if (!body || body.path !== path) throw new HistoricalDiffUnavailable('Historical diff body unavailable');
+          diff = body;
+        }
       }
       if (valid()) update({ diff, diffError: '' });
     } catch (cause) { if (valid()) update(cause instanceof DiffTooLarge ? { diff: null, diffTooLarge: true } : { diffError: errMsg(cause), diffUnavailable: unavailable(cause) }); }
