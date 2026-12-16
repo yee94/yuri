@@ -2181,6 +2181,7 @@ export function desktopNavigateCodeBack(current?: DesktopCodeNavEntry): boolean 
     path: prev.path,
     line: prev.line,
     column: prev.column,
+    ...(prev.remote ? { remote: prev.remote } : {}),
   });
   return true;
 }
@@ -2200,6 +2201,7 @@ export function desktopNavigateCodeForward(current?: DesktopCodeNavEntry): boole
     path: next.path,
     line: next.line,
     column: next.column,
+    ...(next.remote ? { remote: next.remote } : {}),
   });
   return true;
 }

@@ -1226,6 +1226,7 @@ export async function startGatewayServer(
         openCodeMode: config.opencodeMode,
         openCodePort: runtimeSupervisorRef?.getDefaultEndpoint()?.port ?? null,
         nativeEngineMode: nativeEngineRef?.mode ?? 'ts-fallback',
+        jsRuntime: typeof (globalThis as Record<string, unknown>).Bun !== 'undefined' ? 'bun' : 'node',
       };
     },
   }).pipe(Layer.provide(coreLayer));

@@ -48,7 +48,7 @@ else { const result = cp.spawnSync('/bin/mv', args, { stdio: 'inherit' }); proce
     executable(path.join(bin, tool), '#!/bin/sh\necho "Unexpected target tool" >&2\nexit 99\n');
   }
   const unpacked = path.join(root, 'source/yuri');
-  executable(path.join(unpacked, 'runtime/node'), '#!/bin/sh\nexit "${VERIFY_FAIL:-0}"\n');
+  executable(path.join(unpacked, 'runtime/bun'), '#!/bin/sh\nexit "${VERIFY_FAIL:-0}"\n');
   fs.writeFileSync(path.join(unpacked, 'verify.mjs'), 'fixture');
   executable(path.join(unpacked, 'yuri'), '#!/bin/sh\necho fixture\n');
   const archive = spawnSync('tar', ['-czf', path.join(root, 'artifact.tar.gz'), '-C', path.join(root, 'source'), 'yuri']);

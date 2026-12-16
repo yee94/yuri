@@ -79,6 +79,7 @@ import { resolveResourceLink } from './resources';
 import { type ResourceContent } from './resources-model';
 import {
   classifyDesktopFilePreviewKind,
+  desktopDownloadFilename,
   isDesktopLocalMachineConnection,
   loadDesktopFileContent,
   saveDesktopFileDownload,
@@ -922,7 +923,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   const isMediaImage = computed(() => previewKind() === 'image');
   const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
   const canOpenLocally = computed(() =>
-    isDesktopLocalMachineConnection(app.connection(), desktopState.activeChat()?.remote),
+    isDesktopLocalMachineConnection(app.connection(), props.tab.remote ?? desktopState.activeChat()?.remote),
   );
   const [st, setSt] = createStore<{
     content: string;
@@ -1145,6 +1146,21 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       .then(() => desktopShowToast(t('sidebarFilesTree.toast.pathCopied'), 'success'))
       .catch(() => desktopShowToast(t('sidebarFilesTree.toast.copyFailed'), 'error'));
   };
+  const resolveEffectiveRemote = (): RemoteRuntimeTarget | undefined => {
+    const tabRemote = props.tab.remote;
+    if (!tabRemote) return undefined;
+    const liveRemote = untracked(desktopState.activeChat)?.remote;
+    if (
+      liveRemote &&
+      liveRemote.hubId === tabRemote.hubId &&
+      liveRemote.hostId === tabRemote.hostId &&
+      liveRemote.instanceId === tabRemote.instanceId
+    ) {
+      return liveRemote;
+    }
+    return tabRemote;
+  };
+
   const downloadBinaryFile = async () => {
     if (untracked(st.downloading) || !props.tab.path) return;
     const activeLane = lane.lane();
@@ -1153,20 +1169,21 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       return;
     }
     setSt('downloading', true);
-    let lease: string | undefined;
     try {
-      const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
-      const content = (await bindResourceRead(activeLane.scope, native, remote)(props.tab.path, generateId())) as ResourceContent;
-      lease = content?.lease;
-      if (!lease || !activeLane.current()) return;
-      const result = await saveDesktopFileDownload(native, { kind: 'lease', lease });
+      const result = await saveDesktopFileDownload(native, {
+        kind: 'hostFile',
+        expectedHost: activeLane.scope,
+        filePath: props.tab.path,
+        directory: props.tab.directory,
+        remote: resolveEffectiveRemote(),
+        filename: desktopDownloadFilename(props.tab.path),
+      });
       if (result === 'saved' && alive()) {
         desktopShowToast(t('filesView.editor.saved'), 'success');
       }
     } catch {
       if (alive()) desktopShowToast(t('filesView.toast.saveFailed'), 'error');
     } finally {
-      if (lease) releaseImageLease(lease);
       if (alive()) setSt('downloading', false);
     }
   };
@@ -1602,7 +1619,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       path: loc.path,
       line: loc.range.start.line,
       column: loc.range.start.column,
-      from,
+      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
+      from: props.tab.remote ? { ...from, remote: props.tab.remote } : from,
     });
   };
 
@@ -2113,6 +2131,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                     desktopOpenFileAtLocation({
                       directory: props.tab.directory,
                       path: linkedFile,
+                      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
                     });
                     return;
                   }
@@ -3253,6 +3272,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
       title: basename(rel) || rel,
       directory: dir,
       path: abs,
+      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
     });
   };
 
@@ -4584,15 +4604,17 @@ export function DesktopWorkbench() {
                           <DesktopBtwTabContent
                             tab={tab() as Extract<DesktopContextTab, { kind: 'btw' }>}
                             active={selected}
-                            onOpenFile={(filePath, dir) =>
+                            onOpenFile={(filePath, dir) => {
+                              const activeRemote = untracked(desktopState.activeChat)?.remote;
                               desktopOpenContextTab({
                                 id: `file:${filePath}`,
                                 kind: 'file',
                                 title: basename(filePath) || filePath,
                                 directory: dir,
                                 path: filePath,
-                              })
-                            }
+                                ...(activeRemote ? { remote: activeRemote } : {}),
+                              });
+                            }}
                           />
                         </If>
                         <If when={tab().kind === 'chat'}>

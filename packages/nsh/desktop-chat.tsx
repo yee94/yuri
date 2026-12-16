@@ -3346,6 +3346,7 @@ export function DesktopChat(props: DesktopChatProps) {
       title: nameOf(resolved),
       path: resolved,
       directory,
+      ...(props.target.remote ? { remote: props.target.remote } : {}),
     });
   }
 

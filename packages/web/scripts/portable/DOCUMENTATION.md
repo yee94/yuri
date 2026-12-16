@@ -1,22 +1,25 @@
 # Self-contained Linux CLI
 
-This distribution retains the existing Node server architecture. `yuri` is a
-symlink-aware shell launcher; it executes `runtime/node` directly without putting
-that private Node on PATH. Child servers, IPC workers and session skill helpers
-inherit `process.execPath`. `bin/opencode` is a native OpenCode executable.
-The launcher and its daemon retain the explicit `yuri` process title, so the
-existing PID-identity check does not depend on the extraction directory's name.
-systemd startup uses the installer-owned `current/yuri` launcher when available,
-including its private-library setup; manual extractions use their own launcher.
+This distribution ships the Effect v4 + Bun + Rust (`gateway-native`) server
+architecture. `yuri` is a symlink-aware shell launcher; it executes
+`runtime/bun` directly without putting that private Bun binary on PATH. Child
+servers, IPC workers and session skill helpers inherit `process.execPath` (Bun)
+and use native `Bun.serve`, `bun:sqlite`, `bun:ffi` (Rust `gateway-native`),
+and `Bun.Terminal` PTY without Node.js. `bin/opencode` is a native OpenCode
+executable. The launcher path under the `yuri` install directory satisfies the
+PID-identity check without relying on Node-specific `--title` flags.
+systemd startup uses the installer-owned `current/yuri` launcher when available;
+manual extractions use their own launcher.
 
 `build.mjs` copies the installed production dependency graph, preserving nested
-versions, peers, optional native packages and runtime assets with internal relative
-symlinks. It never resolves new versions or modifies the source installation.
-Build dependencies/native compilation belong to CI, not installation. The package
-contains Node's license, dependency licenses, GCC runtime libraries/copyright and
-the prebuilt front end/LLM bridge. Speech model downloads remain on demand.
+versions, peers, optional native packages (`@yuriai/gateway-native-*`) and
+runtime assets with internal relative symlinks. It never resolves new versions
+or modifies the source installation. Build dependencies/native compilation
+belong to CI, not installation. The package contains Bun's license, dependency
+licenses and the prebuilt gateway/LLM bridge. Speech model downloads remain on
+demand.
 
-Build natively for x64 or arm64 through `Dockerfile` (Node 24 on Debian 12).
+Build natively for x64 or arm64 through `Dockerfile` (Bun 1.3.x on Debian 12).
 The dependency layer copies the workspace manifests, lockfile, patches and install
 scripts before the source. When adding a workspace, include its manifest here.
 Release CI passes `RELEASE_RUN` to refresh OpenCode discovery and packaging per

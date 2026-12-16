@@ -6,6 +6,7 @@ import { t } from './i18n';
 import { createActive, createDebouncedCallback, createInterval, createKeySet, createStore, createTimeout } from './kit';
 import { record, sessionWorkLifecycleEvent, text } from './model';
 import { app, sessionWork, subscribeRuntimeEvents } from './state';
+import type { RemoteRuntimeTarget } from './runtime';
 import { nativeAppearance } from './appearance';
 import { desktopAddConversationQuote } from './desktop-selection';
 import {
@@ -70,6 +71,7 @@ type DesktopTerminalTab = {
   sessionId: string | null;
   title: string;
   directory: string;
+  remote?: RemoteRuntimeTarget;
   status: 'connecting' | 'reconnecting' | 'ready' | 'closed' | 'error';
   error?: string;
   shellLog?: {
@@ -143,7 +145,10 @@ export function DesktopTerminalDock() {
   const refs = new Map<string, TerminalRef>();
   const pendingBuffers = new Map<string, string[]>();
   const lastSizeByTab = new Map<string, { cols: number; rows: number }>();
-  const pendingResizes = new Map<string, { sessionId: string; cols: number; rows: number }>();
+  const pendingResizes = new Map<
+    string,
+    { sessionId: string; cols: number; rows: number; remote?: RemoteRuntimeTarget }
+  >();
   const pendingConnects = new Map<string, { cwd: string; dueAt: number }>();
   const shellLogControllers = new Map<string, ShellLogStreamController>();
   const scopeTabSeq = new Map<string, number>();
@@ -225,6 +230,24 @@ export function DesktopTerminalDock() {
   );
   createInterval(() => nowTick.set(Date.now()), () => (hasLiveShellTimer() ? 1000 : false), { active: alive });
 
+  function currentRemoteTarget(): RemoteRuntimeTarget | undefined {
+    const activeChat = untracked(desktopState.activeChat);
+    if (activeChat?.kind === 'session' && activeChat.remote) return activeChat.remote;
+    return typeof desktopState.draftRemoteProject === 'function'
+      ? untracked(desktopState.draftRemoteProject)?.remote
+      : undefined;
+  }
+
+  function encodeRemoteTargetPayload(remote?: RemoteRuntimeTarget): Record<string, unknown> | undefined {
+    if (!remote) return undefined;
+    return shake({
+      hubId: remote.hubId,
+      hostId: remote.hostId,
+      instanceId: remote.instanceId,
+      ...(remote.scopeGeneration === undefined ? {} : { scopeGeneration: remote.scopeGeneration }),
+    });
+  }
+
   const flushResizes = createDebouncedCallback(() => {
     if (!alive() || !host.available()) {
       pendingResizes.clear();
@@ -233,13 +256,15 @@ export function DesktopTerminalDock() {
     const scope = app.runtimeScope();
     const entries = [...pendingResizes.values()];
     pendingResizes.clear();
-    for (const { sessionId, cols, rows } of entries) {
+    for (const { sessionId, cols, rows, remote } of entries) {
+      const remoteTarget = encodeRemoteTargetPayload(remote);
       void host
         .call('terminal.resize', {
           expectedHost: scope,
           sessionId,
           cols,
           rows,
+          ...(remoteTarget ? { remoteTarget } : {}),
         })
         .catch(() => {});
     }
@@ -314,17 +339,11 @@ export function DesktopTerminalDock() {
     const scope = app.runtimeScope();
     if (!scope || !host.available()) throw new Error('Runtime unavailable');
     const verb = method.toUpperCase();
-    const activeChat = untracked(desktopState.activeChat);
-    const remote = activeChat?.kind === 'session' ? activeChat.remote : undefined;
+    const remote = currentRemoteTarget();
     const raw = remote
       ? await host.call('runtime.remoteRequest', shake({
           expectedHost: scope,
-          remoteTarget: {
-            hubId: remote.hubId,
-            hostId: remote.hostId,
-            instanceId: remote.instanceId,
-            ...(remote.scopeGeneration === undefined ? {} : { scopeGeneration: remote.scopeGeneration }),
-          },
+          remoteTarget: encodeRemoteTargetPayload(remote),
           path,
           method: verb,
           body,
@@ -940,6 +959,8 @@ export function DesktopTerminalDock() {
       return;
     }
 
+    const tabRecord = untracked(dock.tabs).find(tab => tab.id === localId);
+    const remoteTarget = encodeRemoteTargetPayload(tabRecord?.remote);
     const size = lastSizeByTab.get(localId) ?? { cols: 100, rows: 24 };
     let createdSessionId = '';
     try {
@@ -949,13 +970,20 @@ export function DesktopTerminalDock() {
           cwd,
           cols: size.cols,
           rows: size.rows,
+          ...(remoteTarget ? { remoteTarget } : {}),
         }),
       );
       const sid = text(created.sessionId) || text(created.id) || text(record(created.data).sessionId);
       createdSessionId = sid;
       if (!isTabLive()) {
         if (sid && host.available()) {
-          void host.call('terminal.close', { sessionId: sid }).catch(() => undefined);
+          void host
+            .call('terminal.close', {
+              expectedHost: scope,
+              sessionId: sid,
+              ...(remoteTarget ? { remoteTarget } : {}),
+            })
+            .catch(() => undefined);
         }
         return;
       }
@@ -964,10 +992,17 @@ export function DesktopTerminalDock() {
       await host.call('terminal.attach', {
         expectedHost: scope,
         sessionId: sid,
+        ...(remoteTarget ? { remoteTarget } : {}),
       });
       if (!isTabLive()) {
         if (host.available()) {
-          void host.call('terminal.close', { sessionId: sid }).catch(() => undefined);
+          void host
+            .call('terminal.close', {
+              expectedHost: scope,
+              sessionId: sid,
+              ...(remoteTarget ? { remoteTarget } : {}),
+            })
+            .catch(() => undefined);
         }
         return;
       }
@@ -990,7 +1025,13 @@ export function DesktopTerminalDock() {
     } catch (err) {
       if (!isTabLive()) {
         if (createdSessionId && host.available()) {
-          void host.call('terminal.close', { sessionId: createdSessionId }).catch(() => undefined);
+          void host
+            .call('terminal.close', {
+              expectedHost: scope,
+              sessionId: createdSessionId,
+              ...(remoteTarget ? { remoteTarget } : {}),
+            })
+            .catch(() => undefined);
         }
         return;
       }
@@ -1031,6 +1072,7 @@ export function DesktopTerminalDock() {
       beginFocusReclaim();
       setDesktopTerminalFocused(true, ownerWindowId);
     }
+    const capturedRemote = currentRemoteTarget();
     const nextTab: DesktopTerminalTab = {
       id: localId,
       kind: 'pty',
@@ -1038,6 +1080,7 @@ export function DesktopTerminalDock() {
       sessionId: null,
       title: `${t('layout.mainTab.terminal')} ${nextSeq}`,
       directory: cwd,
+      ...(capturedRemote ? { remote: capturedRemote } : {}),
       status: 'connecting',
     };
     setDock(prev => ({
@@ -1263,10 +1306,12 @@ export function DesktopTerminalDock() {
     if (pendingConnects.delete(tab.id)) scheduleNextPendingConnect();
     pendingResizes.delete(tab.id);
     if (tab.sessionId && host.available()) {
+      const remoteTarget = encodeRemoteTargetPayload(tab.remote);
       void host
         .call('terminal.close', {
           expectedHost: app.runtimeScope(),
           sessionId: tab.sessionId,
+          ...(remoteTarget ? { remoteTarget } : {}),
         })
         .catch(() => undefined);
     }
@@ -1325,10 +1370,12 @@ export function DesktopTerminalDock() {
       };
     });
     if (tab.kind === 'pty' && tab.sessionId && host.available()) {
+      const remoteTarget = encodeRemoteTargetPayload(tab.remote);
       void host
         .call('terminal.close', {
           expectedHost: app.runtimeScope(),
           sessionId: tab.sessionId,
+          ...(remoteTarget ? { remoteTarget } : {}),
         })
         .catch(() => {});
     }
@@ -1352,7 +1399,8 @@ export function DesktopTerminalDock() {
       return;
     }
     if (!sessionId || !host.available()) return;
-    pendingResizes.set(tabId, { sessionId, cols, rows });
+    const tabRecord = untracked(dock.tabs).find(item => item.id === tabId);
+    pendingResizes.set(tabId, { sessionId, cols, rows, remote: tabRecord?.remote });
     flushResizes.run();
   }
 
@@ -2581,11 +2629,13 @@ export function DesktopTerminalDock() {
                       ) {
                         return;
                       }
+                      const remoteTarget = encodeRemoteTargetPayload(current.remote);
                       void host
                         .call('terminal.input', {
                           expectedHost: app.runtimeScope(),
                           sessionId: current.sessionId,
                           data: e.data,
+                          ...(remoteTarget ? { remoteTarget } : {}),
                         })
                         .catch(() => {});
                     }}

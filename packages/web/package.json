@@ -1,6 +1,6 @@
 {
   "name": "@yuriai/web",
-  "version": "0.4.4-beta.16",
+  "version": "0.4.4-beta.17",
   "private": false,
   "type": "module",
   "license": "Elastic-2.0",
@@ -25,7 +25,7 @@
     "dev:server:watch": "bun run build:gateway && cross-env NODE_ENV=development bun --watch dist-gateway/index.mjs --port ${YURI_PORT:-3001}",
     "build": "bun run build:gateway",
     "build:gateway": "bun scripts/build-gateway.mjs",
-    "pack:portable": "node scripts/portable/build.mjs",
+    "pack:portable": "bun scripts/portable/build.mjs",
     "prepack": "bun run build:gateway",
     "type-check": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
     "lint": "node --check bin/cli.js && node --check scripts/build-gateway.mjs",
@@ -59,11 +59,11 @@
     "yaml": "^2.8.1"
   },
   "optionalDependencies": {
-    "@yuriai/gateway-native-linux-x64-gnu": "0.4.4-beta.16",
-    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.4-beta.16",
-    "@yuriai/gateway-native-darwin-arm64": "0.4.4-beta.16",
-    "@yuriai/gateway-native-darwin-x64": "0.4.4-beta.16",
-    "@yuriai/gateway-native-win32-x64": "0.4.4-beta.16"
+    "@yuriai/gateway-native-linux-x64-gnu": "0.4.4-beta.17",
+    "@yuriai/gateway-native-linux-arm64-gnu": "0.4.4-beta.17",
+    "@yuriai/gateway-native-darwin-arm64": "0.4.4-beta.17",
+    "@yuriai/gateway-native-darwin-x64": "0.4.4-beta.17",
+    "@yuriai/gateway-native-win32-x64": "0.4.4-beta.17"
   },
   "devDependencies": {
     "@opencode/ai": "2.2.1",

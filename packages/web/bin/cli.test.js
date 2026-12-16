@@ -927,4 +927,23 @@ describe('lifecycle commands with unmanaged explicit ports', () => {
       }
     });
   });
+
+  it('prefers explicit or portable Bun runtime over Node when launching the gateway daemon', async () => {
+    const { resolvePreferredServerRuntime } = await import('./lib/commands-serve.js');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-bun-resolve-'));
+    try {
+      const bunBin = path.join(root, 'bun');
+      fs.writeFileSync(bunBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const resolved = resolvePreferredServerRuntime({ YURI_BUN_BINARY: bunBin, HOME: root });
+      expect(resolved).toEqual({ bin: bunBin, isBun: true });
+
+      const portableBun = path.join(root, '.local/share/yuri/current/runtime/bun');
+      fs.mkdirSync(path.dirname(portableBun), { recursive: true });
+      fs.writeFileSync(portableBun, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const resolvedPortable = resolvePreferredServerRuntime({ HOME: root });
+      expect(resolvedPortable).toEqual({ bin: portableBun, isBun: true });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

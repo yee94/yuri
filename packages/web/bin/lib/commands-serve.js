@@ -1,4 +1,5 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { spawn } from 'child_process';
@@ -8,6 +9,7 @@ import { buildLocalUrl, resolveServeHost, assertSafeBrowserPort, hasUiPasswordCo
 import { fetchSystemInfoFromPort } from './cli-http.js';
 import { isPortAvailable, resolveAvailablePort } from './cli-ports.js';
 import { ensureLogsDir, getDataDir, getLogFilePath } from './cli-paths.js';
+import { resolveExplicitBinary, searchPathFor } from './cli-executables.js';
 import { rotateLogFile } from './cli-log-files.js';
 import { discoverYuriInstanceOnPort, isDesktopRuntimeForPort } from './cli-lifecycle.js';
 import { getPidFilePath, getInstanceFilePath, writePidFile, writeInstanceOptions, removePidFile, removeInstanceFile, isProcessRunning, terminateProcessTree } from './cli-process.js';
@@ -96,6 +98,32 @@ function applyRelayHostOptIn(options) {
   }
 }
 
+// Prefer Bun so the Effect v4 gateway runs with Bun.serve, bun:sqlite, bun:ffi
+// (Rust gateway-native), and native Bun.Terminal PTY instead of Node fallback.
+function resolvePreferredServerRuntime(env = process.env) {
+  if (typeof globalThis.Bun !== 'undefined') {
+    return { bin: process.execPath, isBun: true };
+  }
+  const bunName = process.platform === 'win32' ? 'bun.exe' : 'bun';
+  const home = env?.HOME || env?.USERPROFILE || os.homedir();
+  const explicitCandidates = [
+    env?.YURI_BUN_BINARY,
+    home ? path.join(home, '.local', 'share', 'yuri', 'current', 'runtime', bunName) : null,
+    home ? path.join(home, '.bun', 'bin', bunName) : null,
+  ];
+  for (const candidate of explicitCandidates) {
+    const resolved = resolveExplicitBinary(candidate);
+    if (resolved) {
+      return { bin: resolved, isBun: true };
+    }
+  }
+  const onPath = searchPathFor('bun');
+  if (onPath) {
+    return { bin: onPath, isBun: true };
+  }
+  return { bin: process.execPath, isBun: false };
+}
+
 function createServeCommand({
   serverPath,
   checkOpenCodeCLI,
@@ -172,10 +200,8 @@ async function serveCommand(options) {
     }
 
     const opencodeBinary = await checkOpenCodeCLI(emitNotice);
-    // The Web API owns better-sqlite3 and must use the Node ABI prepared by the
-    // package scripts. Selecting Bun merely because it is installed makes an
-    // otherwise valid CLI launch fail before the Host can report readiness.
-    const runtimeBin = process.execPath;
+    const preferredRuntime = resolvePreferredServerRuntime();
+    const runtimeBin = preferredRuntime.bin;
     const serveRuntime = options.restartRuntime === undefined
       ? resolveServeRuntime()
       : resolveServeRuntime({ YURI_RUNTIME: options.restartRuntime });
@@ -337,7 +363,7 @@ async function serveCommand(options) {
     }
 
     const serverArgs = [
-      ...(process.execArgv.includes('--title=yuri') ? ['--title=yuri'] : []),
+      ...(!preferredRuntime.isBun && process.execArgv.includes('--title=yuri') ? ['--title=yuri'] : []),
       serverPath, '--port', String(targetPort),
     ];
     serverArgs.push('--host', effectiveHost);
@@ -478,4 +504,4 @@ async function serveCommand(options) {
   return serveCommand;
 }
 
-export { createServeCommand, resolveServeRuntime, applyRelayHostOptIn, assertServeRelayHostAllowed };
+export { createServeCommand, resolveServeRuntime, resolvePreferredServerRuntime, applyRelayHostOptIn, assertServeRelayHostAllowed };

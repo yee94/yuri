@@ -149,6 +149,7 @@
       "desktop.dockMenu.set",
       "desktop.githubStar",
       "desktop.saveFile",
+      "desktop.downloadFile",
       "desktop.viewExport.capabilities",
       "desktop.viewExport.exportPDF",
       "desktop.viewExport.exportLongImage",

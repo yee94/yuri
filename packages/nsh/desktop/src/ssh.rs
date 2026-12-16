@@ -522,6 +522,24 @@ fn should_promote_managed_remote_for_relay(
     !matches!(launch_mode, Some("foreground"))
 }
 
+fn should_promote_managed_remote_to_bun(
+    is_external: bool,
+    health: Option<&Value>,
+    launch_mode: Option<&str>,
+) -> bool {
+    if is_external || matches!(launch_mode, Some("foreground")) {
+        return false;
+    }
+    let Some(h) = health else {
+        return false;
+    };
+    match h.get("jsRuntime").and_then(Value::as_str) {
+        Some("bun") => false,
+        Some("node") => true,
+        _ => h.get("nativeEngineMode").and_then(Value::as_str) == Some("ts-fallback"),
+    }
+}
+
 pub fn build_ssh_exec_args(cfg: &SshHostConfig, remote_cmd: &str) -> Result<Vec<String>, String> {
     validate_ssh_host_config(cfg)?;
     let mut args = vec![
@@ -1508,8 +1526,56 @@ pub fn is_valid_release_version(version: &str) -> bool {
     true
 }
 
+const REMOTE_BUN_HELPERS: &str = r#"find_bun_bin() {
+  if [ -x "$HOME/.local/share/yuri/current/runtime/bun" ]; then
+    printf '%s\n' "$HOME/.local/share/yuri/current/runtime/bun"
+    return 0
+  fi
+  if [ -x "$HOME/.bun/bin/bun" ]; then
+    printf '%s\n' "$HOME/.bun/bin/bun"
+    return 0
+  fi
+  command -v bun 2>/dev/null || true
+}
+
+ensure_bun_bin() {
+  _bun="$(find_bun_bin)"
+  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
+    printf '%s\n' "$_bun"
+    return 0
+  fi
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 https://bun.sh/install | bash >/dev/null 2>&1 || true
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- --https-only --timeout=180 https://bun.sh/install | bash >/dev/null 2>&1 || true
+  fi
+  export PATH="$HOME/.bun/bin:$PATH"
+  _bun="$(find_bun_bin)"
+  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
+    printf '%s\n' "$_bun"
+    return 0
+  fi
+  return 1
+}
+
+run_yuri_cmd() {
+  _ybin="$1"
+  shift
+  if [ "$_ybin" = "$HOME/.local/share/yuri/current/yuri" ]; then
+    "$_ybin" "$@"
+    return $?
+  fi
+  _bun="${YURI_BUN_BINARY:-$(find_bun_bin)}"
+  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
+    YURI_BUN_BINARY="$_bun" "$_bun" "$_ybin" "$@"
+    return $?
+  fi
+  "$_ybin" "$@"
+}"#;
+
 /// Builds a remote shell script that installs/upgrades Yuri while the existing daemon stays live.
-/// Supports portable Linux releases (atomic `current` symlink switch) as well as `bun`/`npm` global installs.
+/// Supports portable Linux releases (Bun + Rust, atomic `current` symlink switch) as well as `bun`
+/// (preferred) and `npm` global installs.
 pub fn build_ssh_install_script(
     target_version: Option<&str>,
     preferred_method: Option<&str>,
@@ -1538,26 +1604,47 @@ pub fn build_ssh_install_script(
     let script = format!(
         r#"set -eu
 {REMOTE_SHELL_PATH_SETUP}
+{REMOTE_BUN_HELPERS}
 TARGET_VERSION='{ver_literal}'
 PREF='{pref}'
 PKG_SPEC='{pkg_spec}'
 PORTABLE_DIR="$HOME/.local/share/yuri"
 
 install_portable() {{
+  _installer=""
+  _tmp_installer=""
   if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
-    if [ -n "$TARGET_VERSION" ]; then
-      bash "$PORTABLE_DIR/current/install.sh" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link
+    _installer="$PORTABLE_DIR/current/install.sh"
+  elif [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
+    _tmp_installer="$(mktemp)"
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+        https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -o "$_tmp_installer" 2>/dev/null || {{ rm -f "$_tmp_installer"; _tmp_installer=""; }}
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q --https-only --timeout=60 \
+        https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -O "$_tmp_installer" 2>/dev/null || {{ rm -f "$_tmp_installer"; _tmp_installer=""; }}
     else
-      bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link
+      rm -f "$_tmp_installer"
+      _tmp_installer=""
     fi
-    return $?
+    _installer="$_tmp_installer"
   fi
-  return 1
+  [ -n "$_installer" ] || return 1
+  if [ -n "$TARGET_VERSION" ]; then
+    bash "$_installer" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link
+  else
+    bash "$_installer" --install-dir "$PORTABLE_DIR" --no-link
+  fi
+  _rc=$?
+  [ -z "$_tmp_installer" ] || rm -f "$_tmp_installer"
+  return $_rc
 }}
 
 install_bun() {{
-  command -v bun >/dev/null 2>&1 || return 1
-  bun add -g "$PKG_SPEC" --trust || bun add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/
+  _bun="$(ensure_bun_bin || true)"
+  [ -n "$_bun" ] && [ -x "$_bun" ] || return 1
+  export YURI_BUN_BINARY="$_bun"
+  "$_bun" add -g "$PKG_SPEC" --trust || "$_bun" add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/
 }}
 
 install_npm() {{
@@ -1566,9 +1653,14 @@ install_npm() {{
 }}
 
 INSTALLED=0
-if [ "$PREF" = "portable" ] || {{ [ "$PREF" = "auto" ] && [ -x "$PORTABLE_DIR/current/yuri" ]; }}; then
+if [ "$PREF" = "portable" ]; then
   install_portable || exit 1
   INSTALLED=1
+elif [ "$PREF" = "auto" ] && [ -x "$PORTABLE_DIR/current/yuri" ]; then
+  install_portable || exit 1
+  INSTALLED=1
+elif [ "$PREF" = "auto" ] && [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
+  if install_portable; then INSTALLED=1; fi
 fi
 if [ "$INSTALLED" = "0" ]; then
   if [ "$PREF" = "npm" ]; then
@@ -1590,7 +1682,7 @@ if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   echo "ssh_upgrade_yuri_binary_missing" >&2
   exit 1
 fi
-NEW_VER="$("$YURI_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r\n')"
+NEW_VER="$(run_yuri_cmd "$YURI_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r\n')"
 if [ -n "$TARGET_VERSION" ] && [ "${{NEW_VER#v}}" != "$TARGET_VERSION" ]; then
   echo "ssh_upgrade_version_mismatch:$NEW_VER" >&2
   exit 1
@@ -1603,15 +1695,25 @@ printf '%s\n' "$NEW_VER"
 
 /// Builds a remote shell script that gracefully restarts the managed Yuri daemon on the exact
 /// same port, preserving `YURI_DATA_DIR`, `YURI_RUNTIME=ssh-remote`, bind host, and `uiPassword`
-/// without printing any secrets to stdout/stderr.
+/// without printing any secrets to stdout/stderr. Prefers Bun over Node so PTY and Rust FFI stay active.
 pub fn build_ssh_restart_script(remote_port: u16) -> Result<String, String> {
+    build_ssh_restart_script_with_mode(remote_port, false)
+}
+
+fn build_ssh_restart_script_with_mode(
+    remote_port: u16,
+    require_bun: bool,
+) -> Result<String, String> {
     if remote_port == 0 {
         return Err("invalid_remote_port".to_owned());
     }
+    let require_bun_flag = if require_bun { "1" } else { "0" };
     let script = format!(
         r#"set -eu
 {REMOTE_SHELL_PATH_SETUP}
+{REMOTE_BUN_HELPERS}
 PORT='{remote_port}'
+REQUIRE_BUN='{require_bun_flag}'
 DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
 if [ ! -r "$DATA_DIR/run/yuri-$PORT.json" ] && [ -r "$HOME/.config/yuri/run/yuri-$PORT.json" ]; then
   DATA_DIR="$HOME/.config/yuri"
@@ -1628,12 +1730,24 @@ if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   exit 1
 fi
 
+BUN_BIN="$(ensure_bun_bin || true)"
+if [ -n "$BUN_BIN" ] && [ -x "$BUN_BIN" ]; then
+  export YURI_BUN_BINARY="$BUN_BIN"
+elif [ "$REQUIRE_BUN" = "1" ] && [ "$YURI_BIN" != "$HOME/.local/share/yuri/current/yuri" ]; then
+  printf 'skipped:no_bun\n'
+  exit 0
+fi
+
 BIND_HOST="127.0.0.1"
 UI_PASS=""
 API_ONLY=""
 META_FILE="$DATA_DIR/run/yuri-$PORT.json"
 run_js() {{
-  if command -v bun >/dev/null 2>&1; then
+  if [ -n "${{YURI_BUN_BINARY:-}}" ] && [ -x "${{YURI_BUN_BINARY:-}}" ]; then
+    "$YURI_BUN_BINARY" "$@"
+  elif [ -x "$HOME/.local/share/yuri/current/runtime/bun" ]; then
+    "$HOME/.local/share/yuri/current/runtime/bun" "$@"
+  elif command -v bun >/dev/null 2>&1; then
     bun "$@"
   elif command -v node >/dev/null 2>&1; then
     node "$@"
@@ -1650,15 +1764,15 @@ if [ -r "$META_FILE" ]; then
 fi
 [ -n "$BIND_HOST" ] || BIND_HOST="127.0.0.1"
 
-"$YURI_BIN" stop --port "$PORT" --json >/dev/null 2>&1 || true
+run_yuri_cmd "$YURI_BIN" stop --port "$PORT" --json >/dev/null 2>&1 || true
 
 if [ -n "$UI_PASS" ]; then
   export YURI_UI_PASSWORD="$UI_PASS"
 fi
 if [ "$API_ONLY" = "1" ]; then
-  "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --api-only --json >/dev/null
+  run_yuri_cmd "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --api-only --json >/dev/null
 else
-  "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --json >/dev/null
+  run_yuri_cmd "$YURI_BIN" serve --port "$PORT" --host "$BIND_HOST" --json >/dev/null
 fi
 printf 'restarted:%s\n' "$PORT"
 "#
@@ -1667,8 +1781,8 @@ printf 'restarted:%s\n' "$PORT"
 }
 
 /// Builds a remote shell script that ensures a managed Yuri daemon is installed and running
-/// on the target SSH host, reading any ephemeral fallback `uiPassword` from stdin (never CLI args).
-/// Outputs `started:<port>` on stdout without logging or echoing secrets.
+/// on the target SSH host using Bun + Rust (`gateway-native`), reading any ephemeral fallback
+/// `uiPassword` from stdin (never CLI args). Outputs `started:<port>` on stdout without secrets.
 pub fn build_ssh_bootstrap_start_script(
     preferred_port: Option<u16>,
     preferred_method: Option<&str>,
@@ -1687,6 +1801,7 @@ pub fn build_ssh_bootstrap_start_script(
         r#"set -eu
 IFS= read -r BOOTSTRAP_PASS || true
 {REMOTE_SHELL_PATH_SETUP}
+{REMOTE_BUN_HELPERS}
 PREF='{pref}'
 PKG_SPEC='@yuriai/web@latest'
 PREFERRED_PORT='{port_literal}'
@@ -1736,13 +1851,26 @@ if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   if [ "$PREF" = "portable" ] || [ "$PREF" = "auto" ]; then
     if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
       bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+    elif [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
+      _tmp_installer="$(mktemp)"
+      if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+          https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -o "$_tmp_installer" 2>/dev/null \
+          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+      elif command -v wget >/dev/null 2>&1; then
+        wget -q --https-only --timeout=60 \
+          https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -O "$_tmp_installer" 2>/dev/null \
+          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+      fi
+      rm -f "$_tmp_installer"
     fi
   fi
   if [ "$INSTALLED" = "0" ]; then
+    _bun="$(ensure_bun_bin || true)"
     if [ "$PREF" = "npm" ]; then
-      (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || true
+      (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || ([ -n "$_bun" ] && "$_bun" add -g "$PKG_SPEC" --trust) || true
     else
-      (command -v bun >/dev/null 2>&1 && bun add -g "$PKG_SPEC" --trust) || (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || true
+      ([ -n "$_bun" ] && "$_bun" add -g "$PKG_SPEC" --trust) || (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || true
     fi
   fi
   YURI_BIN="$(find_yuri_bin)"
@@ -1751,6 +1879,11 @@ fi
 if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   echo "ssh_bootstrap_yuri_binary_missing" >&2
   exit 1
+fi
+
+BUN_BIN="$(ensure_bun_bin || true)"
+if [ -n "$BUN_BIN" ] && [ -x "$BUN_BIN" ]; then
+  export YURI_BUN_BINARY="$BUN_BIN"
 fi
 
 PORT="$PREFERRED_PORT"
@@ -1772,7 +1905,11 @@ fi
 UI_PASS=""
 META_FILE="$DATA_DIR/run/yuri-$PORT.json"
 run_js() {{
-  if command -v bun >/dev/null 2>&1; then
+  if [ -n "${{YURI_BUN_BINARY:-}}" ] && [ -x "${{YURI_BUN_BINARY:-}}" ]; then
+    "$YURI_BUN_BINARY" "$@"
+  elif [ -x "$PORTABLE_DIR/current/runtime/bun" ]; then
+    "$PORTABLE_DIR/current/runtime/bun" "$@"
+  elif command -v bun >/dev/null 2>&1; then
     bun "$@"
   elif command -v node >/dev/null 2>&1; then
     node "$@"
@@ -1792,7 +1929,7 @@ if [ -n "$UI_PASS" ]; then
   export YURI_UI_PASSWORD="$UI_PASS"
 fi
 
-"$YURI_BIN" serve --port "$PORT" --host 127.0.0.1 --json >/dev/null
+run_yuri_cmd "$YURI_BIN" serve --port "$PORT" --host 127.0.0.1 --json >/dev/null
 printf 'started:%s\n' "$PORT"
 "#
     )
@@ -2748,7 +2885,10 @@ impl SshManager {
                     let check_url = local_url.clone();
                     let check_token = token.clone();
                     let check_cfg = cfg.clone();
-                    let needs_promote = tokio::task::spawn_blocking(move || {
+                    let (promote_for_relay, promote_for_bun) = tokio::task::spawn_blocking(move || {
+                        let health = http_get_json(&format!("{check_url}/health"), "", 4)
+                            .ok()
+                            .and_then(|(status, body)| if status == 200 { body } else { None });
                         let relay_status = http_get_json(
                             &format!("{check_url}/api/yuri/relay/status"),
                             &check_token,
@@ -2756,39 +2896,63 @@ impl SshManager {
                         )
                         .ok()
                         .and_then(|(status, body)| if status == 200 { body } else { None });
-                        if relay_status
+                        let relay_needs_check = relay_status
                             .as_ref()
                             .and_then(|v| v.get("hostAllowed"))
                             .and_then(Value::as_bool)
-                            != Some(false)
-                        {
-                            return false;
+                            == Some(false);
+                        let bun_candidate =
+                            should_promote_managed_remote_to_bun(false, health.as_ref(), None);
+                        if !relay_needs_check && !bun_candidate {
+                            return (false, false);
                         }
-                        let sys_info = http_get_json(
-                            &format!("{check_url}/api/system/info"),
-                            &check_token,
-                            4,
-                        )
-                        .ok()
-                        .and_then(|(status, body)| if status == 200 { body } else { None });
                         let launch_mode =
                             read_remote_managed_launch_mode(&check_cfg, effective_remote_port);
-                        should_promote_managed_remote_for_relay(
+                        let for_bun = should_promote_managed_remote_to_bun(
                             false,
-                            relay_status.as_ref(),
-                            sys_info.as_ref(),
+                            health.as_ref(),
                             launch_mode.as_deref(),
-                        )
+                        );
+                        let for_relay = if relay_needs_check {
+                            let sys_info = http_get_json(
+                                &format!("{check_url}/api/system/info"),
+                                &check_token,
+                                4,
+                            )
+                            .ok()
+                            .and_then(|(status, body)| if status == 200 { body } else { None });
+                            should_promote_managed_remote_for_relay(
+                                false,
+                                relay_status.as_ref(),
+                                sys_info.as_ref(),
+                                launch_mode.as_deref(),
+                            )
+                        } else {
+                            false
+                        };
+                        (for_relay, for_bun)
                     })
                     .await
-                    .unwrap_or(false);
+                    .unwrap_or((false, false));
 
-                    if needs_promote {
-                        self.append_log(
-                            id,
-                            "Managed remote Yuri is running in web runtime without relay support; restarting as ssh-remote",
-                        );
-                        if let Ok(restart_script) = build_ssh_restart_script(effective_remote_port) {
+                    if promote_for_relay || promote_for_bun {
+                        let reason = match (promote_for_relay, promote_for_bun) {
+                            (true, true) => {
+                                "Managed remote Yuri is running on Node in web runtime; restarting with Bun as ssh-remote"
+                            }
+                            (true, false) => {
+                                "Managed remote Yuri is running in web runtime without relay support; restarting as ssh-remote"
+                            }
+                            (false, true) => {
+                                "Managed remote Yuri is running on Node; promoting daemon to Bun + Rust runtime"
+                            }
+                            (false, false) => unreachable!(),
+                        };
+                        self.append_log(id, reason);
+                        let require_bun = promote_for_bun && !promote_for_relay;
+                        if let Ok(restart_script) =
+                            build_ssh_restart_script_with_mode(effective_remote_port, require_bun)
+                        {
                             let restart_cfg = cfg.clone();
                             let restart_res = tokio::task::spawn_blocking(move || {
                                 run_ssh_exec_script(&restart_cfg, &restart_script)
@@ -2798,6 +2962,12 @@ impl SshManager {
                             .and_then(|r| r);
 
                             match restart_res {
+                                Ok(stdout) if stdout.lines().any(|l| l.trim() == "skipped:no_bun") => {
+                                    self.append_log(
+                                        id,
+                                        "Bun runtime unavailable on remote host; keeping existing daemon",
+                                    );
+                                }
                                 Ok(_) => {
                                     let reprobe_url = local_url.clone();
                                     let reprobe_pwd = password.map(str::to_owned);
@@ -2833,7 +3003,11 @@ impl SshManager {
                                             }
                                             self.append_log(
                                                 id,
-                                                "Promoted managed remote Yuri to ssh-remote runtime (relay host enabled)",
+                                                if promote_for_bun {
+                                                    "Promoted managed remote Yuri to Bun + Rust ssh-remote runtime"
+                                                } else {
+                                                    "Promoted managed remote Yuri to ssh-remote runtime (relay host enabled)"
+                                                },
                                             );
                                         }
                                         Err(err) => {
@@ -2847,7 +3021,7 @@ impl SshManager {
                                     self.append_log(
                                         id,
                                         &format!(
-                                            "Could not promote managed remote Yuri to ssh-remote runtime: {err}"
+                                            "Could not promote managed remote Yuri runtime: {err}"
                                         ),
                                     );
                                 }
@@ -4307,7 +4481,7 @@ Host devbox
         assert!(bun_script.contains("TARGET_VERSION='0.4.0-beta.42'"));
         assert!(bun_script.contains("PREF='bun'"));
         assert!(bun_script.contains("@yuriai/web@0.4.0-beta.42"));
-        assert!(bun_script.contains("bun add -g \"$PKG_SPEC\" --trust"));
+        assert!(bun_script.contains("\"_bun\" add -g \"$PKG_SPEC\" --trust") || bun_script.contains("\"$_bun\" add -g \"$PKG_SPEC\" --trust"));
 
         let portable_script =
             build_ssh_install_script(Some("0.4.0-beta.42"), Some("download_release"))
@@ -4321,7 +4495,9 @@ Host devbox
         assert!(restart_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
         assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(restart_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(restart_script.contains("current/runtime/bun"));
         assert!(restart_script.contains("current/runtime/node"));
+        assert!(restart_script.contains("run_yuri_cmd \"$YURI_BIN\" serve --port \"$PORT\""));
         assert!(!restart_script.contains("echo \"$UI_PASS\""));
         assert!(restart_script.contains("setopt nonomatch nullglob"));
         assert!(restart_script.contains("/codev/opt/nodejs"));
@@ -4334,8 +4510,36 @@ Host devbox
         assert!(boot_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
         assert!(boot_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
         assert!(boot_script.contains("export YURI_UI_PASSWORD=\"$UI_PASS\""));
+        assert!(boot_script.contains("current/runtime/bun"));
         assert!(boot_script.contains("current/runtime/node"));
-        assert!(boot_script.contains("\"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
+        assert!(boot_script.contains("run_yuri_cmd \"$YURI_BIN\" serve --port \"$PORT\" --host 127.0.0.1 --json"));
+
+        // Managed SSH promotes a Node-backed daemon to Bun + Rust, while leaving Bun, external, and foreground hosts untouched.
+        assert!(should_promote_managed_remote_to_bun(
+            false,
+            Some(&json!({ "status": "ok", "jsRuntime": "node", "nativeEngineMode": "ts-fallback" })),
+            Some("daemon"),
+        ));
+        assert!(should_promote_managed_remote_to_bun(
+            false,
+            Some(&json!({ "status": "ok", "nativeEngineMode": "ts-fallback" })),
+            None,
+        ));
+        assert!(!should_promote_managed_remote_to_bun(
+            false,
+            Some(&json!({ "status": "ok", "jsRuntime": "bun", "nativeEngineMode": "rust-ffi" })),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_to_bun(
+            true,
+            Some(&json!({ "status": "ok", "jsRuntime": "node" })),
+            Some("daemon"),
+        ));
+        assert!(!should_promote_managed_remote_to_bun(
+            false,
+            Some(&json!({ "status": "ok", "jsRuntime": "node" })),
+            Some("foreground"),
+        ));
 
         // Managed SSH promotes an already-running web daemon lacking relay support,
         // while leaving external hosts, already-allowed hosts, and foreground services untouched.

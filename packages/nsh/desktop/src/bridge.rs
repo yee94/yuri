@@ -13,9 +13,9 @@ use url::Url;
 
 use crate::local_server::LocalServerManager;
 use crate::os::{
-    app_data_dir, get_installed_apps, guess_mime, local_timezone_name, open_in_external_app,
-    pick_local_directory, pick_local_files, platform_name, random_uuid, reveal_in_file_manager,
-    save_bytes_file, save_text_file, write_atomic_private,
+    app_data_dir, choose_save_file_path, get_installed_apps, guess_mime, local_timezone_name,
+    open_in_external_app, pick_local_directory, pick_local_files, platform_name, random_uuid,
+    reveal_in_file_manager, save_bytes_file, save_text_file, write_atomic_private,
 };
 use crate::relay::RelayTunnel;
 use crate::remote_desktop::RemoteDesktopHost;
@@ -24,7 +24,7 @@ use crate::resources::{
     ResourceLease, attach_desktop_media_url, build_resource_content, classify_resource_kind,
     encode_uri_component, file_uri_from_host_path, is_immutable_prompt_attachment,
     materialize_lease, remote_headers_and_prefix, remove_lease_files, resource_leases_root,
-    sha256_hex, validate_resource_path,
+    sanitize_file_name, sha256_hex, validate_resource_path,
 };
 use crate::ssh::{SshManager, discover_ssh_config, lookup_legacy_ssh_tokens};
 use crate::store::{
@@ -674,6 +674,184 @@ async fn perform_http_put_file(
             .take(1024 * 1024)
             .read_to_end(&mut bytes);
         Ok((status, ct, bytes))
+    })
+    .await
+    .map_err(|e| format!("join_error: {e}"))?
+}
+
+const RELAY_DOWNLOAD_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+
+fn parse_content_range_total(header: &str) -> Option<u64> {
+    let trimmed = header.trim();
+    let (_, total_str) = trimmed.rsplit_once('/')?;
+    if total_str == "*" {
+        return None;
+    }
+    total_str.trim().parse::<u64>().ok()
+}
+
+struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.path {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn temp_download_path_for(dest: &std::path::Path) -> std::path::PathBuf {
+    let parent = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
+    parent.join(format!(".yuri-dl-{}.tmp", random_uuid()))
+}
+
+async fn stream_host_file_to_path(
+    connection: &SavedConnection,
+    tunnel: Option<RelayTunnel>,
+    route: &str,
+    extra_headers: HashMap<String, String>,
+    dest: std::path::PathBuf,
+) -> Result<u64, String> {
+    use std::io::Write;
+    if !route.starts_with('/') || route.starts_with("//") {
+        return Err("invalid_path".to_owned());
+    }
+    let tmp_path = temp_download_path_for(&dest);
+
+    if let Some(relay_tunnel) = tunnel {
+        let mut guard = TempFileGuard::new(tmp_path.clone());
+        let file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("download_create_failed: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut offset: u64 = 0;
+        let mut total_size: Option<u64> = None;
+        let mut pinned_etag: Option<String> = None;
+
+        loop {
+            let mut headers = extra_headers.clone();
+            headers.insert("accept".into(), "*/*".into());
+            if !connection.token.is_empty() {
+                headers.insert(
+                    "authorization".into(),
+                    format!("Bearer {}", connection.token),
+                );
+            }
+            let end = offset.saturating_add(RELAY_DOWNLOAD_CHUNK_BYTES - 1);
+            headers.insert("range".into(), format!("bytes={offset}-{end}"));
+
+            let resp = relay_tunnel
+                .request(route, "GET", headers, None, 120)
+                .await?;
+            let status = resp.status;
+            if status == 416 && offset == 0 {
+                let empty = resp
+                    .headers
+                    .get("content-range")
+                    .and_then(|v| parse_content_range_total(v))
+                    == Some(0);
+                if empty {
+                    break;
+                }
+            }
+            if status != 200 && status != 206 {
+                return Err(format!("download_http_{status}"));
+            }
+            let etag = resp.headers.get("etag").cloned().filter(|s| !s.is_empty());
+            if let Some(ref first_etag) = pinned_etag {
+                if etag.as_deref() != Some(first_etag.as_str()) {
+                    return Err("download_file_changed".to_owned());
+                }
+            } else {
+                pinned_etag = etag;
+            }
+            writer
+                .write_all(&resp.body)
+                .map_err(|e| format!("download_write_failed: {e}"))?;
+            offset = offset.saturating_add(resp.body.len() as u64);
+
+            if status == 200 {
+                break;
+            }
+            if total_size.is_none() {
+                total_size = resp
+                    .headers
+                    .get("content-range")
+                    .and_then(|v| parse_content_range_total(v));
+            }
+            if let Some(total) = total_size {
+                if offset >= total {
+                    break;
+                }
+            } else if (resp.body.len() as u64) < RELAY_DOWNLOAD_CHUNK_BYTES {
+                break;
+            }
+            if resp.body.is_empty() {
+                break;
+            }
+        }
+
+        writer
+            .flush()
+            .map_err(|e| format!("download_flush_failed: {e}"))?;
+        drop(writer);
+        std::fs::rename(&tmp_path, &dest)
+            .map_err(|e| format!("download_commit_failed: {e}"))?;
+        guard.disarm();
+        return Ok(offset);
+    }
+
+    let mut headers = extra_headers;
+    headers.insert("accept".into(), "*/*".into());
+    if !connection.token.is_empty() {
+        headers.insert(
+            "authorization".into(),
+            format!("Bearer {}", connection.token),
+        );
+    }
+    let full_url = format!("{}{}", connection.url.trim_end_matches('/'), route);
+    tokio::task::spawn_blocking(move || {
+        let mut guard = TempFileGuard::new(tmp_path.clone());
+        let agent = shared_http_agent();
+        let mut req = agent
+            .get(&full_url)
+            .config()
+            .timeout_global(None)
+            .timeout_recv_response(Some(Duration::from_secs(300)))
+            .build();
+        for (k, v) in &headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let mut resp = req.call().map_err(|e| format!("http_error: {e}"))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(format!("download_http_{status}"));
+        }
+        let file = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("download_create_failed: {e}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, file);
+        let mut reader = resp.body_mut().as_reader();
+        let written = std::io::copy(&mut reader, &mut writer)
+            .map_err(|e| format!("download_write_failed: {e}"))?;
+        writer
+            .flush()
+            .map_err(|e| format!("download_flush_failed: {e}"))?;
+        drop(writer);
+        std::fs::rename(&tmp_path, &dest)
+            .map_err(|e| format!("download_commit_failed: {e}"))?;
+        guard.disarm();
+        Ok(written)
     })
     .await
     .map_err(|e| format!("join_error: {e}"))?
@@ -3971,6 +4149,18 @@ pub fn register(
             }
         });
     }
+    fn resolve_terminal_route(
+        args: &Value,
+        suffix: &str,
+    ) -> Result<(String, HashMap<String, String>), String> {
+        if let Some(remote_target) = args.get("remoteTarget").filter(|v| !v.is_null()) {
+            let (prefix, headers) = remote_headers_and_prefix(remote_target)?;
+            Ok((format!("{prefix}{suffix}"), headers))
+        } else {
+            Ok((suffix.to_owned(), HashMap::new()))
+        }
+    }
+
     {
         let st = Arc::clone(&state);
         handle_async(host, "terminal.create", rt.clone(), move |call| {
@@ -3981,13 +4171,17 @@ pub fn register(
                 let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or(".");
                 let cols = args.get("cols").and_then(Value::as_u64).unwrap_or(80);
                 let rows = args.get("rows").and_then(Value::as_u64).unwrap_or(24);
+                let (route, headers) = match resolve_terminal_route(&args, "/api/terminal/create") {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        call.reject(e);
+                        return;
+                    }
+                };
                 let (conn, tunnel) = {
-                    let mut guard = st.lock().unwrap();
-                    match guard.store.verify_scope(expected, true) {
-                        Ok(c) => {
-                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                            (c, t)
-                        }
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(expected, true) {
+                        Ok(pair) => pair,
                         Err(e) => {
                             call.reject(e);
                             return;
@@ -3995,17 +4189,7 @@ pub fn register(
                     }
                 };
                 let body = json!({ "cwd": cwd, "cols": cols, "rows": rows });
-                match perform_http(
-                    &conn,
-                    tunnel,
-                    "/api/terminal/create",
-                    "POST",
-                    Some(&body),
-                    HashMap::new(),
-                    15,
-                )
-                .await
-                {
+                match perform_http(&conn, tunnel, &route, "POST", Some(&body), headers, 15).await {
                     Ok((status, ct, bytes)) if status < 300 => {
                         call.resolve(decode_response_body(&ct, &bytes));
                     }
@@ -4024,6 +4208,7 @@ pub fn register(
             async move {
                 let args = call.data().clone();
                 let expected = args.get("expectedHost").cloned().unwrap_or(Value::Null);
+                let remote_target = args.get("remoteTarget").filter(|v| !v.is_null()).cloned();
                 let session_id = args
                     .get("sessionId")
                     .and_then(Value::as_str)
@@ -4034,12 +4219,9 @@ pub fn register(
                     return;
                 }
                 let (conn, tunnel) = {
-                    let mut guard = st.lock().unwrap();
-                    match guard.store.verify_scope(Some(&expected), true) {
-                        Ok(c) => {
-                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                            (c, t)
-                        }
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(Some(&expected), true) {
+                        Ok(pair) => pair,
                         Err(e) => {
                             call.reject(e);
                             return;
@@ -4055,6 +4237,7 @@ pub fn register(
                     tunnel,
                     session_id.clone(),
                     expected.clone(),
+                    remote_target,
                 )
                 .await
                 {
@@ -4107,42 +4290,22 @@ pub fn register(
                         if host_ok && entry.session.tx.send(data.clone()).is_ok() {
                             None
                         } else {
-                            guard
-                                .store
-                                .verify_scope(expected.as_ref(), false)
-                                .ok()
-                                .map(|c| {
-                                    let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                                    (c, t)
-                                })
+                            guard.verify_scope_and_tunnel(expected.as_ref(), false).ok()
                         }
                     } else {
-                        guard
-                            .store
-                            .verify_scope(expected.as_ref(), false)
-                            .ok()
-                            .map(|c| {
-                                let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                                (c, t)
-                            })
+                        guard.verify_scope_and_tunnel(expected.as_ref(), false).ok()
                     }
                 };
 
                 if let Some((conn, tunnel)) = fallback
                     && !sid.is_empty()
                     && !data.is_empty()
+                    && let Ok((route, headers)) =
+                        resolve_terminal_route(&args, &format!("/api/terminal/{sid}/input"))
                 {
                     let body = json!({ "data": data });
-                    let _ = perform_http(
-                        &conn,
-                        tunnel,
-                        &format!("/api/terminal/{sid}/input"),
-                        "POST",
-                        Some(&body),
-                        HashMap::new(),
-                        10,
-                    )
-                    .await;
+                    let _ =
+                        perform_http(&conn, tunnel, &route, "POST", Some(&body), headers, 10).await;
                 }
                 call.resolve(json!(true));
             }
@@ -4166,13 +4329,16 @@ pub fn register(
                     call.resolve(json!(true));
                     return;
                 }
+                let Ok((route, headers)) =
+                    resolve_terminal_route(&args, &format!("/api/terminal/{sid}/resize"))
+                else {
+                    call.resolve(json!(true));
+                    return;
+                };
                 let (conn, tunnel) = {
                     let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.store.verify_scope(expected, false) {
-                        Ok(c) => {
-                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                            (c, t)
-                        }
+                    match guard.verify_scope_and_tunnel(expected, false) {
+                        Ok(pair) => pair,
                         Err(_) => {
                             call.resolve(json!(true));
                             return;
@@ -4180,16 +4346,7 @@ pub fn register(
                     }
                 };
                 let body = json!({ "cols": cols, "rows": rows });
-                let _ = perform_http(
-                    &conn,
-                    tunnel,
-                    &format!("/api/terminal/{sid}/resize"),
-                    "POST",
-                    Some(&body),
-                    HashMap::new(),
-                    10,
-                )
-                .await;
+                let _ = perform_http(&conn, tunnel, &route, "POST", Some(&body), headers, 10).await;
                 call.resolve(json!(true));
             }
         });
@@ -4202,7 +4359,7 @@ pub fn register(
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            st.lock().unwrap().terminals.remove(sid);
+            st.lock().unwrap_or_else(|e| e.into_inner()).terminals.remove(sid);
             call.resolve(json!(true));
         });
     }
@@ -4217,30 +4374,25 @@ pub fn register(
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let expected = args.get("expectedHost");
+                let Ok((route, headers)) =
+                    resolve_terminal_route(&args, &format!("/api/terminal/{sid}"))
+                else {
+                    st.lock().unwrap_or_else(|e| e.into_inner()).terminals.remove(sid);
+                    call.resolve(json!(true));
+                    return;
+                };
                 let (conn, tunnel) = {
-                    let mut guard = st.lock().unwrap();
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
                     guard.terminals.remove(sid);
-                    match guard.store.verify_scope(expected, false) {
-                        Ok(c) => {
-                            let t = c.relay.as_ref().map(|r| guard.tunnel_for(r));
-                            (c, t)
-                        }
+                    match guard.verify_scope_and_tunnel(expected, false) {
+                        Ok(pair) => pair,
                         Err(_) => {
                             call.resolve(json!(true));
                             return;
                         }
                     }
                 };
-                let _ = perform_http(
-                    &conn,
-                    tunnel,
-                    &format!("/api/terminal/{sid}"),
-                    "DELETE",
-                    None,
-                    HashMap::new(),
-                    10,
-                )
-                .await;
+                let _ = perform_http(&conn, tunnel, &route, "DELETE", None, headers, 10).await;
                 call.resolve(json!(true));
             }
         });
@@ -5000,6 +5152,112 @@ pub fn register(
             Err(e) => call.reject(format!("save_file_join: {e}")),
         }
     });
+    {
+        let st = Arc::clone(&state);
+        handle_async(host, "desktop.downloadFile", rt.clone(), move |call| {
+            let st = Arc::clone(&st);
+            async move {
+                let data = call.data().clone();
+                let expected = data.get("expectedHost");
+                let raw_path = data.get("path").and_then(Value::as_str).unwrap_or("");
+                let validated_path = match validate_resource_path(raw_path) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        call.reject(e);
+                        return;
+                    }
+                };
+                let directory_query = match data
+                    .get("directory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(dir) => match validate_resource_path(dir) {
+                        Ok(d) => Some(d),
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    },
+                    None => None,
+                };
+                let (prefix, remote_headers) =
+                    match data.get("remote").filter(|v| !v.is_null()) {
+                        Some(target) => match remote_headers_and_prefix(target) {
+                            Ok(pair) => pair,
+                            Err(e) => {
+                                call.reject(e);
+                                return;
+                            }
+                        },
+                        None => (String::new(), HashMap::new()),
+                    };
+                let (conn, tunnel) = {
+                    let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                    match guard.verify_scope_and_tunnel(expected, true) {
+                        Ok(pair) => pair,
+                        Err(e) => {
+                            call.reject(e);
+                            return;
+                        }
+                    }
+                };
+                let filename = data
+                    .get("filename")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| sanitize_file_name(&validated_path));
+                let chosen_path = match tokio::task::spawn_blocking(move || {
+                    let never = std::sync::atomic::AtomicBool::new(false);
+                    choose_save_file_path(&filename, &never)
+                })
+                .await
+                {
+                    Ok(Ok(Some(p))) => p,
+                    Ok(Ok(None)) => {
+                        call.resolve(json!({
+                            "saved": false,
+                            "cancelled": true,
+                        }));
+                        return;
+                    }
+                    Ok(Err(e)) => {
+                        call.reject(e);
+                        return;
+                    }
+                    Err(e) => {
+                        call.reject(format!("download_dialog_join: {e}"));
+                        return;
+                    }
+                };
+                let encoded_path = encode_uri_component(&validated_path);
+                let dir_suffix = directory_query
+                    .as_deref()
+                    .map(|d| format!("&directory={}", encode_uri_component(d)))
+                    .unwrap_or_default();
+                let route = format!("{prefix}/api/fs/raw?path={encoded_path}{dir_suffix}");
+                match stream_host_file_to_path(
+                    &conn,
+                    tunnel,
+                    &route,
+                    remote_headers,
+                    chosen_path.clone(),
+                )
+                .await
+                {
+                    Ok(bytes) => call.resolve(json!({
+                        "saved": true,
+                        "path": chosen_path.to_string_lossy().to_string(),
+                        "bytes": bytes,
+                    })),
+                    Err(e) => call.reject(e),
+                }
+            }
+        });
+    }
 
     // ---- Native View Export (offscreen isolated WebKit PDF & PNG long image) ----
     {
@@ -5781,6 +6039,105 @@ mod tests {
         assert_eq!(decoded["size"].as_u64(), Some(size));
         assert_eq!(decoded["sha256"].as_str(), Some(digest.as_str()));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stream_host_file_to_path_downloads_large_files_above_32_mib_and_cleans_up_on_error() {
+        use std::collections::HashMap;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use crate::os::random_uuid;
+        use crate::store::SavedConnection;
+
+        assert_eq!(
+            super::parse_content_range_total("bytes 0-1023/4096"),
+            Some(4096)
+        );
+        assert_eq!(super::parse_content_range_total("bytes */0"), Some(0));
+        assert_eq!(super::parse_content_range_total("bytes 0-10/*"), None);
+
+        let dir = std::env::temp_dir().join(format!("yuri-stream-dl-{}", random_uuid()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        // 34 MiB > RESOURCE_BINARY_LIMIT (25 MiB) and > perform_http_raw 32 MiB cap.
+        let total_bytes: usize = 34 * 1024 * 1024;
+        let chunk = vec![0x5Au8; 1024 * 1024];
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut req_buf = [0u8; 4096];
+                let n = stream.read(&mut req_buf).expect("read req");
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("missing.mp4") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {total_bytes}\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(header.as_bytes()).expect("write header");
+                for _ in 0..(total_bytes / chunk.len()) {
+                    stream.write_all(&chunk).expect("write chunk");
+                }
+            }
+        });
+
+        let conn = SavedConnection {
+            id: "ssh:box".to_owned(),
+            label: "box".to_owned(),
+            url: format!("http://127.0.0.1:{}", addr.port()),
+            token: "tok".to_owned(),
+            last_used_at: 0.0,
+            relay: None,
+            ssh_host_id: Some("box".to_owned()),
+            editor_version: None,
+            authorization_id: None,
+            transport_id: None,
+        };
+        let rt = tokio::runtime::Runtime::new().expect("rt");
+
+        // 1) Large 34 MiB streaming download succeeds without hitting 25 MiB / 32 MiB caps.
+        let dest = dir.join("big-video.mp4");
+        let written = rt
+            .block_on(super::stream_host_file_to_path(
+                &conn,
+                None,
+                "/api/fs/raw?path=%2Fremote%2Fbig-video.mp4",
+                HashMap::new(),
+                dest.clone(),
+            ))
+            .expect("stream download");
+        assert_eq!(written, total_bytes as u64);
+        assert_eq!(std::fs::metadata(&dest).expect("meta").len(), total_bytes as u64);
+
+        // 2) HTTP 404 failure leaves destination untouched and removes any temp file.
+        let existing = dir.join("keep.mp4");
+        std::fs::write(&existing, b"original").expect("seed existing");
+        let err = rt
+            .block_on(super::stream_host_file_to_path(
+                &conn,
+                None,
+                "/api/fs/raw?path=%2Fremote%2Fmissing.mp4",
+                HashMap::new(),
+                existing.clone(),
+            ))
+            .expect_err("expected 404");
+        assert_eq!(err, "download_http_404");
+        assert_eq!(std::fs::read(&existing).expect("read"), b"original");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .expect("readdir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".yuri-dl-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp download files were not cleaned up");
+
+        server.join().expect("server join");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

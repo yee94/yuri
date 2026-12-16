@@ -4,6 +4,11 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.4-beta.17] - 2026-12-16
+
+- ⚡ SSH 远端托管、Linux Portable 发行包与 `yuri serve` 守护进程全面切换为 Bun + Rust（`gateway-native` FFI）高性能运行时，原生存活 `Bun.Terminal` PTY，并自动将既有的 Node 托管远端升级重启至 Bun；同步为桌面端远程项目打通终端 `remoteTarget` 透传，修复 SSH 远端终端 `Failed to start terminal session`。
+- 📥 新增桌面原生流式文件下载桥 `desktop.downloadFile`（直连/SSH 无限流式落盘 + Relay 4 MiB Range/ETag 分片 + 原子重命名与失败清理），解除原 25 MiB 内存预览上限，并补全 Diff、聊天、BTW 与代码导航的 `remote` 透传，修复 SSH 远程大文件下载 `Save failed`。
+
 ## [0.4.4-beta.16] - 2026-12-16
 
 - 📎 修复远程会话窗口粘贴本机非图片文件（如 Finder 复制的压缩包）时被降级为本机路径并在远端触发 `HTTP 400` 的问题；直连、SSH 及本地 Hub 代理的临时附件上传改为全链路流式传输，上限放宽至 2 GiB，上传后的大非图片文件自动转为远端路径引用并保留原文件扩展名。

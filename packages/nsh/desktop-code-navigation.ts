@@ -1,4 +1,5 @@
 import { shake } from 'radashi';
+import type { RemoteRuntimeTarget } from './runtime';
 
 export interface DesktopCodePosition {
   readonly line: number;
@@ -31,6 +32,7 @@ export interface DesktopCodeNavEntry {
   readonly path: string;
   readonly line: number;
   readonly column: number;
+  readonly remote?: RemoteRuntimeTarget;
 }
 
 const MAX_DIRTY_CONTENT_CHARS = 512 * 1024;

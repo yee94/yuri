@@ -40,6 +40,7 @@ try {
   const health = await (await fetch('http://127.0.0.1:39107/health')).json();
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'portable.json'), 'utf8'));
   assert.equal(health.yuriVersion, manifest.version);
+  assert.equal(health.jsRuntime, 'bun');
   assert.equal((await fetch('http://127.0.0.1:39107/api/info')).status, 401);
   const login = await fetch('http://127.0.0.1:39107/auth/session', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -48,6 +49,19 @@ try {
   assert.equal(login.status, 200);
   const { clientToken } = await login.json();
   assert.ok(clientToken, 'Authentication did not issue a client token');
+  // Verify real Bun.Terminal PTY creation over HTTP in the portable runtime.
+  const termCreate = await fetch('http://127.0.0.1:39107/api/terminal/create', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${clientToken}` },
+    body: JSON.stringify({ cwd: home, cols: 80, rows: 24 }),
+  });
+  assert.equal(termCreate.status, 200, 'Portable Bun terminal PTY creation failed');
+  const termCreated = await termCreate.json();
+  assert.ok(termCreated.sessionId, 'Terminal create did not return sessionId');
+  await fetch(`http://127.0.0.1:39107/api/terminal/${encodeURIComponent(termCreated.sessionId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${clientToken}` },
+  });
   // The portable bundle is API-only after the native UI migration; no SPA is shipped.
   assert.equal((await fetch('http://127.0.0.1:39107/')).status, 404);
   JSON.parse(await command(['status', '--json']));

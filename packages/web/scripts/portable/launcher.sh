@@ -7,7 +7,6 @@ while [ -L "$entry" ]; do
   case "$target" in /*) entry="$target" ;; *) entry="$directory/$target" ;; esac
 done
 root="$(CDPATH= cd -P -- "$(dirname -- "$entry")" && pwd)"
-# Only OpenCode is added to the child PATH; the private Node never shadows system Node.
+# Only OpenCode is added to the child PATH; the private Bun runtime never shadows system binaries.
 export PATH="$root/bin:${PATH:-/usr/bin:/bin}"
-export LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$root/runtime/node" --title=yuri "$root/lib/bin/cli.js" "$@"
+exec "$root/runtime/bun" "$root/lib/bin/cli.js" "$@"
