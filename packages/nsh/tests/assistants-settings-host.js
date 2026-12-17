@@ -34,6 +34,14 @@ export function createHost() {
     if (path === '/api/config/catalog/providers' || path === '/api/config/catalog/providers?directory=%2Fworkspace%2Fproject') { route.expect('GET', ['directory']); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: { 'native-model': { id: 'native-model', name: 'Native model' } } }] }); }
     if (path === '/api/config/settings/bootstrap') { route.expect('GET'); return ok({ schemaVersion: 1, defaultModel: 'fixture/native-model', defaultVariant: '' }); }
     if (path === '/api/config') { route.expect('GET'); return ok({ data: [{ type: 'document', info: { model: 'fixture/native-model' } }] }); }
+    if (path === '/api/yuri/assistants/bot%2Fa/weixin') {
+      route.expect('GET');
+      return ok({ status: 'pairing', qrCode: 'https://example.invalid/scan', error: null });
+    }
+    if (path === '/api/yuri/assistants/bot%2Fa/channels/wecom') {
+      route.expect('GET');
+      return ok({ provider: 'wecom', status: 'disconnected', configured: false, error: null, transport: 'websocket' });
+    }
     if (path === '/api/yuri/assistants/bot%2Fa/channels/feishu' && method === 'GET') return ++channelAttempts === 1 ? { status: 503, body: { message: 'fixture_channel_offline' } } : ok(channel);
     if (path === '/api/yuri/assistants/bot%2Fa/channels/feishu/transfer') {
       route.expect('POST');

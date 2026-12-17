@@ -5,6 +5,33 @@ import { expect, test } from 'vitest';
 import { dict as english } from '../ui/src/lib/i18n/messages/en';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
+test('desktop Bot channel dialogs show the pairing QR and an unconfigured channel form', () => {
+  const steps = [
+    'await app.setViewport(900, 800);',
+    'await app.waitFor("text:HTTP 503: fixture_catalog_offline");',
+    'await app.press("id:assistants-settings-fixture-leave");',
+    'await app.waitFor("id:assistants-settings-away");',
+    'await app.back();',
+    'await app.press("id:assistant-settings-edit-bot/a");',
+    'await app.press("id:assistant-channel-weixin");',
+    'await app.waitFor("text:Waiting for scan");',
+    'const qr = app.layout("id:assistant-channel-qr");',
+    'expect(qr.width).toBeGreaterThan(0);',
+    'expect(qr.height).toBeGreaterThan(0);',
+    'expect(qr.clipped).toBe(false);',
+    'expect(app.texts()).not.toContain("Reconnect");',
+    'await app.press("id:assistant-channel-close");',
+    'await app.waitFor("id:desktop-assistant-channel-dialog-weixin", { state: "gone" });',
+    'await app.press("id:assistant-channel-wecom");',
+    'await app.waitFor("id:assistant-channel-client");',
+    'expect(app.enabled("id:assistant-channel-secret")).toBe(true);',
+    'expect(app.enabled("id:assistant-channel-save")).toBe(false);',
+  ];
+  const result = runSettingsEngineFixture(directory, 'assistants-settings-test-app.tsx', 'tests/assistants-settings-host.js', steps, 60_000);
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);
+
 test('native Bot settings collection routes to configuration, transfers channel fields and confirms destructive wipe', () => {
   const steps = [
     'await app.setViewport(350, 750);',

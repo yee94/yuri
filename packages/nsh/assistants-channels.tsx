@@ -156,7 +156,7 @@ function DesktopChannelDialog(props: {
           </Button>
         </View>
         <Scroll
-          class="flex-1"
+          class="shrink"
           contentStyle={{ paddingHorizontal: 20, paddingVertical: 16, gap: 12 }}
           keyboardShouldPersistTaps="handled"
         >
@@ -262,15 +262,33 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
   const path = assistantURL(text(props.bot.id), weixin ? '/weixin' : `/channels/${props.provider}`);
   const unavailable = () => !lane.current() || !state() || state()?.status === 'disabled' || state()?.status === 'unsupported';
   const needsSecret = () => state()?.hasSecret !== true || text(state()?.clientID) !== clientID().trim();
+  const pairing = () => weixin && ['waiting', 'scanned', 'verify'].includes(text(state()?.status));
+  const linked = () => weixin ? ['connected', 'reconnecting'].includes(text(state()?.status)) : state()?.configured === true;
   const schedule = () => {
     pollTimer.clear();
     if (!lane.current() || lifecycle() !== 'active') return;
-    const st = text(state()?.status), delay = ['waiting', 'scanned', 'verify', 'connecting'].includes(st) ? 2000 : ['connected', 'reconnecting'].includes(st) ? 15000 : 0;
+    const st = text(state()?.status);
+    const delay = pairing() || st === 'connecting' ? 2000 : ['connected', 'reconnecting'].includes(st) ? 15000 : 0;
     if (delay) pollTimer.schedule(() => { if (lane.current()) { if (lifecycle() === 'active') void load(); else schedule(); } }, delay);
   };
-  function accept(value: Row, replaceFields = false) {
-    if (!validStatuses.includes(text(value.status)) || !weixin && value.status !== 'unsupported' && (value.provider !== props.provider || typeof value.configured !== 'boolean' || typeof value.hasSecret !== 'boolean')) throw new Error('invalid_response');
-    setUi({ state: value, qr: weixin && text(value.qrCode) ? 'data:image/svg+xml,' + encodeURIComponent(assistantQRSvg(text(value.qrCode))) : '' });
+  function channelState(response: Row): Row {
+    // The gateway uses pairing both on initial login and after code verification.
+    const value = weixin && response.status === 'pairing' ? { ...response, status: 'waiting' } : response;
+    if (!validStatuses.includes(text(value.status))) throw new Error('invalid_response');
+    if (!weixin && value.status !== 'unsupported') {
+      if (value.provider !== props.provider || typeof value.configured !== 'boolean') throw new Error('invalid_response');
+      // The gateway omits hasSecret when there is no stored channel configuration.
+      if ((value.configured || value.hasSecret !== undefined) && typeof value.hasSecret !== 'boolean') throw new Error('invalid_response');
+    }
+    return value;
+  }
+  function accept(response: Row, replaceFields = false) {
+    const value = channelState(response);
+    const code = weixin ? text(value.qrCode) : '';
+    // Polls normally return the same code. Reuse its SVG until it changes.
+    let qr = '';
+    if (code) qr = code === state()?.qrCode && ui.qr() ? ui.qr() : 'data:image/svg+xml,' + encodeURIComponent(assistantQRSvg(code));
+    setUi({ state: value, qr });
     if (!seeded || replaceFields) { clientID.set(text(value.clientID)); ownerID.set(text(value.ownerID)); seeded = true; }
     if (replaceFields) { secret.set(''); setUi('code', ''); }
     schedule();
@@ -345,7 +363,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
   effect(() => { if (lifecycle() === 'active' && lane.current()) untracked(() => { void load(); }); else pollTimer.clear(); });
   const statusKey = (): I18nKey | undefined => { const st = text(state()?.status); return validStatuses.includes(st) ? (`assistants.${weixin ? 'weixin' : 'channels'}.status.${st}` as I18nKey) : undefined; };
   const field = (name: 'clientID' | 'secret' | 'ownerID') => t(`assistants.channels.field.${props.provider as Exclude<Channel, 'weixin'>}.${name}`);
-  const canClose = () => !busy(), inFlow = () => ['connected', 'reconnecting', 'waiting', 'scanned', 'verify'].includes(text(state()?.status));
+  const canClose = () => !busy();
   const btn = (label: string, onPress: () => void, opts: { disabled?: boolean; destructive?: boolean; testID?: string } = {}) => <Button testID={opts.testID} class={settingsAction} disabled={opts.disabled} onPress={onPress}><Text class={opts.destructive ? 'text-destructive' : 'text-foreground'}>{label}</Text></Button>;
   const desktopInputStyle = () => desktop ? { backgroundColor: desktopGlassInsetFill(), borderWidth: 0, borderRadius: 8 } : undefined;
   const channelInput = (key: 'clientID' | 'secret' | 'ownerID', testID: string, value: () => string, onChange: (v: string) => void, masked = false) => <SettingsTextInput testID={testID} value={value()} disabled={busy()} masked={masked} autoCapitalize="none" autoCorrect={false} inputStyle={desktopInputStyle()} accessibilityLabel={field(key)} onChange={v => { cancelDiscovery(); onChange(v); }} />;
@@ -356,8 +374,11 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
     <If when={(!state() || !!error()) && !loading()}>{btn(t('assistants.actions.retry'), () => { void load(); }, { testID: 'assistant-channel-refresh', disabled: busy() || ui.discovering() })}</If>
     <If when={!unavailable()}>
       <If when={!weixin} else={<>
-        <If when={!inFlow()}>{btn(t('assistants.weixin.connect'), () => { void perform('/login', 'POST', { language: wireLanguage() }); }, { disabled: busy() })}</If>
-        <If when={['waiting', 'scanned', 'verify'].includes(text(state()?.status))}><Text class="text-muted-foreground">{t('assistants.weixin.scan')}</Text><If when={!!ui.qr()}><Image src={ui.qr()} style={{ width: 224, height: 224, objectFit: 'contain', ...(desktop ? { alignSelf: 'center' as const } : {}) }} accessibilityLabel={t('assistants.weixin.qrAlt')} /></If></If>
+        <If when={!linked() && !pairing()}>{btn(t('assistants.weixin.connect'), () => { void perform('/login', 'POST', { language: wireLanguage() }); }, { disabled: busy() })}</If>
+        <If when={pairing()}>
+          <Text class="text-muted-foreground">{t('assistants.weixin.scan')}</Text>
+          <If when={!!ui.qr()}><Image testID="assistant-channel-qr" src={ui.qr()} style={{ width: 224, height: 224, objectFit: 'contain', ...(desktop ? { alignSelf: 'center' as const } : {}) }} accessibilityLabel={t('assistants.weixin.qrAlt')} /></If>
+        </If>
         <If when={state()?.status === 'verify'}><SettingsField label={t('assistants.weixin.verify')}><SettingsTextInput value={ui.code()} accessibilityLabel={t('assistants.weixin.verify')} inputStyle={desktopInputStyle()} onChange={v => setUi('code', v.replace(/\D/g, '').slice(0, 12))} /></SettingsField>{btn(t('assistants.weixin.verifySubmit'), () => { void perform('/verify', 'POST', { code: ui.code() }); }, { disabled: busy() || ui.code().length < 4 })}</If>
       </>}>
         <SettingsGroup description={t(needsSecret() ? 'assistants.channels.field.secretRequired' : 'assistants.channels.field.secretKeep')}>
@@ -369,9 +390,13 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
         {btn(t('assistants.channels.field.ownerHelpLink'), () => { void openHelp(); })}
         <If when={!ownerID().trim()}><Text class="text-xs text-muted-foreground">{t(ui.discovering() ? 'assistants.channels.discovery.waiting' : 'assistants.channels.discovery.hint')}</Text>{btn(t(ui.discovering() ? 'settings.common.actions.cancel' : 'assistants.channels.discovery.start'), () => { if (ui.discovering()) cancelDiscovery(); else void discover(); }, { disabled: busy() || !ui.discovering() && (!clientID().trim() || needsSecret() && !secret().trim()) })}</If>
       </If>
-      <If when={state()?.configured === true || inFlow()}>{btn(t('assistants.channels.actions.retry'), () => { void perform('/retry', 'POST', weixin ? { language: wireLanguage() } : undefined); }, { disabled: busy() || ui.discovering() || state()?.status === 'connecting' })}{btn(t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect'), () => { void disconnect(); }, { disabled: busy() || ui.discovering(), destructive: true })}</If>
-      <If when={weixin && ['expired', 'error'].includes(text(state()?.status))}>{btn(t('assistants.weixin.disconnect'), () => { void disconnect(); }, { disabled: busy(), destructive: true })}</If>
-      <If when={state()?.configured !== true && !inFlow()}><Each of={list(state()?.transferSources).filter(s => weixin || !clientID().trim() || s.clientID === clientID().trim())}>{source => <View class="gap-2"><Text class="text-muted-foreground">{t('assistants.weixin.transferFrom', { name: text(source().name) })}</Text>{btn(t('assistants.weixin.transfer'), () => { void transfer(source()); }, { disabled: busy() || ui.discovering() })}</View>}</Each></If>
+      <If when={linked()}>
+        {btn(t('assistants.channels.actions.retry'), () => { void perform('/retry', 'POST', weixin ? { language: wireLanguage() } : undefined); }, { disabled: busy() || ui.discovering() || state()?.status === 'connecting' })}
+      </If>
+      <If when={linked() || pairing() || (weixin && ['expired', 'error'].includes(text(state()?.status)))}>
+        {btn(t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect'), () => { void disconnect(); }, { disabled: busy() || ui.discovering(), destructive: true })}
+      </If>
+      <If when={!linked() && !pairing()}><Each of={list(state()?.transferSources).filter(s => weixin || !clientID().trim() || s.clientID === clientID().trim())}>{source => <View class="gap-2"><Text class="text-muted-foreground">{t('assistants.weixin.transferFrom', { name: text(source().name) })}</Text>{btn(t('assistants.weixin.transfer'), () => { void transfer(source()); }, { disabled: busy() || ui.discovering() })}</View>}</Each></If>
     </If>
   </>;
   if (desktop) {
