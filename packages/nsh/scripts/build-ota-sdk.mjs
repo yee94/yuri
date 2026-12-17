@@ -124,8 +124,6 @@ if (platform === 'ios') {
     '        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());',
     `        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());
         if (next != 0 && lifecycle == 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
-  // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', 'setBlur(view, glassy ? Glass.blurRadius(fx.glass, density) : fx.backdrop.blur);', 'setBlur(view, 0);');
   // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
@@ -148,7 +146,8 @@ if (platform === 'ios') {
         None => e.bool(false),
     }`);
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
-  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density);', `decor.setBackdrop(v, fx, density);
+  // Bypass NSH's generic blur and glass renderer. The provider owns the Android material.
+  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density);', `decor.setBlur(v, 0);
             if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background, glassFlags);`);
   edit(`${androidJava}/Mounter.java`, '        boolean sheetScrollHandoff = b.getInt() != 0;', `        boolean sheetScrollHandoff = b.getInt() != 0;
         boolean hasOverlayAnchor = b.getInt() != 0;
