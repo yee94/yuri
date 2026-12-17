@@ -331,6 +331,90 @@ function resolveAsrEntryFromPackageDir(dir: string): { entryPath: string; plugin
   return { entryPath, pluginId };
 }
 
+function resolveFromOpenCodeNpmCache(
+  npmCacheDir: string,
+  pkgName: string,
+  requestedVersion?: string | null,
+): { entryPath: string; pluginId: string } | null {
+  const segments = pkgName.split('/');
+  const parentDir = segments.length === 2 ? path.join(npmCacheDir, segments[0]!) : npmCacheDir;
+  const baseName = segments[segments.length - 1]!;
+  if (!fs.existsSync(parentDir)) return null;
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(parentDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+
+  const prefix = `${baseName}@`;
+  const matchingDirs = entries
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith(prefix))
+    .map((entry) => {
+      const fullPath = path.join(parentDir, entry.name);
+      let mtimeMs = 0;
+      try {
+        mtimeMs = fs.statSync(fullPath).mtimeMs;
+      } catch {
+        // Ignore stat failures on transient cache entries.
+      }
+      return { name: entry.name, fullPath, mtimeMs };
+    });
+
+  const preferredOrder: string[] = [];
+  if (requestedVersion?.trim()) preferredOrder.push(`${baseName}@${requestedVersion.trim()}`);
+  preferredOrder.push(`${baseName}@latest`);
+
+  matchingDirs.sort((a, b) => {
+    const aIdx = preferredOrder.indexOf(a.name);
+    const bIdx = preferredOrder.indexOf(b.name);
+    if (aIdx !== -1 || bIdx !== -1) {
+      if (aIdx === -1) return 1;
+      if (bIdx === -1) return -1;
+      return aIdx - bIdx;
+    }
+    return b.mtimeMs - a.mtimeMs;
+  });
+
+  for (const versionDir of matchingDirs) {
+    const direct = resolveAsrEntryFromPackageDir(path.join(versionDir.fullPath, 'node_modules', ...segments));
+    if (direct) return direct;
+
+    let subEntries: fs.Dirent[];
+    try {
+      subEntries = fs.readdirSync(versionDir.fullPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const installs = subEntries
+      .filter((sub) => sub.isDirectory() && sub.name !== 'node_modules')
+      .map((sub) => {
+        const fullPath = path.join(versionDir.fullPath, sub.name);
+        const numeric = /^\d+$/.test(sub.name) ? Number(sub.name) : NaN;
+        let mtimeMs = 0;
+        try {
+          mtimeMs = fs.statSync(fullPath).mtimeMs;
+        } catch {
+          // Ignore transient cache directories.
+        }
+        return { fullPath, numeric, mtimeMs };
+      })
+      .sort((a, b) => {
+        if (Number.isFinite(a.numeric) && Number.isFinite(b.numeric) && a.numeric !== b.numeric) {
+          return b.numeric - a.numeric;
+        }
+        return b.mtimeMs - a.mtimeMs;
+      });
+
+    for (const install of installs) {
+      const found = resolveAsrEntryFromPackageDir(path.join(install.fullPath, 'node_modules', ...segments));
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
 function resolveAsrEntryFromSpec(
   spec: string,
   options: { home: string; cwd: string; dataDir: string; env: NodeJS.ProcessEnv },
@@ -364,6 +448,13 @@ function resolveAsrEntryFromSpec(
   const cacheBase = options.env.XDG_CACHE_HOME || path.join(options.home, '.cache');
   const dataBase = options.env.XDG_DATA_HOME || path.join(options.home, '.local', 'share');
   const configBase = options.env.OPENCODE_CONFIG_DIR || path.join(options.home, '.config', 'opencode');
+  const openCodeNpmCached = resolveFromOpenCodeNpmCache(
+    path.join(cacheBase, 'opencode', 'npm'),
+    pkgName,
+    parsed.version,
+  );
+  if (openCodeNpmCached) return openCodeNpmCached;
+
   const candidateRoots = [
     path.join(cacheBase, 'opencode', 'node_modules'),
     path.join(dataBase, 'opencode', 'node_modules'),

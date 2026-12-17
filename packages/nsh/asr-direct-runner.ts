@@ -177,8 +177,8 @@ async function probeDirectCapabilities(call: DirectAsrBridgeCall): Promise<Direc
 
 /**
  * Returns true if the current native host advertises the `asrDirect` native driver runtime
- * (iOS / Android). Desktop hosts (macOS / Windows) do not register `asrDirect.*` because
- * they connect directly to localhost Gateway with zero Relay latency.
+ * (iOS / Android / macOS / Windows). All NSH clients share this isomorphic direct path for
+ * `plugin:*` providers so audio never traverses SSH or Relay tunnels.
  */
 export async function hasDirectAsrRuntime(call: DirectAsrBridgeCall): Promise<boolean> {
   return (await probeDirectCapabilities(call)) !== null;
@@ -405,6 +405,7 @@ export type StartDirectAsrInput = {
   current: () => boolean;
   partial: (text: string) => void;
   level?: (value: number) => void;
+  captureReady?: () => void;
   invalidated?: () => void;
 };
 
@@ -471,6 +472,11 @@ export async function startDirectAsrSession(
       if (typeof raw.level === 'number' && raw.level >= 0 && raw.level <= 1) {
         input.level?.(raw.level);
       }
+    }),
+    on('asrDirect.captureReady', (raw) => {
+      if (!isRecord(raw) || raw.sessionId !== sessionId) return;
+      if (cancelled || invalidated || !current()) return;
+      input.captureReady?.();
     }),
     on('asrDirect.error', (raw) => {
       if (!isRecord(raw) || raw.sessionId !== sessionId) return;

@@ -25,6 +25,8 @@ import type { ActivityMaterialization } from './transcript-materialization';
 import { AssistantTextBubble, assistantContactTextStyle } from './assistants-bubble';
 import { NativeConversationMessageText, NativeMessageText, NativeMessageReference } from './message-text';
 import { nativeMessageReferenceContext, type NativeMessageReferenceSession } from './message-references';
+import { rememberSentMessageSnapshot } from './composer-clipboard';
+import { composerSourceFromMessage, restoreNativeComposer } from './composer-restoration';
 import { messageThumbnailStyle, NativeAttachmentCard } from './attachment-card';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import type { NativeMessageImageGallery } from './native-image-preview';
@@ -289,9 +291,37 @@ function UserText(props: { part: NativeBodyPart; body: BodyProps; enabled: boole
     const sessions = !props.body.target.remote && raw.includes('@') ? props.body.sessions?.() : undefined;
     return nativeMessageReferenceContext(rawParts, raw, { sessions, agents: message?.contextRaw?.agents, skills: message?.contextRaw?.skills });
   };
+  const rememberSelectedMessage = (selectedText: string) => {
+    if (!selectedText.trim() || props.body.target.kind !== 'session') return;
+    const message = props.body.row.messages.find(m => m.id === props.part.messageID);
+    if (!message) return;
+    try {
+      const files = message.files.flatMap(file => {
+        if (file.slim === true) return [];
+        const mime = text(file.mime).trim() || 'application/octet-stream';
+        const src = record(file.source);
+        const uri = text(file.uri).trim() || (src.type === 'uri' ? text(src.uri).trim() : '') || text(file.url).trim() || (typeof file.data === 'string' && file.data ? `data:${mime};base64,${file.data}` : '');
+        const name = text(file.name).trim() || text(file.filename).trim();
+        return uri && name ? [{ uri, name, mime }] : [];
+      });
+      const restored = restoreNativeComposer({
+        ...composerSourceFromMessage(record(message.contextRaw), message),
+        files,
+        directory: props.body.target.directory,
+        sessions: props.body.target.remote ? undefined : props.body.sessions?.(),
+      });
+      rememberSentMessageSnapshot(`sent:${message.id}`, text(props.part.source.text), restored);
+    } catch { /* Never block selection when an attachment is non-restorable. */ }
+  };
+  const onQuoteSelection = props.body.onQuoteSelection
+    ? (source: TextViewRef, selectedText: string, event?: TextViewSelectionEvent) => {
+        rememberSelectedMessage(selectedText);
+        props.body.onQuoteSelection?.(source, selectedText, event);
+      }
+    : undefined;
   return <View style={{ position: 'relative', paddingBottom: expanded() ? 12 : 0 }}>
     <View testID={`user-text-viewport-${props.part.key}`} style={{ maxHeight: clamped() ? limit() : undefined, overflow: clamped() ? 'hidden' : 'visible' }}>
-      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={props.body.onQuoteSelection} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={referenceContext()} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body, { bubble: true })} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
+      <NativeConversationMessageText testID={`body-part-${props.part.key}`} markdown={text(props.part.source.text)} selectable onQuoteSelection={onQuoteSelection} onSelectionChange={onQuoteSelection ? undefined : event => { rememberSelectedMessage(event.text); }} links={markdownLinks(props.body)} onLinkPress={event => openMarkdownLink(props.body, event.url)} options={markdownOptions(props.body, false)} referenceContext={referenceContext()} onOpenSkill={props.body.target.remote ? undefined : props.body.onOpenSkill} onOpenReferenceFile={!props.body.target.remote && props.body.onOpenFile ? p => { if (!props.body.target.remote) props.body.onOpenFile?.(p, props.body.target); } : undefined} current={props.current} renderImage={image => <MarkdownImage image={image} body={props.body} part={props.part} maxWidth={markdownImageMaxWidth(props.body, { bubble: true })} />} class="text-foreground" style={stableMarkdownTextStyle('user')} styles={stableTranscriptMarkdownStyles('user', clamped())} onLayout={props.enabled || props.onFlightReady ? e => { const height = e.bounds.size.height; if (height > 0) { measured.set({ key: props.part.key, height }); if (!preview()) props.onFlightReady?.(props.part.key); } } : undefined} codeBlockActions={CODE_BLOCK_ACTIONS} />
       <If when={preview()}><View accessible={false} accessibilityElementsHidden style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: nativeChatTextStyle('user').lineHeight, pointerEvents: 'none', backgroundImage: `linear-gradient(to bottom, transparent, ${nativeSessionUserBubbleStyle().backgroundColor ?? token('chat-user')})` }} /></If>
     </View>
     <If when={preview()}><Button testID={`user-show-more-${props.part.key}`} class="min-h-0 flex-row items-center gap-1" style={{ alignSelf: 'flex-start' }} accessibilityLabel={t('chat.message.userText.showMore')} onPress={() => { if (props.current()) choice.set(true); }}><Text class="text-muted-foreground" style={{ ...nativeChatTextStyle('user'), color: token('muted-foreground') }}>{t('chat.message.userText.showMore')}</Text><View style={{ width: 14, height: 14, flexShrink: 0 }} onLayout={props.onFlightReady ? () => props.onFlightReady?.(props.part.key) : undefined}><Icon name="arrow-down-s" size={14} /></View></Button></If>

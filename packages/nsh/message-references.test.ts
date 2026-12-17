@@ -108,4 +108,35 @@ describe('native message references', () => {
       sessionMentions: [{ sessionId: 'ses_q', sessionLabel: 'Queue Session' }],
     });
   });
+  it('renders OpenCode 2 pasted image citations using the composer short `name` instead of the sha256 upload path', () => {
+    const hashPath = `/var/folders/5l/tlc/T/yuri-prompt-attachments/${'a'.repeat(64)}.png`;
+    const userMessage = messageFrom({
+      id: 'u-pasted',
+      type: 'user',
+      text: `[${hashPath}] 定位看看这个更新错误是什么\nbug`,
+      files: [
+        {
+          name: 'image-1.png',
+          mime: 'image/png',
+          data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+          source: { type: 'uri', uri: `file:///private${hashPath}` },
+        },
+      ],
+    })!;
+    const entry = nativeMessageEntry(userMessage);
+    const rawParts = entry.sourceParts ?? entry.parts;
+    expect(rawParts.find(p => p.type === 'file')).toMatchObject({
+      type: 'file',
+      filename: 'image-1.png',
+      url: `file:///private${hashPath}`,
+    });
+    const context = nativeMessageReferenceContext(rawParts, userMessage.text);
+    const doc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: userMessage.text }] }] },
+      context,
+    );
+    const serialized = JSON.stringify(doc);
+    expect(serialized).toContain('"label":"image-1.png"');
+    expect(serialized).not.toContain(`"label":"${'a'.repeat(64)}.png"`);
+  });
 });

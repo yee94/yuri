@@ -603,4 +603,92 @@ describe('Gateway ASR plugin host', () => {
     });
     expect(unsafeSess.status).toBe(422);
   });
+
+  it('discovers npm plugins from OpenCode V2 cache layout (~/.cache/opencode/npm/<pkg>@<ver>/<ts>/node_modules/<pkg>)', async () => {
+    const tmp = makeTempDir('yuri-asr-opencode-npm-cache-');
+    const dataDir = path.join(tmp, 'data');
+    const configDir = path.join(tmp, 'config');
+    const cacheHome = path.join(tmp, 'xdg-cache');
+    fs.mkdirSync(configDir, { recursive: true });
+
+    const writeCachedPlugin = (installDir: string, pkgName: string, versionLabel: string) => {
+      const pkgDir = path.join(installDir, 'node_modules', ...pkgName.split('/'));
+      fs.mkdirSync(pkgDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkgDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: pkgName,
+            version: '0.1.0',
+            type: 'module',
+            exports: { './yuri-asr': './yuri-asr.mjs' },
+          },
+          null,
+          2,
+        ),
+      );
+      fs.writeFileSync(
+        path.join(pkgDir, 'yuri-asr.mjs'),
+        `export const pluginId = ${JSON.stringify(pkgName)};
+export const providers = [{
+  id: 'asr',
+  name: ${JSON.stringify(`${pkgName}:${versionLabel}`)},
+  platforms: ['darwin', 'win32', 'linux'],
+  async transcribe() { return { transcript: ${JSON.stringify(versionLabel)} }; },
+}];`,
+      );
+    };
+
+    // Unscoped package with older & newer timestamp directories: must pick the newest timestamp
+    writeCachedPlugin(
+      path.join(cacheHome, 'opencode', 'npm', 'demo-free-asr@latest', '1700000000001'),
+      'demo-free-asr',
+      'old',
+    );
+    writeCachedPlugin(
+      path.join(cacheHome, 'opencode', 'npm', 'demo-free-asr@latest', '1797496840460'),
+      'demo-free-asr',
+      'newest',
+    );
+    // Scoped package pinned to exact version
+    writeCachedPlugin(
+      path.join(cacheHome, 'opencode', 'npm', '@acme', 'voice-plugin@1.2.3', '1797496840999'),
+      '@acme/voice-plugin',
+      'scoped-1.2.3',
+    );
+
+    fs.writeFileSync(
+      path.join(configDir, 'opencode.jsonc'),
+      JSON.stringify({ plugins: ['demo-free-asr', '@acme/voice-plugin@1.2.3'] }, null, 2),
+    );
+
+    const router = new GatewayRouter();
+    const voice = createVoiceService({
+      dataDir,
+      desktop: false,
+      env: { XDG_CACHE_HOME: cacheHome },
+      fetchImpl: fetch,
+      platform: 'linux',
+      configLocations: () => ({ configDir, customPath: null }),
+    });
+    voice.register(router);
+
+    const res = await dispatch(router, 'GET', '/api/voice/asr-plugins');
+    expect(res.status).toBe(200);
+    const providers = (res.json as { providers: Array<{ id: string; name: string; available: boolean }> }).providers;
+    expect(providers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: 'plugin:demo-free-asr:asr',
+          name: 'demo-free-asr:newest',
+          available: true,
+        }),
+        expect.objectContaining({
+          id: 'plugin:acme-voice-plugin:asr',
+          name: '@acme/voice-plugin:scoped-1.2.3',
+          available: true,
+        }),
+      ]),
+    );
+  });
 });

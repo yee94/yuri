@@ -3699,6 +3699,7 @@ export function DesktopChat(props: DesktopChatProps) {
                 )
               : null;
           if (pastedChips && chat.applyPastedContent(pastedChips)) {
+            submittedComposer.set(null);
             composerSelection = { start: pastedChips.caret, end: pastedChips.caret };
             composerSelectionNonEmpty = false;
             composer.restoreFocusAndCaret(pastedChips.caret);

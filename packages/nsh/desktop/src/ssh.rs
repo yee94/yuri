@@ -334,7 +334,7 @@ pub fn build_ssh_args_with_remote_port(
 }
 
 const REMOTE_SHELL_PATH_SETUP: &str = r#"if [ -n "${ZSH_VERSION:-}" ]; then setopt nonomatch nullglob 2>/dev/null || true; fi
-export PATH="$HOME/.local/share/yuri/current:$HOME/.bun/bin:$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
+export PATH="$HOME/.npm/node_modules/bin:$HOME/.npm-global/bin:$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"
 for _yuri_root in /codev/opt/nodejs /opt/codev/nodejs "$HOME/.nvm/versions/node" "$HOME/.local/share/mise/installs/node"; do
   if [ -d "$_yuri_root" ]; then
     for _yuri_ver in "$_yuri_root"/*; do
@@ -356,6 +356,11 @@ if command -v npm >/dev/null 2>&1; then
     PATH="$_yuri_npm_prefix/bin:$PATH"
   fi
 fi
+PATH="$HOME/.bun/bin:$PATH"
+if [ -n "${BUN_INSTALL:-}" ] && [ -d "$BUN_INSTALL/bin" ]; then
+  PATH="$BUN_INSTALL/bin:$PATH"
+fi
+PATH="$HOME/.local/share/yuri/current:$PATH"
 export PATH"#;
 
 fn extract_ssh_error_detail(stderr: &str, stdout: &str, exit_code: Option<i32>) -> String {
@@ -1531,6 +1536,10 @@ const REMOTE_BUN_HELPERS: &str = r#"find_bun_bin() {
     printf '%s\n' "$HOME/.local/share/yuri/current/runtime/bun"
     return 0
   fi
+  if [ -n "${BUN_INSTALL:-}" ] && [ -x "$BUN_INSTALL/bin/bun" ]; then
+    printf '%s\n' "$BUN_INSTALL/bin/bun"
+    return 0
+  fi
   if [ -x "$HOME/.bun/bin/bun" ]; then
     printf '%s\n' "$HOME/.bun/bin/bun"
     return 0
@@ -1539,9 +1548,9 @@ const REMOTE_BUN_HELPERS: &str = r#"find_bun_bin() {
 }
 
 ensure_bun_bin() {
-  _bun="$(find_bun_bin)"
-  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
-    printf '%s\n' "$_bun"
+  _eb_bun="$(find_bun_bin)"
+  if [ -n "$_eb_bun" ] && [ -x "$_eb_bun" ]; then
+    printf '%s\n' "$_eb_bun"
     return 0
   fi
   if command -v curl >/dev/null 2>&1; then
@@ -1550,28 +1559,163 @@ ensure_bun_bin() {
     wget -qO- --https-only --timeout=180 https://bun.sh/install | bash >/dev/null 2>&1 || true
   fi
   export PATH="$HOME/.bun/bin:$PATH"
-  _bun="$(find_bun_bin)"
-  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
-    printf '%s\n' "$_bun"
+  if [ -n "${BUN_INSTALL:-}" ] && [ -d "$BUN_INSTALL/bin" ]; then
+    export PATH="$BUN_INSTALL/bin:$PATH"
+  fi
+  _eb_bun="$(find_bun_bin)"
+  if [ -n "$_eb_bun" ] && [ -x "$_eb_bun" ]; then
+    printf '%s\n' "$_eb_bun"
     return 0
   fi
   return 1
 }
 
+find_portable_yuri_bin() {
+  if [ -x "$HOME/.local/share/yuri/current/yuri" ]; then
+    printf '%s\n' "$HOME/.local/share/yuri/current/yuri"
+    return 0
+  fi
+  return 1
+}
+
+find_bun_yuri_bin() {
+  _fby_bun="${YURI_BUN_BINARY:-$(find_bun_bin)}"
+  if [ -n "$_fby_bun" ] && [ -x "$_fby_bun" ]; then
+    _fby_dir="$("$_fby_bun" pm bin -g 2>/dev/null | head -n 1 | tr -d '\r\n' || true)"
+    if [ -n "$_fby_dir" ] && [ -x "$_fby_dir/yuri" ]; then
+      printf '%s\n' "$_fby_dir/yuri"
+      return 0
+    fi
+  fi
+  if [ -n "${BUN_INSTALL:-}" ] && [ -x "$BUN_INSTALL/bin/yuri" ]; then
+    printf '%s\n' "$BUN_INSTALL/bin/yuri"
+    return 0
+  fi
+  if [ -x "$HOME/.bun/bin/yuri" ]; then
+    printf '%s\n' "$HOME/.bun/bin/yuri"
+    return 0
+  fi
+  return 1
+}
+
+find_npm_yuri_bin() {
+  if command -v npm >/dev/null 2>&1; then
+    _fny_prefix="$(npm prefix -g 2>/dev/null | head -n 1 | tr -d '\r\n' || true)"
+    if [ -n "$_fny_prefix" ] && [ -x "$_fny_prefix/bin/yuri" ]; then
+      printf '%s\n' "$_fny_prefix/bin/yuri"
+      return 0
+    fi
+  fi
+  for _fny_dir in "$HOME/.npm/node_modules/bin" "$HOME/.npm-global/bin" "$HOME/.volta/bin"; do
+    if [ -x "$_fny_dir/yuri" ]; then
+      printf '%s\n' "$_fny_dir/yuri"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_yuri_bin() {
+  _ryb_pref="${1:-auto}"
+  _ryb_strict="${2:-}"
+  hash -r 2>/dev/null || true
+  _ryb_found=""
+  case "$_ryb_pref" in
+    portable) _ryb_found="$(find_portable_yuri_bin || true)" ;;
+    bun)      _ryb_found="$(find_bun_yuri_bin || true)" ;;
+    npm)      _ryb_found="$(find_npm_yuri_bin || true)" ;;
+  esac
+  if [ -n "$_ryb_found" ] && [ -x "$_ryb_found" ]; then
+    printf '%s\n' "$_ryb_found"
+    return 0
+  fi
+  if [ "$_ryb_strict" = "strict" ] && [ "$_ryb_pref" != "auto" ]; then
+    return 0
+  fi
+  _ryb_found="$(find_portable_yuri_bin || true)"
+  if [ -n "$_ryb_found" ] && [ -x "$_ryb_found" ]; then
+    printf '%s\n' "$_ryb_found"
+    return 0
+  fi
+  _ryb_found="$(find_bun_yuri_bin || true)"
+  if [ -n "$_ryb_found" ] && [ -x "$_ryb_found" ]; then
+    printf '%s\n' "$_ryb_found"
+    return 0
+  fi
+  _ryb_found="$(find_npm_yuri_bin || true)"
+  if [ -n "$_ryb_found" ] && [ -x "$_ryb_found" ]; then
+    printf '%s\n' "$_ryb_found"
+    return 0
+  fi
+  command -v yuri 2>/dev/null || true
+}
+
 run_yuri_cmd() {
-  _ybin="$1"
+  _ryc_bin="$1"
   shift
-  if [ "$_ybin" = "$HOME/.local/share/yuri/current/yuri" ]; then
-    "$_ybin" "$@"
+  if [ "$_ryc_bin" = "$HOME/.local/share/yuri/current/yuri" ]; then
+    "$_ryc_bin" "$@"
     return $?
   fi
-  _bun="${YURI_BUN_BINARY:-$(find_bun_bin)}"
-  if [ -n "$_bun" ] && [ -x "$_bun" ]; then
-    YURI_BUN_BINARY="$_bun" "$_bun" "$_ybin" "$@"
-    return $?
+  _ryc_use_bun=0
+  case "$_ryc_bin" in
+    *.js|*.mjs|*.cjs) _ryc_use_bun=1 ;;
+    *)
+      _ryc_shebang="$(LC_ALL=C dd if="$_ryc_bin" bs=128 count=1 2>/dev/null | tr -d '\0' | head -n 1 || true)"
+      case "$_ryc_shebang" in
+        '#!'*node*|'#!'*bun*) _ryc_use_bun=1 ;;
+      esac
+      ;;
+  esac
+  if [ "$_ryc_use_bun" = "1" ]; then
+    _ryc_bun="${YURI_BUN_BINARY:-$(find_bun_bin)}"
+    if [ -n "$_ryc_bun" ] && [ -x "$_ryc_bun" ]; then
+      YURI_BUN_BINARY="$_ryc_bun" "$_ryc_bun" "$_ryc_bin" "$@"
+      return $?
+    fi
   fi
-  "$_ybin" "$@"
+  "$_ryc_bin" "$@"
 }"#;
+
+fn normalize_ssh_install_pref(preferred_method: Option<&str>) -> &'static str {
+    match preferred_method
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("download_release" | "portable") => "portable",
+        Some("bun") => "bun",
+        Some("npm") => "npm",
+        _ => "auto",
+    }
+}
+
+fn parse_ssh_install_output(stdout: &str) -> (Option<String>, Option<String>) {
+    let mut version: Option<String> = None;
+    let mut method: Option<String> = None;
+    let mut fallback_line: Option<String> = None;
+    for raw in stdout.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("yuri_installed_method:") {
+            let m = rest.trim();
+            if matches!(m, "portable" | "bun" | "npm") {
+                method = Some(m.to_owned());
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("yuri_installed_version:") {
+            let v = rest.trim();
+            if !v.is_empty() {
+                version = Some(v.to_owned());
+            }
+            continue;
+        }
+        fallback_line = Some(line.to_owned());
+    }
+    (version.or(fallback_line), method)
+}
 
 /// Builds a remote shell script that installs/upgrades Yuri while the existing daemon stays live.
 /// Supports portable Linux releases (Bun + Rust, atomic `current` symlink switch) as well as `bun`
@@ -1590,12 +1734,7 @@ pub fn build_ssh_install_script(
         }
         None => None,
     };
-    let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("download_release" | "portable") => "portable",
-        Some("bun") => "bun",
-        Some("npm") => "npm",
-        _ => "auto",
-    };
+    let pref = normalize_ssh_install_pref(preferred_method);
     let pkg_spec = match version.as_deref() {
         Some(v) => format!("@yuriai/web@{v}"),
         None => "@yuriai/web@latest".to_owned(),
@@ -1631,9 +1770,9 @@ install_portable() {{
   fi
   [ -n "$_installer" ] || return 1
   if [ -n "$TARGET_VERSION" ]; then
-    bash "$_installer" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link
+    bash "$_installer" --version "$TARGET_VERSION" --install-dir "$PORTABLE_DIR" --no-link >&2
   else
-    bash "$_installer" --install-dir "$PORTABLE_DIR" --no-link
+    bash "$_installer" --install-dir "$PORTABLE_DIR" --no-link >&2
   fi
   _rc=$?
   [ -z "$_tmp_installer" ] || rm -f "$_tmp_installer"
@@ -1644,49 +1783,56 @@ install_bun() {{
   _bun="$(ensure_bun_bin || true)"
   [ -n "$_bun" ] && [ -x "$_bun" ] || return 1
   export YURI_BUN_BINARY="$_bun"
-  "$_bun" add -g "$PKG_SPEC" --trust || "$_bun" add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/
+  ("$_bun" add -g "$PKG_SPEC" --trust || "$_bun" add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/) >&2
 }}
 
 install_npm() {{
   command -v npm >/dev/null 2>&1 || return 1
-  npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/
+  (npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/) >&2
 }}
 
-INSTALLED=0
+INSTALLED_METHOD=""
 if [ "$PREF" = "portable" ]; then
   install_portable || exit 1
-  INSTALLED=1
+  INSTALLED_METHOD="portable"
 elif [ "$PREF" = "auto" ] && [ -x "$PORTABLE_DIR/current/yuri" ]; then
   install_portable || exit 1
-  INSTALLED=1
+  INSTALLED_METHOD="portable"
 elif [ "$PREF" = "auto" ] && [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
-  if install_portable; then INSTALLED=1; fi
+  if install_portable; then INSTALLED_METHOD="portable"; fi
 fi
-if [ "$INSTALLED" = "0" ]; then
+if [ -z "$INSTALLED_METHOD" ]; then
   if [ "$PREF" = "npm" ]; then
-    if install_npm || install_bun; then INSTALLED=1; fi
+    if install_npm; then
+      INSTALLED_METHOD="npm"
+    elif install_bun; then
+      INSTALLED_METHOD="bun"
+    fi
   else
-    if install_bun || install_npm; then INSTALLED=1; fi
+    if install_bun; then
+      INSTALLED_METHOD="bun"
+    elif install_npm; then
+      INSTALLED_METHOD="npm"
+    fi
   fi
 fi
-if [ "$INSTALLED" = "0" ]; then
+if [ -z "$INSTALLED_METHOD" ]; then
   echo "ssh_upgrade_no_supported_installer" >&2
   exit 1
 fi
 
-YURI_BIN="$PORTABLE_DIR/current/yuri"
-if [ ! -x "$YURI_BIN" ]; then
-  YURI_BIN="$(command -v yuri || true)"
-fi
+YURI_BIN="$(resolve_yuri_bin "$INSTALLED_METHOD" strict)"
 if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
-  echo "ssh_upgrade_yuri_binary_missing" >&2
+  echo "ssh_upgrade_yuri_binary_missing:$INSTALLED_METHOD" >&2
   exit 1
 fi
-NEW_VER="$(run_yuri_cmd "$YURI_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r\n')"
+NEW_VER="$(run_yuri_cmd "$YURI_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r\n' || true)"
 if [ -n "$TARGET_VERSION" ] && [ "${{NEW_VER#v}}" != "$TARGET_VERSION" ]; then
-  echo "ssh_upgrade_version_mismatch:$NEW_VER" >&2
+  echo "ssh_upgrade_version_mismatch:${{NEW_VER:-unknown}} (expected=$TARGET_VERSION, method=$INSTALLED_METHOD, bin=$YURI_BIN)" >&2
   exit 1
 fi
+printf 'yuri_installed_method:%s\n' "$INSTALLED_METHOD"
+printf 'yuri_installed_version:%s\n' "$NEW_VER"
 printf '%s\n' "$NEW_VER"
 "#
     );
@@ -1696,24 +1842,30 @@ printf '%s\n' "$NEW_VER"
 /// Builds a remote shell script that gracefully restarts the managed Yuri daemon on the exact
 /// same port, preserving `YURI_DATA_DIR`, `YURI_RUNTIME=ssh-remote`, bind host, and `uiPassword`
 /// without printing any secrets to stdout/stderr. Prefers Bun over Node so PTY and Rust FFI stay active.
-pub fn build_ssh_restart_script(remote_port: u16) -> Result<String, String> {
-    build_ssh_restart_script_with_mode(remote_port, false)
+pub fn build_ssh_restart_script(
+    remote_port: u16,
+    preferred_method: Option<&str>,
+) -> Result<String, String> {
+    build_ssh_restart_script_with_mode(remote_port, false, preferred_method)
 }
 
 fn build_ssh_restart_script_with_mode(
     remote_port: u16,
     require_bun: bool,
+    preferred_method: Option<&str>,
 ) -> Result<String, String> {
     if remote_port == 0 {
         return Err("invalid_remote_port".to_owned());
     }
     let require_bun_flag = if require_bun { "1" } else { "0" };
+    let pref = normalize_ssh_install_pref(preferred_method);
     let script = format!(
         r#"set -eu
 {REMOTE_SHELL_PATH_SETUP}
 {REMOTE_BUN_HELPERS}
 PORT='{remote_port}'
 REQUIRE_BUN='{require_bun_flag}'
+PREF='{pref}'
 DATA_DIR="${{XDG_CONFIG_HOME:-$HOME/.config}}/yuri"
 if [ ! -r "$DATA_DIR/run/yuri-$PORT.json" ] && [ -r "$HOME/.config/yuri/run/yuri-$PORT.json" ]; then
   DATA_DIR="$HOME/.config/yuri"
@@ -1721,19 +1873,18 @@ fi
 export YURI_DATA_DIR="$DATA_DIR"
 export YURI_RUNTIME="ssh-remote"
 
-YURI_BIN="$HOME/.local/share/yuri/current/yuri"
-if [ ! -x "$YURI_BIN" ]; then
-  YURI_BIN="$(command -v yuri || true)"
+BUN_BIN="$(ensure_bun_bin || true)"
+if [ -n "$BUN_BIN" ] && [ -x "$BUN_BIN" ]; then
+  export YURI_BUN_BINARY="$BUN_BIN"
 fi
+
+YURI_BIN="$(resolve_yuri_bin "$PREF")"
 if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
   echo "ssh_restart_yuri_binary_missing" >&2
   exit 1
 fi
 
-BUN_BIN="$(ensure_bun_bin || true)"
-if [ -n "$BUN_BIN" ] && [ -x "$BUN_BIN" ]; then
-  export YURI_BUN_BINARY="$BUN_BIN"
-elif [ "$REQUIRE_BUN" = "1" ] && [ "$YURI_BIN" != "$HOME/.local/share/yuri/current/yuri" ]; then
+if [ -z "${{YURI_BUN_BINARY:-}}" ] && [ "$REQUIRE_BUN" = "1" ] && [ "$YURI_BIN" != "$HOME/.local/share/yuri/current/yuri" ]; then
   printf 'skipped:no_bun\n'
   exit 0
 fi
@@ -1787,12 +1938,7 @@ pub fn build_ssh_bootstrap_start_script(
     preferred_port: Option<u16>,
     preferred_method: Option<&str>,
 ) -> String {
-    let pref = match preferred_method.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("download_release" | "portable") => "portable",
-        Some("bun") => "bun",
-        Some("npm") => "npm",
-        _ => "auto",
-    };
+    let pref = normalize_ssh_install_pref(preferred_method);
     let port_literal = preferred_port
         .filter(|&p| p > 0)
         .map(|p| p.to_string())
@@ -1837,43 +1983,52 @@ for d in "$DATA_DIR/run" "$HOME/.config/yuri/run"; do
   fi
 done
 
-find_yuri_bin() {{
-  if [ -x "$PORTABLE_DIR/current/yuri" ]; then
-    printf '%s\n' "$PORTABLE_DIR/current/yuri"
-    return 0
-  fi
-  command -v yuri 2>/dev/null || true
-}}
-
-YURI_BIN="$(find_yuri_bin)"
+YURI_BIN="$(resolve_yuri_bin "$PREF")"
 if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
-  INSTALLED=0
+  INSTALLED_METHOD=""
   if [ "$PREF" = "portable" ] || [ "$PREF" = "auto" ]; then
     if [ -x "$PORTABLE_DIR/current/install.sh" ]; then
-      bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+      if bash "$PORTABLE_DIR/current/install.sh" --install-dir "$PORTABLE_DIR" --no-link >&2; then
+        INSTALLED_METHOD="portable"
+      fi
     elif [ "$(uname -s 2>/dev/null || true)" = "Linux" ]; then
       _tmp_installer="$(mktemp)"
       if command -v curl >/dev/null 2>&1; then
-        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
+        if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 \
           https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -o "$_tmp_installer" 2>/dev/null \
-          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link >&2; then
+          INSTALLED_METHOD="portable"
+        fi
       elif command -v wget >/dev/null 2>&1; then
-        wget -q --https-only --timeout=60 \
+        if wget -q --https-only --timeout=60 \
           https://raw.githubusercontent.com/yee94/yuri/main/packages/web/bin/install-portable.sh -O "$_tmp_installer" 2>/dev/null \
-          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link && INSTALLED=1 || true
+          && bash "$_tmp_installer" --install-dir "$PORTABLE_DIR" --no-link >&2; then
+          INSTALLED_METHOD="portable"
+        fi
       fi
       rm -f "$_tmp_installer"
     fi
   fi
-  if [ "$INSTALLED" = "0" ]; then
+  if [ -z "$INSTALLED_METHOD" ]; then
     _bun="$(ensure_bun_bin || true)"
+    if [ -n "$_bun" ] && [ -x "$_bun" ]; then
+      export YURI_BUN_BINARY="$_bun"
+    fi
     if [ "$PREF" = "npm" ]; then
-      (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || ([ -n "$_bun" ] && "$_bun" add -g "$PKG_SPEC" --trust) || true
+      if command -v npm >/dev/null 2>&1 && (npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/) >&2; then
+        INSTALLED_METHOD="npm"
+      elif [ -n "$_bun" ] && [ -x "$_bun" ] && ("$_bun" add -g "$PKG_SPEC" --trust || "$_bun" add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/) >&2; then
+        INSTALLED_METHOD="bun"
+      fi
     else
-      ([ -n "$_bun" ] && "$_bun" add -g "$PKG_SPEC" --trust) || (command -v npm >/dev/null 2>&1 && npm install -g "$PKG_SPEC" --force) || true
+      if [ -n "$_bun" ] && [ -x "$_bun" ] && ("$_bun" add -g "$PKG_SPEC" --trust || "$_bun" add -g "$PKG_SPEC" --trust --registry https://registry.npmjs.org/) >&2; then
+        INSTALLED_METHOD="bun"
+      elif command -v npm >/dev/null 2>&1 && (npm install -g "$PKG_SPEC" --force || npm install -g "$PKG_SPEC" --force --registry=https://registry.npmjs.org/) >&2; then
+        INSTALLED_METHOD="npm"
+      fi
     fi
   fi
-  YURI_BIN="$(find_yuri_bin)"
+  YURI_BIN="$(resolve_yuri_bin "${{INSTALLED_METHOD:-$PREF}}")"
 fi
 
 if [ -z "$YURI_BIN" ] || [ ! -x "$YURI_BIN" ]; then
@@ -2950,9 +3105,11 @@ impl SshManager {
                         };
                         self.append_log(id, reason);
                         let require_bun = promote_for_bun && !promote_for_relay;
-                        if let Ok(restart_script) =
-                            build_ssh_restart_script_with_mode(effective_remote_port, require_bun)
-                        {
+                        if let Ok(restart_script) = build_ssh_restart_script_with_mode(
+                            effective_remote_port,
+                            require_bun,
+                            cfg.install_method.as_deref(),
+                        ) {
                             let restart_cfg = cfg.clone();
                             let restart_res = tokio::task::spawn_blocking(move || {
                                 run_ssh_exec_script(&restart_cfg, &restart_script)
@@ -3498,13 +3655,6 @@ impl SshManager {
                     return;
                 }
             };
-            let restart_script = match build_ssh_restart_script(remote_port) {
-                Ok(s) => s,
-                Err(err) => {
-                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
-                    return;
-                }
-            };
 
             self.update_status(&id, |st| {
                 st.background_update = Some(SshBackgroundUpdate {
@@ -3532,19 +3682,39 @@ impl SshManager {
             .map_err(|e| format!("ssh_install_join: {e}"))
             .and_then(|r| r);
 
-            match install_res {
-                Ok(installed_ver) => {
+            let installed_method = match install_res {
+                Ok(stdout) => {
+                    let (parsed_ver, parsed_method) = parse_ssh_install_output(&stdout);
+                    let display_ver = parsed_ver
+                        .as_deref()
+                        .or(target_ver.as_deref())
+                        .unwrap_or("latest");
+                    let display_method = parsed_method.as_deref().unwrap_or(installer);
                     self.append_log(
                         &id,
-                        &format!("Installed remote Yuri ({installed_ver}); restarting daemon on port {remote_port}"),
+                        &format!(
+                            "Installed remote Yuri ({display_ver}, method={display_method}); restarting daemon on port {remote_port}"
+                        ),
                     );
+                    parsed_method
                 }
                 Err(err) => {
                     self.append_log(&id, &format!("Remote SSH install failed (old daemon kept running): {err}"));
                     self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
                     return;
                 }
-            }
+            };
+
+            let restart_script = match build_ssh_restart_script(
+                remote_port,
+                installed_method.as_deref().or(Some(installer)),
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    self.set_bg_failed(&id, from_ver, target_ver, method_opt, &err);
+                    return;
+                }
+            };
 
             if self.active_tunnel_info(&id).map(|(_, r, _)| r) != Some(run_id.clone()) {
                 return;
@@ -4489,8 +4659,8 @@ Host devbox
         assert!(portable_script.contains("PREF='portable'"));
         assert!(portable_script.contains("install.sh"));
 
-        assert_eq!(build_ssh_restart_script(0).unwrap_err(), "invalid_remote_port");
-        let restart_script = build_ssh_restart_script(48250).expect("valid restart script");
+        assert_eq!(build_ssh_restart_script(0, None).unwrap_err(), "invalid_remote_port");
+        let restart_script = build_ssh_restart_script(48250, None).expect("valid restart script");
         assert!(restart_script.contains("PORT='48250'"));
         assert!(restart_script.contains("export YURI_DATA_DIR=\"$DATA_DIR\""));
         assert!(restart_script.contains("export YURI_RUNTIME=\"ssh-remote\""));
@@ -4796,5 +4966,287 @@ Host devbox
 
         server.join().expect("server thread");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_ssh_install_output_extracts_method_and_version_markers() {
+        assert_eq!(
+            parse_ssh_install_output(
+                "yuri_installed_method:bun\nyuri_installed_version:0.4.5-beta.2\n0.4.5-beta.2\n"
+            ),
+            (Some("0.4.5-beta.2".to_owned()), Some("bun".to_owned()))
+        );
+        assert_eq!(
+            parse_ssh_install_output("0.4.5-beta.2\n"),
+            (Some("0.4.5-beta.2".to_owned()), None)
+        );
+        assert_eq!(
+            parse_ssh_install_output("yuri_installed_method:unknown\nyuri_installed_version:1.0.0\n"),
+            (Some("1.0.0".to_owned()), None)
+        );
+        assert_eq!(parse_ssh_install_output("   \n"), (None, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_install_and_restart_scripts_resolve_exact_installer_binary_across_shells() {
+        use std::os::unix::fs::PermissionsExt;
+
+        fn write_exec(path: &std::path::Path, content: &str) {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create parent dirs");
+            }
+            std::fs::write(path, content).expect("write script");
+            let mut perms = std::fs::metadata(path).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(path, perms).expect("chmod");
+        }
+
+        fn make_fake_yuri_js(version: &str, tag: &str, log_file: &std::path::Path) -> String {
+            format!(
+                "#!/usr/bin/env node\n\
+                 if [ \"${{1:-}}\" = \"--version\" ]; then printf '%s\\n' '{version}'; exit 0; fi\n\
+                 printf '%s|%s|%s|%s\\n' '{tag}' '{version}' \"${{1:-}}\" \"${{YURI_BUN_BINARY:-}}\" >> '{}'\n",
+                log_file.display()
+            )
+        }
+
+        fn make_fake_portable_yuri(version: &str, log_file: &std::path::Path) -> String {
+            format!(
+                "#!/bin/sh\n\
+                 if [ \"${{1:-}}\" = \"--version\" ]; then printf '%s\\n' '{version}'; exit 0; fi\n\
+                 printf 'portable|%s|%s|%s\\n' '{version}' \"${{1:-}}\" \"${{FAKE_INVOKED_BY_BUN:-}}\" >> '{}'\n",
+                log_file.display()
+            )
+        }
+
+        let shells: Vec<&str> = ["/bin/sh", "/bin/bash", "/bin/zsh"]
+            .into_iter()
+            .filter(|s| std::path::Path::new(s).is_file())
+            .collect();
+        assert!(!shells.is_empty(), "expected at least one POSIX shell");
+
+        for shell in shells {
+            let root = std::env::temp_dir().join(format!(
+                "yuri-ssh-script-test-{}-{}",
+                std::path::Path::new(shell)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("sh"),
+                random_uuid()
+            ));
+            let home = root.join("home");
+            let bun_bin_dir = home.join(".bun/bin");
+            let npm_prefix = home.join(".npm/node_modules");
+            let npm_bin_dir = npm_prefix.join("bin");
+            let nvm_bin_dir = home.join(".nvm/versions/node/v22.0.0/bin");
+            let portable_yuri = home.join(".local/share/yuri/current/yuri");
+            let restart_log = root.join("restart.log");
+
+            // Populate stale binaries across npm, nvm, and portable to verify shadowing cannot break resolution.
+            write_exec(
+                &npm_bin_dir.join("yuri"),
+                &make_fake_yuri_js("0.4.4-beta.16", "npm-stale", &restart_log),
+            );
+            write_exec(
+                &nvm_bin_dir.join("yuri"),
+                &make_fake_yuri_js("0.4.4-beta.10", "nvm-stale", &restart_log),
+            );
+            write_exec(
+                &portable_yuri,
+                &make_fake_portable_yuri("0.4.3", &restart_log),
+            );
+
+            // Fake bun supporting `pm bin -g`, `add -g`, and executing JS yuri scripts.
+            write_exec(
+                &bun_bin_dir.join("bun"),
+                &format!(
+                    r#"#!/bin/sh
+set -eu
+if [ "${{1:-}}" = "pm" ] && [ "${{2:-}}" = "bin" ] && [ "${{3:-}}" = "-g" ]; then
+  printf '%s\n' "{bun_bin}"
+  exit 0
+fi
+if [ "${{1:-}}" = "add" ] && [ "${{2:-}}" = "-g" ]; then
+  if [ "${{FAKE_BUN_ADD_FAIL:-0}}" = "1" ]; then
+    echo "simulated bun registry failure" >&2
+    exit 1
+  fi
+  i=0
+  while [ "$i" -lt 40 ]; do
+    printf 'bun-install-progress-line-%s-0123456789abcdefghijklmnopqrstuvwxyz\n' "$i"
+    i=$((i + 1))
+  done
+  spec="${{3:-@yuriai/web@0.4.5-beta.2}}"
+  ver="${{FAKE_BUN_ADD_STALE_VER:-${{spec##*@}}}}"
+  cat > "{bun_bin}/yuri" <<EOF
+#!/usr/bin/env node
+if [ "\${{1:-}}" = "--version" ]; then printf '%s\n' "$ver"; exit 0; fi
+printf 'bun|%s|%s|%s\n' "$ver" "\${{1:-}}" "\${{YURI_BUN_BINARY:-}}" >> "{log}"
+EOF
+  chmod +x "{bun_bin}/yuri"
+  exit 0
+fi
+script="$1"
+shift
+FAKE_INVOKED_BY_BUN=1 exec /bin/sh "$script" "$@"
+"#,
+                    bun_bin = bun_bin_dir.display(),
+                    log = restart_log.display(),
+                ),
+            );
+
+            // Fake npm installed inside nvm dir so REMOTE_SHELL_PATH_SETUP discovers it and runs `npm prefix -g`.
+            write_exec(
+                &nvm_bin_dir.join("npm"),
+                &format!(
+                    r#"#!/bin/sh
+set -eu
+if [ "${{1:-}}" = "prefix" ] && [ "${{2:-}}" = "-g" ]; then
+  printf '%s\n' "{npm_prefix}"
+  exit 0
+fi
+if [ "${{1:-}}" = "install" ] && [ "${{2:-}}" = "-g" ]; then
+  spec="${{3:-@yuriai/web@0.4.5-beta.2}}"
+  ver="${{spec##*@}}"
+  printf 'added 123 packages in 1s\n'
+  cat > "{npm_bin}/yuri" <<EOF
+#!/usr/bin/env node
+if [ "\${{1:-}}" = "--version" ]; then printf '%s\n' "$ver"; exit 0; fi
+printf 'npm|%s|%s|%s\n' "$ver" "\${{1:-}}" "\${{YURI_BUN_BINARY:-}}" >> "{log}"
+EOF
+  chmod +x "{npm_bin}/yuri"
+  exit 0
+fi
+exit 0
+"#,
+                    npm_prefix = npm_prefix.display(),
+                    npm_bin = npm_bin_dir.display(),
+                    log = restart_log.display(),
+                ),
+            );
+
+            let run_script = |script: &str, envs: &[(&str, &str)]| {
+                let mut cmd = Command::new(shell);
+                cmd.arg("-c")
+                    .arg(script)
+                    .env_clear()
+                    .env("HOME", &home)
+                    .env("PATH", "/usr/bin:/bin");
+                for (k, v) in envs {
+                    cmd.env(k, v);
+                }
+                cmd.output().expect("execute shell script")
+            };
+
+            // Case 1: Bun upgrade succeeds despite stale npm/nvm/portable binaries and noisy >1KB stdout.
+            let install_bun =
+                build_ssh_install_script(Some("0.4.5-beta.2"), Some("bun")).expect("bun script");
+            let out = run_script(&install_bun, &[]);
+            assert!(
+                out.status.success(),
+                "[{shell}] bun install failed: stdout={}, stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let sanitized_stdout = sanitize_log_line(&String::from_utf8_lossy(&out.stdout));
+            assert_eq!(
+                parse_ssh_install_output(&sanitized_stdout),
+                (Some("0.4.5-beta.2".to_owned()), Some("bun".to_owned())),
+                "[{shell}] stdout={sanitized_stdout}"
+            );
+
+            // Restart with method=bun must launch the upgraded bun binary via bun (not stale npm/portable).
+            let _ = std::fs::remove_file(&restart_log);
+            let restart_bun =
+                build_ssh_restart_script_with_mode(48250, false, Some("bun")).expect("restart");
+            let out = run_script(&restart_bun, &[]);
+            assert!(
+                out.status.success(),
+                "[{shell}] bun restart failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let log = std::fs::read_to_string(&restart_log).expect("read bun restart log");
+            assert!(
+                log.contains("bun|0.4.5-beta.2|serve|") && log.contains(&bun_bin_dir.join("bun").display().to_string()),
+                "[{shell}] unexpected bun restart log: {log}"
+            );
+
+            // Case 2: Npm upgrade succeeds despite newer bun and stale portable binaries, and restarts npm binary.
+            let install_npm =
+                build_ssh_install_script(Some("0.4.6-beta.1"), Some("npm")).expect("npm script");
+            let out = run_script(&install_npm, &[]);
+            assert!(
+                out.status.success(),
+                "[{shell}] npm install failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                parse_ssh_install_output(&String::from_utf8_lossy(&out.stdout)),
+                (Some("0.4.6-beta.1".to_owned()), Some("npm".to_owned()))
+            );
+            let _ = std::fs::remove_file(&restart_log);
+            let restart_npm =
+                build_ssh_restart_script_with_mode(48250, false, Some("npm")).expect("restart");
+            let out = run_script(&restart_npm, &[]);
+            assert!(
+                out.status.success(),
+                "[{shell}] npm restart failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let log = std::fs::read_to_string(&restart_log).expect("read npm restart log");
+            assert!(
+                log.contains("npm|0.4.6-beta.1|serve|"),
+                "[{shell}] unexpected npm restart log: {log}"
+            );
+
+            // Case 3: Bun install failure falls back to npm and reports actual method=npm.
+            let install_fallback =
+                build_ssh_install_script(Some("0.4.7-beta.1"), Some("bun")).expect("fallback");
+            let out = run_script(&install_fallback, &[("FAKE_BUN_ADD_FAIL", "1")]);
+            assert!(
+                out.status.success(),
+                "[{shell}] bun->npm fallback failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                parse_ssh_install_output(&String::from_utf8_lossy(&out.stdout)),
+                (Some("0.4.7-beta.1".to_owned()), Some("npm".to_owned()))
+            );
+
+            // Case 4: Real version mismatch reports clear diagnostic including expected version and method.
+            let out = run_script(&install_bun, &[("FAKE_BUN_ADD_STALE_VER", "0.4.4-beta.16")]);
+            assert!(!out.status.success(), "[{shell}] mismatch must fail");
+            let detail = extract_ssh_error_detail(
+                &String::from_utf8_lossy(&out.stderr),
+                &String::from_utf8_lossy(&out.stdout),
+                out.status.code(),
+            );
+            assert!(
+                detail.contains("ssh_upgrade_version_mismatch:0.4.4-beta.16")
+                    && detail.contains("expected=0.4.5-beta.2")
+                    && detail.contains("method=bun"),
+                "[{shell}] unexpected mismatch detail: {detail}"
+            );
+
+            // Case 5: Portable shell wrapper runs directly without being fed into bun.
+            let _ = std::fs::remove_file(&restart_log);
+            let restart_portable =
+                build_ssh_restart_script_with_mode(48250, false, Some("portable"))
+                    .expect("portable restart");
+            let out = run_script(&restart_portable, &[]);
+            assert!(
+                out.status.success(),
+                "[{shell}] portable restart failed: stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let log = std::fs::read_to_string(&restart_log).expect("read portable restart log");
+            assert!(
+                log.contains("portable|0.4.3|serve|\n"),
+                "[{shell}] portable wrapper should run directly, not via bun: {log}"
+            );
+
+            let _ = std::fs::remove_dir_all(root);
+        }
     }
 }

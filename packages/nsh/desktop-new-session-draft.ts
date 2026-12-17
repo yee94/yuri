@@ -6,6 +6,7 @@ import {
   reconcileAttachmentCitations,
   removeAttachmentCitation,
 } from './composer-attachments';
+import { rememberComposerSnapshot } from './composer-clipboard';
 import {
   sameReferenceScope,
   type NativeReference,
@@ -179,6 +180,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       fallbackText.set(next.text);
       fallbackAttachments.set(next.files);
     });
+    rememberComposerSnapshot('new-session-fallback', next.text, [], next.files);
     return true;
   };
 
@@ -245,6 +247,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       fallbackText.set(inserted.document.text);
       fallbackAttachments.set(inserted.files);
     });
+    rememberComposerSnapshot('new-session-fallback', inserted.document.text, [], inserted.files);
     return inserted.caret;
   };
 

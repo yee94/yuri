@@ -44,9 +44,11 @@ import {
   ELECTRON_LIGHT_PALETTE,
 } from './desktop-theme';
 import { Icon } from './Icon';
+import { hasDirectAsrRuntime, prewarmDirectAsr, startDirectAsrSession } from './asr-direct-runner';
 import { effectiveLocale, t } from './i18n';
 import { native } from './runtime';
 import type { RuntimeScope } from './runtime-scope';
+import type { VoiceTestAsrSession } from './settings-voice-test-core';
 import { app } from './state';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import type { SttProvider } from '../ui/src/lib/voice/speechSettings';
@@ -183,6 +185,7 @@ export function resolveDesktopDictationError(cause: unknown): {
     lower.startsWith('voice_recognition_') ||
     lower.startsWith('voice_settings_') ||
     lower.startsWith('speech_session_') ||
+    lower.startsWith('asr_direct_') ||
     lower.startsWith('stt_')
   ) {
     return { message: t('chat.dictation.failed'), needsConfig: false };
@@ -277,6 +280,7 @@ export function desktopVoiceInputPlaceholder(
 }
 
 const asrAvailableSignal = signal(false);
+const asrDirectAvailableSignal = signal(false);
 const asrProvidersSignal = signal<readonly AsrCapabilityProvider[]>([]);
 const asrPluginWildcardSignal = signal(false);
 const asrStreamingSignal = signal(false);
@@ -288,6 +292,7 @@ function probeDesktopDictationCapabilities(): void {
   try {
     if (typeof host.available === 'function' && !host.available()) {
       asrAvailableSignal.set(false);
+      asrDirectAvailableSignal.set(false);
       asrProvidersSignal.set([]);
       asrPluginWildcardSignal.set(false);
       asrStreamingSignal.set(false);
@@ -295,11 +300,19 @@ function probeDesktopDictationCapabilities(): void {
     }
   } catch {
     asrAvailableSignal.set(false);
+    asrDirectAvailableSignal.set(false);
     asrProvidersSignal.set([]);
     asrPluginWildcardSignal.set(false);
     asrStreamingSignal.set(false);
     return;
   }
+  void hasDirectAsrRuntime(native)
+    .then(supported => {
+      asrDirectAvailableSignal.set(supported);
+    })
+    .catch(() => {
+      asrDirectAvailableSignal.set(false);
+    });
   void native('voiceRecognition.capabilities', {})
     .then(raw => {
       const rec = asRecord(raw);
@@ -369,15 +382,25 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
    * with a provider supported by the desktop host.
    */
   const enabled = computed(() => {
-    if (!asrAvailableSignal()) return false;
     const provider = configuredProvider();
     if (!provider) return false;
+    if (isPluginSttProvider(provider)) {
+      return asrDirectAvailableSignal() || (asrAvailableSignal() && asrPluginWildcardSignal());
+    }
+    if (!asrAvailableSignal()) return false;
     const supported = asrProvidersSignal();
-    return (
-      supported.length === 0 ||
-      supported.includes(provider) ||
-      (isPluginSttProvider(provider) && asrPluginWildcardSignal())
-    );
+    return supported.length === 0 || supported.includes(provider);
+  });
+
+  // Isomorphic background prewarm with mobile: fetches ticket and compiles the
+  // client driver ONCE per hash while idle so pressing the mic has 0ms Host RTT.
+  effect(() => {
+    const settings = voiceSettings();
+    const provider = settings?.dictation ?? null;
+    const scope = settings?.scope ?? untracked(scopeAccessor);
+    if (provider && isPluginSttProvider(provider) && scope) {
+      void prewarmDirectAsr({ expectedHost: scope, provider, call: native });
+    }
   });
 
   const recording = computed(() => status() === 'recording');
@@ -403,6 +426,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   const isAlive = signal(true);
   let revision = 0;
   let activeCapture: CaptureRef | null = null;
+  let activeDirectSession: VoiceTestAsrSession | null = null;
   let pendingFinish = false;
   let restoreFocusOnFinish = false;
   let autoSendOnFinish = false;
@@ -458,6 +482,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   function resetTo(next: DesktopDictationStatus, err: string | null = null) {
     clearSecondaryReleaseGraceTimer();
     activeCapture = null;
+    activeDirectSession = null;
     pendingFinish = false;
     restoreFocusOnFinish = false;
     autoSendOnFinish = false;
@@ -732,10 +757,65 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     activeCapture = cap;
 
     try {
-      const scope = untracked(scopeAccessor);
+      const scope = untracked(scopeAccessor) ?? untracked(voiceSettings)?.scope ?? null;
       const supported = untracked(asrProvidersSignal);
       const provider: AsrProvider | undefined =
         configured ?? (supported.length > 0 ? supported[0] : undefined);
+
+      if (provider && isPluginSttProvider(provider)) {
+        if (!scope) {
+          failWith('scope_required');
+          return;
+        }
+        const direct = await startDirectAsrSession({
+          owner: cap.owner,
+          revision: cap.revision,
+          provider,
+          expectedHost: scope,
+          call: native,
+          on: (event, cb) => host.on(event, cb),
+          current: () => alive() && activeCapture === cap,
+          partial: (partialText) => {
+            if (!alive() || activeCapture !== cap) return;
+            lastPartial = partialText;
+            if (options.getText() === expectedText) {
+              const next = mergeDictationTranscript(baseText, partialText);
+              if (next !== expectedText) {
+                expectedText = next;
+                options.setText(next);
+              }
+            }
+          },
+          level: (value) => {
+            if (!alive() || activeCapture !== cap) return;
+            if (Number.isFinite(value)) level.set(Math.max(0, Math.min(1, value)));
+          },
+          captureReady: () => {
+            if (!alive() || activeCapture !== cap) return;
+            if (!pendingFinish) captureReady.set(true);
+          },
+          invalidated: () => {
+            if (!alive() || activeCapture !== cap) return;
+            restoreBaseIfUnmodified();
+            resetTo('idle', untracked(errorMessage));
+          },
+        });
+        if (!alive() || activeCapture !== cap) {
+          void direct.cancel().catch(() => {});
+          return;
+        }
+        activeDirectSession = direct;
+        captureReady.set(true);
+        status.set('recording');
+        if (pendingFinish) {
+          pendingFinish = false;
+          const shouldFocus = restoreFocusOnFinish;
+          const shouldAutoSend = autoSendOnFinish;
+          void finish({ restoreFocus: shouldFocus, autoSend: shouldAutoSend });
+        }
+        return;
+      }
+
       const res = await native('voiceRecognition.start', shake({
         owner: cap.owner,
         revision: cap.revision,
@@ -776,7 +856,9 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     const currentStatus = untracked(status);
     if (currentStatus === 'starting') {
       clearSecondaryReleaseGraceTimer();
-      if (!pendingFinish) void native('voiceRecognition.stopCapture', activeCapture).catch(() => {});
+      if (!pendingFinish && !isPluginSttProvider(untracked(configuredProvider))) {
+        void native('voiceRecognition.stopCapture', activeCapture).catch(() => {});
+      }
       pendingFinish = true;
       captureReady.set(false);
       restoreFocusOnFinish = restoreFocusOnFinish || Boolean(opts?.restoreFocus);
@@ -792,6 +874,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     const shouldFocus = Boolean(opts?.restoreFocus) || restoreFocusOnFinish;
     const shouldAutoSend = Boolean(opts?.autoSend) || autoSendOnFinish;
     const cap = activeCapture;
+    const direct = activeDirectSession;
     status.set('processing');
     level.set(0);
     heldMode.set(false);
@@ -799,10 +882,12 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     cursorPos.set(null);
 
     try {
-      const res = await native('voiceRecognition.finish', {
-        owner: cap.owner,
-        revision: cap.revision,
-      });
+      const res = direct
+        ? await direct.finish()
+        : await native('voiceRecognition.finish', {
+            owner: cap.owner,
+            revision: cap.revision,
+          });
       if (!alive() || activeCapture !== cap) return;
       const rec = asRecord(res);
       const finalText =
@@ -822,7 +907,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         alive() &&
         !options.disabled?.();
       // Cleanly close native capture lease after successful finalization.
-      cancelNativeCapture(cap);
+      if (!direct) cancelNativeCapture(cap);
       resetTo('idle', untracked(errorMessage));
       if (canSubmitNow) {
         void options.onSubmit?.();
@@ -831,7 +916,8 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
       }
     } catch (cause) {
       if (!alive() || activeCapture !== cap) return;
-      cancelNativeCapture(cap);
+      if (direct) void direct.cancel().catch(() => {});
+      else cancelNativeCapture(cap);
       restoreBaseIfUnmodified();
       failWith(cause);
     }
@@ -844,9 +930,11 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     startedOnPressDown = false;
     secondaryButtonDown = false;
     const cap = activeCapture;
+    const direct = activeDirectSession;
     if (cap) {
       restoreBaseIfUnmodified();
-      cancelNativeCapture(cap);
+      if (direct) void direct.cancel().catch(() => {});
+      else cancelNativeCapture(cap);
     }
     resetTo('idle', null);
   }

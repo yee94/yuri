@@ -27,7 +27,7 @@ const ALLOWED_TTS_PROVIDERS: [&str; 6] = [
     "volcengine",
 ];
 const ALLOWED_TTS_MODES: [&str; 4] = ["final", "sanitized", "raw", "summarized"];
-const ALLOWED_ASR_PROVIDERS: [&str; 4] = ["local", "openai-compatible", "volcengine", "plugin:*"];
+const ALLOWED_ASR_PROVIDERS: [&str; 3] = ["local", "openai-compatible", "volcengine"];
 const MAX_ASR_SECONDS: u64 = 60;
 const MAX_ASR_BYTES: usize = 1_920_000;
 
@@ -404,6 +404,7 @@ pub(crate) struct VoiceInvalidator {
     speech: Arc<Mutex<SpeechManager>>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     asr: Arc<Mutex<asr::AsrManager>>,
+    asr_direct: Arc<crate::asr_direct::DesktopAsrDirectManager>,
 }
 
 impl VoiceInvalidator {
@@ -420,6 +421,7 @@ impl VoiceInvalidator {
 
     pub(crate) fn invalidate_all(&self) {
         self.invalidate_speech();
+        self.asr_direct.invalidate();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let taken = {
@@ -742,7 +744,7 @@ mod asr {
     }
 
     #[cfg(target_os = "macos")]
-    mod mac_opus {
+    pub(super) mod mac_opus {
         use std::ffi::c_void;
 
         use super::{
@@ -835,7 +837,7 @@ mod asr {
             0
         }
 
-        pub(super) struct MacOpusEncoder {
+        pub(in crate::voice) struct MacOpusEncoder {
             converter: AudioConverterRef,
             out_buf: Vec<u8>,
         }
@@ -844,7 +846,7 @@ mod asr {
         unsafe impl Send for MacOpusEncoder {}
 
         impl MacOpusEncoder {
-            pub(super) fn new(bitrate_bps: u32) -> Result<Self, OSStatus> {
+            pub(in crate::voice) fn new(bitrate_bps: u32) -> Result<Self, OSStatus> {
                 let in_desc = AudioStreamBasicDescription {
                     m_sample_rate: CAPTURE_SAMPLE_RATE,
                     m_format_id: AUDIO_FORMAT_LINEAR_PCM,
@@ -887,7 +889,7 @@ mod asr {
             }
 
             /// Encodes one 640-byte (20ms @ 16kHz mono PCM16LE) frame into an Opus packet.
-            pub(super) fn encode_frame_20ms(&mut self, pcm640: &[u8]) -> Option<Vec<u8>> {
+            pub(in crate::voice) fn encode_frame_20ms(&mut self, pcm640: &[u8]) -> Option<Vec<u8>> {
                 if pcm640.len() != 640 {
                     return None;
                 }
@@ -1206,7 +1208,7 @@ mod asr {
     }
 
     #[cfg(target_os = "macos")]
-    struct MacAudioCapture {
+    pub(super) struct MacAudioCapture {
         queue: AudioQueueRef,
         ctx_ptr: *mut AudioCallbackContext,
         disposed: bool,
@@ -1218,7 +1220,7 @@ mod asr {
 
     #[cfg(target_os = "macos")]
     impl MacAudioCapture {
-        fn start() -> Result<
+        pub(super) fn start() -> Result<
             (
                 Self,
                 mpsc::UnboundedReceiver<Vec<u8>>,
@@ -1303,7 +1305,7 @@ mod asr {
             Ok((capture, pcm_rx, ready_rx, live_audio_seen))
         }
 
-        fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
+        pub(super) fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
             if self.disposed {
                 return;
             }
@@ -1334,7 +1336,7 @@ mod asr {
     }
 
     #[cfg(target_os = "macos")]
-    type PlatformAudioCapture = MacAudioCapture;
+    pub(super) type PlatformAudioCapture = MacAudioCapture;
 
     #[cfg(target_os = "windows")]
     mod win_audio {
@@ -1695,14 +1697,14 @@ mod asr {
     }
 
     #[cfg(target_os = "windows")]
-    type PlatformAudioCapture = win_audio::WinAudioCapture;
+    pub(super) type PlatformAudioCapture = win_audio::WinAudioCapture;
 
     fn pcm16_has_nonzero(pcm: &[u8]) -> bool {
         pcm.chunks_exact(2)
             .any(|sample| sample[0] != 0 || sample[1] != 0)
     }
 
-    fn compute_pcm16_rms_level(pcm: &[u8]) -> f64 {
+    pub(super) fn compute_pcm16_rms_level(pcm: &[u8]) -> f64 {
         let sample_count = pcm.len() / 2;
         if sample_count == 0 {
             return 0.0;
@@ -2377,7 +2379,6 @@ mod asr {
                 "device": true,
                 "host": true,
                 "providers": ALLOWED_ASR_PROVIDERS,
-                "pluginProviders": true,
                 "maximumSeconds": MAX_ASR_SECONDS,
                 "maximumBytes": MAX_ASR_BYTES,
                 "streaming": true,
@@ -4711,16 +4712,110 @@ pub(crate) fn register(
 
     // ---- voiceRecognition.* ----
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    let asr = asr::register(host, rt, bridge, Arc::clone(&speech));
+    let asr = asr::register(host, rt.clone(), bridge, Arc::clone(&speech));
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    asr::register(host, rt, bridge, Arc::clone(&speech));
+    asr::register(host, rt.clone(), bridge, Arc::clone(&speech));
+
+    // ---- asrDirect.* (isomorphic with iOS & Android native plugin direct ASR runtime) ----
+    let before_direct_capture: Arc<dyn Fn() + Send + Sync> = {
+        let speech_stop = Arc::clone(&speech);
+        Arc::new(move || {
+            let mut sm = speech_stop.lock().unwrap_or_else(|e| e.into_inner());
+            sm.stop_active(None);
+            sm.stop_system_speech();
+        })
+    };
+    let asr_direct = crate::asr_direct::register(host, rt, before_direct_capture);
 
     VoiceInvalidator {
         host: host.clone(),
         speech,
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         asr,
+        asr_direct,
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) struct DesktopAudioCapture(asr::PlatformAudioCapture);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl DesktopAudioCapture {
+    pub(crate) fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
+        self.0.stop_and_dispose(keep_flushed_audio);
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) struct StartedDesktopAudioCapture {
+    pub(crate) capture: DesktopAudioCapture,
+    pub(crate) pcm_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    pub(crate) live_ready_rx: oneshot::Receiver<()>,
+    pub(crate) live_audio_seen: Arc<AtomicBool>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn start_audio_capture() -> Result<StartedDesktopAudioCapture, String> {
+    asr::PlatformAudioCapture::start().map(|(cap, pcm_rx, live_ready_rx, live_audio_seen)| {
+        StartedDesktopAudioCapture {
+            capture: DesktopAudioCapture(cap),
+            pcm_rx,
+            live_ready_rx,
+            live_audio_seen,
+        }
+    })
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn can_encode_opus() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        asr::mac_opus::MacOpusEncoder::new(20_000).is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) struct DesktopOpusEncoder {
+    #[cfg(target_os = "macos")]
+    inner: asr::mac_opus::MacOpusEncoder,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl DesktopOpusEncoder {
+    pub(crate) fn new(bitrate_bps: u32) -> Result<Self, String> {
+        #[cfg(target_os = "macos")]
+        {
+            asr::mac_opus::MacOpusEncoder::new(bitrate_bps)
+                .map(|inner| Self { inner })
+                .map_err(|status| format!("opus_encoder_init_failed_{status}"))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bitrate_bps;
+            Err("opus_encoder_unsupported".to_owned())
+        }
+    }
+
+    pub(crate) fn encode_frame_20ms(&mut self, pcm640: &[u8]) -> Option<Vec<u8>> {
+        #[cfg(target_os = "macos")]
+        {
+            self.inner.encode_frame_20ms(pcm640)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = pcm640;
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+pub(crate) fn pcm_rms_level(pcm: &[u8]) -> f64 {
+    asr::compute_pcm16_rms_level(pcm)
 }
 
 #[cfg(test)]

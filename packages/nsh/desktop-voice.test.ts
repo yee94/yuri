@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dict as en } from '../ui/src/lib/i18n/messages/en';
 import { dict as ja } from '../ui/src/lib/i18n/messages/ja';
 import { dict as zhCN } from '../ui/src/lib/i18n/messages/zh-CN';
+import * as asrDirectRunner from './asr-direct-runner';
 import {
   BUILTIN_STARTERS,
   DEFAULT_GLOBAL_STARTERS,
@@ -134,10 +135,11 @@ interface DesktopVoiceModule {
 function loadDesktopVoice(options?: {
   locale?: string;
   hostAvailable?: boolean;
-  dictationProvider?: 'local' | 'volcengine' | 'openai-compatible' | null;
+  dictationProvider?: 'local' | 'volcengine' | 'openai-compatible' | `plugin:${string}` | null;
   dictationConfigured?: boolean;
   nativeCall?: (name: string, input: Record<string, unknown>) => Promise<unknown>;
 }) {
+  asrDirectRunner.resetDirectAsrCachesForTest();
   const activeLocale = options?.locale ?? 'zh-CN';
   const hostAvailable = options?.hostAvailable ?? true;
   const hostListeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -211,11 +213,23 @@ function loadDesktopVoice(options?: {
 
   const lifecycleSignal = makeSignal<'active' | 'inactive' | 'background'>('active');
   const voiceSettingsSignal = makeSignal<
-    { dictation?: 'local' | 'volcengine' | 'openai-compatible' | null; dictationConfigured?: boolean } | undefined
+    {
+      dictation?: 'local' | 'volcengine' | 'openai-compatible' | `plugin:${string}` | null;
+      dictationConfigured?: boolean;
+      scope?: { hostID: string; lease: string };
+    } | undefined
   >(
     options && 'dictationProvider' in options
-      ? { dictation: options.dictationProvider, dictationConfigured: options.dictationConfigured }
-      : { dictation: 'volcengine', dictationConfigured: options?.dictationConfigured ?? true },
+      ? {
+          dictation: options.dictationProvider,
+          dictationConfigured: options.dictationConfigured,
+          scope: { hostID: 'host-1', lease: 'lease-1' },
+        }
+      : {
+          dictation: 'volcengine',
+          dictationConfigured: options?.dictationConfigured ?? true,
+          scope: { hostID: 'host-1', lease: 'lease-1' },
+        },
   );
 
   const customRequire = (id: string) => {
@@ -320,6 +334,7 @@ function loadDesktopVoice(options?: {
       };
     }
     if (id === './Icon') return { Icon: 'Icon' };
+    if (id === './asr-direct-runner') return asrDirectRunner;
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
     if (id === './i18n') {
       return {
@@ -1217,6 +1232,90 @@ describe('desktop-voice', () => {
       dictation.onPressUp();
       await flushMicrotasks();
       expect(submitted).toEqual(['自动发送这句话', '恢复发送', '按钮长按发送']);
+
+      env.dispose();
+    });
+
+    it('routes desktop plugin:* ASR through isomorphic asrDirect runtime (zero voiceRecognition proxy)', async () => {
+      let activeSessionId = '';
+      const env = loadDesktopVoice({
+        locale: 'zh-CN',
+        dictationProvider: 'plugin:yuri-plugin-free-asr:wetype',
+        dictationConfigured: true,
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return { supported: true, providers: ['local', 'openai-compatible', 'volcengine'], streaming: true };
+          }
+          if (name === 'asrDirect.capabilities') {
+            return { audioFormats: ['opus-20ms', 'pcm16-16k'], driverRuntime: 'native', maximumSeconds: 60 };
+          }
+          if (name === 'runtime.request') {
+            if (input.path === '/api/voice/session') {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  transport: 'plugin-direct',
+                  providerId: 'plugin:yuri-plugin-free-asr:wetype',
+                  driverHash: 'wetype-hash-v1',
+                  audioFormat: 'opus-20ms',
+                  expiresAt: Date.now() + 600_000,
+                  allowedOrigins: ['wss://wetype.weixin.qq.com'],
+                  ticket: { host: 'wetype.weixin.qq.com', uin: '123456', aesKey: '0123456789abcdef0123456789abcdef' },
+                }),
+              };
+            }
+            if (String(input.path).includes('/driver')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  providerId: 'plugin:yuri-plugin-free-asr:wetype',
+                  hash: 'wetype-hash-v1',
+                  audioFormat: 'opus-20ms',
+                  code: 'return { createSession() { return {}; } };',
+                }),
+              };
+            }
+          }
+          if (name === 'asrDirect.driverLoad') return { compiled: true };
+          if (name === 'asrDirect.sessionStart') {
+            activeSessionId = String(input.sessionId ?? '');
+            return { ok: true };
+          }
+          if (name === 'asrDirect.sessionFinish') return { text: '桌面直连同构成功。' };
+          if (name === 'asrDirect.sessionCancel') return null;
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+      });
+      await new Promise(r => setTimeout(r, 0));
+      await flushMicrotasks();
+
+      // Prewarm ran in background: driver loaded once and ticket cached
+      expect(dictation.enabled()).toBe(true);
+      expect(env.nativeCalls.filter(c => c.name === 'asrDirect.driverLoad')).toHaveLength(1);
+
+      await dictation.start({ held: false });
+      expect(dictation.status()).toBe('recording');
+      expect(activeSessionId).toBeTruthy();
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(0);
+      expect(env.nativeCalls.filter(c => c.name === 'asrDirect.sessionStart')).toHaveLength(1);
+
+      env.emitHost('asrDirect.level', { sessionId: activeSessionId, level: 0.35 });
+      expect(dictation.level()).toBeCloseTo(0.35, 3);
+      env.emitHost('asrDirect.partial', { sessionId: activeSessionId, text: '桌面直连' });
+      expect(draft).toBe('桌面直连');
+
+      await dictation.finish({ restoreFocus: false });
+      expect(dictation.status()).toBe('idle');
+      expect(draft).toBe('桌面直连同构成功。');
+      // Driver was compiled once during prewarm and reused on dictation start
+      expect(env.nativeCalls.filter(c => c.name === 'asrDirect.driverLoad')).toHaveLength(1);
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.finish')).toHaveLength(0);
 
       env.dispose();
     });

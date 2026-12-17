@@ -1,15 +1,16 @@
 import { batch, effect, signal, untracked, type Signal } from 'nsh';
 import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
-import { attachmentFrom, discardLocalAttachments, sameAttachmentValue, type AttachmentOwner } from './attachments';
+import { attachmentFrom, discardLocalAttachments, localAttachmentURI, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
-import { rememberComposerSnapshot } from './composer-clipboard';
+import { isAttachmentUriInComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 type DraftRecord = { version: 1; revision: number; draft: string; references: NativeReference[]; attachments: Attachment[]; pendingSend: Submission | null; queueEdit: QueueEdit | null };
 type Lane = { tail: Promise<unknown>; owner: number; flush?: () => Promise<void> };
 // These lanes serialize actual Storage operations; they are not the draft data store.
 const lanes = new Map<string, Lane>();
+const liveDraftLocalAttachments = new Map<number, () => ReadonlySet<string>>();
 let nextOwner = 0;
 
 export const draftKey = (hostID: string, target: ChatTarget) => `nsh:chat-draft:v1:${encodeURIComponent(JSON.stringify([hostID, target.directory, target.kind, target.id]))}`;
@@ -135,6 +136,18 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   };
   const draftField = tracked('draft', ''), filesField = tracked<Attachment[]>('attachments', []), referenceField = tracked<NativeReference[]>('references', []);
   const pendingField = tracked<Submission | null>('pendingSend', null), editField = tracked<QueueEdit | null>('queueEdit', null);
+  const currentLocalAttachmentUris = () => new Set(
+    [...untracked(filesField.value), ...(untracked(pendingField.value)?.files ?? [])]
+      .flatMap(f => f.kind !== 'contact' && localAttachmentURI(f.uri) ? [f.uri] : []),
+  );
+  liveDraftLocalAttachments.set(owner, currentLocalAttachmentUris);
+  const isRetainedElsewhere = (uri: string): boolean => {
+    if (typeof isAttachmentUriInComposerClipboard === 'function' && isAttachmentUriInComposerClipboard(uri)) return true;
+    for (const [otherOwner, readUris] of liveDraftLocalAttachments) {
+      if (otherOwner !== owner && readUris().has(uri)) return true;
+    }
+    return false;
+  };
   const references = () => referenceField.value(), document = (): ScopedReferenceDocument => ({ text: draftField.value(), references: references(), scope: { ...scope } });
   const syncClipboardSnapshot = () => {
     if (target.kind !== 'session') return;
@@ -245,7 +258,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
         await draftStorage.setItem(key, json);
         if (options.discardLocalAttachment && lane.owner === owner && operationDirty) {
           const retained = new Set([...snapshot.attachments, ...(snapshot.pendingSend?.files ?? []), ...untracked(attachments), ...(untracked(pendingSend)?.files ?? [])].flatMap(f => f.kind === 'contact' ? [] : [f.uri]));
-          discardLocalAttachments([...saved.attachments, ...(saved.pendingSend?.files ?? [])].filter(f => f.kind !== 'contact' && !retained.has(f.uri)), options.discardLocalAttachment);
+          discardLocalAttachments([...saved.attachments, ...(saved.pendingSend?.files ?? [])].filter(f => f.kind !== 'contact' && !retained.has(f.uri) && !isRetainedElsewhere(f.uri)), options.discardLocalAttachment);
         }
         storedRevision = snapshot.revision; baseline = snapshot;
         if (revision === writtenRev) dirty = operationDirty = false;
@@ -262,6 +275,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     async retry() { if (!hydrated) await restore(); await flush(); }, flush,
     close() {
       const finished = flush(); closed = true;
+      liveDraftLocalAttachments.delete(owner);
       if (lane.owner === owner) lane.flush = undefined;
       void finished.finally(() => { if (lane.owner === owner && !lane.flush && lanes.get(key) === lane) lanes.delete(key); }).catch(() => {});
       return finished;

@@ -69,6 +69,40 @@ const ActionIcon = (props: { testID: string; icon: 'arrow-go-back' | 'edit' | 'g
 const CopyAction = (props: { id: string; copied: () => boolean; disabled?: boolean; onPress: () => void }) =>
   <ActionIcon testID={`history-copy-${props.id}`} icon={props.copied() ? 'check' : 'file-copy'} label={t(props.copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage')} disabled={props.disabled} onPress={props.onPress} />;
 
+function copyableUserFiles(files: readonly import('./model').Row[]): Attachment[] {
+  const result: Attachment[] = [];
+  for (const file of files) {
+    if (file.slim === true) continue;
+    const mime = typeof file.mime === 'string' && file.mime.trim() ? file.mime.trim() : 'application/octet-stream';
+    const src = record(file.source);
+    const uri = (typeof file.uri === 'string' && file.uri.trim())
+      || (src.type === 'uri' && typeof src.uri === 'string' && src.uri.trim())
+      || (typeof file.url === 'string' && file.url.trim())
+      || (typeof file.data === 'string' && file.data ? `data:${mime};base64,${file.data}` : '');
+    const name = (typeof file.name === 'string' && file.name.trim()) || (typeof file.filename === 'string' && file.filename.trim()) || '';
+    if (!uri || !name) continue;
+    result.push({ uri, name, mime });
+  }
+  return result;
+}
+
+function stashUserMessageForCopy(
+  copiedText: string,
+  msg: Message,
+  directory: string,
+  sessions?: readonly { id: string; title?: string }[],
+): void {
+  try {
+    const restored = restoreNativeComposer({
+      ...composerSourceFromMessage(record(msg.contextRaw), msg),
+      files: copyableUserFiles(msg.files),
+      directory,
+      sessions,
+    });
+    stashCopiedMessageForComposer(copiedText, restored);
+  } catch { /* Plain text copy still succeeds if an attachment is non-restorable. */ }
+}
+
 /** Session user footer while a new session is still being created: server actions stay disabled, while local copy works once landed. */
 export function NativeProvisionalUserActions(props: { message: () => Message; concealed?: boolean }) {
   const copied = signal(false), alive = createActive(() => true, false);
@@ -78,7 +112,7 @@ export function NativeProvisionalUserActions(props: { message: () => Message; co
     <ActionIcon testID={`history-revert-${props.message().id}`} icon="arrow-go-back" label={t('chat.messageBody.actions.revert')} disabled onPress={() => {}} />
     <ActionIcon testID={`history-edit-${props.message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled onPress={() => {}} />
     <ActionIcon testID={`history-fork-${props.message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled onPress={() => {}} />
-    <If when={!!(props.message().text || props.message().error)}><CopyAction id={props.message().id} copied={copied} disabled={!!props.concealed} onPress={() => { const content = props.message().text || props.message().error; if (content) void Clipboard.writeText(content).then(() => { if (alive()) copied.set(true); }, () => {}); }} /></If>
+    <If when={!!(props.message().text || props.message().error)}><CopyAction id={props.message().id} copied={copied} disabled={!!props.concealed} onPress={() => { const msg = props.message(); const content = nativeUserCopyText(msg) || msg.text || msg.error; if (content) { stashUserMessageForCopy(content, msg, ''); void Clipboard.writeText(content).then(() => { if (alive()) copied.set(true); }, () => {}); } }} /></If>
   </View></View>;
 }
 
@@ -88,7 +122,7 @@ export function NativeFailedUserActions(props: { message: () => Message; editDis
   return <View class="gap-2"><View testID={`history-actions-${props.message().id}-failed`} class="flex-row items-center justify-end gap-2">
     <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>
     <ActionIcon testID={`history-edit-${props.message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled={props.editDisabled} onPress={props.onEdit} />
-    <If when={!!props.message().text}><CopyAction id={props.message().id} copied={copied} onPress={() => { void Clipboard.writeText(nativeUserCopyText(props.message())).then(() => copied.set(true), () => {}); }} /></If>
+    <If when={!!props.message().text}><CopyAction id={props.message().id} copied={copied} onPress={() => { const msg = props.message(); const content = nativeUserCopyText(msg); if (content) { stashUserMessageForCopy(content, msg, ''); void Clipboard.writeText(content).then(() => copied.set(true), () => {}); } }} /></If>
   </View></View>;
 }
 

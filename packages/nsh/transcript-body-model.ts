@@ -235,7 +235,14 @@ function projectPart(message: Message, source: Row, index: number): NativeBodyPa
   let projection: Part;
   if (source.type === 'text' || source.type === 'reasoning') projection = { ...source, ...base, type: source.type, text: text(source.text) };
   else if (source.type === 'tool') { const state = record(source.state), rawTool = text(source.name).trim() || text(source.tool).trim(), tool = normalizeContextToolName(rawTool) ? (normalizeProjectionToolName(rawTool) ?? rawTool) : 'tool'; projection = { ...source, ...base, type: 'tool', callID: text(source.callID) || key, tool, state: { ...state, status: text(state.status), input: state.input, ...(source.time !== undefined ? { time: projectionToolTime(source.time) } : {}) }, metadata: record(source.metadata) }; }
-  else projection = (source.type === 'file' ? { ...source, ...base, type: 'file', mime: text(source.mime), url: text(source.url) || text(source.uri) } : { ...source, ...base }) as Part;
+  else if (source.type === 'file') {
+    const filename = text(source.filename) || text(source.name);
+    const fileSource = record(source.source);
+    const url = text(source.url) || text(source.uri) || (fileSource.type === 'uri' ? text(fileSource.uri) : '');
+    projection = { ...source, ...base, type: 'file', mime: text(source.mime), url, ...(filename ? { filename } : {}) } as Part;
+  } else {
+    projection = { ...source, ...base } as Part;
+  }
   return { key, messageID: message.id, source, projection };
 }
 function nodes(parts: NativeBodyPart[], live: boolean): NativeBodyNode[] {

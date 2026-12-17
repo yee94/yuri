@@ -323,4 +323,41 @@ describe('native durable draft storage boundary', () => {
     expect(JSON.parse((await storage.get(first.key))!).draft).toBe('unsaved first draft');
     expect(JSON.parse((await storage.get(second.key))!).draft).toBe('unsaved second draft');
   });
+  it('retains a staged local attachment while another open draft or explicit clipboard copy still holds it', async () => {
+    const { openDraft } = await import('./drafts');
+    const { clearComposerClipboardForTest, stashComposerCopy } = await import('./composer-clipboard');
+    clearComposerClipboardForTest();
+    const discarded: string[] = [];
+    const discardLocalAttachment = async (uri: string) => { discarded.push(uri); };
+    const staged = { uri: 'local-attachment:22222222-2222-4222-8222-222222222222', name: 'image-1.png', mime: 'image/png' };
+    const first = openDraft('host', target, { discardLocalAttachment });
+    const second = openDraft('host', { ...target, id: 'session-copy-target' }, { discardLocalAttachment });
+    stores.push(first, second);
+    await Promise.all([first.ready, second.ready]);
+
+    first.addPickedAttachments([staged], { start: 0, end: 0 }, { includeIconSlot: false });
+    await first.flush();
+
+    // User cuts `[image-1.png]` from first draft before pasting into second draft.
+    stashComposerCopy(first.draft(), first.references(), first.attachments());
+    first.removeAttachment(first.attachments()[0]!);
+    await first.flush();
+    expect(discarded).toEqual([]);
+
+    // User pastes into second draft and then copies something else; second draft still retains the staged URI.
+    second.applyPastedContent({ text: '[image-1.png]', references: [], files: [staged] });
+    await second.flush();
+    stashComposerCopy('other text', [], []);
+
+    // Even if first draft is touched/flushed again, second draft keeps the file alive.
+    first.setDraftText('after cut');
+    await first.flush();
+    expect(discarded).toEqual([]);
+
+    // Once second draft also removes it, no draft or clipboard holds it, so it is discarded cleanly.
+    second.removeAttachment(second.attachments()[0]!);
+    await second.flush();
+    expect(discarded).toEqual([staged.uri]);
+    clearComposerClipboardForTest();
+  });
 });

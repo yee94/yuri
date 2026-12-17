@@ -35,13 +35,126 @@ type StoredEntry = {
 };
 
 const MAX_RECENT_SNAPSHOTS = 12;
+const MAX_KNOWN_ATTACHMENT_PATHS = 64;
 const REFERENCE_LIMIT = 64;
+const PROMPT_ATTACHMENT_IMAGE_PATH = /(?:^|[\\/])(?:yuri-)?prompt-attachments[\\/](?:[0-9a-f]{2}[\\/])?([^\\/]+)\.(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?)$/i;
+const HASH_BASENAME = /^[0-9a-f]{64}$/i;
+const PRIVATE_VAR_PREFIX = /^\/private(?=\/var\/)/i;
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  gif: 'image/gif',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  webp: 'image/webp',
+};
 
 let explicitCopy: StoredEntry | null = null;
 const recentSnapshots = new Map<string, StoredEntry>();
+const knownAttachmentPaths = new Map<string, Attachment>();
 
 const normalizeLineEndings = (value: string): string => value.replace(/\r\n?/g, '\n');
 const filenameKey = (name: string): string => name.trim().toLowerCase();
+const normalizePathKey = (value: string): string => value.trim().replaceAll('\\', '/').toLowerCase();
+const pathLookupKeys = (rawPath: string): string[] => {
+  const normalized = normalizePathKey(rawPath);
+  if (!normalized) return [];
+  if (PRIVATE_VAR_PREFIX.test(normalized)) return [normalized, normalized.slice('/private'.length)];
+  if (normalized.startsWith('/var/')) return [normalized, `/private${normalized}`];
+  return [normalized];
+};
+const isAbsolutePath = (value: string): boolean =>
+  value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\');
+const hasUnsafePathSegments = (rawPath: string): boolean =>
+  /[\x00-\x1f\x7f]/.test(rawPath) || rawPath.replaceAll('\\', '/').split('/').includes('..');
+const fileUriFromAbsolutePath = (rawPath: string): string => {
+  const normalized = rawPath.replaceAll('\\', '/');
+  const prefix = /^[A-Za-z]:/.test(normalized) ? 'file:///' : 'file://';
+  return `${prefix}${normalized.split('/').map(segment => (/^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment))).join('/')}`;
+};
+const extractPathFromAttachmentUri = (uri: string): string | undefined => {
+  const trimmed = uri.trim();
+  if (/^file:[/]{2}/i.test(trimmed)) {
+    try {
+      let rest = trimmed.slice('file://'.length);
+      if (/^localhost\//i.test(rest)) rest = rest.slice('localhost'.length);
+      const decoded = decodeURIComponent(rest).replace(/^\/(?=[A-Za-z]:\/)/, '');
+      if (decoded && !/[[\]\r\n]/.test(decoded)) return decoded;
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  const serveMatch = /(?:^|\/)api\/fs\/serve\?([^#]+)/i.exec(trimmed);
+  if (serveMatch) {
+    for (const entry of serveMatch[1]!.split('&')) {
+      const eq = entry.indexOf('=');
+      if (eq < 0 || entry.slice(0, eq) !== 'path') continue;
+      try {
+        const decoded = decodeURIComponent(entry.slice(eq + 1).replace(/\+/g, ' '));
+        if (decoded && !/[[\]\r\n]/.test(decoded)) return decoded;
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return undefined;
+};
+const registerKnownAttachmentPath = (rawPath: string, file: Attachment): void => {
+  if (file.kind === 'contact') return;
+  for (const key of pathLookupKeys(rawPath)) {
+    knownAttachmentPaths.delete(key);
+    knownAttachmentPaths.set(key, { ...file });
+  }
+  while (knownAttachmentPaths.size > MAX_KNOWN_ATTACHMENT_PATHS) {
+    const oldest = knownAttachmentPaths.keys().next().value;
+    if (oldest === undefined) break;
+    knownAttachmentPaths.delete(oldest);
+  }
+};
+const lookupKnownAttachmentPath = (rawPath: string): Attachment | undefined => {
+  for (const key of pathLookupKeys(rawPath)) {
+    const found = knownAttachmentPaths.get(key);
+    if (found) return found;
+  }
+  return undefined;
+};
+const rememberAttachmentPathHints = (rawText: string, files: readonly Attachment[]): void => {
+  const nonContact = files.filter(f => f.kind !== 'contact');
+  if (!nonContact.length) return;
+  const matched = new Set<Attachment>();
+  for (const file of nonContact) {
+    const filePath = extractPathFromAttachmentUri(file.uri);
+    if (filePath) {
+      registerKnownAttachmentPath(filePath, file);
+      matched.add(file);
+    }
+  }
+  if (!rawText.includes('[')) return;
+  const uncitedImages = nonContact.filter(f => !matched.has(f) && f.mime.startsWith('image/'));
+  if (!uncitedImages.length) return;
+  let cursor = 0;
+  while (cursor < rawText.length && uncitedImages.length > 0) {
+    const start = rawText.indexOf('[', cursor);
+    if (start < 0) break;
+    const end = rawText.indexOf(']', start + 1);
+    if (end < 0) break;
+    cursor = end + 1;
+    if (rawText[end + 1] === '(') continue;
+    const inner = stripComposerTriggerIconSlot(rawText.slice(start + 1, end)).trim();
+    if (!inner || !PROMPT_ATTACHMENT_IMAGE_PATH.test(inner) || lookupKnownAttachmentPath(inner)) continue;
+    const ext = PROMPT_ATTACHMENT_IMAGE_PATH.exec(inner)?.[2]?.toLowerCase() ?? '';
+    let idx = ext ? uncitedImages.findIndex(f => f.name.toLowerCase().endsWith(`.${ext}`)) : -1;
+    if (idx < 0) idx = 0;
+    const chosen = uncitedImages.splice(idx, 1)[0];
+    if (chosen) registerKnownAttachmentPath(inner, chosen);
+  }
+};
 const stripScope = (ref: NativeReference): NativeReference => {
   const { scope: _scope, ...rest } = ref;
   return { ...rest };
@@ -180,9 +293,38 @@ export function stashCopiedMessageForComposer(
   }
   const normalized = normalizePayloadSlots(restored.text, restored.references, restored.files);
   const payload = slicePayload(normalized, 0, normalized.text.length);
-  explicitCopy = payload.references.length > 0 || payload.files.length > 0
-    ? { matchText, payload }
-    : null;
+  rememberAttachmentPathHints(matchText, payload.files);
+  if (payload.references.length > 0 || payload.files.length > 0) {
+    explicitCopy = { matchText, payload };
+    rememberComposerSnapshot(`copied:${matchText.slice(0, 64)}`, payload.text, payload.references, payload.files);
+  } else {
+    explicitCopy = null;
+  }
+}
+
+/**
+ * Remembers a sent user message's restored chips and attachment path hints on
+ * text selection so native `Cmd+C` -> `Cmd+V` (full or partial) restores image
+ * chips, attachments, and `@` references without requiring the Copy button.
+ */
+export function rememberSentMessageSnapshot(
+  ownerKey: string,
+  rawText: string,
+  restored: CopiedComposerPayload,
+): void {
+  if (!ownerKey) return;
+  const normalized = normalizePayloadSlots(restored.text, restored.references, restored.files);
+  const payload = slicePayload(normalized, 0, normalized.text.length);
+  rememberAttachmentPathHints(stripSlotsForMatch(rawText), payload.files);
+  if (payload.references.length > 0 || payload.files.length > 0) {
+    rememberComposerSnapshot(ownerKey, payload.text, payload.references, payload.files);
+  }
+}
+
+/** Whether the active explicit Copy/Cut payload still references a staged attachment URI. */
+export function isAttachmentUriInComposerClipboard(uri: string): boolean {
+  if (!explicitCopy || !uri) return false;
+  return explicitCopy.payload.files.some(file => file.kind !== 'contact' && file.uri === uri);
 }
 
 /**
@@ -219,6 +361,7 @@ export function rememberComposerSnapshot(
 export function clearComposerClipboardForTest(): void {
   explicitCopy = null;
   recentSnapshots.clear();
+  knownAttachmentPaths.clear();
 }
 
 function materializeCanonicalPaste(
@@ -226,13 +369,62 @@ function materializeCanonicalPaste(
   sessions?: readonly { id: string; title?: string }[],
 ): CopiedComposerPayload | null {
   const source = normalizeLineEndings(rawText);
-  type Replacement = { start: number; end: number; reference: Omit<NativeReference, 'start' | 'end' | 'display'> };
+  type Replacement =
+    | { start: number; end: number; kind: 'reference'; reference: Omit<NativeReference, 'start' | 'end' | 'display'> }
+    | { start: number; end: number; kind: 'attachment'; display: string };
   const replacements: Replacement[] = [];
+  const files: Attachment[] = [];
+  const fileByPathKey = new Map<string, Attachment>();
+  const usedNames = new Set<string>();
+
+  if (source.includes('[')) {
+    let cursor = 0;
+    while (cursor < source.length) {
+      const start = source.indexOf('[', cursor);
+      if (start < 0) break;
+      const end = source.indexOf(']', start + 1);
+      if (end < 0) break;
+      cursor = end + 1;
+      // Skip markdown links: [label](url)
+      if (source[end + 1] === '(') continue;
+      const inner = stripComposerTriggerIconSlot(source.slice(start + 1, end)).trim();
+      if (!inner || !isAbsolutePath(inner) || hasUnsafePathSegments(inner)) continue;
+
+      const lookupKey = normalizePathKey(inner);
+      let attachment = fileByPathKey.get(lookupKey);
+      if (!attachment) {
+        const known = lookupKnownAttachmentPath(inner);
+        if (known && known.kind !== 'contact') {
+          const cleanName = uniqueAttachmentName(known, usedNames);
+          usedNames.add(filenameKey(cleanName));
+          attachment = { ...known, name: cleanName };
+        } else {
+          const hashMatch = PROMPT_ATTACHMENT_IMAGE_PATH.exec(inner);
+          if (!hashMatch) continue;
+          const stem = hashMatch[1]!;
+          const ext = hashMatch[2]!.toLowerCase();
+          const mime = IMAGE_MIME_BY_EXT[ext] ?? 'image/png';
+          const candidateName = HASH_BASENAME.test(stem) ? `image.${ext}` : `${stem}.${ext}`;
+          const assigned = assignImageAttachmentFilenames([{ name: candidateName, type: mime }], [...usedNames])[0]!;
+          usedNames.add(filenameKey(assigned));
+          attachment = { uri: fileUriFromAbsolutePath(inner), name: assigned, mime };
+        }
+        fileByPathKey.set(lookupKey, attachment);
+        files.push(attachment);
+      }
+      replacements.push({ start, end: end + 1, kind: 'attachment', display: `[${attachment.name}]` });
+    }
+  }
+
   for (const match of source.matchAll(draftComposerSkillIdTokenPattern())) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (replacements.some(r => r.start < end && r.end > start)) continue;
     const skill = match[1]!;
     replacements.push({
-      start: match.index,
-      end: match.index + match[0].length,
+      start,
+      end,
+      kind: 'reference',
       reference: { kind: 'skill', value: skill, label: skill },
     });
   }
@@ -247,6 +439,7 @@ function materializeCanonicalPaste(
     replacements.push({
       start,
       end,
+      kind: 'reference',
       reference: { kind: 'session', value: id, label },
     });
   }
@@ -256,7 +449,13 @@ function materializeCanonicalPaste(
   let cursor = 0;
   const references: NativeReference[] = [];
   for (const item of replacements) {
-    if (item.start < cursor || references.length >= REFERENCE_LIMIT) continue;
+    if (item.start < cursor) continue;
+    if (item.kind === 'attachment') {
+      out += source.slice(cursor, item.start) + item.display;
+      cursor = item.end;
+      continue;
+    }
+    if (references.length >= REFERENCE_LIMIT) continue;
     const display = `@${item.reference.label}`;
     out += source.slice(cursor, item.start);
     references.push({ ...item.reference, start: out.length, end: out.length + display.length, display });
@@ -264,7 +463,39 @@ function materializeCanonicalPaste(
     cursor = item.end;
   }
   out += source.slice(cursor);
-  return references.length ? { text: out, references, files: [] } : null;
+  return references.length > 0 || files.length > 0 ? { text: out, references, files } : null;
+}
+
+function collapseKnownPathsForSnapshotMatch(needle: string): string | null {
+  if (!needle.includes('[') || knownAttachmentPaths.size === 0) return null;
+  let changed = false;
+  const collapsed = needle.replace(/\[([^[\]\r\n]+)\]/g, (match, rawInner: string) => {
+    const inner = stripComposerTriggerIconSlot(rawInner).trim();
+    if (!inner || !isAbsolutePath(inner)) return match;
+    const known = lookupKnownAttachmentPath(inner);
+    if (!known || known.kind === 'contact' || /[[\\\]\r\n]/.test(known.name)) return match;
+    changed = true;
+    return `[${known.name}]`;
+  });
+  return changed ? collapsed : null;
+}
+
+function matchRecentSnapshots(entries: readonly StoredEntry[], needle: string): CopiedComposerPayload | null {
+  // Prefer exact full-draft match before substring match.
+  for (const entry of entries) {
+    if (entry.matchText === needle) return clonePayload(entry.payload);
+  }
+  for (const entry of entries) {
+    let from = 0;
+    while (from < entry.matchText.length) {
+      const idx = entry.matchText.indexOf(needle, from);
+      if (idx < 0) break;
+      const sliced = slicePayload(entry.payload, idx, idx + needle.length);
+      if (sliced.references.length > 0 || sliced.files.length > 0) return sliced;
+      from = idx + 1;
+    }
+  }
+  return null;
 }
 
 function resolveComposerPaste(
@@ -279,19 +510,13 @@ function resolveComposerPaste(
   }
 
   const entries = [...recentSnapshots.values()].reverse();
-  // Prefer exact full-draft match before substring match.
-  for (const entry of entries) {
-    if (entry.matchText === needle) return clonePayload(entry.payload);
-  }
-  for (const entry of entries) {
-    let from = 0;
-    while (from < entry.matchText.length) {
-      const idx = entry.matchText.indexOf(needle, from);
-      if (idx < 0) break;
-      const sliced = slicePayload(entry.payload, idx, idx + needle.length);
-      if (sliced.references.length > 0 || sliced.files.length > 0) return sliced;
-      from = idx + 1;
-    }
+  const direct = matchRecentSnapshots(entries, needle);
+  if (direct) return direct;
+
+  const collapsed = collapseKnownPathsForSnapshotMatch(needle);
+  if (collapsed) {
+    const fromSentSelection = matchRecentSnapshots(entries, collapsed);
+    if (fromSentSelection) return fromSentSelection;
   }
 
   return materializeCanonicalPaste(pastedText, options?.sessions);

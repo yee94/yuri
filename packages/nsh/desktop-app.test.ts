@@ -1093,6 +1093,13 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor('id:session-send-flight', { state: 'gone' });
       const caption = 'id:user-attachments-bubble >> text:这些地方还有残留啊';
       await app.waitFor('Desktop reply received');
+      expect(app.accessibility('id:user-attachments-bubble >> id:message-reference-image').name).toBe('shot.png');
+      expect(app.texts().some(value => value.includes('a'.repeat(64)))).toBe(false);
+      // Pasting the copied raw wire citation back into the composer restores the short image chip + attachment strip.
+      await app.paste(input, { text: '[/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png] 再次粘贴测试' });
+      await app.waitFor('id:desktop-composer-attachments');
+      expect(app.value(input)).toBe('[image-1.png] 再次粘贴测试');
+      await app.clear(input);
       expect(app.spanStyle(caption).color).toBe('#212121ff');
       expect(app.viewStyle('id:user-attachments-bubble').effectiveOpacity).toBe(1);
       await app.setColorScheme('dark');
