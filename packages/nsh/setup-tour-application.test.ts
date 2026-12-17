@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createSetupTour, type SetupTourStep } from './setup-tour-core';
 import { createSetupTourProgress } from './setup-tour-progress';
 import { createResourceConnectionClear } from './resource-retirement';
+import { createWideNavigation } from './wide-navigation';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 /** Actual application's command/navigation closures, with inert uncalled
@@ -40,7 +41,12 @@ function application() {
   const storageAPI = { getItem: async (key: string) => storage[key] ?? null, setItem: async (key: string, value: string) => { storageWrites.push(key); storage[key] = value; } };
   modules.nsh = { ...modules.nsh, signal, computed: <T>(read: () => T) => read, Storage: storageAPI, batch: (work: () => void) => work() };
   modules['./resource-retirement'] = { createResourceConnectionClear };
-  modules['nsh/base'] = { ...modules['nsh/base'], createNavStack: (initial: Route[]) => { routes = [...initial]; return nav; } };
+  let stacks = 0, wide = false;
+  // The first stack is the main navigation; later ones (the wide detail pane) stay independent of it.
+  const detachedStack = (initial: Route[]) => { let own = [...initial]; return { routes: () => own, push(route: Route) { own.push(route); }, pop() { own.pop(); }, popToRoot() { own = own.slice(0, 1); }, setRoutes(value: Route[]) { own = [...value]; }, remove(route: Route) { own = own.filter(item => item !== route); } }; };
+  modules['nsh/base'] = { ...modules['nsh/base'], createNavStack: (initial: Route[]) => { if (stacks++) return detachedStack(initial); routes = [...initial]; return nav; } };
+  modules['./wide-layout'] = { ...modules['./wide-layout'], wideLayout: () => wide };
+  modules['./wide-navigation'] = { createWideNavigation };
   modules['./state'] = { ...modules['./state'], epoch: () => 1, captureHostOperation: () => operation, app: { connection: () => connection, projects: () => [] }, run: async (work: () => Promise<unknown>) => work(), report: unexpected };
   modules['./model'] = { ...modules['./model'], id: () => `synthetic-owner-${++serial}` };
   modules['./i18n'] = { t: (key: string) => key };
@@ -89,7 +95,7 @@ function application() {
     SettingsOperationPage: workspace.SettingsOperationPage as (props: { route: Route }) => { props: Record<string, unknown> },
   };
   fixture.tourRootOperation.set(operation);
-  return { fixture, nav, storage, storageWrites, requests, suspend() { online = false; } };
+  return { fixture, nav, storage, storageWrites, requests, suspend() { online = false; }, setWide(next: boolean) { wide = next; } };
 }
 
 describe('actual application Tour command and exact navigation closures', () => {
@@ -148,6 +154,12 @@ describe('actual application Tour command and exact navigation closures', () => 
     expect(command.title).toBe('tour.open'); command.onSelect();
     for (let index = 0; index < 40 && f.nav.routes().at(-1)?.kind !== 'setup-tour'; index++) await Promise.resolve();
     expect(f.nav.routes().at(-1)?.owner?.directory).toBe('/actual/worktree'); expect(f.requests).toEqual([]);
+  });
+  it('wide windows drop the session switcher command because the list column already shows every session', () => {
+    const f = application(); f.nav.push({ kind: 'project-search', directory: '/actual/worktree' });
+    expect(f.fixture.projectSearchCommands('/actual/worktree').map(command => command.id)).toContain('toggle-sidebar');
+    f.setWide(true);
+    expect(f.fixture.projectSearchCommands('/actual/worktree').map(command => command.id)).not.toContain('toggle-sidebar');
   });
   it('closing one Tour removes only its own root/detail/settings identities, retaining unrelated routes', async () => {
     const f = application(); await f.fixture.openSetupTour('/one'); const first = f.nav.routes().at(-1)!.owner!;

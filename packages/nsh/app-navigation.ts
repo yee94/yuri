@@ -174,7 +174,7 @@ export function projectSearchCommands(options: { directory?: string; onOpenSetup
     ...SETTINGS_ENTRIES.map(entry => ({ id: `settings:${entry.page}`, title: t(entry.title), group: 'settings' as const, onSelect: () => closeAndOpen({ kind: 'settings', route: { page: entry.page, directory } }) })),
     { id: 'new-session', title: t('commandPalette.item.newSession'), group: 'commands', onSelect: () => { if (wideLayout()) showNewSession({ kind: 'new-session', project, directory }); else closeAndOpen({ kind: 'new-session', project, directory }); } },
     { id: 'setup-tour', title: t('tour.open'), group: 'commands', onSelect: () => { nav.pop(); void run(() => onOpenSetupTour(directory)); } },
-    { id: 'toggle-sidebar', title: t('commandPalette.item.showSessionSwitcher'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'session-switcher', source }) },
+    ...(wideLayout() ? [] : [{ id: 'toggle-sidebar', title: t('commandPalette.item.showSessionSwitcher'), group: 'commands' as const, onSelect: () => closeAndOpen({ kind: 'session-switcher', source }) }]),
     ...(sourceRoute?.target.kind === 'session' && sourceChat ? [{ id: 'show-context-usage', title: t('commandPalette.item.showContextUsage'), group: 'commands' as const, onSelect: () => { if (chatCurrent()) closeAndOpen({ kind: 'context-usage', source: sourceRoute, chat: sourceChat, current: chatCurrent }); } }] : []),
     ...(project ? [{ id: 'new-worktree', title: t('commandPalette.item.newWorktreeDraft'), group: 'commands' as const, onSelect: () => closeAndOpen({ kind: 'project', project, createWorktree: true }) }] : []),
     { id: 'project:add', title: t('commandPalette.item.addProject'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'project-directory' }) },
