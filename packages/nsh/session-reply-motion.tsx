@@ -22,7 +22,7 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
   // Warm-retained desktop chats paused in background stay bound to their translation so
   // resuming never tears down and re-creates dozens of native AnimatedValues in a single switch frame.
   const bindable = () => active() || retainBindings?.() === true && !reduceMotion(), position = (key: string) => key === tailKey ? Infinity : indexOf(key);
-  const rows = new Map<string, Row>(), launching = new Set<Row>(), pending = new Map<string, { delta: number; apply: () => void }>(), observers = new Set<{ key: string; listener: (delta: number, change: LayoutChange) => void }>();
+  const rows = new Map<string, Row>(), launching = new Set<Row>(), pending = new Map<string, { delta: number; apply: () => void }>(), observers = new Set<{ key: string; listener: (delta: number, change: LayoutChange) => void }>(), directShrinkRows = new Set<string>();
   let measuredViewport: TranscriptViewport | undefined, estimatedViewport: TranscriptViewport | undefined, frame: number | undefined, launch: number | undefined;
 
   function resetTranslations() {
@@ -91,6 +91,9 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     observe(key: string, listener: (delta: number, change: LayoutChange) => void) { const e = { key, listener }; observers.add(e); return () => { observers.delete(e); }; },
     schedule(key: string, delta: number, apply: () => void) { pending.set(key, { delta, apply }); frame ??= requestAnimationFrame(flush); },
     remove(key: string) { pending.delete(key); },
+    /** Allows a row running its own smooth collapse animation to shrink layout directly without opposing translateY compensation. */
+    setDirectShrink(key: string, active: boolean) { if (active) directShrinkRows.add(key); else directShrinkRows.delete(key); },
+    isDirectShrink: (key: string) => directShrinkRows.has(key),
   };
 }
 type SessionReplyMotion = ReturnType<typeof createSessionReplyMotion>;
@@ -121,7 +124,7 @@ function MotionBox(props: MotionBoxProps) {
       const shown = height(), resized = natural !== undefined && natural.width !== nextWidth; natural = { width: nextWidth, height: next };
       // An untracked row still records its size, so tracking resumes from its current height.
       if (!props.track || !props.motion.active()) return;
-      if (resized || shown === undefined) { props.motion.remove(props.rowKey); height.set(next); }
+      if (resized || shown === undefined || (next < shown && props.motion.isDirectShrink(props.rowKey))) { props.motion.remove(props.rowKey); height.set(next); }
       else if (Math.abs(next - shown) >= 0.5) props.motion.schedule(props.rowKey, next - shown, () => height.set(next)); else props.motion.remove(props.rowKey);
     } : undefined}>{props.children}</View>
   </View></View>;

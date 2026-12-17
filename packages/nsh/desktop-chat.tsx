@@ -4750,6 +4750,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                                 [turnID]: expanded,
                                               }));
                                             }}
+                                            onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)}
                                             childExecuting={remote ? undefined : id => sessionWork().executing.has(id)}
                                             onOpenChat={target => openSubagentTarget(target)}
                                             onOpenFile={(filePath, target) => openDesktopFile(filePath, target.directory)}

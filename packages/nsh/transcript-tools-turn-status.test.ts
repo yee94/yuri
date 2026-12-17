@@ -324,9 +324,9 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     }
   });
 
-  it('keeps a single status slot hidden until desktop height settles and cancels stale reveals', () => {
+  it.each([true, false])('keeps a single status slot hidden until height settles and cancels stale reveals (desktop=%s)', desktop => {
     vi.useFakeTimers();
-    const h = loadTurnModule({ desktop: true });
+    const h = loadTurnModule({ desktop });
     try {
       const status = h.signal<{ label: string; generic: boolean; waiting?: true } | null>({ label: '正在撰写', generic: false });
       const p = h.exports.createNativeReplyStatusPresentation(status, h.signal(true));
@@ -349,15 +349,25 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     } finally { h.dispose(); vi.useRealTimers(); }
   });
 
-  it('fades the first mobile status in once even as tokens arrive', () => {
+  it('crossfades mobile status text once settled and skips redundant animations for unchanged labels', () => {
+    vi.useFakeTimers();
     const h = loadTurnModule({ desktop: false, scheme: 'dark' });
-    const status = h.signal<{ label: string; generic: boolean } | null>(null);
-    h.exports.createNativeReplyStatusPresentation(status, h.signal(true));
-    status.set({ label: '正在思考', generic: false });
-    status.set({ label: '正在思考', generic: false });
-    expect(h.motions[0]?.play).toHaveBeenCalledTimes(1);
-    expect(h.motions[0]?.play).toHaveBeenCalledWith(expect.objectContaining({ keyframes: [{ opacity: 0 }, { opacity: 1 }] }));
-    h.dispose();
+    try {
+      const status = h.signal<{ label: string; generic: boolean } | null>(null);
+      const p = h.exports.createNativeReplyStatusPresentation(status, h.signal(true));
+      status.set({ label: '正在思考', generic: false });
+      expect(p.hidden()).toBe(true);
+      expect(h.motions).toHaveLength(0);
+      vi.advanceTimersByTime(450);
+      expect(p.hidden()).toBe(false);
+      // Repeated token ticks with the same label do not trigger an animation.
+      status.set({ label: '正在思考', generic: false });
+      expect(h.motions).toHaveLength(0);
+      // Changing to a new label once visible crossfades in place.
+      status.set({ label: '正在读取文件', generic: false });
+      expect(h.motions[0]?.play).toHaveBeenCalledTimes(1);
+      expect(h.motions[0]?.play).toHaveBeenCalledWith(expect.objectContaining({ keyframes: [{ opacity: 1 }, { opacity: 0 }] }));
+    } finally { h.dispose(); vi.useRealTimers(); }
   });
 
   it('switches status text in place across turnID transitions without unmounting through null', () => {

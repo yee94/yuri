@@ -387,4 +387,39 @@ describe('reply footprint automatic settlement on collapse', () => {
     retainBindings = false;
     expect(motion.bindable()).toBe(false);
   });
+
+  it('commits shrinks directly without opposing translateY while setDirectShrink is active for a row', async () => {
+    const box = reactiveMotionBox({ contentHeight: 2000 });
+    box.layout(400);
+    expect(box.height()).toBe(400);
+
+    box.motion.setDirectShrink('reply', true);
+    box.layout(320);
+    expect(box.height()).toBe(320);
+    expect(await box.motion.displacement('reply')).toBe(0);
+    box.layout(240);
+    expect(box.height()).toBe(240);
+    expect(await box.motion.displacement('reply')).toBe(0);
+
+    // Growth still springs normally even if directShrink was enabled, and disabling restores normal shrink scheduling.
+    box.layout(280);
+    tick();
+    expect(box.height()).toBe(280);
+    expect(await box.motion.displacement('reply')).toBe(40);
+    box.motion.setDirectShrink('reply', false);
+    box.layout(240);
+    tick();
+    expect(box.height()).toBe(240);
+    expect(await box.motion.displacement('reply')).toBe(0);
+  });
+
+  it('wires mobile chat-page with onContentSizeChange, mutual status/footer ownership, streamFadeInitial, and Activity direct-shrink handoff', () => {
+    const mobileChat = readFileSync(new URL('./chat-page.tsx', import.meta.url), 'utf8');
+    expect(mobileChat).toContain('onContentSizeChange={e => scroll.onContentSizeChange(e.size.height)}');
+    expect(mobileChat).toContain('onContentHeightChange: () => replyStatusPresentation?.heightChanged()');
+    expect(mobileChat).toContain('followedByStatus = () => latestIsReply() && latestRowKey() === row().key && statusBelowRows() && !hasReplyFooter()');
+    expect(mobileChat).toContain('current={() => statusCurrent() && !hidesPostFlightChrome() && !replyStatusPresentation?.hidden()}');
+    expect(mobileChat).toContain('streamFadeInitial={transcriptListReady() && !chat.initialHistoryPending()}');
+    expect(mobileChat).toContain('onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)}');
+  });
 });

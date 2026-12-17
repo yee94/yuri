@@ -35,6 +35,7 @@ import { NativeVirtualRows } from './virtual-rows';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle, type createNativeSendFlight } from './assistants-send-flight';
 import { createSendFlightLayoutGate } from './send-flight-plan';
 import { desktopConfigureDisclosureLayout } from './desktop-motion';
+import { androidMotionInFlight } from './glass-surface';
 import { NativeUserShellCard } from './transcript-shell-card';
 import { readNativeShellAction } from './transcript-shell-model';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -44,7 +45,7 @@ type UserClamp = (key: string, value: boolean) => void;
 type BodyProps = Omit<NativeToolRowProps, 'tool' | 'onOpenDiff' | 'materializeReadImage' | 'materializeTool' | 'disclosure' | 'agentGroup'> & {
   speech?: import('./speech').NativeSpeech; speechFollow?: ReturnType<typeof import('./speech').createNativeSpeechFollow>; onOpenDiff?: (path: string | undefined, target: ChatTarget, messageID: string, files: NativeToolFile[]) => void;
   autoRead?: NativeAutoRead; autoReadScope?: string; streaming?: boolean; streamFadeInitial?: boolean; row: NativeBodyRow; live?: boolean; hasTurnHeader?: boolean; trailingReplyChrome?: boolean; collapsibleUserMessages?: boolean | null;
-  activityChoice?: boolean; activityMaterialization?: ActivityMaterialization; onToggleActivity?: (turnID: string, expanded: boolean) => void; compactionDisclosure?: ReturnType<typeof createNativeCompactionDisclosure>;
+  activityChoice?: boolean; activityMaterialization?: ActivityMaterialization; onToggleActivity?: (turnID: string, expanded: boolean) => void; onActivityCollapsingChange?: (collapsing: boolean) => void; compactionDisclosure?: ReturnType<typeof createNativeCompactionDisclosure>;
   renderCard: (card: Row) => JSX.Element; contactBot?: Row; sendFlight?: Pick<ReturnType<typeof createNativeSendFlight>, 'hidesBubble' | 'destination' | 'textTranslation'> & Partial<Pick<ReturnType<typeof createNativeSendFlight>, 'textOpacity'>>; onOpenAttachment?: (file: Row) => void;
   stagedAttachmentPreview?: boolean; /** Delivery mark beside the row's own user bubble. */ userSendState?: 'sending' | 'failed'; onRetrySend?: () => void; onOpenSkill?: (name: string) => void; onOpenLink?: (href: string) => void;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void; imageGallery?: (messageID: string) => NativeMessageImageGallery; sessionGallery?: NativeMessageImageGallery; rowOrder?: number; retained?: NativeRetainedState; containerWidth?: () => number | undefined;
@@ -447,6 +448,61 @@ function SessionBody(props: BodyProps) {
   const fill = () => props.activityMaterialization?.state(requested.get());
   effect(() => { const shouldFill = expanded() && !plan().active && props.current(); plan().materializationMessageIDs; if (shouldFill) untracked(() => requestOutput(true)); });
   const restart = () => isRestartNotice(nativeMessageEntry(props.row.head).info), activityHeader = () => plan().hasActivity && (!plan().locked || plan().compaction), activityNodes = () => plan().hasActivity && expanded() ? plan().activity : [], inlineVisible = () => !plan().foldInline || expanded(), fillVisible = () => plan().hasActivity && expanded() && !activityNodes().length && (fill()?.loading || fill()?.empty);
+  // Smoothly collapse live-expanded Activity when a turn auto-settles so List contentHeight and the scrollbar
+  // glide rather than jumping in a single frame. Manual toggles remain immediate.
+  const ACTIVITY_COLLAPSE_DURATION_MS = 300, ACTIVITY_HEADER_HEIGHT = 32;
+  const collapseState = signal<{ turnID: string; nodes: NativeBodyNode[]; height: number; opacity: number } | null>(null);
+  let activityMeasuredHeight = 0, lastTrackedTurnID = '', wasLiveExpanded = false, lastExpandedNodes: NativeBodyNode[] = [];
+  let collapseFrame: number | undefined, collapseNotified = false;
+  const stopActivityCollapse = () => {
+    if (collapseFrame !== undefined) { cancelAnimationFrame(collapseFrame); collapseFrame = undefined; }
+    if (untracked(collapseState) !== null) collapseState.set(null);
+    if (collapseNotified) { collapseNotified = false; props.onActivityCollapsingChange?.(false); }
+  };
+  cleanup(stopActivityCollapse);
+  effect(() => {
+    const id = turnID(), currentPlan = plan(), isExpanded = expanded(), userChoice = props.activityChoice;
+    const canAnimate = props.current() && !reduceMotion() && !androidMotionInFlight();
+    untracked(() => {
+      if (id !== lastTrackedTurnID) {
+        stopActivityCollapse();
+        lastTrackedTurnID = id;
+        activityMeasuredHeight = 0;
+        wasLiveExpanded = false;
+        lastExpandedNodes = [];
+      }
+      if (currentPlan.hasActivity && isExpanded) {
+        if (collapseState() !== null) stopActivityCollapse();
+        lastExpandedNodes = currentPlan.activity;
+        if (currentPlan.locked || currentPlan.active) wasLiveExpanded = true;
+        return;
+      }
+      if (currentPlan.hasActivity && !isExpanded && wasLiveExpanded && userChoice === undefined && !currentPlan.locked && !currentPlan.active) {
+        wasLiveExpanded = false;
+        const startHeight = Math.max(0, activityMeasuredHeight - ACTIVITY_HEADER_HEIGHT);
+        if (!canAnimate || startHeight < 4 || lastExpandedNodes.length === 0) { stopActivityCollapse(); return; }
+        const frozenNodes = lastExpandedNodes;
+        const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (!collapseNotified) { collapseNotified = true; props.onActivityCollapsingChange?.(true); }
+        collapseState.set({ turnID: id, nodes: frozenNodes, height: startHeight, opacity: 1 });
+        const step = () => {
+          collapseFrame = undefined;
+          if (turnID() !== id || !props.current() || reduceMotion() || androidMotionInFlight()) { stopActivityCollapse(); return; }
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const progress = Math.min(1, Math.max(0, (now - startedAt) / ACTIVITY_COLLAPSE_DURATION_MS));
+          const eased = 1 - Math.pow(1 - progress, 3);
+          const nextHeight = Math.max(0, Math.round(startHeight * (1 - eased)));
+          const nextOpacity = Math.max(0, 1 - Math.min(1, progress * 1.35));
+          if (progress >= 1 || nextHeight <= 0) { stopActivityCollapse(); return; }
+          collapseState.set({ turnID: id, nodes: frozenNodes, height: nextHeight, opacity: nextOpacity });
+          collapseFrame = requestAnimationFrame(step);
+        };
+        collapseFrame = requestAnimationFrame(step);
+        return;
+      }
+      if (!currentPlan.hasActivity || !canAnimate) stopActivityCollapse();
+    });
+  });
   const isMarkdown = (n: NativeBodyNode | undefined) => n?.kind === 'part' && (n.part.source.type === 'text' || n.part.source.type === 'reasoning' && nativeAppearance.current()?.collapsibleThinkingBlocks === false);
   const firstMarkdown = () => props.hasTurnHeader && !restart() && !activityHeader() && !activityNodes().length && !fillVisible() && inlineVisible() && isMarkdown(plan().inline[0]);
   const hasRenderedBody = () => restart() || activityHeader() || activityNodes().length > 0 || fillVisible() || (inlineVisible() && plan().inline.length > 0);
@@ -468,7 +524,8 @@ function SessionBody(props: BodyProps) {
         <NativeDiffCounts added={plan().header.diffs.added} removed={plan().header.diffs.removed} style={nativeChatTextStyle('meta')} slashColor={nativeToolPaletteTokens()?.description} gap />
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button></If>
-      <If when={activityNodes().length > 0}><View><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
+      <If when={activityNodes().length > 0}><View onLayout={event => { if (event.bounds.size.height > 0) activityMeasuredHeight = event.bounds.size.height; }}><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
+      <If when={activityNodes().length === 0 && collapseState()?.turnID === turnID()}><View testID={`body-activity-collapsing-${props.row.key}`} style={{ height: collapseState()!.height, opacity: collapseState()!.opacity, overflow: 'hidden', pointerEvents: 'none' }} accessibilityElementsHidden><View style={{ flexShrink: 0 }}><Nodes nodes={collapseState()!.nodes} body={props} inActivity replyNodes={replyNodes()} /></View></View></If>
       <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 flex-row items-center gap-2"><If when={fill()?.loading} else={<Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If></View></If>
     </If>
     <If when={inlineVisible()}><If when={userAttachments()} else={<Nodes nodes={plan().inline} body={props} filesHidden={filesHidden()} onClamp={setUserClamp} replyNodes={replyNodes()} />}>{g => <><SessionUserAttachmentsBubble body={props} texts={g().texts} files={g().files} filesHidden={filesHidden()} onClamp={setUserClamp} /><Nodes nodes={g().remaining} body={props} replyNodes={replyNodes()} /></>}</If></If>

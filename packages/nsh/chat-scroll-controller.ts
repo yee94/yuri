@@ -16,7 +16,7 @@ export type ChatScrollControllerDeps = {
   loadOlder: (automatic: boolean) => Promise<void>; loadLatestMessages: () => Promise<void>; onLoadOlderError?: () => void;
   busy: () => boolean; sending: () => boolean; sendDispatchActive: () => boolean; sendFlightPending: () => boolean; cancelSendFlight?: () => void;
   streamingCount: () => number; replyStatusDisplayed: () => boolean; searchOpen: () => boolean; focusLoading: () => boolean; editorFocused: () => boolean;
-  onReadHistory?: () => void; composerHeight?: Signal<number>; footerExperiment?: Signal<boolean>; footerContentKey: () => string;
+  onReadHistory?: () => void; onContentHeightChange?: () => void; composerHeight?: Signal<number>; footerExperiment?: Signal<boolean>; footerContentKey: () => string;
   speechFollow?: () => SpeechFollowHooks | undefined; clearQuoteSelection?: () => void;
   /** Reports transcript scrolling to the mobile turn-jump handle controller. */
   turnHandleObserver?: {
@@ -42,11 +42,24 @@ export const FOLLOW_BOTTOM_IDLE: FollowBottomConfig = Object.freeze({});
 export function createChatScrollController(deps: ChatScrollControllerDeps) {
   const composerHeight = deps.composerHeight ?? signal(160), transcriptRef = signal<ListRef | null>(null), following = signal(true);
   const setFollowing = (next: boolean) => following.set(next);
-  let viewportHeight = 0, scrollMetrics: TranscriptViewport | null = null, historyOlderEdge: ViewRef | undefined, contactEndOffset = 0;
+  let viewportHeight = 0, listContentHeight: number | undefined, scrollMetrics: TranscriptViewport | null = null, historyOlderEdge: ViewRef | undefined, contactEndOffset = 0;
 
   const isLive = () => deps.current() && deps.active() && lifecycle() === 'active';
-  const readTranscriptMetrics = (): TranscriptViewport | null => scrollMetrics ?? (viewportHeight > 0 && deps.bodyRowCount() <= 1 ? { contentHeight: composerHeight() + 64, viewportHeight } : null);
+  const readTranscriptMetrics = (): TranscriptViewport | null =>
+    listContentHeight !== undefined && viewportHeight > 0
+      ? { contentHeight: listContentHeight, viewportHeight }
+      : scrollMetrics ?? (viewportHeight > 0 && deps.bodyRowCount() <= 1 ? { contentHeight: composerHeight() + 64, viewportHeight } : null);
   const onListLayout = (height: number) => { if (height > 0) viewportHeight = height; };
+  const onContentSizeChange = (height: number) => {
+    const prev = listContentHeight;
+    if (prev !== undefined && Math.abs(height - prev) < 0.5) return;
+    listContentHeight = height;
+    if (prev !== undefined) deps.onContentHeightChange?.();
+  };
+  const bindTranscriptRef = (node: ListRef | null) => {
+    if (!node) listContentHeight = undefined;
+    transcriptRef.set(node);
+  };
   const bindHistoryOlderEdge = (node: ViewRef | null | undefined) => { historyOlderEdge = node ?? undefined; };
 
   // History footer measurement controller
@@ -94,7 +107,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
     do { const rest = historyScroll.waitForRest(); if (rest) await rest; const afterCommit = await readingHold.prepare(); if (historyScroll.idle()) return afterCommit; } while (deps.current() && deps.active());
   }
 
-  const resetOnHostChange = () => { scrollMetrics = null; deps.turnHandleObserver?.reset(); untracked(chrome.reset); };
+  const resetOnHostChange = () => { scrollMetrics = null; listContentHeight = undefined; deps.turnHandleObserver?.reset(); untracked(chrome.reset); };
   const stopHistory = () => { historyScroll.reset(); readingHold.cancel(); };
   effect(() => { deps.historyGeneration(); resetOnHostChange(); });
   effect(() => { if (!isLive()) stopHistory(); });
@@ -112,7 +125,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
       },
       onScroll: (e: Parameters<typeof historyScroll.onScroll>[0]) => {
         if (!admitted()) return;
-        if (e.size.height > 0) { viewportHeight = e.size.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; }
+        if (e.size.height > 0) { viewportHeight = e.size.height; listContentHeight = e.contentSize.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; }
         deps.turnHandleObserver?.onScroll(e);
         deps.speechFollow?.()?.onScroll(e);
         if (deps.mode.isAssistant) contactEndOffset = Math.max(0, e.contentSize.height - e.size.height);
@@ -154,8 +167,8 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
   }
 
   return Object.freeze({
-    composerHeight, transcriptRef, transcriptViewportHeight: () => viewportHeight, transcriptScrollMetrics: () => scrollMetrics,
-    readTranscriptMetrics, onListLayout, bindHistoryOlderEdge, following, setFollowing,
+    composerHeight, transcriptRef, bindTranscriptRef, transcriptViewportHeight: () => viewportHeight, transcriptScrollMetrics: () => scrollMetrics,
+    readTranscriptMetrics, onListLayout, onContentSizeChange, bindHistoryOlderEdge, following, setFollowing,
     chromeState, chrome, footer, footerState, footerExperiment, beforeHistoryPresentationFlush: footer.beforeHistoryPresentationFlush,
     historyScroll, historyLoadingVisible, keepSessionHistorySlot, readingHold, holdReadingPosition, listHistoryEvents,
     followBottom, followBottomConfig, resumeLatest, atLatest: () => chrome.atLatest(), resetOnHostChange,
