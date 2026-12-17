@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, lifecycle, List, platform, safeArea, Scroll, Storage, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { token } from './appearance-colors';
 import { Button, DiffView, type DiffViewRef, type DiffHunk } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
@@ -191,14 +191,17 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   // Raw failure text stays diagnostic state; a retained diff reports failure through NativeToast.
   const inlineError = () => (state().diffError && state().diff) || diffUi.viewError() ? t('diffView.state.failedToLoadDiff') : diffUi.wrapError() ? t('native.feedback.operation') : '';
   const isNew = computed(() => nativeDiffIsNew(reader.source, state().snapshot, state().path, state().diff));
-  const layout = computed(() => diffUi.layoutChoice() ?? nativeDiffLayout(props.diffLayoutPreference, windowSize().width, isNew()));
+  const mobileMarkdown = () => (platform.os === 'ios' || platform.os === 'android') && /\.(md|mdx|markdown)$/i.test(state().path);
+  const layout = computed(() => mobileMarkdown() ? 'unified' : diffUi.layoutChoice() ?? nativeDiffLayout(props.diffLayoutPreference, windowSize().width, isNew()));
   const first = computed(() => nativeChangeLocation(diffUi.hunks()));
   effect(() => { state().diff; untracked(() => setDiffUi({ viewError: '', ready: false, hunks: [] })); });
   const toggleLayout = () => { if (reader.current() && textDiff()) { diffLayoutOverride = layout() === 'split' ? 'unified' : 'split'; setDiffUi('layoutChoice', diffLayoutOverride); } };
   const actions = <View testID="changes-diff-actions" class="flex-row shrink-0 items-center gap-2">
     <If when={!!props.onOpenPreview}><Button testID="changes-open-preview" class={diffAction()} accessibilityLabel={t('diffView.actions.openFilePreview')} onPress={() => { chatPressFeedback(); props.onOpenPreview?.(state().path); }}><Icon name="eye" size={18} /></Button></If>
-    <If when={textDiff()}><Button testID="changes-wrap" class={diffAction()} selected={diffUi.wrap()} accessibilityLabel={t(diffUi.wrap() ? 'diffView.actions.disableLineWrap' : 'diffView.actions.enableLineWrap')} onPress={toggleWrap}><Icon name="text-wrap" size={18} opacity={diffUi.wrap() ? 1 : 0.6} /></Button></If>
-    <If when={textDiff()}><Button testID="changes-layout" class={diffAction()} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button></If>
+    <If when={textDiff() && !mobileMarkdown()}>
+      <Button testID="changes-wrap" class={diffAction()} selected={diffUi.wrap()} accessibilityLabel={t(diffUi.wrap() ? 'diffView.actions.disableLineWrap' : 'diffView.actions.enableLineWrap')} onPress={toggleWrap}><Icon name="text-wrap" size={18} opacity={diffUi.wrap() ? 1 : 0.6} /></Button>
+      <Button testID="changes-layout" class={diffAction()} accessibilityLabel={t(layout() === 'split' ? 'settings.yuri.visual.option.diffLayout.inline.label' : 'settings.yuri.visual.option.diffLayout.sideBySide.label')} onPress={toggleLayout}><Icon name={layout() === 'split' ? 'align-justify' : 'layout-column'} size={18} /></Button>
+    </If>
   </View>;
   const imageSides = () => [{ side: 'before', value: state().diff?.before }, { side: 'after', value: state().diff?.after }].filter(i => typeof i.value === 'string' && dataImagePattern.test(i.value));
   return <View class="flex-1">
@@ -213,7 +216,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
       </If>
     </If>
     <If when={textDiff()}>
-      <Each of={state().diff ? [state().diff!] : []} key={d => d}>{d => <NativeDiffDocument diff={d()} wrap={diffUi.wrap()} layout={layout()} current={() => reader.current() && state().diff === d()} targetLine={reader.source.targetLine} onReady={(_r, h) => setDiffUi({ hunks: h, ready: true, viewError: '' })} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} />}</Each>
+      <Each of={state().diff ? [state().diff!] : []} key={d => d}>{d => <NativeDiffDocument diff={d()} wrap={mobileMarkdown() || diffUi.wrap()} layout={layout()} current={() => reader.current() && state().diff === d()} targetLine={reader.source.targetLine} onReady={(_r, h) => setDiffUi({ hunks: h, ready: true, viewError: '' })} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} />}</Each>
       <If when={diffUi.ready() && !first()}><Text class="p-4" style={{ color: token('muted-foreground') }}>{t('diffView.state.cleanWorkingTree')}</Text></If>
     </If>
   </View>;
