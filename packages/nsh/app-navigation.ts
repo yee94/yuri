@@ -112,6 +112,8 @@ export function openChatFromSearch(target: ChatTarget, options?: { messageID?: s
 export const openChildChat = (target: ChatTarget) => { if (wideLayout()) wideNavigation.pushDetail({ kind: 'chat', target }); else nav.push({ kind: 'chat', target }); };
 /** A draft started from a conversation replaces it like `showChat`, so Back returns to Home. */
 export const showNewSession = (route: DraftRoute) => wideNavigation.showDetail(route);
+/** A draft opened from Home stacks over it on phones; wide windows show it in the detail pane. */
+export const pushNewSession = (route: DraftRoute) => { if (wideLayout()) showNewSession(route); else nav.push(route); };
 
 export function openResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
@@ -154,8 +156,8 @@ export const createProjectsNavigation = (options: { onScanQr: () => void }): Pro
   onEditProject: project => nav.push({ kind: 'settings', route: { page: 'projects', entity: project.id, directory: project.path } }),
   onAddProject: () => nav.push({ kind: 'project-directory' }), onOpenSearch: () => nav.push({ kind: 'project-search' }),
   onNewWorktree: project => nav.push({ kind: 'project', project, createWorktree: true }), onOpenArchivedSessions: () => nav.push({ kind: 'settings', route: { page: 'archived-sessions' } }),
-  onRemoteDesktop: () => nav.push({ kind: 'remote-desktop' }), onNewSession: project => nav.push({ kind: 'new-session', project }),
-  onWorktreeCreated: (project, directory) => nav.push({ kind: 'new-session', project, directory }), onScanQr: options.onScanQr,
+  onRemoteDesktop: () => nav.push({ kind: 'remote-desktop' }), onNewSession: project => pushNewSession({ kind: 'new-session', project }),
+  onWorktreeCreated: (project, directory) => pushNewSession({ kind: 'new-session', project, directory }), onScanQr: options.onScanQr,
   onSwitchInstance: id => { if (id) void run(() => switchConnection(id)); else nav.push({ kind: 'settings', route: { page: 'instances' } }); },
 });
 
@@ -170,7 +172,7 @@ export function projectSearchCommands(options: { directory?: string; onOpenSetup
   const chatCurrent = () => !!sourceRoute && !!sourceChat && mountedChats.get(sourceRoute) === sourceChat && epoch() === sourceChat.messageScope.generation && app.connection()?.id === sourceChat.messageScope.hostID;
   return [
     ...SETTINGS_ENTRIES.map(entry => ({ id: `settings:${entry.page}`, title: t(entry.title), group: 'settings' as const, onSelect: () => closeAndOpen({ kind: 'settings', route: { page: entry.page, directory } }) })),
-    { id: 'new-session', title: t('commandPalette.item.newSession'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'new-session', project, directory }) },
+    { id: 'new-session', title: t('commandPalette.item.newSession'), group: 'commands', onSelect: () => { if (wideLayout()) showNewSession({ kind: 'new-session', project, directory }); else closeAndOpen({ kind: 'new-session', project, directory }); } },
     { id: 'setup-tour', title: t('tour.open'), group: 'commands', onSelect: () => { nav.pop(); void run(() => onOpenSetupTour(directory)); } },
     { id: 'toggle-sidebar', title: t('commandPalette.item.showSessionSwitcher'), group: 'commands', onSelect: () => closeAndOpen({ kind: 'session-switcher', source }) },
     ...(sourceRoute?.target.kind === 'session' && sourceChat ? [{ id: 'show-context-usage', title: t('commandPalette.item.showContextUsage'), group: 'commands' as const, onSelect: () => { if (chatCurrent()) closeAndOpen({ kind: 'context-usage', source: sourceRoute, chat: sourceChat, current: chatCurrent }); } }] : []),
