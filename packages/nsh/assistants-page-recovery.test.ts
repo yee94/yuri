@@ -54,7 +54,7 @@ function harness() {
     return { current, request: async (path: string, method = 'GET', body?: unknown) => { if (!current()) throw Error('stale'); calls.push({ path, method, body, generation: captured }); const result = await respond(path, method, body); if (!current()) throw Error('stale'); return result; } };
   };
   const tick = () => effects.forEach(work => work());
-  const ports = { ...model, ...core, signal, lifecycle, app, epoch: generation, captureHostOperation, captureHostRequest: () => captureHostOperation().request,
+  const ports = { platform: { desktop: false }, ...model, ...core, signal, lifecycle, app, epoch: generation, captureHostOperation, captureHostRequest: () => captureHostOperation().request,
     cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(),
     host: { on: () => () => {} }, t: (key: string) => key, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), wireLanguage: () => 'en', assistantQRSvg: () => '',
     AlertDialog: { show: async () => ({ action: 'clear' }) },
@@ -97,6 +97,55 @@ describe('retained assistant production page callbacks', () => {
       await owner.load(); expect(h.calls).toHaveLength(count); h.dispose();
     });
   }
+  it('accepts WeChat pairing after login and verification and clears the QR on connection', async () => {
+    const h = harness();
+    const assistantQRSvg = vi.fn(() => '<svg/>');
+    const qrCode = 'https://example.invalid/scan';
+    let status = 'disconnected';
+    h.respond(path => path.endsWith('/capability') ? { supported: true, enabled: true }
+      : { status, qrCode: ['disconnected', 'connected'].includes(status) ? null : qrCode, error: null });
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', { ...h, assistantQRSvg },
+      'error, load, perform, pairing, linked, ui, statusKey')({ bot: { id: 'bot' }, provider: 'weixin' });
+    await flush();
+    status = 'pairing';
+    await owner.perform('/login', 'POST', { language: 'en' });
+    expect(owner.error()).toBe('');
+    expect(owner.statusKey()).toBe('assistants.weixin.status.waiting');
+    expect(owner.pairing()).toBe(true);
+    expect(owner.linked()).toBe(false);
+    expect(owner.ui.qr()).toMatch(/^data:image\/svg\+xml,/);
+    for (status of ['scanned', 'verify']) {
+      await owner.load();
+      expect(owner.statusKey()).toBe(`assistants.weixin.status.${status}`);
+    }
+    status = 'pairing';
+    await owner.perform('/verify', 'POST', { code: '1234' });
+    expect(owner.statusKey()).toBe('assistants.weixin.status.waiting');
+    expect(assistantQRSvg).toHaveBeenCalledTimes(1);
+    status = 'connected';
+    await owner.load();
+    expect(owner.linked()).toBe(true);
+    expect(owner.ui.qr()).toBe('');
+    h.dispose();
+  });
+  it.each(['wecom', 'feishu', 'dingtalk'])('%s accepts disabled and new channels without stored credentials', async provider => {
+    const h = harness();
+    let response = { provider, status: 'disabled', configured: false };
+    h.respond(() => response);
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'state, error, load, unavailable, needsSecret')({ bot: { id: 'bot' }, provider });
+    await flush();
+    expect(owner.error()).toBe('');
+    expect(owner.state().status).toBe('disabled');
+    expect(owner.unavailable()).toBe(true);
+    response = { provider, status: 'disconnected', configured: false };
+    await owner.load();
+    expect(owner.unavailable()).toBe(false);
+    expect(owner.needsSecret()).toBe(true);
+    response = { provider, status: 'connected', configured: true };
+    await owner.load();
+    expect(owner.error()).toContain('invalid_response');
+    h.dispose();
+  });
   it('channel late ACK cannot close or clear the retained draft; recovery only GETs', async () => {
     const h = harness(), gate = deferred();
     const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, clientID, ownerID, secret, save, busy, state, error, open')({ bot: { id: 'bot' }, provider: 'feishu' });
