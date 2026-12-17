@@ -200,6 +200,7 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
     const quotedTexts: string[] = [];
     const openedFiles: Array<{ directory: string; path: string; line?: number; column?: number }> = [];
     const hoverCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
+    const shellCalls: Record<string, unknown>[] = [];
     let openShellLog: ((req: { id: string; directory: string; command?: string }) => void) | null = null;
 
     const activeShells = new Map(
@@ -239,7 +240,7 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
     const bottomTerminalOpen = signal(true);
     const bottomTerminalExpanded = signal(false);
     const activeMainTab = signal<'chat' | 'files'>('chat');
-    const activeChat = signal<{ kind: 'session'; id: string; directory: string } | null>({
+    const activeChat = signal<{ kind: 'session'; id: string; directory: string; remote?: model.ChatTarget['remote'] } | null>({
       kind: 'session',
       id: 'ses-1',
       directory: '/repo',
@@ -278,8 +279,9 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
                 return true;
               }
               if (name === 'terminal.create') return { sessionId: 'pty-1' };
-              if (name !== 'runtime.request') return {};
+              if (name !== 'runtime.request' && name !== 'runtime.remoteRequest') return {};
               const reqPath = String(params.path ?? '');
+              if (reqPath.startsWith('/api/shell/')) shellCalls.push({ name, ...params });
               const method = String(params.method ?? 'GET').toUpperCase();
               if (reqPath === '/api/terminal/resolve-path' && method === 'POST') {
                 const resBody = options.resolveTerminalPath
@@ -552,7 +554,9 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
       findByTestID,
       findByTestIDPrefix,
       textOf: (testID: string) => nodeText(tree, testID),
-      openShellLog: (req: { id: string; directory: string; command?: string }) => openShellLog?.(req),
+      shellCalls,
+      activeChat,
+      openShellLog: (req: { id: string; directory: string; command?: string; remote?: model.ChatTarget['remote'] }) => openShellLog?.(req),
       releaseDelete: (shellId: string) => deleteResolvers.get(shellId)?.(),
       emitRuntimeEvent: (event: model.RuntimeEvent) => {
         for (const fn of runtimeSubscribers) fn(event);
@@ -572,6 +576,24 @@ describe('DesktopTerminalDock background shell stop lifecycle', () => {
       },
     };
   }
+
+  it('pins a queued remote log and its stop action to the origin rather than the focused local chat', async () => {
+    const h = mountDock({ shells: [{ id: 'sh_remote', command: 'bun dev' }] });
+    const remote = { hubId: 'hub', hostId: 'linux', instanceId: 'instance', scopeGeneration: 'g1' };
+    try {
+      h.openShellLog({ id: 'sh_remote', directory: '/repo', remote });
+      await settle();
+      expect(h.shellCalls.some(c => String(c.path).includes('/output?'))).toBe(true);
+      h.activeChat.set({ kind: 'session', id: 'ses-1', directory: '/repo', remote });
+      await settle();
+      const stop = h.findByTestIDPrefix('desktop-shell-log-stop-');
+      expect(stop).toBeDefined();
+      (stop!.props.onPress as () => void)();
+      await settle();
+      expect(h.shellCalls.some(c => c.method === 'DELETE')).toBe(true);
+      for (const call of h.shellCalls) expect(call).toMatchObject({ name: 'runtime.remoteRequest', remoteTarget: remote });
+    } finally { h.cleanup(); }
+  });
 
   it('shows stopping feedback, transitions to Stopped on 204 without 404 loops, decrements count, and supports inline + SSE stop', async () => {
     const h = mountDock({

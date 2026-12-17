@@ -93,6 +93,7 @@ function loadBackgroundWork(options: {
   const rt = createTestNshRuntime();
   const lifeState = rt.signal<'active' | 'inactive' | 'background'>(options.lifecycleState ?? 'active');
   const openShellLogTab = vi.fn();
+  const laneTargets: unknown[] = [];
   const laneRequest = vi.fn(options.laneRequest ?? (async () => ({})));
   const fadeEnterCount = vi.fn();
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({
@@ -247,12 +248,15 @@ function loadBackgroundWork(options: {
               return options.queryData?.[String(k[2])];
             },
           }),
-          createScopeLane: () => ({
-            lane: () => ({
-              current: () => true,
-              request: laneRequest,
-            }),
-          }),
+          createScopeLane: (opts: { remote?: unknown }) => {
+            laneTargets.push(opts.remote);
+            return {
+              lane: () => ({
+                current: () => true,
+                request: laneRequest,
+              }),
+            };
+          },
           createTimeout: makeTimer,
         };
       }
@@ -300,6 +304,7 @@ function loadBackgroundWork(options: {
       NativeChatBackgroundWork: (props: Record<string, unknown>) => Node;
     },
     openShellLogTab,
+    laneTargets,
     laneRequest,
     fadeEnterCount,
     fadeSkipHistory,
@@ -541,6 +546,28 @@ describe('chat-background-work PC design', () => {
 
     // Stabilized visible/agents/shells signals must not re-fire DesktopFadeSlide's effect while streaming.
     expect(ctx.fadeEnterCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates remote shells from local work and routes inspection and stop to the selected host', () => {
+    const remote = { hubId: 'hub', hostId: 'linux', instanceId: 'remote' };
+    const row = { id: 'sh_remote', sessionID: 'ses_main', directory: '/repo', command: 'bun dev' };
+    const ctx = loadBackgroundWork({ desktop: true, shells: [{ ...row, id: 'sh_local' }] });
+    const tree = ctx.exports.NativeChatBackgroundWork({
+      remote, sessionID: 'ses_main', directory: '/repo', active: true, expanded: true, onOpenChat: vi.fn(),
+      remoteShells: () => [row, { ...row, id: 'sh_other', sessionID: 'other' }, { ...row, id: 'sh_fg' }],
+      messages: () => [{ id: 'msg', parts: [{ type: 'tool', tool: 'shell', state: { status: 'running', metadata: { shellID: 'sh_fg' } } }] }],
+    });
+    const pop = collectNodes(tree).find(n => n.type === 'Popover')!;
+    (pop.props.onOpenChange as (event: { open: boolean }) => void)({ open: true });
+    const nodes = collectNodes((pop.children[0] as Node).children);
+    const ids = nodes.map(n => n.props.testID).filter(id => String(id).startsWith('background-shell-'));
+    expect(ids).toEqual(['background-shell-sh_remote', 'background-shell-stop-sh_remote']);
+    const press = (id: string) => (nodes.find(n => n.props.testID === id)!.props.onPress as () => void)();
+    press('background-shell-sh_remote');
+    expect(ctx.openShellLogTab).toHaveBeenCalledWith({ id: row.id, directory: row.directory, command: row.command, remote });
+    press('background-shell-stop-sh_remote');
+    expect(ctx.laneTargets).toContainEqual(remote);
+    expect(ctx.laneRequest).toHaveBeenCalledWith(buildShellInfoPath(row.id, row.directory), 'DELETE');
   });
 
   it('renders open Popover actions (open subagent, inspect shell log, stop shell + failure toast) and preserves mobile NativeSheet', async () => {

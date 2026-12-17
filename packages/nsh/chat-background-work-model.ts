@@ -1,16 +1,47 @@
 import { cleanup, computed, effect, lifecycle, signal, untracked } from 'nsh';
 import { collectBackgroundWorkScope } from '../ui/src/components/chat/message/parts/sessionBackgroundModel';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents, type WorkStatusSubagent } from '../ui/src/components/chat/work-status/workStatusSubagents';
-import { createQueryClient, createTimeout } from './kit';
+import { createQuery, createQueryClient, createTimeout } from './kit';
 import { record, text, unwrap, type ChatTarget, type Message } from './model';
 import type { PageOperation } from './page-operations';
 import { sessionWork } from './state';
+import { shellFrom } from './session-work';
 import { nativeMessageEntry, type NativeBodyRow } from './transcript-body-model';
 
 export type BackgroundWorkChild = { id: string; title: string; directory: string };
 export type BackgroundWorkChildrenState = 'idle' | 'loading' | 'ready' | 'error';
 
 const CHILDREN_STALE_MS = 10_000;
+
+// Remote shells belong to the selected runtime, not the foreground Host's
+// sessionWork index. Share one read between the chat pill and the work panel.
+export function createRemoteShells(target: ChatTarget, active: () => boolean) {
+  if (!target.remote || !target.directory) return undefined;
+  const query = createQuery<ReturnType<typeof sessionWork>['shells']>({
+    remote: target.remote,
+    active,
+    key: () => ['remote-session-shells', target.directory, target.id],
+    staleTime: 0,
+    keepPreviousData: false,
+    invalidateOn: {
+      match: event => {
+        const type = event.type === 'yuri:session-work' ? text(record(event.body.properties).type) : event.type;
+        return /^shell\.(created|exited|deleted)(\.\d+)?$/.test(type);
+      },
+    },
+    // Reconcile dropped events and reconnects without polling hidden chats.
+    refetchInterval: 15_000,
+    queryFn: async ({ request }) => {
+      const rows = unwrap(await request(`/api/shell?location%5Bdirectory%5D=${encodeURIComponent(target.directory)}`));
+      if (!Array.isArray(rows)) throw new Error('Invalid shell inventory');
+      return rows.flatMap(row => {
+        const shell = shellFrom(row, target.directory);
+        return shell?.sessionID === target.id ? [shell] : [];
+      });
+    },
+  });
+  return () => query.lane.current() && !query.error() ? query.data() ?? [] : [];
+}
 const workParts = new WeakMap<Message, { tasks: ReturnType<typeof projectTranscriptSubagents>; blockingShells: string[] }>();
 
 export function messageWork(message: Message) {
@@ -116,6 +147,7 @@ export function createChatBackgroundWork(input: {
   });
 
   const work = () => input.target.remote ? undefined : sessionWork();
+  const remoteShells = createRemoteShells(input.target, () => input.current() && input.operation()?.current() === true);
   const childByID = computed(() => {
     const map = new Map(children().map(r => [r.id, r]));
     for (const r of work()?.identities.values() ?? []) {
@@ -155,16 +187,16 @@ export function createChatBackgroundWork(input: {
   });
   const workingSubagents = computed(() => allSubagents().filter(a => a.phase === 'working'));
   const shells = computed(() => {
-    const w = work();
-    if (!w) return [];
+    const inventory = remoteShells?.() ?? work()?.shells ?? [];
     const { blockingShells } = projectedMessages();
-    return w.shells.filter(s => s.sessionID === input.target.id && !blockingShells.has(s.id));
+    return inventory.filter(s => s.sessionID === input.target.id && !blockingShells.has(s.id));
   });
 
   const historyReady = () => input.historyReady ? input.historyReady() : true;
   const capsuleKeys = computed(() => {
-    if (input.target.remote || !input.current() || !historyReady() || lifecycle() !== 'active') return '';
-    return [...workingSubagents().map(a => `agent:${a.key}`), ...shells().map(s => `shell:${s.id}`)].join('\n');
+    if (!input.current() || !historyReady() || lifecycle() !== 'active') return '';
+    const agents = input.target.remote ? [] : workingSubagents();
+    return [...agents.map(a => `agent:${a.key}`), ...shells().map(s => `shell:${s.id}`)].join('\n');
   });
   const addTimer = createTimeout(), removeTimer = createTimeout();
   effect(() => {
@@ -181,16 +213,16 @@ export function createChatBackgroundWork(input: {
 
   const settledAgents = computed(() => workingSubagents().filter(a => settled().has(`agent:${a.key}`)));
   const settledShells = computed(() => shells().filter(s => settled().has(`shell:${s.id}`)));
-  const workingCount = computed(() => input.target.remote ? 0 : workingSubagents().length + shells().length);
+  const workingCount = computed(() => (input.target.remote ? 0 : workingSubagents().length) + shells().length);
 
   function countForRow(row: NativeBodyRow): number {
-    if (input.target.remote || !input.current()) return 0;
+    if (!input.current()) return 0;
     if (row.isLastTurn) return workingCount();
     const parts = row.turn?.activityParts?.map(a => a.part);
     if (!parts?.length) return 0;
     const scope = collectBackgroundWorkScope(parts);
     if (scope.childSessionIDs.size === 0 && scope.shellIDs.size === 0) return 0;
-    const workingAgentIDs = new Set(workingSubagents().flatMap(a => a.sessionID ? [a.sessionID] : []));
+    const workingAgentIDs = new Set(input.target.remote ? [] : workingSubagents().flatMap(a => a.sessionID ? [a.sessionID] : []));
     const runningShellIDs = new Set(shells().map(s => s.id));
     const live = work()?.running;
     let count = 0;
