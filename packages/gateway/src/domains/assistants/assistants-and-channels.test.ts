@@ -21,6 +21,8 @@ import {
   createDefaultChannelAdapters,
   createDingtalkAdapter,
   createWecomAdapter,
+  createWeixinApi,
+  makeAssistantChannelsService,
   makePersonalWeixinService,
   makePermissionAutoAccept,
   makeQuestionAutoDelegate,
@@ -37,6 +39,7 @@ import {
   type WeixinApi,
 } from './index.ts';
 import { createProcessLease } from './support.ts';
+import { createWeixinTyping } from './weixin-typing.ts';
 
 let dir: string;
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -465,6 +468,216 @@ describe('enterprise channels', () => {
     await Effect.runPromise(second.disconnect());
     expect(received).toEqual(['single', 'dp']);
     expect(acknowledged).toEqual(['dg', 'dp']);
+  });
+
+  it('persists runtime connection_replaced after connect and exposes legacy target ownerID and snapshot channel summaries', async () => {
+    const handlers = new Map<string, (payload: any) => void>();
+    const wecom = createWecomAdapter(() => ({
+      on: (event, handler) => handlers.set(event, handler),
+      connect: () => queueMicrotask(() => handlers.get('authenticated')!(undefined)),
+      disconnect: () => {},
+      sendMessage: async () => ({ errcode: 0 }),
+      sendMediaMessage: async () => ({ errcode: 0 }),
+      uploadMedia: async () => ({ media_id: 'media' }),
+    }));
+    const db = await openSqliteDb(':memory:');
+    cleanups.push(async () => db.close());
+    const assistants = {
+      getAssistant: () => ({ name: 'Helper' }),
+      hasAssistant: () => true,
+      onTurn: () => () => {},
+      channelPage: () => ({ generation: 0, ordinal: 0, tip: 0, messages: [] }),
+    } as never;
+    const service = makeAssistantChannelsService({
+      db,
+      assistants,
+      adapters: { wecom, lark: fakeAdapters().adapters.lark, dingtalk: fakeAdapters().adapters.dingtalk },
+    });
+    cleanups.push(() => service.close());
+
+    const saved = await service.save('a', 'wecom', account);
+    expect(saved.status).toBe('connected');
+    expect(service.summaries().get('a')?.wecom).toEqual({ status: 'connected', error: null });
+
+    // Simulate another session taking over AFTER the initial authenticated handshake.
+    handlers.get('event.disconnected_event')!(undefined);
+    expect(service.status('a', 'wecom')).toMatchObject({ status: 'error', error: 'connection_replaced' });
+    expect(service.summaries().get('a')?.wecom).toEqual({ status: 'error', error: 'connection_replaced' });
+
+    // Sticky error must survive ticks without silently reconnecting.
+    await service.tick();
+    expect(service.status('a', 'wecom')).toMatchObject({ status: 'error', error: 'connection_replaced' });
+
+    // Legacy empty owner_id falls back to stored target userID so UI can display and save it.
+    db.prepare("UPDATE channel SET owner_id='', target=? WHERE assistant_id='a' AND provider='wecom'").run(
+      JSON.stringify({ userID: 'legacy-owner' }),
+    );
+    expect(service.status('a', 'wecom').ownerID).toBe('legacy-owner');
+
+    // Explicit manual reconnect recovers to connected.
+    expect((await service.connect('a', 'wecom')).status).toBe('connected');
+    expect(service.status('a', 'wecom').error).toBeNull();
+  });
+
+  it('streams WeCom thinking indicator via replyStream and finishes with final reply or silent close', async () => {
+    const handlers = new Map<string, (payload: any) => void>();
+    const streamCalls: Array<{ reqId: string; streamId: string; content: string; finish: boolean }> = [];
+    const sentMessages: Array<{ chatId: string; content: string }> = [];
+    const wecom = createWecomAdapter(() => ({
+      on: (event, handler) => handlers.set(event, handler),
+      connect: () => queueMicrotask(() => handlers.get('authenticated')!(undefined)),
+      disconnect: () => {},
+      replyStream: async (frame, streamId, content, finish = false) => {
+        streamCalls.push({ reqId: frame.headers.req_id, streamId, content, finish });
+        return { errcode: 0, headers: { req_id: frame.headers.req_id } };
+      },
+      sendMessage: async (chatId, body) => {
+        sentMessages.push({ chatId, content: String((body.markdown as { content?: string })?.content ?? '') });
+        return { errcode: 0 };
+      },
+      sendMediaMessage: async () => ({ errcode: 0 }),
+      uploadMedia: async () => ({ media_id: 'media' }),
+    }));
+
+    const db = await openSqliteDb(':memory:');
+    cleanups.push(async () => db.close());
+    const turnListeners = new Set<(event: { assistantID: string; turnID: string; phase: 'start' | 'end' }) => void>();
+    const outMessages: Array<{ turnID: string; messageID: string; parts: Array<{ type: string; text?: string }> }> = [];
+    let nextReply: string | null = '最终回复';
+    const assistants = {
+      getAssistant: () => ({ name: 'Helper' }),
+      hasAssistant: () => true,
+      onTurn: (fn: (event: { assistantID: string; turnID: string; phase: 'start' | 'end' }) => void) => {
+        turnListeners.add(fn);
+        return () => turnListeners.delete(fn);
+      },
+      send: async (assistantID: string, input: { messageID: string }) => {
+        for (const fn of turnListeners) fn({ assistantID, turnID: input.messageID, phase: 'start' });
+        if (nextReply !== null) {
+          outMessages.push({ turnID: input.messageID, messageID: `m_${outMessages.length}`, parts: [{ type: 'text', text: nextReply }] });
+        }
+        for (const fn of turnListeners) fn({ assistantID, turnID: input.messageID, phase: 'end' });
+        return { accepted: true };
+      },
+      channelPage: (_id: string, opts?: { afterOrdinal?: number }) => {
+        const after = opts?.afterOrdinal ?? 0;
+        return { generation: 1, ordinal: outMessages.length, tip: outMessages.length, messages: outMessages.slice(after) };
+      },
+    } as never;
+
+    const service = makeAssistantChannelsService({
+      db,
+      assistants,
+      adapters: { wecom, lark: fakeAdapters().adapters.lark, dingtalk: fakeAdapters().adapters.dingtalk },
+    });
+    cleanups.push(() => service.close());
+
+    await service.save('a', 'wecom', { ...account, language: 'zh' });
+    handlers.get('message')!({
+      headers: { req_id: 'req-1' },
+      body: { msgid: 'msg-1', chattype: 'single', msgtype: 'text', text: { content: 'hi' }, from: { userid: 'owner' } },
+    });
+    await vi.waitFor(() => expect(db.prepare('SELECT COUNT(*) AS c FROM inbox').get()).toEqual({ c: 1 }));
+    await service.tick();
+
+    expect(streamCalls).toHaveLength(2);
+    expect(streamCalls[0]).toMatchObject({ reqId: 'req-1', content: '正在思考…', finish: false });
+    expect(streamCalls[1]).toMatchObject({ reqId: 'req-1', streamId: streamCalls[0]!.streamId, content: '最终回复', finish: true });
+    expect(sentMessages).toEqual([]);
+
+    // Silent turn (no assistant text emitted) still closes the open stream cleanly.
+    nextReply = null;
+    handlers.get('message')!({
+      headers: { req_id: 'req-2' },
+      body: { msgid: 'msg-2', chattype: 'single', msgtype: 'text', text: { content: 'noop' }, from: { userid: 'owner' } },
+    });
+    await vi.waitFor(() => expect(db.prepare('SELECT COUNT(*) AS c FROM inbox').get()).toEqual({ c: 2 }));
+    await service.tick();
+
+    expect(streamCalls).toHaveLength(4);
+    expect(streamCalls[2]).toMatchObject({ reqId: 'req-2', content: '正在思考…', finish: false });
+    expect(streamCalls[3]).toMatchObject({ reqId: 'req-2', streamId: streamCalls[2]!.streamId, finish: true });
+  });
+
+  it('includes configured channel summaries in /api/yuri/assistants/snapshot', async () => {
+    const { call, createAssistant } = await boot();
+    const id = await createAssistant();
+    await call('PUT', `/api/yuri/assistants/${id}/channels/wecom`, account);
+    const snap = await call('GET', '/api/yuri/assistants/snapshot');
+    const row = (snap.body.assistants as Array<Record<string, any>>).find((entry) => entry.id === id);
+    expect(row?.channels).toEqual({ wecom: { status: 'connected', error: null } });
+  });
+});
+
+describe('personal WeChat typing presence', () => {
+  it('sends getconfig and sendtyping wire requests through createWeixinApi', async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const api = createWeixinApi((async (url: string | URL | Request, init?: RequestInit) => {
+      requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
+      return Response.json(String(url).endsWith('/getconfig') ? { ret: 0, typing_ticket: 'ticket-123' } : { ret: 0 });
+    }) as typeof fetch);
+    const binding = { base_url: 'https://ilinkai.weixin.qq.com', token: 'tok', cursor: '', peer_id: 'user-1', context_token: 'ctx-1' };
+    const cfg = await api.getConfig!(binding);
+    expect(cfg.typing_ticket).toBe('ticket-123');
+    await api.sendTyping!(binding, 'ticket-123', 1);
+    await api.sendTyping!(binding, 'ticket-123', 2);
+    expect(requests.map((r) => [r.url, r.body.ilink_user_id, r.body.typing_ticket, r.body.status, r.body.context_token])).toEqual([
+      ['https://ilinkai.weixin.qq.com/ilink/bot/getconfig', 'user-1', undefined, undefined, 'ctx-1'],
+      ['https://ilinkai.weixin.qq.com/ilink/bot/sendtyping', 'user-1', 'ticket-123', 1, undefined],
+      ['https://ilinkai.weixin.qq.com/ilink/bot/sendtyping', 'user-1', 'ticket-123', 2, undefined],
+    ]);
+  });
+
+  it('refreshes typing presence during overlapping turns, reuses ticket, and cancels on end and close', async () => {
+    let getConfigs = 0;
+    const typingEvents: Array<{ ticket: string; status: 1 | 2 }> = [];
+    const binding = {
+      assistant_id: 'a',
+      epoch: 'e1',
+      status: 'connected',
+      base_url: 'https://ilinkai.weixin.qq.com',
+      token: 'tok',
+      cursor: '',
+      peer_id: 'u1',
+      context_token: 'ctx',
+    };
+    const typing = createWeixinTyping({
+      api: {
+        ...fakeWeixin().api,
+        getConfig: async () => {
+          getConfigs++;
+          return { ret: 0, typing_ticket: 'tk-1' };
+        },
+        sendTyping: async (_b, ticket, status) => {
+          typingEvents.push({ ticket, status });
+          return { ret: 0 };
+        },
+      },
+      getBinding: (id) => (id === 'a' ? binding : undefined),
+      isCurrent: () => true,
+      canCancel: () => true,
+      refreshMs: 15,
+    });
+
+    typing.onTurn({ assistantID: 'a', turnID: 't1', phase: 'start' });
+    typing.onTurn({ assistantID: 'a', turnID: 't2', phase: 'start' });
+    await vi.waitFor(() => expect(typingEvents.filter((e) => e.status === 1).length).toBeGreaterThanOrEqual(2));
+    expect(getConfigs).toBe(1);
+
+    // Ending only one of two overlapping turns keeps typing alive.
+    typing.onTurn({ assistantID: 'a', turnID: 't1', phase: 'end' });
+    expect(typingEvents.some((e) => e.status === 2)).toBe(false);
+
+    // Ending the last turn cancels typing with status=2.
+    typing.onTurn({ assistantID: 'a', turnID: 't2', phase: 'end' });
+    await vi.waitFor(() => expect(typingEvents.at(-1)).toEqual({ ticket: 'tk-1', status: 2 }));
+
+    // Subsequent turn reuses cached ticket without calling getConfig again, and close cancels cleanly.
+    typing.onTurn({ assistantID: 'a', turnID: 't3', phase: 'start' });
+    await vi.waitFor(() => expect(typingEvents.at(-1)).toEqual({ ticket: 'tk-1', status: 1 }));
+    expect(getConfigs).toBe(1);
+    await typing.close();
+    expect(typingEvents.at(-1)).toEqual({ ticket: 'tk-1', status: 2 });
   });
 });
 

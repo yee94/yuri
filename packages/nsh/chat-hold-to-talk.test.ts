@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createChatHoldToTalk } from './chat-hold-to-talk';
+import { createChatHoldToTalk, tailHoldTranscript } from './chat-hold-to-talk';
 
 vi.mock('nsh', () => ({ signal: <T>(initial: T) => {
   let value = initial;
@@ -147,4 +147,13 @@ it.each(['left', 'interrupt', 'retire'] as const)('%s discards capture and ignor
   expect(h.owner.phase()).toBe('idle');
   expect(h.session.cancel).toHaveBeenCalledOnce();
   expect(h.complete).not.toHaveBeenCalled();
+});
+
+it('keeps trailing speech visible and elides leading content when transcript overflows', () => {
+  expect(tailHoldTranscript('先总结今天的改动', 40)).toBe('先总结今天的改动');
+  const long = '这是最早说的一段背景铺垫内容，用来测试超长语音输入时前面的旧字是否会被自动省略掉，同时确保我刚刚说完的最后这句核心结论完整展示出来。';
+  const trimmed = tailHoldTranscript(long, 32);
+  expect(trimmed.startsWith('…')).toBe(true);
+  expect(trimmed.endsWith('最后这句核心结论完整展示出来。')).toBe(true);
+  expect(trimmed.length).toBeLessThanOrEqual(33);
 });

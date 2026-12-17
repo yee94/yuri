@@ -156,3 +156,32 @@ test('native Bot history reset keeps an unknown result after empty history check
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 75_000);
+
+test.each(['macos', 'ios'])('%s channel list shows error status and places Reconnect above form inputs on error', platform => {
+  const desktop = platform === 'macos';
+  const steps = [
+    desktop ? 'await app.setViewport(740, 540);' : 'await app.setViewport(390, 844);',
+    'await app.waitFor("text:HTTP 503: fixture_catalog_offline");',
+    'await app.press("id:assistants-settings-fixture-leave");',
+    'await app.waitFor("id:assistants-settings-away");',
+    'await app.back();',
+    'await app.waitFor("id:assistant-settings-edit-bot/b");',
+    'await app.press("id:assistant-settings-edit-bot/b");',
+    'await app.waitFor("id:assistant-channel-status-wecom");',
+    'expect(app.texts().join("\\n")).toContain("Connection error");',
+    'await app.press("id:assistant-channel-wecom");',
+    'await app.waitFor("id:assistant-channel-reconnect");',
+    'await app.waitFor("id:assistant-channel-client");',
+    'expect(app.layout("id:assistant-channel-reconnect").y).toBeLessThan(app.layout("id:assistant-channel-client").y);',
+    'await app.press("id:assistant-channel-reconnect");',
+    'await app.waitFor("text:Connected");',
+    'expect(app.layout("id:assistant-channel-reconnect").y).toBeGreaterThan(app.layout("id:assistant-channel-client").y);',
+    'await app.press("id:assistant-channel-close");',
+    'await app.waitFor("id:assistant-channel-close", {state:"gone"});',
+    'await app.waitFor("id:assistant-channel-status-wecom");',
+    'expect(app.texts().join("\\n")).toContain("Connected");',
+  ];
+  const result = runSettingsEngineFixture(directory, 'assistants-settings-test-app.tsx', 'tests/assistants-settings-host.js', steps, 60_000, [], platform);
+  expect(result.error, result.stdout + result.stderr).toBeUndefined();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}, 75_000);

@@ -1236,7 +1236,10 @@ describe('desktop-voice', () => {
       env.dispose();
     });
 
-    it('routes desktop plugin:* ASR through isomorphic asrDirect runtime (zero voiceRecognition proxy)', async () => {
+    it.each([
+      { fails: false, expected: '桌面直连同构成功。' },
+      { fails: true, expected: '桌面直连' },
+    ])('uses the native plugin ASR result or keeps the draft (finish fails: $fails)', async ({ fails, expected }) => {
       let activeSessionId = '';
       const env = loadDesktopVoice({
         locale: 'zh-CN',
@@ -1281,7 +1284,10 @@ describe('desktop-voice', () => {
             activeSessionId = String(input.sessionId ?? '');
             return { ok: true };
           }
-          if (name === 'asrDirect.sessionFinish') return { text: '桌面直连同构成功。' };
+          if (name === 'asrDirect.sessionFinish') {
+            if (fails) throw new Error('asr_direct_replay_unavailable');
+            return { text: '桌面直连同构成功。' };
+          }
           if (name === 'asrDirect.sessionCancel') return null;
           return null;
         },
@@ -1311,8 +1317,8 @@ describe('desktop-voice', () => {
       expect(draft).toBe('桌面直连');
 
       await dictation.finish({ restoreFocus: false });
-      expect(dictation.status()).toBe('idle');
-      expect(draft).toBe('桌面直连同构成功。');
+      expect(dictation.status()).toBe(fails ? 'error' : 'idle');
+      expect(draft).toBe(expected);
       // Driver was compiled once during prewarm and reused on dictation start
       expect(env.nativeCalls.filter(c => c.name === 'asrDirect.driverLoad')).toHaveLength(1);
       expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.finish')).toHaveLength(0);

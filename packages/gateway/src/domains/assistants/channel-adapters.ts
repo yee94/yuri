@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { sleep } from 'radashi';
 import { Effect } from 'effect';
 import { GatewayRuntimeError } from '../../core/errors.ts';
@@ -8,6 +9,8 @@ export const ENTERPRISE_PROVIDERS: ReadonlyArray<EnterpriseProvider> = ['wecom',
 
 const CONNECT_TIMEOUT_MS = 20_000;
 const MAX_TEXT_CHARS = 20_000;
+const WECOM_STREAM_TTL_MS = 5 * 60 * 1000;
+const WECOM_MAX_PENDING_FRAMES = 64;
 
 export const channelError = (provider: string, code: string, recoverable = true) =>
   new GatewayRuntimeError({ instanceId: `channel:${provider}`, code, message: code, recoverable });
@@ -69,9 +72,23 @@ export interface WecomClientLike {
   on(event: string, handler: (payload: any) => void): unknown;
   connect(): unknown;
   disconnect(): void;
+  replyStream?(
+    frame: { headers: { req_id: string } },
+    streamId: string,
+    content: string,
+    finish?: boolean,
+  ): Promise<{ errcode?: number; headers?: { req_id?: string } }>;
   sendMessage(chatId: string, body: Record<string, unknown>): Promise<{ errcode?: number; headers?: { req_id?: string } }>;
   uploadMedia(buffer: Buffer, options: { type: 'image'; filename: string }): Promise<{ media_id?: string }>;
   sendMediaMessage(chatId: string, type: 'image', mediaId: string): Promise<{ errcode?: number; headers?: { req_id?: string } }>;
+}
+
+interface WecomReplyFrame {
+  readonly frame: { headers: { req_id: string } };
+  readonly streamId: string;
+  started: boolean;
+  finished: boolean;
+  readonly expiresAt: number;
 }
 
 async function loadWecomClient() {
@@ -83,20 +100,22 @@ async function loadWecomClient() {
 export function createWecomAdapter(
   clientFactory?: (options: { botId: string; secret: string; logger: unknown }) => WecomClientLike,
 ): ChannelAdapter {
-  const live = new Map<string, { client: WecomClientLike; ready: boolean }>();
+  const live = new Map<string, { client: WecomClientLike; ready: boolean; frames: Map<string, WecomReplyFrame> }>();
   return {
     provider: 'wecom',
-    connect: (config, onMessage) =>
+    connect: (config, onMessage, hooks) =>
       attempt('wecom', async () => {
         const { clientID, clientSecret } = credentials('wecom', config);
         if (live.has(clientID)) throw channelError('wecom', 'channel_in_use');
         const factory = clientFactory ?? (await loadWecomClient());
         const client = factory({ botId: clientID, secret: clientSecret, logger: silentLogger() });
-        const entry = { client, ready: false };
+        const entry = { client, ready: false, frames: new Map<string, WecomReplyFrame>() };
         let status = 'connecting';
+        let settled = false;
         live.set(clientID, entry);
         const close = () => {
           entry.ready = false;
+          entry.frames.clear();
           if (live.get(clientID) === entry) live.delete(clientID);
           client.disconnect();
         };
@@ -104,7 +123,10 @@ export function createWecomAdapter(
           client.on('authenticated', () => {
             entry.ready = true;
             status = 'connected';
-            resolve();
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
           });
           client.on('reconnecting', () => {
             entry.ready = false;
@@ -117,21 +139,46 @@ export function createWecomAdapter(
           client.on('event.disconnected_event', () => {
             status = 'error';
             close();
-            reject(channelError('wecom', 'connection_replaced', false));
+            if (!settled) {
+              settled = true;
+              reject(channelError('wecom', 'connection_replaced', false));
+            } else {
+              hooks?.onError?.('connection_replaced', true);
+            }
           });
           client.on('error', (error: { code?: string; message?: string }) => {
             entry.ready = false;
             if (error?.code === 'WS_AUTH_FAILURE_EXHAUSTED' || /authentication failed/i.test(error?.message ?? '')) {
               status = 'error';
               close();
-              reject(channelError('wecom', 'auth_expired', false));
+              if (!settled) {
+                settled = true;
+                reject(channelError('wecom', 'auth_expired', false));
+              } else {
+                hooks?.onError?.('auth_expired', true);
+              }
             }
           });
         });
-        client.on('message', (frame: { body?: Record<string, any> }) => {
+        client.on('message', (frame: { headers?: { req_id?: string }; body?: Record<string, any> }) => {
           const body = frame?.body;
           // Group chats are never executed.
           if (!body || body.chattype !== 'single' || !body.msgid || !body.from?.userid) return;
+          const deliveryId = String(body.msgid);
+          const reqId = typeof frame?.headers?.req_id === 'string' ? frame.headers.req_id : '';
+          if (reqId) {
+            if (entry.frames.size >= WECOM_MAX_PENDING_FRAMES) {
+              const oldest = entry.frames.keys().next().value;
+              if (oldest !== undefined) entry.frames.delete(oldest);
+            }
+            entry.frames.set(deliveryId, {
+              frame: { headers: { req_id: reqId } },
+              streamId: `yuri_stream_${randomUUID().replace(/-/g, '')}`,
+              started: false,
+              finished: false,
+              expiresAt: Date.now() + WECOM_STREAM_TTL_MS,
+            });
+          }
           const content =
             body.msgtype === 'text'
               ? body.text?.content
@@ -142,7 +189,7 @@ export function createWecomAdapter(
                   : '';
           void onMessage(
             inbound('wecom', config, {
-              deliveryId: String(body.msgid),
+              deliveryId,
               senderId: String(body.from.userid),
               chatId: String(body.from.userid),
               text: text(content),
@@ -161,6 +208,38 @@ export function createWecomAdapter(
         }
         return { disconnect: () => Effect.sync(close), status: () => status };
       }),
+    setTyping: (config, input) =>
+      Effect.promise(async () => {
+        try {
+          const { clientID } = credentials('wecom', config);
+          const entry = live.get(clientID);
+          if (!entry?.ready || !entry.client.replyStream || !input.replyToId) return;
+          const pending = entry.frames.get(input.replyToId);
+          if (!pending || pending.finished) return;
+          if (Date.now() > pending.expiresAt) {
+            entry.frames.delete(input.replyToId);
+            return;
+          }
+          const zh = String(input.language ?? config.language ?? '').startsWith('zh');
+          if (input.active) {
+            if (pending.started) return;
+            pending.started = true;
+            const res = await entry.client.replyStream(pending.frame, pending.streamId, zh ? '正在思考…' : 'Thinking…', false);
+            if (res && res.errcode !== undefined && res.errcode !== 0) {
+              pending.started = false;
+              entry.frames.delete(input.replyToId);
+            }
+          } else if (pending.started) {
+            pending.finished = true;
+            entry.frames.delete(input.replyToId);
+            await entry.client.replyStream(pending.frame, pending.streamId, zh ? '已处理。' : 'Done.', true);
+          } else {
+            entry.frames.delete(input.replyToId);
+          }
+        } catch {
+          // Presence is best-effort and never blocks contact delivery.
+        }
+      }),
     send: (config, message) =>
       attempt(
         'wecom',
@@ -177,6 +256,26 @@ export function createWecomAdapter(
             // Uploading never delivers a chat message, so this failure is definite.
             if (!uploaded?.media_id) throw channelError('wecom', 'delivery_failed');
             mediaId = uploaded.media_id;
+          }
+          if (!mediaId && message.replyToId && entry.client.replyStream) {
+            const pending = entry.frames.get(message.replyToId);
+            if (pending && pending.started && !pending.finished && Date.now() <= pending.expiresAt) {
+              pending.finished = true;
+              entry.frames.delete(message.replyToId);
+              let fallback = false;
+              const streamFrame = await entry.client
+                .replyStream(pending.frame, pending.streamId, message.text, true)
+                .catch((error: { errcode?: number }) => {
+                  if (Number.isFinite(error?.errcode)) {
+                    fallback = true;
+                    return null;
+                  }
+                  throw channelError('wecom', 'delivery_unknown', false);
+                });
+              if (!fallback && streamFrame && (streamFrame.errcode === undefined || streamFrame.errcode === 0)) {
+                return { externalMessageId: streamFrame.headers?.req_id ?? message.deliveryId };
+              }
+            }
           }
           // Resolves only after the platform ACK.
           const frame = await (mediaId

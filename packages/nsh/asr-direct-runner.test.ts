@@ -337,6 +337,7 @@ describe('asr-direct-runner (native driver runtime)', () => {
         provider: 'plugin:mock-asr:demo',
         partial: (text) => partials.push(text),
       });
+      expect(bridge.calls.find((call) => call.name === 'asrDirect.sessionStart')?.input).not.toHaveProperty('maximumSeconds');
       return { adapter, session };
     };
     const count = (bridge: ReturnType<typeof createMockNativeBridge>, name: string) =>
