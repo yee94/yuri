@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,7 @@ test('the iOS system Dialog receives its opening geometry and reserves the nativ
   const dialogs: ts.JsxOpeningElement[] = [];
   const visit = (node: ts.Node) => { if (ts.isJsxOpeningElement(node) && node.tagName.getText() === 'Dialog') dialogs.push(node); ts.forEachChild(node, visit); };
   visit(source);
+  dialogs.splice(0, dialogs.length, ...dialogs.filter(node => node.attributes.properties.some(p => ts.isJsxAttribute(p) && p.name.getText() === 'presentation')));
   expect(dialogs).toHaveLength(1);
   const attributes = dialogs[0].attributes.properties.filter(ts.isJsxAttribute);
   const attribute = (name: string) => attributes.find(node => node.name.getText() === name)?.initializer?.getText();
@@ -35,6 +36,12 @@ test('opening detents match the system bridge for model pickers, viewport sizes 
 
 test('system container strips legacy height and keyboard margins without losing content styling', () => {
   expect(systemSheetContentStyle([{ height: 700, maxHeight: 800, marginBottom: 320, padding: 20 }, null, [{ borderRadius: 24, gap: 12 }]])).toEqual([{ padding: 20 }, null, [{ gap: 12 }]]);
+});
+
+test('wide layout centers the bottom sheet panel with side insets and phones add no style', () => {
+  expect(wideSheetPopupStyle(false, 1000)).toBeUndefined();
+  expect(wideSheetPopupStyle(true, 1000)).toEqual({ left: 200, right: 200 });
+  expect(wideSheetPopupStyle(true, 640)).toEqual({ left: 32, right: 32 });
 });
 
 test('system sheet waits for real dismissal before reopening and fences old completions', () => {

@@ -1,7 +1,8 @@
 import { cleanup, createMotion, effect, keymap, nativeComponent, platform, reduceMotion, signal, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
-import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
+import { PaneSizeProvider, wideLayout, wideSheetFrame } from './wide-layout';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
@@ -178,6 +179,8 @@ function DesktopDialogSheet(props: NativeSheetProps) {
   );
 }
 
+const sheetPaneSize = () => { const size = windowSize(); return wideLayout() ? { width: wideSheetFrame(size.width).width, height: size.height } : size; };
+
 function NativeBaseSheet(props: NativeSheetProps) {
   const android = platform.os === 'android', androidBottom = () => android && (props.side ?? 'bottom') === 'bottom', laidOut = signal(false);
   let revealFrame: number | undefined;
@@ -189,9 +192,9 @@ function NativeBaseSheet(props: NativeSheetProps) {
     grabberAccessibilityLabel={props.grabberAccessibilityLabel ?? (androidBottom() ? t('contextPanel.actions.resizePanel') : undefined)}
     popupClass={androidBottom() ? (stripRoundedClasses(props.popupClass) || 'bg-background') : props.popupClass}
     backdropClass={androidBottom() && !props.backdropStyle ? undefined : props.backdropClass} backdropStyle={props.backdropStyle ?? (androidBottom() ? androidSheetBackdropStyle() : undefined)}
-    popupStyle={[androidBottom() ? androidSheetSurfaceStyle() : undefined, ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle, androidBottom() ? androidSheetEdgeReset : undefined, android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
+    popupStyle={[androidBottom() ? androidSheetSurfaceStyle() : undefined, ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle, androidBottom() ? wideSheetPopupStyle(wideLayout(), windowSize().width) : undefined, androidBottom() ? androidSheetEdgeReset : undefined, android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
     <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
-    {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}>{props.children}</AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
+    {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}><PaneSizeProvider value={sheetPaneSize}>{props.children}</PaneSizeProvider></AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
     <If when={!!props.open}><NativeConfirmDialogHost /></If>
   </Sheet>;
 }

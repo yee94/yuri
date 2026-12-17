@@ -1,5 +1,6 @@
 import type { StyleProp, ViewStyle } from 'nsh';
 import type { DialogProps } from 'nsh/base';
+import { wideSheetFrame } from './wide-layout';
 
 type DialogDetent = NonNullable<DialogProps['detents']>[number];
 
@@ -20,6 +21,13 @@ export function systemSheetContentStyle(style: StyleProp<ViewStyle>): StyleProp<
   if (Array.isArray(style)) return (style as readonly StyleProp<ViewStyle>[]).map(systemSheetContentStyle);
   const { height, minHeight, maxHeight, marginBottom, borderRadius, borderTopLeftRadius, borderTopRightRadius, ...content } = style as ViewStyle;
   return content;
+}
+
+/** Side insets that center and limit a bottom panel which the sheet would otherwise attach to both edges. */
+export function wideSheetPopupStyle(wide: boolean, windowWidth: number): ViewStyle | undefined {
+  if (!wide) return undefined;
+  const { sideMargin } = wideSheetFrame(windowWidth);
+  return { left: sideMargin, right: sideMargin };
 }
 
 export type SheetPresentation = Readonly<{ generation: number; phase: 'opening' | 'open' | 'closing' }>;
