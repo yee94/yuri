@@ -25,6 +25,8 @@ import type { createNativeSetupTour, SetupTourDetail } from './setup-tour';
 import { app, type createChat, epoch, run, switchConnection } from './state';
 import type { TaskEditorCreationContext } from './task-editor-defaults';
 import type { ScheduledTaskRun } from './schedules-state';
+import { wideLayout } from './wide-layout';
+import { createWideNavigation } from './wide-navigation';
 
 /** Shared button/field class tokens used by application-level route shells. */
 export const appClass = {
@@ -52,11 +54,18 @@ export type Route =
   | { kind: 'task-editor'; item?: Row; creationContext?: TaskEditorCreationContext } | { kind: 'models'; target: ChatTarget };
 
 export const nav = createNavStack<Route>([{ kind: 'root' }]);
+/** Conversations shown beside Home in the two-pane layout; empty on phones. */
+export const detailNav = createNavStack<Route>([]);
 type DraftRoute = Extract<Route, { kind: 'new-session' }>;
 type ChatRoute = Extract<Route, { kind: 'chat' }>;
+export const wideNavigation = createWideNavigation<Route>({ main: nav, detail: detailNav, wide: wideLayout, isDetailRoute: route => route.kind === 'chat' || route.kind === 'new-session' });
+/** Whether `route` is the page the user interacts with (the detail top and Home are both on top when wide). */
+export const routeOnTop = (route: Route) => wideNavigation.routeOnTop(route);
 const draftChats = new WeakMap<DraftRoute, ReturnType<typeof signal<ChatRoute | undefined>>>();
 export function draftChatRoute(route: DraftRoute) { let chat = draftChats.get(route); if (!chat) draftChats.set(route, (chat = signal<ChatRoute | undefined>(undefined))); return chat; }
 export const displayedRoute = (route: Route | undefined): Route | undefined => (route?.kind === 'new-session' ? draftChatRoute(route)() ?? route : route);
+/** The displayed route the user is looking at, across the main stack and the detail pane. */
+export const topDisplayedRoute = (): Route | undefined => displayedRoute(wideNavigation.topRoute());
 export const resourceConnectionClear = createResourceConnectionClear(nav);
 export const mountedChats = new WeakMap<ChatRoute, ReturnType<typeof createChat>>();
 export const retentionController = signal<RetentionController | undefined>(undefined);
@@ -78,6 +87,8 @@ export function retainedChatRoute(): ChatRoute | undefined {
   const source = top?.kind === 'project-search' ? displayedRoute(routes.at(-2)) : top;
   if (source?.kind === 'chat') return source;
   if (source?.kind === 'session-switcher') { const chat = displayedRoute(routes.at(top?.kind === 'project-search' ? -3 : -2)); if (chat?.kind === 'chat' && chat.target === source.source) return chat; }
+  const pane = wideLayout() ? displayedRoute(detailNav.routes().at(-1)) : undefined;
+  if (pane?.kind === 'chat') return pane;
 }
 
 export const openBotEditor = (bot?: Row) => nav.push({ kind: 'bot-editor', bot, defaultContext: bot ? undefined : botCreationContext.snapshot() });
@@ -85,7 +96,7 @@ export function openTaskEditor(item?: Row) {
   const ctx = item ? undefined : botCreationContext.snapshot(), project = projectForDirectory(ctx?.directory);
   nav.push({ kind: 'task-editor', item, creationContext: ctx?.directory && ctx.selection && project ? { projectID: project.id, directory: ctx.directory, selection: { ...ctx.selection, ...(ctx.agent ? { agent: ctx.agent } : {}) } } : undefined });
 }
-export const showChat = (route: ChatRoute) => nav.setRoutes([...nav.routes().slice(0, 1), route]);
+export const showChat = (route: ChatRoute) => wideNavigation.showDetail(route);
 export const openChat = (target: ChatTarget, options?: { messageID?: string; forked?: boolean }) => showChat({ kind: 'chat', target, messageID: options?.messageID, ...(options?.forked ? { forked: true } : {}) });
 /**
  * A Chat opened from global search stacks over the search page so Back returns to the same query and results.
@@ -93,13 +104,14 @@ export const openChat = (target: ChatTarget, options?: { messageID?: string; for
  */
 export function openChatFromSearch(target: ChatTarget, options?: { messageID?: string }) {
   const routes = nav.routes(), searchIndex = routes.length - 1, below = searchIndex > 0 ? displayedRoute(routes[searchIndex - 1]) : undefined;
-  if (routes[searchIndex]?.kind !== 'project-search' || (below?.kind === 'chat' && below.target.kind === target.kind && below.target.id === target.id && !below.target.remote === !target.remote)) { openChat(target, options); return; }
+  // Wide windows show the result beside Home, so the search page closes instead of staying underneath.
+  if (wideLayout() || routes[searchIndex]?.kind !== 'project-search' || (below?.kind === 'chat' && below.target.kind === target.kind && below.target.id === target.id && !below.target.remote === !target.remote)) { openChat(target, options); return; }
   nav.push({ kind: 'chat', target, messageID: options?.messageID });
 }
 /** Sub-agent sessions stack over their parent, so Back returns to the parent conversation. */
-export const openChildChat = (target: ChatTarget) => nav.push({ kind: 'chat', target });
+export const openChildChat = (target: ChatTarget) => { if (wideLayout()) wideNavigation.pushDetail({ kind: 'chat', target }); else nav.push({ kind: 'chat', target }); };
 /** A draft started from a conversation replaces it like `showChat`, so Back returns to Home. */
-export const showNewSession = (route: DraftRoute) => nav.setRoutes([...nav.routes().slice(0, 1), route]);
+export const showNewSession = (route: DraftRoute) => wideNavigation.showDetail(route);
 
 export function openResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
@@ -151,7 +163,8 @@ export function pageScope() { return createScopeLane().displayCurrent; }
 
 export function projectSearchCommands(options: { directory?: string; onOpenSetupTour: (directory?: string) => Promise<void> }): ProjectSearchCommand[] {
   const { directory, onOpenSetupTour } = options, project = projectForDirectory(directory);
-  const previous = displayedRoute(nav.routes().at(-2)), source = previous?.kind === 'chat' ? previous.target : undefined;
+  const previous = displayedRoute(nav.routes().at(-2)), pane = wideLayout() ? displayedRoute(detailNav.routes().at(-1)) : undefined;
+  const source = previous?.kind === 'chat' ? previous.target : pane?.kind === 'chat' ? pane.target : undefined;
   const sourceRoute = retainedChatRoute(), sourceChat = sourceRoute ? mountedChats.get(sourceRoute) : undefined;
   const closeAndOpen = (route: Route) => batch(() => { nav.pop(); nav.push(route); });
   const chatCurrent = () => !!sourceRoute && !!sourceChat && mountedChats.get(sourceRoute) === sourceChat && epoch() === sourceChat.messageScope.generation && app.connection()?.id === sourceChat.messageScope.hostID;

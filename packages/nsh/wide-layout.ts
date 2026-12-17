@@ -1,0 +1,56 @@
+import { computed, context, windowSize, type JSX, type Size } from 'nsh';
+
+/** A window enters the two-pane layout at this size and leaves it below the exit size. */
+export const WIDE_LAYOUT_ENTER = Object.freeze({ width: 600, height: 600 });
+export const WIDE_LAYOUT_EXIT = Object.freeze({ width: 580, height: 580 });
+const SIDEBAR = Object.freeze({ fraction: 0.36, min: 300, max: 380 });
+export const WIDE_SHEET_MAX_WIDTH = 600;
+const WIDE_SHEET_MIN_GUTTER = 32;
+
+/** Two-pane decision for unfolded foldables and tablets; phones (including landscape) stay single-pane. */
+export function resolveWideLayout(size: Readonly<{ width: number; height: number }>, previous: boolean): boolean {
+  if (!(size.width > 0 && size.height > 0)) return previous;
+  const bound = previous ? WIDE_LAYOUT_EXIT : WIDE_LAYOUT_ENTER;
+  return size.width >= bound.width && size.height >= bound.height;
+}
+
+/** Width of the left list column in the two-pane layout. */
+export function wideSidebarWidth(windowWidth: number): number {
+  return Math.min(SIDEBAR.max, Math.max(SIDEBAR.min, Math.round(windowWidth * SIDEBAR.fraction)));
+}
+
+/** Horizontally centered bottom-sheet frame used while the two-pane layout is active. */
+export function wideSheetFrame(windowWidth: number): { width: number; sideMargin: number } {
+  const width = Math.max(0, Math.min(WIDE_SHEET_MAX_WIDTH, windowWidth - WIDE_SHEET_MIN_GUTTER * 2));
+  return { width, sideMargin: Math.max(0, (windowWidth - width) / 2) };
+}
+
+let lastWide = false;
+const wideComputed = typeof computed === 'function' && typeof windowSize === 'function'
+  ? computed(() => (lastWide = resolveWideLayout(windowSize(), lastWide)))
+  : null;
+
+/** Reactive: true while the window uses the two-pane (list + detail) layout. */
+export const wideLayout = (): boolean => wideComputed ? wideComputed() : false;
+
+const paneSizeContext = typeof context === 'function' ? context<(() => Size) | null>(null) : null;
+const detailPaneContext = typeof context === 'function' ? context<boolean>(false) : null;
+
+/**
+ * Reactive size of the pane that hosts the current subtree. Defaults to the window; the
+ * two-pane detail column and centered sheets provide their own measured size.
+ */
+export const paneSize = (): Size => {
+  const own = paneSizeContext ? paneSizeContext() : null;
+  if (own) return own();
+  return typeof windowSize === 'function' ? windowSize() : { width: 0, height: 0 };
+};
+
+/** True inside the two-pane detail column, where pages render without a system navigation bar. */
+export const inDetailPane = (): boolean => detailPaneContext ? detailPaneContext() : false;
+
+export const PaneSizeProvider = (props: { value: () => Size; children?: JSX.Element }): JSX.Element =>
+  paneSizeContext ? paneSizeContext.Provider(props) : (props.children ?? null) as JSX.Element;
+
+export const DetailPaneProvider = (props: { value: boolean; children?: JSX.Element }): JSX.Element =>
+  detailPaneContext ? detailPaneContext.Provider(props) : (props.children ?? null) as JSX.Element;
