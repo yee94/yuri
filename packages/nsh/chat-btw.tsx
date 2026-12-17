@@ -49,19 +49,19 @@ export const NativeConversationQuoteChips = (props: { quotes: readonly string[];
 );
 
 /** Independent NavPage pushed above Chat; system back / swipe dismiss closes this presentation. */
-export function NativeBtwPage(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
+export function NativeBtwPage(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean; keepOpenOnUnmount?: () => boolean }) {
   const closeTicket = props.owner.capturePresentation(), dismiss = () => { props.owner.closePresentation(closeTicket); };
-  cleanup(dismiss);
+  cleanup(() => { if (!props.keepOpenOnUnmount?.()) dismiss(); });
   return <NavPage testID="chat-btw-page" title={t('chat.btw.title')} headerBackTitle="" hidesBottomBarWhenPushed overlayContent class="flex-1 bg-background" onDismiss={dismiss}><NativeBtwContent {...props} /></NavPage>;
 }
 
-function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean }) {
+export function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: () => ReturnType<BtwOwner['snapshot']>; active: boolean; topInset?: number }) {
   const { owner, state } = props, glassReady = signal(false), turns = computed(() => state().turns);
   const pending = () => state().turns.some(t => t.status === 'pending'), latest = () => state().turns.at(-1);
   const bound = <TArgs extends unknown[]>(fn: (action: ReturnType<BtwOwner['capture']>, ...args: TArgs) => void) => { state(); const a = owner.capture(); return (...args: TArgs) => { if (props.active) fn(a, ...args); }; };
   let scroll: ScrollRef | undefined, following = true;
   return <View class="flex-1">
-    <Scroll testID="chat-btw-history" class="flex-1" contentClass="grow px-4" contentStyle={{ paddingTop: androidNavigationHeaderTopInset() + 12, paddingBottom: 12 }} keyboardShouldPersistTaps="handled" ref={v => { scroll = v; }} onScroll={e => { following = e.contentSize.height - e.size.height - e.offset.y < 48; }}>
+    <Scroll testID="chat-btw-history" class="flex-1" contentClass="grow px-4" contentStyle={{ paddingTop: (props.topInset ?? androidNavigationHeaderTopInset()) + 12, paddingBottom: 12 }} keyboardShouldPersistTaps="handled" ref={v => { scroll = v; }} onScroll={e => { following = e.contentSize.height - e.size.height - e.offset.y < 48; }}>
       <View class="gap-5" style={{ flexGrow: turns().length ? 0 : 1 }} onLayout={() => { if (following) scroll?.scrollToEnd({ animated: false }); }}>
         <If when={!turns().length}><NativeBtwEmpty /></If>
         <Each of={turns()} key={t => t.id}>{turn => <NativeBtwTurn turn={turn()} id={`btw:${owner.diagnosticID}:${turn().id}`} active={props.active} speech={props.speech} onOpenLink={props.onOpenLink} target={props.target} retry={turn().id === latest()?.id && !pending() ? bound(a => owner.retry(a)) : undefined} />}</Each>

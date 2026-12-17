@@ -53,6 +53,8 @@ export function ProjectsTaskCard(props: {
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
   onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
   dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragMoved?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
+  /** Compact PC-sidebar card presentation used inside the wide left sidebar. */
+  sidebar?: boolean;
 }) {
   const [st, setSt] = createStore({ offset: 0, dragging: false, width: 0 });
   const actions = () => props.actions ?? noActions, railWidth = () => actions().length * railActionWidth, full = () => actions().find(a => a.fullSwipe && !a.disabled);
@@ -116,7 +118,8 @@ export function ProjectsTaskCard(props: {
   });
   const openMenu = () => { if (props.current) { close(); props.onReveal?.(null); props.onMenu?.(); } };
   const waiting = () => props.indicator === 'question' || props.indicator === 'permission', muted = () => String(token('muted-foreground'));
-  return <View {...pan?.panHandlers} panActivation={!pan || !props.current || props.dragActive?.() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class="relative flex-col overflow-hidden" testID={`projects-task-row-${props.id}`}
+  const compact = () => props.sidebar === true;
+  return <View {...pan?.panHandlers} panActivation={!pan || !props.current || props.dragActive?.() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class={`relative flex-col overflow-hidden ${compact() ? 'rounded-lg' : ''}`} style={compact() ? { marginVertical: 2 } : undefined} testID={`projects-task-row-${props.id}`}
     onTouchStart={e => { fingerX = e.pageX; suppress = false; if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null); }}
     onTouchCancel={() => { if (!claimed && st.offset() !== 0) { close(); props.onReveal?.(null); } }}
     onLayout={pan ? e => setSt('width', e.bounds.size.width) : undefined}>
@@ -131,41 +134,46 @@ export function ProjectsTaskCard(props: {
       }}</Each>
     </View></If>
     <View class={`relative flex-col ${st.offset() < 0 ? 'bg-background' : ''}`} style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
-      <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
-        accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
+      <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${compact() ? 'rounded-lg' : ''} ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
+        accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: compact() ? 8 : bodyInset, paddingRight: compact() ? 8 : inset, paddingVertical: compact() ? 8 : 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
         onLongPress={props.onMenu ? () => { if (props.dragMoved?.()) return; props.cancelDrag?.(); if (!suppress) { suppress = true; openMenu(); } } : undefined}
         onPress={() => { if (props.consumeDragClick?.()) return; if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
-        <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
-          <View class="absolute inset-0 rounded-full border" style={{ backgroundColor: `color-mix(in srgb, ${token('muted')} 45%, transparent)`, borderColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
-          <NativeProjectIcon project={props.projectMark} size={22} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
-        </View>
-        <View class="flex-row items-center" style={{ height: 16, paddingRight: props.onMenu ? actionSize : 0, gap: 6 }}>
-          <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 8, height: 8, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
-          <Text class="flex-1 text-muted-foreground" style={{ fontSize: 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
+        <If when={!compact()}>
+          <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
+            <View class="absolute inset-0 rounded-full border" style={{ backgroundColor: `color-mix(in srgb, ${token('muted')} 45%, transparent)`, borderColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
+            <NativeProjectIcon project={props.projectMark} size={22} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={22} color={taskProjectIconColor(props.projectColor)} />} />
+          </View>
+        </If>
+        <View class="flex-row items-center" style={{ height: 16, paddingRight: props.onMenu ? (compact() ? 24 : actionSize) : 0, gap: 5 }}>
+          <If when={compact()}><View class="shrink-0"><NativeProjectIcon project={props.projectMark} size={13} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={13} color={taskProjectIconColor(props.projectColor)} />} /></View></If>
+          <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 7, height: 7, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
+          <Text class="flex-1 text-muted-foreground" style={{ fontSize: compact() ? 11 : 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>
           <If when={waiting()} else={<If when={props.indicator === 'running'} else={<Text class="text-muted-foreground" style={meta}>{props.activity}</Text>}><TaskRunningStatus startedAt={props.startedAt} observedRunningAt={props.observedRunningAt} active={props.current} /></If>}>
             <View class="flex-row items-center gap-1" style={{ maxWidth: '55%' }}><Icon name={props.indicator === 'question' ? 'question' : 'shield'} size={12} color={projectsStatusColor('warning')} /><Text class="font-medium" style={{ ...meta, color: projectsStatusColor('warning'), flexShrink: 1 }}>{t(props.indicator === 'question' ? 'sessions.sidebar.session.status.questionRequired' : 'sessions.sidebar.session.status.permissionRequired')}</Text></View>
           </If>
         </View>
-        <View style={{ marginTop: 4 }}>
+        <View style={{ marginTop: compact() ? 3 : 4 }}>
           <NativeShimmerText
             active={props.titleGenerating === true}
             text={props.title}
             class={`text-foreground ${props.unread ? 'font-medium' : 'font-normal'}`}
             shimmerBaseColor={muted()}
             highlightColor={String(token('foreground'))}
-            style={{ width: '100%', fontSize: 14, lineHeight: 20, letterSpacing: -.14, numberOfLines: 2, color: token('foreground') }}
+            style={{ width: '100%', fontSize: compact() ? 13 : 14, lineHeight: compact() ? 18 : 20, letterSpacing: -.14, numberOfLines: 2, color: token('foreground') }}
             current={() => props.current}
           />
         </View>
-        <View class="flex-row items-center" style={{ marginTop: 6, height: 14, gap: 4 }}>
-          <If when={props.branch || props.branchState === 'loading'} else={<If when={props.pathLabel} else={<View class="flex-1" />}><Icon name="folder-open" size={12} color={muted()} /><Text testID={`projects-task-path-${props.id}`} class="flex-1 text-muted-foreground" style={meta}>{props.pathLabel}</Text></If>}>
-            <Icon name="git-branch" size={12} color={muted()} /><Text testID={`projects-task-branch-${props.id}`} class="flex-1 text-muted-foreground" style={{ ...meta, opacity: props.branch ? 1 : .6 }}>{props.branch}</Text>
-          </If>
-          <If when={props.pinned}><View class="items-center justify-center" style={{ width: actionSize, marginRight: -inset }} accessibilityLabel={t('sessions.sidebar.session.actions.pinned')}><Icon name="pushpin-2-fill" size={12} color={muted()} /></View></If>
-        </View>
+        <If when={!compact() || !!(props.branch || props.branchState === 'loading' || props.pathLabel || props.pinned)}>
+          <View class="flex-row items-center" style={{ marginTop: compact() ? 4 : 6, height: 14, gap: 4 }}>
+            <If when={props.branch || props.branchState === 'loading'} else={<If when={props.pathLabel} else={<View class="flex-1" />}><Icon name="folder-open" size={11} color={muted()} /><Text testID={`projects-task-path-${props.id}`} class="flex-1 text-muted-foreground" style={meta}>{props.pathLabel}</Text></If>}>
+              <Icon name="git-branch" size={11} color={muted()} /><Text testID={`projects-task-branch-${props.id}`} class="flex-1 text-muted-foreground" style={{ ...meta, opacity: props.branch ? 1 : .6 }}>{props.branch}</Text>
+            </If>
+            <If when={props.pinned}><View class="items-center justify-center" style={{ width: compact() ? 18 : actionSize, marginRight: compact() ? 0 : -inset }} accessibilityLabel={t('sessions.sidebar.session.actions.pinned')}><Icon name="pushpin-2-fill" size={11} color={muted()} /></View></If>
+          </View>
+        </If>
       </View>
-      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: 4, width: actionSize, height: actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={14} color={muted()} /></Button></If>
-      <View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} />
+      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={13} color={muted()} /></Button></If>
+      <If when={!compact()}><View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} /></If>
     </View>
   </View>;
 }

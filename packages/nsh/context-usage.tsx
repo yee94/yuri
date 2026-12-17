@@ -1,5 +1,7 @@
-import { cleanup, computed, effect, lifecycle, List, Text, untracked, View, Clipboard } from 'nsh';
+import { cleanup, computed, effect, lifecycle, List, platform, safeArea, Text, untracked, View, Clipboard } from 'nsh';
 import { Button, Editor } from 'nsh/base';
+import { detailHeaderHeight } from './detail-chat-column';
+import { DetailPaneHeader, DetailPanePage } from './detail-pane-page';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
@@ -23,15 +25,24 @@ export interface NativeContextUsageProps {
   active: boolean; current: () => boolean; showAssistantTps: boolean; timeFormat: DisplayTimePreference; locale: string;
   /** Current Host chart colors: actual primary.base/status.warning, not NSH's neutral action primary. */
   palette: ContextUsagePalette; onRetry: () => void;
+  /** When mounted inside the wide right side pane, renders an in-page header with a close button instead of a system NavPage. */
+  onCloseEmbedded?: () => void;
 }
 const cell = 'rounded-lg bg-card/70 px-3 py-2.5', small = 'text-xs text-muted-foreground';
 
 /** Full context overview, distinct from the header metadata/quota popup. */
 export function NativeContextUsagePage(props: NativeContextUsageProps) {
+  const body = () => <If when={!!props.scope} else={<View class="flex-1 items-center justify-center p-6"><Text class={small}>{t('contextSidebar.empty.openSession')}</Text></View>}>
+    <Each of={props.scope ? [props.scope] : []} key={s => contextUsageScopeKey(s)}>{scope => <ContextUsageContent {...props} scope={scope()} />}</Each>
+  </If>;
+  if (props.onCloseEmbedded) {
+    return <DetailPanePage class="flex-1 bg-background">
+      <DetailPaneHeader title={t('commandPalette.item.showContextUsage')} onClose={props.onCloseEmbedded} />
+      {body()}
+    </DetailPanePage>;
+  }
   return <NavPage title={t('commandPalette.item.showContextUsage')} headerBackTitle="" overlayContent hidesBottomBarWhenPushed class="flex-1 bg-background">
-    <If when={!!props.scope} else={<View class="flex-1 items-center justify-center p-6"><Text class={small}>{t('contextSidebar.empty.openSession')}</Text></View>}>
-      <Each of={props.scope ? [props.scope] : []} key={s => contextUsageScopeKey(s)}>{scope => <ContextUsageContent {...props} scope={scope()} />}</Each>
-    </If>
+    {body()}
   </NavPage>;
 }
 
@@ -56,8 +67,9 @@ function ContextUsageContent(props: NativeContextUsageProps & { scope: ContextUs
     untracked(() => { try { if (source.kind === 'snapshot') owner.reset(source.value); else if (source.kind === 'patch') owner.patch(source); else if (source.kind === 'loading') owner.loading(); else owner.failed(source.error); } catch (f) { owner.failed(f); } });
   });
   const state = computed(() => { version(); return owner.state(); }), ids = computed(() => { version(); return owner.order(); });
+  const headerInset = () => props.onCloseEmbedded ? detailHeaderHeight(platform.os, safeArea().top) : androidNavigationHeaderTopInset();
   return <List testID="context-usage-list" class="flex-1 bg-background" contentClass="px-5 pb-6 gap-1" each={ids()} keyExtractor={id => id}
-    header={<View class="pt-6" style={androidNavigationHeaderTopInset() > 0 ? { paddingTop: 24 + androidNavigationHeaderTopInset() } : undefined}>
+    header={<View class="pt-6" style={headerInset() > 0 ? { paddingTop: 24 + headerInset() } : undefined}>
       <If when={state().error}><View class="gap-2 pb-3"><Text class="text-xs text-destructive">{t('contextSidebar.error.load')}</Text><Text testID="context-usage-error" class="text-xs text-destructive">{state().error}</Text><Button testID="context-usage-retry" class="min-h-11 bg-secondary rounded-lg px-3 items-center justify-center" onPress={props.onRetry}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
       <If when={ui.copyError()}><View><Text class="text-xs text-destructive">{t('memoryDebugPanel.streaming.copy.failed')}</Text><Text class="text-xs text-destructive">{ui.copyError()}</Text></View></If>
       <If when={state().resolved}><ContextUsageSummary owner={owner} revision={version()} showAssistantTps={props.showAssistantTps} locale={props.locale} timeFormat={props.timeFormat} palette={props.palette} /></If>

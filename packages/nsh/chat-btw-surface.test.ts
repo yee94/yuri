@@ -73,6 +73,7 @@ function fixture(immediate = false) {
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './navigation-page': { NavPage: 'NavPage' },
+    './wide-layout': { paneSize: () => ({ width: 390, height: 844 }) },
     '../ui/src/components/chat/message/turnDurationFormat': { formatTurnDuration },
   };
   function evaluate(filename: string): Props {

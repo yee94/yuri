@@ -1,9 +1,11 @@
-import { effect, List, signal, Text, untracked, View } from 'nsh';
+import { cleanup, effect, List, platform, safeArea, signal, Text, untracked, View } from 'nsh';
 import { Button } from 'nsh/base';
-import { appClass, nav, openChat, pageScope, replaceCollectionDirectory, retentionController, settingsCallbacks, type Route } from './app-navigation';
+import { appClass, btwRoutes, nav, openChat, pageScope, replaceCollectionDirectory, retentionController, settingsCallbacks, type Route } from './app-navigation';
 import { AssistantContactCard, type createContactCardBranches } from './assistants-contact-card';
-import { NativeBtwPage } from './chat-btw';
+import { NativeBtwContent, NativeBtwPage } from './chat-btw';
 import { NativeConnectionEditor } from './connection-editor';
+import { detailHeaderHeight } from './detail-chat-column';
+import { DetailPaneHeader, DetailPanePage } from './detail-pane-page';
 import { t } from './i18n';
 import { createScopeLane } from './kit/scope';
 import { list, nameOf, record, text, type Row } from './model';
@@ -15,6 +17,7 @@ import { SettingsPage } from './settings';
 import { SettingsQuotaCredentialsPage } from './settings-quota-credentials';
 import { bindGlobalSpeechSurface } from './global-speech';
 import { app, refresh, reportOwnedError, run } from './state';
+import { inSidePane } from './wide-layout';
 
 export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; active: boolean }) {
   const current = () => props.active && props.route.active();
@@ -26,7 +29,17 @@ export function BtwRoutePage(props: { route: Extract<Route, { kind: 'btw' }>; ac
     subtitle: () => 'Yuri',
     onError: key => reportOwnedError(undefined, { current, scope: props.route.operation()?.scope ?? null }, key),
   });
-  return <NativeBtwPage owner={props.route.owner} state={props.route.state} target={props.route.target} speech={speech} model={props.route.model()} onOpenLink={props.route.onOpenLink} active={current()} />;
+  const keepOpenOnUnmount = () => btwRoutes().includes(props.route);
+  if (inSidePane()) {
+    const closeTicket = props.route.owner.capturePresentation();
+    const dismiss = () => { props.route.owner.closePresentation(closeTicket); };
+    cleanup(() => { if (!keepOpenOnUnmount()) dismiss(); });
+    return <DetailPanePage testID="chat-btw-page" class="flex-1 bg-background">
+      <DetailPaneHeader title={t('chat.btw.title')} onClose={dismiss} />
+      <NativeBtwContent owner={props.route.owner} state={props.route.state} target={props.route.target} speech={speech} model={props.route.model()} onOpenLink={props.route.onOpenLink} active={current()} topInset={detailHeaderHeight(platform.os, safeArea().top)} />
+    </DetailPanePage>;
+  }
+  return <NativeBtwPage owner={props.route.owner} state={props.route.state} target={props.route.target} speech={speech} model={props.route.model()} onOpenLink={props.route.onOpenLink} active={current()} keepOpenOnUnmount={keepOpenOnUnmount} />;
 }
 
 export function ResourceCard(props: { card: Row; contact?: boolean; branches?: ReturnType<typeof createContactCardBranches>; operation?: () => PageOperation | null }) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWideLayout, wideSheetFrame, wideSidebarWidth } from './wide-layout';
+import { resolveWideLayout, wideSheetFrame, wideSidebarWidth, wideSidePaneWidth } from './wide-layout';
 
 describe('resolveWideLayout', () => {
   it('enters the two-pane layout on an unfolded foldable in both orientations', () => {
@@ -28,15 +28,14 @@ describe('resolveWideLayout', () => {
 });
 
 describe('wideSidebarWidth', () => {
-  it('sizes the list column proportionally within its bounds', () => {
-    expect(wideSidebarWidth(673)).toBe(320);
-    expect(wideSidebarWidth(900)).toBe(396);
-    expect(wideSidebarWidth(1366)).toBe(400);
-  });
-  it('gives an unfolded foldable a phone-wide list so the tab header title is not truncated', () => {
-    // Pixel 9 Pro Fold inner display: 2076 px at 390 dpi ≈ 852 pt. The header title plus three actions needs ~375 pt.
-    expect(wideSidebarWidth(852)).toBeGreaterThanOrEqual(375);
-    expect(852 - wideSidebarWidth(852)).toBeGreaterThanOrEqual(440);
+  it('keeps the left PC-style sidebar the narrowest column across foldables and tablets', () => {
+    expect(wideSidebarWidth(673)).toBe(252);
+    expect(wideSidebarWidth(744)).toBe(252);
+    expect(wideSidebarWidth(834)).toBe(252);
+    expect(wideSidebarWidth(852)).toBe(252);
+    expect(wideSidebarWidth(1000)).toBe(280);
+    expect(wideSidebarWidth(1194)).toBe(296);
+    expect(wideSidebarWidth(1366)).toBe(296);
   });
 });
 
@@ -47,5 +46,24 @@ describe('wideSheetFrame', () => {
 
   it('keeps a gutter on each side when the window is only slightly wider than a phone', () => {
     expect(wideSheetFrame(640)).toEqual({ width: 576, sideMargin: 32 });
+  });
+});
+
+describe('wideSidePaneWidth', () => {
+  it('keeps a strict visual hierarchy: main workspace > right side pane > left sidebar (never a 50/50 split)', () => {
+    for (const width of [673, 744, 834, 852, 1024, 1194, 1366]) {
+      const left = wideSidebarWidth(width);
+      const right = wideSidePaneWidth(width);
+      const mainWithLeft = width - left - 1;
+      const mainWithRight = width - right - 1;
+      expect(right).toBeGreaterThan(left);
+      expect(mainWithLeft).toBeGreaterThan(left * 1.5);
+      expect(mainWithRight).toBeGreaterThan(right * 1.25);
+    }
+    expect(wideSidePaneWidth(673)).toBe(288);
+    expect(wideSidePaneWidth(834)).toBe(309);
+    expect(wideSidePaneWidth(852)).toBe(315);
+    expect(wideSidePaneWidth(1194)).toBe(420);
+    expect(wideSidePaneWidth(1366)).toBe(420);
   });
 });

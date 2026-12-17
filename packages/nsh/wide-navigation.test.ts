@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createWideNavigation, type WideNavigationStack } from './wide-navigation';
 
-type R = { kind: 'root' } | { kind: 'chat'; id: string } | { kind: 'new-session' } | { kind: 'files'; path: string } | { kind: 'search' };
+type R = { kind: 'root' } | { kind: 'chat'; id: string } | { kind: 'new-session' } | { kind: 'btw'; id: string } | { kind: 'context-usage'; id: string } | { kind: 'files'; path: string } | { kind: 'search' };
 
 function stack(initial: R[]): WideNavigationStack<R> & { writes: number } {
   let routes: readonly R[] = initial;
@@ -150,5 +150,145 @@ describe('migrate', () => {
     const before = { main: main.writes, detail: detail.writes };
     navigation.migrate();
     expect({ main: main.writes, detail: detail.writes }).toEqual(before);
+  });
+});
+
+describe('right side pane (sidechat / subagent)', () => {
+  function setupWithSide(options: { wide: boolean; main?: R[]; detail?: R[]; side?: R[] }) {
+    const main = stack(options.main ?? [{ kind: 'root' }]), detail = stack(options.detail ?? []), side = stack(options.side ?? []);
+    const root = main.routes()[0];
+    let wide = options.wide;
+    const navigation = createWideNavigation<R>({
+      main, detail, side, wide: () => wide,
+      isDetailRoute: route => route.kind === 'chat' || route.kind === 'new-session',
+      isSideRoute: route => route.kind === 'btw' || route.kind === 'context-usage',
+    });
+    return { root, main, detail, side, navigation, setWide: (value: boolean) => { wide = value; } };
+  }
+
+  it('opens sidechat or subagent in the side pane while keeping the main chat in detail, and keeps both on top', () => {
+    const mainChat: R = { kind: 'chat', id: 'main' }, btw: R = { kind: 'btw', id: '1' }, sub: R = { kind: 'chat', id: 'sub' };
+    const { root, main, detail, side, navigation } = setupWithSide({ wide: true, detail: [mainChat] });
+    navigation.showSide(btw);
+    expect(side.routes()).toEqual([btw]);
+    expect(detail.routes()).toEqual([mainChat]);
+    expect(navigation.routeOnTop(mainChat)).toBe(true);
+    expect(navigation.routeOnTop(btw)).toBe(true);
+    expect(navigation.routeOnTop(root)).toBe(false);
+    expect(navigation.topRoute()).toBe(btw);
+
+    // Opening a subagent from main chat replaces the side pane cleanly.
+    navigation.showSide(sub);
+    expect(side.routes()).toEqual([sub]);
+    expect(navigation.routeOnTop(mainChat)).toBe(true);
+    expect(navigation.routeOnTop(sub)).toBe(true);
+
+    // Nested subagent stacks inside the side pane; popSide goes back, then closes the side pane.
+    const grand: R = { kind: 'chat', id: 'grand' };
+    navigation.pushSide(grand);
+    expect(side.routes()).toEqual([sub, grand]);
+    expect(navigation.routeOnTop(grand)).toBe(true);
+    expect(navigation.routeOnTop(sub)).toBe(false);
+    expect(navigation.routeOnTop(mainChat)).toBe(true);
+    navigation.popSide();
+    expect(side.routes()).toEqual([sub]);
+    navigation.popSide();
+    expect(side.routes()).toEqual([]);
+    expect(navigation.routeOnTop(root)).toBe(true);
+    expect(navigation.routeOnTop(mainChat)).toBe(true);
+    expect(navigation.topRoute()).toBe(mainChat);
+
+    // Covering main page suspends both panes.
+    const files: R = { kind: 'files', path: '/a' };
+    navigation.showSide(sub);
+    main.setRoutes([root, files]);
+    expect(navigation.routeOnTop(mainChat)).toBe(false);
+    expect(navigation.routeOnTop(sub)).toBe(false);
+    expect(navigation.routeOnTop(files)).toBe(true);
+    expect(navigation.topRoute()).toBe(files);
+  });
+
+  it('closes the side pane when switching the main conversation via showDetail or closeSide', () => {
+    const a: R = { kind: 'chat', id: 'a' }, b: R = { kind: 'chat', id: 'b' }, sub: R = { kind: 'chat', id: 'sub' };
+    const { detail, side, navigation } = setupWithSide({ wide: true, detail: [a], side: [sub] });
+    navigation.showDetail(b);
+    expect(detail.routes()).toEqual([b]);
+    expect(side.routes()).toEqual([]);
+    navigation.showSide(sub);
+    navigation.closeSide();
+    expect(side.routes()).toEqual([]);
+  });
+
+  it('falls back to pushing onto the main stack on phones', () => {
+    const mainChat: R = { kind: 'chat', id: 'main' }, btw: R = { kind: 'btw', id: '1' };
+    const { root, main, side, navigation } = setupWithSide({ wide: false, main: [{ kind: 'root' }, mainChat] });
+    navigation.showSide(btw);
+    expect(main.routes()).toEqual([root, mainChat, btw]);
+    expect(side.routes()).toEqual([]);
+    const btw2: R = { kind: 'btw', id: '2' };
+    navigation.replaceRoute(btw, btw2);
+    expect(main.routes()).toEqual([root, mainChat, btw2]);
+    navigation.removeRoute(btw2);
+    expect(main.routes()).toEqual([root, mainChat]);
+  });
+
+  it('replaces and removes routes inside the side pane when wide', () => {
+    const mainChat: R = { kind: 'chat', id: 'main' }, btw1: R = { kind: 'btw', id: '1' }, btw2: R = { kind: 'btw', id: '2' };
+    const { side, navigation } = setupWithSide({ wide: true, detail: [mainChat] });
+    navigation.showSide(btw1);
+    navigation.replaceRoute(btw1, btw2);
+    expect(side.routes()).toEqual([btw2]);
+    navigation.removeRoute(btw2);
+    expect(side.routes()).toEqual([]);
+  });
+
+  it('migrates sidechat and subagents cleanly across fold and unfold', () => {
+    const root: R = { kind: 'root' }, mainChat: R = { kind: 'chat', id: 'main' }, btw: R = { kind: 'btw', id: '1' }, files: R = { kind: 'files', path: '/a' };
+    const { main, detail, side, navigation, setWide } = setupWithSide({ wide: false, main: [root, mainChat, btw, files] });
+    setWide(true);
+    navigation.migrate();
+    expect(detail.routes()).toEqual([mainChat]);
+    expect(side.routes()).toEqual([btw]);
+    expect(main.routes()).toEqual([root, files]);
+
+    // Fold back restores the phone stack order.
+    setWide(false);
+    navigation.migrate();
+    expect(main.routes()).toEqual([root, mainChat, btw, files]);
+    expect(detail.routes()).toEqual([]);
+    expect(side.routes()).toEqual([]);
+
+    // Unfold with a parent chat + child subagent places parent in detail and child in side.
+    const sub: R = { kind: 'chat', id: 'sub' };
+    main.setRoutes([root, mainChat, sub]);
+    setWide(true);
+    navigation.migrate();
+    expect(detail.routes()).toEqual([mainChat]);
+    expect(side.routes()).toEqual([sub]);
+    expect(main.routes()).toEqual([root]);
+  });
+
+  it('drops wide-only detail routes (assistant/scheduled/usage) instead of pushing them onto the phone main stack on fold', () => {
+    type Extended = R | { kind: 'assistant-home' };
+    const main = stack([{ kind: 'root' }]) as unknown as WideNavigationStack<Extended>;
+    const detail = stack([]) as unknown as WideNavigationStack<Extended>;
+    const side = stack([]) as unknown as WideNavigationStack<Extended>;
+    let wide = true;
+    const dropped: Extended[] = [];
+    const navigation = createWideNavigation<Extended>({
+      main, detail, side, wide: () => wide,
+      isDetailRoute: route => route.kind === 'chat' || route.kind === 'new-session',
+      isSideRoute: route => route.kind === 'btw' || route.kind === 'context-usage',
+      isWideOnlyDetailRoute: route => route.kind === 'assistant-home',
+      onDropWideOnlyDetail: route => { dropped.push(route); },
+    });
+    const assistants: Extended = { kind: 'assistant-home' };
+    navigation.showDetail(assistants);
+    expect(detail.routes()).toEqual([assistants]);
+    wide = false;
+    navigation.migrate();
+    expect(detail.routes()).toEqual([]);
+    expect(main.routes()).toEqual([{ kind: 'root' }]);
+    expect(dropped).toEqual([assistants]);
   });
 });

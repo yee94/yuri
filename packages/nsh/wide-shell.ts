@@ -1,6 +1,6 @@
-import { wideSidebarWidth } from './wide-layout';
+import { wideSidebarWidth, wideSidePaneWidth } from './wide-layout';
 
-/** Hairline between the list column and the detail column. */
+/** Hairline between adjacent columns in the wide layout. */
 export const WIDE_DIVIDER_WIDTH = 1;
 
 type PaneBox = { width: number; height: number };
@@ -8,14 +8,34 @@ type ShellTarget = { kind: string; id: string; title?: string; directory: string
 /** The slice of an app route the two-pane shell reads; keeps these decisions free of the navigation module. */
 export type ShellRoute = { kind: string; target?: ShellTarget };
 
+/**
+ * Which columns are visible in the wide layout. At most two columns appear at once:
+ * opening the right side pane closes the left session list, and closing it brings the list back.
+ */
+export function wideColumnsLayout(wide: boolean, options: { hasDetail: boolean; hasSide: boolean; sidebarHidden: boolean }) {
+  if (!wide) return { showLeft: true, showDetail: false, showSide: false };
+  if (!options.hasDetail) return { showLeft: true, showDetail: true, showSide: false };
+  if (options.hasSide) return { showLeft: false, showDetail: true, showSide: true };
+  return { showLeft: !options.sidebarHidden, showDetail: true, showSide: false };
+}
+
 /** Size of the list column: the window on phones, the sidebar-wide strip while wide. */
 export function leftPaneSize(wide: boolean, window: PaneBox): PaneBox {
   return wide ? { width: wideSidebarWidth(window.width), height: window.height } : window;
 }
 
 /** Detail column size before its first layout pass reports the measured one. */
-export function detailPaneFallbackSize(window: PaneBox): PaneBox {
-  return { width: Math.max(0, window.width - wideSidebarWidth(window.width) - WIDE_DIVIDER_WIDTH), height: window.height };
+export function detailPaneFallbackSize(window: PaneBox, columns: { showLeft?: boolean; showSide?: boolean } = {}): PaneBox {
+  const showLeft = columns.showLeft ?? !columns.showSide;
+  const showSide = columns.showSide ?? false;
+  const reserved = (showLeft ? wideSidebarWidth(window.width) + WIDE_DIVIDER_WIDTH : 0)
+    + (showSide ? wideSidePaneWidth(window.width) + WIDE_DIVIDER_WIDTH : 0);
+  return { width: Math.max(0, window.width - reserved), height: window.height };
+}
+
+/** Right side pane size before its first layout pass reports the measured one. */
+export function sidePaneFallbackSize(window: PaneBox): PaneBox {
+  return { width: wideSidePaneWidth(window.width), height: window.height };
 }
 
 /** Absolute frame of the tab bar: full width on phones, the list column's width while wide. */
@@ -53,4 +73,12 @@ export function sessionSelectionKey(target: ShellTarget): string {
 /** Selection key for the page shown in the detail column; drafts and other pages select nothing. */
 export function selectedSessionKey(route: ShellRoute | undefined): string | null {
   return route?.kind === 'chat' && route.target ? sessionSelectionKey(route.target) : null;
+}
+
+/** Maps a wide-only detail route (shown in the main workspace beside the PC sidebar) back to its phone Home tab on fold. */
+export function tabForWideOnlyDetailRoute(route: ShellRoute | undefined): number | null {
+  if (route?.kind === 'assistant-home') return 1;
+  if (route?.kind === 'scheduled-home') return 2;
+  if (route?.kind === 'usage-insights') return 4;
+  return null;
 }

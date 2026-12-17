@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { wideSidebarWidth } from './wide-layout';
+import { wideSidebarWidth, wideSidePaneWidth } from './wide-layout';
 import {
   detailPaneFallbackSize,
   leftPaneSize,
   protectedSessionIDs,
   selectedSessionKey,
   sessionSelectionKey,
+  sidePaneFallbackSize,
   tabBarFrame,
+  tabForWideOnlyDetailRoute,
   usesSystemTabBar,
   viewedLocalSessionID,
   WIDE_DIVIDER_WIDTH,
+  wideColumnsLayout,
   type ShellRoute,
 } from './wide-shell';
 
@@ -30,6 +33,41 @@ describe('pane sizes', () => {
   it('seeds the detail pane with what the sidebar and divider leave over', () => {
     expect(detailPaneFallbackSize(window)).toEqual({ width: 900 - wideSidebarWidth(900) - WIDE_DIVIDER_WIDTH, height: 700 });
     expect(detailPaneFallbackSize({ width: 100, height: 50 }).width).toBe(0);
+    expect(detailPaneFallbackSize(window, { showLeft: false, showSide: true })).toEqual({ width: 900 - wideSidePaneWidth(900) - WIDE_DIVIDER_WIDTH, height: 700 });
+    expect(detailPaneFallbackSize(window, { showLeft: false, showSide: false })).toEqual({ width: 900, height: 700 });
+  });
+
+  it('sizes the right side pane fallback from wideSidePaneWidth', () => {
+    expect(sidePaneFallbackSize(window)).toEqual({ width: wideSidePaneWidth(900), height: 700 });
+  });
+});
+
+describe('wideColumnsLayout', () => {
+  it('stays single-column on phones regardless of side/hidden flags', () => {
+    expect(wideColumnsLayout(false, { hasDetail: true, hasSide: true, sidebarHidden: true })).toEqual({ showLeft: true, showDetail: false, showSide: false });
+  });
+
+  it('always shows the left list when no conversation is open', () => {
+    expect(wideColumnsLayout(true, { hasDetail: false, hasSide: false, sidebarHidden: true })).toEqual({ showLeft: true, showDetail: true, showSide: false });
+  });
+
+  it('hides the left session list whenever the right side pane is open (sidechat / subagent)', () => {
+    expect(wideColumnsLayout(true, { hasDetail: true, hasSide: true, sidebarHidden: false })).toEqual({ showLeft: false, showDetail: true, showSide: true });
+  });
+
+  it('restores the left session list when the right side pane closes, unless the user hid it', () => {
+    expect(wideColumnsLayout(true, { hasDetail: true, hasSide: false, sidebarHidden: false })).toEqual({ showLeft: true, showDetail: true, showSide: false });
+    expect(wideColumnsLayout(true, { hasDetail: true, hasSide: false, sidebarHidden: true })).toEqual({ showLeft: false, showDetail: true, showSide: false });
+  });
+});
+
+describe('wideDetailTabMapping', () => {
+  it('maps non-chat wide detail views back to their phone Home tab on fold', () => {
+    expect(tabForWideOnlyDetailRoute({ kind: 'assistant-home' })).toBe(1);
+    expect(tabForWideOnlyDetailRoute({ kind: 'scheduled-home' })).toBe(2);
+    expect(tabForWideOnlyDetailRoute({ kind: 'usage-insights' })).toBe(4);
+    expect(tabForWideOnlyDetailRoute({ kind: 'chat' })).toBeNull();
+    expect(tabForWideOnlyDetailRoute(undefined)).toBeNull();
   });
 });
 

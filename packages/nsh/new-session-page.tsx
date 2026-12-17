@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NativeInlineVoiceComposer } from './chat-hold-to-talk-view';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
@@ -73,6 +73,8 @@ export interface NativeNewSessionPageProps {
   onSelection?: (directory: string, selection?: { providerID: string; modelID: string; variant?: string }, agent?: string) => void;
   onOpenChat: (target: ChatTarget, handoff: NativeNewSessionPageHandoff, presentation?: NativeFirstSendPresentation) => void;
   onOpenProviders?: (directory: string) => void; page?: typeof NavPage;
+  /** Optional leading action rendered inside DetailPaneHeader when mounted in the wide detail column. */
+  headerLeading?: JSX.Element;
   /** Notification only: native NavStack has already popped. Do not pop again. */
   onBack?: () => void;
 }
@@ -126,7 +128,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   cleanup(() => { void state.ownership()?.disposePage().catch(() => {}); });
 
   return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" headerTransparent headerShadowVisible={false} headerClass="text-foreground tint-foreground" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !state.starterGesture()} onDismiss={() => { setState('starterGesture', false); void state.ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
-    <If when={inDetailPane()}><DetailPaneHeader title={t('mobile.menu.newSession')} /></If>
+    <If when={inDetailPane()}><DetailPaneHeader title={t('mobile.menu.newSession')} leading={props.headerLeading} /></If>
     <NativeToast testID="new-session-branch-complete" message={state.branchNotice()} active={current()} /><NativeToast testID="new-session-open-notice" message={state.notice()} active={current()} />
     <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;

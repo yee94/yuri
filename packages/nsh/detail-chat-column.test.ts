@@ -24,6 +24,10 @@ test('the pane back button only shows for stacked sub-agent conversations', () =
 test('the detail pane leaves the left safe area to the sidebar', () => {
   expect(detailEdgeInsets({ left: 44, right: 12 }, true)).toEqual({ left: 0, right: 12 });
   expect(detailEdgeInsets({ left: 44, right: 12 }, false)).toEqual({ left: 44, right: 12 });
+  // When the left sidebar closes and the right side pane opens, the main pane touches the left edge and leaves the right edge to the side pane.
+  expect(detailEdgeInsets({ left: 44, right: 12 }, true, { hasLeftNeighbor: false, hasRightNeighbor: true })).toEqual({ left: 44, right: 0 });
+  expect(detailEdgeInsets({ left: 44, right: 12 }, true, { hasLeftNeighbor: false, hasRightNeighbor: false })).toEqual({ left: 44, right: 12 });
+  expect(detailEdgeInsets({ left: 44, right: 12 }, true, { hasLeftNeighbor: true, hasRightNeighbor: false })).toEqual({ left: 0, right: 12 });
 });
 
 test('the page-drawn header height matches the system header it replaces', () => {
