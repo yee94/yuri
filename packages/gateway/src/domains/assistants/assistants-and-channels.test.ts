@@ -161,6 +161,17 @@ describe('assistant routes', () => {
     expect(await snapshot()).toMatchObject(Array.from({ length: 4 }, () => ({ pinnedAt: null })));
   });
 
+  it('recreates a missing managed workspace for an assistant without a workspace path (#255)', async () => {
+    const { call, createAssistant } = await boot();
+    const id = await createAssistant();
+    const managed = path.join(dir, 'assistant-workspaces', id);
+    fs.rmSync(managed, { recursive: true, force: true });
+    expect(fs.existsSync(managed)).toBe(false);
+    const snapshot = await call('GET', '/api/yuri/assistants/snapshot');
+    expect(snapshot.body.assistants[0].managedWorkspacePath).toBe(managed);
+    expect(fs.statSync(managed).isDirectory()).toBe(true);
+  });
+
   it('creates, lists, updates with revision checks and deletes assistants', async () => {
     const { call, createAssistant } = await boot();
     const id = await createAssistant();

@@ -412,7 +412,18 @@ export function makeAssistantsService(
     return output(active(id));
   };
 
+  let managedWorkspacesEnsured = false;
+  const ensureManagedWorkspaces = () => {
+    if (managedWorkspacesEnsured) return;
+    managedWorkspacesEnsured = true;
+    const rows = db
+      .prepare('SELECT assistant_id FROM assistant_v2 WHERE tombstone_at IS NULL AND workspace_path IS NULL')
+      .all<{ assistant_id: string }>();
+    for (const row of rows) guard(() => fs.mkdirSync(managedWorkspace(row.assistant_id), { recursive: true }));
+  };
+
   const ensureDefaultAssistant = async () => {
+    ensureManagedWorkspaces();
     // Tombstones count: deleting the last assistant must not recreate it.
     if (db.prepare('SELECT 1 FROM assistant_v2 LIMIT 1').get()) return;
     const model = await ports.defaultModel?.();
