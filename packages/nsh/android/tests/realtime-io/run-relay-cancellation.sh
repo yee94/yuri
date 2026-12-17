@@ -9,7 +9,7 @@ javac --release 17 -sourcepath packages/nsh/android/src -d "$OUT" \
   packages/nsh/android/tests/realtime-io/RelayTunnelResumeTest.java
 
 mkfifo "$OUT/relay-output"
-bun packages/nsh/tests/relay/fixture.mjs > "$OUT/relay-output" &
+bun packages/nsh/tests/relay/fixture.mjs "$OUT/gateway" > "$OUT/relay-output" &
 fixture_pid=$!
 trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" 2>/dev/null || true; rm -rf "$OUT"' EXIT
 read -r -t 5 startup < "$OUT/relay-output"

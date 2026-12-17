@@ -326,7 +326,9 @@ function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: Assi
   router.get(`${channel}/status`, status);
   router.put(channel, route(async (ctx) => privateJson(await channels.save(id(ctx), provider(ctx), await body(ctx)))));
   router.delete(channel, route(async (ctx) => privateJson(await channels.remove(id(ctx), provider(ctx)))));
-  router.post(`${channel}/connect`, route(async (ctx) => privateJson(await channels.connect(id(ctx), provider(ctx)))));
+  const reconnect = route(async (ctx) => privateJson(await channels.connect(id(ctx), provider(ctx))));
+  router.post(`${channel}/connect`, reconnect);
+  router.post(`${channel}/retry`, reconnect);
   router.post(
     `${channel}/disconnect`,
     route(async (ctx) => privateJson(await channels.disconnect(id(ctx), provider(ctx)))),
@@ -342,6 +344,9 @@ function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: Assi
       privateJson(await channels.discover(id(ctx), provider(ctx), await body(ctx), ctx.request.signal)),
     ),
   );
+  router.post(`${channel}/discovery`, route(async (ctx) => privateJson(channels.startDiscovery(id(ctx), provider(ctx), await body(ctx)))));
+  router.get(`${channel}/discovery/:id`, route((ctx) => privateJson(channels.discoveryStatus(id(ctx), provider(ctx), ctx.params.id!))));
+  router.delete(`${channel}/discovery/:id`, route(async (ctx) => privateJson(await channels.cancelDiscovery(id(ctx), provider(ctx), ctx.params.id!))));
   router.post(
     `${channel}/send`,
     route(async (ctx) => {
@@ -363,6 +368,7 @@ function registerChannelRoutes(router: GatewayRouter, { channels, weixin }: Assi
   router.post(wx, login);
   router.delete(wx, route(async (ctx) => privateJson(await weixin.disconnect(id(ctx)))));
   router.post(`${wx}/login`, login);
+  router.delete(`${wx}/login`, route(async (ctx) => privateJson(await weixin.cancelLogin(id(ctx)))));
   router.post(`${wx}/verify`, route(async (ctx) => privateJson(weixin.verify(id(ctx), (await body(ctx)).code))));
   router.post(`${wx}/retry`, route((ctx) => privateJson(weixin.retry(id(ctx)))));
   router.post(`${wx}/transfer`, route(async (ctx) => privateJson(await weixin.transfer(id(ctx), await body(ctx)))));

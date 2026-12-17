@@ -8,9 +8,13 @@ export function createHost() {
   const task = { id: 'daily', name: 'Linked native schedule', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { prompt: 'Fixture linked schedule prompt', providerID: 'fixture', modelID: 'native-model' }, state: {} };
   let snapshotAttempts = 0, channelAttempts = 0, clearAttempts = 0, requests = 0, transfers = 0, channelWrites = 0, auditReads = 0, contactReads = 0;
   let resetScenario = 'ack', contactGeneration = 1, contactRevision = 3;
+  let weixin = { status: 'disconnected' };
   let channel = { provider: 'feishu', status: 'disconnected', configured: false, hasSecret: false, clientID: '', ownerID: '', error: null, transferSources: [{ assistantID: 'other', name: 'Previous bot', revision: 'r1', clientID: 'imported-client' }] };
   return { call(name, input) {
-    if (name === 'connection.list') return scope.connection(input);
+    if (name === 'connection.list') {
+      const snapshot = scope.connection(input);
+      return { ...snapshot, connections: snapshot.connections.map(entry => ({ ...entry, transport: 'relay' })) };
+    }
     if (name === 'settings.fixture.scope') return scope.control(input);
     if (name === 'settings.fixture.scopeAudit') return scope.audit(input);
     if (name !== 'runtime.request') throw new Error('Unexpected native call');
@@ -34,6 +38,19 @@ export function createHost() {
     if (path === '/api/config/catalog/providers' || path === '/api/config/catalog/providers?directory=%2Fworkspace%2Fproject') { route.expect('GET', ['directory']); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: { 'native-model': { id: 'native-model', name: 'Native model' } } }] }); }
     if (path === '/api/config/settings/bootstrap') { route.expect('GET'); return ok({ schemaVersion: 1, defaultModel: 'fixture/native-model', defaultVariant: '' }); }
     if (path === '/api/config') { route.expect('GET'); return ok({ data: [{ type: 'document', info: { model: 'fixture/native-model' } }] }); }
+    if (path === '/api/yuri/assistants/bot%2Fa/weixin') {
+      route.expect('GET');
+      return ok(weixin);
+    }
+    if (path === '/api/yuri/assistants/bot%2Fa/weixin/login' && (method === 'POST' || method === 'DELETE')) {
+      route.expect(method);
+      weixin = method === 'POST' ? { status: 'pairing', qrCode: 'https://example.test/scan' } : { status: 'disconnected' };
+      return ok(weixin);
+    }
+    if (path === '/api/yuri/assistants/bot%2Fa/channels/wecom' || path === '/api/yuri/assistants/bot%2Fa/channels/dingtalk') {
+      route.expect('GET');
+      return ok({ provider: path.split('/').at(-1), status: 'disconnected', configured: false, error: null, transport: 'websocket' });
+    }
     if (path === '/api/yuri/assistants/bot%2Fa/channels/feishu' && method === 'GET') return ++channelAttempts === 1 ? { status: 503, body: { message: 'fixture_channel_offline' } } : ok(channel);
     if (path === '/api/yuri/assistants/bot%2Fa/channels/feishu/transfer') {
       route.expect('POST');

@@ -193,7 +193,7 @@ export function makePersonalWeixinService(options: {
           .filter((row) => assistants.hasAssistant(row.assistant_id))
           .map((row) => ({ assistantID: row.assistant_id, name: assistants.getAssistant(row.assistant_id).name, revision: row.epoch }));
     const available = transferSources.length ? { transferSources } : {};
-    if (login) return { status: login.status, qrCode: login.qrCode, expiresAt: login.expiresAt, error: login.error, ...available };
+    if (login) return { status: login.status === 'pairing' ? 'waiting' : login.status, qrCode: login.qrCode, expiresAt: login.expiresAt, error: login.error, ...available };
     if (!binding) return { status: 'disconnected', error: null, ...available };
     const unknown = db.prepare("SELECT 1 FROM outbox WHERE epoch=? AND state='unknown' LIMIT 1").get(binding.epoch);
     const owns = acquire();
@@ -328,6 +328,13 @@ export function makePersonalWeixinService(options: {
     owned();
     await retire(assistantID);
     unlink(assistantID);
+    return status(assistantID);
+  };
+
+  const cancelLogin = async (assistantID: string) => {
+    assistants.getAssistant(assistantID);
+    owned();
+    if (logins.has(assistantID)) await retire(assistantID);
     return status(assistantID);
   };
 
@@ -588,6 +595,7 @@ export function makePersonalWeixinService(options: {
     enabled: Boolean(db),
     status,
     startLogin,
+    cancelLogin,
     verify,
     retry,
     disconnect,

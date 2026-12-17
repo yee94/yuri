@@ -58,6 +58,31 @@ private actor SSECollector {
         let scenario = CommandLine.arguments[2]
         do {
             switch scenario {
+            case "channels":
+                guard let bot = config["assistantID"] as? String, let token = config["clientToken"] as? String else {
+                    throw CheckFailure.assertion("missing paired fixture")
+                }
+                let base = "/api/yuri/assistants/\(bot)"
+                let denied = try await tunnel.request(path: base + "/weixin", timeout: 5)
+                try check(denied.status == 403, "missing pairing must be rejected")
+                let auth = ["Authorization": "Bearer \(token)", "Accept": "application/json", "Content-Type": "application/json"]
+                let capability = try await tunnel.request(path: "/api/yuri/assistants/capability", headers: auth, timeout: 5)
+                let permissions = try JSONSerialization.jsonObject(with: capability.body) as? [String: Any]
+                try check(permissions?["supported"] as? Bool == true && permissions?["enabled"] as? Bool == true, "mutation admission failed")
+                for provider in ["weixin", "wecom", "feishu", "dingtalk"] {
+                    let path = base + (provider == "weixin" ? "/weixin" : "/channels/\(provider)")
+                    let response = try await tunnel.request(path: path, headers: auth, timeout: 5)
+                    let state = try JSONSerialization.jsonObject(with: response.body) as? [String: Any]
+                    try check(response.status == 200 && response.headers["content-type"]?.hasPrefix("application/json") == true && state?["status"] as? String == "disconnected", "channel failed: \(provider) \(response.status)")
+                    if provider != "weixin" {
+                        try check(state?["provider"] as? String == provider && state?["configured"] as? Bool == false, "invalid channel form")
+                        let rejected = try await tunnel.request(path: path, method: "PUT", headers: auth, body: Data(#"{"clientID":"fixture"}"#.utf8), timeout: 5)
+                        let error = try JSONSerialization.jsonObject(with: rejected.body) as? [String: Any]
+                        try check(rejected.status == 400 && error?["code"] as? String == "owner_required", "save missed the channel validator")
+                    }
+                }
+                let cancel = try await tunnel.request(path: base + "/weixin/login", method: "DELETE", headers: auth, timeout: 5)
+                try check(cancel.status == 200, "login cancellation failed")
             case "multiplex": try await multiplex(tunnel)
             case "sse": try await sse(tunnel)
             case "gzip": try await gzip(tunnel)

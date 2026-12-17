@@ -4,13 +4,14 @@ import { AssistantHome, AssistantDetails } from './assistants';
 import { app, captureHostOperation } from './state';
 import { language } from './i18n';
 import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 import type { Row } from './model';
 
 language.set('en');
 type Route = { kind: 'root' } | { kind: 'detail'; bot: Row };
 function AssistantsTestApp() {
   const boot = settingsEngineFixtureBoot();
-  return <If when={boot.mounted()}><AdmittedAssistants active={boot.active()} /></If>;
+  return <If when={boot.mounted()}><AdmittedAssistants active={boot.active()} /><NativeConfirmDialogHost /></If>;
 }
 function AdmittedAssistants(props: { active: boolean }) {
   app.tab.set(1);

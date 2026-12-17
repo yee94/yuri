@@ -67,6 +67,10 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | `config/` | Settings store, providers/agents/commands/MCP/skills/themes entities |
 | `ops/` | Smart Summary / Small Model service (`small-model.ts`: `/api/small-model*`, `summaryCommitPrompt`/`summarySessionTitlePrompt`, OpenCode default & catalog fallback, custom API & saved-token test/discovery, 64k prompt clamping), 20+ provider quota probes (`quota.ts`, `magpie-quota.ts`), usage analytics, config-sync, host self-update (`host-update.ts`), cloud TTS/STT endpoints (`voice.ts`: extensible direct-stream TTS provider registry via `POST /api/voice/session` — Phase 1 Volcengine 24kHz PCM16LE ticket with fixed `speed: 1`, `playbackRate`, `expiresAt`, and `ttsProviders` descriptor list, silently normalizing legacy persisted `voiceProvider` values to `'volcengine'`; `dictation-ws.ts`: supports binary `"YD"` chunk framing for `pcm` and zero-transcode `opus` passthrough on local desktop connections), and extensible Host ASR plugin loader (`asr-plugins.ts`: discovers `./yuri-asr` plugin exports from `opencode.json(c)` / `YURI_ASR_PLUGINS`, persists redacted per-plugin config under `speech/asr-plugin-configs.json`, exposes `/api/voice/asr-plugins*` & GUI-compatible `POST /api/rpc/yuri.asr/:method`, dispatches `plugin:<pluginId>:<providerId>` over `/api/dictation/ws` and `/api/stt/transcribe`, and emits `yuri:speech-settings-changed` on updates) |
 
+### Assistant message channels
+
+企业微信、飞书和钉钉返回连接状态与配置摘要，凭据由 Gateway 持有。`POST /api/yuri/assistants/:assistantID/channels/:provider/discovery` 创建绑定用户探测，`GET` 和 `DELETE` 在相同路径加 `/:id` 后读取与取消。Gateway 最多等待 90 秒接收一条私聊，只返回发送者 ID。探测临时连接在完成、取消或超时时释放，消息不进入助理会话。旧的 `POST .../discover` 保留单请求行为。微信 `DELETE .../weixin/login` 取消当次扫码，`DELETE .../weixin` 解除现有绑定。
+
 ### Assistant memory and timing
 
 Creating the first assistant in an empty active catalog pins it by default, including the built-in Yuri assistant. Later creations and snapshot reads preserve manual pin and unpin choices.
