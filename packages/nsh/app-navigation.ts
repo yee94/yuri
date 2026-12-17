@@ -114,11 +114,22 @@ export const openChildChat = (target: ChatTarget) => { if (wideLayout()) wideNav
 export const showNewSession = (route: DraftRoute) => wideNavigation.showDetail(route);
 /** A draft opened from Home stacks over it on phones; wide windows show it in the detail pane. */
 export const pushNewSession = (route: DraftRoute) => { if (wideLayout()) showNewSession(route); else nav.push(route); };
+/** Uncovers a mounted conversation in whichever stack holds it; false when it is not mounted anywhere. */
+export function revealChatRoute(route: Route): boolean {
+  const shows = (entry: Route) => displayedRoute(entry) === route;
+  const index = nav.routes().findIndex(shows);
+  if (index >= 0) { while (nav.routes().length - 1 > index) nav.pop(); return true; }
+  const detail = detailNav.routes(), detailIndex = detail.findIndex(shows);
+  if (!wideLayout() || detailIndex < 0) return false;
+  nav.popToRoot();
+  if (detailIndex < detail.length - 1) detailNav.setRoutes(detail.slice(0, detailIndex + 1));
+  return true;
+}
 
 export function openResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
-  const source = displayedRoute(nav.routes().at(-1));
+  const source = topDisplayedRoute();
   const sessionId = source?.kind === 'chat' && source.target.kind === 'session' && resourcePath(source.target.directory) === root ? source.target.id
     : (source?.kind === 'resource-preview' || source?.kind === 'files') && resourcePath(source.directory) === root ? source.sessionId : undefined;
   const target = remote ?? (source?.kind === 'chat' ? source.target.remote : source?.kind === 'files' || source?.kind === 'resource-preview' ? source.remote : undefined);
@@ -128,7 +139,7 @@ export function openResourceFile(path: string, directory: string, targetLine?: n
 export function openAppResourceFile(path: string, directory: string, targetLine?: number, remote?: RemoteRuntimeTarget) {
   const root = resourcePath(directory), absolute = resourcePath(path.startsWith('/') ? path : root + '/' + path);
   if (!resourceWithin(absolute, root)) throw new Error(t('mobile.files.error.readUnavailable'));
-  const source = displayedRoute(nav.routes().at(-1)), scope = app.runtimeScope(), top = nav.routes().at(-1);
+  const source = topDisplayedRoute(), scope = app.runtimeScope(), top = wideNavigation.topRoute();
   const target = remote ?? (source?.kind === 'chat' ? source.target.remote : source?.kind === 'files' || source?.kind === 'resource-preview' ? source.remote : undefined);
   if (directResourcePreviewKind(absolute) && scope && !appDirectResource()) { appDirectResource.set({ directory: root, path: absolute, remote: target, expectedHost: scope, route: top && top.kind !== 'root' ? top : undefined }); return; }
   openResourceFile(path, directory, targetLine, remote);
@@ -141,7 +152,7 @@ export function replaceCollectionDirectory(directory: string | undefined, route:
 
 export const settingsCallbacks: SettingsCallbacks = {
   onOpen: route => {
-    const source = displayedRoute(nav.routes().at(-1)), directory = route.directory ?? routeDirectory(source);
+    const source = topDisplayedRoute(), directory = route.directory ?? routeDirectory(source);
     const tourOwner = source?.kind === 'setup-tour' || source?.kind === 'setup-tour-detail' ? source.owner : source?.kind === 'settings' ? source.tourOwner : undefined;
     nav.push({ kind: 'settings', route: { ...route, ...(directory ? { directory } : {}) }, ...(tourOwner ? { tourOwner } : {}) });
   },

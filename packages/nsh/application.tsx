@@ -396,7 +396,8 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(() => { projectChangesSource.set(null); appDirectResource.set(null); });
   effect(() => { epoch(); lifecycle(); projectChangesSource.set(null); });
   let previous: string | undefined;
-  effect(() => { const selected = app.connection()?.id; if (previous && selected !== previous) untracked(() => resourceConnectionClear.clear()); previous = selected; });
+  // Conversations in the wide detail pane belong to the previous Host as much as pages on the main stack do.
+  effect(() => { const selected = app.connection()?.id; if (previous && selected !== previous) untracked(() => { resourceConnectionClear.clear(); if (detailNav.routes().length) detailNav.setRoutes([]); }); previous = selected; });
 
   /** Phones replace the project-directory page in place; wide windows open the draft in the detail pane. */
   const replaceWithNewSession = (route: Extract<Route, { kind: 'new-session' }>) => { if (wideLayout()) showNewSession(route); else nav.replace(route); };

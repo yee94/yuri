@@ -3,7 +3,7 @@ import { computed, context, windowSize, type JSX, type Size } from 'nsh';
 /** A window enters the two-pane layout at this size and leaves it below the exit size. */
 export const WIDE_LAYOUT_ENTER = Object.freeze({ width: 600, height: 600 });
 export const WIDE_LAYOUT_EXIT = Object.freeze({ width: 580, height: 580 });
-const SIDEBAR = Object.freeze({ fraction: 0.36, min: 300, max: 380 });
+const SIDEBAR = Object.freeze({ fraction: 0.44, min: 320, max: 400 });
 export const WIDE_SHEET_MAX_WIDTH = 600;
 const WIDE_SHEET_MIN_GUTTER = 32;
 

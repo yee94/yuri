@@ -29,9 +29,14 @@ describe('resolveWideLayout', () => {
 
 describe('wideSidebarWidth', () => {
   it('sizes the list column proportionally within its bounds', () => {
-    expect(wideSidebarWidth(673)).toBe(300);
-    expect(wideSidebarWidth(900)).toBe(324);
-    expect(wideSidebarWidth(1366)).toBe(380);
+    expect(wideSidebarWidth(673)).toBe(320);
+    expect(wideSidebarWidth(900)).toBe(396);
+    expect(wideSidebarWidth(1366)).toBe(400);
+  });
+  it('gives an unfolded foldable a phone-wide list so the tab header title is not truncated', () => {
+    // Pixel 9 Pro Fold inner display: 2076 px at 390 dpi ≈ 852 pt. The header title plus three actions needs ~375 pt.
+    expect(wideSidebarWidth(852)).toBeGreaterThanOrEqual(375);
+    expect(852 - wideSidebarWidth(852)).toBeGreaterThanOrEqual(440);
   });
 });
 

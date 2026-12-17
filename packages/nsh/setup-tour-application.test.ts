@@ -8,6 +8,7 @@ import { createSetupTour, type SetupTourStep } from './setup-tour-core';
 import { createSetupTourProgress } from './setup-tour-progress';
 import { createResourceConnectionClear } from './resource-retirement';
 import { createWideNavigation } from './wide-navigation';
+import { directResourcePreviewKind, resourcePath, resourceWithin } from './resources-model';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 /** Actual application's command/navigation closures, with inert uncalled
@@ -47,6 +48,7 @@ function application() {
   modules['nsh/base'] = { ...modules['nsh/base'], createNavStack: (initial: Route[]) => { if (stacks++) return detachedStack(initial); routes = [...initial]; return nav; } };
   modules['./wide-layout'] = { ...modules['./wide-layout'], wideLayout: () => wide };
   modules['./wide-navigation'] = { createWideNavigation };
+  modules['./resources-model'] = { directResourcePreviewKind, resourcePath, resourceWithin };
   modules['./state'] = { ...modules['./state'], epoch: () => 1, captureHostOperation: () => operation, app: { connection: () => connection, projects: () => [] }, run: async (work: () => Promise<unknown>) => work(), report: unexpected };
   modules['./model'] = { ...modules['./model'], id: () => `synthetic-owner-${++serial}` };
   modules['./i18n'] = { t: (key: string) => key };
@@ -92,6 +94,10 @@ function application() {
     tourOwners: tourInternal.tourOwners,
     tourRootOperation: tourInternal.tourRootOperation,
     settingsCallbacks: appNav.settingsCallbacks as { onOpen: (route: { page: string }) => void },
+    detailNav: appNav.detailNav as { routes: () => Route[]; setRoutes: (value: Route[]) => void },
+    showChat: appNav.showChat as (route: Route) => void,
+    openResourceFile: appNav.openResourceFile as (path: string, directory: string) => void,
+    revealChatRoute: appNav.revealChatRoute as (route: Route) => boolean,
     SettingsOperationPage: workspace.SettingsOperationPage as (props: { route: Route }) => { props: Record<string, unknown> },
   };
   fixture.tourRootOperation.set(operation);
@@ -160,6 +166,33 @@ describe('actual application Tour command and exact navigation closures', () => 
     expect(f.fixture.projectSearchCommands('/actual/worktree').map(command => command.id)).toContain('toggle-sidebar');
     f.setWide(true);
     expect(f.fixture.projectSearchCommands('/actual/worktree').map(command => command.id)).not.toContain('toggle-sidebar');
+  });
+  it('a file opened from a conversation in the wide detail pane keeps that conversation as its source', () => {
+    const f = application(); f.setWide(true);
+    const chat = { kind: 'chat', target: { kind: 'session', id: 'ses_detail', title: 'Detail', directory: '/actual/worktree' } };
+    f.fixture.showChat(chat);
+    expect(f.nav.routes().map(route => route.kind)).toEqual(['root']);
+    f.fixture.openResourceFile('src/a.ts', '/actual/worktree');
+    expect(f.nav.routes().at(-1)).toMatchObject({ kind: 'resource-preview', directory: '/actual/worktree', sessionId: 'ses_detail' });
+  });
+  it('settings opened from a conversation in the wide detail pane inherit its directory', () => {
+    const f = application(); f.setWide(true);
+    f.fixture.showChat({ kind: 'chat', target: { kind: 'session', id: 'ses_detail', title: 'Detail', directory: '/actual/worktree' } });
+    f.fixture.settingsCallbacks.onOpen({ page: 'providers' });
+    expect(f.nav.routes().at(-1)).toMatchObject({ kind: 'settings', route: { page: 'providers', directory: '/actual/worktree' } });
+  });
+  it('revealing a conversation uncovers it in whichever stack holds it', () => {
+    const wide = application(); wide.setWide(true);
+    const parent = { kind: 'chat', target: { kind: 'session', id: 'ses_parent', title: 'P', directory: '/w' } }, child = { kind: 'chat', target: { kind: 'session', id: 'ses_child', title: 'C', directory: '/w' } };
+    wide.fixture.detailNav.setRoutes([parent, child]); wide.nav.push({ kind: 'settings-home' });
+    expect(wide.fixture.revealChatRoute(parent)).toBe(true);
+    expect(wide.nav.routes().map(route => route.kind)).toEqual(['root']);
+    expect(wide.fixture.detailNav.routes()).toEqual([parent]);
+    const phone = application(), chat = { kind: 'chat', target: { kind: 'session', id: 'ses_phone', title: 'P', directory: '/w' } };
+    phone.nav.push(chat); phone.nav.push({ kind: 'settings-home' });
+    expect(phone.fixture.revealChatRoute(chat)).toBe(true);
+    expect(phone.nav.routes().at(-1)).toBe(chat);
+    expect(phone.fixture.revealChatRoute({ kind: 'chat', target: { kind: 'session', id: 'ses_gone', title: 'G', directory: '/w' } })).toBe(false);
   });
   it('closing one Tour removes only its own root/detail/settings identities, retaining unrelated routes', async () => {
     const f = application(); await f.fixture.openSetupTour('/one'); const first = f.nav.routes().at(-1)!.owner!;
