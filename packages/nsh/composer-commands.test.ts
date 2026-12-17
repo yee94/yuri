@@ -3,12 +3,13 @@ import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-co
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { androidChatComposerSurface, compactComposerPressGlowStyle, compactComposerPressStyle, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
-import { androidFlatSurface, androidFloatingSurface } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 
 const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', reduced: false, platform: { os: 'android' } } }));
 const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
 
 vi.mock('nsh', () => ({
+  host: { params: {} },
   colorScheme: () => appearance.scheme,
   nativeComponent: () => () => null,
   platform: appearance.platform,
@@ -64,6 +65,25 @@ test('each surface owns native Liquid Glass with transparent content contract', 
   for (const surface of [nativeComposerSurface, nativeAutocompleteSurface]) {
     expect(surface.glassEffect).toBe('regular'); expect(surface.backgroundColor).toBe('transparent');
   }
+});
+
+test('Android glass requests a single native plate with opaque fallback and leaves project cards opaque', () => {
+  androidGlass.set(true);
+  try {
+    for (const scheme of ['dark', 'light']) {
+      appearance.scheme = scheme;
+      const surface = androidChatComposerSurface();
+      expect(surface).toMatchObject({ glassEffect: 'regular', backgroundColor: '#232323' });
+      expect(androidChatComposerSurface(true).backgroundColor).toBe('transparent');
+      expect(androidChatComposerSurface(true).glassEffect).toBeUndefined();
+      expect(surface.borderColor).not.toBe('transparent');
+      expect(surface.backdropFilter).toBe('none');
+      expect(androidFloatingSurface().glassEffect).toBe('regular');
+      expect(androidFlatSurface().glassEffect).toBe('none');
+      expect(androidFloatingSurface('#dedede').backgroundColor).toBe('#dedede');
+      expect(androidFlatSurface().backgroundColor).toBe('#232323');
+    }
+  } finally { androidGlass.set(false); appearance.scheme = 'dark'; }
 });
 
 test('Android composer stays flat with the mobile Web solid background in both themes', () => {

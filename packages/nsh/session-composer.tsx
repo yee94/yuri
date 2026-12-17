@@ -7,6 +7,7 @@ import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
 import type { NativeComposerDictation } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { AndroidComposerGlass } from './android-composer-glass';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { mobileComposerFrostBorderStyle } from './desktop-theme';
 import { Icon } from './Icon';
@@ -70,7 +71,7 @@ export function MobilePromptHint(props: { compact?: boolean; text: string; onAcc
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
-  inputID: string; attachID: string; active: boolean; chromeActive?: boolean; decorate: boolean; resized?: boolean; value: string;
+  inputID: string; attachID: string; active: boolean; chromeActive?: boolean; decorate: boolean; resized?: boolean; value: string; sharedGlass?: boolean;
   submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
   references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
   suggestion?: string; onAcceptSuggestion?: () => void;
@@ -91,7 +92,7 @@ export function NativeSessionComposer(props: {
   const surfaceStyle = () => {
     const spacing = nativeDensity().chat.composerSurface;
     return {
-      ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
+      ...(platform.os === 'android' ? androidChatComposerSurface(!props.resized) : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
       paddingTop: spacing.paddingTop + (props.hasResizeHandle ? 4 : 0),
       ...(!props.shellMode ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
@@ -121,6 +122,7 @@ export function NativeSessionComposer(props: {
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
     <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={{ ...surfaceStyle(), position: 'relative', overflow: 'hidden' }}>
+      <AndroidComposerGlass visible={props.active && !props.sharedGlass && !props.resized} />
       <DesktopChromeSlot
         slot="composer.backdrop"
         active={() => props.chromeActive ?? props.active}

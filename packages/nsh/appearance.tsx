@@ -138,7 +138,10 @@ export function NativeAppearanceSync() {
   const readers = (request: ReturnType<typeof captureHostRequest>) => ({ readSettings: () => request('/api/config/settings'), readThemes: () => request('/api/config/themes') });
   const createSync = (request: ReturnType<typeof captureHostRequest>) => createNativeAppearanceSync({
     ...readers(request),
-    reset: async scope => (await native<{ revision: number }>('appearance.reset', { hostID: scope?.hostID ?? null })).revision,
+    reset: async scope => {
+      const reply = await native<{ revision: number }>('appearance.reset', { hostID: scope?.hostID ?? null });
+      return reply.revision;
+    },
     apply: (scope, revision, a) => native('appearance.apply', { hostID: scope.hostID, revision, mode: a.mode, cssVars: a.cssVars, fonts: a.fonts }),
     changed: value => {
       let next: AppliedNativeAppearance | null = value ? { ...value, codeFontSize: deviceAppearance()?.codeFontSize ?? null } : null;

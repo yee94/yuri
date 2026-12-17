@@ -1,12 +1,13 @@
-import { cleanup, computed, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { cleanup, computed, effect, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
-import { Button, Menu, MenuItem } from 'nsh/base';
+import { Button, Menu, MenuButton, MenuItem, Popover } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { Icon } from './Icon';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
+import { androidMenuMorph, androidMenuSurface, androidGlass, androidGlassMotion } from './glass-surface';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -46,10 +47,87 @@ export type NativeActionMenuButtonProps = {
   activeStyle?: ViewStyle;
   placement?: 'top' | 'bottom' | 'left' | 'right';
   align?: 'start' | 'center' | 'end';
+  coverOffset?: number;
   onOpenChange?: (open: boolean) => void;
   onSelect: (id: string) => void;
   children?: JSX.Element;
 };
+
+const ACTION_MENU_SYMBOLS: Partial<Record<IconName, string>> = {
+  add: 'plus',
+  archive: 'archivebox',
+  'arrow-down': 'arrow.down',
+  'arrow-up': 'arrow.up',
+  'chat-new': 'plus.bubble',
+  check: 'checkmark',
+  'checkbox-circle': 'checkmark.circle',
+  close: 'xmark.circle',
+  computer: 'desktopcomputer',
+  'delete-bin': 'trash',
+  edit: 'pencil',
+  eye: 'eye',
+  'eye-off': 'eye.slash',
+  'file-copy': 'doc.on.doc',
+  'file-edit': 'square.and.pencil',
+  'file-text': 'doc.text',
+  folder: 'folder',
+  'folder-add': 'folder.badge.plus',
+  'folder-open': 'folder',
+  'git-branch': 'arrow.triangle.branch',
+  history: 'clock',
+  mail: 'envelope.badge',
+  'mail-open': 'envelope.open',
+  'node-tree': 'arrow.triangle.branch',
+  pause: 'pause',
+  play: 'play',
+  pushpin: 'pin',
+  refresh: 'arrow.clockwise',
+  search: 'magnifyingglass',
+  server: 'server.rack',
+  'settings-2': 'gearshape',
+  'settings-3': 'gearshape',
+  'stop-circle': 'stop.circle',
+  time: 'clock',
+  'undo-2': 'arrow.uturn.backward',
+  unpin: 'pin.slash',
+};
+
+type SystemMenuItem = {
+  id: string;
+  label: string;
+  icon?: string;
+  disabled?: boolean;
+  destructive?: boolean;
+  inline?: boolean;
+  items?: SystemMenuItem[];
+};
+
+function toSystemMenuItems(items: readonly NativeActionMenuItem[]): SystemMenuItem[] {
+  const groups = groupActionMenuItems(items);
+  const mapLeaf = (item: NativeActionMenuItem): SystemMenuItem => {
+    const icon = item.icon ? ACTION_MENU_SYMBOLS[item.icon] : undefined;
+    return {
+      id: item.id,
+      label: item.label,
+      ...(icon ? { icon } : {}),
+      ...(item.disabled ? { disabled: true } : {}),
+      ...(item.role === 'destructive' ? { destructive: true } : {}),
+    };
+  };
+  if (groups.length <= 1) return (groups[0] ?? []).map(mapLeaf);
+  return groups.map((group, idx) => ({
+    id: `section-${idx}`,
+    label: '',
+    inline: true,
+    items: group.map(mapLeaf),
+  }));
+}
+
+/** Whether NativeActionMenuButton presents an anchored glass/system menu instead of a bottom half-sheet. */
+export const supportsAnchoredActionMenu = () =>
+  platform.desktop === true
+  || (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0)
+  || (platform.os === 'android' && androidGlass());
 
 type ActionSheetRequest = {
   id: number;
@@ -178,7 +256,7 @@ export function NativeActionSheetHost() {
         </Button>
       </View>
       <Scroll class="flex-1" contentClass="flex-col" contentStyle={{ gap: sectionGap, paddingHorizontal: inset, paddingBottom: inset + safeArea().bottom }}>
-        <Each of={groups()} key={g => g[0]?.id ?? ''}>{group => <View class="flex-col rounded-2xl overflow-hidden bg-muted">
+        <Each of={groups()} key={g => g[0]?.id ?? ''}>{group => <View class="flex-col rounded-2xl overflow-hidden bg-muted" style={platform.os === 'android' && androidGlass() ? androidMenuSurface() : undefined}>
           <Each of={group()} key={i => i.id}>{(item, idx) => {
             const destructive = () => item().role === 'destructive';
             return <Button
@@ -207,7 +285,9 @@ export function NativeActionSheetHost() {
 /**
  * Cross-platform action menu button:
  * - PC Desktop: anchored Liquid Glass `<Menu>` dropdown button (`Menu` + `MenuItem`).
- * - Mobile (iOS / Android): `<Button>` opening the unified `NativeSheet` half-sheet.
+ * - iOS (real runtime): native UIKit `<MenuButton>` (`UIMenu` with Liquid Glass morph on iOS 26+).
+ * - Android (OriginOS / HyperOS native glass): anchored `<Popover>` with L4 glass + `OriginMenuMorph`.
+ * - Fallback (non-glass Android / headless iOS 0.0): `<Button>` opening the unified `NativeSheet` half-sheet.
  */
 export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
   if (platform.desktop === true) {
@@ -282,6 +362,128 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
           )}
         </Each>
       </Menu>
+    );
+  }
+
+  if (platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0) {
+    const isDisabled = () => props.disabled === true || props.items.length === 0;
+    const menuItems = computed(() => toSystemMenuItems(props.items));
+    return (
+      <MenuButton
+        testID={props.testID}
+        class={props.class}
+        style={props.style}
+        disabled={isDisabled()}
+        accessibilityLabel={props.accessibilityLabel}
+        items={menuItems()}
+        onSelect={({ id }) => {
+          const picked = props.items.find(i => i.id === id);
+          if (!props.disabled && picked && !picked.disabled) {
+            try { Haptics.impact('light'); } catch { /* Haptics unavailable in non-mobile/test env. */ }
+            props.onSelect(picked.id);
+          }
+        }}
+      >
+        {props.children}
+      </MenuButton>
+    );
+  }
+
+  if (platform.os === 'android' && androidGlass()) {
+    const open = signal(false);
+    const groups = computed(() => groupActionMenuItems(props.items));
+    const isDisabled = () => props.disabled === true || props.items.length === 0;
+    const nativeMorph = () => androidMenuMorph();
+    const align = () => props.align ?? 'end';
+    const placement = () => props.placement ?? 'bottom';
+    effect(() => { if (isDisabled()) open.set(false); });
+    const origin = () => (placement() === 'top' ? 'bottom ' : 'top ') + (align() === 'start' ? 'left' : 'right') as ViewStyle['transformOrigin'];
+    return (
+      <Popover
+        open={open() && !isDisabled()}
+        placement={placement()}
+        align={align()}
+        offset={props.coverOffset ?? -36}
+        margin={16}
+        popupClass="min-w-48 max-w-64 rounded-[24px] py-1.5"
+        popupStyle={androidMenuSurface(origin(), open())}
+        popupStartingClass={nativeMorph() ? undefined : androidGlassMotion() ? 'opacity-0 scale-75' : undefined}
+        popupEndingClass={androidGlassMotion() ? 'opacity-0 scale-90' : undefined}
+        onOpenChange={e => {
+          const next = e.open && !isDisabled();
+          if (next) {
+            try { Haptics.impact('light'); } catch { /* Haptics unavailable in non-mobile/test env. */ }
+          }
+          open.set(next);
+          props.onOpenChange?.(next);
+        }}
+        trigger={
+          <Button
+            testID={props.testID}
+            class={props.class}
+            style={{
+              ...mobilePressTransition('icon'),
+              ...props.style,
+              ...(!nativeMorph() && open() ? { opacity: 0 } : {}),
+            }}
+            hoverStyle={isDisabled() ? undefined : props.hoverStyle}
+            activeStyle={isDisabled() ? undefined : (props.activeStyle ?? mobilePressActiveStyle('icon'))}
+            disabled={isDisabled()}
+            accessibilityLabel={props.accessibilityLabel}
+          >
+            {props.children}
+          </Button>
+        }
+      >
+        <Scroll role="menu" style={{ height: Math.max(0, Math.min(Math.max(120, windowSize().height * .52), props.items.length * 48 + Math.max(0, groups().length - 1))) }}>
+          <Each of={groups()} key={g => g[0]?.id ?? ''}>
+            {(group, groupIdx) => (
+              <View>
+                <If when={groupIdx() > 0}>
+                  <View
+                    accessible={false}
+                    class="bg-foreground"
+                    style={{ height: 1, opacity: 0.14, pointerEvents: 'none' }}
+                  />
+                </If>
+                <Each of={group()} key={i => i.id}>
+                  {(item, idx) => {
+                    const destructive = () => item().role === 'destructive';
+                    const tone = () => token(destructive() ? 'destructive' : 'foreground');
+                    return (
+                      <Button
+                        testID={props.testID ? `${props.testID}-item-${item().id}` : undefined}
+                        role="menuitem"
+                        disabled={props.disabled || item().disabled === true}
+                        class={`min-h-12 flex-row items-center gap-3 px-4 disabled:opacity-45${idx() === 0 ? '' : ' border-t border-foreground/10'}`}
+                        style={mobilePressTransition('row')}
+                        activeStyle={mobilePressActiveStyle('row')}
+                        onPress={() => {
+                          if (props.disabled || item().disabled) return;
+                          try { Haptics.impact('light'); } catch { /* Haptics unavailable in non-mobile/test env. */ }
+                          open.set(false);
+                          props.onOpenChange?.(false);
+                          props.onSelect(item().id);
+                        }}
+                      >
+                        <If when={!!item().icon}>
+                          <Icon name={item().icon!} size={18} color={tone()} />
+                        </If>
+                        <Text
+                          class={destructive() ? 'flex-1 text-sm text-destructive' : 'flex-1 text-sm text-foreground'}
+                          style={{ numberOfLines: 1 }}
+                        >
+                          {item().label}
+                        </Text>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
+            )}
+          </Each>
+        </Scroll>
+      </Popover>
     );
   }
 

@@ -18,7 +18,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
   vm.runInNewContext(ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
-  }).outputText, { exports, jsx, If: 'If', Each: 'Each', require(id: string) {
+  }).outputText, { exports, jsx, performance, If: 'If', Each: 'Each', require(id: string) {
     if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
     if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
@@ -30,7 +30,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './mobile-press-motion') return pressMotion;
     if (id === './desktop-theme') return { mobileComposerFrostBorderStyle: () => ({}) };
     if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false };
-    if (id === './glass-surface') return { androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
+    if (id === './glass-surface') return { androidGlass: () => false, androidGlassMotion: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
     if (id === './navigation-actions') return { navigationIconActionClass: () => '' };
@@ -55,6 +55,7 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './settings-protocol' || id === './chat-identity' || id === '../ui/src/components/layout/contextPanelSessionExecution' || id === '../ui/src/components/ui/heightSnapPhysics') return {};
     if (id === './chat-haptics') return { chatPressFeedback: () => {} };
     if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
+    if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
     if (id === './composer-surface') return { nativeComposerSurface: { glassEffect: 'regular' } };
     if (id === './kit' || id === './kit/store' || id === './kit/primitives' || id === './kit/scope') {
       const sig = <T>(v: T) => Object.assign(() => v, { set(n: T) { v = n; } });
@@ -108,7 +109,7 @@ it.each([50, 100, 105, 200])('composer chrome %s%% retains its sole measured-hei
   const tree = controls.NativeComposerChrome({ state: { dock: 0 }, expanded: false, bottomPadding: 29, children: 'same-editor', compact: 'compact-controls', onHeight }) as Node;
   const [scrim, shell] = tree.children as [Node, Node];
   const [, slot] = shell.children as [Node, Node];
-  const [editor, compact] = slot.children as [Node, Node];
+  const [, editor, compact] = slot.children as [Node, Node, Node];
   expect(editor.children).toEqual(['same-editor']);
   expect(scrim.props.style).toMatchObject({ top: 0, bottom: 0, pointerEvents: 'none', backgroundImage: 'linear-gradient(to bottom, #ffffff00 0%, #ffffff52 65%, #ffffffe6 100%)' });
   const style = compact.props.style as Record<string, unknown>;
@@ -138,6 +139,33 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   expect((pendingState.props.else as Node).props.disabled).toBe(true);
   expect(send).not.toHaveBeenCalled();
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
+});
+
+it('Android glass tabs track a horizontal drag without navigating until release and cancel cleanly', () => {
+  const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
+  const onChange = vi.fn();
+  const render = (nativeGlass: boolean) => (NativeTabBar({ nativeGlass, selectedIndex: 0, onChange, onHeight: vi.fn(),
+    items: Array.from({ length: 4 }, () => ({ title: 'Tab', icon: 'folder', glyph: 'folder' as const })),
+  }) as Node).children[0] as Node;
+  const track = render(true).props as Record<string, (...args: unknown[]) => unknown>;
+  expect(track.onMoveShouldSetResponderCapture).toBeTypeOf('function');
+  track.onLayout({ bounds: { size: { width: 288 } } });
+  const finger = (x: number) => ({ pageX: x + 20, pageY: 100, touches: [{}] });
+  track.onTouchStartCapture(finger(35));
+  expect(track.onMoveShouldSetResponderCapture(finger(40), { dx: 5, dy: 14, numberActiveTouches: 1 })).toBe(false);
+  track.onTouchStartCapture(finger(35));
+  expect(track.onMoveShouldSetResponderCapture(finger(48), { dx: 13, dy: 0, numberActiveTouches: 1 })).toBe(true);
+  track.onResponderGrant(finger(48));
+  expect(track.onResponderMove).toBeUndefined();
+  expect(onChange).not.toHaveBeenCalled();
+  track.onResponderRelease(finger(185));
+  expect(onChange.mock.calls).toEqual([[2]]);
+  track.onTouchStartCapture(finger(35));
+  track.onResponderGrant(finger(100));
+  track.onResponderTerminate();
+  track.onResponderRelease(finger(240));
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(render(false).props.panActivation).toBeUndefined();
 });
 
 it('renders idle dictation inside NativeComposerSend as a solid foreground disc matching send-disc', () => {
@@ -195,7 +223,7 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     borderRadius: androidFloatingTabBar.height / 2,
     padding: androidFloatingTabBar.padding,
   });
-  const tabs = capsule.children[0] as Node[];
+  const tabs = capsule.children.find(Array.isArray) as Node[];
   for (const tab of tabs) {
     expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));
