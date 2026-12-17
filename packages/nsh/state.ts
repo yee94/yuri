@@ -58,7 +58,7 @@ const contactLanguage = () => {
 };
 import { createErrorFeedback, feedbackDetails, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
+import { compileAssistantSessionReferences, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionActivityAt, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
@@ -1369,7 +1369,7 @@ export function createChat(target: ChatTarget, dependencies: {
   };
   const validatePayloadFiles = (files: Attachment[], compiled?: CompiledSubmission, refs?: ScopedReferenceDocument) => {
     if (isAssistant) {
-      if (refs?.references.length || compiled?.agents?.length || compiled?.skills?.length) throw new Error('Assistant references are not supported by this client');
+      if (refs?.references.some(r => r.kind !== 'session') || compiled?.agents?.length || compiled?.skills?.length) throw new Error('Assistant references are not supported by this client');
       assertContactFiles(files, compiled?.files);
     } else { validateSessionDraftFiles(files); if (compiled?.files) validateSessionDraftFiles(compiled.files); }
   };
@@ -1383,7 +1383,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const setDraftText = (value: string) => current() ? (durable.setDraftText(value), true) : false;
   const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => {
     if (!referenceCurrent()) return false;
-    if (!isSession) throw new Error('Assistant references are not supported by this client');
+    if (!isSession && candidate.kind !== 'session') throw new Error('Assistant references are not supported by this client');
     durable.insertReference(candidate, start, end); return true;
   };
   const setReferenceDocument = (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => {
@@ -2509,7 +2509,8 @@ export function createChat(target: ChatTarget, dependencies: {
           try { options.onPromptPreview(promptPreview(captured, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
         } else if (options.onContactPreview && isAssistant && !captured.uncertain && (newInput || retryPending) && fg()) {
           // Staged contact attachments preview from their device copies; upload continues behind the optimistic bubble.
-          try { options.onContactPreview(captured.id, captured.text, draftAtStart, contactPreviewFiles(captured)); } catch { /* Presentation cannot prevent send preparation. */ }
+          const previewText = captured.compiled?.text ?? (references.references.length > 0 ? compileAssistantSessionReferences(references, durable.scope).text : captured.text);
+          try { options.onContactPreview(captured.id, previewText, draftAtStart, contactPreviewFiles(captured)); } catch { /* Presentation cannot prevent send preparation. */ }
         }
       });
       const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell' && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
@@ -2522,7 +2523,11 @@ export function createChat(target: ChatTarget, dependencies: {
       assertRefScope(references, refCurr);
       if (prepareInput) {
         const input: SendPreparationInput = { text: submission.text, files: submission.files.map(f => ({ ...f })), references, scope: { ...durable.scope }, isCurrentScope: refCurr };
-        const compiled = await (options.prepare ? options.prepare(input) : compileNativePrompt(input, request));
+        const compiled = await (options.prepare
+          ? options.prepare(input)
+          : isAssistant
+            ? Promise.resolve(compileAssistantSessionReferences(references, durable.scope))
+            : compileNativePrompt(input, request));
         if (!curr()) return false;
         if (nativeGoal && !refCurr()) throw new Error('Connection changed');
         assertRefScope(references, refCurr);

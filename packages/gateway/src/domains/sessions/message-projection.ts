@@ -182,8 +182,10 @@ const slimPart = (part: Json, userRow: boolean): Json => {
 
 export const projectSlimRecord = (record: MessageRecord): MessageRecord => {
   const summarized = projectDiffSummary(record);
+  const slimSnap = slimSnapshot(summarized.info?.snapshot);
+  const nextInfo = slimSnap ? { ...summarized.info, snapshot: slimSnap } : summarized.info;
   const userRow = (record.info.clientRole ?? record.info.role) === 'user';
-  return { ...summarized, parts: summarized.parts.map((part) => (isPlainObject(part) ? slimPart(part, userRow) : part)) };
+  return { ...summarized, info: nextInfo, parts: summarized.parts.map((part) => (isPlainObject(part) ? slimPart(part, userRow) : part)) };
 };
 
 export const stripReasoning = (record: MessageRecord): MessageRecord => ({
@@ -197,6 +199,7 @@ export const stripReasoning = (record: MessageRecord): MessageRecord => ({
  * Small tools stay inline so expanding them needs no extra round trip.
  */
 export const RELAY_SLIM_TOOL_THRESHOLD_BYTES = 2048;
+export const RELAY_SLIM_SNAPSHOT_FILES_LIMIT = 50;
 const RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES = 16 * 1024;
 const RELAY_SLIM_INPUT_STRING_LIMIT = 512;
 
@@ -236,6 +239,79 @@ const slimRawDiffSummary = (summary: unknown): Json | undefined => {
   return { ...summary, diffs: slim, diffCount: slim.length, hasDiffs: slim.length > 0 };
 };
 
+const slimSnapshot = (snapshot: unknown): Json | undefined => {
+  if (!isPlainObject(snapshot) || !Array.isArray(snapshot.files)) return undefined;
+  if (snapshot.files.length <= RELAY_SLIM_SNAPSHOT_FILES_LIMIT) return undefined;
+  const fileCount = typeof snapshot.fileCount === 'number' && Number.isFinite(snapshot.fileCount) && snapshot.fileCount > snapshot.files.length
+    ? snapshot.fileCount
+    : snapshot.files.length;
+  return {
+    ...snapshot,
+    files: snapshot.files.slice(0, RELAY_SLIM_SNAPSHOT_FILES_LIMIT),
+    fileCount,
+    filesTruncated: true,
+  };
+};
+
+const inlineDataPayloadBytes = (entry: Json): { bytes: number; hasInlineUrl: boolean; hasInlineUri: boolean; hasInlineData: boolean } => {
+  const url = typeof entry.url === 'string' && entry.url.startsWith('data:') ? entry.url : '';
+  const uri = typeof entry.uri === 'string' && entry.uri.startsWith('data:') ? entry.uri : '';
+  const data = typeof entry.data === 'string' ? entry.data : '';
+  let bytes = 0;
+  if (url.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES) {
+    const comma = url.indexOf(',');
+    bytes = Math.max(bytes, comma > 0
+      ? Buffer.byteLength(url.slice(comma + 1), url.slice(0, comma).endsWith(';base64') ? 'base64' : 'utf8')
+      : Buffer.byteLength(url, 'utf8'));
+  }
+  if (uri.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES) {
+    const comma = uri.indexOf(',');
+    bytes = Math.max(bytes, comma > 0
+      ? Buffer.byteLength(uri.slice(comma + 1), uri.slice(0, comma).endsWith(';base64') ? 'base64' : 'utf8')
+      : Buffer.byteLength(uri, 'utf8'));
+  }
+  if (data.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES) {
+    bytes = Math.max(bytes, Buffer.byteLength(data, 'base64'));
+  }
+  return {
+    bytes,
+    hasInlineUrl: url.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES,
+    hasInlineUri: uri.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES,
+    hasInlineData: data.length > RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES,
+  };
+};
+
+const slimRawFileRecord = (entry: unknown, forceFileType = false): unknown => {
+  if (!isPlainObject(entry) || entry.slim === true) return entry;
+  const info = inlineDataPayloadBytes(entry);
+  if (!info.hasInlineUrl && !info.hasInlineUri && !info.hasInlineData) return entry;
+  const out: Json = { ...identity(entry), slim: true };
+  if (forceFileType || entry.type !== undefined) out.type = entry.type ?? 'file';
+  for (const key of ['mime', 'filename', 'name', 'size', 'width', 'height', 'byteSize', 'attachmentID', 'kind']) {
+    if (entry[key] !== undefined) out[key] = entry[key];
+  }
+  if (!info.hasInlineUrl && typeof entry.url === 'string') out.url = entry.url;
+  if (!info.hasInlineUri && typeof entry.uri === 'string') out.uri = entry.uri;
+  if (entry.source !== undefined) out.source = entry.source;
+  if (info.bytes > 0) out.byteSize = info.bytes;
+  return out;
+};
+
+const slimRawFileList = (files: unknown): { next: unknown[]; savedBytes: number; changed: boolean } => {
+  if (!Array.isArray(files)) return { next: [], savedBytes: 0, changed: false };
+  let savedBytes = 0;
+  let changed = false;
+  const next = files.map((entry) => {
+    if (!isPlainObject(entry) || entry.slim === true) return entry;
+    const info = inlineDataPayloadBytes(entry);
+    if (!info.hasInlineUrl && !info.hasInlineUri && !info.hasInlineData) return entry;
+    savedBytes += info.bytes || approxJsonBytes(entry);
+    changed = true;
+    return slimRawFileRecord(entry);
+  });
+  return { next, savedBytes, changed };
+};
+
 const slimToolMetadataFiles = (files: unknown[]): { slimmed: Json[]; savedBytes: number } => {
   let savedBytes = 0;
   const slimmed: Json[] = [];
@@ -264,6 +340,9 @@ const slimRawToolPart = (part: Json): Json => {
   const toolName = (str(part.name) ?? str(part.tool) ?? '').toLowerCase();
   let heavyBytes = approxJsonBytes(state.output) + approxJsonBytes(state.content);
 
+  const slimAttachments = slimRawFileList(state.attachments);
+  if (slimAttachments.changed) heavyBytes += slimAttachments.savedBytes;
+
   let nextMetadata: Json | undefined;
   if (isPlainObject(state.metadata)) {
     let metaChanged = false;
@@ -279,6 +358,15 @@ const slimRawToolPart = (part: Json): Json => {
         if (savedBytes > 0) {
           heavyBytes += savedBytes;
           outMeta[k] = slimmed;
+          metaChanged = true;
+          continue;
+        }
+      }
+      if (k === 'attachments' && Array.isArray(v)) {
+        const metaAttachments = slimRawFileList(v);
+        if (metaAttachments.changed) {
+          heavyBytes += metaAttachments.savedBytes;
+          outMeta[k] = metaAttachments.next;
           metaChanged = true;
           continue;
         }
@@ -315,6 +403,10 @@ const slimRawToolPart = (part: Json): Json => {
   const nextState: Json = {};
   for (const [k, v] of Object.entries(state)) {
     if (k === 'output' || k === 'content') continue;
+    if (k === 'attachments' && slimAttachments.changed) {
+      nextState.attachments = slimAttachments.next;
+      continue;
+    }
     if (k === 'metadata' && nextMetadata !== undefined) {
       if (Object.keys(nextMetadata).length > 0) nextState.metadata = nextMetadata;
       continue;
@@ -337,21 +429,7 @@ const slimRawToolPart = (part: Json): Json => {
 const slimRawContentPart = (part: unknown, userRow: boolean): unknown => {
   if (!isPlainObject(part)) return part;
   if (part.type === 'file') {
-    if (part.slim === true) return part;
-    const url = typeof part.url === 'string' && part.url.startsWith('data:') ? part.url : '';
-    if (!url || url.length <= RELAY_SLIM_FILE_DATA_THRESHOLD_BYTES) return part;
-    const comma = url.indexOf(',');
-    const out: Json = { ...identity(part), type: 'file', slim: true };
-    for (const key of ['mime', 'filename', 'name', 'size', 'width', 'height', 'byteSize']) {
-      if (part[key] !== undefined) out[key] = part[key];
-    }
-    if (comma > 0) {
-      out.byteSize = Buffer.byteLength(
-        url.slice(comma + 1),
-        url.slice(0, comma).endsWith(';base64') ? 'base64' : 'utf8',
-      );
-    }
-    return out;
+    return slimRawFileRecord(part, true);
   }
   if (userRow) return part;
   if (part.type === 'reasoning') {
@@ -367,7 +445,8 @@ const slimRawContentPart = (part: unknown, userRow: boolean): unknown => {
 /**
  * Lossless Relay projection for `GET /api/session/:id/message` pages.
  * Defers bulky settled tool outputs, collapsed reasoning bodies, inline file blobs,
- * and `summary.diffs` patch bodies to on-demand exact-fill (`GET /api/session/:id/message/:messageID`
+ * oversized `snapshot.files` lists, and `summary.diffs` patch bodies to on-demand
+ * exact-fill (`GET /api/session/:id/message/:messageID` / `/api/session/:id/diff`
  * / `/api/yuri/sessions/:id/changes`) while preserving the native wire shape and unsettled live turns.
  */
 export const slimRelayMessageRow = (row: unknown): unknown => {
@@ -377,9 +456,16 @@ export const slimRelayMessageRow = (row: unknown): unknown => {
     const userRow = role === 'user';
     const settledAssistant = role === 'assistant' && isRawAssistantSettled(row);
     const slimSummary = (userRow || settledAssistant) ? slimRawDiffSummary(row.info.summary) : undefined;
-    const nextInfo = slimSummary ? { ...row.info, summary: slimSummary } : row.info;
-    if (!userRow && !settledAssistant) return slimSummary ? { ...row, info: nextInfo } : row;
-    let changed = Boolean(slimSummary);
+    const slimSnap = settledAssistant ? slimSnapshot(row.info.snapshot) : undefined;
+    const nextInfo = slimSummary || slimSnap
+      ? {
+          ...row.info,
+          ...(slimSummary ? { summary: slimSummary } : {}),
+          ...(slimSnap ? { snapshot: slimSnap } : {}),
+        }
+      : row.info;
+    if (!userRow && !settledAssistant) return (slimSummary || slimSnap) ? { ...row, info: nextInfo } : row;
+    let changed = Boolean(slimSummary || slimSnap);
     const nextParts = row.parts.map((part) => {
       const next = slimRawContentPart(part, userRow);
       if (next !== part) changed = true;
@@ -391,11 +477,27 @@ export const slimRelayMessageRow = (row: unknown): unknown => {
   const type = str(row.type) ?? str(row.role);
   if (type === 'user') {
     const slimSummary = slimRawDiffSummary(row.summary);
-    return slimSummary ? { ...row, summary: slimSummary } : row;
+    const slimFiles = slimRawFileList(row.files);
+    let contentChanged = false;
+    const nextContent = Array.isArray(row.content)
+      ? row.content.map((part) => {
+        const next = slimRawContentPart(part, true);
+        if (next !== part) contentChanged = true;
+        return next;
+      })
+      : row.content;
+    if (!slimSummary && !slimFiles.changed && !contentChanged) return row;
+    return {
+      ...row,
+      ...(slimSummary ? { summary: slimSummary } : {}),
+      ...(slimFiles.changed ? { files: slimFiles.next } : {}),
+      ...(contentChanged ? { content: nextContent } : {}),
+    };
   }
   if (type !== 'assistant' || !isRawAssistantSettled(row)) return row;
   const slimSummary = slimRawDiffSummary(row.summary);
-  let changed = Boolean(slimSummary);
+  const slimSnap = slimSnapshot(row.snapshot);
+  let changed = Boolean(slimSummary || slimSnap);
   const nextContent = Array.isArray(row.content)
     ? row.content.map((part) => {
       const next = slimRawContentPart(part, false);
@@ -407,6 +509,7 @@ export const slimRelayMessageRow = (row: unknown): unknown => {
   return {
     ...row,
     ...(slimSummary ? { summary: slimSummary } : {}),
+    ...(slimSnap ? { snapshot: slimSnap } : {}),
     ...(Array.isArray(row.content) ? { content: nextContent } : {}),
   };
 };

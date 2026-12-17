@@ -411,9 +411,27 @@ const readTurnLeadingIdleMarker = (turn: TurnRecord): { id?: string; outcome: 's
     return undefined;
 };
 
-const collectTurnSnapshotFiles = (turn: TurnRecord): { files: string[]; tokens: string[] } => {
+const hashSortedStrings = (items: readonly string[]): string => {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b9;
+    for (let i = 0; i < items.length; i += 1) {
+        const s = items[i]!;
+        for (let j = 0; j < s.length; j += 1) {
+            const c = s.charCodeAt(j);
+            h1 = Math.imul(h1 ^ c, 0x01000193);
+            h2 = Math.imul(h2 ^ (c + j), 0x85ebca6b);
+        }
+        h1 = Math.imul(h1 ^ 0x1f, 0x01000193);
+        h2 = Math.imul(h2 ^ i, 0x85ebca6b);
+    }
+    return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+};
+
+const collectTurnSnapshotFiles = (turn: TurnRecord): { files: string[]; tokens: string[]; fileCount: number; filesTruncated: boolean } => {
     const files: string[] = [];
     const tokens: string[] = [];
+    let fileCount = 0;
+    let filesTruncated = false;
     for (const assistant of turn.assistantMessages) {
         const snapshot = assistant.info.snapshot;
         if (!snapshot) continue;
@@ -426,8 +444,14 @@ const collectTurnSnapshotFiles = (turn: TurnRecord): { files: string[]; tokens: 
                 }
             }
         }
+        if (typeof snapshot.fileCount === 'number' && Number.isFinite(snapshot.fileCount) && snapshot.fileCount > fileCount) {
+            fileCount = Math.floor(snapshot.fileCount);
+        }
+        if (snapshot.filesTruncated === true) {
+            filesTruncated = true;
+        }
     }
-    return { files, tokens };
+    return { files, tokens, fileCount, filesTruncated };
 };
 
 // The hydrated turn keeps assistantMessages by reference across unchanged transcript
@@ -485,6 +509,7 @@ const applyV2TurnDiffProjection = (
         turnIdleOutcome?: 'succeeded' | 'failed' | 'interrupted';
         turnDiffFromMessageId?: string;
         turnDiffFiles?: string[];
+        turnDiffFileCount?: number;
         turnWorkspaceChanges?: TurnWorkspaceFileChange[];
         hasPrimarySnapshotFiles?: boolean;
         turnDiffSignature?: string;
@@ -497,6 +522,8 @@ const applyV2TurnDiffProjection = (
     let execution: {
         opener: string;
         files: Set<string>;
+        fileCount: number;
+        filesTruncated: boolean;
         tokens: string[];
         workspaceChanges?: TurnWorkspaceFileChange[];
         lastFileEditTurnIndex: number;
@@ -506,41 +533,56 @@ const applyV2TurnDiffProjection = (
         idle: { id?: string; outcome: 'succeeded' | 'failed' | 'interrupted' } | undefined,
         fallbackTurnIndex: number,
     ) => {
-        if (showTurnChangedFiles && execution && (execution.files.size > 0 || execution.workspaceChanges?.length)) {
+        if (showTurnChangedFiles && execution && (execution.files.size > 0 || execution.fileCount > 0 || execution.workspaceChanges?.length)) {
             const targetIndex = execution.lastFileEditTurnIndex >= 0
                 ? execution.lastFileEditTurnIndex
                 : fallbackTurnIndex;
             const target = planned[targetIndex];
             if (target) {
-                const primaryAbsolutePaths = new Set<string>();
-                const formattedPrimaryFiles: string[] = [];
-                for (const file of execution.files) {
-                    const abs = primaryDir ? toAbsoluteFilePath(primaryDir, file) : '';
-                    if (abs) primaryAbsolutePaths.add(abs);
-                    formattedPrimaryFiles.push(
-                        isMultiPath && repoLabels && primaryDir
-                            ? prefixWorkspaceFilePath(file, primaryDir, repoLabels)
-                            : file,
-                    );
+                const sortedPrimaryFiles = [...execution.files].sort();
+                const hasWorkspaceChanges = Boolean(execution.workspaceChanges?.length);
+                let secondaryList = execution.workspaceChanges;
+                if (hasWorkspaceChanges && primaryDir && sortedPrimaryFiles.length > 0) {
+                    const primaryAbsolutePaths = new Set<string>();
+                    for (let i = 0; i < sortedPrimaryFiles.length; i += 1) {
+                        const abs = toAbsoluteFilePath(primaryDir, sortedPrimaryFiles[i]!);
+                        if (abs) primaryAbsolutePaths.add(abs);
+                    }
+                    if (primaryAbsolutePaths.size > 0) {
+                        secondaryList = execution.workspaceChanges?.filter((entry) => !primaryAbsolutePaths.has(entry.absolutePath));
+                    }
                 }
 
-                const secondaryList = primaryAbsolutePaths.size > 0
-                    ? execution.workspaceChanges?.filter((entry) => !primaryAbsolutePaths.has(entry.absolutePath))
-                    : execution.workspaceChanges;
+                const formattedPrimaryFiles = isMultiPath && repoLabels && primaryDir
+                    ? sortedPrimaryFiles.map((file) => prefixWorkspaceFilePath(file, primaryDir, repoLabels))
+                    : sortedPrimaryFiles;
 
-                const files = [...new Set([
-                    ...formattedPrimaryFiles,
-                    ...(secondaryList?.map((entry) => entry.file) ?? []),
-                ])].sort();
+                let files: string[];
+                if (!secondaryList?.length) {
+                    files = isMultiPath && repoLabels && primaryDir
+                        ? [...new Set(formattedPrimaryFiles)].sort()
+                        : formattedPrimaryFiles;
+                } else {
+                    files = [...new Set([
+                        ...formattedPrimaryFiles,
+                        ...secondaryList.map((entry) => entry.file),
+                    ])].sort();
+                }
+
+                const primaryTotal = Math.max(sortedPrimaryFiles.length, execution.fileCount);
+                const totalFileCount = Math.max(files.length, primaryTotal + (secondaryList?.length ?? 0));
 
                 target.turnDiffFromMessageId = execution.opener;
                 target.turnDiffFiles = files;
+                target.turnDiffFileCount = totalFileCount > files.length ? totalFileCount : undefined;
                 target.turnWorkspaceChanges = secondaryList?.length ? secondaryList : undefined;
-                target.hasPrimarySnapshotFiles = execution.files.size > 0;
+                target.hasPrimarySnapshotFiles = execution.files.size > 0 || execution.fileCount > 0;
                 target.turnDiffSignature = [
                     idle ? (idle.id ?? idle.outcome) : undefined,
                     ...execution.tokens,
-                    ...[...execution.files].sort(),
+                    `n:${totalFileCount}`,
+                    execution.filesTruncated ? 't:1' : undefined,
+                    sortedPrimaryFiles.length > 0 ? `h:${hashSortedStrings(sortedPrimaryFiles)}` : undefined,
                 ].filter(Boolean).join('|');
                 if (idle && !target.turnIdleOutcome) {
                     target.turnIdleOutcome = idle.outcome;
@@ -567,6 +609,8 @@ const applyV2TurnDiffProjection = (
                 execution = {
                     opener: turn.userMessageId,
                     files: new Set<string>(),
+                    fileCount: 0,
+                    filesTruncated: false,
                     tokens: [],
                     lastFileEditTurnIndex: -1,
                 };
@@ -574,8 +618,10 @@ const applyV2TurnDiffProjection = (
         }
 
         if (execution) {
-            if (snapshot.files.length > 0) {
+            if (snapshot.files.length > 0 || snapshot.fileCount > 0) {
                 for (const file of snapshot.files) execution.files.add(file);
+                if (snapshot.fileCount > execution.fileCount) execution.fileCount = snapshot.fileCount;
+                if (snapshot.filesTruncated) execution.filesTruncated = true;
                 execution.lastFileEditTurnIndex = index;
             }
             if (isMultiPath && turn.assistantMessages.length > 0) {
@@ -626,6 +672,7 @@ const applyV2TurnDiffProjection = (
         const nextTurnWorkspaceChanges = plan.turnWorkspaceChanges;
         const nextTurnDiffFromMessageId = isLegacyV1Turn ? undefined : plan.turnDiffFromMessageId;
         const nextTurnDiffFiles = isLegacyV1Turn ? undefined : plan.turnDiffFiles;
+        const nextTurnDiffFileCount = isLegacyV1Turn ? undefined : plan.turnDiffFileCount;
         const nextTurnDiffSignature = isLegacyV1Turn ? undefined : plan.turnDiffSignature;
 
         let nextChangedFiles = legacyChangedFiles;
@@ -666,7 +713,7 @@ const applyV2TurnDiffProjection = (
                     hasDiffs: true,
                 };
             }
-        } else if (!legacyDiffStats && nextTurnDiffFiles && nextTurnDiffFiles.length > 0) {
+        } else if (!legacyDiffStats && ((nextTurnDiffFiles && nextTurnDiffFiles.length > 0) || (nextTurnDiffFileCount ?? 0) > 0)) {
             const onlySecondary = !plan.hasPrimarySnapshotFiles && Boolean(nextTurnWorkspaceChanges?.length);
             let secondaryAdditions = 0;
             let secondaryDeletions = 0;
@@ -679,7 +726,7 @@ const applyV2TurnDiffProjection = (
             nextDiffStats = {
                 additions: onlySecondary ? secondaryAdditions : 0,
                 deletions: onlySecondary ? secondaryDeletions : 0,
-                files: nextTurnDiffFiles.length,
+                files: Math.max(nextTurnDiffFiles?.length ?? 0, nextTurnDiffFileCount ?? 0),
                 hasDiffs: true,
             };
         }
@@ -710,6 +757,7 @@ const applyV2TurnDiffProjection = (
             turn.turnIdleOutcome === nextTurnIdleOutcome
             && turn.turnDiffFromMessageId === nextTurnDiffFromMessageId
             && turn.turnDiffSignature === nextTurnDiffSignature
+            && turn.turnDiffFileCount === nextTurnDiffFileCount
             && areStringArraysEqual(turn.turnDiffFiles, nextTurnDiffFiles)
             && areTurnWorkspaceChangesEqual(turn.turnWorkspaceChanges, nextTurnWorkspaceChanges)
             && diffStatsUnchanged
@@ -724,6 +772,7 @@ const applyV2TurnDiffProjection = (
             turnIdleOutcome: nextTurnIdleOutcome,
             turnDiffFromMessageId: nextTurnDiffFromMessageId,
             turnDiffFiles: nextTurnDiffFiles,
+            turnDiffFileCount: nextTurnDiffFileCount,
             turnWorkspaceChanges: nextTurnWorkspaceChanges,
             turnDiffSignature: nextTurnDiffSignature,
             diffStats: diffStatsUnchanged ? turn.diffStats : nextDiffStats,

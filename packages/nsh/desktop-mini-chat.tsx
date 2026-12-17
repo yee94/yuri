@@ -256,6 +256,7 @@ const MINI_CHAT_SHARED_SHORTCUTS: ReadonlyArray<readonly [string, MiniChatShortc
   ['close_context_panel_tab', { kind: 'close' }],
   ['new_mini_chat', { kind: 'new-mini-chat' }],
   ['focus_input', command('focus-input')],
+  ['find_in_conversation', command('find-in-conversation')],
 ];
 
 const MINI_CHAT_SESSION_SHORTCUTS: ReadonlyArray<readonly [string, MiniChatShortcutTarget]> = [

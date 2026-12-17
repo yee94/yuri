@@ -3,6 +3,7 @@ import {
   applyComposerPaste,
   applyComposerPasteFromChange,
   clearComposerClipboardForTest,
+  forgetAttachmentUriFromComposerClipboard,
   isAttachmentUriInComposerClipboard,
   rememberComposerSnapshot,
   rememberSentMessageSnapshot,
@@ -290,6 +291,64 @@ describe('composer cross-dialog chip copy/paste', () => {
     expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(true);
     stashComposerCopy('plain text only', [], []);
     expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(false);
+  });
+
+  it('preserves image chips and staged attachments across macOS menu Cut/Clear/Edit without onKeyPress', () => {
+    const localImg: Attachment = { kind: 'session', uri: 'local-attachment:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'image-1.png', mime: 'image/png' };
+    rememberComposerSnapshot('draft:session-a', '[image-1.png] 帮我看看', [], [localImg]);
+
+    // Simulate macOS Cmd+A + Cmd+X (AppKit Edit menu Cut never emits onKeyPress, then clears the source draft).
+    rememberComposerSnapshot('draft:session-a', '', [], []);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(true);
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '[image-1.png] 帮我看看',
+      { includeIconSlot: false },
+    );
+    expect(pasted).not.toBeNull();
+    expect(pasted!.text).toBe('[image-1.png] 帮我看看');
+    expect(pasted!.files).toEqual([localImg]);
+
+    // Explicit card removal drops archived retention without breaking an active explicit copy.
+    forgetAttachmentUriFromComposerClipboard(localImg.uri);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(false);
+  });
+
+  it('prefers newer composer snapshots over stale explicitCopy with the same text and handles whitespace padding', () => {
+    const oldImg: Attachment = { kind: 'session', uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'image-1.png', mime: 'image/png' };
+    const newImg: Attachment = { kind: 'session', uri: 'local-attachment:22222222-2222-4222-8222-222222222222', name: 'image-1.png', mime: 'image/png' };
+
+    stashComposerCopy('[image-1.png] ', [], [oldImg]);
+    rememberComposerSnapshot('draft:session-newer', '[image-1.png] ', [], [newImg]);
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '[image-1.png] ',
+      { includeIconSlot: false },
+    );
+    expect(pasted?.files).toEqual([newImg]);
+
+    // Trimmed whitespace tolerance preserves pasted leading/trailing whitespace and restores the chip.
+    const padded = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '\n[image-1.png]\n',
+      { includeIconSlot: false },
+    );
+    expect(padded?.text).toBe('\n[image-1.png]\n');
+    expect(padded?.files).toEqual([newImg]);
+  });
+
+  it('drops replaced target attachments when select-all paste overwrites an existing image chip', () => {
+    rememberComposerSnapshot('draft:source', '[image-1.png] new', [], [imageA]);
+    const replaced = applyComposerPaste(
+      { text: '[image-1.png] old', references: [], files: [imageB], selection: { start: 0, end: 17 } },
+      '[image-1.png] new',
+      { includeIconSlot: false },
+    );
+    expect(replaced).not.toBeNull();
+    expect(replaced!.text).toBe('[image-1.png] new');
+    expect(replaced!.files).toEqual([imageA]);
   });
 });
 

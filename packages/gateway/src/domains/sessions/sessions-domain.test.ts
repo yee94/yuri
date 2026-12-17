@@ -1420,4 +1420,66 @@ describe('relay session message page slimming', () => {
     expect(Buffer.byteLength(slimJson)).toBeLessThan(Buffer.byteLength(fullJson) * 0.1);
     expect(slimGzip).toBeLessThan(fullGzip * 0.2);
   });
+
+  it('slims oversized snapshot.files, flat user inline base64 files, and tool base64 attachments', async () => {
+    const { RELAY_SLIM_SNAPSHOT_FILES_LIMIT, slimRelayMessagePage } = await import('./message-projection.ts');
+    const hugeFiles = Array.from({ length: 24853 }, (_, i) => `src/dir_${Math.floor(i / 500)}/file_${i}.ts`);
+    const hugeBase64 = 'A'.repeat(240_000);
+    const screenshotDataUrl = `data:image/jpeg;base64,${'B'.repeat(180_000)}`;
+    const page = {
+      data: [
+        {
+          id: 'msg_a_huge',
+          type: 'assistant',
+          finish: 'stop',
+          time: { created: 20, completed: 30 },
+          snapshot: { start: 'sha_start', end: 'sha_end', files: hugeFiles },
+          content: [
+            {
+              type: 'tool',
+              id: 'call_shot',
+              name: 'browser_screenshot',
+              state: {
+                status: 'completed',
+                input: { url: 'https://example.invalid' },
+                output: 'captured',
+                attachments: [{ type: 'file', mime: 'image/jpeg', filename: 'shot.jpg', url: screenshotDataUrl }],
+              },
+            },
+            { type: 'text', text: 'Done.' },
+          ],
+        },
+        {
+          id: 'msg_u_huge',
+          type: 'user',
+          text: 'Check this PDF',
+          time: { created: 10 },
+          files: [
+            { name: 'report.pdf', mime: 'application/pdf', data: hugeBase64 },
+            { name: 'tiny.txt', mime: 'text/plain', data: 'aGVsbG8=' },
+          ],
+        },
+      ],
+    };
+
+    const slim = slimRelayMessagePage(page) as Json;
+    const slimAssistant = slim.data[0];
+    expect(slimAssistant.snapshot.start).toBe('sha_start');
+    expect(slimAssistant.snapshot.end).toBe('sha_end');
+    expect(slimAssistant.snapshot.files).toHaveLength(RELAY_SLIM_SNAPSHOT_FILES_LIMIT);
+    expect(slimAssistant.snapshot.fileCount).toBe(24853);
+    expect(slimAssistant.snapshot.filesTruncated).toBe(true);
+    expect(slimAssistant.content[0].slim).toBe(true);
+    expect(slimAssistant.content[0].state.attachments).toEqual([
+      expect.objectContaining({ type: 'file', mime: 'image/jpeg', filename: 'shot.jpg', slim: true }),
+    ]);
+    expect(slimAssistant.content[0].state.attachments[0].url).toBeUndefined();
+
+    const slimUser = slim.data[1];
+    expect(slimUser.files[0]).toMatchObject({ name: 'report.pdf', mime: 'application/pdf', slim: true });
+    expect(slimUser.files[0].data).toBeUndefined();
+    expect(slimUser.files[0].byteSize).toBeGreaterThan(100_000);
+    // Small inline attachment remains untouched.
+    expect(slimUser.files[1]).toEqual({ name: 'tiny.txt', mime: 'text/plain', data: 'aGVsbG8=' });
+  });
 });

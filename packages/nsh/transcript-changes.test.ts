@@ -258,4 +258,60 @@ describe('NativeTurnChangesCard surface palette and contrast', () => {
       backgroundColor: 'color-mix(in srgb, #212121 10%, #fffdf4)',
     });
   });
+
+  it('bounds collapsed preview, skips eager auto-diff, and caps expanded/sheet rows on mobile for huge turns', () => {
+    const { NativeTurnChangesCard } = loadChangesCard({
+      os: 'android',
+      desktop: false,
+      tokens: {
+        background: '#141414',
+        foreground: '#dedede',
+        'muted-foreground': '#999999',
+      },
+    });
+    const hugeFiles = Array.from({ length: 24853 }, (_, i) => `src/file_${i}.ts`);
+    const hugeTurn = {
+      turnId: 'turn-huge',
+      turnDiffFromMessageId: 'msg-u1',
+      turnDiffFiles: hugeFiles,
+      turnDiffFileCount: 24853,
+      turnDiffSignature: 'idle_1|n:24853|h:deadbeef',
+      diffStats: { files: 24853, additions: 0, deletions: 0, hasDiffs: true },
+    } as unknown as TurnRecord;
+    const request = vi.fn();
+    const onOpen = vi.fn();
+    const disclosure = Object.assign(() => false, { set: vi.fn() });
+
+    const collapsed = NativeTurnChangesCard({
+      turn: hugeTurn,
+      target: { kind: 'session', id: 's1', directory: '/repo' } as never,
+      directories: ['/repo'],
+      operation: () => ({ current: () => true, request }) as never,
+      onOpen,
+      onRevert: vi.fn(async () => {}),
+      revertDisabled: false,
+      disclosure: disclosure as never,
+    });
+    const collapsedNodes = collectNodes(collapsed);
+    const collapsedVirtual = collapsedNodes.find(n => n.type === 'NativeVirtualRows');
+    expect((collapsedVirtual?.props.each as unknown[]).length).toBe(3);
+    // Must not auto-fetch a massive 24,853-file diff on mobile mount.
+    expect(request).not.toHaveBeenCalled();
+
+    const expandedDisclosure = Object.assign(() => true, { set: vi.fn() });
+    const expanded = NativeTurnChangesCard({
+      turn: hugeTurn,
+      target: { kind: 'session', id: 's1', directory: '/repo' } as never,
+      directories: ['/repo'],
+      operation: () => ({ current: () => true, request }) as never,
+      onOpen,
+      onRevert: vi.fn(async () => {}),
+      revertDisabled: false,
+      disclosure: expandedDisclosure as never,
+    });
+    const expandedNodes = collectNodes(expanded);
+    const expandedVirtual = expandedNodes.find(n => n.type === 'NativeVirtualRows');
+    expect((expandedVirtual?.props.each as unknown[]).length).toBe(transcriptChangesModel.MOBILE_TURN_CHANGES_DISPLAY_LIMIT);
+    expect(expandedNodes.some(n => n.props.testID === 'turn-changes-mobile-capped')).toBe(true);
+  });
 });

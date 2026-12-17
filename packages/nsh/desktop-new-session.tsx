@@ -2015,16 +2015,18 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         if (plan.textToInsert) {
           dictation.cancelPendingInputHold();
           const currentDraft = untracked(newSessionDraft.text);
-          const pastedChips = applyComposerPaste(
-            {
-              text: currentDraft,
-              references: untracked(newSessionDraft.references),
-              files: untracked(newSessionDraft.attachments),
-              selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
-            },
-            plan.textToInsert,
-            { sessions: untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
-          );
+          const pastedChips = !composer.isShellMode()
+            ? applyComposerPaste(
+                {
+                  text: currentDraft,
+                  references: untracked(newSessionDraft.references),
+                  files: untracked(newSessionDraft.attachments),
+                  selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
+                },
+                plan.textToInsert,
+                { sessions: untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
+              )
+            : null;
           if (pastedChips && newSessionDraft.applyPastedContent(pastedChips)) {
             draftSelection = { start: pastedChips.caret, end: pastedChips.caret };
             draftSelectionNonEmpty = false;
@@ -2050,11 +2052,33 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     dictation.cancelPendingInputHold();
     let targetSelection = draftSelection;
     if (plan.textToInsert) {
-      const spliced = splicePastedText(untracked(newSessionDraft.text), plan.textToInsert, draftSelection);
-      targetSelection = spliced.selection;
-      draftSelection = spliced.selection;
-      draftSelectedRange.set({ start: spliced.selection.start });
-      newSessionDraft.setText(spliced.text);
+      const currentDraft = untracked(newSessionDraft.text);
+      const pastedChips = !composer.isShellMode()
+        ? applyComposerPaste(
+            {
+              text: currentDraft,
+              references: untracked(newSessionDraft.references),
+              files: untracked(newSessionDraft.attachments),
+              selection: draftSelection ?? { start: currentDraft.length, end: currentDraft.length },
+            },
+            plan.textToInsert,
+            { sessions: untracked(app.sessions), includeIconSlot: false, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) },
+          )
+        : null;
+      if (pastedChips && newSessionDraft.applyPastedContent(pastedChips)) {
+        targetSelection = { start: pastedChips.caret, end: pastedChips.caret };
+        draftSelection = targetSelection;
+        draftSelectionNonEmpty = false;
+        draftSelectedRange.set({ start: pastedChips.caret });
+        draftInputRef?.focus();
+        draftInputRef?.setSelection(pastedChips.caret);
+      } else {
+        const spliced = splicePastedText(currentDraft, plan.textToInsert, draftSelection);
+        targetSelection = spliced.selection;
+        draftSelection = spliced.selection;
+        draftSelectedRange.set({ start: spliced.selection.start });
+        newSessionDraft.setText(spliced.text);
+      }
     }
     if (plan.pathsToInsert.length > 0) {
       targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection, remotePaste) ?? targetSelection;
@@ -2124,6 +2148,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
 
   function removeAttachment(target: Attachment) {
     newSessionDraft.removeAttachment(target);
+    draftInputRef?.focus();
   }
 
   async function assignRemoteDraftFolder(
@@ -3286,6 +3311,13 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     setReferenceDocument: newSessionDraft.setReferenceDocument,
     insertReference: newSessionDraft.insertReference,
     editAttachmentCitations: newSessionDraft.editAttachmentCitations,
+    applyDocumentSnapshot: next => {
+      draftSelectedRange.set(undefined);
+      return newSessionDraft.applyPastedContent(next);
+    },
+    draftReady: () => newSessionDraft.status() !== 'loading',
+    historyPaused: () => draft.submitting() || launchTransitionActive(),
+    sessions: () => (untracked(remoteDraft) ? [] : untracked(app.sessions)),
     send: async sendOpts => submitPrompt(undefined, sendOpts),
     onModEnter: () => { void submitPrompt(); },
     inputRef: () => draftInputRef,
@@ -4519,7 +4551,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
               const mods = (e as { modifiers?: { platform?: boolean; control?: boolean; alt?: boolean } }).modifiers;
               const k = e.key?.toLowerCase();
               const sel = draftSelection;
-              if ((mods?.platform || mods?.control) && !mods?.alt && (k === 'c' || k === 'x') && sel && sel.end > sel.start) {
+              if ((mods?.platform || mods?.control) && !mods?.alt && (k === 'c' || k === 'x') && !composer.isShellMode() && sel && sel.end > sel.start) {
                 stashComposerCopy(untracked(newSessionDraft.text), untracked(newSessionDraft.references), untracked(newSessionDraft.attachments), sel);
               }
               composer.handleKeyPress(e);

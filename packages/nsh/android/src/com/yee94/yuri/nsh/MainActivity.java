@@ -79,7 +79,7 @@ public final class MainActivity extends Activity {
         nsh = new NshView(this);
         retainPickerPresentation();
         applyTextDensity(getResources().getConfiguration());
-        nsh.setErrorListener(message -> showFailure());
+        nsh.setErrorListener(this::showFailure);
         setContentView(nsh);
         nsh.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         DraftStorage.install(nsh, getNoBackupFilesDir());
@@ -339,6 +339,13 @@ public final class MainActivity extends Activity {
     }
 
     private void showFailure() {
+        showFailure(null);
+    }
+
+    private void showFailure(String message) {
+        if (message != null && !message.isEmpty()) {
+            Log.e(TAG, "runtime failure: " + message);
+        }
         main.post(() -> {
             if (runtimeFailure != null || isFinishing() || isDestroyed()) return;
             visible = false;

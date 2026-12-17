@@ -2934,7 +2934,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         if (parts.query != null) url.append('?').append(RuntimeHostUri.encodeForWire(parts.query));
         request.url = url.toString();
         request.headers.put("Accept", "application/json");
-        if (connection.relay != null && "GET".equals(method) && decoded.matches("/api/session/[^/]+/message")) {
+        if ("GET".equals(method) && decoded.matches("/api/session/[^/]+/message")) {
             request.headers.put("X-Yuri-Message-Projection", "compact-tool-output-v1");
         }
         if (connection.token == null || RuntimeHostText.utf8Length(connection.token) > 8192

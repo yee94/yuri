@@ -700,15 +700,26 @@ export function reconcileFetched(input: ReconcileFetchedInput): ReconcileFetched
       const fetchedSnapshot = fetchedItem?.info.snapshot
       const fetchedTurnIdle = fetchedItem?.info.turnIdle
       const fetchedPrecededByTurnIdle = fetchedItem?.info.precededByTurnIdle
+      const mergedFiles = item.info.snapshot?.files?.length
+        ? item.info.snapshot.files
+        : fetchedSnapshot?.files?.length
+          ? fetchedSnapshot.files
+          : undefined
+      const mergedFileCount = Math.max(
+        typeof item.info.snapshot?.fileCount === 'number' && Number.isFinite(item.info.snapshot.fileCount) ? item.info.snapshot.fileCount : 0,
+        typeof fetchedSnapshot?.fileCount === 'number' && Number.isFinite(fetchedSnapshot.fileCount) ? fetchedSnapshot.fileCount : 0,
+      )
+      const mergedTruncated = Boolean(
+        (item.info.snapshot?.filesTruncated || fetchedSnapshot?.filesTruncated)
+        && mergedFileCount > (mergedFiles?.length ?? 0),
+      )
       const mergedSnapshot = fetchedSnapshot
         ? {
           ...(fetchedSnapshot.start ?? item.info.snapshot?.start ? { start: item.info.snapshot?.start ?? fetchedSnapshot.start } : {}),
           ...(fetchedSnapshot.end ?? item.info.snapshot?.end ? { end: item.info.snapshot?.end ?? fetchedSnapshot.end } : {}),
-          ...(item.info.snapshot?.files?.length
-            ? { files: item.info.snapshot.files }
-            : fetchedSnapshot.files?.length
-              ? { files: fetchedSnapshot.files }
-              : {}),
+          ...(mergedFiles ? { files: mergedFiles } : {}),
+          ...(mergedFileCount > 0 ? { fileCount: mergedFileCount } : {}),
+          ...(mergedTruncated ? { filesTruncated: true } : {}),
         }
         : item.info.snapshot
       const mergedTurnIdle = item.info.turnIdle ?? fetchedTurnIdle

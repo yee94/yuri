@@ -81,7 +81,7 @@ import NativeShell
         var projectedReads = 0
         let bridge = RuntimeBridge(app: app, store: store, hostIO: RuntimeHostIO(json: { request, _ in
             if let projection = request.value(forHTTPHeaderField: "X-Yuri-Message-Projection") {
-                guard relay, request.url?.path == "/api/session/s/message", projection == "compact-tool-output-v1" else { fatalError("projection reached the wrong request") }
+                guard request.url?.path == "/api/session/s/message", projection == "compact-tool-output-v1" else { fatalError("projection reached the wrong request") }
                 projectedReads += 1
             }
             return (200, [:] as [String: Any])
@@ -91,7 +91,7 @@ import NativeShell
         for path in ["/api/session/s/message?directory=%2Frepo", "/api/session/s/message/m?directory=%2Frepo"] {
             _ = try await app.handlers["runtime.request"]!(["path": path, "method": "GET", "expectedHost": scope])
         }
-        guard projectedReads == (relay ? 1 : 0) else { fatalError("Relay history projection was not requested") }
+        guard projectedReads == 1 else { fatalError("Mobile history projection was not requested") }
         var opened = 0, streams = 0, closed = 0
         var read = RuntimeDeferred<String>(), streamWait = RuntimeDeferred<Void>()
         bridge.sessionStreamIO = RuntimeBridge.SessionStreamIO(open: { request, tunnel, token in

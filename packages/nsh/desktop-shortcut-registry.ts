@@ -157,6 +157,12 @@ export const DESKTOP_SHORTCUT_ACTIONS: readonly DesktopShortcutAction[] = [
     customizable: true,
   },
   {
+    id: 'find_in_conversation',
+    defaultCombo: 'mod+f',
+    label: 'Search loaded conversation',
+    customizable: true,
+  },
+  {
     id: 'focus_input',
     defaultCombo: 'mod+i',
     label: 'Focus input',

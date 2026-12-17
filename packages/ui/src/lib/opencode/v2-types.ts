@@ -261,6 +261,9 @@ export type MessageSnapshot = {
   start?: string;
   end?: string;
   files?: string[];
+  /** Total touched file count when `files` is truncated to a preview slice. */
+  fileCount?: number;
+  filesTruncated?: boolean;
 };
 
 /**

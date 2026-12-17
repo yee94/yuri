@@ -28,7 +28,7 @@ let windowLanguage: (() => string | undefined) | undefined;
 export function setWindowLanguageReader(read?: () => string | undefined) {
   windowLanguage = read;
 }
-export const language = Object.assign(() => windowLanguage?.() ?? defaultLanguage(), { set: defaultLanguage.set });
+export const language = Object.assign(() => windowLanguage?.() ?? defaultLanguage(), { set: (next: string) => defaultLanguage.set(next) });
 
 function isSupportedLocale(value: string): value is SupportedLocale {
   return value === "en" || Object.prototype.hasOwnProperty.call(dictionaryLoaders, value);

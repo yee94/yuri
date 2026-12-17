@@ -68,3 +68,13 @@ test('production latest action scrolls to the forward list end and resumes follo
   expect(following.set).toHaveBeenCalledExactlyOnceWith(true);
   active = false; exports.press!(); expect(scrollToEnd).toHaveBeenCalledTimes(1);
 });
+
+test('chat-page keeps NSH signal setters bound and session-composer never double-evaluates resizeHandle', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const pageSource = readFileSync(path.join(dir, 'chat-page.tsx'), 'utf8');
+  const composerSource = readFileSync(path.join(dir, 'session-composer.tsx'), 'utf8');
+  expect(pageSource).not.toContain('onDrag={overlays.composerDragTop.set}');
+  expect(pageSource).not.toContain('onSnap={overlays.fullscreenComposer.set}');
+  expect(composerSource).not.toContain('props.resizeHandle ? 4 : 0');
+  expect(composerSource).toContain('props.hasResizeHandle ? 4 : 0');
+});

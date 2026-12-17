@@ -954,6 +954,31 @@ describe('native chat authority and lifecycle', () => {
     expect(bot.error()).toContain('not supported'); expect(bot.draft()).toBe('Bot input');
     expect(requests().filter(input => input.method === 'POST')).toHaveLength(0);
   });
+  it('supports assistant @session references with canonical @session JSON wire and rejects non-session kinds', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const bot = state.createChat({ kind: 'assistant', id: 'bot-ref', title: 'Bot', directory: '' }); await bot.draftReady;
+    expect(() => bot.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts' })).toThrow('not supported');
+    expect(() => bot.insertReference({ kind: 'agent', value: 'explore', label: 'explore' })).toThrow('not supported');
+    bot.setDraftText('请帮我看 ');
+    expect(bot.insertReference({ kind: 'session', value: 'ses_42', label: '排查支付', directory: '/repo/pay' })).toBe(true);
+    expect(bot.draft()).toBe('请帮我看 @排查支付 ');
+    expect(bot.references()).toHaveLength(1);
+    const previews: string[] = [];
+    const dispatches: string[] = [];
+    const normal = handle;
+    handle = (path, method, body) => path.includes('/assistants/bot-ref/messages') && method === 'POST'
+      ? { admitted: true, messageID: (body as Record<string, unknown>).messageID }
+      : normal(path, method, body);
+    expect(await bot.send({
+      onContactPreview: (_id, text) => { previews.push(text); },
+      onContactDispatch: (_id, text) => { dispatches.push(text); },
+    })).toBe(true);
+    const expectedWire = '请帮我看 @session:{"sessionID":"ses_42","directory":"/repo/pay"} ';
+    expect(previews).toEqual([expectedWire]);
+    expect(dispatches).toEqual([expectedWire]);
+    const post = requests().find(input => input.method === 'POST' && input.path.includes('/assistants/bot-ref/messages'));
+    expect(post?.body).toMatchObject({ parts: [{ type: 'text', text: expectedWire }] });
+  });
   it('durably journals compiled unknown sends before POST and reuses their ID/payload after restart without compiling again', async () => {
     let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady; await flush();
     const normal = handle; let postedID = '', postedText = '';

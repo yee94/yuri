@@ -319,4 +319,28 @@ describe('desktop-new-session-draft', () => {
     await reopened.ready();
     expect(reopened.text()).toBe('');
   });
+
+  it('preserves pasted image chip when copying from fallback new-session draft after typing text', async () => {
+    const { createDesktopNewSessionDraft } = await import('./desktop-new-session-draft');
+    const { applyComposerPaste, clearComposerClipboardForTest } = await import('./composer-clipboard');
+    clearComposerClipboardForTest();
+    const draft = createDesktopNewSessionDraft({
+      scope: () => null,
+      persistChatDraft: () => true,
+    });
+    const img = { kind: 'session' as const, uri: 'local-attachment:44444444-4444-4444-8444-444444444444', name: 'image.png', mime: 'image/png' };
+    draft.addPickedAttachments([img], { start: 0, end: 0 });
+    draft.setText(`${draft.text()}看看这个`);
+    expect(draft.text()).toBe(' [image-1.png] 看看这个');
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      draft.text(),
+      { includeIconSlot: false },
+    );
+    expect(pasted).not.toBeNull();
+    expect(pasted!.text).toBe(' [image-1.png] 看看这个');
+    expect(pasted!.files).toEqual([{ ...img, name: 'image-1.png' }]);
+    clearComposerClipboardForTest();
+  });
 });

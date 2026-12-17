@@ -15,22 +15,25 @@ export function createNativeReferenceKeyboard(options: {
   commandActions?: () => readonly NativeComposerAction[]; commandOwner?: () => object | null;
   /** A draft that Return sends instead of breaking the line; a highlighted candidate still wins. */
   returnSubmits?: { active: () => boolean; submit: () => void };
+  /** Whether scope.directory must be non-empty (false for assistant session-only mentions). */
+  requireDirectory?: boolean;
 }) {
+  const requireDirectory = options.requireDirectory !== false;
   const [ui, setUi] = createStore({ caret: null as { start: number; end: number } | null, composing: false, focused: false, dismissed: null as string | null, selectedRange: undefined as { start: number } | undefined, state: { rows: [], index: 0 } as ReferenceKeyboardState, commandState: { rows: [], index: 0 } as { rows: readonly NativeCommandRow[]; index: number; id?: string } });
   let input: InputRef | undefined, unbind: (() => void) | undefined, previousScope: ReferenceScope | undefined, previousCommandOwner: object | null | undefined;
   const clearKeys = () => { unbind?.(); unbind = undefined; };
   effect(() => { const active = options.active(), scope = options.scope(), owner = options.commandOwner?.(); if (!active || owner !== previousCommandOwner || (previousScope && !sameReferenceScope(previousScope, scope))) untracked(() => { setUi({ caret: null, selectedRange: undefined, composing: false, focused: false, dismissed: null }); clearKeys(); }); previousScope = { ...scope }; previousCommandOwner = owner; });
-  const autocomplete = computed(() => { const scope = options.scope(), range = ui.caret(); return !options.active() || !ui.focused() || !scope.host || !scope.draft || !scope.directory || ui.composing() || ui.dismissed() === options.text() || range && (range.start !== range.end || range.start < 0 || range.start > options.text().length) ? null : resolveComposerAutocompleteTrigger({ text: options.text(), cursor: range?.start ?? options.text().length }); });
+  const autocomplete = computed(() => { const scope = options.scope(), range = ui.caret(); return !options.active() || !ui.focused() || !scope.host || !scope.draft || (requireDirectory && !scope.directory) || ui.composing() || ui.dismissed() === options.text() || range && (range.start !== range.end || range.start < 0 || range.start > options.text().length) ? null : resolveComposerAutocompleteTrigger({ text: options.text(), cursor: range?.start ?? options.text().length }); });
   const triggerOf = (kind: 'mention' | 'slash-command') => { const v = autocomplete(); return v?.kind === kind ? { start: v.tokenStart, end: v.tokenEnd, query: v.query } : null; };
   const trigger = computed(() => triggerOf('mention')), commandTrigger = computed(() => options.chooseCommand ? triggerOf('slash-command') : null);
-  const editing = computed(() => { const s = options.scope(); return (!!trigger() || !!commandTrigger()) && ui.focused() && !!s.host && !!s.draft && !!s.directory; }), dismiss = () => { setUi('dismissed', options.text()); refresh(); };
+  const editing = computed(() => { const s = options.scope(); return (!!trigger() || !!commandTrigger()) && ui.focused() && !!s.host && !!s.draft && (!requireDirectory || !!s.directory); }), dismiss = () => { setUi('dismissed', options.text()); refresh(); };
   function restoreSelection(position: number, focus: boolean) {
     setUi({ caret: { start: position, end: position }, selectedRange: { start: position }, ...(focus ? { focused: true } : {}) });
     // Native ref commands are ordered with the controlled value; no unfenced delayed focus timer.
     if (focus) input?.focus(); input?.setSelection(position);
   }
   const advanceAfterInsert = (ctx: ReferenceKeyboardContext) => restoreSelection(ctx.end + options.text().length - ctx.text.length, true);
-  const core = createReferenceKeyboard({ read: () => { const v = trigger(); return v ? { ...v, scope: options.scope(), text: options.text(), editing: ui.focused() } : null; }, publish: v => setUi('state', v), dismiss, choose: (candidate, ctx) => { if (!options.insert(candidate, ctx.start, ctx.end)) return false; setUi('dismissed', options.text()); advanceAfterInsert(ctx); } });
+  const core = createReferenceKeyboard({ requireDirectory, read: () => { const v = trigger(); return v ? { ...v, scope: options.scope(), text: options.text(), editing: ui.focused() } : null; }, publish: v => setUi('state', v), dismiss, choose: (candidate, ctx) => { if (!options.insert(candidate, ctx.start, ctx.end)) return false; setUi('dismissed', options.text()); advanceAfterInsert(ctx); } });
   const commandCore = createAutocompleteKeyboard<NativeCommandRow>({
     read: () => { const v = commandTrigger(); return v ? { ...v, scope: options.scope(), text: options.text(), editing: ui.focused(), owner: options.commandOwner?.() ?? undefined } : null; },
     publish: v => setUi('commandState', v), dismiss, id: row => row.presentation.id, scope: row => row.scope,

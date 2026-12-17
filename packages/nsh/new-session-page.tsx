@@ -20,6 +20,7 @@ import { pickerPreferences, pickerSheetHeight } from './chat-models-helpers';
 import { createNativeComposerCommandRouter, tryEnterNativeShellMode } from './composer-command-router';
 import { NativeCommandSuggestions } from './composer-controls';
 import { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
+import { localSessionReferenceCandidates } from './composer-references';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
@@ -322,7 +323,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         </NativeSessionComposer>
         </NativeInlineVoiceComposer>
         <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
-        <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
+        <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker localSessions={remote ? undefined : () => localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects))} scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
       </View>
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
     {voice.overlay}

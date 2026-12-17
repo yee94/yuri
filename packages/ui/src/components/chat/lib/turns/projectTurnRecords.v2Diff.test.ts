@@ -86,6 +86,8 @@ const makeAssistant = (
         completed?: number;
         error?: unknown;
         files?: string[];
+        fileCount?: number;
+        filesTruncated?: boolean;
         start?: string;
         end?: string;
         turnIdle?: { id?: string; outcome: 'succeeded' | 'failed' | 'interrupted' };
@@ -101,12 +103,14 @@ const makeAssistant = (
         },
         ...(options.finish ? { finish: options.finish } : {}),
         ...(options.error ? { error: options.error } : {}),
-        ...(options.files || options.start || options.end
+        ...(options.files || options.start || options.end || options.fileCount !== undefined || options.filesTruncated !== undefined
             ? {
                 snapshot: {
                     ...(options.start ? { start: options.start } : {}),
                     ...(options.end ? { end: options.end } : {}),
                     ...(options.files ? { files: options.files } : {}),
+                    ...(options.fileCount !== undefined ? { fileCount: options.fileCount } : {}),
+                    ...(options.filesTruncated !== undefined ? { filesTruncated: options.filesTruncated } : {}),
                 },
             }
             : {}),
@@ -453,5 +457,43 @@ describe('OpenCode v2 turn diff projection', () => {
         expect(result.turns[1]?.turnDiffFromMessageId).toBe('msg_u2');
         expect(result.turns[1]?.turnDiffFiles).toEqual(['src/turn2.ts']);
         expect(result.turns[1]?.turnIdleOutcome).toBe('succeeded');
+    });
+
+    test('keeps turnDiffSignature compact for 25k snapshot files and preserves truncated fileCount', () => {
+        const hugeFiles = Array.from({ length: 24853 }, (_, i) => `dir/file_${String(i).padStart(5, '0')}.ts`);
+        const fullResult = projectTurnRecords([
+            makeUser('msg_u1', 100),
+            makeAssistant('msg_a1', 200, {
+                finish: 'stop',
+                completed: 200,
+                start: 's1',
+                end: 'e1',
+                files: hugeFiles,
+                turnIdle: { id: 'idle_1', outcome: 'succeeded' },
+            }),
+        ], { showTurnChangedFiles: true });
+
+        expect(fullResult.turns[0]?.diffStats?.files).toBe(24853);
+        expect(fullResult.turns[0]?.turnDiffFiles).toHaveLength(24853);
+        expect(fullResult.turns[0]?.turnDiffSignature).toBeDefined();
+        expect(fullResult.turns[0]!.turnDiffSignature!.length).toBeLessThan(256);
+
+        const truncatedResult = projectTurnRecords([
+            makeUser('msg_u2', 300),
+            makeAssistant('msg_a2', 400, {
+                finish: 'stop',
+                completed: 400,
+                start: 's2',
+                end: 'e2',
+                files: hugeFiles.slice(0, 50),
+                fileCount: 24853,
+                filesTruncated: true,
+                turnIdle: { id: 'idle_2', outcome: 'succeeded' },
+            }),
+        ], { showTurnChangedFiles: true });
+
+        expect(truncatedResult.turns[0]?.turnDiffFiles).toHaveLength(50);
+        expect(truncatedResult.turns[0]?.turnDiffFileCount).toBe(24853);
+        expect(truncatedResult.turns[0]?.diffStats?.files).toBe(24853);
     });
 });

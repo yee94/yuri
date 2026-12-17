@@ -31,7 +31,7 @@ export type MixedReferenceSearchState = { rows: MixedReferenceRow[]; busy: boole
 export const referenceKinds: ReferenceKind[] = ['file', 'directory', 'agent', 'skill', 'session', 'paste'];
 const limit = 12, normSlash = (p: string) => p.replace(/\\/g, '/'), isPathKind = (k: ReferenceKind) => k === 'file' || k === 'directory';
 export const sameReferenceScope = (a: ReferenceScope, b: ReferenceScope) => a.host === b.host && a.draft === b.draft && a.directory === b.directory;
-const isScopeValid = (s: ReferenceScope) => !!(s.host && s.draft && s.directory), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
+const isScopeValid = (s: ReferenceScope, requireDirectory = true) => !!(s.host && s.draft && (!requireDirectory || s.directory)), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
 
 /** Explicit sidecars only: arbitrary @ text never becomes an attachment or skill. */
 export function validateNativeReferences(document: ReferenceDocument): NativeReference[] {
@@ -227,6 +227,8 @@ export function mixedReferenceRows(
 export type MixedReferenceSearchExtras = {
   recentFiles?: (scope: ReferenceScope) => readonly ReferenceCandidate[];
   localSessions?: (scope: ReferenceScope, currentSessionID?: string) => readonly ReferenceCandidate[];
+  /** Restrict `@` search strictly to sessions (used by Assistant contact mode). */
+  sessionOnly?: boolean;
 };
 
 /** A single mounted mixed surface. Catalogs are metadata-only, one scope, at most two bounded entries. */
@@ -236,6 +238,7 @@ export function createMixedReferenceSearch(
   delay = 180,
   extras?: MixedReferenceSearchExtras,
 ) {
+  const sessionOnly = extras?.sessionOnly === true;
   const gate = createSearchDebounce(delay), catalogs: Partial<Record<'agent' | 'skill', { entries?: ReferenceCandidate[]; flight?: Promise<unknown> }>> = {};
   let scope: ReferenceScope | undefined, scopeVersion = 0, opened = false, disposed = false;
   const valid = (v: number) => !disposed && opened && gate.current(v);
@@ -258,22 +261,22 @@ export function createMixedReferenceSearch(
     publish({ rows: [], busy: false, failed: false });
   }
   function update(at: ReferenceScope, query: string, open: boolean, currentSessionID?: string) {
-    gate.cancel(); if (disposed) return; if (!open || !isScopeValid(at)) { close(); return; }
+    gate.cancel(); if (disposed) return; if (!open || !isScopeValid(at, !sessionOnly)) { close(); return; }
     if (!scope || !sameReferenceScope(scope, at)) { scopeVersion++; delete catalogs.agent; delete catalogs.skill; scope = { ...at }; }
     opened = true; const epoch = scopeVersion, captured = { ...at }, needle = query.trim(); publish({ rows: [], busy: true, failed: false });
     gate.schedule(version => {
       if (!valid(version)) return;
-      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {}, pathQuery = resolveFileMentionSearchQuery(needle);
+      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {}, pathQuery = sessionOnly ? '' : resolveFileMentionSearchQuery(needle);
       let failed = false;
       const jobs: Array<{ kind: ReferenceKind; run: () => Promise<ReferenceCandidate[] | null> }> = [
-        { kind: 'agent', run: () => catalog('agent', captured, epoch) }, { kind: 'skill', run: () => catalog('skill', captured, epoch) },
+        ...(sessionOnly ? [] : [{ kind: 'agent' as const, run: () => catalog('agent', captured, epoch) }, { kind: 'skill' as const, run: () => catalog('skill', captured, epoch) }]),
         { kind: 'session', run: async () => { const res = await send(referenceRoute('session', captured.directory, needle, needle ? 12 : 6)); return valid(version) ? referenceCandidates('session', res, '', captured.directory).filter(r => r.value !== currentSessionID).slice(0, needle ? 12 : 5) : null; } },
         ...(pathQuery ? (['file', 'directory'] as const).map(kind => ({ kind, run: async () => { const max = kind === 'file' ? 80 : 40, res = await send(referenceRoute(kind, captured.directory, pathQuery, max)); return valid(version) ? referenceCandidates(kind, res, '', captured.directory, max) : null; } })) : []),
       ];
       let pending = jobs.length;
       const emit = () => {
         if (!valid(version)) return;
-        const recentFiles = stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
+        const recentFiles = sessionOnly ? [] : stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
         const extraSessions = stampScope([...(extras?.localSessions?.(captured, currentSessionID) ?? [])], captured).filter(r => r.kind === 'session' && r.value && r.value !== currentSessionID);
         const extraByID = new Map(extraSessions.map(r => [r.value, r]));
         const mergedSessions: ReferenceCandidate[] = [];
@@ -297,13 +300,15 @@ export function createMixedReferenceSearch(
         /* Match Web source order before shared ranking; async response order never becomes a rank signal. */
         publish({
           rows: mixedReferenceRows(
-            [
-              ...(buckets.skill ?? []),
-              ...(buckets.agent ?? []),
-              ...sessionList,
-              ...(buckets.directory ?? []),
-              ...(buckets.file ?? []),
-            ],
+            sessionOnly
+              ? sessionList
+              : [
+                  ...(buckets.skill ?? []),
+                  ...(buckets.agent ?? []),
+                  ...sessionList,
+                  ...(buckets.directory ?? []),
+                  ...(buckets.file ?? []),
+                ],
             needle,
             recentFiles.length ? { recentFiles } : undefined,
           ),
@@ -348,4 +353,27 @@ export function compileNativeReferences(document: ScopedReferenceDocument, scope
   authored = compiledText ?? (authored + document.text.slice(cursor));
   const instruction = buildSessionMentionInstruction(sessions);
   return { text: instruction ? `${authored}\n${instruction}` : authored, ...(files.length ? { files } : {}), ...(agents.length ? { agents } : {}), ...(skills.length ? { skills } : {}) };
+}
+
+/**
+ * Assistant contact protocol (`contact-protocol.ts`): serialize confirmed session reference chips
+ * as `@session:{"sessionID":...,"directory":...}` (or `@session:<id>` when directory is unknown).
+ * Rejects every non-session reference kind.
+ */
+export function compileAssistantSessionReferences(document: ScopedReferenceDocument, scope: ReferenceScope): CompiledSubmission {
+  if (!isScopeValid(scope, false)) throw new Error('native-reference-scope-invalid');
+  const references = validateNativeReferences(document);
+  if (!sameReferenceScope(document.scope, scope) || references.some(r => r.scope && !sameReferenceScope(r.scope, scope))) throw new Error('native-reference-scope-mismatch');
+  let cursor = 0, rendered = '';
+  for (const r of references) {
+    if (r.kind !== 'session') throw new Error('Assistant references are not supported by this client');
+    const dir = r.directory?.trim();
+    const token = dir
+      ? `@session:${JSON.stringify({ sessionID: r.value, directory: dir })}`
+      : `@session:${r.value}`;
+    rendered += document.text.slice(cursor, r.start) + token;
+    cursor = r.end;
+  }
+  rendered += document.text.slice(cursor);
+  return { text: rendered };
 }

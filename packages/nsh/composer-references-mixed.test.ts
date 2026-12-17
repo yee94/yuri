@@ -236,3 +236,26 @@ test('mixed reference search enriches API session hits with local workspace name
   });
   search.dispose();
 });
+
+test('sessionOnly mixed search queries only sessions, works with empty directory, and merges localSessions', async () => {
+  vi.useFakeTimers(); let state: MixedReferenceSearchState | undefined;
+  const requested: string[] = [];
+  const botScope = { host: 'host-a', draft: 'bot-1', directory: '' };
+  const search = createMixedReferenceSearch(
+    async path => {
+      requested.push(path);
+      return { data: [{ id: 'ses_api', title: 'API 对话', location: { directory: '/repo/api' } }] };
+    },
+    next => { state = next; },
+    180,
+    {
+      sessionOnly: true,
+      localSessions: () => [{ kind: 'session', value: 'ses_local', label: '本地登录修复', directory: '/repo/local' }],
+    },
+  );
+  search.update(botScope, '登录', true); await vi.advanceTimersByTimeAsync(180);
+  expect(requested).toEqual(['/api/session?search=%E7%99%BB%E5%BD%95&limit=12&order=desc&archived=false']);
+  expect(state?.rows.every(r => r.candidate.kind === 'session')).toBe(true);
+  expect(state?.rows.some(r => r.candidate.value === 'ses_local' && r.candidate.directory === '/repo/local')).toBe(true);
+  search.dispose();
+});

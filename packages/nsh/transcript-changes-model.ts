@@ -6,26 +6,40 @@ import { buildWorkspaceRepoLabels, prefixWorkspaceFilePath, type TurnWorkspaceFi
 import { normalizeFilePath, toAbsoluteFilePath } from '../ui/src/lib/path-utils';
 
 export type TurnChangeFile = HistoricalChange;
+export const MOBILE_TURN_CHANGES_DISPLAY_LIMIT = 500;
+export const MOBILE_TURN_CHANGES_AUTO_DIFF_LIMIT = 500;
 export const turnChangesMessageID = (turn: TurnRecord) => turn.turnDiffFromMessageId ?? turn.userMessageId ?? turn.turnId;
-export const turnChangesSignature = (turn: TurnRecord) => JSON.stringify([turnChangesMessageID(turn), turn.turnDiffSignature, turn.diffStats?.files, turn.changedFiles?.length]);
+export const turnChangesTotalCount = (turn: TurnRecord, loadedCount = 0) => Math.max(turn.turnDiffFileCount ?? 0, turn.turnDiffFiles?.length ?? 0, turn.diffStats?.files ?? 0, turn.changedFiles?.length ?? 0, loadedCount);
+export const turnChangesSignature = (turn: TurnRecord) => JSON.stringify([turnChangesMessageID(turn), turn.turnDiffSignature, turn.turnDiffFileCount, turn.diffStats?.files, turn.changedFiles?.length]);
 /** Settled turn diffs are immutable for this key, matching Web's `staleTime: Infinity` turn query. */
 export const turnChangesCacheKey = (turn: TurnRecord) => JSON.stringify([turn.turnDiffFromMessageId ? 'from' : 'message', turnChangesSignature(turn)]);
 export const workspaceTurnChange = (file: TurnWorkspaceFileChange): TurnChangeFile => ({ ...file, path: file.file });
 
-export function turnChangeRows(turn: TurnRecord, directory: string, directories: readonly string[], primary?: readonly TurnChangeFile[]) {
+export function turnChangeRows(turn: TurnRecord, directory: string, directories: readonly string[], primary?: readonly TurnChangeFile[], options?: { limit?: number }) {
+  const limit = options?.limit !== undefined && options.limit >= 0 ? options.limit : undefined;
   const secondary = new Map((turn.turnWorkspaceChanges ?? []).map(f => [f.file, f])), root = normalizeFilePath(directory);
   const labels = directories.length > 1 ? buildWorkspaceRepoLabels([root, ...directories]) : undefined;
   if (!primary) {
-    if (turn.turnDiffFiles) return turn.turnDiffFiles.map(path => secondary.has(path) ? workspaceTurnChange(secondary.get(path)!) : { path });
+    if (turn.turnDiffFiles) {
+      const source = limit !== undefined && turn.turnDiffFiles.length > limit ? turn.turnDiffFiles.slice(0, limit) : turn.turnDiffFiles;
+      return source.map(path => secondary.has(path) ? workspaceTurnChange(secondary.get(path)!) : { path });
+    }
     const summary = record(turn.userMessage?.info.summary).diffs, originalPaths = new Map<string, string>();
     if (labels && secondary.size && Array.isArray(summary)) for (const e of summary) { const o = record(e).file; if (typeof o === 'string') originalPaths.set(prefixWorkspaceFilePath(o, root, labels), o); }
-    return (turn.changedFiles ?? []).map(f => secondary.has(f.file) ? workspaceTurnChange(secondary.get(f.file)!) : { ...f, path: f.file, repoRelativePath: originalPaths.get(f.file) ?? f.file, repoDirectory: directory });
+    const changed = turn.changedFiles ?? [];
+    const source = limit !== undefined && changed.length > limit ? changed.slice(0, limit) : changed;
+    return source.map(f => secondary.has(f.file) ? workspaceTurnChange(secondary.get(f.file)!) : { ...f, path: f.file, repoRelativePath: originalPaths.get(f.file) ?? f.file, repoDirectory: directory });
   }
-  const seen = new Set(primary.map(f => toAbsoluteFilePath(root, f.path)));
-  return [
+  const hasSecondary = Boolean(turn.turnWorkspaceChanges?.length);
+  if (!hasSecondary && limit !== undefined && primary.length > limit) {
+    return primary.slice(0, limit).map(f => ({ ...f, path: labels ? prefixWorkspaceFilePath(f.path, root, labels) : f.path, repoRelativePath: f.path, repoDirectory: directory }));
+  }
+  const seen = hasSecondary ? new Set(primary.map(f => toAbsoluteFilePath(root, f.path))) : undefined;
+  const merged = [
     ...primary.map(f => ({ ...f, path: labels ? prefixWorkspaceFilePath(f.path, root, labels) : f.path, repoRelativePath: f.path, repoDirectory: directory })),
-    ...(turn.turnWorkspaceChanges ?? []).filter(f => !seen.has(f.absolutePath)).map(workspaceTurnChange),
+    ...(seen ? (turn.turnWorkspaceChanges ?? []).filter(f => !seen.has(f.absolutePath)).map(workspaceTurnChange) : []),
   ].sort((a, b) => a.path.localeCompare(b.path));
+  return limit !== undefined && merged.length > limit ? merged.slice(0, limit) : merged;
 }
 
 export function needsTurnChangesRead(turn: TurnRecord) {

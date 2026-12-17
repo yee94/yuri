@@ -6,6 +6,8 @@ import { nativeChatTextStyle } from './appearance';
 import { assistantBubblePath, assistantBubbleRadius } from './assistants-presentation';
 import { assistantPanelStyle } from './assistants-workspace';
 import { language } from './i18n';
+import type { TranscriptPartSearchHighlight } from './transcript-search';
+import { resolveTranscriptFindHighlightColors, splitPlainTextForSearch } from './transcript-search-document';
 import {
   applyStreamFadeToPlainText,
   createStreamFadeFrameDriver,
@@ -56,8 +58,28 @@ export function AssistantBubbleSurface(props: AssistantBubbleShape & { variant?:
   </View>;
 }
 
-export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; flightOpacity?: AnimatedNode; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; streamFade?: boolean; streamFadeKey?: string; current?: () => boolean; children?: JSX.Element }) {
+export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: boolean; seed: string; createdAt?: number; media?: boolean; hidden?: boolean; flightTranslation?: ViewStyle['transform']; flightOpacity?: AnimatedNode; onFlightLayout?: (view: ViewRef) => void; plainText?: string; textID?: string; streamFade?: boolean; streamFadeKey?: string; current?: () => boolean; searchHighlight?: TranscriptPartSearchHighlight; children?: JSX.Element }) {
   let view: ViewRef | null = null;
+  let searchAnchorView: ViewRef | null = null;
+  let searchAnchorRegisteredKey: string | undefined;
+  const syncSearchAnchor = () => {
+    const sh = props.searchHighlight;
+    const key = sh?.anchorKey;
+    if (searchAnchorRegisteredKey && searchAnchorRegisteredKey !== key) {
+      sh?.onAnchor?.(null, searchAnchorRegisteredKey);
+      searchAnchorRegisteredKey = undefined;
+    }
+    if (searchAnchorView && key) {
+      searchAnchorRegisteredKey = key;
+      sh?.onAnchor?.(searchAnchorView, key);
+    }
+  };
+  cleanup(() => {
+    if (searchAnchorRegisteredKey) {
+      props.searchHighlight?.onAnchor?.(null, searchAnchorRegisteredKey);
+      searchAnchorRegisteredKey = undefined;
+    }
+  });
   const time = computed(() => {
     if (props.media || props.createdAt === undefined) return '';
     const date = new Date(props.createdAt);
@@ -71,9 +93,28 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
   let lastPlainFade: { content: string; colorKey: string; runs: StreamFadeRun[]; segments: PlainTextFadeSegment[] | null } | undefined;
   const fadeDriver = createStreamFadeFrameDriver();
   cleanup(() => { fadeTracker.reset(); lastPlainFade = undefined; });
+  const plainSearch = computed(() => {
+    const sh = props.searchHighlight;
+    const content = props.plainText;
+    if (!sh || !sh.query.trim() || content === undefined) return null;
+    const split = splitPlainTextForSearch(content, sh.query, sh.activeOccurrence);
+    if (!split.segments) return null;
+    const dark = colorScheme() === 'dark';
+    return {
+      segments: split.segments,
+      colors: resolveTranscriptFindHighlightColors(dark),
+      activeInk: dark ? '#1f1e1c' : '#f4f3f0',
+    };
+  });
+  effect(() => {
+    props.searchHighlight?.anchorKey;
+    plainSearch();
+    syncSearchAnchor();
+  });
   const plainFadeEnvReady = computed(() =>
     !props.outgoing
       && props.plainText !== undefined
+      && !plainSearch()
       && props.plainText.length <= STREAM_FADE_MAX_DOC_CHARS
       && isStreamFadeEnvironmentLive(props.current),
   );
@@ -134,7 +175,7 @@ export function AssistantTextBubble(props: AssistantBubbleShape & { outgoing: bo
     style={{ alignSelf: props.outgoing ? 'flex-end' : 'flex-start', width: props.outgoing || (desktop && inlinePlain()) ? 'max-content' : '100%', maxWidth: '100%', minWidth: 48, paddingHorizontal: props.media ? 0 : (desktop ? 12 : 10), paddingTop: props.media ? 0 : (desktop ? 6 : 5), paddingBottom: props.media ? 0 : time() && !inlinePlain() ? 20 : 6, borderRadius: props.media ? assistantBubbleRadius : undefined, overflow: props.media ? 'hidden' : 'visible', opacity: props.hidden ? 0 : (props.flightOpacity ?? 1), ...(props.flightTranslation ? { transformOrigin: desktop ? '0% 100%' : '50% 100%' } : {}), transform: props.flightTranslation }}
     onLayout={() => { if (view && props.hidden) props.onFlightLayout?.(view); }}>
     <If when={!props.media}><AssistantBubbleSurface outgoing={props.outgoing} joinedBefore={props.joinedBefore} joinedAfter={props.joinedAfter} fill={props.outgoing ? assistantAvatarMessageColors(resolveAssistantAvatar(props.seed).color).background : undefined} /></If>
-    <If when={props.plainText !== undefined} else={props.children}><View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}><If when={plainFadeSegments()} else={props.plainText}>{segments => <Each of={segments()}>{seg => <Text style={seg().color ? { color: seg().color } : undefined}>{seg().text}</Text>}</Each>}</If><If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View></If>
+    <If when={props.plainText !== undefined} else={props.children}><View selectable><Text testID={props.textID} accessibilityLabel={props.plainText} style={type()}><If when={plainSearch()} else={<If when={plainFadeSegments()} else={props.plainText}>{segments => <Each of={segments()}>{seg => <Text style={seg().color ? { color: seg().color } : undefined}>{seg().text}</Text>}</Each>}</If>}>{found => <Each of={found().segments}>{seg => <><If when={seg().anchor}><View accessible={false} style={{ width: 0, height: 0, pointerEvents: 'none' }} ref={n => { searchAnchorView = n; syncSearchAnchor(); }} /></If><Text style={seg().matched ? { backgroundColor: seg().active ? found().colors.active : found().colors.match, color: seg().active ? found().activeInk : '#1f1e1c', ...(seg().active ? { textDecorationLine: 'underline' as const } : {}) } : undefined}>{seg().text}</Text></>}</Each>}</If><If when={!!time()}><View accessible={false} accessibilityElementsHidden copyText="" style={{ width: 40, height: 1 }} /></If></Text></View></If>
     <If when={!!time()}><Text testID="assistant-bubble-time" style={{ position: 'absolute', right: 10, bottom: inlinePlain() ? 6 : 3, fontSize: desktop ? 11 : 10, lineHeight: inlinePlain() ? type().lineHeight : 16, opacity: desktop ? 0.45 : 0.4, color: type().color }}>{time()}</Text></If>
   </View>;
 }

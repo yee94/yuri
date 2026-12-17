@@ -1,4 +1,4 @@
-import { assignImageAttachmentFilenames, findAttachmentCitationRanges } from '../ui/src/components/chat/attachmentCitations';
+import { assignImageAttachmentFilenames, collectDetachedAttachmentFilenames, findAttachmentCitationRanges } from '../ui/src/components/chat/attachmentCitations';
 import { attachmentCitationDisplay, COMPOSER_TRIGGER_ICON_SLOT, stripComposerTriggerIconSlot } from '../ui/src/composer/inline-visual';
 import { countUnicodeCodePoints } from '../ui/src/lib/unicodeMetrics';
 import { DRAFT_COMPOSER_REFERENCE_LIMITS, draftComposerSkillIdTokenPattern } from '../ui/src/sync/input-draft-types';
@@ -32,9 +32,11 @@ const PASTED_TEXT_CHIP_MIN_CHARS = 2000;
 type StoredEntry = {
   matchText: string;
   payload: CopiedComposerPayload;
+  seq: number;
 };
 
 const MAX_RECENT_SNAPSHOTS = 12;
+const MAX_ARCHIVED_SNAPSHOTS = 16;
 const MAX_KNOWN_ATTACHMENT_PATHS = 64;
 const REFERENCE_LIMIT = 64;
 const PROMPT_ATTACHMENT_IMAGE_PATH = /(?:^|[\\/])(?:yuri-)?prompt-attachments[\\/](?:[0-9a-f]{2}[\\/])?([^\\/]+)\.(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?)$/i;
@@ -54,12 +56,14 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   webp: 'image/webp',
 };
 
+let nextSeq = 0;
 let explicitCopy: StoredEntry | null = null;
 const recentSnapshots = new Map<string, StoredEntry>();
+const archivedSnapshots: StoredEntry[] = [];
 const knownAttachmentPaths = new Map<string, Attachment>();
 
 const normalizeLineEndings = (value: string): string => value.replace(/\r\n?/g, '\n');
-const filenameKey = (name: string): string => name.trim().toLowerCase();
+const filenameKey = (name: string): string => name.trim().normalize('NFC').toLowerCase();
 const normalizePathKey = (value: string): string => value.trim().replaceAll('\\', '/').toLowerCase();
 const pathLookupKeys = (rawPath: string): string[] => {
   const normalized = normalizePathKey(rawPath);
@@ -274,7 +278,7 @@ export function stashComposerCopy(
   const normalized = normalizePayloadSlots(rawSlice, sliceRefs, files);
   const sliced = slicePayload(normalized, 0, normalized.text.length);
   explicitCopy = sliced.references.length > 0 || sliced.files.length > 0
-    ? { matchText: sliced.text, payload: sliced }
+    ? { matchText: sliced.text, payload: sliced, seq: ++nextSeq }
     : null;
 }
 
@@ -295,7 +299,7 @@ export function stashCopiedMessageForComposer(
   const payload = slicePayload(normalized, 0, normalized.text.length);
   rememberAttachmentPathHints(matchText, payload.files);
   if (payload.references.length > 0 || payload.files.length > 0) {
-    explicitCopy = { matchText, payload };
+    explicitCopy = { matchText, payload, seq: ++nextSeq };
     rememberComposerSnapshot(`copied:${matchText.slice(0, 64)}`, payload.text, payload.references, payload.files);
   } else {
     explicitCopy = null;
@@ -321,35 +325,122 @@ export function rememberSentMessageSnapshot(
   }
 }
 
-/** Whether the active explicit Copy/Cut payload still references a staged attachment URI. */
+const entryHasAttachmentUri = (entry: StoredEntry, uri: string): boolean =>
+  entry.payload.files.some(file => file.kind !== 'contact' && file.uri === uri);
+
+/**
+ * Whether the active explicit Copy/Cut payload or a recently cut/cleared composer
+ * snapshot still references a staged attachment URI.
+ */
 export function isAttachmentUriInComposerClipboard(uri: string): boolean {
-  if (!explicitCopy || !uri) return false;
-  return explicitCopy.payload.files.some(file => file.kind !== 'contact' && file.uri === uri);
+  if (!uri) return false;
+  if (explicitCopy && entryHasAttachmentUri(explicitCopy, uri)) return true;
+  return archivedSnapshots.some(entry => entryHasAttachmentUri(entry, uri));
+}
+
+/**
+ * Drops a staged attachment URI from archived cut/clear snapshots when the user
+ * explicitly removes the attachment card (so uncopied temp files can still be
+ * reclaimed without disturbing an active explicit `Cmd+C`/`Cmd+X` copy).
+ */
+export function forgetAttachmentUriFromComposerClipboard(uri: string): void {
+  if (!uri) return;
+  for (let i = archivedSnapshots.length - 1; i >= 0; i--) {
+    const entry = archivedSnapshots[i]!;
+    if (!entryHasAttachmentUri(entry, uri)) continue;
+    const remainingFiles = entry.payload.files.filter(f => f.kind === 'contact' || f.uri !== uri);
+    if (remainingFiles.length === 0 && entry.payload.references.length === 0) {
+      archivedSnapshots.splice(i, 1);
+    } else {
+      archivedSnapshots[i] = {
+        ...entry,
+        payload: { ...entry.payload, files: remainingFiles },
+      };
+    }
+  }
+}
+
+function snapshotSignature(entry: StoredEntry): string {
+  const files = entry.payload.files
+    .map(f => (f.kind === 'contact' ? `c:${f.attachmentID}` : `f:${f.name}:${f.uri}`))
+    .join('\0');
+  const refs = entry.payload.references
+    .map(r => `${r.kind}:${r.value}:${r.start}:${r.end}`)
+    .join('\0');
+  return `${entry.matchText}\x01${files}\x01${refs}`;
+}
+
+function snapshotCoveredBy(prev: StoredEntry, next: StoredEntry): boolean {
+  if (!next.matchText.includes(prev.matchText)) return false;
+  for (const file of prev.payload.files) {
+    if (file.kind === 'contact') continue;
+    if (!next.payload.files.some(other => other.kind !== 'contact' && other.uri === file.uri && filenameKey(other.name) === filenameKey(file.name))) {
+      return false;
+    }
+  }
+  for (const ref of prev.payload.references) {
+    if (!next.payload.references.some(other => other.kind === ref.kind && other.value === ref.value && other.display === ref.display)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function archiveSnapshot(entry: StoredEntry): void {
+  if (entry.payload.references.length === 0 && entry.payload.files.length === 0) return;
+  const sig = snapshotSignature(entry);
+  for (let i = archivedSnapshots.length - 1; i >= 0; i--) {
+    if (snapshotSignature(archivedSnapshots[i]!) === sig) {
+      archivedSnapshots.splice(i, 1);
+    }
+  }
+  archivedSnapshots.push({
+    matchText: entry.matchText,
+    payload: clonePayload(entry.payload),
+    seq: entry.seq,
+  });
+  while (archivedSnapshots.length > MAX_ARCHIVED_SNAPSHOTS) {
+    archivedSnapshots.shift();
+  }
 }
 
 /**
  * Tracks recent composer snapshots with chips/attachments so even menu-bar
- * `Edit -> Copy` (which does not emit `onKeyPress`) preserves chips on paste.
+ * `Edit -> Copy` / `Edit -> Cut` (which do not emit `onKeyPress` on macOS)
+ * preserve chips and staged attachments on paste into another dialog.
  */
 export function rememberComposerSnapshot(
   ownerKey: string,
   text: string,
   references: readonly NativeReference[],
   files: readonly Attachment[],
+  options?: { archivePrevious?: boolean },
 ): void {
   if (!ownerKey) return;
+  const prev = recentSnapshots.get(ownerKey);
+  const archivePrevious = options?.archivePrevious !== false;
   if (!references.length && !files.length) {
+    if (prev && archivePrevious) archiveSnapshot(prev);
     recentSnapshots.delete(ownerKey);
     return;
   }
   const normalized = normalizePayloadSlots(text, references, files);
   const cited = slicePayload(normalized, 0, normalized.text.length);
   if (!cited.references.length && !cited.files.length) {
+    if (prev && archivePrevious) archiveSnapshot(prev);
     recentSnapshots.delete(ownerKey);
     return;
   }
+  const next: StoredEntry = {
+    matchText: normalized.text,
+    payload: { text: normalized.text, references: normalized.references, files: cited.files },
+    seq: ++nextSeq,
+  };
+  if (prev && archivePrevious && !snapshotCoveredBy(prev, next)) {
+    archiveSnapshot(prev);
+  }
   recentSnapshots.delete(ownerKey);
-  recentSnapshots.set(ownerKey, { matchText: normalized.text, payload: { text: normalized.text, references: normalized.references, files: cited.files } });
+  recentSnapshots.set(ownerKey, next);
   while (recentSnapshots.size > MAX_RECENT_SNAPSHOTS) {
     const oldest = recentSnapshots.keys().next().value;
     if (oldest === undefined) break;
@@ -359,8 +450,10 @@ export function rememberComposerSnapshot(
 
 /** Test-only reset for isolated unit tests. */
 export function clearComposerClipboardForTest(): void {
+  nextSeq = 0;
   explicitCopy = null;
   recentSnapshots.clear();
+  archivedSnapshots.length = 0;
   knownAttachmentPaths.clear();
 }
 
@@ -480,8 +573,8 @@ function collapseKnownPathsForSnapshotMatch(needle: string): string | null {
   return changed ? collapsed : null;
 }
 
-function matchRecentSnapshots(entries: readonly StoredEntry[], needle: string): CopiedComposerPayload | null {
-  // Prefer exact full-draft match before substring match.
+function matchEntriesExactOrSubstring(entries: readonly StoredEntry[], needle: string): CopiedComposerPayload | null {
+  // Prefer exact full-draft match before substring match (entries are newest-first by `seq`).
   for (const entry of entries) {
     if (entry.matchText === needle) return clonePayload(entry.payload);
   }
@@ -498,6 +591,23 @@ function matchRecentSnapshots(entries: readonly StoredEntry[], needle: string): 
   return null;
 }
 
+function matchRecentSnapshots(entries: readonly StoredEntry[], needle: string): CopiedComposerPayload | null {
+  const direct = matchEntriesExactOrSubstring(entries, needle);
+  if (direct) return direct;
+  const trimmed = needle.trim();
+  if (!trimmed || trimmed === needle) return null;
+  const matched = matchEntriesExactOrSubstring(entries, trimmed);
+  if (!matched) return null;
+  const leadEnd = needle.indexOf(trimmed);
+  const lead = needle.slice(0, leadEnd);
+  const trail = needle.slice(leadEnd + trimmed.length);
+  return {
+    text: `${lead}${matched.text}${trail}`,
+    references: matched.references.map(r => ({ ...r, start: r.start + lead.length, end: r.end + lead.length })),
+    files: matched.files,
+  };
+}
+
 function resolveComposerPaste(
   pastedText: string,
   options?: Pick<ComposerPasteOptions, 'sessions'>,
@@ -505,11 +615,12 @@ function resolveComposerPaste(
   const needle = stripSlotsForMatch(pastedText);
   if (!needle) return null;
 
-  if (explicitCopy && explicitCopy.matchText === needle) {
-    return clonePayload(explicitCopy.payload);
-  }
+  const entries: StoredEntry[] = [
+    ...(explicitCopy ? [explicitCopy] : []),
+    ...recentSnapshots.values(),
+    ...archivedSnapshots,
+  ].sort((a, b) => b.seq - a.seq);
 
-  const entries = [...recentSnapshots.values()].reverse();
   const direct = matchRecentSnapshots(entries, needle);
   if (direct) return direct;
 
@@ -615,8 +726,23 @@ export function applyComposerPaste(
   let payload = resolveComposerPaste(pastedText, options) ?? collapseLongPaste(pastedText, target, options);
   if (!payload) return null;
 
+  const start = Math.max(0, Math.min(target.text.length, target.selection.start));
+  const end = Math.max(start, Math.min(target.text.length, target.selection.end));
+  const remainingTargetText = start < end ? `${target.text.slice(0, start)}${target.text.slice(end)}` : target.text;
+  const detachedNames = start < end && target.files.length > 0
+    ? new Set(
+        collectDetachedAttachmentFilenames(
+          target.files.filter(f => f.kind !== 'contact').map(f => f.name),
+          target.text,
+          remainingTargetText,
+        ).map(filenameKey),
+      )
+    : undefined;
+
   const includeIconSlot = options?.includeIconSlot === true;
-  const mergedFiles = target.files.map(f => ({ ...f }));
+  const mergedFiles = target.files
+    .filter(f => f.kind === 'contact' || !detachedNames?.has(filenameKey(f.name)))
+    .map(f => ({ ...f }));
   const existingNames = new Set(mergedFiles.filter(f => f.kind !== 'contact').map(f => filenameKey(f.name)));
   const renameMap = new Map<string, string>();
 
@@ -635,8 +761,6 @@ export function applyComposerPaste(
 
   payload = rewriteCitationTokens(payload, renameMap, includeIconSlot);
 
-  const start = Math.max(0, Math.min(target.text.length, target.selection.start));
-  const end = Math.max(start, Math.min(target.text.length, target.selection.end));
   const rebased = replaceNativeReferenceText(
     { text: target.text, references: target.references.map(stripScope) },
     start,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildSessionMentionInstruction } from '../ui/src/composer/session-mention-instruction';
-import { decorateNativeMessageDocument, nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
+import { decorateNativeMessageDocument, nativeAssistantSessionReferenceContext, nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
 import { messageFrom, messagesFrom } from './model';
 import { nativeBodyPlan, nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 
@@ -105,7 +105,7 @@ describe('native message references', () => {
     const visible = stripNativeSessionMentionInstruction(queuedRaw);
     expect(visible).toBe('@Queue Session 继续处理');
     expect(nativeSessionMentionsFromText(queuedRaw, visible)).toEqual({
-      sessionMentions: [{ sessionId: 'ses_q', sessionLabel: 'Queue Session' }],
+      sessionMentions: [{ sessionId: 'ses_q', sessionLabel: 'Queue Session', directory: '/repo' }],
     });
   });
   it('renders OpenCode 2 pasted image citations using the composer short `name` instead of the sha256 upload path', () => {
@@ -138,5 +138,34 @@ describe('native message references', () => {
     const serialized = JSON.stringify(doc);
     expect(serialized).toContain('"label":"image-1.png"');
     expect(serialized).not.toContain(`"label":"${'a'.repeat(64)}.png"`);
+  });
+
+  it('decorates assistant @session JSON and bare tokens into chat-thread chips without highlighting unrelated @ tokens', () => {
+    const raw = '帮我检查 @session:{"sessionID":"ses_1","directory":"/repo/my app"} 和 @session:ses_2，联系 @src/a.ts';
+    const ctx = nativeAssistantSessionReferenceContext(raw, [
+      { id: 'ses_1', title: '登录重构', directory: '/repo/my app' },
+      { id: 'ses_2', title: '部署脚本', directory: '/repo/ops' },
+    ]);
+    expect(ctx).toBeDefined();
+    const doc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: raw }] }] },
+      ctx!,
+    );
+    const customNodes = (doc.blocks[0] as { content: Array<Record<string, unknown>> }).content.filter(n => n.type === 'custom');
+    expect(customNodes).toHaveLength(2);
+    expect(customNodes[0]?.data).toMatchObject({
+      kind: 'session',
+      label: '登录重构',
+      icon: 'chat-thread',
+      sessionId: 'ses_1',
+      sessionDirectory: '/repo/my app',
+    });
+    expect(customNodes[1]?.data).toMatchObject({
+      kind: 'session',
+      label: '部署脚本',
+      icon: 'chat-thread',
+      sessionId: 'ses_2',
+    });
+    expect(nativeAssistantSessionReferenceContext('普通消息 @src/a.ts', [])).toBeUndefined();
   });
 });

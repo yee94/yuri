@@ -283,6 +283,25 @@ const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
   desktopOpenNewSession();
 });
 
+const openFindInConversationFromMenu = () => {
+  const focusedId =
+    (isDesktopAvailable ? focusedWindow()?.id : null) ??
+    getFocusedDesktopWindowId() ??
+    'main';
+  if (miniChatOwnerWindowId(focusedId)) {
+    emitDesktopShortcutCommand('find-in-conversation', focusedId);
+    return;
+  }
+  runInFocusedDesktopWindow(() => {
+    const winState = useDesktopWindowState();
+    if (!app.connection() || desktopHasOpenModal() || isDesktopTerminalFocused(winState.windowId)) return;
+    const tab = desktopState.activeMainTab();
+    if ((tab === 'chat' && desktopState.activeChat()) || tab === 'assistant') {
+      emitDesktopShortcutCommand('find-in-conversation', winState.windowId);
+    }
+  });
+};
+
 const openNewMiniChatFromMenu = () => runInFocusedDesktopWindow(() => {
   if (!app.connection() || desktopHasOpenModal()) return;
   const winState = useDesktopWindowState();
@@ -377,6 +396,12 @@ function buildDesktopMenus(
         { role: 'copy' },
         { role: 'paste' },
         { role: 'selectAll' },
+        { type: 'separator' },
+        {
+          label: t('chat.find.label'),
+          shortcut: menuShortcutFor('find_in_conversation'),
+          onSelect: openFindInConversationFromMenu,
+        },
       ],
     },
     {
@@ -1420,6 +1445,17 @@ function YuriDesktopShell(props: {
       else desktopOpenSettings();
     });
     bindConnected('toggle_sidebar', () => desktopToggleSidebar());
+    bindConnected(
+      'find_in_conversation',
+      () => {
+        if (isDesktopTerminalFocused(props.windowId)) return;
+        const tab = desktopState.activeMainTab();
+        if ((tab === 'chat' && desktopState.activeChat()) || tab === 'assistant') {
+          emitDesktopShortcutCommand('find-in-conversation', props.windowId);
+        }
+      },
+      { when: 'always', overFocused: true },
+    );
     bindConnected('toggle_prompt_navigator', () => {
       if (desktopState.activeMainTab() !== 'chat' || !desktopState.promptNavigatorEnabled()) return;
       emitDesktopShortcutCommand('toggle-prompt-navigator', props.windowId);

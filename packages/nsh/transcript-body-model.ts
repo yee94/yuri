@@ -60,6 +60,7 @@ type TailProjectionState = {
   prefixRowCount: number;
   lastTurn: TurnRecord;
   previousTurnSettled: boolean;
+  lastTurnClosedExecution: boolean;
 };
 
 const tailProjectionCache = new WeakMap<readonly NativeBodyRow[], TailProjectionState>();
@@ -87,7 +88,45 @@ function tryTailOnlyBodyRows(
   const prev = tailProjectionCache.get(previousRows);
   if (!prev || prev.changesKey !== sig || !prev.previousTurnSettled) return null;
   const count = messages.length;
-  if (count === 0 || count !== prev.messages.length) return null;
+  if (count === 0) return null;
+  if (count > prev.messages.length) {
+    // Fast path for appending a new user turn (e.g. optimistic send) after a settled turn:
+    // avoids re-running projectTurnRecords over hundreds of settled historical turns / huge snapshot.files.
+    if (!prev.lastTurnClosedExecution || prev.lastTurn.completionDisposition === 'active') return null;
+    for (let i = 0; i < prev.messages.length; i++) if (messages[i] !== prev.messages[i]) return null;
+    const appended = messages.slice(prev.messages.length);
+    const first = appended[0];
+    if (!first || first.role !== 'user' || first.projectionInfo?.nativeType === 'synthetic') return null;
+    if (appended.some(m => m.projectionInfo?.precededByTurnIdle || m.projectionInfo?.turnIdle)) return null;
+    const appendedEntries = retireSupersededRestartNotices(appended.map(nativeMessageEntry));
+    const appendedProjection = projectTurnRecords(appendedEntries, {
+      showTextJustificationActivity: true,
+      showTurnChangedFiles: !!changes,
+      sessionDirectory: changes?.sessionDirectory,
+      workspaceDirectories: changes?.workspaceDirectories,
+    });
+    if (appendedProjection.turns.length !== 1 || (appendedProjection.ungroupedMessageIds?.size ?? 0) > 0) return null;
+    const nextTurn = appendedProjection.turns[0]!;
+    if (changes && (nextTurn.turnIdleOutcome !== undefined || !!nextTurn.diffStats?.hasDiffs)) return null;
+    const appendedSourceByID = new Map<string, Message>();
+    for (let i = 0; i < appended.length; i++) appendedSourceByID.set(appended[i]!.id, appended[i]!);
+    const appendedRows: NativeBodyRow[] = [];
+    appendTurnRows(appendedRows, nextTurn, true, appendedSourceByID);
+    if (appendedRows.length === 0) return null;
+    const prefixRows = previousRows.map(row => row.isLastTurn ? { ...row, isLastTurn: false } : row);
+    const result = prefixRows.concat(appendedRows);
+    tailProjectionCache.set(result, {
+      messages,
+      changesKey: sig,
+      prefixMessageCount: prev.messages.length,
+      prefixRowCount: prefixRows.length,
+      lastTurn: nextTurn,
+      previousTurnSettled: true,
+      lastTurnClosedExecution: nextTurn.turnIdleOutcome !== undefined || (!prev.lastTurn.turnIdleOutcome && nextTurn.completionDisposition !== 'active'),
+    });
+    return result;
+  }
+  if (count !== prev.messages.length) return null;
   if (prev.prefixMessageCount < 0 || prev.prefixMessageCount >= count) return null;
   const lastIdx = count - 1;
   const prevTail = prev.messages[lastIdx]!, nextTail = messages[lastIdx]!;
@@ -150,6 +189,7 @@ function tryTailOnlyBodyRows(
     prefixRowCount: prev.prefixRowCount,
     lastTurn: nextTurn,
     previousTurnSettled: prev.previousTurnSettled,
+    lastTurnClosedExecution: prev.lastTurnClosedExecution,
   });
   return result;
 }
@@ -198,6 +238,8 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
       if (tailClean) {
         const prevTurn = proj.turns.length >= 2 ? proj.turns[proj.turns.length - 2] : undefined;
         const previousTurnSettled = !prevTurn || prevTurn.completionDisposition !== 'active' || lastTurn.assistantMessages.length > 0;
+        const hasAnyIdleMarker = proj.turns.some(turn => turn.turnIdleOutcome !== undefined);
+        const lastTurnClosedExecution = lastTurn.turnIdleOutcome !== undefined || (!hasAnyIdleMarker && lastTurn.completionDisposition !== 'active');
         tailProjectionCache.set(result, {
           messages,
           changesKey: sig,
@@ -205,6 +247,7 @@ export function nativeBodyRows(messages: readonly Message[], previousRows: Nativ
           prefixRowCount,
           lastTurn,
           previousTurnSettled,
+          lastTurnClosedExecution,
         });
       }
     }

@@ -6,7 +6,7 @@ import {
   reconcileAttachmentCitations,
   removeAttachmentCitation,
 } from './composer-attachments';
-import { rememberComposerSnapshot } from './composer-clipboard';
+import { forgetAttachmentUriFromComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
 import {
   sameReferenceScope,
   type NativeReference,
@@ -199,6 +199,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       current.setDraftText(next);
     } else {
       fallbackText.set(next);
+      rememberComposerSnapshot('new-session-fallback', next, [], untracked(fallbackAttachments));
     }
   };
 
@@ -218,6 +219,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       current.attachments.set(merged);
     } else {
       fallbackAttachments.set(merged);
+      rememberComposerSnapshot('new-session-fallback', untracked(fallbackText), [], merged);
     }
   };
 
@@ -276,6 +278,10 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       }
       fallbackAttachments.set(next);
     });
+    if (target.kind !== 'contact' && typeof forgetAttachmentUriFromComposerClipboard === 'function') {
+      forgetAttachmentUriFromComposerClipboard(target.uri);
+    }
+    rememberComposerSnapshot('new-session-fallback', untracked(fallbackText), [], next, { archivePrevious: false });
   };
 
   const editAttachmentCitations = (next: string) => {
@@ -290,6 +296,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
         fallbackText.set(edited.text);
         fallbackAttachments.set(edited.files);
       });
+      rememberComposerSnapshot('new-session-fallback', edited.text, [], edited.files);
     }
     return edited;
   };
@@ -307,6 +314,7 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
         fallbackText.set('');
         fallbackAttachments.set([]);
       });
+      rememberComposerSnapshot('new-session-fallback', '', [], []);
     }
   };
 

@@ -28,7 +28,7 @@ export function MobileStartup() {
       <NativeAuthorizationCacheCleanupRoot
         retire={retireHistoryAuthorization}
         onReady={() => cleanupReady.set(true)}
-        onState={status.set}
+        onState={next => status.set(next)}
         onRetryAvailable={next => {
           retry = next;
         }}

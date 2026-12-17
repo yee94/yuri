@@ -3,7 +3,8 @@ import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
 import { attachmentFrom, discardLocalAttachments, localAttachmentURI, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
-import { isAttachmentUriInComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
+import { forgetAttachmentUriFromComposerClipboard, isAttachmentUriInComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
+import { isAttachmentUriInComposerHistory } from './composer-history';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 type DraftRecord = { version: 1; revision: number; draft: string; references: NativeReference[]; attachments: Attachment[]; pendingSend: Submission | null; queueEdit: QueueEdit | null };
@@ -143,21 +144,25 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   liveDraftLocalAttachments.set(owner, currentLocalAttachmentUris);
   const isRetainedElsewhere = (uri: string): boolean => {
     if (typeof isAttachmentUriInComposerClipboard === 'function' && isAttachmentUriInComposerClipboard(uri)) return true;
+    if (typeof isAttachmentUriInComposerHistory === 'function' && isAttachmentUriInComposerHistory(uri)) return true;
     for (const [otherOwner, readUris] of liveDraftLocalAttachments) {
       if (otherOwner !== owner && readUris().has(uri)) return true;
     }
     return false;
   };
   const references = () => referenceField.value(), document = (): ScopedReferenceDocument => ({ text: draftField.value(), references: references(), scope: { ...scope } });
-  const syncClipboardSnapshot = () => {
+  const syncClipboardSnapshot = (snapshotOptions?: { archivePrevious?: boolean }) => {
     if (target.kind !== 'session') return;
-    rememberComposerSnapshot(key, untracked(draftField.value), untracked(referenceField.value), untracked(filesField.value));
+    rememberComposerSnapshot(key, untracked(draftField.value), untracked(referenceField.value), untracked(filesField.value), snapshotOptions);
   };
-  const setDocument = (next: ScopedReferenceDocument) => {
+  const writeDocument = (next: ScopedReferenceDocument) => {
     assert(sameReferenceScope(next.scope, scope), 'native-reference-scope-mismatch');
     const valid = validateNativeReferences(next);
     assert(!valid.some(ref => ref.scope && !sameReferenceScope(ref.scope, scope)), 'native-reference-scope-mismatch');
     batch(() => { draftField.value.set(next.text); if (!sameReferences(untracked(referenceField.value), valid)) referenceField.value.set(valid.map(r => ({ ...r, ...(r.scope ? { scope: { ...r.scope } } : {}) }))); });
+  };
+  const setDocument = (next: ScopedReferenceDocument) => {
+    writeDocument(next);
     syncClipboardSnapshot();
   };
   const setDraftText = (next: string) => {
@@ -184,32 +189,46 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   };
   // Keep legacy draft.set consumers on the same atomic text + reference path.
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });
-  const attachments = filesField.value, pendingSend = pendingField.value, queueEdit = editField.value;
+  const attachments = Object.assign(() => filesField.value(), {
+    set(next: Attachment[]) { filesField.value.set(next); syncClipboardSnapshot(); },
+    update(work: (previous: Attachment[]) => Attachment[]) { attachments.set(work(untracked(filesField.value))); },
+  });
+  const pendingSend = pendingField.value, queueEdit = editField.value;
 
   const addPickedAttachments = (files: Attachment[], selection?: { start: number; end: number }, citationOptions?: { includeIconSlot?: boolean }) => {
     if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
     const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection, citationOptions);
-    batch(() => { setDocument({ ...inserted.document, scope }); attachments.set(inserted.files); });
+    batch(() => { writeDocument({ ...inserted.document, scope }); filesField.value.set(inserted.files); });
     syncClipboardSnapshot();
     return inserted.caret;
   };
   const removeAttachment = (file: Attachment) => {
     const prev = untracked(attachments); if (!prev.includes(file)) return;
     const rem = prev.filter(v => v !== file);
-    batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) setDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); attachments.set(rem); });
-    syncClipboardSnapshot();
+    batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) writeDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); filesField.value.set(rem); });
+    if (file.kind !== 'contact' && typeof forgetAttachmentUriFromComposerClipboard === 'function') {
+      forgetAttachmentUriFromComposerClipboard(file.uri);
+    }
+    syncClipboardSnapshot({ archivePrevious: false });
   };
   const editAttachmentCitations = (next: string, options?: { expandDeletion?: boolean }) => {
     if (target.kind !== 'session') return null;
     const files = untracked(attachments), edited = files.length ? reconcileAttachmentCitations(untracked(document), next, files, options) : null;
-    if (edited) batch(() => { setDraftText(edited.text); attachments.set(edited.files); });
+    if (edited) {
+      batch(() => {
+        if (untracked(referenceField.value).length === 0) draftField.value.set(edited.text);
+        else writeDocument({ ...editNativeReferences(untracked(document), edited.text), scope });
+        filesField.value.set(edited.files);
+      });
+      syncClipboardSnapshot();
+    }
     return edited;
   };
   const applyPersistence = (next: boolean | null) => {
     if (closed || lane.owner !== owner || next === null || next === persistence) return;
     persistence = next;
     if (!next) declinedRestore = ordinaryResolved = true;
-    else if (hydrated && !ordinaryResolved) { if (!declinedRestore && !versions.draft && !versions.references && baseline) batch(() => { draftField.restore(baseline!.draft); referenceField.restore(baseline!.references); }); ordinaryResolved = true; }
+    else if (hydrated && !ordinaryResolved) { if (!declinedRestore && !versions.draft && !versions.references && baseline) { batch(() => { draftField.restore(baseline!.draft); referenceField.restore(baseline!.references); }); syncClipboardSnapshot(); } ordinaryResolved = true; }
     policyDirty = true; scheduleFlush();
   };
   // Subscribe only to device authority, never to text, history or catalog changes.

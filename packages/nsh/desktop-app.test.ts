@@ -3525,4 +3525,43 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor(renameInput, { state: "gone" });
     `, { platform: 'macos', mixedTaskOrder: true });
   }, 60_000);
+
+  test('supports Cmd+F in-conversation find with compact floating bar, match navigation, and auto-scroll', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-card");
+
+      // Open compact find bar via Cmd+F
+      await app.keyboard.press("mod+f");
+      await app.waitFor("id:desktop-transcript-find-bar");
+      const bar = app.layout("id:desktop-transcript-find-bar");
+      expect(bar.height).toBeLessThanOrEqual(38);
+      expect(bar.width).toBeLessThanOrEqual(320);
+
+      // Search for a phrase from an off-screen earlier turn -> matches #1 and #10 and scrolls into view
+      await app.type("id:desktop-transcript-find-input", "Older user prompt #1");
+      await app.waitFor("1 / 2");
+      await app.waitFor("Older user prompt #1");
+
+      // Step forward via Mod+G and backward via Shift+Enter
+      await app.keyboard.press("mod+g");
+      await app.waitFor("2 / 2");
+      await app.keyboard.press("shift+enter");
+      await app.waitFor("1 / 2");
+
+      // Non-matching query displays 0 / 0 and disables prev/next navigation
+      await app.clear("id:desktop-transcript-find-input");
+      await app.type("id:desktop-transcript-find-input", "no-such-phrase-xyz");
+      await app.waitFor("0 / 0");
+      expect(app.enabled("id:desktop-transcript-find-next")).toBe(false);
+      expect(app.enabled("id:desktop-transcript-find-prev")).toBe(false);
+
+      // Escape closes the find bar cleanly
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-transcript-find-bar", { state: "gone" });
+    `, { platform: 'macos', longHistoryCount: 10 });
+  }, 60_000);
 });

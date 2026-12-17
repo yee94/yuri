@@ -964,6 +964,7 @@ function DesktopSettingsMasterDetailLayout(props: {
 
 const SHORTCUT_ACTION_FALLBACK_I18N: Readonly<Record<string, I18nKey>> = {
   archive_session: 'sessions.sidebar.bulkActions.archive',
+  find_in_conversation: 'chat.find.label',
   toggle_dictation: 'chat.dictation.start',
   leader_key: 'helpDialog.section.leaderChords',
 };

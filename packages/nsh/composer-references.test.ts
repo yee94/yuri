@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { compileNativePrompt } from './composer';
-import { compileNativeReferences, createReferenceSearch, editNativeReferences, insertNativeReference, localSessionReferenceCandidates, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
+import { compileAssistantSessionReferences, compileNativeReferences, createReferenceSearch, editNativeReferences, insertNativeReference, localSessionReferenceCandidates, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
 import { parseSessionMentionInstruction, stripSessionMentionInstruction } from '../ui/src/composer/session-mention-display';
 
 const scope = { host: 'host-a', draft: 'session-a', directory: '/workspace' };
@@ -194,4 +194,18 @@ test('session mentions preserve Yuri multi-directory workspace identity and stri
     workspacePaths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'],
     messages: [],
   }]);
+});
+
+test('compileAssistantSessionReferences serializes canonical @session JSON/bare tokens and rejects non-session refs', () => {
+  const botScope = { host: 'host-a', draft: 'assistant-a', directory: '' };
+  let doc: ReferenceDocument = { text: '帮我看看 ', references: [] };
+  doc = insertNativeReference(doc, { kind: 'session', value: 'ses_with_dir', label: '登录排查', directory: '/repo/app', scope: botScope });
+  doc = insertNativeReference(doc, { kind: 'session', value: 'ses_bare', label: '历史会话', scope: botScope });
+  const compiled = compileAssistantSessionReferences({ ...doc, scope: botScope }, botScope);
+  expect(compiled).toEqual({
+    text: '帮我看看 @session:{"sessionID":"ses_with_dir","directory":"/repo/app"} @session:ses_bare ',
+  });
+
+  const nonSessionDoc = insertNativeReference({ text: 'Check ', references: [] }, { kind: 'file', value: 'src/a.ts', label: 'src/a.ts', scope: botScope });
+  expect(() => compileAssistantSessionReferences({ ...nonSessionDoc, scope: botScope }, botScope)).toThrow('not supported');
 });

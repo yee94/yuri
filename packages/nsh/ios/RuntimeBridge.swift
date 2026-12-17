@@ -497,7 +497,7 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             request.timeoutInterval = .infinity
         }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if connection.relay != nil, method == "GET", decoded.range(of: #"^/api/session/[^/]+/message$"#, options: .regularExpression) != nil {
+        if method == "GET", decoded.range(of: #"^/api/session/[^/]+/message$"#, options: .regularExpression) != nil {
             request.setValue("compact-tool-output-v1", forHTTPHeaderField: "X-Yuri-Message-Projection")
         }
         guard connection.token.utf8.count <= 8192, connection.token.utf8.allSatisfy({ $0 > 32 && $0 < 127 }) else { throw NativeFailure.message("无效的设备访问凭据") }

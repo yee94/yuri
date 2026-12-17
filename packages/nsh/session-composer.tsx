@@ -82,7 +82,7 @@ export function NativeSessionComposer(props: {
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
   dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean; secondaryDictation?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
-  accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
+  accessories?: JSX.Element; hasResizeHandle?: boolean; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
   const glassReady = signal(false);
   let editorHeight: number | undefined;
@@ -93,7 +93,7 @@ export function NativeSessionComposer(props: {
     return {
       ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
-      paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
+      paddingTop: spacing.paddingTop + (props.hasResizeHandle ? 4 : 0),
       ...(!props.shellMode ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
       ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };

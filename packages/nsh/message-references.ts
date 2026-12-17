@@ -12,6 +12,7 @@ export const nativeReferenceNode = 'yuri-reference';
 export type NativeMessageReferenceSession = {
   readonly id: string;
   readonly title?: string;
+  readonly directory?: string;
 };
 
 export type NativeMessageReferenceOptions = {
@@ -43,7 +44,7 @@ function confirmedFilePaths(parts: readonly Part[], text: string): Set<string> |
 }
 
 function mergeSessionFallback(
-  byId: Map<string, { sessionId: string; sessionLabel: string }>,
+  byId: Map<string, { sessionId: string; sessionLabel: string; directory?: string }>,
   visibleText: string,
   sessions: readonly NativeMessageReferenceSession[] | undefined,
 ): Map<string, string> | undefined {
@@ -57,9 +58,19 @@ function mergeSessionFallback(
       sessionTitles ??= new Map();
       sessionTitles.set(session.id, title);
     }
-    if (byId.has(session.id)) continue;
+    const existing = byId.get(session.id);
+    if (existing) {
+      if (!existing.directory && session.directory) {
+        byId.set(session.id, { ...existing, directory: session.directory });
+      }
+      continue;
+    }
     if (visibleText.includes(`@${title}`) || visibleText.includes(`@${COMPOSER_TRIGGER_ICON_SLOT}${title}`)) {
-      byId.set(session.id, { sessionId: session.id, sessionLabel: title });
+      byId.set(session.id, {
+        sessionId: session.id,
+        sessionLabel: title,
+        ...(session.directory ? { directory: session.directory } : {}),
+      });
     }
   }
   return sessionTitles;
@@ -74,14 +85,35 @@ export function nativeSessionMentionsFromText(
   visibleText: string,
   sessions?: readonly NativeMessageReferenceSession[],
 ): Pick<MessageReferenceDetectContext, 'sessionMentions' | 'sessionTitles'> {
-  const byId = new Map<string, { sessionId: string; sessionLabel: string }>();
+  const byId = new Map<string, { sessionId: string; sessionLabel: string; directory?: string }>();
   for (const context of parseSessionMentionInstruction(rawText)) {
-    byId.set(context.id, { sessionId: context.id, sessionLabel: context.title || context.id });
+    byId.set(context.id, {
+      sessionId: context.id,
+      sessionLabel: context.title || context.id,
+      ...(context.directory ? { directory: context.directory } : {}),
+    });
   }
   const sessionTitles = mergeSessionFallback(byId, visibleText, sessions);
   return {
     ...(byId.size > 0 ? { sessionMentions: Array.from(byId.values()) } : {}),
     ...(sessionTitles && sessionTitles.size > 0 ? { sessionTitles } : {}),
+  };
+}
+
+/** Session-only reference context for Assistant contact bubbles (never highlights arbitrary file/agent tokens). */
+export function nativeAssistantSessionReferenceContext(
+  visibleText: string,
+  sessions?: readonly NativeMessageReferenceSession[],
+): MessageReferenceDetectContext | undefined {
+  if (!visibleText.includes('@session:')) return undefined;
+  const sessionTitles = new Map<string, string>();
+  for (const session of sessions ?? []) {
+    const title = typeof session.title === 'string' ? session.title.trim() : '';
+    if (title) sessionTitles.set(session.id, title);
+  }
+  return {
+    ...(sessionTitles.size > 0 ? { sessionTitles } : {}),
+    allowPathHeuristics: false,
   };
 }
 
@@ -92,7 +124,7 @@ export function nativeMessageReferenceContext(
   options?: NativeMessageReferenceOptions,
 ): MessageReferenceDetectContext {
   const hints = buildCitationHintsFromParts(parts, text);
-  const sessionById = new Map<string, { sessionId: string; sessionLabel: string }>();
+  const sessionById = new Map<string, { sessionId: string; sessionLabel: string; directory?: string }>();
   let agentNames: Set<string> | undefined;
   const attached = Array.isArray(options?.agents) ? options.agents.map(agent => ({ ...(agent as object), type: 'agent' })) : [];
   for (const part of [...parts, ...attached as Part[]]) {
@@ -100,7 +132,11 @@ export function nativeMessageReferenceContext(
       const partText = (part as { text?: unknown }).text;
       if (typeof partText !== 'string') continue;
       for (const context of parseSessionMentionInstruction(partText)) {
-        sessionById.set(context.id, { sessionId: context.id, sessionLabel: context.title || context.id });
+        sessionById.set(context.id, {
+          sessionId: context.id,
+          sessionLabel: context.title || context.id,
+          ...(context.directory ? { directory: context.directory } : {}),
+        });
       }
       continue;
     }

@@ -30,6 +30,7 @@ export type DesktopShortcutCommand =
   | 'open-draft-branch-picker'
   | 'toggle-services-menu'
   | 'focus-input'
+  | 'find-in-conversation'
   | 'abort-active-run'
   | 'toggle-dictation'
   | 'toggle-prompt-navigator'
