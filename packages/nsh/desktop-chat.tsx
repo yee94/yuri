@@ -1209,6 +1209,7 @@ export function DesktopChat(props: DesktopChatProps) {
   let composerQuoteStrip: ViewRef | null = null;
   let dispatchTimeout: ReturnType<typeof setTimeout> | undefined;
   let listViewportHeight = 0;
+  let listContentHeight: number | undefined;
 
   const clearDispatch = () => {
     clearTimeout(dispatchTimeout);
@@ -1998,7 +1999,11 @@ export function DesktopChat(props: DesktopChatProps) {
   const replyMotion = createSessionReplyMotion(
     () => replyMotionEngaged() && scroll.following() && ui.listRevealed() && statusCurrent() && lifecycle() !== 'background',
     historyList.indexOf,
-    scroll.viewport,
+    // Short transcripts grow without emitting scroll events. Measure their actual
+    // free space so only the portion crossing the bottom moves existing messages.
+    () => listContentHeight !== undefined && listViewportHeight > 0
+      ? { contentHeight: listContentHeight, viewportHeight: listViewportHeight }
+      : scroll.viewport(),
     () => replyMotionEngaged() && mounted() && ui.listRevealed() && lifecycle() !== 'background',
   );
 
@@ -2269,7 +2274,7 @@ export function DesktopChat(props: DesktopChatProps) {
   );
   const replyStatusPresentation = session ? createNativeReplyStatusPresentation(replyStatus, statusCurrent) : undefined;
   const statusBelowRows = () => !!latestRowKey() && !!replyStatusPresentation?.displayed();
-  const statusInListFooter = () => !latestIsReply() && !!replyStatusPresentation?.displayed();
+  const statusInListFooter = () => !latestIsReply() && statusBelowRows();
   const pendingHeaders = computed(() =>
     projectPendingHeaders(
       bodyRows(),
@@ -4318,6 +4323,7 @@ export function DesktopChat(props: DesktopChatProps) {
           >
                 <List
                   ref={r => {
+                    if (!r) listContentHeight = undefined;
                     setUi('listRef', r);
                     sendFlight.transcriptRef(r);
                     if (r && !untracked(openingHistory) && !untracked(ui.listRevealed)) scheduleListReveal();
@@ -4328,6 +4334,13 @@ export function DesktopChat(props: DesktopChatProps) {
                   scrollEventThrottle={platform.os === 'android' ? 32 : undefined}
                   initialScrollAtEnd={!restoreDetachedSnapshot}
                   maintainVisibleContentPosition={scroll.maintainVisibleContentPosition()}
+                  onContentSizeChange={event => {
+                    const height = event.size.height;
+                    const prev = listContentHeight;
+                    if (prev !== undefined && Math.abs(height - prev) < 0.5) return;
+                    listContentHeight = height;
+                    if (prev !== undefined) replyStatusPresentation?.heightChanged();
+                  }}
                   onLayout={e => {
                     if (untracked(viewActive) && e.bounds.size.height > 0) listViewportHeight = e.bounds.size.height;
                   }}
@@ -4432,7 +4445,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                 <If when={statusInListFooter()}>
                                   <NativeSessionReplyStatus
                                     presentation={replyStatusPresentation!}
-                                    current={() => statusCurrent() && !sendFlight.hidesPostFlightChrome()}
+                                    current={() => statusCurrent() && !sendFlight.hidesPostFlightChrome() && !replyStatusPresentation!.hidden()}
                                     abortPrompt={showTranscriptAbortPrompt}
                                   />
                                 </If>
@@ -4499,7 +4512,7 @@ export function DesktopChat(props: DesktopChatProps) {
                           const hasPendingHeader = () =>
                             session && latestRowKey() !== row().key && pendingHeaders().has(row().head.id);
                           const hasReplyFooter = () => session && presentation()?.footer === true;
-                          const followedByStatus = () => latestRowKey() === row().key && statusBelowRows();
+                          const followedByStatus = () => latestIsReply() && latestRowKey() === row().key && statusBelowRows() && !hasReplyFooter();
                           const cardTurn = () =>
                             session &&
                             nativeAppearance.current()?.showTurnChangedFiles !== false &&
@@ -4528,7 +4541,9 @@ export function DesktopChat(props: DesktopChatProps) {
                             const idx = historyList.indexOf(currentRow.key);
                             if (idx === undefined) return 0;
                             const isTail = idx === keys.length - 1;
-                            if (currentRow.head.role === 'user' && !isRestart()) return 28;
+                            if (currentRow.head.role === 'user' && !isRestart()) {
+                              return session && nativeUserActionsVisible(currentRow) ? 24 : 28;
+                            }
                             if (isTail && suppressTailGap()) return 0;
                             if (isTail) return 32;
                             const next = nextObservedRow?.();
@@ -4604,7 +4619,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                     : 'pt-0.5 pb-2 justify-center'
                                   : undefined
                               }
-                              style={footer ? { minHeight: footer.followsChanges ? 38 : 34, marginLeft: -5 } : undefined}
+                              style={footer ? { minHeight: footer.followsChanges ? 38 : 36, marginLeft: -5 } : undefined}
                             />
                           );
 
@@ -4698,6 +4713,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                             contactBot={assistantSurface() ? resolvedContactBot() : undefined}
                                             live={working()}
                                             streaming={streaming()}
+                                            streamFadeInitial={ui.listRevealed()}
                                             activityMaterialization={chat.activityMaterialization}
                                             collapsibleUserMessages={deviceChatPreferences()?.collapsibleUserMessages ?? null}
                                             renderCard={card =>
@@ -4800,6 +4816,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                       else={
                                         <View
                                           style={{
+                                            marginTop: 4,
                                             minHeight: 24,
                                             opacity: concealedActions() ? 0 : rowHovered() ? 1 : 0,
                                             pointerEvents: concealedActions() ? 'none' : 'auto',
@@ -4814,16 +4831,18 @@ export function DesktopChat(props: DesktopChatProps) {
                                         </View>
                                       }
                                     >
-                                      <NativeFailedUserActions
-                                        message={item}
-                                        editDisabled={!canEditFailedSend()}
-                                        onEdit={editFailedSend}
-                                      />
+                                      <View style={{ marginTop: 4 }}>
+                                        <NativeFailedUserActions
+                                          message={item}
+                                          editDisabled={!canEditFailedSend()}
+                                          onEdit={editFailedSend}
+                                        />
+                                      </View>
                                     </If>
                                   </If>
 
                                   <If when={hasPendingHeader()}>
-                                    <View style={{ marginTop: 28 }}>
+                                    <View style={{ marginTop: isUserRow() ? 24 : 28 }}>
                                       <NativeTurnHeader
                                         message={turnHeader(row())}
                                         modelName={turnModelName(turnHeader(row()))}
@@ -4892,7 +4911,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   <If when={session && followedByStatus() && row().head.role === 'assistant'}>
                                     <NativeSessionReplyStatus
                                       presentation={replyStatusPresentation!}
-                                      current={statusCurrent}
+                                      current={() => statusCurrent() && !replyStatusPresentation!.hidden()}
                                       abortPrompt={showTranscriptAbortPrompt}
                                     />
                                   </If>

@@ -176,7 +176,7 @@ export function NativeMessageText(props: TextViewProps & {
   referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void;
   current?: () => boolean; speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void;
-  streamFade?: boolean; streamFadeKey?: string; streamFadeTone?: 'foreground' | 'muted';
+  streamFade?: boolean; streamFadeInitial?: boolean; streamFadeKey?: string; streamFadeTone?: 'foreground' | 'muted';
 }) {
   let selectionView: TextViewRef | undefined;
   cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
@@ -323,7 +323,7 @@ export function NativeMessageText(props: TextViewProps & {
       fadeTracker.sync(doc?.plainText ?? '', false, now, key);
       return null;
     }
-    const active = fadeTracker.sync(doc.plainText, mode, now, key);
+    const active = fadeTracker.sync(doc.plainText, mode, now, key, props.streamFadeInitial === true);
     return active ? { doc, now, tick: untracked(fadeDriver.frame) } : null;
   });
   const fadedDocument = computed(() => {

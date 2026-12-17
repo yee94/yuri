@@ -1,12 +1,16 @@
 import { cleanup, lifecycle, platform, reduceMotion, signal, untracked } from 'nsh';
 import type { TextViewBlock, TextViewDocument, TextViewInline } from 'nsh/base';
 
-/** Gentle streaming text ink-in parameters (fine 2-grapheme wave, soft 320ms reveal). */
-export const STREAM_FADE_DURATION_MS = 320;
-export const STREAM_FADE_STAGGER_MS = 14;
-export const STREAM_FADE_MAX_DELAY_MS = 160;
-export const STREAM_FADE_MAX_GROUPS = 28;
+/** Gentle streaming text ink-in parameters (fine 2-grapheme wave, soft 520ms reveal). */
+export const STREAM_FADE_DURATION_MS = 520;
+export const STREAM_FADE_STAGGER_MS = 18;
+export const STREAM_FADE_MAX_DELAY_MS = 220;
+export const STREAM_FADE_MAX_GROUPS = 32;
 export const STREAM_FADE_GRAPHEMES_PER_GROUP = 2;
+/** Active trailing character span (~3.5 desktop lines) before fast streams gently accelerate older groups. */
+const STREAM_FADE_TAIL_CHARS = 180;
+/** Upper length bound for fading a newly mounted first chunk so recycled long rows never re-fade. */
+const STREAM_FADE_INITIAL_MAX_CHARS = 160;
 /** Adaptive frame pacing for JS->Rust document recolor commits (~60fps normal, ~42fps medium, ~31fps long). */
 export const STREAM_FADE_FRAME_MS = 16;
 export const STREAM_FADE_LONG_DOC_BLOCKS = 24;
@@ -95,8 +99,8 @@ function splitGraphemes(text: string): string[] {
 const EASE_LUT_STEPS = 256;
 const EASE_LUT = (() => {
   const table = new Float32Array(EASE_LUT_STEPS + 1);
-  const x1 = 0.3;
-  const x2 = 0.25;
+  const x1 = 0.38;
+  const x2 = 0.2;
   // x(u) = (1 - 3*x2 + 3*x1)*u^3 + (3*x2 - 6*x1)*u^2 + 3*x1*u
   const ax = 1 - 3 * x2 + 3 * x1;
   const bx = 3 * x2 - 6 * x1;
@@ -119,8 +123,8 @@ const EASE_LUT = (() => {
 })();
 
 /**
- * Gentle ink-in easing curve (`cubic-bezier(0.3, 0, 0.25, 1)`):
- * zero-slope whisper start (no harsh frame-1 flash), balanced mid-rise, long velvety deceleration to 1.
+ * Gentle ink-in easing curve (`cubic-bezier(0.38, 0, 0.2, 1)`):
+ * deliberate whisper start that keeps arriving words visibly misty before blooming into crisp ink.
  * Backed by a precomputed 257-entry LUT for O(1) per-frame sampling with zero Newton iterations.
  */
 export function streamFadeEaseOut(raw: number): number {
@@ -207,7 +211,7 @@ function commonPrefixLength(a: string, b: string): number {
 export type StreamFadeSyncMode = boolean | 'finishing';
 
 export interface StreamTextFadeTracker {
-  sync(nextText: string, enabled: StreamFadeSyncMode, now: number, identity?: string): boolean;
+  sync(nextText: string, enabled: StreamFadeSyncMode, now: number, identity?: string, fadeInitial?: boolean): boolean;
   sample(now: number): StreamFadeRun[];
   hasActive(now: number): boolean;
   reset(): void;
@@ -218,7 +222,7 @@ export interface StreamTextFadeTracker {
  * - Initial visible text stays opaque; only appended suffixes animate.
  * - Suffixes split into fine 2-grapheme groups with 320ms gentle ease and 14ms monotonic wave stagger (max 160ms).
  * - Consecutive chunks chain off the current wave frontier so characters always appear in reading order.
- * - Active tail is bounded to 36 groups; bursts compact older overflow immediately.
+ * - Bursts share reveal times so the entire suffix fades within the fixed group budget.
  * - `'finishing'` mode lets the final words finish fading smoothly on stream end instead of snapping.
  * - Identity change, authoritative replacement, reduced motion, backgrounding, or reset settle at once.
  */
@@ -242,44 +246,59 @@ export function createStreamTextFadeTracker(): StreamTextFadeTracker {
     if (!delta) return;
     const graphemes = splitGraphemes(delta);
     if (!graphemes.length) return;
-    const maxAnimatedGraphemes = STREAM_FADE_MAX_GROUPS * STREAM_FADE_GRAPHEMES_PER_GROUP;
-    const animatedStart = Math.max(0, graphemes.length - maxAnimatedGraphemes);
+    const groupSize = Math.max(STREAM_FADE_GRAPHEMES_PER_GROUP, Math.ceil(graphemes.length / STREAM_FADE_MAX_GROUPS));
     let offset = deltaStart;
-    for (let i = 0; i < animatedStart; i++) offset += graphemes[i]!.length;
 
+    // If output outruns the wave, advance older groups progressively instead of
+    // scrolling transparent text past the reader. Never delay an existing group.
+    const end = deltaStart + delta.length;
+    if (groups.length && end - groups[0]!.start > STREAM_FADE_TAIL_CHARS) {
+      for (const group of groups) {
+        const lead = Math.min(1, (end - group.end) / STREAM_FADE_TAIL_CHARS);
+        group.startAt = Math.min(group.startAt, now - lead * group.duration);
+      }
+      prune(now);
+    }
     const maxStartAt = now + STREAM_FADE_MAX_DELAY_MS;
     const lastStartAt = groups.length ? groups[groups.length - 1]!.startAt : -Infinity;
     const waveBase = Math.max(now, Math.min(maxStartAt, lastStartAt + STREAM_FADE_STAGGER_MS));
 
-    let addedCount = 0;
-    for (let i = animatedStart, groupIndex = 0; i < graphemes.length; i += STREAM_FADE_GRAPHEMES_PER_GROUP, groupIndex++) {
+    for (let i = 0, groupIndex = 0; i < graphemes.length; i += groupSize, groupIndex++) {
       let groupLen = 0;
-      const endIndex = Math.min(graphemes.length, i + STREAM_FADE_GRAPHEMES_PER_GROUP);
+      const endIndex = Math.min(graphemes.length, i + groupSize);
       for (let j = i; j < endIndex; j++) groupLen += graphemes[j]!.length;
       if (groupLen <= 0) continue;
       const startAt = Math.min(maxStartAt, waveBase + groupIndex * STREAM_FADE_STAGGER_MS);
-      groups.push({
-        start: offset,
-        end: offset + groupLen,
-        startAt,
-        duration: STREAM_FADE_DURATION_MS,
-      });
-      addedCount++;
+      const last = groups.at(-1);
+      if (last && last.end === offset && last.startAt === startAt) last.end += groupLen;
+      else groups.push({ start: offset, end: offset + groupLen, startAt, duration: STREAM_FADE_DURATION_MS });
       offset += groupLen;
     }
-    if (!addedCount) return;
-    const overflow = groups.length - STREAM_FADE_MAX_GROUPS;
-    if (overflow > 0) groups.splice(0, overflow);
+    // Coalesce adjacent groups with closest start times instead of snapping older text opaque.
+    while (groups.length > STREAM_FADE_MAX_GROUPS) {
+      let closest = 1;
+      for (let i = 2; i < groups.length; i++) {
+        if (groups[i]!.startAt - groups[i - 1]!.startAt < groups[closest]!.startAt - groups[closest - 1]!.startAt) {
+          closest = i;
+        }
+      }
+      groups[closest - 1]!.end = groups[closest]!.end;
+      groups.splice(closest, 1);
+    }
   };
 
   return {
-    sync(nextText: string, mode: StreamFadeSyncMode, now: number, nextIdentity?: string): boolean {
+    sync(nextText: string, mode: StreamFadeSyncMode, now: number, nextIdentity?: string, fadeInitial = false): boolean {
       if (nextIdentity !== identity) {
         identity = nextIdentity;
         initialized = true;
         wasLive = mode === true;
         seenText = nextText;
         groups = [];
+        if (fadeInitial && mode === true && nextText.length > 0 && nextText.length <= STREAM_FADE_INITIAL_MAX_CHARS) {
+          enqueueDelta(0, nextText, now);
+          return groups.length > 0;
+        }
         return false;
       }
       if (mode === false) {

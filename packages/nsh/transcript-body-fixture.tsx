@@ -29,6 +29,10 @@ function App() {
       <Button testID="user-short" onPress={() => source.set([messageFrom({ id: 'short-user', type: 'user', content: [{ id: 'short-text', type: 'text', text: 'Short original' }] })!])}><Text>Short user</Text></Button>
       <Button testID="user-replace" onPress={() => source.set([messageFrom({ id: 'long-user', type: 'user', content: [{ id: 'replacement-text', type: 'text', text: 'Replacement short original' }, { id: 'file', type: 'file', filename: 'replacement.txt', mime: 'text/plain' }] })!])}><Text>Replace user</Text></Button>
       <Button testID="preference" onPress={() => collapse.set(!collapse())}><Text>Preference</Text></Button>
+      <Button testID="lines" onPress={() => {
+        const text = Array.from({ length: 1000 }, (_, index) => String(index + 1001)).join('\n');
+        source.set([messageFrom({ id: 'lines', type: 'assistant', content: [{ id: 'digits', type: 'text', text }] })!]);
+      }}><Text>Lines</Text></Button>
       <Button testID="numbered" onPress={() => {
         const numbered = Array.from({ length: 8 }, (_, index) => `${index + 9}. Integer ${index + 9}`).join('\n');
         source.set([messageFrom({ id: 'numbered', type: 'assistant', content: [{ id: 'numbered-text', type: 'text', text: `${numbered}\n\nPlain text\n\n- Bulleted text` }] })!]);

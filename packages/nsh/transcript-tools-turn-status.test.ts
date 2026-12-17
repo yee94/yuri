@@ -114,7 +114,12 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
         };
       }
       if (id === 'nsh/base') return { Button: 'Button' };
-      if (id === './kit') return { createInterval: vi.fn(), createScopeLane: vi.fn(), createTimeout: vi.fn(() => ({ schedule: vi.fn(), clear: vi.fn() })) };
+      if (id === './kit') return { createInterval: vi.fn(), createScopeLane: vi.fn(), createTimeout: () => {
+        let handle: ReturnType<typeof setTimeout> | undefined;
+        const clear = () => clearTimeout(handle);
+        disposals.push(clear);
+        return { schedule(fn: () => void, ms: number) { clear(); handle = setTimeout(fn, ms); }, clear };
+      } };
       if (id === './model') return { record: (v: unknown) => v ?? {}, list: (v: unknown) => (Array.isArray(v) ? v : []) };
       if (id === './runtime') return { query: () => '' };
       if (id === './catalog-persistence') return { catalogHydrationRevision: () => 0 };
@@ -152,7 +157,7 @@ function loadTurnModule(options: { desktop: boolean; scheme?: 'light' | 'dark' }
       createNativeReplyStatusPresentation: (
         read: () => { turnID?: string; label: string; generic: boolean; turnStartedAt?: number; retry?: { attempt?: number; next?: number }; waiting?: true } | null,
         current: () => boolean,
-      ) => { displayed: () => { turnID?: string; label: string } | null; paintedLabel: () => string; opacity: unknown };
+      ) => { displayed: () => { turnID?: string; label: string } | null; paintedLabel: () => string; opacity: unknown; heightChanged: () => void; hidden: () => boolean };
       NativeSessionReplyStatus: (props: Record<string, unknown>) => Node;
       NativeTurnHeader: (props: Record<string, unknown>) => Node;
     },
@@ -172,6 +177,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     const presentation = {
       displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 187_000 }),
       paintedLabel: () => '正在准备',
+      hidden: () => false,
       opacity: 1,
     };
 
@@ -213,6 +219,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     const presentation = {
       displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 12_000 }),
       paintedLabel: () => '正在准备',
+      hidden: () => false,
       opacity: 1,
     };
 
@@ -249,6 +256,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
     const presentation = {
       displayed: () => ({ label: '正在准备', generic: true, turnStartedAt: Date.now() - 45_000 }),
       paintedLabel: () => '正在准备',
+      hidden: () => false,
       opacity: 1,
     };
 
@@ -285,6 +293,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
       const presentation = {
         displayed: () => ({ label: '正在发送消息', generic: false, turnStartedAt: Date.now() - 3_000 }),
         paintedLabel: () => '正在发送消息',
+        hidden: () => false,
         opacity: 1,
       };
       const statusNodes = h.collect(h.exports.NativeSessionReplyStatus({ presentation, current }));
@@ -313,6 +322,42 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
       expect(populatedHeaderNodes.find(n => n.props.testID === 'turn-header-m-full')?.props.style).toMatchObject({ height: expectedHeaderHeight });
       h.dispose();
     }
+  });
+
+  it('keeps a single status slot hidden until desktop height settles and cancels stale reveals', () => {
+    vi.useFakeTimers();
+    const h = loadTurnModule({ desktop: true });
+    try {
+      const status = h.signal<{ label: string; generic: boolean; waiting?: true } | null>({ label: '正在撰写', generic: false });
+      const p = h.exports.createNativeReplyStatusPresentation(status, h.signal(true));
+      expect(p.hidden()).toBe(true);
+      for (let i = 0; i < 10; i++) {
+        vi.advanceTimersByTime(300);
+        p.heightChanged();
+        expect(p.hidden()).toBe(true);
+        expect(p.displayed()?.label).toBe('正在撰写');
+      }
+      vi.advanceTimersByTime(450);
+      expect(p.hidden()).toBe(false);
+      p.heightChanged();
+      expect(p.hidden()).toBe(true);
+      status.set({ label: '等待授权', generic: false, waiting: true });
+      expect(p.hidden()).toBe(false);
+      status.set(null);
+      vi.advanceTimersByTime(600);
+      expect(p.displayed()).toBeNull();
+    } finally { h.dispose(); vi.useRealTimers(); }
+  });
+
+  it('fades the first mobile status in once even as tokens arrive', () => {
+    const h = loadTurnModule({ desktop: false, scheme: 'dark' });
+    const status = h.signal<{ label: string; generic: boolean } | null>(null);
+    h.exports.createNativeReplyStatusPresentation(status, h.signal(true));
+    status.set({ label: '正在思考', generic: false });
+    status.set({ label: '正在思考', generic: false });
+    expect(h.motions[0]?.play).toHaveBeenCalledTimes(1);
+    expect(h.motions[0]?.play).toHaveBeenCalledWith(expect.objectContaining({ keyframes: [{ opacity: 0 }, { opacity: 1 }] }));
+    h.dispose();
   });
 
   it('switches status text in place across turnID transitions without unmounting through null', () => {

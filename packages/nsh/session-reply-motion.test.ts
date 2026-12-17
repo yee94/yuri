@@ -178,7 +178,7 @@ describe('reply motion in reading order', () => {
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
 /** Renders the real motion box with tracked signals; NSH JSX is lowered to plain element records. */
-function reactiveMotionBox(options: { contentHeight?: number } = {}) {
+function reactiveMotionBox(options: { contentHeight?: number; track?: boolean } = {}) {
   let listener: (() => void) | undefined;
   const created: Array<() => unknown> = [];
   const signal = <T,>(initial: T) => {
@@ -214,16 +214,39 @@ function reactiveMotionBox(options: { contentHeight?: number } = {}) {
   const motion = exports.createSessionReplyMotion!(
     () => following(), key => positions.get(key), () => ({ contentHeight, viewportHeight }),
   );
+  const track = signal(options.track ?? true);
   const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: false, gap: 0 }) as unknown as Element;
   const first = created.length;
-  const box = (row.type as (props: Record<string, unknown>) => Element)(row.props);
+  const box = (row.type as (props: Record<string, unknown>) => Element)({ ...row.props, get track() { return track(); } });
   const height = created[first] as () => number | undefined;
-  const content = (box.children[0] as Element).children[0] as Element;
+  const slot = box.children[0] as Element;
+  const content = slot.children[0] as Element;
   const layout = (next: number) => (content.props.onLayout as (event: { bounds: { size: { width: number; height: number } } }) => void)({ bounds: { size: { width: 390, height: next } } });
-  return { following, height, layout, motion, values };
+  return { following, track, height, layout, motion, values, slot };
 }
 
 describe('reply footprint automatic settlement on collapse', () => {
+  it('leaves free-space growth unshifted and compensates only overflow without clipping content', () => {
+    const box = reactiveMotionBox({ contentHeight: 420 });
+    expect((box.slot.props.style as Record<string, unknown>).overflow).toBeUndefined();
+    box.layout(100);
+    box.layout(220);
+    tick();
+    expect(box.values[0].setOffset).not.toHaveBeenCalled();
+    box.layout(500);
+    tick();
+    expect(box.values[0].setOffset).toHaveBeenCalled();
+  });
+  it('animates the first growth after the measured row becomes the live tail', async () => {
+    const box = reactiveMotionBox({ track: false });
+    box.layout(4000);
+    box.track.set(true);
+    box.layout(4024);
+    tick();
+    expect(await box.motion.displacement('reply')).toBe(24);
+    box.track.set(false);
+    expect(box.height()).toBeUndefined();
+  });
   it('releases locked height immediately when a reader detaches so a long reasoning fold never leaves a blank screen', () => {
     const box = reactiveMotionBox();
     box.layout(4_000);
@@ -253,6 +276,18 @@ describe('reply footprint automatic settlement on collapse', () => {
     expect(box.height()).toBe(250);
     expect(box.values[0].setOffset).not.toHaveBeenCalled();
     expect(box.values[0].spring).not.toHaveBeenCalled();
+  });
+
+  it('keeps a gentle spring on both sides of the multi-line threshold', () => {
+    const { motion, rows } = setup(900);
+    for (let i = 0; i < 2; i++) {
+      motion.schedule('reply', 120, () => {});
+      tick();
+    }
+    tick();
+    const spring = vi.mocked(rows[1].translateY.spring).mock.calls.at(-1)?.[1]!;
+    expect(spring).toEqual(REPLY_MOTION_SPRING);
+    expect(spring.damping).toBeGreaterThanOrEqual(2 * Math.sqrt(spring.stiffness! * spring.mass!));
   });
 
   it('uses an overdamped gentle compositor spring with zero overshoot', () => {

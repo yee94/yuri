@@ -2,7 +2,7 @@ import { batch, cleanup, createAnimatedValue, effect, reduceMotion, signal, untr
 import { bottomScrollDelta, type TranscriptViewport } from './send-flight-plan';
 
 /** Every compensation springs from where it is shown, keeping its speed when another layout change interrupts it. */
-export const REPLY_MOTION_SPRING = { stiffness: 185, damping: 28, mass: 1 } as const;
+export const REPLY_MOTION_SPRING = { stiffness: 121, damping: 22, mass: 1 } as const;
 const replySpring = REPLY_MOTION_SPRING;
 /** The reply status is in the footer, after every transcript row. */
 const tailKey = '\u0000session-reply-tail';
@@ -60,7 +60,11 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
           if (row.translationPaused?.()) continue;
           const delta = upward(row.key);
           // Adds the displacement to the shown position without resetting its sampled value or speed.
-          if (Math.abs(delta) >= .5) { row.bias += delta; row.moved = true; row.value.setOffset(row.bias); launching.add(row); }
+          if (Math.abs(delta) < .5) continue;
+          row.bias += delta;
+          row.moved = true;
+          row.value.setOffset(row.bias);
+          launching.add(row);
         }
       }
       const change = { netDelta, scrollDelta };
@@ -72,7 +76,8 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
   // so opposite changes cancel on every box instead of nudging it.
   function start() {
     if (pending.size) flush(); if (launch !== undefined) cancelAnimationFrame(launch); launch = undefined;
-    for (const target of launching) void target.value.spring(-target.bias, replySpring).catch(() => {}); launching.clear();
+    for (const target of launching) void target.value.spring(-target.bias, replySpring).catch(() => {});
+    launching.clear();
   }
   return {
     active, bindable,
@@ -97,13 +102,13 @@ function MotionBox(props: MotionBoxProps) {
   let natural: { width: number; height: number } | undefined, bound: ReturnType<SessionReplyMotion['register']> | undefined, boundKey: string | undefined, previousKey: string | undefined;
   const detachBound = () => { if (bound) { const old = bound; bound = boundKey = undefined; old.dispose(); } };
   effect(() => {
-    const active = props.motion.active(), bindable = props.motion.bindable(), key = props.rowKey;
+    const active = props.motion.active(), bindable = props.motion.bindable(), key = props.rowKey, track = props.track;
     untracked(() => {
       if (previousKey !== undefined && previousKey !== key) { props.motion.remove(previousKey); natural = undefined; height.set(props.entering && active ? 1 : undefined); }
       previousKey = key;
       if (bindable) { if (bound && boundKey !== key) detachBound(); if (!bound) { boundKey = key; bound = props.motion.register(key, () => props.translationPaused === true); } registered.set(true); }
       else { props.motion.remove(key); detachBound(); registered.set(false); }
-      if (props.track && active) { if (natural) height.set(natural.height); }
+      if (track && active) { if (natural) height.set(natural.height); }
       else { props.motion.remove(key); height.set(undefined); }
     });
   });
