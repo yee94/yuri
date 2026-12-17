@@ -1,7 +1,7 @@
 import { createSessionStatusEventFence, eventBusy, eventSessionID, record, text, unwrap, type RuntimeEvent, type Session } from './model';
 
 type Identity = Pick<Session, 'id' | 'title' | 'directory' | 'parentID'>;
-type Shell = { id: string; sessionID: string; directory: string; startedAt?: number; command: string };
+type Shell = { id: string; sessionID: string; directory: string; startedAt?: number; command: string; detached?: boolean };
 type Snapshot = { authoritative: boolean; executing: ReadonlySet<string>; running: ReadonlySet<string>; executionStartedAt: ReadonlyMap<string, number>; runStartedAt: ReadonlyMap<string, number>; identities: ReadonlyMap<string, Identity>; shells: readonly Shell[] };
 export const emptySessionWork: Snapshot = { authoritative: false, executing: new Set(), running: new Set(), executionStartedAt: new Map(), runStartedAt: new Map(), identities: new Map(), shells: [] };
 
@@ -11,10 +11,12 @@ const sameSet = <T>(a: ReadonlySet<T>, b: ReadonlySet<T>) => a.size === b.size &
 const sameMap = <K, V>(a: ReadonlyMap<K, V>, b: ReadonlyMap<K, V>) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 const sameList = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const rows = (value: unknown): unknown[] => { const d = unwrap(value); if (!Array.isArray(d)) throw new Error('Invalid session work list'); return d; };
-const shellFrom = (value: unknown, directory: string): Shell | undefined => {
+export const shellFrom = (value: unknown, directory: string): Shell | undefined => {
   const r = record(value), m = record(r.metadata), id = text(r.id), sessionID = text(m.sessionID);
-  return id && sessionID && r.status === 'running' && m.background !== true && directory
-    ? { id, sessionID, directory, command: text(r.command), startedAt: workTimestamp(record(r.time).started) } : undefined;
+  // OpenCode also sets background on agent tool calls. User shells have no callID.
+  if (!id || !sessionID || r.status !== 'running' || !directory) return;
+  if (m.background === true && !text(m.callID)) return;
+  return { id, sessionID, directory, command: text(r.command), startedAt: workTimestamp(record(r.time).started), detached: m.background === true };
 };
 
 /** One owner per foreground Host lease. Its projection serves navigation, never send or queue admission. */
@@ -45,13 +47,13 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
   }
 
   function scheduleRecheck(delay: number) {
-    if (!input.current() || !last.running.size) { cancelRecheck(); return; }
+    if (!input.current() || (!last.running.size && !last.shells.length)) { cancelRecheck(); return; }
     const now = Date.now(), due = Math.max(now + delay, lastRecheckAt + minRecheckGapMs);
     if (recheckTimer !== undefined && recheckDue <= due) return;
     cancelRecheck(); recheckDue = due;
     recheckTimer = setTimeout(() => {
       recheckTimer = undefined;
-      if (!input.current() || !last.running.size) return;
+      if (!input.current() || (!last.running.size && !last.shells.length)) return;
       lastRecheckAt = Date.now();
       // Product events apply immediately. These reads repair gaps without
       // reloading the project catalog or each session's transcript.
@@ -68,7 +70,11 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
       queued = false;
       if (!input.current()) return;
       const owners = new Set<string>(), shells: Shell[] = [];
-      for (const s of inventory.values()) { owners.add(s.sessionID); const b = boundaries.get(s.sessionID); if (b == null || s.startedAt !== undefined && s.startedAt >= b) shells.push(s); }
+      for (const s of inventory.values()) {
+        owners.add(s.sessionID);
+        const b = boundaries.get(s.sessionID);
+        if (s.detached || b == null || (s.startedAt !== undefined && s.startedAt >= b)) shells.push(s);
+      }
       shells.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
       for (const id of boundaries.keys()) if (!owners.has(id)) boundaries.delete(id);
       const running = new Set<string>(), missing = new Set<string>(), starts = new Map<string, number>();
@@ -84,7 +90,8 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
         }
       };
       for (const id of executing) addRunning(id, executionStartedAt.get(id));
-      for (const s of shells) addRunning(s.sessionID, s.startedAt);
+      // A detached command can outlive many turns without keeping the agent busy.
+      for (const s of shells) if (!s.detached) addRunning(s.sessionID, s.startedAt);
       for (const id of retryIdentityAt.keys()) if (!missing.has(id)) retryIdentityAt.delete(id);
       const next: Snapshot = {
         authoritative: liveEvents && loadedActive,
@@ -193,7 +200,21 @@ export function createSessionWork(input: { current: () => boolean; request: (pat
           remember({ ...prev, id: movedID, directory: targetDir }, targetDir);
         }
       } else if (event.type === 'shell.created') {
-        const s = shellFrom(event.body.info, event.directory || text(record(event.body.info).directory));
+        const info = record(event.body.info), dir = event.directory || text(info.directory);
+        const meta = record(info.metadata);
+        // Older Gateways omit callID in lifecycle events. Resolve the full
+        // record through the same Host instead of guessing the shell owner.
+        if (dir && meta.background === true && !text(meta.callID) && text(info.id) && text(meta.sessionID)) {
+          void input.request(`/api/shell/${encodeURIComponent(text(info.id))}?location%5Bdirectory%5D=${encodeURIComponent(dir)}`).then(value => {
+            const shell = shellFrom(unwrap(value), dir);
+            if (!input.current() || !shell?.detached || shell.id !== info.id || shell.sessionID !== meta.sessionID || ended.has(shell.id)) return;
+            shellRead?.add(shell.id);
+            inventory.set(shell.id, shell);
+            schedule();
+          }).catch(() => {});
+          return;
+        }
+        const s = shellFrom(info, dir);
         if (!s || ended.has(s.id)) return;
         shellRead?.add(s.id); const prev = inventory.get(s.id);
         if (prev?.sessionID === s.sessionID && prev.directory === s.directory && prev.startedAt === s.startedAt && (!s.command || prev.command === s.command)) return;

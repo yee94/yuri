@@ -156,6 +156,7 @@ function parseChildren(value: unknown, sessionId: string, dir: string): ChildSes
 
 export function DesktopWorkStatusPanel(props: {
   target: ChatTarget;
+  remoteShells?: () => ReturnType<typeof sessionWork>['shells'];
   messages: () => readonly Message[];
   busy: () => boolean;
   active?: () => boolean;
@@ -483,10 +484,9 @@ export function DesktopWorkStatusPanel(props: {
   });
 
   const backgroundShells = computed(() => {
-    const currentWork = work();
-    if (!currentWork) return [];
+    const inventory = props.remoteShells?.() ?? work()?.shells ?? [];
     const blocking = blockingShellIds();
-    return currentWork.shells.filter(shell => shell.sessionID === props.target.id && !blocking.has(shell.id));
+    return inventory.filter(shell => shell.sessionID === props.target.id && !blocking.has(shell.id));
   });
 
   effect(() => {
@@ -930,6 +930,7 @@ export function DesktopWorkStatusPanel(props: {
                               const cur = shell();
                               closeOverlay();
                               desktopOpenShellLogTab({
+                                remote: props.target.remote,
                                 id: cur.id,
                                 directory: cur.directory,
                                 command: cur.command || ui.shellCommands()[cur.id] || '',

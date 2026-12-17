@@ -82,6 +82,32 @@ test('shell inventory filters user shells and older rounds, preserves failed Loc
   expect(state.runStartedAt.size).toBe(0);
 });
 
+test('detached OpenCode calls survive a new turn without marking the session busy', async () => {
+  let state = emptySessionWork;
+  const info = { id: 'sh_1', status: 'running', time: { started: 10 }, metadata: { sessionID: 'parent', background: true } };
+  const tool = { ...info, metadata: { ...info.metadata, callID: 'call_1' }, command: 'bun dev' };
+  const request = vi.fn(async (path: string) => {
+    if (path === '/api/session/active') return { data: {} };
+    if (path === '/api/debug/location') return [{ directory: '/a b' }];
+    if (path.startsWith('/api/session/parent/message')) return { data: [{ type: 'user', time: { created: 20 } }] };
+    if (path === '/api/shell/sh_1?location%5Bdirectory%5D=%2Fa%20b') return { data: tool };
+    return { data: [tool, { ...info, id: 'manual' }] };
+  });
+  const owner = createSessionWork({ current: () => true, request, publish: next => { state = next; } });
+  try {
+    owner.event({ key: 'global', type: 'shell.created', directory: '/a b', body: { info } });
+    await flush();
+    expect(state.shells.map(s => s.command)).toEqual(['bun dev']);
+    await owner.refresh();
+    await flush();
+    expect(state.shells.map(s => s.id)).toEqual(['sh_1']);
+    expect(state.running.size).toBe(0);
+    owner.event({ key: 'global', type: 'shell.deleted', directory: '/a b', body: { id: 'sh_1' } });
+    await flush();
+    expect(state.shells).toEqual([]);
+  } finally { owner.dispose(); }
+});
+
 test('only current execution starts contribute timing to their family', async () => {
   let state = emptySessionWork;
   const owner = createSessionWork({ current: () => true, request: async () => [], publish: next => { state = next; } });

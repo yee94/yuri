@@ -2328,6 +2328,7 @@ export function desktopToggleContextPanel() {
 }
 
 export type DesktopShellLogRequest = Readonly<{
+  remote?: RemoteRuntimeTarget;
   id: string;
   directory: string;
   command?: string;
@@ -2342,6 +2343,13 @@ const desktopPendingShellLogRequests = new Map<string, DesktopShellLogRequest[]>
 
 export function desktopOpenShellLogTab(request: DesktopShellLogRequest) {
   const win = resolveDesktopWindowState();
+  const state = win.setState.peek();
+  const target = state.activeChat;
+  request = {
+    ...request,
+    scopeKey: request.scopeKey ?? desktopTerminalScopeKey(target, state.draftDirectory),
+    remote: request.remote ?? target?.remote,
+  };
   const windowId = win.windowId;
   const listeners = desktopShellLogListeners.get(windowId);
   if (listeners && listeners.size > 0) {
@@ -2355,7 +2363,7 @@ export function desktopOpenShellLogTab(request: DesktopShellLogRequest) {
   } else {
     const queue = desktopPendingShellLogRequests.get(windowId) ?? [];
     // Deduplicate same shell id in pending queue
-    const filtered = queue.filter(item => item.id !== request.id);
+    const filtered = queue.filter(item => item.id !== request.id || item.scopeKey !== request.scopeKey);
     filtered.push(request);
     desktopPendingShellLogRequests.set(windowId, filtered);
   }
