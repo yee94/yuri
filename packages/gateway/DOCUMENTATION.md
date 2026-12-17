@@ -69,7 +69,11 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 
 ### Assistant message channels
 
-企业微信、飞书和钉钉返回连接状态与配置摘要，凭据由 Gateway 持有。`POST /api/yuri/assistants/:assistantID/channels/:provider/discovery` 创建绑定用户探测，`GET` 和 `DELETE` 在相同路径加 `/:id` 后读取与取消。Gateway 最多等待 90 秒接收一条私聊，只返回发送者 ID。探测临时连接在完成、取消或超时时释放，消息不进入助理会话。旧的 `POST .../discover` 保留单请求行为。微信 `DELETE .../weixin/login` 取消当次扫码，`DELETE .../weixin` 解除现有绑定。
+企业微信、飞书和钉钉返回连接状态与配置摘要，凭据由 Gateway 持有。`GET /api/yuri/assistants/snapshot` 在已配置通道的助理上附带只读 `channels` 状态摘要（`status` / `error`）。旧配置 `owner_id` 为空时，状态读取回退到已存 `target.userID`。企业微信建连后收到 `disconnected_event` 或认证失效会立即持久化 `error` 并清理失效 lane，防止后台静默重连。
+
+实时输入/思考状态为尽力而为（best-effort），不阻塞消息受理与投递：个人微信经 `/ilink/bot/getconfig` 与 `/ilink/bot/sendtyping` 在助理回合运行期续期并在结束、解绑或关闭时取消；企业微信经回调帧 `replyStream` 发送流式思考占位，并在首条文本回复或空回合结束时收尾（失败回退 `sendMessage`）。
+
+`POST /api/yuri/assistants/:assistantID/channels/:provider/discovery` 创建绑定用户探测，`GET` 和 `DELETE` 在相同路径加 `/:id` 后读取与取消。Gateway 最多等待 90 秒接收一条私聊，只返回发送者 ID。探测临时连接在完成、取消或超时时释放，消息不进入助理会话。旧的 `POST .../discover` 保留单请求行为。微信 `DELETE .../weixin/login` 取消当次扫码，`DELETE .../weixin` 解除现有绑定。
 
 ### Assistant memory and timing
 

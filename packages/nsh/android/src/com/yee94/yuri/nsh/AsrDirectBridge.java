@@ -111,7 +111,6 @@ public final class AsrDirectBridge {
             Map<String, Object> caps = new LinkedHashMap<>();
             caps.put("audioFormats", formats);
             caps.put("driverRuntime", "native");
-            caps.put("maximumSeconds", 60L);
             return caps;
         }, reply));
 
@@ -283,11 +282,6 @@ public final class AsrDirectBridge {
         if (!foreground || destroyed) throw new IllegalStateException("asr_direct_background");
 
         String ticketJson = RuntimeBridgeJson.stringify(ticketObj);
-        int maxSeconds = 60;
-        Object maxRaw = map.get("maximumSeconds");
-        if (maxRaw instanceof Number num) {
-            maxSeconds = Math.max(1, Math.min(60, num.intValue()));
-        }
 
         Runnable hook = beforeCapture;
         if (hook != null) hook.run();
@@ -305,7 +299,7 @@ public final class AsrDirectBridge {
             if (activeCapture != null || activeSessionId != null) {
                 throw new IllegalStateException("asr_direct_busy");
             }
-            capture = new DirectCapture(sessionId, opus, maxSeconds);
+            capture = new DirectCapture(sessionId, opus);
             capture.start();
             activeSessionId = sessionId;
             activeCapture = capture;
@@ -372,28 +366,16 @@ public final class AsrDirectBridge {
         }
         byte[] tail = capture != null ? capture.stopAndFlushTail() : new byte[0];
         String tailBase64 = tail.length == 0 ? "" : Base64.getEncoder().encodeToString(tail);
-        try {
-            String text = driverRuntime.finishSession(sessionId, tailBase64);
-            synchronized (captureLock) {
-                if (sessionId.equals(activeSessionId)) {
-                    activeSessionId = null;
-                }
+        // A failure keeps the session for asrDirect.sessionReplay; the runner releases it via sessionCancel.
+        String text = driverRuntime.finishSession(sessionId, tailBase64);
+        synchronized (captureLock) {
+            if (sessionId.equals(activeSessionId)) {
+                activeSessionId = null;
             }
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("text", text == null ? "" : text);
-            return result;
-        } catch (Exception err) {
-            String msg = err.getMessage();
-            boolean expired = msg != null && msg.contains("asr_direct_ticket_expired");
-            if (!expired) {
-                synchronized (captureLock) {
-                    if (sessionId.equals(activeSessionId)) {
-                        activeSessionId = null;
-                    }
-                }
-            }
-            throw err;
         }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("text", text == null ? "" : text);
+        return result;
     }
 
     private void sessionCancel(Object raw) {
@@ -1159,7 +1141,7 @@ public final class AsrDirectBridge {
                   let wsSeq = 0;
                   let wsReqSeq = 0;
                   const MAX_DRIVERS = 16;
-                  const MAX_BUFFERED_BYTES = 1920000;
+                   const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
                   const FINAL_TIMEOUT_MS = 15000;
 
                   function makeRuntime(getSessionId) {
@@ -1277,6 +1259,10 @@ public final class AsrDirectBridge {
                         return;
                       }
                       let sess = sessions.get(sessionId);
+                      if (replayAll && (!sess || sess.replayTruncated)) {
+                        N.onStartResult(reqId, false, sess ? 'asr_direct_replay_unavailable' : 'asr_direct_session_missing');
+                        return;
+                      }
                       if (replayAll && sess) {
                         try { sess.driverSession && sess.driverSession.close(); } catch (_) {}
                         closeSessionSockets(sess);
@@ -1300,7 +1286,7 @@ public final class AsrDirectBridge {
                           socketIds: new Set(),
                           recordedChunks: early.slice(),
                           recordedBytes: earlyBytes,
-                          pendingChunks: early.slice(),
+                          replayTruncated: false,
                           connected: false,
                           cancelled: false,
                           lastPartial: '',
@@ -1334,8 +1320,9 @@ public final class AsrDirectBridge {
                             const rid = sess.finishReqId;
                             sess.finishReqId = null;
                             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
-                            N.onFinishResult(rid, true, resolved || sess.lastPartial);
-                            api.cancelSession(sessionId);
+                            const complete = Boolean(resolved.trim()) || !sess.lastPartial.trim();
+                            N.onFinishResult(rid, complete, complete ? resolved : 'asr_direct_empty_final');
+                            if (complete) api.cancelSession(sessionId);
                           }
                         });
                         ds.onError((err, meta) => {
@@ -1349,7 +1336,6 @@ public final class AsrDirectBridge {
                             sess.finishReqId = null;
                             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
                             N.onFinishResult(rid, false, expired ? 'asr_direct_ticket_expired' : msg);
-                            if (!expired) api.cancelSession(sessionId);
                             return;
                           }
                           N.onError(sessionId, msg, expired);
@@ -1360,9 +1346,12 @@ public final class AsrDirectBridge {
                             N.onStartResult(reqId, false, 'asr_direct_cancelled');
                             return;
                           }
+                          if (sess.replayTruncated) {
+                            N.onStartResult(reqId, false, 'asr_direct_replay_unavailable');
+                            return;
+                          }
                           sess.connected = true;
-                          const flush = replayAll ? sess.recordedChunks.slice() : sess.pendingChunks.splice(0, sess.pendingChunks.length);
-                          sess.pendingChunks = [];
+                          const flush = sess.recordedChunks;
                           for (let i = 0; i < flush.length; i++) {
                             if (sess.cancelled || sess.driverSession !== ds) break;
                             ds.pushAudio(flush[i]);
@@ -1393,14 +1382,23 @@ public final class AsrDirectBridge {
                         return;
                       }
                       if (sess.cancelled) return;
-                      if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
-                        sess.recordedChunks.push(bytes);
-                        sess.recordedBytes += bytes.length;
+                      if (!sess.replayTruncated) {
+                        if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
+                          sess.recordedChunks.push(bytes);
+                          sess.recordedBytes += bytes.length;
+                        } else {
+                          // A partial replay would silently drop the tail; refuse replays instead.
+                          sess.replayTruncated = true;
+                          sess.recordedChunks = [];
+                          sess.recordedBytes = 0;
+                          if (!sess.connected) {
+                            sess.terminalError = 'asr_direct_replay_unavailable';
+                            N.onError(sessionId, sess.terminalError, false);
+                          }
+                        }
                       }
                       if (sess.connected && sess.driverSession) {
                         try { sess.driverSession.pushAudio(bytes); } catch (_) {}
-                      } else {
-                        sess.pendingChunks.push(bytes);
                       }
                     },
 
@@ -1414,15 +1412,15 @@ public final class AsrDirectBridge {
                         api.pushAudio(sessionId, tailBase64);
                       }
                       if (sess.finalText !== null) {
-                        const text = sess.finalText || sess.lastPartial;
-                        N.onFinishResult(reqId, true, text);
-                        api.cancelSession(sessionId);
+                        const complete = Boolean(sess.finalText.trim()) || !sess.lastPartial.trim();
+                        N.onFinishResult(reqId, complete, complete ? sess.finalText : 'asr_direct_empty_final');
+                        if (complete) api.cancelSession(sessionId);
                         return;
                       }
                       if (sess.terminalError !== null) {
+                        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
                         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
                         N.onFinishResult(reqId, false, errCode);
-                        if (!sess.ticketExpired) api.cancelSession(sessionId);
                         return;
                       }
                       sess.finishReqId = reqId;
@@ -1430,12 +1428,7 @@ public final class AsrDirectBridge {
                         if (sess.finishReqId !== reqId) return;
                         sess.finishReqId = null;
                         sess.finishTimer = null;
-                        if (sess.lastPartial && sess.lastPartial.trim()) {
-                          N.onFinishResult(reqId, true, sess.lastPartial);
-                        } else {
-                          N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
-                        }
-                        api.cancelSession(sessionId);
+                        N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
                       }, FINAL_TIMEOUT_MS);
                       try {
                         sess.driverSession && sess.driverSession.commit();
@@ -1444,7 +1437,6 @@ public final class AsrDirectBridge {
                           sess.finishReqId = null;
                           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
                           N.onFinishResult(reqId, false, err && err.message ? String(err.message) : 'asr_direct_commit_failed');
-                          api.cancelSession(sessionId);
                         }
                       }
                     },
@@ -1518,7 +1510,6 @@ public final class AsrDirectBridge {
     private final class DirectCapture {
         private final String sessionId;
         private final boolean opus;
-        private final int maxPcmBytes;
         private final ByteArrayOutputStream pcmCarry = new ByteArrayOutputStream();
         private final ByteArrayOutputStream opusBatch = new ByteArrayOutputStream();
         private AudioRecord record;
@@ -1530,10 +1521,9 @@ public final class AsrDirectBridge {
         private int opusFramesInBatch;
         private long frameIndex;
 
-        DirectCapture(String sessionId, boolean opus, int maxSeconds) {
+        DirectCapture(String sessionId, boolean opus) {
             this.sessionId = sessionId;
             this.opus = opus;
-            this.maxPcmBytes = maxSeconds * 32_000;
         }
 
         void start() throws Exception {
@@ -1604,12 +1594,6 @@ public final class AsrDirectBridge {
                     if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_BAD_VALUE) break;
                     continue;
                 }
-                if (totalPcmBytes + read > maxPcmBytes) {
-                    stopRequested = true;
-                    invalidate();
-                    break;
-                }
-                totalPcmBytes += read;
                 byte[] slice = new byte[read];
                 System.arraycopy(buf, 0, slice, 0, read);
                 double level = VoiceRecognitionCore.Pcm.level(slice);

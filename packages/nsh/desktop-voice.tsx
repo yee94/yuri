@@ -917,8 +917,10 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     } catch (cause) {
       if (!alive() || activeCapture !== cap) return;
       if (direct) void direct.cancel().catch(() => {});
-      else cancelNativeCapture(cap);
-      restoreBaseIfUnmodified();
+      else {
+        cancelNativeCapture(cap);
+        restoreBaseIfUnmodified();
+      }
       failWith(cause);
     }
   }

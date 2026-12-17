@@ -703,8 +703,10 @@ public final class VoiceRecognitionCore {
                 try {
                     pending.complete(process(value));
                 } catch (VoiceRecognitionFailure failure) {
+                    releaseProcessing(value, pending);
                     pending.completeExceptionally(failure);
                 } catch (RuntimeException error) {
+                    releaseProcessing(value, pending);
                     pending.completeExceptionally(VoiceRecognitionFailure.of("transport"));
                 }
             }, "yuri-dictation-finish");
@@ -720,6 +722,13 @@ public final class VoiceRecognitionCore {
             Throwable cause = error.getCause();
             if (cause instanceof VoiceRecognitionFailure) throw (VoiceRecognitionFailure) cause;
             throw VoiceRecognitionRuntime.failure(cause == null ? error : cause);
+        }
+    }
+
+    /** A failed finish keeps the captured PCM; the next finish retries it instead of replaying this failure. */
+    private void releaseProcessing(Lease value, CompletableFuture<String> pending) {
+        synchronized (lock) {
+            if (value.processing == pending) value.processing = null;
         }
     }
 

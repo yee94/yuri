@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getDirectAsrStatsForTest,
   invalidateDirectAsrTickets,
@@ -21,6 +21,9 @@ function createMockNativeBridge(options?: {
   driverCode?: string;
   expireMidStreamOnce?: boolean;
   expireOnFinishOnce?: boolean;
+  errorMidStreamOnce?: boolean;
+  finishFailures?: number;
+  replayError?: string;
 }) {
   const listeners = new Map<string, Set<(value: unknown) => void>>();
   const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
@@ -32,6 +35,8 @@ function createMockNativeBridge(options?: {
   let activeSessionId = '';
   let expiredMidStream = false;
   let expiredOnFinish = false;
+  let erroredMidStream = false;
+  let finishFailures = options?.finishFailures ?? 0;
 
   const emit = (name: string, payload: unknown) => {
     for (const cb of listeners.get(name) ?? []) cb(payload);
@@ -140,9 +145,16 @@ function createMockNativeBridge(options?: {
           emit('asrDirect.error', { sessionId, message: 'ticket expired', ticketExpired: true });
         });
       }
+      if (options?.errorMidStreamOnce && !erroredMidStream) {
+        erroredMidStream = true;
+        queueMicrotask(() => {
+          emit('asrDirect.error', { sessionId, message: 'upstream socket closed', ticketExpired: false });
+        });
+      }
       return { sessionId };
     }
     if (name === 'asrDirect.sessionReplay') {
+      if (options?.replayError) throw new Error(options.replayError);
       const sessionId = String(input.sessionId);
       const ticket = (input.ticket ?? {}) as Record<string, unknown>;
       sessionToken.set(sessionId, String(ticket.token ?? ''));
@@ -154,6 +166,10 @@ function createMockNativeBridge(options?: {
       if (options?.expireOnFinishOnce && !expiredOnFinish && tok === 'tok-1') {
         expiredOnFinish = true;
         throw new Error('asr_direct_ticket_expired');
+      }
+      if (finishFailures > 0) {
+        finishFailures -= 1;
+        throw new Error('upstream final failed');
       }
       return { text: `final-${tok}` };
     }
@@ -297,6 +313,90 @@ describe('asr-direct-runner (native driver runtime)', () => {
     expect(getDirectAsrStatsForTest().compileCount).toBe(1);
     expect(getDirectAsrStatsForTest().ticketFetchCount).toBe(2);
     await adapter.dispose();
+  });
+
+  describe('automatic replay of buffered audio', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const startSession = async (bridge: ReturnType<typeof createMockNativeBridge>, partials: string[] = []) => {
+      const adapter = await createSettingsVoiceRecognitionAdapter({
+        expectedHost: HOST_SCOPE,
+        call: bridge.call,
+        on: bridge.on,
+        current: () => true,
+        streaming: true,
+      });
+      const session = await adapter.start({
+        owner: 'chat:replay',
+        revision: 1,
+        provider: 'plugin:mock-asr:demo',
+        partial: (text) => partials.push(text),
+      });
+      expect(bridge.calls.find((call) => call.name === 'asrDirect.sessionStart')?.input).not.toHaveProperty('maximumSeconds');
+      return { adapter, session };
+    };
+    const count = (bridge: ReturnType<typeof createMockNativeBridge>, name: string) =>
+      bridge.calls.filter((c) => c.name === name).length;
+
+    it('reconnects after a mid-stream upstream error and keeps the furthest partial while catching up', async () => {
+      const bridge = createMockNativeBridge({ errorMidStreamOnce: true });
+      const partials: string[] = [];
+      const { adapter, session } = await startSession(bridge, partials);
+      bridge.emit('asrDirect.partial', { sessionId: bridge.getSessionId(), text: '先说第一段，再说第二段' });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(count(bridge, 'asrDirect.sessionReplay')).toBe(1);
+      bridge.emit('asrDirect.partial', { sessionId: bridge.getSessionId(), text: '先说第一段' });
+      bridge.emit('asrDirect.partial', { sessionId: bridge.getSessionId(), text: '先说第一段，再说第二段，还有第三段' });
+      expect(partials).toEqual(['先说第一段，再说第二段', '先说第一段，再说第二段，还有第三段']);
+      expect(await session.finish()).toEqual({ text: 'final-tok-1' });
+      expect(getDirectAsrStatsForTest().ticketFetchCount).toBe(1);
+      expect(count(bridge, 'asrDirect.sessionCancel')).toBe(0);
+      await adapter.dispose();
+    });
+
+    it('replays and finishes again when finish-time recognition fails', async () => {
+      const bridge = createMockNativeBridge({ finishFailures: 1 });
+      const { adapter, session } = await startSession(bridge);
+      const finished = session.finish();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(await finished).toEqual({ text: 'final-tok-1' });
+      expect(count(bridge, 'asrDirect.sessionReplay')).toBe(1);
+      expect(count(bridge, 'asrDirect.sessionFinish')).toBe(2);
+      expect(count(bridge, 'asrDirect.sessionCancel')).toBe(0);
+      await adapter.dispose();
+    });
+
+    it('gives up after bounded replays with the original error and releases the native session', async () => {
+      const bridge = createMockNativeBridge({ finishFailures: 10 });
+      const { adapter, session } = await startSession(bridge);
+      const failed = expect(session.finish()).rejects.toThrow('upstream final failed');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await failed;
+      expect(count(bridge, 'asrDirect.sessionReplay')).toBe(2);
+      expect(count(bridge, 'asrDirect.sessionFinish')).toBe(3);
+      expect(count(bridge, 'asrDirect.sessionCancel')).toBe(1);
+      // The second replay re-signs the ticket in case the provider rejected a reused one.
+      expect(getDirectAsrStatsForTest().ticketFetchCount).toBe(2);
+      await adapter.dispose();
+      expect(count(bridge, 'asrDirect.sessionCancel')).toBe(1);
+    });
+
+    it('stops replaying when an older native shell already dropped the session', async () => {
+      const bridge = createMockNativeBridge({ finishFailures: 10, replayError: 'asr_direct_session_missing' });
+      const { adapter, session } = await startSession(bridge);
+      const failed = expect(session.finish()).rejects.toThrow('upstream final failed');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await failed;
+      expect(count(bridge, 'asrDirect.sessionReplay')).toBe(1);
+      expect(count(bridge, 'asrDirect.sessionFinish')).toBe(1);
+      expect(count(bridge, 'asrDirect.sessionCancel')).toBe(1);
+      await adapter.dispose();
+    });
   });
 
   it('fails explicitly without silent Host fallback when native runtime, ticket, or audio format is unavailable', async () => {

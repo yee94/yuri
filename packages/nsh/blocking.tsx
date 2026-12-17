@@ -8,7 +8,7 @@ import { PermissionCard } from './permission-card';
 import { QuestionCard } from './question-card';
 import { observeQuestionAutoReplies } from './question-delegate';
 import { isQuestionForm } from './question-model';
-import { epoch, type createChat } from './state';
+import type { createChat } from './state';
 
 type Value = FormAnswer[string];
 type Draft = Record<string, Value>;
@@ -173,15 +173,18 @@ export function BlockingRequests(props: {
   /** Host automatic answering applies to local chats; remote chats keep manual answers only, as on Web. */
   delegation?: boolean; onNotice?: (message: ToastMessage) => void; onAnswerFocusChange?: (focused: boolean) => void;
 }) {
-  const chat = props.chat, captured = epoch(), pending = signal(false), alive = createActive(undefined, false);
-  const current = () => alive() && epoch() === captured && props.chat === chat;
+  const chat = props.chat, pending = signal<(() => boolean) | null>(null), alive = createActive(undefined, false);
+  const current = () => alive() && props.chat === chat && chat.captureOperation().current();
+  const busy = () => pending()?.() === true;
   // Agent busy is expected while waiting for approval. It must not lock approval.
-  const disabled = () => pending() || chat.sending() || !chat.active() || !current();
+  const disabled = () => busy() || chat.sending() || !chat.active() || !current();
   async function perform(work: () => Promise<void>, failure: (message: string) => void) {
-    if (disabled()) return;
-    pending.set(true);
-    try { await work(); } catch (error) { if (current()) failure(error instanceof Error ? error.message : t('chat.questionCard.submitFailed')); }
-    finally { if (current()) pending.set(false); }
+    const operation = chat.captureOperation();
+    const active = () => alive() && props.chat === chat && operation.current();
+    if (!active() || busy() || chat.sending() || !chat.active()) return;
+    pending.set(active);
+    try { await work(); } catch (error) { if (active()) failure(error instanceof Error ? error.message : t('chat.questionCard.submitFailed')); }
+    finally { if (pending() === active) pending.set(null); }
   }
   const delegation = props.delegation === true, scope: Scope = { chat, disabled, perform, delegation, onAnswerFocusChange: props.onAnswerFocusChange };
   // Web ChatContainer order: question cards, permissions, then generic forms. Question-tool forms never fall back to FormRequest.

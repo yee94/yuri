@@ -34,6 +34,18 @@ const errorKey = (err: string, weixin: boolean): I18nKey => {
   const ns = weixin ? 'assistants.weixin.error' : 'assistants.channels.error', hit = errorRules.find(([re, , wx]) => (!wx || weixin) && re.test(err));
   return (hit ? (hit[1].startsWith('.') ? `${ns}${hit[1]}` : hit[1]) : `${ns}.generic`) as I18nKey;
 };
+const channelListBadge = (provider: Channel, raw: Row | undefined): { tone: 'error' | 'connected' | 'pending'; key: I18nKey } | null => {
+  const st = text(raw?.status), err = text(raw?.error);
+  if ((!st || st === 'disconnected' || st === 'disabled' || st === 'unsupported') && !err) return null;
+  if (st === 'error' || st === 'expired' || !!err) {
+    return { tone: 'error', key: provider === 'weixin' && st === 'expired' ? 'assistants.weixin.status.expired' : 'assistants.channels.status.error' };
+  }
+  if (st === 'connected') return { tone: 'connected', key: 'assistants.channels.status.connected' };
+  if (st === 'connecting' || st === 'reconnecting' || ['pairing', 'waiting', 'scanned', 'verify'].includes(st)) {
+    return { tone: 'pending', key: provider === 'weixin' ? 'assistants.weixin.status.reconnecting' : st === 'connecting' ? 'assistants.channels.status.connecting' : 'assistants.channels.status.reconnecting' };
+  }
+  return null;
+};
 
 function DesktopChannelDialog(props: {
   open: () => boolean;
@@ -155,6 +167,14 @@ function DesktopChannelDialog(props: {
 
 export function AssistantChannels(props: { bot: Row; active?: boolean }) {
   const selected = signal<Channel | null>(null);
+  const liveStatuses = signal<Partial<Record<Channel, Row>>>({});
+  let lastBotID = text(props.bot.id);
+  effect(() => {
+    const id = text(props.bot.id);
+    if (id !== lastBotID) { lastBotID = id; liveStatuses.set({}); }
+  });
+  const badgeFor = (provider: Channel) => channelListBadge(provider, liveStatuses()[provider] ?? record(record(props.bot.channels)[provider]));
+  const recordStatus = (provider: Channel, value: Row) => { liveStatuses.set({ ...liveStatuses(), [provider]: value }); };
   if (platform?.desktop === true) {
     const p = () => desktopPalette();
     return <>
@@ -165,46 +185,57 @@ export function AssistantChannels(props: { bot: Row; active?: boolean }) {
               {row => (
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <Each of={row()}>
-                    {provider => (
-                      <Button
-                        testID={`assistant-channel-${provider()}`}
-                        accessibilityLabel={t(titleKey(provider()))}
-                        style={{
-                          flex: 1,
-                          minWidth: 0,
-                          height: 48,
-                          paddingHorizontal: 12,
-                          borderRadius: 10,
-                          borderWidth: 0.5,
-                          borderColor: desktopGlassDividerColor(),
-                          backgroundColor: desktopGlassInsetFill(),
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 10,
-                          cursor: 'pointer',
-                          ...DESKTOP_BTN_TRANSITION,
-                        }}
-                        hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                        activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
-                        onPress={() => { if (!selected()) selected.set(provider()); }}
-                      >
-                        <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain', flexShrink: 0 }} />
-                        <Text
+                    {provider => {
+                      const badge = () => badgeFor(provider());
+                      return (
+                        <Button
+                          testID={`assistant-channel-${provider()}`}
+                          accessibilityLabel={t(titleKey(provider()))}
                           style={{
                             flex: 1,
                             minWidth: 0,
-                            fontSize: 13,
-                            fontWeight: '500',
-                            color: p().foreground,
-                            numberOfLines: 1,
-                            textOverflow: 'ellipsis',
+                            height: 48,
+                            paddingHorizontal: 12,
+                            borderRadius: 10,
+                            borderWidth: 0.5,
+                            borderColor: desktopGlassDividerColor(),
+                            backgroundColor: desktopGlassInsetFill(),
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 10,
+                            cursor: 'pointer',
+                            ...DESKTOP_BTN_TRANSITION,
                           }}
+                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                          activeStyle={DESKTOP_SOLID_ACTIVE_STYLE}
+                          onPress={() => { if (!selected()) selected.set(provider()); }}
                         >
-                          {t(titleKey(provider()))}
-                        </Text>
-                        <Icon name="arrow-right-s" size={15} color={p().mutedForeground} />
-                      </Button>
-                    )}
+                          <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain', flexShrink: 0 }} />
+                          <Text
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 13,
+                              fontWeight: '500',
+                              color: p().foreground,
+                              numberOfLines: 1,
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            {t(titleKey(provider()))}
+                          </Text>
+                          <If when={!!badge()}>
+                            {() => (
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: badge()!.tone === 'error' ? p().error : badge()!.tone === 'connected' ? p().success : p().mutedForeground }} />
+                                <Text testID={`assistant-channel-status-${provider()}`} style={{ fontSize: 11.5, color: badge()!.tone === 'error' ? p().error : p().mutedForeground }}>{t(badge()!.key)}</Text>
+                              </View>
+                            )}
+                          </If>
+                          <Icon name="arrow-right-s" size={15} color={p().mutedForeground} />
+                        </Button>
+                      );
+                    }}
                   </Each>
                 </View>
               )}
@@ -212,24 +243,35 @@ export function AssistantChannels(props: { bot: Row; active?: boolean }) {
           </View>
         </SettingsRow>
       </SettingsGroup>
-      <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active} onClosed={() => selected.set(null)} />}</Each>
+      <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active} onStatus={value => recordStatus(provider(), value)} onClosed={() => selected.set(null)} />}</Each>
     </>;
   }
   return <>
     <SettingsGroup label={t('assistants.channels.title')}>
-      <Each of={channels}>{(provider, index) => <SettingsRow layout="flush" separated={index() > 0}>
-        <Button testID={`assistant-channel-${provider()}`} class="flex-row items-center active:bg-accent" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(titleKey(provider()))} onPress={() => { if (!selected()) selected.set(provider()); }}>
-          <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain' }} />
-          <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22 }}>{t(titleKey(provider()))}</Text>
-          <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
-        </Button>
-      </SettingsRow>}</Each>
+      <Each of={channels}>{(provider, index) => {
+        const badge = () => badgeFor(provider());
+        return <SettingsRow layout="flush" separated={index() > 0}>
+          <Button testID={`assistant-channel-${provider()}`} class="flex-row items-center active:bg-accent" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(titleKey(provider()))} onPress={() => { if (!selected()) selected.set(provider()); }}>
+            <Image src={marks[provider()]} style={{ width: 22, height: 22, objectFit: 'contain' }} />
+            <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22 }}>{t(titleKey(provider()))}</Text>
+            <If when={!!badge()}>
+              {() => (
+                <View class="flex-row items-center gap-1.5" style={{ flexShrink: 0 }}>
+                  <View class="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: badge()!.tone === 'error' ? token('destructive') : badge()!.tone === 'connected' ? token('success') : token('muted-foreground') }} />
+                  <Text testID={`assistant-channel-status-${provider()}`} class={badge()!.tone === 'error' ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{t(badge()!.key)}</Text>
+                </View>
+              )}
+            </If>
+            <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
+          </Button>
+        </SettingsRow>;
+      }}</Each>
     </SettingsGroup>
-    <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active} onClosed={() => selected.set(null)} />}</Each>
+    <Each of={selected() ? [selected()!] : []}>{provider => <ChannelPanel bot={props.bot} provider={provider()} active={props.active} onStatus={value => recordStatus(provider(), value)} onClosed={() => selected.set(null)} />}</Each>
   </>;
 }
 
-function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void; active?: boolean }) {
+function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void; onStatus?: (value: Row) => void; active?: boolean }) {
   const open = signal(true), weixin = props.provider === 'weixin', desktop = platform?.desktop === true;
   const pairingStatuses = ['pairing', 'waiting', 'scanned', 'verify'];
   const validStatuses = weixin ? ['disconnected', ...pairingStatuses, 'connected', 'reconnecting', 'expired', 'error', 'unsupported', 'disabled'] : ['disconnected', 'connecting', 'connected', 'reconnecting', 'error', 'disabled', 'unsupported'];
@@ -265,6 +307,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
       catch { value = { ...value, error: 'invalid_response' }; }
     }
     setUi({ state: value, qr });
+    props.onStatus?.(value);
     if (!seeded || replaceFields) { clientID.set(text(value.clientID)); ownerID.set(text(value.ownerID)); seeded = true; }
     if (replaceFields) { secret.set(''); setUi('code', ''); }
     schedule();
@@ -393,9 +436,13 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
   const desktopInputStyle = () => desktop ? { backgroundColor: desktopGlassInsetFill(), borderWidth: 0, borderRadius: 8 } : undefined;
   const channelInput = (key: 'clientID' | 'secret' | 'ownerID', testID: string, value: () => string, onChange: (v: string) => void, masked = false) => <SettingsTextInput testID={testID} value={value()} disabled={busy()} masked={masked} autoCapitalize="none" autoCorrect={false} inputStyle={desktopInputStyle()} accessibilityLabel={field(key)} onChange={v => { cancelDiscovery(); onChange(v); }} />;
   const saveDisabled = () => busy() || ui.discovering() || !clientID().trim() || !ownerID().trim() || needsSecret() && !secret().trim();
+  const canReconnect = () => !unavailable() && (!weixin && state()?.configured === true || bound() && !!state()?.error && !['auth_expired', 'channel_in_use'].includes(text(state()?.error)));
+  const reconnectUrgent = () => canReconnect() && (state()?.status === 'error' || !!state()?.error);
+  const reconnectButton = () => btn(t('assistants.channels.actions.retry'), () => { void perform(weixin ? '/retry' : '/connect', 'POST'); }, { testID: 'assistant-channel-reconnect', disabled: busy() || ui.discovering() || state()?.status === 'connecting' });
   const body = () => <>
     <If when={!!statusKey()}><Text class="text-muted-foreground">{t(statusKey()!)}</Text></If>
     <If when={!!error() || !!state()?.error}><Text class="text-destructive">{t(errorKey(error() || text(state()?.error), weixin))}</Text></If>
+    <If when={reconnectUrgent()}>{reconnectButton()}</If>
     <If when={(!state() || !!error()) && !loading()}>{btn(t('assistants.actions.retry'), () => { void load(); }, { testID: 'assistant-channel-refresh', disabled: busy() || ui.discovering() })}</If>
     <If when={!unavailable()}>
       <If when={!weixin} else={<>
@@ -413,7 +460,7 @@ function ChannelPanel(props: { bot: Row; provider: Channel; onClosed: () => void
         {btn(t('assistants.channels.field.ownerHelpLink'), () => { void openHelp(); })}
         <If when={!ownerID().trim()}><Text class="text-xs text-muted-foreground">{t(ui.discovering() ? 'assistants.channels.discovery.waiting' : 'assistants.channels.discovery.hint')}</Text>{btn(t(ui.discovering() ? 'settings.common.actions.cancel' : 'assistants.channels.discovery.start'), () => { if (ui.discovering()) cancelDiscovery(); else void discover(); }, { disabled: busy() || !ui.discovering() && (!clientID().trim() || needsSecret() && !secret().trim()) })}</If>
       </If>
-      <If when={!weixin && state()?.configured === true || bound() && !!state()?.error && !['auth_expired', 'channel_in_use'].includes(text(state()?.error))}>{btn(t('assistants.channels.actions.retry'), () => { void perform(weixin ? '/retry' : '/connect', 'POST'); }, { testID: 'assistant-channel-reconnect', disabled: busy() || ui.discovering() || state()?.status === 'connecting' })}</If>
+      <If when={canReconnect() && !reconnectUrgent()}>{reconnectButton()}</If>
       <If when={pairing()}>{btn(t('settings.common.actions.cancel'), () => { void perform('/login', 'DELETE'); }, { testID: 'assistant-weixin-cancel', disabled: busy() })}</If>
       <If when={state()?.configured === true || bound()}>{btn(t(weixin ? 'assistants.weixin.disconnect' : 'assistants.channels.actions.disconnect'), () => { void disconnect(); }, { disabled: busy() || ui.discovering(), destructive: true })}</If>
       <If when={weixin && ['expired', 'error'].includes(text(state()?.status))}>{btn(t('assistants.weixin.disconnect'), () => { void disconnect(); }, { disabled: busy(), destructive: true })}</If>

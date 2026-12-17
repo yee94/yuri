@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { createChatHoldToTalk } from './chat-hold-to-talk';
+import { createChatHoldToTalk, tailHoldTranscript } from './chat-hold-to-talk';
 
 vi.mock('nsh', () => ({ signal: <T>(initial: T) => {
   let value = initial;
@@ -99,6 +99,43 @@ it('keeps inline partials and levels separate from the full result and finishes 
   expect(h.complete).toHaveBeenCalledExactlyOnceWith('send', '需要完整发送的识别结果。');
 });
 
+it('keeps the furthest recognized text as an editable draft when recognition finally fails', async () => {
+  const h = setup();
+  h.session.finish.mockImplementation(() => Promise.reject(new Error('upstream final failed')));
+  h.ready.resolve(); h.owner.down(point());
+  await vi.advanceTimersByTimeAsync(300);
+  const capture = h.start.mock.calls[0][0];
+  capture.partial('今天先把语音重试做完，然后');
+  h.owner.up(point());
+  // Retries re-recognize the same audio from the start and must not shrink the kept text.
+  capture.partial('今天先把');
+  capture.partial('今天先把语音重试做完，然后补测试');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.complete).toHaveBeenCalledExactlyOnceWith('edit', '今天先把语音重试做完，然后补测试');
+  expect(h.failed).toHaveBeenCalledOnce();
+  expect(h.complete.mock.invocationCallOrder[0]).toBeLessThan(h.failed.mock.invocationCallOrder[0]);
+  expect(h.session.cancel).toHaveBeenCalledOnce();
+  expect(h.owner.phase()).toBe('idle');
+});
+
+it('keeps recognized text when the native capture is invalidated mid-recording, and reports only failure without text', async () => {
+  const h = setup();
+  h.ready.resolve(); expect(h.owner.startInline()).toBe(true);
+  await vi.advanceTimersByTimeAsync(0);
+  const capture = h.start.mock.calls[0][0];
+  capture.partial('说到一半被打断');
+  capture.invalidated();
+  expect(h.complete).toHaveBeenCalledExactlyOnceWith('edit', '说到一半被打断');
+  expect(h.failed).toHaveBeenCalledOnce();
+
+  const empty = setup();
+  empty.ready.resolve(); empty.owner.startInline();
+  await vi.advanceTimersByTimeAsync(0);
+  empty.start.mock.calls[0][0].invalidated();
+  expect(empty.complete).not.toHaveBeenCalled();
+  expect(empty.failed).toHaveBeenCalledOnce();
+});
+
 it.each(['left', 'interrupt', 'retire'] as const)('%s discards capture and ignores late recognition', async reason => {
   const h = setup(); h.owner.down(point());
   await vi.advanceTimersByTimeAsync(300);
@@ -110,4 +147,13 @@ it.each(['left', 'interrupt', 'retire'] as const)('%s discards capture and ignor
   expect(h.owner.phase()).toBe('idle');
   expect(h.session.cancel).toHaveBeenCalledOnce();
   expect(h.complete).not.toHaveBeenCalled();
+});
+
+it('keeps trailing speech visible and elides leading content when transcript overflows', () => {
+  expect(tailHoldTranscript('先总结今天的改动', 40)).toBe('先总结今天的改动');
+  const long = '这是最早说的一段背景铺垫内容，用来测试超长语音输入时前面的旧字是否会被自动省略掉，同时确保我刚刚说完的最后这句核心结论完整展示出来。';
+  const trimmed = tailHoldTranscript(long, 32);
+  expect(trimmed.startsWith('…')).toBe(true);
+  expect(trimmed.endsWith('最后这句核心结论完整展示出来。')).toBe(true);
+  expect(trimmed.length).toBeLessThanOrEqual(33);
 });

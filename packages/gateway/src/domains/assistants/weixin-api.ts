@@ -51,6 +51,8 @@ export interface WeixinApi {
   getUpdates(binding: WeixinBinding, signal: AbortSignal): Promise<Record<string, any>>;
   sendText(binding: WeixinBinding, delivery: { id: string; text: string }, signal: AbortSignal): Promise<unknown>;
   sendImage(binding: WeixinBinding, delivery: { id: string; bytes: Uint8Array }, signal: AbortSignal): Promise<unknown>;
+  getConfig?(binding: WeixinBinding, signal?: AbortSignal): Promise<Record<string, any>>;
+  sendTyping?(binding: WeixinBinding, ticket: string, status: 1 | 2, signal?: AbortSignal): Promise<unknown>;
 }
 
 export function createWeixinApi(fetchImpl: typeof fetch = fetch): WeixinApi {
@@ -157,6 +159,25 @@ export function createWeixinApi(fetchImpl: typeof fetch = fetch): WeixinApi {
       }),
     sendText: (binding, delivery, signal) =>
       sendItem(binding, delivery.id, { type: 1, text_item: { text: delivery.text } }, signal),
+    getConfig: (binding, signal) =>
+      request(binding.base_url, '/ilink/bot/getconfig', {
+        token: binding.token,
+        signal: signal ?? new AbortController().signal,
+        body: {
+          ilink_user_id: binding.peer_id,
+          ...(binding.context_token ? { context_token: binding.context_token } : {}),
+        },
+      }),
+    sendTyping: (binding, ticket, status, signal) =>
+      request(binding.base_url, '/ilink/bot/sendtyping', {
+        token: binding.token,
+        signal: signal ?? new AbortController().signal,
+        body: {
+          ilink_user_id: binding.peer_id,
+          typing_ticket: ticket,
+          status,
+        },
+      }),
     sendImage: async (binding, delivery, signal) => {
       const buffer = Buffer.from(delivery.bytes);
       if (!buffer.length || buffer.length > 20 * 1024 * 1024) throw new WeixinError('validation_error');

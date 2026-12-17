@@ -28,8 +28,6 @@ use crate::bridge::handle_async;
 
 const MAX_DRIVER_CODE_BYTES: usize = 256 * 1024;
 const MAX_ACTIVE_SOCKETS: usize = 8;
-const MAX_ASR_SECONDS: u64 = 60;
-const MAX_ASR_BYTES: usize = 1_920_000;
 const AUDIO_LEVEL_EMIT_INTERVAL_MS: u128 = 50;
 const CAPTURE_READY_FALLBACK_MS: u64 = 1200;
 const OPUS_FRAME_BYTES: usize = 640; // 20ms @ 16kHz mono PCM16LE
@@ -1024,7 +1022,6 @@ pub(crate) fn register(
             call.resolve(json!({
                 "audioFormats": formats,
                 "driverRuntime": "native",
-                "maximumSeconds": MAX_ASR_SECONDS,
             }));
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -1032,7 +1029,6 @@ pub(crate) fn register(
             call.resolve(json!({
                 "audioFormats": [],
                 "driverRuntime": "unsupported",
-                "maximumSeconds": MAX_ASR_SECONDS,
             }));
         }
     });
@@ -1240,7 +1236,6 @@ pub(crate) fn register(
                         let mut pcm_carry: Vec<u8> = Vec::with_capacity(PCM_BATCH_BYTES * 2);
                         let mut opus_batch: Vec<u8> = Vec::with_capacity(1024);
                         let mut opus_frames_in_batch: usize = 0;
-                        let mut total_pcm_bytes: usize = 0;
                         let mut last_level_at = Instant::now()
                             .checked_sub(Duration::from_millis(AUDIO_LEVEL_EMIT_INTERVAL_MS as u64))
                             .unwrap_or_else(Instant::now);
@@ -1260,19 +1255,8 @@ pub(crate) fn register(
                                     json!({ "sessionId": sid_pump, "level": level }),
                                 );
                             }
-                            if total_pcm_bytes >= MAX_ASR_BYTES {
-                                continue;
-                            }
-                            let remaining = MAX_ASR_BYTES - total_pcm_bytes;
-                            let slice = if chunk.len() > remaining {
-                                &chunk[..remaining]
-                            } else {
-                                &chunk[..]
-                            };
-                            total_pcm_bytes += slice.len();
-
                             if use_opus {
-                                pcm_carry.extend_from_slice(slice);
+                                pcm_carry.extend_from_slice(&chunk);
                                 if let Some(ref mut enc) = opus_encoder {
                                     while pcm_carry.len() >= OPUS_FRAME_BYTES {
                                         let frame: Vec<u8> =
@@ -1294,7 +1278,7 @@ pub(crate) fn register(
                                     }
                                 }
                             } else {
-                                pcm_carry.extend_from_slice(slice);
+                                pcm_carry.extend_from_slice(&chunk);
                                 if pcm_carry.len() >= PCM_BATCH_BYTES {
                                     driver_pump.push_audio(&sid_pump, &pcm_carry);
                                     pcm_carry.clear();
@@ -1809,7 +1793,7 @@ const pendingWsOpen = new Map();
 let wsSeq = 0;
 let wsReqSeq = 0;
 const MAX_DRIVERS = 16;
-const MAX_BUFFERED_BYTES = 1920000;
+const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 const FINAL_TIMEOUT_MS = 15000;
 
 function makeRuntime(getSessionId) {
@@ -1930,14 +1914,23 @@ function pushAudio(sessionId, b64) {
     return;
   }
   if (sess.cancelled) return;
-  if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
-    sess.recordedChunks.push(bytes);
-    sess.recordedBytes += bytes.length;
+  if (!sess.replayTruncated) {
+    if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
+      sess.recordedChunks.push(bytes);
+      sess.recordedBytes += bytes.length;
+    } else {
+      // A partial replay would silently drop the tail; refuse replays instead.
+      sess.replayTruncated = true;
+      sess.recordedChunks = [];
+      sess.recordedBytes = 0;
+      if (!sess.connected) {
+        sess.terminalError = 'asr_direct_replay_unavailable';
+        host.post('vm.error', { sessionId, message: sess.terminalError, ticketExpired: false });
+      }
+    }
   }
   if (sess.connected && sess.driverSession) {
     try { sess.driverSession.pushAudio(bytes); } catch (_) {}
-  } else {
-    sess.pendingChunks.push(bytes);
   }
 }
 
@@ -1989,6 +1982,10 @@ host.on('asrDirectVm.cmd', (msg) => {
         return;
       }
       let sess = sessions.get(sessionId);
+      if (replayAll && (!sess || sess.replayTruncated)) {
+        host.post('vm.startResult', { reqId, ok: false, error: sess ? 'asr_direct_replay_unavailable' : 'asr_direct_session_missing' });
+        return;
+      }
       if (replayAll && sess) {
         try { sess.driverSession && sess.driverSession.close(); } catch (_) {}
         closeSessionSockets(sess);
@@ -2010,7 +2007,7 @@ host.on('asrDirectVm.cmd', (msg) => {
           socketIds: new Set(),
           recordedChunks: early.slice(),
           recordedBytes: earlyBytes,
-          pendingChunks: early.slice(),
+          replayTruncated: false,
           connected: false,
           cancelled: false,
           lastPartial: '',
@@ -2044,8 +2041,9 @@ host.on('asrDirectVm.cmd', (msg) => {
             const rid = sess.finishReqId;
             sess.finishReqId = null;
             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
-            host.post('vm.finishResult', { reqId: rid, ok: true, text: resolved || sess.lastPartial, error: '' });
-            cancelSession(sessionId);
+            const complete = Boolean(resolved.trim()) || !sess.lastPartial.trim();
+            host.post('vm.finishResult', { reqId: rid, ok: complete, text: resolved, error: complete ? '' : 'asr_direct_empty_final' });
+            if (complete) cancelSession(sessionId);
           }
         });
         ds.onError((err, meta) => {
@@ -2064,7 +2062,6 @@ host.on('asrDirectVm.cmd', (msg) => {
               text: '',
               error: expired ? 'asr_direct_ticket_expired' : errMsg,
             });
-            if (!expired) cancelSession(sessionId);
             return;
           }
           host.post('vm.error', { sessionId, message: errMsg, ticketExpired: expired });
@@ -2075,9 +2072,12 @@ host.on('asrDirectVm.cmd', (msg) => {
             host.post('vm.startResult', { reqId, ok: false, error: 'asr_direct_cancelled' });
             return;
           }
+          if (sess.replayTruncated) {
+            host.post('vm.startResult', { reqId, ok: false, error: 'asr_direct_replay_unavailable' });
+            return;
+          }
           sess.connected = true;
-          const flush = replayAll ? sess.recordedChunks.slice() : sess.pendingChunks.splice(0, sess.pendingChunks.length);
-          sess.pendingChunks = [];
+          const flush = sess.recordedChunks;
           for (let i = 0; i < flush.length; i++) {
             if (sess.cancelled || sess.driverSession !== ds) break;
             ds.pushAudio(flush[i]);
@@ -2110,15 +2110,15 @@ host.on('asrDirectVm.cmd', (msg) => {
       }
       if (tail) pushAudio(sessionId, tail);
       if (sess.finalText !== null) {
-        const text = sess.finalText || sess.lastPartial;
-        host.post('vm.finishResult', { reqId, ok: true, text, error: '' });
-        cancelSession(sessionId);
+        const complete = Boolean(sess.finalText.trim()) || !sess.lastPartial.trim();
+        host.post('vm.finishResult', { reqId, ok: complete, text: sess.finalText, error: complete ? '' : 'asr_direct_empty_final' });
+        if (complete) cancelSession(sessionId);
         return;
       }
       if (sess.terminalError !== null) {
+        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
         host.post('vm.finishResult', { reqId, ok: false, text: '', error: errCode });
-        if (!sess.ticketExpired) cancelSession(sessionId);
         return;
       }
       sess.finishReqId = reqId;
@@ -2126,8 +2126,7 @@ host.on('asrDirectVm.cmd', (msg) => {
         if (sess.finishReqId !== reqId) return;
         sess.finishReqId = null;
         sess.finishTimer = null;
-        host.post('vm.finishResult', { reqId, ok: true, text: sess.lastPartial, error: '' });
-        cancelSession(sessionId);
+        host.post('vm.finishResult', { reqId, ok: false, text: '', error: 'asr_direct_final_timeout' });
       }, FINAL_TIMEOUT_MS);
       try {
         sess.driverSession && sess.driverSession.commit();
@@ -2137,7 +2136,6 @@ host.on('asrDirectVm.cmd', (msg) => {
           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
           const errMsg = err && err.message ? String(err.message) : String(err || 'asr_direct_commit_failed');
           host.post('vm.finishResult', { reqId, ok: false, text: '', error: errMsg });
-          cancelSession(sessionId);
         }
       }
       return;
@@ -2260,10 +2258,10 @@ return {
       },
       pushAudio(bytes) {
         chunks += bytes.length;
-        for (const cb of partials) cb(ticket.label + ':' + chunks);
+        if (chunks === bytes.length) for (const cb of partials) cb(ticket.label + ':' + chunks);
       },
       commit() {
-        for (const cb of finals) cb(ticket.label + ':final:' + chunks);
+        for (const cb of finals) cb(ticket.emptyFinal ? '' : ticket.label + ':final:' + chunks);
       },
       close() {},
       onPartial(cb) { partials.push(cb); },
@@ -2293,6 +2291,61 @@ return {
             runtime.push_audio("sess-1", &[1, 2, 3, 4]);
             let result = runtime.finish_session("sess-1", &[5, 6]).await.unwrap();
             assert_eq!(result, "ok:final:6");
+
+            let origins = vec!["wss://wetype.weixin.qq.com".to_owned()];
+            runtime
+                .start_session(
+                    "long",
+                    "hash-v1",
+                    r#"{"label":"first","emptyFinal":true}"#,
+                    origins.clone(),
+                    false,
+                )
+                .await
+                .unwrap();
+            // 157.5 seconds of PCM, well past the former 60-second replay buffer.
+            let batch = [0; 6_400];
+            for _ in 0..787 {
+                runtime.push_audio("long", &batch);
+            }
+            assert_eq!(
+                runtime.finish_session("long", &batch[..3200]).await.unwrap_err(),
+                "asr_direct_empty_final"
+            );
+            runtime
+                .start_session("long", "hash-v1", r#"{"label":"retry"}"#, origins.clone(), true)
+                .await
+                .unwrap();
+            assert_eq!(
+                runtime.finish_session("long", &[]).await.unwrap(),
+                "retry:final:5040000"
+            );
+            assert_eq!(
+                runtime
+                    .start_session("long", "hash-v1", r#"{"label":"late"}"#, origins.clone(), true)
+                    .await
+                    .unwrap_err(),
+                "asr_direct_session_missing"
+            );
+
+            runtime
+                .start_session("overflow", "hash-v1", r#"{"label":"live"}"#, origins.clone(), false)
+                .await
+                .unwrap();
+            for _ in 0..1_320 {
+                runtime.push_audio("overflow", &batch);
+            }
+            assert_eq!(
+                runtime
+                    .start_session("overflow", "hash-v1", r#"{"label":"retry"}"#, origins, true)
+                    .await
+                    .unwrap_err(),
+                "asr_direct_replay_unavailable"
+            );
+            assert_eq!(
+                runtime.finish_session("overflow", &[]).await.unwrap(),
+                "live:final:8448000"
+            );
         });
     }
 
