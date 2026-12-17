@@ -1,0 +1,48 @@
+import { wideSidebarWidth } from './wide-layout';
+
+/** Hairline between the list column and the detail column. */
+export const WIDE_DIVIDER_WIDTH = 1;
+
+type PaneBox = { width: number; height: number };
+type ShellTarget = { kind: string; id: string; title?: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string } };
+/** The slice of an app route the two-pane shell reads; keeps these decisions free of the navigation module. */
+export type ShellRoute = { kind: string; target?: ShellTarget };
+
+/** Size of the list column: the window on phones, the sidebar-wide strip while wide. */
+export function leftPaneSize(wide: boolean, window: PaneBox): PaneBox {
+  return wide ? { width: wideSidebarWidth(window.width), height: window.height } : window;
+}
+
+/** Detail column size before its first layout pass reports the measured one. */
+export function detailPaneFallbackSize(window: PaneBox): PaneBox {
+  return { width: Math.max(0, window.width - wideSidebarWidth(window.width) - WIDE_DIVIDER_WIDTH), height: window.height };
+}
+
+/** Absolute frame of the tab bar: full width on phones, the list column's width while wide. */
+export function tabBarFrame(width?: number) {
+  return width === undefined ? { position: 'absolute' as const, left: 0, right: 0, bottom: 0 } : { position: 'absolute' as const, left: 0, bottom: 0, width };
+}
+
+/** The local session id whose attention should read as viewed, or null for remote, assistant and non-chat pages. */
+export function viewedLocalSessionID(route: ShellRoute | undefined): string | null {
+  const target = route?.kind === 'chat' ? route.target : undefined;
+  return target?.kind === 'session' && !target.remote ? target.id : null;
+}
+
+/** Local sessions that must survive retention sweeps because a mounted page shows them. */
+export function protectedSessionIDs(routes: readonly (ShellRoute | undefined)[]): Set<string> {
+  const ids = new Set<string>();
+  for (const route of routes) { const id = route?.kind === 'chat' && route.target?.kind === 'session' ? route.target.id : undefined; if (id) ids.add(id); }
+  return ids;
+}
+
+/** Stable identity of a conversation row across the lists that can open it. */
+export function sessionSelectionKey(target: ShellTarget): string {
+  if (target.kind === 'assistant') return `assistant:${target.id}`;
+  return target.remote ? JSON.stringify([target.remote.hubId, target.remote.hostId, target.remote.instanceId, target.directory, target.id]) : `session:${target.id}`;
+}
+
+/** Selection key for the page shown in the detail column; drafts and other pages select nothing. */
+export function selectedSessionKey(route: ShellRoute | undefined): string | null {
+  return route?.kind === 'chat' && route.target ? sessionSelectionKey(route.target) : null;
+}

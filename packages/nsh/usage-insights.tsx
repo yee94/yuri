@@ -2,6 +2,7 @@ import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResp
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
+import { paneSize } from './wide-layout';
 import { nativeTimeFormat } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 import { Icon } from './Icon';
@@ -426,7 +427,7 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
   void loadUsageInsightsCache(hostKey).then(() => owner.seedFromCache());
   effect(() => { const next = usageDisplayCurrency(); untracked(() => owner.setCurrency(next)); });
 
-  const initialWindowWidth = typeof windowSize === 'function' ? windowSize().width : 0, initialSeg = owner.state().segment;
+  const initialWindowWidth = typeof windowSize === 'function' ? paneSize().width : 0, initialSeg = owner.state().segment;
   const [ui, setUi] = createStore({ pagerWidth: initialWindowWidth, pagerHeight: 0, segTrackWidth: 0, visualSegment: initialSeg as UsageInsightsSegment, pagerSettleSeq: 0, entranceProgress: reduceMotion() ? 1 : 0.15, selectedBucketTs: null as number | null, tokenDetailsOpen: false, filtersOpen: false });
   const pagerScrollX = createAnimatedValue(usageSegmentOffsetX(initialSeg, initialWindowWidth)), revealTimer = createTimeout();
   let pagerScroll: ScrollRef | undefined, overviewScrollY = 0, limitsScrollY = 0, lastPagerX = usageSegmentOffsetX(initialSeg, initialWindowWidth), programmaticTarget: UsageInsightsSegment | null = null;

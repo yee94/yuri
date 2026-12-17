@@ -9,6 +9,7 @@ import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg 
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
+import { tabBarFrame } from './wide-shell';
 
 const filledGlyphs = {
   folder: 'folder-fill', sparkling: 'sparkling-fill', calendar: 'calendar-fill', 'settings-3': 'settings-3-fill',
@@ -46,12 +47,12 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
 }
 
 /** iOS uses its system TabBar. Android uses a floating pill with a solid theme fill. */
-export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element }) {
+export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element; /** Limits the bar to the two-pane list column instead of the whole screen. */ width?: number }) {
   if (platform.os === 'ios') {
     const laidOut = signal(false);
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     const avatarIndex = () => props.avatar?.index ?? -1, detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
-    return <View class="flex-row items-end" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'box-none' }}>
+    return <View class="flex-row items-end" style={{ ...tabBarFrame(props.width), pointerEvents: 'box-none' }}>
       <View class="flex-1 min-w-0" style={{ marginRight: props.trailing ? -12 : 0, pointerEvents: 'box-none' }}>
         {/* An index past the items leaves the glass selection unset until UIKit has valid bounds. */}
         <TabBar testID={props.testID} style={{ backgroundColor: 'transparent' }}
@@ -68,7 +69,7 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
   }
   const bar = androidFloatingTabBar;
   const selectedColor = computed(() => nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors.primary.base ?? String(token('ring')));
-  return <View testID={props.testID} class="flex-row items-center" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
+  return <View testID={props.testID} class="flex-row items-center" style={{ ...tabBarFrame(props.width), paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
     <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
       {props.items.map((item, index) => {

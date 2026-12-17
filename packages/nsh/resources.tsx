@@ -1,6 +1,6 @@
 import { mobilePressClass } from './mobile-press-motion';
 import { unique } from 'radashi';
-import { cleanup, computed, effect, host, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Canvas, Clipboard, List, windowSize, type JSX, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, host, reduceMotion, signal, token, untracked, colorScheme, locale, platform, View, Text, Scroll, Image, Canvas, Clipboard, List, type JSX, type ScrollRef } from 'nsh';
 import { Button, Editor, Input, type EditorProps, type EditorRef } from 'nsh/base';
 import { formatFileSize } from '../ui/src/lib/formatFileSize';
 import { stripLeadingFrontmatter } from '../ui/src/lib/markdown/frontmatter';
@@ -31,6 +31,7 @@ import { ResourceHtmlViewer } from './resource-html-viewer';
 import { ResourceHTMLView, ResourceHTMLPresentationAnchor } from './resource-html-native';
 import type { ResourceHtmlDialog, ResourceHtmlGui, ResourceHtmlInput, ResourceHtmlViewerController } from './resource-html-viewer-state';
 import { t, language } from './i18n';
+import { paneSize } from './wide-layout';
 import { nativeChatTextStyle, nativeAppearance, nativeCodeTextViewStyles } from './appearance';
 import { bindNativeGuiPluginPreview } from './gui-plugin-native-context-factory';
 import { GuiAppsLoading, GuiPreviewContent } from './gui-apps-sheet';
@@ -422,7 +423,7 @@ function ResourcePreviewOwner(props: ResourcePreviewOwnerProps) {
 
   const previewUnavailable = () => { const v = state.content(); return !!v && contentSource === sourceKey() && !state.guiState().matched && !['text', 'svg', 'image'].includes(v.kind) && (v.kind === 'binary' || v.preview === 'unsupported'); };
   const rasterRenderer = computed(() => { const v = state.content(); return v?.kind === 'image' ? (fullscreen: boolean) => fullscreen ? <ResourceRasterPresentation config={{ lease: v.lease, expectedHost, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail} /> : undefined; });
-  const renderRaster = () => { const v = state.content(), width = sheetClose ? Math.max(1, windowSize().width - 32) : undefined; return <NativeContentImage testID="resource-raster-thumbnail" src={v?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active} width={v?.width} height={v?.height} frameWidth={width} frameHeight={width && v?.width && v.height ? width * v.height / v.width : undefined} renderImage={rasterRenderer()} save={v?.lease ? createNativeMediaSaver({ getLease: () => state.content()?.lease, label: name(), kind: 'image', getScope: () => expectedHost }) : undefined} saveKey={`${sourceKey()}\n${v?.lease ?? ''}`} retirementOwner={o => { imageViewer = o; }} />; };
+  const renderRaster = () => { const v = state.content(), width = sheetClose ? Math.max(1, paneSize().width - 32) : undefined; return <NativeContentImage testID="resource-raster-thumbnail" src={v?.thumbnail ?? ''} label={name()} active={active() && contentSource === sourceKey()} current={active} width={v?.width} height={v?.height} frameWidth={width} frameHeight={width && v?.width && v.height ? width * v.height / v.width : undefined} renderImage={rasterRenderer()} save={v?.lease ? createNativeMediaSaver({ getLease: () => state.content()?.lease, label: name(), kind: 'image', getScope: () => expectedHost }) : undefined} saveKey={`${sourceKey()}\n${v?.lease ?? ''}`} retirementOwner={o => { imageViewer = o; }} />; };
 
   return <View class="flex-1">
     <If when={!state.inlineTicket() && !guiLoading()}>

@@ -1,7 +1,7 @@
-import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, untracked, View, type JSX, type ViewRef } from 'nsh';
-import { NavStack, TextView } from 'nsh/base';
+import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Size, type ViewRef } from 'nsh';
+import { Button, NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
-import { appDirectResource, botCreationContext, createProjectsNavigation, displayedRoute, draftChatRoute, nav, openAppResourceFile, openBotEditor, openChat, openChatFromSearch, openTaskEditor, projectChangesSource, projectSearchCommands, resourceConnectionClear, retentionController, routeDirectory, settingsCallbacks, showChat, showNewSession, type Route } from './app-navigation';
+import { appDirectResource, botCreationContext, createProjectsNavigation, detailNav, displayedRoute, draftChatRoute, nav, openAppResourceFile, openBotEditor, openChat, openChatFromSearch, openTaskEditor, projectChangesSource, projectSearchCommands, pushNewSession, resourceConnectionClear, retentionController, routeDirectory, routeOnTop, settingsCallbacks, showChat, showNewSession, topDisplayedRoute, wideNavigation, type Route } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
 import { AssistantDetails, AssistantHome, AssistantSettings, assistantChatTarget } from './assistants';
 import { AssistantWallpaper } from './assistants-workspace';
@@ -64,12 +64,19 @@ import { app, awaitNotificationCatalogReady, captureHostOperation, captureHostRe
 import { UsageDockBar } from './usage-dock-bar';
 import { UsageInsightsPage } from './usage-insights';
 import { invalidateNativeVoiceSettings } from './voice-settings';
+import { DetailPanePage } from './detail-pane-page';
+import { WelcomeHeroArtwork } from './welcome-hero-artwork';
+import { DetailPaneProvider, PaneSizeProvider, wideLayout, wideSidebarWidth } from './wide-layout';
+import { sessionSelection } from './wide-selection';
+import { detailPaneFallbackSize, leftPaneSize, protectedSessionIDs, selectedSessionKey, viewedLocalSessionID, WIDE_DIVIDER_WIDTH } from './wide-shell';
 import { BtwRoutePage, ConnectionEditorPage, Files, SettingsOperationPage, SettingsQuotaOperationPage } from './workspace-surfaces';
 
 const projectsNavigation = createProjectsNavigation({ onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); } });
 const appFlag = (key: 'connectionsReady' | 'everConnectedForHost' | 'authExpired', fallback: boolean) => (app as unknown as Record<string, (() => boolean) | undefined>)[key]?.() ?? fallback;
 const connectionKey = (c: Connection) => JSON.stringify([c.id, c.url, c.authorizationID]);
 const HOME_REVEAL_START_HEIGHT = 120;
+/** Home is the page the user interacts with: nothing covers it, and wide windows show conversations beside it. */
+const homeOnTop = () => routeOnTop(nav.routes()[0]);
 
 function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInset?: number; bottomInset?: number; guiApps?: GuiAppsController }) {
   const sheet = signal<ProjectHomeSheetIntent | null>(null);
@@ -77,32 +84,32 @@ function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInse
   return <>
     <ProjectsHome {...projectsNavigation} {...(props.guiApps ? { leadingActions: () => <GuiAppsButton apps={props.guiApps!} disabled={!!sheet()} /> } : {})} active={props.active} visible={props.visible} topInset={props.topInset} bottomInset={props.bottomInset}
       onOpenRemoteSession={({ sessionId, title, directory, hubId, hostId, instanceId, scopeGeneration }, remoteProject) => openChat({ kind: 'session', id: sessionId, title, directory, remoteProject, remote: { hubId, hostId, instanceId, ...(scopeGeneration ? { scopeGeneration } : {}) } })}
-      onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })}
+      onNewRemoteSession={remote => pushNewSession({ kind: 'new-session', remote })}
       onRemoteFiles={({ directory, project, remote }) => nav.push({ kind: 'files', directory, path: directory, remote, workspaceDirectories: project.paths })}
       onRemoteChanges={({ directory, project, remote }) => projectChangesSource.set({ kind: 'workspace', directory, remote, workspaceDirectories: project.paths })}
       onOpenProject={project => open({ kind: 'worktrees', project })} onEditProject={project => open({ kind: 'edit', project })}
       onAddProject={() => open({ kind: 'directory' })} onNewWorktree={project => open({ kind: 'new-worktree', project })}
       instanceOptions={app.connections().map(c => ({ id: c.id, label: c.label, active: c.id === app.connection()?.id, disabled: false }))} />
-    <If when={!!sheet()}><ProjectsHomeSheet intent={sheet()!} active={props.active} navigation={projectsNavigation} onNewRemoteSession={remote => nav.push({ kind: 'new-session', remote })} onReplace={intent => sheet.set(intent)} onClosed={() => sheet.set(null)} /></If>
+    <If when={!!sheet()}><ProjectsHomeSheet intent={sheet()!} active={props.active} navigation={projectsNavigation} onNewRemoteSession={remote => pushNewSession({ kind: 'new-session', remote })} onReplace={intent => sheet.set(intent)} onClosed={() => sheet.set(null)} /></If>
   </>;
 }
 
 function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsController }) {
   const visited = signal(0);
   effect(() => { const bit = 1 << app.tab(); untracked(() => { if (!(visited() & bit)) visited.set(visited() | bit); }); });
-  const shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
+  const shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && homeOnTop();
   const mounted = (tab: number) => shown(tab) || (visited() & (1 << tab)) !== 0, topInset = () => (platform.os === 'ios' ? safeArea().top : 0);
   const pane = (tab: number, child: JSX.Element) => <If when={mounted(tab)}><View class="flex-1 flex-col" style={{ display: shown(tab) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(tab)}>{child}</View></If>;
   return <>
     <View class="absolute inset-0" style={{ display: shown(1) ? 'none' : 'flex', pointerEvents: 'none', zIndex: 0 }} accessibilityElementsHidden={shown(1)}>
       <DesktopChromeSlot
         slot="window.backdrop"
-        active={() => nav.routes().length === 1 && !shown(1)}
+        active={() => homeOnTop() && !shown(1)}
         containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none' }}
       />
     </View>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
-    <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
+    <View class="flex-1" style={{ paddingTop: platform.os === 'ios' || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: wideLayout() ? 0 : safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0)} guiApps={props.guiApps} /></View></If>
       {pane(1, <AssistantHome wallpaper={false} topInset={topInset()} bottomInset={props.bottomInset} active={active(1)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} />)}
       {pane(2, <ScheduledHome topInset={topInset()} bottomInset={props.bottomInset} active={active(2)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />)}
@@ -124,7 +131,32 @@ function HomeReveal(props: { children: JSX.Element }) {
   </View>;
 }
 
-function Home(props: { guiApps?: GuiAppsController }) {
+/** Shown beside Home while no conversation is open; the draft entry mirrors the list's own new-chat action. */
+function DetailEmptyState() {
+  return <View testID="detail-pane-empty" class="flex-1 items-center justify-center gap-4 px-6">
+    <WelcomeHeroArtwork active={() => lifecycle() === 'active'} lazy />
+    <Button testID="detail-pane-new-session" class="min-h-10 flex-row items-center justify-center rounded-full bg-secondary px-5" onPress={() => pushNewSession({ kind: 'new-session' })}>
+      <Text class="font-medium text-foreground">{t('mobile.sessions.startNewChat')}</Text>
+    </Button>
+  </View>;
+}
+
+/**
+ * Right column of the two-pane layout. Every open conversation stays mounted so its state survives;
+ * only the stack top is visible. The column measures itself so pages lay out against it, not the window.
+ */
+function DetailPane(props: { render: (route: Route) => JSX.Element }) {
+  const measured = signal<Size | undefined>(undefined);
+  const size = () => measured() ?? detailPaneFallbackSize(windowSize());
+  return <View testID="detail-pane" class="flex-1 bg-background" onLayout={event => { const next = event.bounds.size, prev = measured(); if (next.width > 0 && next.height > 0 && (next.width !== prev?.width || next.height !== prev?.height)) measured.set(next); }}>
+    <PaneSizeProvider value={size}><DetailPaneProvider value={true}>
+      <Each of={detailNav.routes()}>{route => <View class="absolute inset-0" style={{ display: detailNav.routes().at(-1) === route() ? 'flex' : 'none' }} accessibilityElementsHidden={!routeOnTop(route())}>{props.render(route())}</View>}</Each>
+      <If when={detailNav.routes().length === 0}><DetailEmptyState /></If>
+    </DetailPaneProvider></PaneSizeProvider>
+  </View>;
+}
+
+function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route) => JSX.Element }) {
   const tabBarHeight = signal(0);
   const assistantAvatarSeed = computed(() => {
     if (!app.botsEnabled()) return '';
@@ -132,17 +164,28 @@ function Home(props: { guiApps?: GuiAppsController }) {
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
-  const tabBar = () => <NativeTabBar testID="main-tabs" selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
+  const listPane = () => leftPaneSize(wideLayout(), windowSize());
+  const tabBar = () => <NativeTabBar testID="main-tabs" width={wideLayout() ? listPane().width : undefined} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
     avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
-    trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
+    trailing={<UsageDockBar active={homeOnTop()} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
     items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />;
   return <NavPage title="Yuri" headerBackTitle="" class="flex-1 bg-background" headerVisible={false}>
     <If when={homeSurface().phase === 'splash'}><StartupConnectionSplash surface={splash()} onCancel={() => { welcomeError.set(null); void disconnectConnection().catch(() => {}); }} /></If>
-    <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} /></If>
+    <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={homeOnTop} /></If>
     <If when={homeSurface().phase === 'connected'}><>
       <HomeReveal>
-        <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-        {platform.os !== 'ios' ? tabBar() : null}
+        <View class="flex-1 flex-row">
+          <PaneSizeProvider value={listPane}>
+            <View class="flex-col" style={wideLayout() ? { width: listPane().width } : { flex: 1 }}>
+              <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
+              {platform.os !== 'ios' ? tabBar() : null}
+            </View>
+          </PaneSizeProvider>
+          <If when={wideLayout()}><>
+            <View class="bg-border" style={{ width: WIDE_DIVIDER_WIDTH }} accessibilityElementsHidden />
+            <DetailPane render={props.renderDetail} />
+          </></If>
+        </View>
       </HomeReveal>
       {/* Let UIKit lay out the glass at its final position outside the animated clip. */}
       {platform.os === 'ios' ? tabBar() : null}
@@ -152,7 +195,7 @@ function Home(props: { guiApps?: GuiAppsController }) {
 
 function NativeRetentionRoot(props: { hostID: string; generation: number }) {
   const current = () => app.connection()?.id === props.hostID && epoch() === props.generation;
-  const controller = createNativeRetentionOwner({ scope: props.hostID, current, active: () => current() && lifecycle() === 'active', autoRun: true, protectedIDs: () => new Set(nav.routes().map(displayedRoute).flatMap(r => r?.kind === 'chat' && r.target.kind === 'session' ? [r.target.id] : [])) });
+  const controller = createNativeRetentionOwner({ scope: props.hostID, current, active: () => current() && lifecycle() === 'active', autoRun: true, protectedIDs: () => protectedSessionIDs([...nav.routes(), ...detailNav.routes()].map(displayedRoute)) });
   retentionController.set(controller);
   cleanup(() => { if (retentionController() === controller) retentionController.set(undefined); });
   return <></>;
@@ -164,25 +207,28 @@ const footerExperiment = signal(false);
 export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(observeAndroidGlassMotion(() => nav.routes().at(-1)));
   const appsScope = () => { const op = captureHostOperation(); return op.current() ? op.scope : null; };
-  const onProjectsHome = () => homeSurface().phase === 'connected' && app.tab() === 0 && nav.routes().length === 1;
+  const onProjectsHome = () => homeSurface().phase === 'connected' && app.tab() === 0 && homeOnTop();
   const appsActive = () => onProjectsHome() && lifecycle() === 'active';
   const appsSource = props.guiApps ?? (platform.os === 'ios' || platform.os === 'android' ? createNativeGuiAppsSource(appsScope, appsActive) : undefined);
   const guiApps = appsSource && createGuiAppsController({ source: appsSource, scope: appsScope, active: appsActive, hostKey: () => { const c = app.connection(); return c && onProjectsHome() ? connectionKey(c) : null; } });
 
+  // Fold/unfold re-homes conversations between the main stack and the detail pane; the call is idempotent.
+  effect(() => { wideLayout(); untracked(() => wideNavigation.migrate()); });
+
   cleanup(keymap.bind('mod+p', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
-    const top = displayedRoute(nav.routes().at(-1));
+    const top = topDisplayedRoute();
     if (top?.kind === 'project-search') nav.pop(); else nav.push({ kind: 'project-search', directory: routeDirectory(top, true) });
   })));
   cleanup(keymap.bind('mod+b', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
-    const top = displayedRoute(nav.routes().at(-1));
-    if (top?.kind === 'session-switcher') nav.pop(); else if (top?.kind === 'chat') nav.push({ kind: 'session-switcher', source: top.target });
+    const top = topDisplayedRoute();
+    if (top?.kind === 'session-switcher') nav.pop(); else if (top?.kind === 'chat' && !wideLayout()) nav.push({ kind: 'session-switcher', source: top.target });
   })));
 
   let feedbackPageGeneration = 0;
-  effect(() => { nav.routes().at(-1); feedbackPageGeneration++; });
-  cleanup(registerFeedbackPageOwner(() => { const page = nav.routes().at(-1), captured = feedbackPageGeneration; return () => nav.routes().at(-1) === page && captured === feedbackPageGeneration; }));
+  effect(() => { wideNavigation.topRoute(); feedbackPageGeneration++; });
+  cleanup(registerFeedbackPageOwner(() => { const page = wideNavigation.topRoute(), captured = feedbackPageGeneration; return () => wideNavigation.topRoute() === page && captured === feedbackPageGeneration; }));
 
   const initializeRoot = async () => {
     // Host appearance is authoritative; legacy unscoped Storage `appearance` must not override it.
@@ -254,14 +300,16 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     notifications.onEvent(event, scope); onQuestionDelegateEvent(event); iosLiveActivity.onEvent(event); diagnostics.onEvent(event, scope);
   });
 
-  effect(() => { if (app.authExpired()) untracked(() => nav.popToRoot()); });
+  effect(() => { if (app.authExpired()) untracked(() => { nav.popToRoot(); if (detailNav.routes().length) detailNav.setRoutes([]); }); });
+  // The conversation highlighted in the list follows the detail pane, even while a full page covers it.
+  effect(() => { const key = wideLayout() ? selectedSessionKey(displayedRoute(detailNav.routes().at(-1))) : null; untracked(() => sessionSelection.select(key)); });
   let attentionScope: string | undefined;
   effect(() => {
     app.runtimeScope();
-    const scope = JSON.stringify([epoch(), app.connection()?.id]), route = displayedRoute(nav.routes().at(-1));
+    const scope = JSON.stringify([epoch(), app.connection()?.id]), route = topDisplayedRoute();
     if (attentionScope && attentionScope !== scope) projectsAttention.setViewedSession(attentionScope, null);
     attentionScope = scope;
-    projectsAttention.setViewedSession(scope, lifecycle() === 'active' && route?.kind === 'chat' && route.target.kind === 'session' && !route.target.remote ? route.target.id : null);
+    projectsAttention.setViewedSession(scope, lifecycle() === 'active' ? viewedLocalSessionID(route) : null);
   });
   cleanup(() => { if (attentionScope) projectsAttention.setViewedSession(attentionScope, null); });
 
@@ -299,7 +347,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       pendingLink.set(null);
       const revision = linkRevision;
       const current = () => revision === linkRevision && operation.current();
-      const top = displayedRoute(nav.routes().at(-1));
+      const top = topDisplayedRoute();
       const target = top?.kind === 'chat' ? top.target : undefined;
       const projects = app.projects();
       const directory = target?.directory || routeDirectory(top) || (projects.find(p => p.id === app.activeProjectId()) ?? projects[0])?.path;
@@ -350,15 +398,21 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   let previous: string | undefined;
   effect(() => { const selected = app.connection()?.id; if (previous && selected !== previous) untracked(() => resourceConnectionClear.clear()); previous = selected; });
 
+  /** Phones replace the project-directory page in place; wide windows open the draft in the detail pane. */
+  const replaceWithNewSession = (route: Extract<Route, { kind: 'new-session' }>) => { if (wideLayout()) showNewSession(route); else nav.replace(route); };
+  const renderDetail = (route: Route): JSX.Element => route.kind === 'chat'
+    ? <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} page={DetailPanePage} footerExperiment={footerExperiment} />
+    : route.kind === 'new-session' ? <DraftConversationPage route={route} active={routeOnTop(route)} detail /> : null;
+
   const routes: RouteRenderers<Route, RouteContext, JSX.Element> = {
-    root: () => <Home guiApps={guiApps} />,
+    root: () => <Home guiApps={guiApps} renderDetail={renderDetail} />,
     connect: route => route.edit ? <ReauthorizeConnection edit={route.edit} /> : <AddConnectionPage route={route} />,
     'connection-editor': route => <ConnectionEditorPage route={route} />,
     project: (route, ctx) => <ProjectDetail project={route.project} initialCreateWorktree={route.createWorktree} {...projectsNavigation} active={ctx.active} />,
-    'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) nav.replace({ kind: 'new-session', remote }); }} />,
+    'project-directory': () => <ProjectDirectoryPage onAdded={(project, options) => { if (options.openDraft) replaceWithNewSession({ kind: 'new-session', project }); }} onRemoteAdded={(remote, options) => { if (options.openDraft) replaceWithNewSession({ kind: 'new-session', remote }); }} />,
     'new-session': (route, ctx) => <DraftConversationPage route={route} active={ctx.active} />,
     'remote-desktop': (_route, ctx) => <RemoteDesktopRoute scopeKey={`${epoch()}:${app.connection()?.id ?? ''}`} active={ctx.active} onClose={() => nav.pop()} />,
-    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); nav.push({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChatFromSearch} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
+    'project-search': route => <ProjectsSearchPage commands={projectSearchCommands({ directory: route.directory, onOpenSetupTour: openSetupTour })} projects={app.projects()} focusDirectory={route.directory} remoteProjects active={nav.routes().at(-1) === route} onBack={() => nav.pop()} onOpenProject={project => { nav.pop(); pushNewSession({ kind: 'new-session', project, directory: project.path }); }} onOpenChat={openChatFromSearch} onOpenFile={(directory, path) => { void run(async () => { nav.pop(); openAppResourceFile(path, directory); }); }} />,
     'session-switcher': (route, ctx) => <NativeSessionSwitcherPage currentTarget={route.source} active={ctx.active} onClose={() => nav.pop()} onOpenChat={openChat} onNewSession={(project, directory, remote) => showNewSession({ kind: 'new-session', project, directory, remote })} />,
     chat: route => <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} footerExperiment={footerExperiment} />,
     btw: (route, ctx) => <BtwRoutePage route={route} active={ctx.active} />,
@@ -403,14 +457,15 @@ function RemoteDesktopRoute(props: { scopeKey: string; active: boolean; onClose:
   return <NavPage title="" headerVisible={false} statusBar={{ hidden: true, foreground: 'light' }} ios={{ supportedOrientations: supported() }} android={{ supportedOrientations: supported() }} class="flex-1" style={{ backgroundColor: '#000000' }}><NativeRemoteDesktopPage scopeKey={props.scopeKey} active={props.active} onOrientationChange={v => orientation.set(v)} onClose={props.onClose} /></NavPage>;
 }
 
-function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-session' }>; active: boolean }) {
+function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-session' }>; active: boolean; /** Renders in the two-pane detail column, which has no system navigation bar. */ detail?: boolean }) {
   const route = props.route, established = draftChatRoute(route), chrome = signal<Parameters<typeof NavPage>[0] | undefined>(undefined);
+  const Shell = (props.detail ? DetailPanePage : NavPage) as typeof NavPage;
   // Keep the native page registered while its draft and chat bodies exchange ownership.
   function PageContent(page: Parameters<typeof NavPage>[0]) { queueMicrotask(() => chrome.set(page)); return <View class="flex-1">{page.children}</View>; }
-  return <NavPage testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerShadowVisible={chrome()?.headerShadowVisible ?? false} headerClass={chrome()?.headerClass ?? 'text-foreground tint-foreground'} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
-    <If when={!established() && platform.os === 'ios'}><NativeChatHeaderEdge fade accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
+  return <Shell testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerShadowVisible={chrome()?.headerShadowVisible ?? false} headerClass={chrome()?.headerClass ?? 'text-foreground tint-foreground'} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
+    <If when={!established() && platform.os === 'ios' && !props.detail}><NativeChatHeaderEdge fade accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
     <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} project={route.project} directory={route.directory} initialPrompt={route.initialPrompt} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
       {session => { const chat = untracked(session); return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />; }}
     </If></View>
-  </NavPage>;
+  </Shell>;
 }

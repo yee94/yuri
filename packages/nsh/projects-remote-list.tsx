@@ -9,6 +9,9 @@ import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, text } from './model';
+import { wideLayout } from './wide-layout';
+import { rowSelected } from './wide-selection';
+import { sessionSelectionKey } from './wide-shell';
 import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface, resolvePinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
@@ -308,7 +311,8 @@ export function RemoteProjectCard(props: {
   });
   type SessionRow = ReturnType<typeof rows>[number];
   const sessionKey = (r: Parameters<RemoteList['open']>[1]) => JSON.stringify([r.directory, r.id]);
-  const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return !!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote); };
+  const wideSelected = (r: { id: string; directory: string }) => { const remote = props.entry.target; return !!remote && rowSelected(sessionSelectionKey({ kind: 'session', id: r.id, directory: r.directory, title: '', remote })); };
+  const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return (!!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote)) || wideSelected(r); };
 
   const byDirectory = computed(() => {
     const groups = new Map<string, SessionRow[]>(), order = state().summary?.order;
@@ -667,7 +671,7 @@ export function RemoteProjectCard(props: {
           </View>
           <If when={!!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
         </View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
