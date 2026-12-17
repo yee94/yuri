@@ -93,8 +93,10 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `desktop-onboarding.tsx` / `desktop-setup-tour.tsx` / `desktop-tour-stage.tsx` | PC 桌面端启动页（`DesktopStartupSplash`）、液态玻璃 OpenCode 初始化与远端连接选择器（`DesktopOnboardingChooser` + OpenCode 就绪翡翠绿粒子庆祝）及**独立原生窗口**（`680×588` 紧凑黄金比例，禁用最大化）承载的 5-Act Liquid Glass 初始化引导（`DesktopSetupTour`：首次空工作区独占当前窗口呈现、手动重开通过 `<Window id="yuri-setup-tour" backdrop="window">` 弹出独立原生窗口而非 Dialog；所有前景卡片、悬浮顶栏步进胶囊、Emblem 透镜及次要按钮均采用 macOS 26 原生 `glassEffect: 'regular' | 'clear'` + `glassTintColor` + 无硬框 `borderCurve: 'continuous'`，叠加底层流体极光光场、142 点 Yuri B 轮廓粒子聚拢与描边、双 3D 轨道透镜、Magpie 星座图、Capabilities 光纤剧场、响应式 Connect Anywhere 双向加密拓扑与 Pairing v2 扫码、Ready 双侧礼花与起手式草稿预填；按 Host 分区持久化） |
 | `desktop-voice.tsx` / `desktop/src/{voice,volcengine_voice,modifiers}.rs` | PC 桌面端 TTS 与 ASR：复用移动端 `observeNativeVoiceSettings`（监听 `yuri:speech-settings-changed` SSE 与 `voiceSettings.changed` 原生事件实时刷新）、`createNativeSpeech` / `NativeSpeechAction`（消息操作栏 + 工作台 Markdown 预览朗读，带提供商 Tooltip 与恢复/重播菜单）、`createNativeSpeechFollow`；Rust 宿主对齐 iOS/Android 能力——TTS 支持火山直连双向流式 WS（`/api/voice/session` + macOS `AudioQueue` 24kHz PCM16LE 实时流播 + 364 字幕与 80ms 播放进度上报 + 音高/音量）及 `say`/`browser`/`openai`/`openai-compatible`/`local` 路由；ASR 覆盖 macOS（`AudioQueue`）与 Windows（`winmm` `waveIn*` 16kHz mono PCM16LE 采集），支持 `/api/voice/settings` 权威配置校验（含 `plugin:*` 宿主 ASR 插件渠道与 `sttPluginRevision`）、火山直连 SAUC 二进制 WS、OpenAI 兼容 WAV 上传（`/api/stt/transcribe`）与 Host `/api/dictation/ws` 流式代理（保留 PCM 支持重试）；入口遵循 `dictationEnabled`，`modifiers.rs` 窗口级 `desktop.pointer` 捕获输入框 500ms 长按说话，拖出输入框仍可跟踪并在释放左键时默认自动发送非空转写；长按期间同时按住鼠标右键实时切换为编辑态（并屏蔽系统右键菜单与紧随的右键释放，松开右键后保留 350ms 边缘停顿宽限窗口以兼容双键近同时松开，宽限期内松开左键仍进入编辑态，超时后恢复发送态），输入框 placeholder、底部提示与 27×21 跟随指针胶囊同步响应发送/编辑态切换；单击或快捷键录音仍由 Enter 确认编辑。文字插入点用 1.5pt 常亮细线，输入区用 1pt 半透明描边且不改变布局。Esc 取消、失焦自动完成但不自动发送，录音前停止朗读。 |
 | `desktop/`（`Cargo.toml`、`local-server.mjs`、`src/{main,local_server,bridge,store,ssh,relay,stream,voice,volcengine_voice,os}.rs`） | 跨平台 NSH 0.8.0 Rust 桌面宿主（macOS `nsh-platform-macos` AppKit / Windows `nsh-platform-windows` Win32）；启动时自动通过 `local_server.rs`（优先 Bun、兜底 Node.js ≥ 22.13）拉起重构后的 Yuri Backend Gateway（Effect v4 + Bun + Rust FFI + Built-in OpenCode 2，`dist-gateway/index.mjs`，dev 模式设置 `YURI_DEV=1` 与独立数据目录彻底隔离正式 Relay）；实现多活连接租约池与原子持久化（按连接粒度隔离事件流/终端/Relay 隧道）、SSH 直连隧道管理（`~/.ssh/config` 导入、防选项注入、强制禁止未配对走 relay、连接后非阻塞远端版本检查与便携版/容器/npm 自动升级）、P-256/HKDF/AES-GCM E2EE Relay v1（单飞建连、TCP `NODELAY`、出站帧批 flush、加解密锁分离、大体积 gzip 后台线程解压及 `connection.activate` 预热）、SSE 事件流、认证 PTY WebSocket、TTS/ASR 语音桥接与设置写回失效、草稿存储、外观字体投影、本地 Host 发现及系统文件/外链打开能力 |
-| `application.tsx` | Composition Root：四 Tab 根布局（`Home`/`ConnectedHomeTabs`/`ProjectsHomeSurface`）、全局生命周期、路由注册表与 `NativeRetentionRoot` |
-| `app-navigation.ts` | Layer 0 导航与跨页桥接：`Route`/`TourOwner` 类型、`nav` 栈、语义导航命令（`openChat`/`openResourceFile`/`openBotEditor`/`openTaskEditor`）及共享单例（`mountedChats`/`resourceConnectionClear`/`voiceSettingsBridge`/`projectChangesSource`） |
+| `application.tsx` | Composition Root：四 Tab 根布局（`Home`/`ConnectedHomeTabs`/`ProjectsHomeSurface`）、宽屏双栏外壳（`DetailPane`/`DetailEmptyState`）、全局生命周期、路由注册表与 `NativeRetentionRoot` |
+| `app-navigation.ts` | Layer 0 导航与跨页桥接：`Route`/`TourOwner` 类型、`nav` 与宽屏 `detailNav` 两个栈、`wideNavigation`/`routeOnTop`/`topDisplayedRoute`/`revealChatRoute`、语义导航命令（`openChat`/`showNewSession`/`pushNewSession`/`openResourceFile`/`openBotEditor`/`openTaskEditor`）及共享单例（`mountedChats`/`resourceConnectionClear`/`voiceSettingsBridge`/`projectChangesSource`） |
+| `wide-layout.ts` / `wide-navigation.ts` / `wide-shell.ts` / `wide-selection.ts` | 折叠屏与平板双栏：`wideLayout` 判定与列宽、`paneSize`/`inDetailPane` 上下文、双栈路由分流与折叠迁移模型、根布局纯决策、左栏选中行 O(1) 订阅。见「宽屏双栏（折叠屏与平板）」 |
+| `detail-pane-page.tsx` / `detail-chat-column.ts` | 详情栏里的会话/草稿页壳：无系统导航栏时的页内标题栏、正文与输入框列宽居中、只算右侧安全区 |
 | `workspace-surfaces.tsx` / `setup-tour-surface.tsx` / `connection-surface.tsx` | 独立业务路由页与状态机：文件/BTW/连接编辑器/设置操作壳、Setup Tour 单例与路由壳、Welcome/QR/Direct 连接状态机与 `ReauthorizeConnection`/`AddConnectionPage` |
 | `chat-page.tsx` | 薄 Chat 装配视图：按严格 DAG 顺序组合 `chat-mode` 与 5 个深控制器渲染会话与助理对话 |
 | `chat-mode.ts` | Chat 策略适配器（Strategy/Adapter）：封装 `session` / `assistant` / `remote` 布局、顶栏与平台差异 |
@@ -233,6 +235,19 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 附件加入后，仍在当前可编辑会话时聚焦原输入框，并将光标放在新插入的附件引用后。普通会话的折叠输入框会展开。Android 系统文件选择器打开期间，原生 Host 和 NSH 生命周期共用同一个前台保留标记，使选择结果仍能交给发起它的页面和草稿。
 | `scripts/build-ios.mjs` | NSH 字节码、Swift Host、原生 bundle 和开发签名；`--dev` 只构建模拟器热更新宿主（`NativeShellDev` + `YURI_NSH_DEV`，不含 JS） |
 | `scripts/dev-ios.mjs` / `ios/main.swift#YURI_NSH_DEV` | 一条命令起 `nsh dev --server-only --release`、安装并以 `YURI_NSH_DEV_SERVER` 启动开发宿主；仅 `#if YURI_NSH_DEV` 内调用 `connectDevServer`，生产路径不变。使用说明见 README「热更新开发」 |
+
+## 宽屏双栏（折叠屏与平板）
+
+移动端（iOS/Android，非 `platform.desktop`）窗口宽高都 ≥600pt 时进入双栏，任一边 <580pt 时退出（`resolveWideLayout` 带回滞）。手机竖屏、横屏和折叠屏外屏保持单栏，代码路径不变。iPad 也会进入双栏。
+
+- **布局**：左栏宽 `wideSidebarWidth`（窗口宽 ×0.44，限制在 320–400pt），放当前 Tab 的首页和 Tab 栏。Tab 栏通过 `NativeTabBar width` 限制在左栏内。1pt 分隔线右侧是详情栏。右栏没有会话时显示 `DetailEmptyState`，`detailNav` 里不放占位路由。
+- **路由归属**：`chat` 和 `new-session` 进入 `detailNav`，其他路由（文件、预览、设置、BTW 等）仍在主栈上整页覆盖。`wideNavigation` 统一负责 `showDetail`/`pushDetail`/`popDetail` 和折叠/展开时的 `migrate()`：折叠时把详情栏的会话移到主栈，展开时再把主栈上的会话移回详情栏。子 Agent 会话用 `pushDetail` 叠在父会话上，页内返回键调用 `popDetail`。
+- **前台判断**：凡是“这个页面是否在前台”的判断都必须用 `routeOnTop(route)` 或 `topDisplayedRoute()`，不能直接读 `nav.routes().at(-1)`。宽屏下主栈只有 Home 时，Home 和详情栏栈顶同时在前台。会话 `chat.active`、未读标记、资源来源 `sessionId`、设置目录继承、朗读跳转（`revealChatRoute`）都依赖这一点。
+- **挂载**：详情栏里非栈顶的会话保持挂载但隐藏（`display` 只看 `detailNav` 栈顶，不看主栈是否覆盖），这样主栈整页弹回时不会重新布局 transcript。切换连接和登录失效时，`detailNav` 与主栈一起清空。`NativeRetentionRoot` 会保护两个栈里的会话。
+- **尺寸**：栏内布局宽度读 `paneSize()`，不读 `windowSize().width`；高度比例仍用 `windowSize().height`。没有 Provider 时 `paneSize()` 回退到窗口尺寸。详情栏内 `inDetailPane()` 为真：iOS 和 Android 都使用页内自绘标题栏，不显示 UIKit 导航栏和左滑会话切换器，左侧安全区由左栏承担。
+- **半浮层**：`NativeSheet` 在 Android 宽屏下通过 `wideSheetPopupStyle` 在整个窗口内水平居中，宽度不超过 600pt，两侧至少留 32pt；内容通过 `PaneSizeProvider` 拿到 Sheet 宽度。iOS 沿用系统 `pageSheet` 在 regular 宽度下的居中卡片，未做原生改动。全屏画廊、HTML 全屏和远程桌面保持全屏。
+- **快捷键与命令**：宽屏下 `mod+b` 不再打开会话切换器（左栏已常驻），命令面板也不显示“显示会话切换器”。
+- **包体积**：移动端只允许引用零依赖的 `desktop-chat-layout.ts`（列宽上限），禁止引用其他 `desktop-*` 文件。
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
