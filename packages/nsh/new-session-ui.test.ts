@@ -146,6 +146,7 @@ describe('new-session composer selection notification (no native engine)', () =>
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
       ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createActive: (activeFn: () => boolean = () => true) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && activeFn(); }, createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
       createNativeSendFlight: () => ({}), createNativeReplyStatusPresentation: () => ({}), createChatModeAdapter: () => ({}),
+      inDetailPane: () => false, paneSize: () => ({ width: 390, height: 844 }), detailColumnInset: () => 0, detailHeaderHeight: () => 0,
       createNewSessionVoice: () => ({ cancel: () => {}, touch: null, overlay: null }),
     });
     factory({ ownership: { owner: { directory, current: () => currentHost, selection: readSelection, durable: { draft } } }, active: () => active, switching: () => switching, onSelection: publish });

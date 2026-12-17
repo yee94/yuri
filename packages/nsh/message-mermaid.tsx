@@ -8,6 +8,7 @@ import { nativeAppearance } from './appearance';
 import { NativeContentImage, type NativeMessageImageGallery } from './native-image-preview';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { paneSize } from './wide-layout';
 
 type MermaidLayoutModule = typeof import('../ui/src/components/chat/markdown/mermaidLayout');
 let mermaidMod: MermaidLayoutModule | null = null;
@@ -108,7 +109,7 @@ export function NativeMessageMermaid(props: { source: string; meta?: string; cur
     <View class="rounded-xl border border-border bg-card p-2">
       <NativeContentImage testID="message-mermaid" label="Mermaid" src={diagram()?.src ?? ''} current={props.current} active={props.current?.()}
         messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder}
-        width={diagram()?.width} height={diagram()?.height} frameWidth={windowSize().width}
+        width={diagram()?.width} height={diagram()?.height} frameWidth={paneSize().width}
         frameHeight={Math.min(384, Math.max(192, windowSize().height * .7))} radius={8} frameClass="bg-card" />
       <Button class="absolute right-2 top-2 h-8 w-8 min-h-0 items-center justify-center rounded-lg bg-card" accessibilityLabel={t('markdownRenderer.mermaid.actions.copySourceTitle')}
         onPress={() => { if (props.current?.() !== false) void Clipboard.writeText(props.source).catch(() => {}); }}>

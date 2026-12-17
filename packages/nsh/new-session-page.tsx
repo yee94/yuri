@@ -34,6 +34,9 @@ import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
+import { detailColumnInset, detailHeaderHeight } from './detail-chat-column';
+import { DetailPaneHeader } from './detail-pane-page';
+import { inDetailPane, paneSize } from './wide-layout';
 import { createNativeNewSessionOwnership, pendingNativeNewSession, type NativeNewSessionPageHandoff } from './new-session';
 import { deliverDetachedNewSession } from './new-session-admission';
 import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
@@ -123,6 +126,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   cleanup(() => { void state.ownership()?.disposePage().catch(() => {}); });
 
   return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" headerTransparent headerShadowVisible={false} headerClass="text-foreground tint-foreground" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !state.starterGesture()} onDismiss={() => { setState('starterGesture', false); void state.ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
+    <If when={inDetailPane()}><DetailPaneHeader title={t('mobile.menu.newSession')} /></If>
     <NativeToast testID="new-session-branch-complete" message={state.branchNotice()} active={current()} /><NativeToast testID="new-session-open-notice" message={state.notice()} active={current()} />
     <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;
@@ -137,7 +141,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
   const previewMode = createChatModeAdapter(previewTarget, { transcriptDensity: () => nativeDensity().chat.transcript });
-  const headerInset = () => props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
+  const embedded = inDetailPane(), columnInset = () => embedded ? detailColumnInset(paneSize().width, false) : 0;
+  const headerInset = () => embedded ? detailHeaderHeight(platform.os, safeArea().top) : props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
   const previewFlight = createNativeSendFlight(false), showError = (title: string) => setState('notice', { kind: 'error', title });
   const submittedText = () => { const msg = state.preview()?.head; return msg ? previewFlight.composerSnapshot('', true, msg) : ''; };
   const showDraftAttachments = () => { const row = state.preview(); return !row || previewFlight.awaitsReveal(row.head.id); };
@@ -258,7 +263,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const loadCommands = async () => { if (!current() || !owner.directory) return; const cap = owner.captureOperation(), result = rowsFrom(await cap.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`)); if (current() && cap.current()) setState('commands', result); };
   const welcomeTitle = () => owner.project.name ? t('chat.emptyState.draftTitleWithProject', { project: owner.project.name }) : t('chat.emptyState.draftTitle');
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
-  const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: windowSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
+  const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: paneSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
 
   return <View class="flex-1" style={{ position: 'relative' }}>
     <DesktopChromeSlot
@@ -277,7 +282,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     <NativeToast testID="new-session-action-notice" message={state.notice()} active={current()} />
     <If when={ownership.transferred() && !state.preview()} else={<>
       <View class="flex-1" ref={previewFlight.transcriptRef}>
-        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
+        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, ...(embedded ? { paddingHorizontal: 24 + columnInset() } : {}), paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
             <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
               <WelcomeHeroArtwork active={() => current() && keyboardFrame().height === 0} lazy />
@@ -291,13 +296,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
               void submit(undefined, source);
             }} /></If>
           </View>
-        </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
+        </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal + columnInset(), paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
           {/* Same row geometry as Chat: bubble, its provisional footer once landed (server actions disabled, copy enabled), then the 28pt user-row gap before the reply. */}
           <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View style={{ flexShrink: 0 }}><NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} /><NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} /></View>} />
           <View style={{ marginTop: 28 }}><NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(p => p.id === row().head.providerID), row().head.modelID)} /><NativeSessionReplyStatus presentation={previewStatus} current={current} /></View>
         </View>}</If>
       </View>
-      <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
+      <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, ...(embedded ? { paddingHorizontal: nativeDensity().chat.composerOuter.paddingHorizontal + columnInset() } : {}), paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         {/* Chat has no target bar; it leaves on send so the flying bubble is never covered and the handoff keeps the composer still. */}
         <If when={!state.preview() && !owner.submitting()}><View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
           <Button testID="new-session-project" class={pickerChip()} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>

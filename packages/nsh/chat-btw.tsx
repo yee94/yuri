@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, computed, createAnimatedValue, effect, Image, keyboardFrame, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, Clipboard, computed, createAnimatedValue, effect, Image, keyboardFrame, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { token } from './appearance-colors';
 import { Button, Input, type TextViewImage } from 'nsh/base';
 import { nativeChatTextStyle, nativeDensity } from './appearance';
@@ -20,6 +20,7 @@ import { NavPage } from './navigation-page';
 import type { NativeMessageImageGallery } from './native-image-preview';
 import type { ChatTarget } from './model';
 import { formatTurnDuration } from '../ui/src/components/chat/message/turnDurationFormat';
+import { paneSize } from './wide-layout';
 
 type BtwContext = { speech?: NativeSpeech; model?: { providerID?: string; modelID: string; label: string }; onOpenLink?: (href: string) => void; target?: ChatTarget };
 const iconAction = 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent';
@@ -86,13 +87,13 @@ function NativeBtwTurn(props: Omit<BtwContext, 'model'> & { turn: BtwTurn; id: s
   const copied = signal(false), color = () => token('muted-foreground'), turn = () => props.turn, current = () => props.active;
   const btwImages: NativeMessageImageGallery = new Set();
   let btwImageSeq = 0;
-  const btwUserMaxWidth = () => Math.max(120, Math.floor(Math.max(0, windowSize().width - 48) * .85 - 24));
-  const btwAssistantMaxWidth = () => Math.max(120, Math.floor(windowSize().width - 48));
+  const btwUserMaxWidth = () => Math.max(120, Math.floor(Math.max(0, paneSize().width - 48) * .85 - 24));
+  const btwAssistantMaxWidth = () => Math.max(120, Math.floor(paneSize().width - 48));
   const renderImg = (img: TextViewImage, g: NativeMessageImageGallery, maxWidth: number) => <NativeAttachmentCard file={{ type: 'file', url: img.src, filename: img.alt, mime: 'image/*' }} target={props.target!} current={current} maxWidth={maxWidth} messageGallery={g} galleryOrder={++btwImageSeq} />;
   effect(() => { turn().answer; copied.set(false); });
   const copy = async () => { const v = turn().answer; if (!current()) return; try { await Clipboard.writeText(v); if (current() && v === turn().answer) copied.set(true); } catch { /* The original message remains available for native selection. */ } };
   return <View class="gap-2">
-    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, windowSize().width - 48) * .85 }}><NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? img => renderImg(img, btwImages, btwUserMaxWidth()) : undefined} /></View></View>
+    <View class="flex-row justify-end"><View class={nativeSessionUserBubbleClass} style={{ ...nativeSessionUserBubbleStyle(), width: 'max-content', maxWidth: Math.max(0, paneSize().width - 48) * .85 }}><NativeConversationMessageText markdown={nativeBtwQuestion(turn())} selectable links="open" class="text-foreground" style={nativeChatTextStyle('user')} styles={nativeTranscriptMarkdownStyles('user')} codeBlockActions={[{ id: 'copy' }]} current={current} renderImage={props.target ? img => renderImg(img, btwImages, btwUserMaxWidth()) : undefined} /></View></View>
     <If when={turn().status === 'pending'}><View class="flex-row items-center gap-1.5"><View class={props.active && lifecycle() === 'active' && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={14} color={color()} /></View><Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.btw.pending')}</Text></View></If>
     <If when={turn().status === 'failed'}><Text role="alert" style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.btw.failed')}</Text></If>
     <If when={turn().status === 'cancelled'}><Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.btw.cancelled')}</Text></If>

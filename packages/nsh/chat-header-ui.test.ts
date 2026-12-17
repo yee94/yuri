@@ -114,12 +114,12 @@ test('session headers and the Bot identity use their own navigation surfaces', (
   const overlaySource = readFileSync(path.join(directory, 'chat-overlay-coordinator.ts'), 'utf8');
   expect(modeSource).toContain("const usesAndroidSessionHeader = isSession && platform.os === 'android';");
   expect(source).toContain('usesAndroidSessionHeader: androidSession');
-  expect(source).toContain('headerVisible={session && !androidSession && !overlays.voiceOverlayVisible()}');
+  expect(source).toContain('headerVisible={session && !inPageHeader && !overlays.voiceOverlayVisible()}');
   expect(source).toMatch(/<Page\s[^\n]*headerTransparent\s+headerShadowVisible=\{false\}/);
-  expect(source).toContain('headerRight={session && !androidSession ? <ChatHeaderActions');
+  expect(source).toContain('headerRight={session && !inPageHeader ? <ChatHeaderActions');
   expect(source).toContain('title={session && mode.usesIosBackButton && isRouteOnTop()');
-  expect(source).toContain('<If when={androidSession && !overlays.voiceOverlayVisible()}>{renderHeader()}</If>');
-  expect(source).toContain('header={session && !androidSession ? renderHeader() : undefined}');
+  expect(source).toContain('<If when={inPageHeader && !overlays.voiceOverlayVisible()}>{renderHeader()}</If>');
+  expect(source).toContain('header={session && !inPageHeader ? renderHeader() : undefined}');
   expect(source).toContain('<NativeChatHeaderCollapse');
   expect(source).toContain('onBack={goBack}');
   expect(source).toContain('headerBackVisible={false}');

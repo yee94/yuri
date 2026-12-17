@@ -29,7 +29,9 @@ export type ChatBtwBinding = { owner: BtwOwner; state: Accessor<BtwState>; opera
 export type ChatStatusPopoversController = { opened: Accessor<ChatStatusPopover>; tasks: (open: boolean) => void; changes: (open: boolean) => void; close: () => void };
 export type PageOperationsLike = { operation: Accessor<PageOperation | null>; current: () => boolean };
 export type ChatBtwLifecycleDeps = {
-  route: Extract<Route, { kind: 'chat' }>; pageRoute?: Route; routes: () => readonly Route[]; pushRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
+  route: Extract<Route, { kind: 'chat' }>; pageRoute?: Route; routes: () => readonly Route[];
+  /** Whether a route is the page the user interacts with; defaults to the top of `routes`, two-pane layouts inject their own. */
+  isRouteOnTop?: (route: Route) => boolean; pushRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
   replaceRoute: (previous: Extract<Route, { kind: 'btw' }>, next: Extract<Route, { kind: 'btw' }>) => void; removeRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
   runtimeScope: () => RuntimeScope | null; createPageOperations: (active: () => boolean) => PageOperationsLike;
   changesGenerationContext: () => { preferredProviderID?: string; preferredModelID?: string };
@@ -102,7 +104,8 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const btwModel = computed(() => { if (!btwDeps) return undefined; const { preferredProviderID: providerID, preferredModelID: modelID } = btwDeps.changesGenerationContext(); return modelID ? { providerID, modelID, label: btwDeps.turnModelName({ providerID, modelID }) || modelID } : undefined; });
   const btwSourceRoute = () => btwDeps?.pageRoute ?? btwDeps?.route;
   const btwOnTop = () => { const top = btwDeps?.routes().at(-1); return !!btwDeps && top?.kind === 'btw' && top.source === btwDeps.route; };
-  const btwRouteActive = () => !!btwDeps && (btwDeps.routes().at(-1) === btwSourceRoute() || btwOnTop());
+  const btwSourceOnTop = () => { const source = btwSourceRoute(); return !!btwDeps && !!source && (btwDeps.isRouteOnTop ? btwDeps.isRouteOnTop(source) : btwDeps.routes().at(-1) === source); };
+  const btwRouteActive = () => !!btwDeps && (btwSourceOnTop() || btwOnTop());
   const btwOperations = btwDeps ? btwDeps.createPageOperations(btwRouteActive) : null;
   const btwOperation = computed<PageOperation | null>(() => {
     if (!btwDeps || !btwOperations) return null;
@@ -123,7 +126,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
     });
     btwPresentation = createBtwRoutePresentation<Extract<Route, { kind: 'btw' }>>({
       findRoute: () => btwDeps.routes().find((r): r is Extract<Route, { kind: 'btw' }> => r.kind === 'btw' && r.source === btwDeps.route),
-      isSourceOnTop: () => btwDeps.routes().at(-1) === btwSourceRoute(),
+      isSourceOnTop: btwSourceOnTop,
       createRoute: owner => { const b = btw(); return { kind: 'btw', source: btwDeps.route, owner, state: b?.owner === owner ? b.state : () => owner.snapshot(), target: deps.target, operation: btwOperations.operation, model: btwModel, onOpenLink: btwDeps.onOpenLink, active: () => btw()?.owner === owner && btw()?.operation === btwOperations.operation() && btwOperations.current() && lifecycle() === 'active' }; },
       pushRoute: btwDeps.pushRoute, replaceRoute: btwDeps.replaceRoute, removeRoute: btwDeps.removeRoute,
     });

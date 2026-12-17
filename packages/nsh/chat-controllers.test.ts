@@ -653,6 +653,67 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   });
 });
 
+describe('chat-overlay-coordinator BTW in the two-pane detail column', () => {
+  it('activates BTW from a route that lives in the detail stack and pushes its page onto the main stack', () => {
+    const home: Route = { kind: 'root' };
+    const chatRoute: Extract<Route, { kind: 'chat' }> = { kind: 'chat', target: sessionTarget };
+    const routes = mockNsh.signal<readonly Route[]>([home]);
+    const op = makeOperation();
+    const btwOpen = mockNsh.signal(false);
+    const retire = vi.fn();
+    const fakeOwner = {
+      snapshot: () => ({ open: btwOpen(), draft: '', quotes: [], turns: [], revision: btwOpen() ? 1 : 0, presentationGeneration: 1 }),
+      capturePresentation: () => ({ owner: {}, generation: 1 }),
+      closePresentation: vi.fn(),
+      close: () => btwOpen.set(false),
+      retire,
+      isCurrent: () => true,
+      addQuote: () => true,
+    };
+    // The chat is in the detail stack, so it is on top only while the main stack shows Home alone.
+    const routeOnTop = (route: Route) => routes().length <= 1 ? route === home || route === chatRoute : routes().at(-1) === route;
+
+    const coordinator = createChatOverlayCoordinator({
+      target: sessionTarget,
+      mode: createChatModeAdapter(sessionTarget),
+      current: () => true,
+      active: () => true,
+      readOnlyPrompt: () => false,
+      goalEnabled: () => false,
+      editorFocused: () => false,
+      selectedQuote: () => null,
+      bodyRows: () => [],
+      btw: {
+        route: chatRoute,
+        routes,
+        isRouteOnTop: routeOnTop,
+        pushRoute: route => routes.set([...routes(), route]),
+        replaceRoute: (prev, next) => routes.set(routes().map(r => (r === prev ? next : r))),
+        removeRoute: route => routes.set(routes().filter(r => r !== route)),
+        runtimeScope: mockNsh.signal<RuntimeScope | null>(op.scope),
+        createPageOperations: active => ({
+          operation: mockNsh.computed<PageOperation | null>(() => (active() ? op : null)),
+          current: () => active(),
+        }),
+        changesGenerationContext: () => ({}),
+        turnModelName: () => '',
+        createOwner: () => ({ owner: fakeOwner as unknown as never, state: mockNsh.computed(() => fakeOwner.snapshot()) }),
+      },
+    });
+
+    expect(coordinator.btwRouteActive()).toBe(true);
+    expect(coordinator.btwOperation()).toBe(op);
+
+    btwOpen.set(true);
+    expect(routes().at(-1)).toMatchObject({ kind: 'btw', source: chatRoute });
+    expect(coordinator.btwOnTop()).toBe(true);
+    expect(coordinator.btwRouteActive()).toBe(true);
+
+    routes.set([home, { kind: 'preview', title: 'Other', content: '' }]);
+    expect(coordinator.btwRouteActive()).toBe(false);
+  });
+});
+
 describe('chat-selection-controller (createChatSelectionController)', () => {
   function setupSelection(overrides?: { isRemote?: boolean }) {
     const mode = createChatModeAdapter(sessionTarget, { isRemote: overrides?.isRemote });

@@ -19,6 +19,7 @@ vi.mock('nsh', () => ({
   cleanup: (work: () => void) => harness.cleanups.push(work), lifecycle: () => 'active',
   Storage: { getItem: harness.get, setItem: harness.set },
   host: { available: () => true, call: harness.call, on: () => () => {} },
+  computed: undefined, context: undefined, windowSize: undefined,
 }));
 type Node = { type: string | ((props: Record<string, unknown>) => unknown); props: Record<string, unknown>; children: unknown[] };
 const project = { id: 'p', name: 'Project', path: '/repo' };
@@ -83,6 +84,9 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './navigation-page': { NavPage: 'NavPage' },
     './chat-header-layout': await import('./chat-header-layout'),
+    './detail-chat-column': await import('./detail-chat-column'),
+    './detail-pane-page': { DetailPaneHeader: 'DetailPaneHeader' },
+    './wide-layout': { inDetailPane: () => false, paneSize: () => ({ width: 390, height: 844 }) },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0, AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers,
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,

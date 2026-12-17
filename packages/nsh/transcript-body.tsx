@@ -1,5 +1,5 @@
 import { unique } from 'radashi';
-import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, type TextViewImage, type TextViewRef, type TextViewSelectionEvent, type TextViewStyles } from 'nsh/base';
 import { createKeySet, createTimeout } from './kit';
@@ -42,6 +42,7 @@ import { NativeUserShellCard } from './transcript-shell-card';
 import { readNativeShellAction } from './transcript-shell-model';
 import type { TranscriptPartSearchHighlight, TranscriptRowSearchHighlight } from './transcript-search';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { paneSize } from './wide-layout';
 
 type GroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' | 'agents' }>;
 type UserClamp = (key: string, value: boolean) => void;
@@ -76,12 +77,12 @@ export function createNativeRetainedState(limit = 512): NativeRetainedState {
 }
 function bubbleMaxWidth(body: BodyProps): number {
   const measured = body.containerWidth?.();
-  const width = typeof measured === 'number' && measured > 0 ? measured : windowSize().width;
+  const width = typeof measured === 'number' && measured > 0 ? measured : paneSize().width;
   return Math.max(0, width - 24) * .85;
 }
 function markdownImageMaxWidth(body: BodyProps, options?: { bubble?: boolean; contact?: boolean; outgoing?: boolean; inset?: number }): number {
   const measured = body.containerWidth?.();
-  const column = typeof measured === 'number' && measured > 0 ? measured : Math.max(120, windowSize().width - 32);
+  const column = typeof measured === 'number' && measured > 0 ? measured : Math.max(120, paneSize().width - 32);
   if (options?.bubble) return Math.max(120, Math.floor(bubbleMaxWidth(body) - 24));
   if (options?.contact) {
     const desktop = platform?.desktop === true;
@@ -94,7 +95,7 @@ function activityAgentsMaxWidth(body: BodyProps): number {
   const measured = body.containerWidth?.();
   return typeof measured === 'number' && measured > 0
     ? Math.max(0, measured - 24) * .4
-    : windowSize().width * .4;
+    : paneSize().width * .4;
 }
 function DisclosureReveal(props: { class?: string; style?: ViewStyle; children?: JSX.Element }) {
   const motion = createMotion(

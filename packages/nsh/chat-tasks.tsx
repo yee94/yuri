@@ -7,6 +7,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { createChatStatusPopovers, summarizeTasks, type NativeTask, type TasksSummary } from './chat-tasks-model';
 import { NativeShimmerText } from './text-motion';
+import { paneSize } from './wide-layout';
 
 const labels = { in_progress: 'chat.statusRow.todo.status.inProgress', pending: 'chat.statusRow.todo.status.pending', completed: 'chat.statusRow.todo.status.completed', cancelled: 'chat.statusRow.todo.status.cancelled' } as const;
 const svg = (content: string, color: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-linecap="round" stroke-linejoin="round">${content}</svg>`)}`;
@@ -90,7 +91,7 @@ export function NativeComposerTasks(props: { todos: readonly NativeTask[]; liveW
       <NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="text-xs text-muted-foreground">{t('chat.statusRow.tasksTitle')}</Text><Text class="text-xs text-muted-foreground">{summary().completed}/{summary().total}</Text><Icon name={props.expanded ? 'arrow-up-s' : 'arrow-down-s'} size={12} />
     </Button></View>
     <If when={props.expanded && props.active && !!anchor()}><Overlay anchor={anchor()} placement="top" align="end" offset={8} margin={12}
-      style={platform.os !== 'android' && desktop ? { width: 360, maxWidth: '90%', boxShadow: '0 8px 28px rgba(0, 0, 0, 0.18)' } : { width: windowSize().width - 24 }}
+      style={platform.os !== 'android' && desktop ? { width: 360, maxWidth: '90%', boxShadow: '0 8px 28px rgba(0, 0, 0, 0.18)' } : { width: paneSize().width - 24 }}
       onPressOutside={() => props.onExpandedChange(false)} onCancel={() => props.onExpandedChange(false)} testID="composer-tasks-popover"
       class={desktop ? 'bg-card rounded-xl border border-border p-2 gap-1.5' : 'bg-card rounded-2xl border border-border/30 p-2 gap-2'}>
       <View class="px-1 flex-row items-center gap-2"><NativeTaskProgress completed={summary().completed} total={summary().total} spinning={summary().spinning} active={props.active} /><Text class="flex-1 text-xs text-foreground">{t('chat.workStatus.todos.title')}</Text><NativeTaskCount completed={summary().completed} total={summary().total} /></View>

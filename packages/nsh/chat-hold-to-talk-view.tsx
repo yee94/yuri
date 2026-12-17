@@ -1,4 +1,4 @@
-import { Animated, AnimatedValue, Canvas, cleanup, colorScheme, computed, effect, lifecycle, Overlay, Path2D, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, windowSize, type JSX, type LayoutAnimationAnimation, type ViewRef } from 'nsh';
+import { Animated, AnimatedValue, Canvas, cleanup, colorScheme, computed, effect, lifecycle, Overlay, Path2D, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, type JSX, type LayoutAnimationAnimation, type ViewRef } from 'nsh';
 import { Button } from 'nsh/base';
 import voiceTheme from '../ui/src/lib/theme/themes/carbonfox-light.json';
 import { Icon } from './Icon';
@@ -6,6 +6,7 @@ import { androidChatComposerSurface, nativeComposerSurface } from './composer-su
 import { t } from './i18n';
 import { mobilePressClass } from './mobile-press-motion';
 import type { createChatHoldToTalk } from './chat-hold-to-talk';
+import { paneSize } from './wide-layout';
 
 type HoldToTalk = ReturnType<typeof createChatHoldToTalk>;
 export type InlineVoice = { owner: HoldToTalk; visible: () => boolean };
@@ -150,7 +151,7 @@ function VoiceTargets(props: { owner: HoldToTalk }) {
     const anim = Animated.parallel([Animated.timing(cancelP, { toValue: left, duration: 180, easing: 'easeOut' }), Animated.timing(editP, { toValue: right, duration: 180, easing: 'easeOut' })]);
     void anim.start(); return () => anim.stop();
   });
-  const scale = () => Math.min(windowSize().width, 600) / 400; let stage: ViewRef | null = null;
+  const scale = () => Math.min(paneSize().width, 600) / 400; let stage: ViewRef | null = null;
   const measure = () => { const v = stage; void v?.measure().then(f => { if (!f || stage !== v || !props.owner.held()) return; const u = f.bounds.size.width / 400; props.owner.setTargets({ middle: f.pagePosition.x + 200 * u, top: f.pagePosition.y + 22 * u, bottom: f.pagePosition.y + 144 * u }); }).catch(() => {}); };
   const labelStyle = (left: number, rotate: string) => ({ position: 'absolute' as const, left: left * scale(), top: 54 * scale(), width: 160 * scale(), color: light, fontSize: 20 * scale(), fontWeight: '600' as const, textAlign: 'center' as const, transform: [{ rotate }] });
   return <View class="absolute items-center" style={{ left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}>

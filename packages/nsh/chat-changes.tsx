@@ -21,6 +21,7 @@ import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import type { ChangesGenerationContext } from './chat-changes-generation';
 import { isImageFile } from '../ui/src/lib/toolHelpers';
 import { nativeDiffIsNew, nativeDiffLayout, type NativeDiffLayoutPreference } from './chat-changes-layout';
+import { paneSize } from './wide-layout';
 
 type Owner = ReturnType<typeof createChangesOwner>;
 type WorkspaceOwners = ReturnType<typeof createWorkspaceChangesOwners>;
@@ -192,7 +193,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
   const inlineError = () => (state().diffError && state().diff) || diffUi.viewError() ? t('diffView.state.failedToLoadDiff') : diffUi.wrapError() ? t('native.feedback.operation') : '';
   const isNew = computed(() => nativeDiffIsNew(reader.source, state().snapshot, state().path, state().diff));
   const mobileMarkdown = () => (platform.os === 'ios' || platform.os === 'android') && /\.(md|mdx|markdown)$/i.test(state().path);
-  const layout = computed(() => mobileMarkdown() ? 'unified' : diffUi.layoutChoice() ?? nativeDiffLayout(props.diffLayoutPreference, windowSize().width, isNew()));
+  const layout = computed(() => mobileMarkdown() ? 'unified' : diffUi.layoutChoice() ?? nativeDiffLayout(props.diffLayoutPreference, paneSize().width, isNew()));
   const first = computed(() => nativeChangeLocation(diffUi.hunks()));
   effect(() => { state().diff; untracked(() => setDiffUi({ viewError: '', ready: false, hunks: [] })); });
   const toggleLayout = () => { if (reader.current() && textDiff()) { diffLayoutOverride = layout() === 'split' ? 'unified' : 'split'; setDiffUi('layoutChoice', diffLayoutOverride); } };
@@ -212,7 +213,7 @@ function NativeChangeDiff(props: { owner: Owner; bottomInset: number; onOpenPrev
     <If when={state().diff?.isBinary}><Text class="p-4" style={{ color: token('muted-foreground') }}>{t('diffView.binary.unavailable')}</Text></If>
     <If when={!!state().diff && !state().diff?.isBinary && image()}>
       <If when={reader.source.kind === 'turn' && imageSides().length > 0} else={<Text testID="changes-image-unavailable" class="p-4" style={{ color: token('muted-foreground') }}>{t('mobile.changes.diffDetail.imageUnavailable')}</Text>}>
-        <Scroll testID="changes-history-images" class="flex-1" contentInset={{ bottom: props.bottomInset }}><Each of={imageSides()}>{i => <View class="p-4 gap-2"><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t(i().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={i().value!} accessibilityLabel={t(i().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: windowSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
+        <Scroll testID="changes-history-images" class="flex-1" contentInset={{ bottom: props.bottomInset }}><Each of={imageSides()}>{i => <View class="p-4 gap-2"><Text class="text-xs" style={{ color: token('muted-foreground') }}>{t(i().side === 'before' ? 'diffView.image.original' : state().diff?.before ? 'diffView.image.modified' : 'diffView.image.new')}</Text><Image src={i().value!} accessibilityLabel={t(i().side === 'before' ? 'diffView.image.originalAlt' : 'diffView.image.modifiedAlt', { path: state().path })} style={{ width: paneSize().width - 32, height: windowSize().height * .45, objectFit: 'contain' }} onError={() => setDiffUi('viewError', t('diffView.state.failedToLoadDiff'))} /></View>}</Each></Scroll>
       </If>
     </If>
     <If when={textDiff()}>

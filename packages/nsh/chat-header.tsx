@@ -1,4 +1,4 @@
-import { effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, View, windowSize, type JSX, type TouchProps } from 'nsh';
+import { effect, Image, lifecycle, platform, reduceMotion, safeArea, signal, Text, View, type JSX, type TouchProps } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, MenuButton, Toggle } from 'nsh/base';
 import { chatPressFeedback } from './chat-haptics';
@@ -13,7 +13,9 @@ import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { ChatHeaderPopup } from './chat-header-popup';
 import { androidFloatingSurface, androidMenuSurface } from './glass-surface';
+import { detailEdgeInsets } from './detail-chat-column';
 import { HEADER_FADE_LENGTH } from './outer-header-core';
+import { inDetailPane, paneSize } from './wide-layout';
 import { headerFadeStyle } from './outer-header';
 
 const circle = 'rounded-full bg-secondary border border-border items-center justify-center active:bg-accent';
@@ -29,28 +31,35 @@ function contextRing(ratio: number) {
   return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${contextRingSize}" height="${contextRingSize}" viewBox="0 0 ${contextRingSize} ${contextRingSize}"><circle ${ring} stroke="${token('muted-foreground')}" stroke-opacity=".4"/>${fill}</svg>`);
 }
 
+/** Safe-area insets that apply to the chat header; the detail pane leaves the left inset to the sidebar. */
+function useEdgeInsets() {
+  const embedded = inDetailPane();
+  return () => detailEdgeInsets(safeArea(), embedded);
+}
+
 export function ChatHeaderBack(props: { onPress: () => void }) {
   const android = platform.os === 'android';
   return <Button testID="chat-header-back" class={android ? `rounded-full items-center justify-center ${mobilePressClass('icon')}` : circle} style={android ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...androidFloatingSurface() } : { ...circleSize, backdropFilter: 'blur(20px)' }} accessibilityLabel={t('header.actions.backAria')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="arrow-left-s" size={20} /></Button>;
 }
 
 export function ChatHeaderTitle(props: { title: string; subtitle?: string; contextRatio?: number; open: boolean; disabled?: boolean; onPress: () => void }) {
+  const edgeInsets = useEdgeInsets();
   const ios = platform.os === 'ios', android = platform.os === 'android', h = android ? androidChatHeaderLayout.button : 44;
-  return <Button testID="chat-header-details" class={`items-center justify-center ${mobilePressClass('control')}`} style={{ width: chatHeaderTitleWidth(windowSize().width, safeArea().left, safeArea().right), maxWidth: '100%', height: h, borderRadius: h / 2, ...(android ? androidFloatingSurface() : ios ? { glassEffect: 'regular', backdropFilter: 'blur(20px)' } : { backgroundColor: token('secondary'), borderWidth: 1, borderColor: token('border') }) }} accessibilityLabel={props.title} accessibilityHint={t('mobile.header.openMetadataAria')} accessibilityValue={props.subtitle ? { text: props.subtitle } : undefined} accessibilityState={{ expanded: props.open }} disabled={props.disabled} onPress={() => { chatPressFeedback(); props.onPress(); }}>
+  return <Button testID="chat-header-details" class={`items-center justify-center ${mobilePressClass('control')}`} style={{ width: chatHeaderTitleWidth(paneSize().width, edgeInsets().left, edgeInsets().right), maxWidth: '100%', height: h, borderRadius: h / 2, ...(android ? androidFloatingSurface() : ios ? { glassEffect: 'regular', backdropFilter: 'blur(20px)' } : { backgroundColor: token('secondary'), borderWidth: 1, borderColor: token('border') }) }} accessibilityLabel={props.title} accessibilityHint={t('mobile.header.openMetadataAria')} accessibilityValue={props.subtitle ? { text: props.subtitle } : undefined} accessibilityState={{ expanded: props.open }} disabled={props.disabled} onPress={() => { chatPressFeedback(); props.onPress(); }}>
     <View class="w-full min-w-0" style={{ paddingHorizontal: contextRingInset + contextRingSize + 8, pointerEvents: 'none' }}><Text testID="chat-header-title" class="font-semibold text-foreground text-center" style={{ fontSize: 15, lineHeight: 18, numberOfLines: 1 }}>{props.title}</Text><If when={!!props.subtitle}><Text testID="chat-header-subtitle" class="text-muted-foreground text-center" style={{ fontSize: 11, lineHeight: 14, numberOfLines: 1 }}>{props.subtitle}</Text></If></View>
     <Image src={contextRing(props.contextRatio ?? 0)} fadeDuration={0} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', right: contextRingInset, width: contextRingSize, height: contextRingSize, top: (h - contextRingSize) / 2, pointerEvents: 'none' }} />
   </Button>;
 }
 
 /** Android overlays this row on the transcript; desktop/headless uses it in the header slot. */
-export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; onBack: () => void; onOptions: (option: ChatHeaderOption) => void }) {
-  const android = platform.os === 'android', layout = android ? androidChatHeaderLayout : chatHeaderLayout;
+export function NativeChatHeader(props: { target: ChatTarget; title: JSX.Element; current: () => boolean; autoRead?: HeaderAutoRead; chrome?: ChatChromeState; outsideTouch?: TouchProps; /** Draws the header over the transcript like Android; used by iOS inside the detail pane. */ inPage?: boolean; /** Omitted when the page has nothing to go back to. */ onBack?: () => void; onOptions: (option: ChatHeaderOption) => void }) {
+  const android = platform.os === 'android', layout = android ? androidChatHeaderLayout : chatHeaderLayout, overlay = android || !!props.inPage, edgeInsets = useEdgeInsets();
   const top = () => android ? Math.max(safeArea().top, layout.top) : safeArea().top + layout.top;
   const fadeHeight = () => top() + layout.contentHeight + HEADER_FADE_LENGTH, progress = () => props.chrome?.dock ?? 0, noTouch = () => progress() > 0;
-  return <View testID="chat-header-root" class={android ? 'shrink-0' : 'shrink-0 bg-background'} onTouchStartCapture={props.outsideTouch?.onTouchStartCapture} onTouchMoveCapture={props.outsideTouch?.onTouchMoveCapture} onTouchEndCapture={props.outsideTouch?.onTouchEndCapture} onTouchCancelCapture={props.outsideTouch?.onTouchCancelCapture} accessibilityElementsHidden={android && noTouch()} style={{ paddingTop: top(), paddingHorizontal: Math.max(layout.edge, safeArea().left, safeArea().right), pointerEvents: android && noTouch() ? 'none' : 'box-none', ...(android ? { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2, opacity: 1 - progress(), transform: progress() > 0 ? [{ translateY: -fadeHeight() * progress() }] : undefined, transitionProperty: 'opacity, transform', transitionDuration: reduceMotion() ? 0 : 180, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } : {}) }}>
-    <If when={android}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', ...headerFadeStyle(fadeHeight(), safeArea().top) }} /></If>
+  return <View testID="chat-header-root" class={overlay ? 'shrink-0' : 'shrink-0 bg-background'} onTouchStartCapture={props.outsideTouch?.onTouchStartCapture} onTouchMoveCapture={props.outsideTouch?.onTouchMoveCapture} onTouchEndCapture={props.outsideTouch?.onTouchEndCapture} onTouchCancelCapture={props.outsideTouch?.onTouchCancelCapture} accessibilityElementsHidden={overlay && noTouch()} style={{ paddingTop: top(), paddingHorizontal: Math.max(layout.edge, edgeInsets().left, edgeInsets().right), pointerEvents: overlay && noTouch() ? 'none' : 'box-none', ...(overlay ? { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2, opacity: 1 - progress(), transform: progress() > 0 ? [{ translateY: -fadeHeight() * progress() }] : undefined, transitionProperty: 'opacity, transform', transitionDuration: reduceMotion() ? 0 : 180, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' } : {}) }}>
+    <If when={overlay}><View testID="chat-header-fade" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeHeight(), pointerEvents: 'none', ...headerFadeStyle(fadeHeight(), safeArea().top) }} /></If>
     <View testID="chat-header-row" class="flex-row items-center" style={{ height: layout.contentHeight, gap: layout.columnGap, pointerEvents: 'box-none' }}>
-      <View class="items-start justify-center" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderBack onPress={props.onBack} /></View>
+      <View class="items-start justify-center" style={{ width: layout.button, pointerEvents: 'box-none' }}><If when={!!props.onBack}><ChatHeaderBack onPress={() => props.onBack?.()} /></If></View>
       <View class="flex-1 min-w-0 items-center justify-center" style={{ pointerEvents: 'box-none' }}>{props.title}</View>
       <View class="items-end justify-center shrink-0" style={{ width: layout.button, pointerEvents: 'box-none' }}><ChatHeaderActions target={props.target} current={props.current} autoRead={props.autoRead} onOptions={props.onOptions} /></View>
     </View>
