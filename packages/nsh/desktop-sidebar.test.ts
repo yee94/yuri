@@ -604,6 +604,43 @@ describe('desktop sidebar session unread dot alignment with Electron', () => {
     const projectLabelIdx = rowsSource.indexOf('{projectLabel()}', taskDotIdx);
     expect(projectLabelIdx).toBeGreaterThan(taskDotIdx);
   });
+
+  it('pins attentionStore, attentionScopeKey, and context-menu read/unread toggles to the owning window', () => {
+    expect(sidebarSource).toContain('const attentionStore = () => runInWindow(() => resolveActiveProjectsAttention());');
+    expect(sidebarSource).toMatch(/const attentionScopeKey = computed\(\(\) =>\s*runInWindow\(\(\) => \{/);
+    expect(sidebarSource).toContain('if (unread) liveAtt.markSessionViewed(liveScopeKey, session.id);');
+    expect(sidebarSource).toContain('else liveAtt.markSessionUnread(liveScopeKey, session.id);');
+  });
+
+  it('refreshes sidebar relative timestamps via a foreground-gated 30s leaf clock signal', () => {
+    const start = sidebarSource.indexOf('function formatRelativeCompact(');
+    const end = sidebarSource.indexOf('\nfunction readSessionBranch(', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const snippet = sidebarSource.slice(start, end);
+    const compiled = ts.transpileModule(snippet, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
+    }).outputText;
+    const t = (key: string, params?: Record<string, unknown>) =>
+      params?.count !== undefined ? `${key}:${String(params.count)}` : key;
+    const formatRelativeCompact = vm.runInNewContext(`${compiled}\nformatRelativeCompact;`, { t }) as (
+      updatedMs: number,
+      nowMs?: number,
+    ) => string;
+
+    const base = 1_700_000_000_000;
+    expect(formatRelativeCompact(base, base + 30_000)).toBe('common.relative.justNow');
+    expect(formatRelativeCompact(base, base + 60_000)).toBe('common.relative.minutesAgoCompact:1');
+    expect(formatRelativeCompact(base, base + 25 * 60_000)).toBe('common.relative.minutesAgoCompact:25');
+    expect(formatRelativeCompact(base, base + 2 * 3_600_000)).toBe('common.relative.hoursAgoCompact:2');
+
+    expect(sidebarSource).toContain('const relativeTimeNow = signal(Date.now());');
+    expect(sidebarSource).toContain("const relativeTimeActive = () => alive() && desktopState.sidebarOpen() && lifecycle() === 'active';");
+    expect(sidebarSource).toContain('const formatSidebarRelativeTime = (updatedMs: number) => formatRelativeCompact(updatedMs, relativeTimeNow());');
+    expect(sidebarSource).toContain('formatTime: formatSidebarRelativeTime,');
+    expect(sidebarSource).toContain('{formatSidebarRelativeTime(activityAt())}');
+    expect(sidebarSource).not.toContain('formatTime: formatRelativeCompact');
+  });
 });
 
 describe('desktop double-click detector to open Mini Chat window', () => {

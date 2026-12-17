@@ -18,8 +18,8 @@ function snapshotFrom(value: unknown): UnreadSnapshot {
 }
 
 /** One foreground Host lease, using the same revisioned unread resource as WebView. */
-export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; publish: (counts: Readonly<Record<string, number>>, scheduled: Readonly<Record<string, string>>) => void; onWriteFailure?: (error: unknown) => void }, showScheduled = true) {
-  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = {}, flight: Promise<void> | undefined, refreshAgain = false;
+export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; initialCounts?: Readonly<Record<string, number>>; initialScheduled?: Readonly<Record<string, string>>; publish: (counts: Readonly<Record<string, number>>, scheduled: Readonly<Record<string, string>>) => void; onWriteFailure?: (error: unknown) => void }, showScheduled = true) {
+  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = input.initialCounts ? { ...input.initialCounts } : {}, flight: Promise<void> | undefined, refreshAgain = false;
   let expiry: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
   const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
   const isViewed = (id: string) => input.isViewed ? input.isViewed(id) : input.viewed() === id;
@@ -29,7 +29,7 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
     if (!showScheduled && r?.scheduledTaskKey) return 0;
     return Math.max(r && clearing.get(id) !== r.revision ? r.unreadCount : 0, bridge.get(id)?.count ?? 0);
   };
-  let scheduled: Record<string, string> = {};
+  let scheduled: Record<string, string> = input.initialScheduled ? { ...input.initialScheduled } : {};
   function project() {
     const next: Record<string, number> = {}, tasks: Record<string, string> = {};
     let changed = false, size = 0;
@@ -106,6 +106,7 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
     writes.set(key, pending); return pending;
   }
   const complete = (id: string, awaitClassification = false) => {
+    if (!current()) return;
     // A work-only identity may be a hidden scheduled session. Its completion tip carries no task key.
     if (awaitClassification && !legacy) return;
     bridge.set(id, { count: (bridge.get(id)?.count ?? 0) + 1, revision: snapshot?.sessions.get(id)?.revision ?? 0, expiresAt: Date.now() + bridgeMs });

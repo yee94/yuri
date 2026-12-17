@@ -89,4 +89,51 @@ describe('authoritative Projects attention', () => {
     attention.activate('B'); source.accept('B', event('session.execution.failed')); expect(attention.snapshot('B').unseenBySession).toEqual({});
     source.dispose();
   });
+  it('rebinds unread sync when a new source replaces a disposed source on the same scope, preserves prior state until fresh fetch, and blocks stale bridge completions', async () => {
+    const attention = createProjectsAttention();
+    attention.activate('ssh');
+    let snapshot: { revision: number; sessions: Record<string, { directory: string; unreadCount: number; hasError: boolean; manual: boolean; revision: number }> } = {
+      revision: 1,
+      sessions: { root: { directory: '/repo', unreadCount: 1, hasError: false, manual: false, revision: 1 } },
+    };
+    const puts: Array<{ path: string; body: unknown }> = [];
+    const makeRequest = () => async (path: string, method = 'GET', body?: unknown) => {
+      if (method === 'PUT') {
+        puts.push({ path, body });
+        snapshot = { revision: 2, sessions: { root: { directory: '/repo', unreadCount: 0, hasError: false, manual: false, revision: 2 } } };
+      }
+      return snapshot;
+    };
+
+    const source1 = createProjectsAttentionSource({ attention, sessions: () => [{ id: 'root', title: 'Root', directory: '/repo', updated: 1 }], request: makeRequest(), syncUnread: true });
+    source1.setActive('ssh', true);
+    await Promise.resolve(); await Promise.resolve();
+    expect(attention.snapshot('ssh').unseenBySession).toEqual({ root: 1 });
+
+    // Dispose source1 (simulating transport restart on the same scope): stale complete() must not fabricate zombie bridge dots.
+    source1.dispose();
+    attention.ingest('ssh', event('session.execution.succeeded', 'stale-done', 'other'), { id: 'other' });
+    expect(attention.snapshot('ssh').unseenBySession).toEqual({ root: 1 });
+
+    // Mount source2 on the same active scope: prior unread stays visible during fetch, then markSessionViewed writes PUT cleanly.
+    const source2 = createProjectsAttentionSource({ attention, sessions: () => [{ id: 'root', title: 'Root', directory: '/repo', updated: 1 }], request: makeRequest(), syncUnread: true });
+    source2.setActive('ssh', true);
+    expect(attention.snapshot('ssh').unseenBySession).toEqual({ root: 1 });
+    await Promise.resolve(); await Promise.resolve();
+    attention.markSessionViewed('ssh', 'root');
+    await Promise.resolve(); await Promise.resolve();
+    expect(puts).toEqual([{ path: '/api/yuri/session-unread/root', body: { unread: false, expectedRevision: 1 } }]);
+    expect(attention.snapshot('ssh').unseenBySession).toEqual({});
+
+    // Rebinding again when the server already cleared everything must still publish the empty state and clear prior dots.
+    attention.markSessionUnread('ssh', 'root');
+    await Promise.resolve(); await Promise.resolve();
+    source2.dispose();
+    snapshot = { revision: 3, sessions: { root: { directory: '/repo', unreadCount: 0, hasError: false, manual: false, revision: 3 } } };
+    const source3 = createProjectsAttentionSource({ attention, sessions: () => [{ id: 'root', title: 'Root', directory: '/repo', updated: 1 }], request: makeRequest(), syncUnread: true });
+    source3.setActive('ssh', true);
+    await Promise.resolve(); await Promise.resolve();
+    expect(attention.snapshot('ssh').unseenBySession).toEqual({});
+    source3.dispose();
+  });
 });

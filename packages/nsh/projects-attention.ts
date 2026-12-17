@@ -14,7 +14,7 @@ export const isProjectsAttentionEvent = (e: RuntimeEvent) => e.key === 'global' 
 
 /** Root owner must set the actually viewed Chat, including cover/background/back. */
 export function createProjectsAttention(showScheduled = true) {
-  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread>; viewedBySlot: Map<string, string> };
+  type Scope = { snapshot: ProjectsAttentionSnapshot; settled: Set<string>; events: Set<string>; acceptStatus: ReturnType<typeof createSessionStatusEventFence>; listeners: Set<() => void>; retired: boolean; blocking: ReturnType<typeof createProjectsBlocking>; unread?: ReturnType<typeof createProjectsUnread>; unreadRequest?: UnreadRequest; unreadCurrent?: () => boolean; viewedBySlot: Map<string, string> };
   let activeKey: string | null = null;
   const scopes = new Map<string, Scope>(), notify = (v: Scope, p: Partial<ProjectsAttentionSnapshot>) => { v.snapshot = { ...v.snapshot, ...p }; v.listeners.forEach(fn => fn()); };
   const isSessionViewed = (v: Scope, id: string) => { for (const viewed of v.viewedBySlot.values()) if (viewed === id) return true; return false; };
@@ -27,7 +27,7 @@ export function createProjectsAttention(showScheduled = true) {
   const retire = (key: string) => {
     if (activeKey === key) activeKey = null;
     const v = scopes.get(key); if (!v || v.retired) return;
-    v.unread?.dispose(); v.unread = undefined; v.retired = true; v.blocking.dispose(); v.settled.clear(); v.events.clear(); v.viewedBySlot.clear();
+    v.unread?.dispose(); v.unread = undefined; v.unreadRequest = undefined; v.unreadCurrent = undefined; v.retired = true; v.blocking.dispose(); v.settled.clear(); v.events.clear(); v.viewedBySlot.clear();
     notify(v, { ...emptySnapshot, scheduledBySession: undefined }); if (!v.listeners.size) scopes.delete(key);
   };
   const markSessionViewed = (key: string, id: string) => {
@@ -68,10 +68,19 @@ export function createProjectsAttention(showScheduled = true) {
     refreshUnread(key: string, request: UnreadRequest, current: () => boolean, onWriteFailure?: (e: unknown) => void) {
       if (activeKey !== key) return;
       const v = scope(key);
-      v.unread ??= createProjectsUnread({
-        request, current, onWriteFailure, viewed: () => v.snapshot.currentSessionID, isViewed: id => isSessionViewed(v, id),
-        publish: (unseenBySession, scheduledBySession) => notify(v, { unseenBySession, scheduledBySession }),
-      }, showScheduled);
+      if (v.unread && (v.unreadRequest !== request || !v.unreadCurrent?.())) {
+        v.unread.dispose();
+        v.unread = undefined;
+      }
+      if (!v.unread) {
+        v.unreadRequest = request;
+        v.unreadCurrent = current;
+        v.unread = createProjectsUnread({
+          request, current, onWriteFailure, viewed: () => v.snapshot.currentSessionID, isViewed: id => isSessionViewed(v, id),
+          initialCounts: v.snapshot.unseenBySession, initialScheduled: v.snapshot.scheduledBySession,
+          publish: (unseenBySession, scheduledBySession) => notify(v, { unseenBySession, scheduledBySession }),
+        }, showScheduled);
+      }
       void v.unread.refresh();
     },
     ingestBlocking(key: string, event: RuntimeEvent, directory?: string) { if (activeKey === key) scopes.get(key)?.blocking.accept(event, directory); },

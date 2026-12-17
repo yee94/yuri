@@ -308,9 +308,9 @@ function formatShortPath(directory: string): string {
   return norm ? norm.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, '~') : '/';
 }
 
-function formatRelativeCompact(updatedMs: number): string {
+function formatRelativeCompact(updatedMs: number, nowMs = Date.now()): string {
   if (!Number.isFinite(updatedMs) || updatedMs <= 0) return '';
-  const diff = Math.max(0, Date.now() - updatedMs);
+  const diff = Math.max(0, nowMs - updatedMs);
   const minute = 60_000, hour = 60 * minute, day = 24 * hour, week = 7 * day, month = 30 * day, year = 365 * day;
   if (diff < minute) return t('common.relative.justNow');
   if (diff < hour) return t('common.relative.minutesAgoCompact', { count: Math.max(1, Math.floor(diff / minute)) });
@@ -1527,7 +1527,7 @@ export function DesktopSidebar(props: {
   const desktopWindow = useDesktopWindowState();
   const { desktopLeaderKey, desktopShortcutCaptureActive } = desktopShortcutsForWindow(desktopWindow);
   const desktopVisibleSessionSlots = signal<readonly DesktopNavigableSession[]>([]);
-  const attentionStore = () => resolveActiveProjectsAttention();
+  const attentionStore = () => runInWindow(() => resolveActiveProjectsAttention());
   const alive = createActive(() => true, false);
   const hostLane = createDesktopHostLane(alive);
   const pendingSmartTitles = createKeySet<string>();
@@ -1617,6 +1617,24 @@ export function DesktopSidebar(props: {
   const runStartTimes = createKeyValueMap<number>();
   const localUnreadSessionIds = signal<ReadonlySet<string>>(EMPTY_ID_SET);
   const hasUnreadSchedules = signal(false);
+  const relativeTimeNow = signal(Date.now());
+  const relativeTimeSyncTimer = createTimeout();
+  const relativeTimeActive = () => alive() && desktopState.sidebarOpen() && lifecycle() === 'active';
+  effect(() => {
+    if (!relativeTimeActive()) {
+      relativeTimeSyncTimer.clear();
+      return;
+    }
+    if (Date.now() - untracked(relativeTimeNow) >= 30_000) {
+      relativeTimeSyncTimer.schedule(() => relativeTimeNow.set(Date.now()), 0);
+    }
+  });
+  createInterval(
+    () => relativeTimeNow.set(Date.now()),
+    () => (relativeTimeActive() ? 30_000 : false),
+    { active: relativeTimeActive },
+  );
+  const formatSidebarRelativeTime = (updatedMs: number) => formatRelativeCompact(updatedMs, relativeTimeNow());
   const observedRunStarts = new Map<string, number>();
   const dirBranches = createKeyValueMap<string | null>();
   const dirBranchProbes = createDesktopDirBranchProbeQueue({
@@ -1701,11 +1719,13 @@ export function DesktopSidebar(props: {
     });
   });
 
-  const attentionScopeKey = computed(() => {
-    app.runtimeScope();
-    const id = app.connection()?.id;
-    return id ? JSON.stringify([epoch(), id]) : null;
-  });
+  const attentionScopeKey = computed(() =>
+    runInWindow(() => {
+      app.runtimeScope();
+      const id = app.connection()?.id;
+      return id ? JSON.stringify([epoch(), id]) : null;
+    }),
+  );
 
   const hostScope = computed(() => {
     const conn = app.connection();
@@ -3873,9 +3893,11 @@ export function DesktopSidebar(props: {
         label: unread ? t('sessions.sidebar.session.menu.markRead') : t('sessions.sidebar.session.menu.markUnread'),
         icon: menuIcon(unread ? 'mail-open' : 'mail'),
         onSelect: () => {
-          if (!scopeKey) return;
-          if (unread) att.markSessionViewed(scopeKey, session.id);
-          else att.markSessionUnread(scopeKey, session.id);
+          const liveScopeKey = attentionScopeKey();
+          if (!liveScopeKey) return;
+          const liveAtt = attentionStore();
+          if (unread) liveAtt.markSessionViewed(liveScopeKey, session.id);
+          else liveAtt.markSessionUnread(liveScopeKey, session.id);
         },
       },
       {
@@ -4493,7 +4515,7 @@ export function DesktopSidebar(props: {
                 >
                   <If when={activityAt() > 0}>
                     <Text style={{ fontSize: 11, color: timeColor(), fontVariant: ['tabular-nums'] }}>
-                      {formatRelativeCompact(activityAt())}
+                      {formatSidebarRelativeTime(activityAt())}
                     </Text>
                   </If>
                 </View>
@@ -4528,7 +4550,7 @@ export function DesktopSidebar(props: {
           resolveSessionHoverDetails(rowProps.session(), {
             project: project(),
             projectLabel: projectLabel(),
-            time: formatRelativeCompact(activityAt()),
+            time: formatSidebarRelativeTime(activityAt()),
           })
         }
         projectBadge={renderHoverProjectBadge}
@@ -4678,7 +4700,7 @@ export function DesktopSidebar(props: {
       }
       return untracked(() => dirBranchProbes.acquire(rawDir));
     },
-    formatTime: formatRelativeCompact,
+    formatTime: formatSidebarRelativeTime,
     hoverActionMask,
     sessionOverlayMask,
     rowDragHandlers: (scopeKey, rowKey) => sidebarDrag.rowHandlers(scopeKey, rowKey),
@@ -4798,7 +4820,7 @@ export function DesktopSidebar(props: {
           branch: options.branch,
         });
       }
-      return remoteSidebar.resolveHoverDetails(origin.entry, origin.row, origin.hostName, options.projectLabel, formatRelativeCompact);
+      return remoteSidebar.resolveHoverDetails(origin.entry, origin.row, origin.hostName, options.projectLabel, formatSidebarRelativeTime);
     },
     renderProjectIcon: (project, size) => <UnifiedProjectBadge project={project} size={size} fallbackSize={14} />,
     renderSessionProjectBadge: (item, size) => <UnifiedSessionBadge item={item} size={size} />,

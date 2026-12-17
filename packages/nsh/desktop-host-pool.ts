@@ -412,10 +412,14 @@ function createDesktopHostPool() {
       const reconnectedWhileOffline =
         data.phase === 'connected' && (!untracked(entry.instance.online) || untracked(entry.instance.authExpired));
       if (!upgraded && !reconnectedWhileOffline) return;
+      const prevEpoch = untracked(entry.instance.epoch);
       void native<unknown>('connection.list')
         .then(snap => {
           applyPoolSnapshot(snap);
-          entries.get(connId)?.recoverTransport();
+          const nextEntry = entries.get(connId);
+          if (nextEntry && untracked(nextEntry.instance.epoch) === prevEpoch) {
+            nextEntry.recoverTransport();
+          }
         })
         .catch(() => {
           entries.get(connId)?.recoverTransport();
@@ -979,6 +983,16 @@ function createDesktopHostPool() {
       }
     }
 
+    function activateAttentionScope(capturedEpoch: number, connId: string): string {
+      const attentionKey = JSON.stringify([capturedEpoch, connId]);
+      if (activeAttentionScope && activeAttentionScope !== attentionKey) {
+        attention.retire(activeAttentionScope);
+      }
+      activeAttentionScope = attentionKey;
+      attention.activate(attentionKey);
+      return attentionKey;
+    }
+
     function startTransportForScope(scope: RuntimeScope, token: number) {
       if (disposed || refCount <= 0 || token !== activationSeq) return;
       ensureHostListeners();
@@ -1009,12 +1023,7 @@ function createDesktopHostPool() {
         activeAttention.dispose();
         activeAttention = undefined;
       }
-      const attentionKey = JSON.stringify([capturedEpoch, untracked(connectionSig)?.id ?? connectionId]);
-      if (activeAttentionScope && activeAttentionScope !== attentionKey) {
-        attention.retire(activeAttentionScope);
-      }
-      activeAttentionScope = attentionKey;
-      attention.activate(attentionKey);
+      const attentionKey = activateAttentionScope(capturedEpoch, untracked(connectionSig)?.id ?? connectionId);
       activeAttention = createProjectsAttentionSource({
         attention,
         sessions: () => untracked(sessionsSig),
@@ -1125,6 +1134,7 @@ function createDesktopHostPool() {
         connectionSig.set({ ...resolvedConn });
         runtimeScopeSig.set(resolvedScope);
         readySig.set(true);
+        activateAttentionScope(untracked(epochSig), resolvedConn.id);
       });
 
       void hydratePersistedCatalog(resolvedConn);
@@ -1184,6 +1194,10 @@ function createDesktopHostPool() {
           runtimeScopeSig.set(effectiveLease);
           if (!effectiveLease) readySig.set(false);
         }
+        if (refCount > 0 && (identityChanged || scopeChanged) && effectiveLease) {
+          readySig.set(true);
+          activateAttentionScope(untracked(epochSig), nextConn.id);
+        }
       });
 
       if (identityChanged) {
@@ -1192,7 +1206,6 @@ function createDesktopHostPool() {
 
       if (refCount > 0 && (identityChanged || scopeChanged)) {
         if (effectiveLease) {
-          readySig.set(true);
           const token = ++activationSeq;
           startTransportForScope(effectiveLease, token);
         } else {

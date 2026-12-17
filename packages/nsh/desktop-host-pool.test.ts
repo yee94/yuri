@@ -1390,4 +1390,197 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
 
     release();
   });
+
+  it('keeps SSH unread markSessionViewed and markSessionUnread working after desktop.ssh.status recovery on same or rotated lease', async () => {
+    const baseMock = createMultiHostMock();
+    let rotated = false;
+    let sshUnread = {
+      revision: 1,
+      sessions: {
+        'ssh-s1': { directory: '/srv/prod', unreadCount: 1, manual: false, hasError: false, revision: 1 },
+      },
+    };
+    const unreadWrites: Array<{ hostID: string; lease: string; path: string; body: unknown }> = [];
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'connection.list' && rotated) {
+        return {
+          connections: [
+            localConn,
+            { ...sshConn, url: 'http://127.0.0.1:60341', authorizationID: 'auth-ssh-2' },
+          ],
+          selected: 'local',
+          runtimeScope: { hostID: 'local', lease: 'lease-local-1' },
+          leases: {
+            local: { hostID: 'local', lease: 'lease-local-1' },
+            'ssh:prod': { hostID: 'ssh:prod', lease: 'lease-ssh-2' },
+          },
+        };
+      }
+      if (name === 'runtime.request') {
+        const expectedHost = body.expectedHost as { hostID?: string; lease?: string } | undefined;
+        const hostID = expectedHost?.hostID ?? '';
+        const lease = expectedHost?.lease ?? '';
+        const reqPath = String(body.path ?? '');
+        const method = String(body.method ?? 'GET');
+        if (hostID === 'ssh:prod' && reqPath === '/api/yuri/session-unread' && method === 'GET') {
+          return { status: 200, body: sshUnread };
+        }
+        if (hostID === 'ssh:prod' && reqPath.startsWith('/api/yuri/session-unread/') && method === 'PUT') {
+          unreadWrites.push({ hostID, lease, path: reqPath, body: body.body });
+          const sid = decodeURIComponent(reqPath.slice('/api/yuri/session-unread/'.length));
+          const reqBody = body.body as { unread?: boolean; expectedRevision?: number };
+          const cur = sshUnread.sessions[sid as keyof typeof sshUnread.sessions];
+          if (!reqBody.unread && cur && reqBody.expectedRevision !== cur.revision) {
+            return { status: 200, body: sshUnread };
+          }
+          const nextRev = sshUnread.revision + 1;
+          sshUnread = {
+            revision: nextRev,
+            sessions: {
+              ...sshUnread.sessions,
+              [sid]: {
+                directory: '/srv/prod',
+                unreadCount: reqBody.unread ? 1 : 0,
+                manual: Boolean(reqBody.unread),
+                hasError: false,
+                revision: nextRev,
+              },
+            },
+          };
+          return { status: 200, body: sshUnread };
+        }
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks(16);
+
+    const key1 = JSON.stringify([sshRt.epoch(), 'ssh:prod']);
+    expect(sshRt.attention.snapshot(key1).unseenBySession).toEqual({ 'ssh-s1': 1 });
+
+    // Case 1: Transient disconnect + desktop.ssh.status reconnect on the SAME lease (recoverTransport).
+    hoisted.rt.host.emit('runtime.disconnected', {
+      key: 'global:ssh:prod',
+      expectedHost: { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+      reason: 'eof',
+    });
+    hoisted.rt.host.emit('desktop.ssh.status', {
+      id: 'prod',
+      phase: 'connected',
+      connectionId: 'ssh:prod',
+      updatedAt: Date.now(),
+    });
+    await flushMicrotasks(24);
+
+    const keyAfterSameLease = JSON.stringify([sshRt.epoch(), 'ssh:prod']);
+    expect(sshRt.attention.snapshot(keyAfterSameLease).unseenBySession).toEqual({ 'ssh-s1': 1 });
+    sshRt.attention.markSessionViewed(keyAfterSameLease, 'ssh-s1');
+    await flushMicrotasks(16);
+    expect(unreadWrites).toContainEqual({
+      hostID: 'ssh:prod',
+      lease: 'lease-ssh-1',
+      path: '/api/yuri/session-unread/ssh-s1',
+      body: { unread: false, expectedRevision: 1 },
+    });
+    expect(sshRt.attention.snapshot(keyAfterSameLease).unseenBySession).toEqual({});
+
+    // Re-mark unread, then simulate SSH tunnel reconnect with a rotated lease + URL.
+    sshRt.attention.markSessionUnread(keyAfterSameLease, 'ssh-s1');
+    await flushMicrotasks(16);
+    expect(sshRt.attention.snapshot(keyAfterSameLease).unseenBySession).toEqual({ 'ssh-s1': 1 });
+
+    hoisted.rt.host.emit('runtime.disconnected', {
+      key: 'global:ssh:prod',
+      expectedHost: { hostID: 'ssh:prod', lease: 'lease-ssh-1' },
+      reason: 'eof',
+    });
+    rotated = true;
+    const streamCallsBefore = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && (c.body.expectedHost as { lease?: string })?.lease === 'lease-ssh-2',
+    ).length;
+    hoisted.rt.host.emit('desktop.ssh.status', {
+      id: 'prod',
+      phase: 'connected',
+      connectionId: 'ssh:prod',
+      updatedAt: Date.now(),
+    });
+    await flushMicrotasks(24);
+
+    const streamCallsAfter = baseMock.calls.filter(
+      c => c.name === 'runtime.stream' && (c.body.expectedHost as { lease?: string })?.lease === 'lease-ssh-2',
+    ).length;
+    expect(streamCallsAfter - streamCallsBefore).toBe(1);
+
+    const keyAfterRotate = JSON.stringify([sshRt.epoch(), 'ssh:prod']);
+    expect(sshRt.attention.snapshot(keyAfterRotate).unseenBySession).toEqual({ 'ssh-s1': 1 });
+    sshRt.attention.markSessionViewed(keyAfterRotate, 'ssh-s1');
+    await flushMicrotasks(16);
+    expect(unreadWrites).toContainEqual({
+      hostID: 'ssh:prod',
+      lease: 'lease-ssh-2',
+      path: '/api/yuri/session-unread/ssh-s1',
+      body: { unread: false, expectedRevision: 3 },
+    });
+    expect(sshRt.attention.snapshot(keyAfterRotate).unseenBySession).toEqual({});
+
+    releaseSsh();
+  });
+
+  it('activates attention scope before flushing reactive epoch/connection updates so an already-open SSH session is marked read on connect', async () => {
+    const baseMock = createMultiHostMock();
+    let sshUnread = {
+      revision: 5,
+      sessions: {
+        'ssh-s1': { directory: '/srv/prod', unreadCount: 2, manual: false, hasError: false, revision: 5 },
+      },
+    };
+    const unreadWrites: Array<{ path: string; body: unknown }> = [];
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request') {
+        const expectedHost = body.expectedHost as { hostID?: string } | undefined;
+        const reqPath = String(body.path ?? '');
+        const method = String(body.method ?? 'GET');
+        if (expectedHost?.hostID === 'ssh:prod' && reqPath === '/api/yuri/session-unread' && method === 'GET') {
+          return { status: 200, body: sshUnread };
+        }
+        if (expectedHost?.hostID === 'ssh:prod' && reqPath === '/api/yuri/session-unread/ssh-s1' && method === 'PUT') {
+          unreadWrites.push({ path: reqPath, body: body.body });
+          sshUnread = {
+            revision: 6,
+            sessions: {
+              'ssh-s1': { directory: '/srv/prod', unreadCount: 0, manual: false, hasError: false, revision: 6 },
+            },
+          };
+          return { status: 200, body: sshUnread };
+        }
+      }
+      return baseMock.handler(name, body);
+    });
+
+    const sshRt = desktopHostPool.getOrCreate('ssh:prod');
+    // Mirror DesktopSidebar's viewed-session effect running synchronously when epoch/connection/runtimeScope updates.
+    hoisted.rt.effect(() => {
+      sshRt.runtimeScope();
+      const id = sshRt.connection()?.id;
+      if (!id) return;
+      const scopeKey = JSON.stringify([sshRt.epoch(), id]);
+      sshRt.attention.setViewedSession(scopeKey, 'ssh-s1', 'main-2');
+    });
+
+    const releaseSsh = sshRt.acquire();
+    await flushMicrotasks(24);
+
+    const key = JSON.stringify([sshRt.epoch(), 'ssh:prod']);
+    expect(unreadWrites).toContainEqual({
+      path: '/api/yuri/session-unread/ssh-s1',
+      body: { unread: false, expectedRevision: 5 },
+    });
+    expect(sshRt.attention.snapshot(key).unseenBySession).toEqual({});
+
+    releaseSsh();
+  });
 });
