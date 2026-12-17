@@ -27,6 +27,11 @@ const MAX_CACHED_TICKETS = 16;
 const MAX_DRIVER_CODE_BYTES = 256 * 1024;
 const TICKET_REFRESH_MARGIN_MS = 20_000;
 
+/** Bounded automatic recognition retries over the same captured audio (never a new microphone). */
+export const ASR_RETRY_DELAYS_MS: readonly number[] = [300, 900];
+export const waitAsrRetry = (attempt: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ASR_RETRY_DELAYS_MS[Math.min(attempt, ASR_RETRY_DELAYS_MS.length - 1)]));
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -409,6 +414,16 @@ export type StartDirectAsrInput = {
   invalidated?: () => void;
 };
 
+type DirectFailure = { error: Error; expired: boolean };
+
+const directFailure = (error: unknown, expired = false): DirectFailure => {
+  const value = error instanceof Error ? error : new Error(String(error));
+  return { error: value, expired: expired || value.message.includes('asr_direct_ticket_expired') };
+};
+
+// Native no longer holds the buffered audio (or the session is gone), so a replay cannot help.
+const NON_REPLAYABLE = /asr_direct_(session_missing|cancelled|background|unsupported_audio_format|driver_hash_mismatch|driver_format_mismatch)|voice-recognition-stale/;
+
 /**
  * Starts a direct client-to-upstream plugin ASR session strictly through the
  * native driver runtime (`asrDirect.*`). Never returns `null` or silently falls
@@ -440,11 +455,57 @@ export async function startDirectAsrSession(
   const sessionId = `asr-sess-${++directSequence}`;
   let cancelled = false;
   let invalidated = false;
-  let retriedTicket = false;
+  let replays = 0;
   let recoveryPromise: Promise<void> | null = null;
   let finishPromise: Promise<{ text: string }> | null = null;
-  let terminalError: Error | null = null;
+  let terminalError: DirectFailure | null = null;
   let lastPartial = '';
+  let catchingUp = false;
+  const live = () => !cancelled && !invalidated && current();
+  const canReplay = (failure: DirectFailure) =>
+    replays < ASR_RETRY_DELAYS_MS.length && !NON_REPLAYABLE.test(failure.error.message);
+
+  // Reconnects the same native session and replays every buffered audio chunk. An
+  // expired ticket is re-signed immediately; other failures back off before retrying.
+  const replay = (failure: DirectFailure): Promise<void> => {
+    const attempt = replays++;
+    const work: Promise<void> = Promise.resolve()
+      .then(async () => {
+        if (!failure.expired) await waitAsrRetry(attempt);
+        if (!live()) throw failure.error;
+        const refreshed = await fetchDirectTicket(call, expectedHost, provider, failure.expired || attempt > 0);
+        if (!live()) throw failure.error;
+        if (!caps.audioFormats.includes(refreshed.audioFormat)) {
+          throw new Error(`asr_direct_unsupported_audio_format:${refreshed.audioFormat}`);
+        }
+        await ensureNativeDriverLoaded(call, expectedHost, provider, refreshed.driverHash, refreshed.audioFormat);
+        if (!live()) throw failure.error;
+        activeTicket = refreshed;
+        catchingUp = true;
+        await call('asrDirect.sessionReplay', {
+          sessionId,
+          hash: refreshed.driverHash,
+          ticket: refreshed.ticket,
+          allowedOrigins: [...refreshed.allowedOrigins],
+        });
+        terminalError = null;
+      })
+      .catch((error: unknown) => {
+        const next = directFailure(error);
+        if (!NON_REPLAYABLE.test(next.error.message)) {
+          terminalError = next;
+          return;
+        }
+        // The native session cannot be replayed; report the original recognition failure.
+        terminalError = failure;
+        replays = ASR_RETRY_DELAYS_MS.length;
+      })
+      .finally(() => {
+        if (recoveryPromise === work) recoveryPromise = null;
+      });
+    recoveryPromise = work;
+    return work;
+  };
 
   const unsubscribers: Array<() => void> = [];
   const cleanupListeners = () => {
@@ -462,6 +523,10 @@ export async function startDirectAsrSession(
       if (!isRecord(raw) || raw.sessionId !== sessionId) return;
       if (cancelled || invalidated || !current()) return;
       if (typeof raw.text === 'string' && raw.text.length <= 65536) {
+        // A replay re-recognizes the buffered audio from the start; keep the furthest
+        // recognized text until the new connection catches up.
+        if (catchingUp && raw.text.length < lastPartial.length) return;
+        catchingUp = false;
         lastPartial = raw.text;
         input.partial(raw.text);
       }
@@ -481,47 +546,12 @@ export async function startDirectAsrSession(
     on('asrDirect.error', (raw) => {
       if (!isRecord(raw) || raw.sessionId !== sessionId) return;
       if (cancelled || invalidated) return;
+      // Errors raced by an in-flight replay stay authoritative in native and surface at finish.
+      if (recoveryPromise) return;
       const msg = typeof raw.message === 'string' && raw.message.trim() ? raw.message : 'asr_direct_error';
-      if (raw.ticketExpired === true && !retriedTicket && !recoveryPromise) {
-        retriedTicket = true;
-        recoveryPromise = (async () => {
-          try {
-            const refreshed = await fetchDirectTicket(call, expectedHost, provider, true);
-            if (cancelled || invalidated || !current()) {
-              terminalError = new Error(msg);
-              return;
-            }
-            if (!caps.audioFormats.includes(refreshed.audioFormat)) {
-              terminalError = new Error(`asr_direct_unsupported_audio_format:${refreshed.audioFormat}`);
-              return;
-            }
-            await ensureNativeDriverLoaded(
-              call,
-              expectedHost,
-              provider,
-              refreshed.driverHash,
-              refreshed.audioFormat,
-            );
-            if (cancelled || invalidated || !current()) {
-              terminalError = new Error(msg);
-              return;
-            }
-            activeTicket = refreshed;
-            await call('asrDirect.sessionReplay', {
-              sessionId,
-              hash: refreshed.driverHash,
-              ticket: refreshed.ticket,
-              allowedOrigins: [...refreshed.allowedOrigins],
-            });
-          } catch (retryErr) {
-            terminalError = retryErr instanceof Error ? retryErr : new Error(String(retryErr));
-          } finally {
-            recoveryPromise = null;
-          }
-        })();
-        return;
-      }
-      terminalError = new Error(msg);
+      const failure = directFailure(new Error(msg), raw.ticketExpired === true);
+      terminalError = failure;
+      if (live() && canReplay(failure)) void replay(failure);
     }),
     on('asrDirect.invalidated', (raw) => {
       if (isRecord(raw) && typeof raw.sessionId === 'string' && raw.sessionId !== sessionId) return;
@@ -551,64 +581,43 @@ export async function startDirectAsrSession(
     throw err;
   }
 
+  // Native keeps a failed session's buffered audio for replay; JS owns its final release.
+  const release = async () => {
+    if (cancelled) return;
+    cancelled = true;
+    cleanupListeners();
+    await call('asrDirect.sessionCancel', { sessionId }).catch(() => {});
+  };
+
   return {
     provider,
-    async cancel() {
-      if (cancelled) return;
-      cancelled = true;
-      cleanupListeners();
-      await call('asrDirect.sessionCancel', { sessionId }).catch(() => {});
-    },
+    cancel: release,
     finish() {
       if (finishPromise) return finishPromise;
       finishPromise = (async () => {
-        if (cancelled || invalidated || !current()) throw new Error('voice-recognition-stale-session');
-        if (recoveryPromise) {
-          await recoveryPromise;
-        }
-        if (cancelled || invalidated || !current()) throw new Error('voice-recognition-stale-result');
-        if (terminalError) {
-          cleanupListeners();
-          await call('asrDirect.sessionCancel', { sessionId }).catch(() => {});
-          throw terminalError;
-        }
         try {
-          try {
-            const res = await call('asrDirect.sessionFinish', { sessionId });
-            if (cancelled || invalidated || !current()) throw new Error('voice-recognition-stale-result');
-            const text = isRecord(res) && typeof res.text === 'string' ? res.text : '';
-            return { text: text || lastPartial };
-          } catch (finishErr) {
-            const msg = finishErr instanceof Error ? finishErr.message : String(finishErr);
-            if (msg.includes('asr_direct_ticket_expired') && !retriedTicket && !cancelled && !invalidated && current()) {
-              retriedTicket = true;
-              const refreshed = await fetchDirectTicket(call, expectedHost, provider, true);
-              if (cancelled || invalidated || !current()) throw finishErr;
-              if (!caps.audioFormats.includes(refreshed.audioFormat)) {
-                throw new Error(`asr_direct_unsupported_audio_format:${refreshed.audioFormat}`);
-              }
-              await ensureNativeDriverLoaded(
-                call,
-                expectedHost,
-                provider,
-                refreshed.driverHash,
-                refreshed.audioFormat,
-              );
-              if (cancelled || invalidated || !current()) throw finishErr;
-              activeTicket = refreshed;
-              await call('asrDirect.sessionReplay', {
-                sessionId,
-                hash: refreshed.driverHash,
-                ticket: refreshed.ticket,
-                allowedOrigins: [...refreshed.allowedOrigins],
-              });
-              const res2 = await call('asrDirect.sessionFinish', { sessionId });
-              if (cancelled || invalidated || !current()) throw new Error('voice-recognition-stale-result');
-              const text2 = isRecord(res2) && typeof res2.text === 'string' ? res2.text : '';
-              return { text: text2 || lastPartial };
+          if (!live()) throw new Error('voice-recognition-stale-session');
+          for (;;) {
+            if (recoveryPromise) await recoveryPromise;
+            if (!live()) throw new Error('voice-recognition-stale-result');
+            if (terminalError) {
+              if (!canReplay(terminalError)) throw terminalError.error;
+              await replay(terminalError);
+              continue;
             }
-            throw finishErr;
+            try {
+              const res = await call('asrDirect.sessionFinish', { sessionId });
+              if (!live()) throw new Error('voice-recognition-stale-result');
+              const text = isRecord(res) && typeof res.text === 'string' ? res.text : '';
+              return { text: text || lastPartial };
+            } catch (finishErr) {
+              if (!live()) throw finishErr;
+              terminalError = directFailure(finishErr);
+            }
           }
+        } catch (error) {
+          await release();
+          throw error;
         } finally {
           cleanupListeners();
         }

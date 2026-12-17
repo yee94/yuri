@@ -5,7 +5,8 @@ type Intent = 'send' | 'cancel' | 'edit';
 type Completion = Exclude<Intent, 'cancel'>;
 type Point = { identifier: number; pageX: number; pageY: number };
 type Targets = { middle: number; top: number; bottom: number };
-type Capture = { cleanup?: () => Promise<void>; session?: VoiceTestAsrSession; release?: Completion };
+/** `heard` is the furthest recognized text; on failure it is kept as an editable draft instead of being dropped. */
+type Capture = { cleanup?: () => Promise<void>; session?: VoiceTestAsrSession; release?: Completion; heard: string };
 
 export function createChatHoldToTalk(input: {
   canStart: (hold: boolean) => boolean;
@@ -19,7 +20,13 @@ export function createChatHoldToTalk(input: {
   const reset = () => { clearGesture(); capture = undefined; caption.set(''); level.set(0); intent.set('send'); phase.set('idle'); input.active(false, false); };
   const retire = (fn: () => Promise<void>) => { const p = Promise.resolve().then(fn).catch(() => {}); retiring = p; void p.then(() => { if (retiring === p) retiring = undefined; }); return p; };
   const cancel = () => { const prev = capture; if (!prev) { clearGesture(); return; } reset(); if (prev.cleanup) void retire(prev.cleanup); };
-  const fail = (v: Capture) => { if (capture === v) { cancel(); input.failed(); } };
+  const fail = (v: Capture) => {
+    if (capture !== v) return;
+    const heard = v.heard.trim();
+    cancel();
+    if (heard) input.complete('edit', heard);
+    input.failed();
+  };
 
   async function finish(value: Capture) {
     const { session, release: selection } = value;
@@ -35,11 +42,16 @@ export function createChatHoldToTalk(input: {
   }
   function begin(hold: boolean) {
     if (capture || retiring || !input.canStart(hold)) return false;
-    const value: Capture = {}; capture = value; held.set(hold); phase.set('starting'); input.active(true, hold);
+    const value: Capture = { heard: '' }; capture = value; held.set(hold); phase.set('starting'); input.active(true, hold);
     const current = () => capture === value;
     void input.start({
       current, onCancel: fn => { value.cleanup = fn; },
-      partial: t => { if (current() && !value.release && caption() !== t) caption.set(t); },
+      partial: t => {
+        if (!current()) return;
+        // After release, partials come from automatic retries re-recognizing the same audio from the start.
+        if (!value.release || t.length >= value.heard.length) value.heard = t;
+        if (!value.release && caption() !== t) caption.set(t);
+      },
       level: n => { if (current() && !value.release && level() !== n) level.set(n); },
       invalidated: () => fail(value),
     }).then(session => { if (!current()) return; value.session = session; if (value.release) void finish(value); else phase.set('recording'); }, () => fail(value));

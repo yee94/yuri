@@ -372,28 +372,16 @@ public final class AsrDirectBridge {
         }
         byte[] tail = capture != null ? capture.stopAndFlushTail() : new byte[0];
         String tailBase64 = tail.length == 0 ? "" : Base64.getEncoder().encodeToString(tail);
-        try {
-            String text = driverRuntime.finishSession(sessionId, tailBase64);
-            synchronized (captureLock) {
-                if (sessionId.equals(activeSessionId)) {
-                    activeSessionId = null;
-                }
+        // A failure keeps the session for asrDirect.sessionReplay; the runner releases it via sessionCancel.
+        String text = driverRuntime.finishSession(sessionId, tailBase64);
+        synchronized (captureLock) {
+            if (sessionId.equals(activeSessionId)) {
+                activeSessionId = null;
             }
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("text", text == null ? "" : text);
-            return result;
-        } catch (Exception err) {
-            String msg = err.getMessage();
-            boolean expired = msg != null && msg.contains("asr_direct_ticket_expired");
-            if (!expired) {
-                synchronized (captureLock) {
-                    if (sessionId.equals(activeSessionId)) {
-                        activeSessionId = null;
-                    }
-                }
-            }
-            throw err;
         }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("text", text == null ? "" : text);
+        return result;
     }
 
     private void sessionCancel(Object raw) {
@@ -1349,7 +1337,6 @@ public final class AsrDirectBridge {
                             sess.finishReqId = null;
                             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
                             N.onFinishResult(rid, false, expired ? 'asr_direct_ticket_expired' : msg);
-                            if (!expired) api.cancelSession(sessionId);
                             return;
                           }
                           N.onError(sessionId, msg, expired);
@@ -1420,9 +1407,9 @@ public final class AsrDirectBridge {
                         return;
                       }
                       if (sess.terminalError !== null) {
+                        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
                         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
                         N.onFinishResult(reqId, false, errCode);
-                        if (!sess.ticketExpired) api.cancelSession(sessionId);
                         return;
                       }
                       sess.finishReqId = reqId;
@@ -1432,10 +1419,10 @@ public final class AsrDirectBridge {
                         sess.finishTimer = null;
                         if (sess.lastPartial && sess.lastPartial.trim()) {
                           N.onFinishResult(reqId, true, sess.lastPartial);
+                          api.cancelSession(sessionId);
                         } else {
                           N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
                         }
-                        api.cancelSession(sessionId);
                       }, FINAL_TIMEOUT_MS);
                       try {
                         sess.driverSession && sess.driverSession.commit();
@@ -1444,7 +1431,6 @@ public final class AsrDirectBridge {
                           sess.finishReqId = null;
                           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
                           N.onFinishResult(reqId, false, err && err.message ? String(err.message) : 'asr_direct_commit_failed');
-                          api.cancelSession(sessionId);
                         }
                       }
                     },

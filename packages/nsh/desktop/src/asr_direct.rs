@@ -2064,7 +2064,6 @@ host.on('asrDirectVm.cmd', (msg) => {
               text: '',
               error: expired ? 'asr_direct_ticket_expired' : errMsg,
             });
-            if (!expired) cancelSession(sessionId);
             return;
           }
           host.post('vm.error', { sessionId, message: errMsg, ticketExpired: expired });
@@ -2116,9 +2115,9 @@ host.on('asrDirectVm.cmd', (msg) => {
         return;
       }
       if (sess.terminalError !== null) {
+        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
         host.post('vm.finishResult', { reqId, ok: false, text: '', error: errCode });
-        if (!sess.ticketExpired) cancelSession(sessionId);
         return;
       }
       sess.finishReqId = reqId;
@@ -2137,7 +2136,6 @@ host.on('asrDirectVm.cmd', (msg) => {
           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
           const errMsg = err && err.message ? String(err.message) : String(err || 'asr_direct_commit_failed');
           host.post('vm.finishResult', { reqId, ok: false, text: '', error: errMsg });
-          cancelSession(sessionId);
         }
       }
       return;

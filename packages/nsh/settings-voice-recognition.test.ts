@@ -98,13 +98,32 @@ describe('configured Host native ASR adapter (no NSH engine or network)', () => 
   test('failed finish retries same audio; Host change and native invalidation suppress text', async () => {
     const f = fixture(), adapter = await createSettingsVoiceRecognitionAdapter(f.input), session = await adapter.start(args());
     f.finish.mockRejectedValueOnce(new Error('fixture failure'));
-    await expect(session.finish()).rejects.toThrow('fixture failure');
     await expect(session.finish()).resolves.toEqual({ text: '' });
+    expect(f.finish).toHaveBeenCalledTimes(2);
     expect(f.start).toHaveBeenCalledTimes(1);
     f.handlers.get('voiceRecognition.invalidated')?.({ owner: args().owner, revision: 1 });
     expect(f.invalidated).toHaveBeenCalledTimes(1);
     await expect(session.finish()).rejects.toThrow('stale');
     f.invalidate(); await session.cancel(); await adapter.dispose();
+  });
+  test('automatic finish retries are bounded, keep the same lease and stop once the capture is stale', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture(), adapter = await createSettingsVoiceRecognitionAdapter(f.input), session = await adapter.start(args());
+      f.finish.mockRejectedValue(new Error('fixture failure'));
+      const exhausted = expect(session.finish()).rejects.toThrow('fixture failure');
+      await vi.advanceTimersByTimeAsync(2_000);
+      await exhausted;
+      expect(f.finish).toHaveBeenCalledTimes(3);
+      expect(f.start).toHaveBeenCalledTimes(1);
+      expect(f.cancel).not.toHaveBeenCalled();
+      const stale = expect(session.finish()).rejects.toThrow('stale');
+      f.invalidate();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await stale;
+      expect(f.finish).toHaveBeenCalledTimes(4);
+      await adapter.dispose();
+    } finally { vi.useRealTimers(); }
   });
   test('cleanup errors remain retryable and invalid start ACK cancels its lease', async () => {
     const f = fixture(), adapter = await createSettingsVoiceRecognitionAdapter(f.input), session = await adapter.start(args());

@@ -1132,7 +1132,6 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
             sess.finishReqId = null;
             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
             N.onFinishResult(rid, false, expired ? 'asr_direct_ticket_expired' : msg);
-            if (!expired) api.cancelSession(sessionId);
             return;
           }
           N.onError(sessionId, msg, expired);
@@ -1203,9 +1202,9 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         return;
       }
       if (sess.terminalError !== null) {
+        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
         N.onFinishResult(reqId, false, errCode);
-        if (!sess.ticketExpired) api.cancelSession(sessionId);
         return;
       }
       sess.finishReqId = reqId;
@@ -1215,10 +1214,10 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         sess.finishTimer = null;
         if (sess.lastPartial && sess.lastPartial.trim()) {
           N.onFinishResult(reqId, true, sess.lastPartial);
+          api.cancelSession(sessionId);
         } else {
           N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
         }
-        api.cancelSession(sessionId);
       }, FINAL_TIMEOUT_MS);
       try {
         sess.driverSession && sess.driverSession.commit();
@@ -1227,7 +1226,6 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
           sess.finishReqId = null;
           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
           N.onFinishResult(reqId, false, err && err.message ? String(err.message) : 'asr_direct_commit_failed');
-          api.cancelSession(sessionId);
         }
       }
     },
@@ -1852,19 +1850,12 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
             activeCapture = nil
             tail = capture.stopAndFlushTail()
         }
-        do {
-            let text = try await driverRuntime.finishSession(sessionId: sessionId, tail: tail)
-            if activeSessionId == sessionId {
-                activeSessionId = nil
-            }
-            return ["text": text]
-        } catch {
-            let msg = error.localizedDescription
-            if !msg.contains("asr_direct_ticket_expired") && activeSessionId == sessionId {
-                activeSessionId = nil
-            }
-            throw error
+        // A failure keeps the session for asrDirect.sessionReplay; the runner releases it via sessionCancel.
+        let text = try await driverRuntime.finishSession(sessionId: sessionId, tail: tail)
+        if activeSessionId == sessionId {
+            activeSessionId = nil
         }
+        return ["text": text]
         #else
         throw AsrDirectFailure.transport("asr_direct_native_runtime_unavailable")
         #endif
