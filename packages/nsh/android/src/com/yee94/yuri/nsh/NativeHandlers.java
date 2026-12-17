@@ -57,6 +57,7 @@ public final class NativeHandlers {
     private NotificationBridge notifications;
     private SpeechPlaybackBridge speech;
     private VoiceRecognitionBridge voice;
+    private AsrDirectBridge asrDirect;
     private ResourceBridge resources;
     private ResourceWebPreviewBridge webPreview;
     private GuiPluginPreviewBridge guiPreview;
@@ -128,6 +129,9 @@ public final class NativeHandlers {
         voice = new VoiceRecognitionBridge(activity, leases, view);
         voice.setBeforeCapture(speech::invalidate);
         voice.install();
+        asrDirect = new AsrDirectBridge(activity, view);
+        asrDirect.setBeforeCapture(speech::invalidate);
+        asrDirect.install();
         wireResources();
         if (runtime instanceof RuntimeBridge bridge && cacheCleanup != null) {
             final AuthorizationCacheCleanupBridge cleanupOwner = cacheCleanup;
@@ -253,6 +257,7 @@ public final class NativeHandlers {
         if (invalidated) return;
         shuttingDown = true;
         if (voice != null) voice.shutdown();
+        if (asrDirect != null) asrDirect.shutdown();
         invalidate();
         invalidated = true;
         if (terminal != null) terminal.shutdown();
@@ -284,6 +289,7 @@ public final class NativeHandlers {
             else appearance.invalidate();
         }
         if (voice != null) voice.retireStaleCapture();
+        if (asrDirect != null) asrDirect.invalidate();
         if (resources != null) resources.invalidate();
         if (webPreview != null) webPreview.invalidate();
         if (guiPreview != null) guiPreview.invalidate();
@@ -303,6 +309,7 @@ public final class NativeHandlers {
     public void setForeground(boolean value) {
         foreground = value;
         if (voice != null) voice.setForeground(value);
+        if (asrDirect != null) asrDirect.setForeground(value);
         if (webPreview != null) webPreview.setForeground(value);
         if (guiPreview != null) guiPreview.setForeground(value);
         if (passkeys != null) passkeys.setForeground(value);

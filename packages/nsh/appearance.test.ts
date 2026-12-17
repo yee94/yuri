@@ -396,6 +396,21 @@ describe('NativeAppearanceSync root integration', () => {
     expect(harness.setTheme).not.toHaveBeenCalled();
     expect(harness.setColorScheme).not.toHaveBeenCalled();
   });
+  it('switches desktop modes after selecting only the active palette in General settings', async () => {
+    harness.platform = { os: 'macos', desktop: true };
+    const { createDesktopAppearance } = await import('./desktop-appearance');
+    const window = createDesktopAppearance('main');
+    window.mount(); await window.ready();
+    const dark = window.current()!.themeIDs.dark;
+    await window.save({ themeVariant: 'light', lightThemeId: 'jetbrains-light', themeId: 'jetbrains-light' }, () => true);
+    harness.scheme = 'dark';
+    await window.saveMode('system', () => true);
+    expect(window.current()?.webTheme?.dark.metadata.id).toBe(dark);
+    const restored = createDesktopAppearance('main');
+    restored.mount(); await restored.ready();
+    expect(restored.mode()).toBe('system');
+    expect(restored.current()?.themeIDs).toEqual({ light: 'jetbrains-light', dark });
+  });
   it('uses the captured Relay window even when another Host becomes focused before storage settles', async () => {
     const { createDesktopAppearance } = await import('./desktop-appearance');
     const remote = (id: string) => {

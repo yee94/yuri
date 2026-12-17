@@ -1,7 +1,8 @@
-import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
 import { Button } from 'nsh/base';
 import { CODE_FONT_OPTIONS, DEFAULT_MONO_FONT } from '../ui/src/lib/fontOptions';
 import { themes } from '../ui/src/lib/theme/themes';
+import { guiPluginThemesForHost } from './chrome-decorations-catalog';
 import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance, refreshNativeAppearance, saveNativeAppearanceMode } from './appearance';
@@ -261,8 +262,12 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     }
   }
 
-  const themeItems = (variant: 'light' | 'dark') =>
-    [...new Map([...themes, ...s.customThemes()].map(theme => [theme.metadata.id, theme])).values()]
+  const buildThemeItems = (variant: 'light' | 'dark') =>
+    [...new Map([
+      ...themes,
+      ...s.customThemes(),
+      ...guiPluginThemesForHost(nativeAppearance.current()?.sourceHost?.hostID),
+    ].map(theme => [theme.metadata.id, theme])).values()]
       .filter(theme => theme.metadata.variant === variant)
       .sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
       .map(({ metadata }) => {
@@ -272,6 +277,9 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
           title: metadata.name.endsWith(suffix) ? metadata.name.slice(0, -suffix.length) : metadata.name,
         };
       });
+  const lightThemeItems = computed(() => buildThemeItems('light'));
+  const darkThemeItems = computed(() => buildThemeItems('dark'));
+  const themeItems = (variant: 'light' | 'dark') => (variant === 'light' ? lightThemeItems() : darkThemeItems());
 
   const themeValue = (variant: 'light' | 'dark') =>
     nativeAppearance.current()?.themeIDs[variant] || text(s.settings()[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);
@@ -478,6 +486,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
   const themeMode = () => desktop?.mode() ?? nativeAppearanceModeFromSettings(s.settings());
   const monoFont = () => text(s.settings().monoFont) || DEFAULT_MONO_FONT;
   const followUp = () => (text(s.settings().followUpBehavior) === 'steer' ? 'steer' : 'queue');
+  const renderMode = () => (text(s.settings().chatRenderMode) === 'live' ? 'live' : 'sorted');
   const showReasoning = () => s.settings().showReasoningTraces === true;
   const allowSubagentPrompt = () => deviceChatPreferences()?.allowPromptingSubagentSessions === true;
   const questionAutoDelegate = () => s.settings().questionAutoDelegateEnabled !== false;
@@ -799,6 +808,26 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
                   { value: 'queue', title: t('settings.yuri.visual.option.followUpBehavior.queue.label') },
                 ]}
                 onChange={next => { void patchConfig({ followUpBehavior: next }, true); }}
+              />
+            </SettingsRow>
+          </SettingsTarget>
+
+          <SettingsTarget id="chat.render-mode" target={props.target} onReveal={navigation.reveal}>
+            <SettingsRow
+              separated
+              label={t('settings.yuri.visual.section.chatRenderMode')}
+              description={t(`settings.yuri.visual.option.chatRenderMode.${renderMode()}.description`)}
+            >
+              <SettingsPreferenceSegments
+                testID="settings-general-render-mode"
+                label={t('settings.yuri.visual.section.chatRenderModeAria')}
+                value={renderMode()}
+                disabled={busy()}
+                items={[
+                  { value: 'sorted', title: t('settings.yuri.visual.option.chatRenderMode.sorted.label') },
+                  { value: 'live', title: t('settings.yuri.visual.option.chatRenderMode.live.label') },
+                ]}
+                onChange={next => { void patchConfig({ chatRenderMode: next }, true); }}
               />
             </SettingsRow>
           </SettingsTarget>

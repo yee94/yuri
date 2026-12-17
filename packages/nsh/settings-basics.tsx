@@ -1,4 +1,4 @@
-import { cleanup, effect, host, lifecycle, platform, Scroll, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
+import { cleanup, effect, host, lifecycle, openUrl, platform, Scroll, Text, untracked, View, type ScrollRef, type ViewRef } from 'nsh';
 import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { nativeChatTextStyle } from './appearance';
@@ -23,7 +23,7 @@ import { SettingsPreferences } from './settings-preferences';
 import { SettingsAbout } from './settings-about';
 import { SettingsNotifications } from './notification-settings';
 import { SettingsVoiceModels } from './settings-voice-models';
-import { speechDefaults } from '../ui/src/lib/voice/speechSettings';
+import { speechDefaults, type AsrProviderInfo } from '../ui/src/lib/voice/speechSettings';
 import { SettingsSessionRetentionSection } from './settings-retention';
 import type { RetentionController } from './settings-retention-controller';
 import { SettingsVoiceTests } from './settings-voice-test';
@@ -135,7 +135,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   if (props.page === 'notifications') return <SettingsNotifications target={props.target} active={props.active} />;
   const pageActive = () => props.active !== false && lifecycle() === 'active';
   const state = settingsPageLifetime(pageActive, () => props.operationToken);
-  const [s, setS] = createStore({ data: {} as Row, changes: {} as Row, prompt: '', initialPrompt: '', behaviorReadback: null as Row | null, voiceRevision: 0, voiceTestVersion: 0, recognitionReady: false, recognitionError: false, recognitionAttempt: 0 });
+  const [s, setS] = createStore({ data: {} as Row, changes: {} as Row, prompt: '', initialPrompt: '', behaviorReadback: null as Row | null, voiceRevision: 0, voiceTestVersion: 0, recognitionReady: false, recognitionError: false, recognitionAttempt: 0, sttProviders: [] as readonly AsrProviderInfo[] });
   let scroll!: ScrollRef;
   const navigation = createSettingsTargetNavigation(() => scroll, state.current, () => state.operation()?.current ?? (() => false), androidNavigationHeaderTopInset);
   const reveal = (node: ViewRef) => { void navigation.reveal(node); };
@@ -148,7 +148,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const initialOp = state.operation();
   const voice = props.page === 'voice' ? createSettingsVoiceConfirmation({
     send: initialOp?.request ?? (async () => { throw new Error('settings_operation_stale'); }), current: initialOp?.current ?? (() => false), active: voiceCurrent,
-    changed: v => { setS({ data: v.data, changes: v.changes, voiceRevision: v.draftRevision }); state.ready.set(v.ready); },
+    changed: v => { setS({ data: v.data, changes: v.changes, voiceRevision: v.draftRevision, ...(v.sttProviders ? { sttProviders: v.sttProviders } : {}) }); state.ready.set(v.ready); },
     invalidField: key => { const f = pageFields.find(item => item.key === key)!; return `${t(f.title)}: ${f.min ?? 0}–${f.max ?? '∞'}`; },
   }) : null;
 
@@ -310,13 +310,78 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
             onChange={next => update(f().key, next.providerID && next.modelID ? `${next.providerID}/${next.modelID}${next.variant ? `#${next.variant}` : ''}` : '')}
           />
         </If>
-        <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(f().options ?? []).map(v => ({ value: v, title: optionTitle(f().key, v) }))} onChange={next => update(f().key, next)} /></If>
+        <If when={!f().local && f().kind !== 'model' && !!f().options}><SettingsSelect testID={`settings-basics-${f().key}`} label={fieldAX()} value={text(s.data()[f().key])} disabled={fieldsDisabled()} searchable items={(() => {
+          const base = [...(f().options ?? [])];
+          if (f().key === 'sttProvider') {
+            const pluginProviders = s.sttProviders().filter(p => p.source === 'plugin');
+            for (const p of pluginProviders) {
+              if (!base.includes(p.id)) base.push(p.id);
+            }
+            const active = text(s.data()[f().key]);
+            if (active && !base.includes(active)) base.push(active);
+            return base.map(v => {
+              const plugin = pluginProviders.find(p => p.id === v);
+              if (plugin) {
+                const unavailable = !plugin.available;
+                return {
+                  value: v,
+                  title: unavailable ? `${plugin.name} (${t('common.unavailable')})` : plugin.name,
+                  ...(unavailable && active !== v ? { disabled: true } : {}),
+                };
+              }
+              return { value: v, title: optionTitle(f().key, v) };
+            });
+          }
+          return base.map(v => ({ value: v, title: optionTitle(f().key, v) }));
+        })()} onChange={next => update(f().key, next)} /></If>
         <If when={!f().local && f().kind !== 'model' && !f().options && !(stacked() && props.page === 'behavior')}><SettingsTextInput testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} multiline={stacked()} keyboardType={f().kind === 'number' ? 'decimal-pad' : undefined} masked={f().kind === 'secret'} accessibilityDescription={desc()} autoCapitalize="none" autoCorrect={false} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></If>
         <If when={!f().local && f().kind !== 'model' && !f().options && stacked() && props.page === 'behavior'}><View class="w-full" style={{ paddingTop: 4 }}><SettingsCodeEditor testID={`settings-basics-${f().key}`} accessibilityLabel={fieldAX()} placeholder={isCustomResponse() ? t('settings.behavior.page.responseStyle.customPlaceholder') : undefined} value={s.data()[f().key] === undefined ? '' : String(s.data()[f().key])} language="markdown" variant="inset" minRows={4} maxRows={9} maxHeight={200} disabled={fieldsDisabled()} onChange={next => update(f().key, next)} /></View></If>
       </SettingsRow></If>
     </SettingsTarget>;
   }}</Each>;
 
+  const reloadAsrPlugins = async () => {
+    const op = state.operation();
+    if (!voice || !op?.current()) return;
+    await state.perform(async activeOp => {
+      try { await activeOp.request('/api/voice/asr-plugins/reload', 'POST', {}); } catch { /* older host */ }
+      if (activeOp.current()) await voice.load();
+    }, op);
+  };
+  const pluginAsrNotices = () => {
+    const activeStt = text(s.data().sttProvider ?? speechDefaults.sttProvider);
+    const plugins = s.sttProviders().filter(p => p.source === 'plugin');
+    const out: Array<{ id: string; name: string; reason: string; installUrl?: string; selected: boolean }> = [];
+    const seen = new Set<string>();
+    if (activeStt.startsWith('plugin:')) {
+      const currentPlugin = plugins.find(p => p.id === activeStt);
+      if (!currentPlugin) {
+        seen.add(activeStt);
+        out.push({ id: activeStt, name: activeStt, reason: t('common.unavailable'), selected: true });
+      } else if (!currentPlugin.available || !currentPlugin.configured) {
+        seen.add(currentPlugin.id);
+        out.push({
+          id: currentPlugin.id,
+          name: currentPlugin.name,
+          reason: currentPlugin.reason || t('common.unavailable'),
+          installUrl: currentPlugin.installUrl,
+          selected: true,
+        });
+      }
+    }
+    for (const p of plugins) {
+      if (seen.has(p.id) || p.available) continue;
+      seen.add(p.id);
+      out.push({
+        id: p.id,
+        name: p.name,
+        reason: p.reason || t('common.unavailable'),
+        installUrl: p.installUrl,
+        selected: false,
+      });
+    }
+    return out;
+  };
   const isDesktop = () => platform?.desktop === true;
   const basicsDirty = () =>
     Object.keys(s.changes()).length > 0 ||
@@ -347,8 +412,44 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
     <If when={props.page === 'sessions' && state.ready()}><SettingsGroup label={t('settings.yuri.defaults.title')}>{fields(pageFields)}</SettingsGroup></If>
     <If when={props.page === 'voice' && state.ready()}>
       <Each of={settingsVoiceGroups} key={g => g.label}>{g => <If when={visibleFields(g().fields).length > 0}><SettingsGroup label={t(g().label)}>{fields(g().fields)}</SettingsGroup></If>}</Each>
-      <If when={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || (s.data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.sttLocalModel' || props.target === 'voice.localTtsVoiceId'}>
-        <SettingsVoiceModels stt={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={(s.data().voiceProvider ?? speechDefaults.voiceProvider) === 'local' || props.target === 'voice.localTtsVoiceId'} selectedModel={text(s.data().sttLocalModel) || speechDefaults.sttLocalModel} voice={typeof s.data().localTtsVoiceId === 'number' ? s.data().localTtsVoiceId as number : speechDefaults.localTtsVoiceId} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={reveal} onSelect={v => update('sttLocalModel', v)} onVoice={v => update('localTtsVoiceId', v)} />
+      <If when={pluginAsrNotices().length > 0}>
+        <SettingsGroup>
+          <Each of={pluginAsrNotices()} key={item => item.id}>{(item, idx) => (
+            <SettingsRow
+              separated={idx() > 0}
+              layout={isDesktop() ? undefined : 'stacked'}
+              label={item().name}
+              description={item().reason}
+              footer={item().selected ? <Text testID={`settings-voice-plugin-error-${item().id}`} class={isDesktop() ? 'text-xs text-destructive' : 'text-sm text-destructive'}>{item().reason}</Text> : undefined}
+            >
+              <View class={isDesktop() ? 'flex-row items-center gap-2 shrink-0' : 'flex-row flex-wrap items-center gap-2'}>
+                <If when={!!item().installUrl}>
+                  <SettingsActionButton
+                    compact
+                    icon="external-link"
+                    testID={`settings-voice-plugin-install-${item().id}`}
+                    label={t('pwa.installPrompt.action')}
+                    onPress={() => {
+                      const url = item().installUrl;
+                      if (url && typeof openUrl === 'function') void openUrl(url).catch(() => {});
+                    }}
+                  />
+                </If>
+                <SettingsActionButton
+                  compact
+                  icon="refresh"
+                  testID={`settings-voice-plugin-refresh-${item().id}`}
+                  disabled={state.busy()}
+                  label={t('chat.questionDelegate.refreshStatus')}
+                  onPress={() => { void reloadAsrPlugins(); }}
+                />
+              </View>
+            </SettingsRow>
+          )}</Each>
+        </SettingsGroup>
+      </If>
+      <If when={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'}>
+        <SettingsVoiceModels stt={(s.data().sttProvider ?? speechDefaults.sttProvider) === 'local' || props.target === 'voice.sttLocalModel'} tts={false} selectedModel={text(s.data().sttLocalModel) || speechDefaults.sttLocalModel} voice={0} disabled={state.busy()} active={props.active} current={state.current} target={props.target} onReveal={reveal} onSelect={v => update('sttLocalModel', v)} onVoice={() => {}} />
       </If>
       <SettingsTarget id={`voice.${catalogVoiceKey()}`} target={props.target} onReveal={reveal}>
         <SettingsVoiceCatalog provider={catalogProvider} value={() => text(s.data()[catalogVoiceKey()])} active={voiceCurrent} operation={state.operation} disabled={state.busy} onChange={update} />

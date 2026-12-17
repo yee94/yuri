@@ -1,6 +1,6 @@
 import { assertFixtureRequestScope, createHost as baseHost } from './host.js';
 
-export function createHost({ failFirstDiff = true } = {}) {
+export function createHost({ failFirstDiff = true, batch = false } = {}) {
   const base = baseHost();
   const scope = base.call('connection.list').runtimeScope;
   const directory = 'directory=%2Fworkspace%2Fproject';
@@ -8,6 +8,7 @@ export function createHost({ failFirstDiff = true } = {}) {
   const files = ['src/alpha.ts', 'src/beta.ts', 'src/gamma.ts', 'src/delta.ts'];
   let staged = false, diffReads = 0;
   return { call(name, input) {
+    if (batch && name === 'resources.read') return { kind: 'text', lease: 'batch-preview', text: `# Preview ${input.path}` };
     if (name === 'runtime.request') {
       const { path, method } = input;
       const ok = body => ({ status: 200, body });
@@ -15,7 +16,10 @@ export function createHost({ failFirstDiff = true } = {}) {
         { id: 'interrupted-step', type: 'assistant', parentID: 'interrupted-opener', time: { created: 31000, completed: 39200 }, error: { type: 'aborted', message: 'Step interrupted' } },
         { id: 'interrupted-opener', type: 'user', text: 'Follow-up', time: { created: 31000 } },
         { id: 'turn-idle', type: 'idle', outcome: 'succeeded' },
-        { id: 'turn-final', type: 'assistant', parentID: opener.id, finish: 'stop', snapshot: { start: 'before', end: 'after', files }, content: [{ type: 'text', text: 'Four files updated.' }] },
+        { id: 'turn-final', type: 'assistant', parentID: opener.id, finish: 'stop', snapshot: { start: 'before', end: 'after', files }, content: [
+          ...(batch ? [{ type: 'tool', id: 'batch', name: 'patch', state: { status: 'completed', metadata: { files: ['docs/笔记.md', '../docs/笔记.md'].map(relativePath => ({ relativePath, patch: '@@ -0,0 +1 @@\n+# Batch edit' })) } } }] : []),
+          { type: 'text', text: 'Four files updated.' },
+        ] },
         opener,
       ] });
       if (path === `/api/session/ses_1/diff?${directory}&from=${opener.id}`) {

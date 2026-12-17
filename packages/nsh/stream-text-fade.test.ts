@@ -16,7 +16,6 @@ import {
   sameStreamFadeRuns,
   STREAM_FADE_DURATION_MS,
   STREAM_FADE_FRAME_MS,
-  STREAM_FADE_GRAPHEMES_PER_GROUP,
   STREAM_FADE_LONG_DOC_BLOCKS,
   STREAM_FADE_LONG_DOC_CHARS,
   STREAM_FADE_LONG_DOC_FRAME_MS,
@@ -102,6 +101,35 @@ describe('stream-text-fade pure model', () => {
     expect(tracker.hasActive(1000 + STREAM_FADE_DURATION_MS + STREAM_FADE_STAGGER_MS)).toBe(false);
   });
 
+  it('fades a short newly mounted streaming chunk when fadeInitial is enabled while keeping long recycled rows opaque', () => {
+    const tracker = createStreamTextFadeTracker();
+    expect(tracker.sync('海还在。\n站台空了。', true, 1000, 'fresh-1', true)).toBe(true);
+    const startRuns = tracker.sample(1000);
+    expect(startRuns[0]!.start).toBe(0);
+    expect(startRuns.at(-1)!.end).toBe('海还在。\n站台空了。'.length);
+    expect(startRuns[0]!.alphaByte).toBe(0);
+
+    // A long recycled row already past the initial threshold stays opaque immediately.
+    expect(tracker.sync('字'.repeat(300), true, 2000, 'recycled-1', true)).toBe(false);
+    expect(tracker.sample(2000)).toEqual([]);
+  });
+
+  it('keeps fast multiline output readable as the viewport follows the stream', () => {
+    const tracker = createStreamTextFadeTracker();
+    tracker.sync('', true, 0, 'numbers');
+    let text = '';
+    for (let i = 0; i < 40; i++) {
+      text += '1234'.repeat(5);
+      tracker.sync(text, true, i * 40, 'numbers');
+    }
+    const runs = tracker.sample(1560);
+    expect(runs.length).toBeLessThanOrEqual(STREAM_FADE_MAX_GROUPS);
+    expect(runs.at(-1)?.end).toBe(text.length);
+    // Newest line stays visibly mid-fade while lines further up stay readable.
+    expect(runs.find(r => r.start <= text.length - 40 && r.end > text.length - 40)?.alphaByte ?? 255).toBeLessThan(160);
+    expect(runs.find(r => r.start <= text.length - 120 && r.end > text.length - 120)?.alphaByte ?? 255).toBeGreaterThan(160);
+  });
+
   it('chains consecutive streaming chunks in strict reading order off the active wave frontier', () => {
     const tracker = createStreamTextFadeTracker();
     tracker.sync('', true, 1000, 'wave-1');
@@ -137,12 +165,13 @@ describe('stream-text-fade pure model', () => {
     expect(tracker.sample(doneAt)).toEqual([]);
     expect(tracker.sync('Hello world!', 'finishing', doneAt, 'p1')).toBe(false);
 
-    // Burst of 200 graphemes -> bounded to STREAM_FADE_MAX_GROUPS * STREAM_FADE_GRAPHEMES_PER_GROUP.
+    // A burst still fades from the first character within the same run budget.
     const burst = '字'.repeat(200);
     expect(tracker.sync('', true, 2000, 'p-burst')).toBe(false);
     expect(tracker.sync(burst, true, 2100, 'p-burst')).toBe(true);
     const runsAtStart = tracker.sample(2100);
-    expect(runsAtStart[0]!.start).toBe(200 - STREAM_FADE_MAX_GROUPS * STREAM_FADE_GRAPHEMES_PER_GROUP);
+    expect(runsAtStart[0]!.start).toBe(0);
+    expect(tracker.sample(2250).length).toBeLessThanOrEqual(STREAM_FADE_MAX_GROUPS);
     expect(runsAtStart[runsAtStart.length - 1]!.end).toBe(200);
     expect(tracker.hasActive(2100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS - 1)).toBe(true);
     expect(tracker.hasActive(2100 + STREAM_FADE_MAX_DELAY_MS + STREAM_FADE_DURATION_MS)).toBe(false);

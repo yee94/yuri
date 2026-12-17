@@ -101,6 +101,34 @@ export function resolveDesktopHostLabel(
   return redactDesktopHostLabel(connection.label) || null;
 }
 
+/** Sidebar horizontal chrome outside session row triggers: outer (8 + 10) + list/shelf (10 + 10). */
+export const DESKTOP_SIDEBAR_ROW_HORIZONTAL_INSET = 38;
+const DESKTOP_SESSION_HOVER_VISUAL_GAP = 14;
+
+/**
+ * Computes the horizontal `HoverCard` offset (in root-view points) so the floating detail card
+ * clears the sidebar's right glass border across `<DesktopZoomViewport>` zoom levels.
+ *
+ * - Patched native hosts (`scaledOverlayAnchors === true`) already scale anchored overlay bounds
+ *   by the enclosing scroll zoom in `nsh-core`, so only the zoomed visual gap is needed.
+ * - Unpatched hosts (legacy desktop binaries receiving a JS-only OTA or the upstream `nsh test`
+ *   CLI) compute `anchor.right = localX * zoom + localWidth` without scaling `localWidth`;
+ *   compensating by `triggerWidth * (zoom - 1)` places the card at the same root-view x.
+ */
+export function computeDesktopSessionHoverOffset(input: {
+  zoomFactor: number;
+  sidebarWidth: number;
+  scaledOverlayAnchors: boolean;
+}): number {
+  const z = Number.isFinite(input.zoomFactor) && input.zoomFactor > 0 ? input.zoomFactor : 1;
+  const visualGap = DESKTOP_SESSION_HOVER_VISUAL_GAP * z;
+  if (input.scaledOverlayAnchors || Math.abs(z - 1) < 1e-4) {
+    return Math.round(visualGap);
+  }
+  const triggerWidth = Math.max(0, input.sidebarWidth - DESKTOP_SIDEBAR_ROW_HORIZONTAL_INSET);
+  return Math.round(triggerWidth * (z - 1) + visualGap);
+}
+
 /**
  * Pure resolution for the desktop sidebar session hover card, matching Electron `SessionHoverDetails`.
  * Reads only already-loaded metadata — never fetches transcripts or probes Git/Hosts.

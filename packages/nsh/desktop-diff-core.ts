@@ -1,4 +1,6 @@
-import type { ChangesSource, HistoricalChange } from './chat-changes-model';
+import { relativeDiffPath, type ChangesSource, type HistoricalChange } from './chat-changes-model';
+
+export { relativeDiffPath };
 
 type DesktopTurnSource = Extract<ChangesSource, { kind: 'turn' }>;
 
@@ -51,6 +53,7 @@ export function computeDesktopTurnSourceKey(src: DesktopTurnSource | null | unde
     file.additions ?? '',
     file.deletions ?? '',
     file.isBinary ? 1 : 0,
+    file.writeFallback ? 1 : 0,
     hashText(file.patch),
     hashText(file.before),
     hashText(file.after),
@@ -62,15 +65,6 @@ export function computeDesktopTurnSourceKey(src: DesktopTurnSource | null | unde
     src.revision ?? '',
     filesSig,
   ]);
-}
-
-export function relativeDiffPath(filePath: string, directory: string): string {
-  const normFile = filePath.replace(/\\/g, '/').trim();
-  const normDir = directory.replace(/\\/g, '/').replace(/\/+$/, '');
-  if (normDir && normFile.startsWith(`${normDir}/`)) {
-    return normFile.slice(normDir.length + 1);
-  }
-  return normFile;
 }
 
 export function matchesDiffFilePath(

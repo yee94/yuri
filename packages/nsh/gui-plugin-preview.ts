@@ -1,5 +1,7 @@
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 import { validateGuiPluginNativeContext, type GuiPluginNativeContext } from './gui-plugin-native-context';
+import type { GuiChromeDecoration, GuiWireBranding } from '../ui/src/lib/gui-plugins/chrome-decorations';
+import type { Theme } from '../ui/src/types/theme';
 
 export type GuiPluginPreviewIntent = { kind?: 'file'; sessionId?: string; directory: string; path: string };
 type GuiAppsIntent = { kind: 'catalog'; inventoryOnly: boolean; directory?: string } | { kind: 'page'; key: string; directory?: string };
@@ -64,6 +66,8 @@ export type GuiPluginPreviewHost = {
   openLink(link: { href: string; base?: string; exact?: boolean }): boolean; filePanel(path: string, base?: string): { key: string; pluginId: string } | undefined;
   mountPanel(key: string, element: HTMLElement, actions?: HTMLElement): () => void; setPage?(key: string): void; mountPage?(key: string, element: HTMLElement): () => void;
   workStatus?: { subscribe(listener: () => void): () => void; getSnapshot(): readonly { key: string; pluginId: string; revision: string; generation: number; order: number }[] };
+  appearanceCatalog?: { getSnapshot(): Readonly<{ themes: Theme[]; branding?: readonly { key: string; pluginId: string; title: string; whenThemeIds?: readonly string[]; logo?: { dark: string; light: string }; wordmark?: { dark: string; light: string } }[] }> };
+  chromeDecorations?: { getSnapshot(): readonly GuiChromeDecoration[] };
   mountWorkStatus?(entry: unknown, element: HTMLElement, input: unknown): { update(next: unknown): void; dispose(): void };
   getCommandShortcuts?(): readonly {
     id: string;
@@ -497,6 +501,26 @@ export function createGuiPluginPreview(input: {
       rows.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
       return Object.freeze(rows.slice(0, 64));
     },
+    pluginThemes: (): readonly Theme[] => Object.freeze([...(input.host.appearanceCatalog?.getSnapshot().themes ?? [])]),
+    pluginBranding: (): readonly GuiWireBranding[] => {
+      const rows = input.host.appearanceCatalog?.getSnapshot().branding ?? [];
+      const out: GuiWireBranding[] = [];
+      for (const item of rows) {
+        if (!item.logo && !item.wordmark) continue;
+        out.push(
+          Object.freeze({
+            key: item.key,
+            pluginId: item.pluginId,
+            title: item.title,
+            ...(item.whenThemeIds?.length ? { whenThemeIds: Object.freeze([...item.whenThemeIds]) } : {}),
+            ...(item.logo ? { logo: Object.freeze({ dark: item.logo.dark, light: item.logo.light }) } : {}),
+            ...(item.wordmark ? { wordmark: Object.freeze({ dark: item.wordmark.dark, light: item.wordmark.light }) } : {}),
+          }),
+        );
+      }
+      return Object.freeze(out);
+    },
+    chromeDecorations: (): readonly GuiChromeDecoration[] => Object.freeze([...(input.host.chromeDecorations?.getSnapshot() ?? [])]),
     runShortcutCommand: (pluginId: string, commandId: string) =>
       intent.kind === 'page' && pagePresented && current() ? (input.host.runShortcutCommand?.(pluginId, commandId) ?? false) : false,
     selectPage: (key: string) => (intent.kind === 'page' && pagePresented && current() && !!input.networkReady && !!input.host.getSnapshot().pages?.some(p => p.key === key) ? (pageKey = key, schedule(), true) : false),

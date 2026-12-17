@@ -14,10 +14,13 @@ import { NativeConfirmDialogHost } from './confirm-dialog';
 import { NativeActionSheetHost } from './native-action-menu';
 import { ContextUsageRoute } from './context-usage-route';
 import { deepLinkSettingsPage, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget, type NavigationLink } from './deep-links';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { NativeDeviceChatPreferences } from './device-chat-preferences-root';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { BotEditor, TaskEditor } from './features';
 import { observeAndroidGlassMotion, androidGlass } from './glass-surface';
+import { updateMobileTabBarHeight } from './global-speech';
+import { NativeMobileTtsMediaPlayer } from './tts-media-player';
 import { createGuiAppsController, type GuiAppsController, type GuiAppsSource } from './gui-apps';
 import { createNativeGuiAppsSource } from './gui-apps-native';
 import { AndroidGuiPreviewSheet, GuiAppsButton, GuiAppsSheet } from './gui-apps-sheet';
@@ -38,6 +41,7 @@ import { ProjectDetail, ProjectsHome } from './projects';
 import { projectsAttention } from './projects-attention';
 import { ProjectDirectoryPage } from './projects-directory';
 import { ProjectsHomeSheet, type ProjectHomeSheetIntent } from './projects-home-sheet';
+import { prewarmRemoteProjectsCatalog, remoteCatalogCacheScope } from './projects-remote-catalog';
 import { ProjectsSearchPage } from './projects-search';
 import { onQuestionDelegateEvent } from './question-delegate';
 import { NativeRemoteDesktopPage } from './remote-desktop';
@@ -46,7 +50,7 @@ import { ResourceFilesPage, ResourcePreviewPage, SessionResourceSheet } from './
 import { ContactAttachmentPreview } from './resources';
 import { resourcePath, resourceWithin } from './resources-model';
 import { createRouteRenderer, type RouteContext, type RouteRenderers } from './route-registry';
-import { native } from './runtime';
+import { bindRemoteRequest, native } from './runtime';
 import { ScheduledHome, ScheduledRunPage, ScheduledTaskDetail } from './schedules';
 import { NativeSessionSwitcherPage } from './session-switcher';
 import { SettingsHome } from './settings';
@@ -93,6 +97,13 @@ function ConnectedHomeTabs(props: { bottomInset: number; guiApps?: GuiAppsContro
   const topInset = () => edgeToEdge() ? safeArea().top : 0;
   const pane = (tab: number, child: JSX.Element) => <If when={mounted(tab)}><View class="flex-1 flex-col" style={{ display: shown(tab) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(tab)}>{child}</View></If>;
   return <>
+    <View class="absolute inset-0" style={{ display: shown(1) ? 'none' : 'flex', pointerEvents: 'none', zIndex: 0 }} accessibilityElementsHidden={shown(1)}>
+      <DesktopChromeSlot
+        slot="window.backdrop"
+        active={() => nav.routes().length === 1 && !shown(1)}
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none' }}
+      />
+    </View>
     <If when={mounted(1)}><View class="absolute inset-0" style={{ display: shown(1) ? 'flex' : 'none', pointerEvents: 'none' }} accessibilityElementsHidden><AssistantWallpaper /></View></If>
     <View class="flex-1" style={{ paddingTop: edgeToEdge() || shown(4) ? 0 : safeArea().top, paddingLeft: safeArea().left, paddingRight: safeArea().right }}>
       <If when={mounted(0)}><View class="flex-1 flex-col" style={{ display: shown(0) ? 'flex' : 'none' }} accessibilityElementsHidden={!shown(0)}><ProjectsHomeSurface topInset={topInset()} bottomInset={props.bottomInset} active={active(0)} visible={shown(0)} guiApps={props.guiApps} /></View></If>
@@ -124,16 +135,21 @@ function Home(props: { guiApps?: GuiAppsController }) {
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
+  const tabBar = () => <NativeTabBar testID="main-tabs" nativeGlass={androidGlass()} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
+    avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
+    trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
+    items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />;
   return <NavPage title="Yuri" headerBackTitle="" class="flex-1 bg-background" headerVisible={false}>
     <If when={homeSurface().phase === 'splash'}><StartupConnectionSplash surface={splash()} onCancel={() => { welcomeError.set(null); void disconnectConnection().catch(() => {}); }} /></If>
     <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={() => nav.routes().at(-1)?.kind === 'root'} /></If>
-    <If when={homeSurface().phase === 'connected'}><HomeReveal>
-      <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
-      <NativeTabBar testID="main-tabs" nativeGlass={androidGlass()} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) tabBarHeight.set(h); }}
-        avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
-        trailing={<UsageDockBar active={nav.routes().length === 1} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
-        items={[{ title: t('mobile.tabs.projects'), icon: 'folder', glyph: 'folder' }, { title: t('mobile.tabs.assistant'), icon: 'sparkles', glyph: 'sparkling' }, { title: t('mobile.tabs.scheduled'), icon: 'calendar', glyph: 'calendar' }, { title: t('mobile.tabs.settings'), icon: 'gearshape', glyph: 'settings-3' }]} />
-    </HomeReveal></If>
+    <If when={homeSurface().phase === 'connected'}><>
+      <HomeReveal>
+        <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} />}</Each>
+        {platform.os !== 'ios' ? tabBar() : null}
+      </HomeReveal>
+      {/* Let UIKit lay out the glass at its final position outside the animated clip. */}
+      {platform.os === 'ios' ? tabBar() : null}
+    </></If>
   </NavPage>;
 }
 
@@ -178,6 +194,29 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   };
   void run(initializeRoot, { retry: initializeRoot, current: () => true });
   runtimeLifecycle();
+  // Pre-warm remote projects & summaries in parallel with local startup refresh so ProjectsHome
+  // displays remote projects alongside local projects without waiting for mount or extra RTTs.
+  effect(() => {
+    const active = lifecycle() === 'active';
+    const conn = app.connection();
+    const scope = app.runtimeScope();
+    if (!active || !conn || !scope) return;
+    untracked(() => {
+      const op = captureHostOperation();
+      if (!op.current() || !op.scope) return;
+      const scopeKey = remoteCatalogCacheScope(conn, false);
+      if (!scopeKey) return;
+      const capturedScope = op.scope;
+      void prewarmRemoteProjectsCatalog({
+        scopeKey,
+        lease: capturedScope.lease,
+        current: op.current,
+        request: op.request,
+        remoteRequest: (target, path, method, body) => bindRemoteRequest(capturedScope, target)(path, method, body),
+        storage: Storage,
+      });
+    });
+  });
 
   const notifications = createNativeNotificationRoot<Route>({
     scope: nativeNotificationScope, captureRequest: captureHostRequest, authorizationID: nativeNotificationAuthorization,
@@ -351,6 +390,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     <If when={!!guiApps}><GuiAppsSheet apps={guiApps!} /></If>
     <If when={platform.os === 'android'}><AndroidGuiPreviewSheet /></If>
     <NavStack state={nav} class="flex-1">{createRouteRenderer(nav, routes)}</NavStack>
+    <NativeMobileTtsMediaPlayer />
     <If when={!!scanConnecting()}><Overlay testID="scan-connecting-overlay" margin={0} onCancel={() => {}} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}><StartupConnectionSplash connecting surface={{ phase: 'splash', connectingLabel: scanConnecting()!.label, recovery: 'none' }} /></Overlay></If>
     <NativeClientUpdateNotice active={() => lifecycle() === 'active'} ready={() => homeSurface().phase !== 'splash'} />
     <Each of={projectChangesSource() ? [projectChangesSource()!] : []} key={s => JSON.stringify([s.remote, s.directory, s.path, s.staged])}>{v => { const source = v(); return <NativeChangesSheet source={source} open active={lifecycle() === 'active'} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onClose={() => projectChangesSource.set(null)} onOpenPreview={(path, line, directory) => { projectChangesSource.set(null); void run(async () => openAppResourceFile(path, directory ?? source.directory, line, source.remote)); }} />; }}</Each>

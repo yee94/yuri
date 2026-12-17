@@ -1,4 +1,4 @@
-import { computed, effect, List, Text, untracked, View, windowSize, type JSX } from 'nsh';
+import { cleanup, computed, effect, List, Text, untracked, View, windowSize, type JSX } from 'nsh';
 import { Button, Popover } from 'nsh/base';
 import { NativeChangesSheet } from './chat-changes';
 import type { ChangesGenerationContext } from './chat-changes-generation';
@@ -7,19 +7,21 @@ import type { ChangesSource } from './chat-changes-model';
 import { workspaceChangesDirectories } from './chat-changes-owner';
 import { createNativeChatStatusPopovers, NativeTaskList, NativeTaskProgress } from './chat-tasks';
 import { summarizeTasks, type NativeTask } from './chat-tasks-model';
-import { createDesktopComposerChanges } from './desktop-composer-status-model';
+import { createDesktopComposerChanges, type DesktopWorkspaceGitStatus } from './desktop-composer-status-model';
 import { bindDesktopEscapeBlocker } from './desktop-abort-escape';
 import { DESKTOP_BTN_TRANSITION, DESKTOP_SOLID_ACTIVE_STYLE, desktopFloatingPillHoverStyle } from './desktop-motion';
 import { useDesktopWindowState, useDesktopWindowActions } from './desktop-state';
-import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
+import { DESKTOP_GLASS_POPOVER_FADE_CLASS, DESKTOP_GLASS_POPOVER_TRANSITION, desktopColorWithAlpha, desktopGlassDividerColor, desktopGlassHoverFill, desktopGlassPillStyle, desktopGlassPopoverStyle, desktopPalette } from './desktop-theme';
 import { NativeFileTypeIcon } from './file-type-icon';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createStore } from './kit';
+import { createKeySet, createStore } from './kit';
 import type { ChatTarget } from './model';
 import { epoch } from './state';
 import { NativeShimmerText } from './text-motion';
 
+const REPO_HEADER_HEIGHT = 26;
+const REPO_GROUP_GAP = 4;
 const FILE_ROW_HEIGHT = 28;
 const FILE_LIST_MAX_HEIGHT = 320;
 const STATUS_ROW_PADDING_HORIZONTAL = 8;
@@ -40,6 +42,11 @@ type Props = {
   generationContext?: ChangesGenerationContext;
   diffLayoutPreference?: NativeDiffLayoutPreference | null;
   onOpenPreview?: (path: string, line?: number, directory?: string) => void;
+  /** Optional sink publishing this scope's live multi-repo Git summary for sibling views (e.g. DesktopWorkStatusPanel). */
+  onWorkspaceGitStatus?: (
+    source: { read: () => DesktopWorkspaceGitStatus } | null,
+    previous?: { read: () => DesktopWorkspaceGitStatus },
+  ) => void;
 };
 
 /** Desktop counterpart of Web `StatusRow`: pending changes on the left, tasks on the right. */
@@ -134,13 +141,48 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
     writeRevision: () => desktopState.gitStatusRevision(),
     revalidateRevision: () => desktopState.gitRevalidateRevision(),
   });
+  if (props.onWorkspaceGitStatus) {
+    const publish = props.onWorkspaceGitStatus;
+    const handle = { read: changes.workStatusGit };
+    publish(handle);
+    cleanup(() => { publish(null, handle); });
+  }
   const tasks = computed(() => summarizeTasks(props.todos, props.liveWorking));
   const activeTask = () => tasks().visible[tasks().activeIndex]?.content ?? '';
+  const collapsedRepos = createKeySet<string>();
   const fileCount = () => {
     const count = changes.summary().count;
     return t(count === 1 ? 'chat.pendingChanges.fileCountSingle' : 'chat.pendingChanges.fileCountPlural', { count });
   };
-  const fileKeys = computed(() => changes.files().map(file => file.key));
+  type ComposerChangesListRow =
+    | { kind: 'repo'; key: string; first: boolean; group: ReturnType<typeof changes.groups>[number] }
+    | { kind: 'file'; key: string; grouped: boolean; file: ReturnType<typeof changes.files>[number] };
+  const listRows = computed((): ComposerChangesListRow[] => {
+    if (!changes.labels) {
+      return changes.files().map(file => ({ kind: 'file', key: file.key, grouped: false, file }));
+    }
+    const rows: ComposerChangesListRow[] = [];
+    const groups = changes.groups();
+    for (let index = 0; index < groups.length; index++) {
+      const group = groups[index]!;
+      rows.push({ kind: 'repo', key: `repo:${group.directory}`, first: index === 0, group });
+      if (!collapsedRepos.has(group.directory)) {
+        for (const file of group.files) {
+          rows.push({ kind: 'file', key: file.key, grouped: true, file });
+        }
+      }
+    }
+    return rows;
+  });
+  const listRowKeys = computed(() => listRows().map(row => row.key));
+  const listRowsByKey = computed(() => new Map(listRows().map(row => [row.key, row])));
+  const listHeight = computed(() => {
+    let total = 0;
+    for (const row of listRows()) {
+      total += row.kind === 'repo' ? REPO_HEADER_HEIGHT + (row.first ? 0 : REPO_GROUP_GAP) : FILE_ROW_HEIGHT;
+    }
+    return Math.min(FILE_LIST_MAX_HEIGHT, total);
+  });
   const filesByKey = computed(() => new Map(changes.files().map(file => [file.key, file])));
   const maximumTasksHeight = computed(() => Math.min(352, windowSize().height * 0.5));
 
@@ -260,25 +302,91 @@ function DesktopComposerStatusScope(context: { options: Props; directory: string
                   </If>
                   <List
                     testID="desktop-composer-changes-list"
-                    each={fileKeys()}
+                    each={listRowKeys()}
                     keyExtractor={key => key}
-                    style={{ height: Math.min(FILE_LIST_MAX_HEIGHT, fileKeys().length * FILE_ROW_HEIGHT) }}
+                    style={{ height: listHeight() }}
                   >
                     {key => {
-                      const file = () => filesByKey().get(key());
+                      const row = () => listRowsByKey().get(key());
+                      const repoRow = () => { const current = row(); return current?.kind === 'repo' ? current : null; };
+                      const fileRow = () => { const current = row(); return current?.kind === 'file' ? current : null; };
                       return (
-                        <Button
-                          testID={`desktop-composer-change-${file()?.displayPath ?? ''}`}
-                          style={{ height: FILE_ROW_HEIGHT, width: '100%', paddingHorizontal: 8, borderRadius: 6, flexDirection: 'row', alignItems: 'center', gap: 8, ...DESKTOP_BTN_TRANSITION }}
-                          hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-                          onPress={() => openFile(key())}
-                        >
-                          <NativeFileTypeIcon path={file()?.path ?? ''} size={14} />
-                          <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>
-                            {file()?.displayPath ?? ''}
-                          </Text>
-                          <ChangeStats insertions={file()?.insertions ?? 0} deletions={file()?.deletions ?? 0} />
-                        </Button>
+                        <View>
+                          <If when={!!repoRow()}>
+                            <View style={{ marginTop: repoRow()?.first ? 0 : REPO_GROUP_GAP }}>
+                              <Button
+                                testID={`desktop-composer-repo-header-${repoRow()?.group.directory ?? ''}`}
+                                accessibilityLabel={t(
+                                  collapsedRepos.has(repoRow()?.group.directory ?? '')
+                                    ? 'gitView.changes.expandDirectoryAria'
+                                    : 'gitView.changes.collapseDirectoryAria',
+                                  { path: repoRow()?.group.label ?? '' },
+                                )}
+                                accessibilityState={{ expanded: !collapsedRepos.has(repoRow()?.group.directory ?? '') }}
+                                style={{
+                                  height: REPO_HEADER_HEIGHT,
+                                  width: '100%',
+                                  paddingHorizontal: 6,
+                                  borderRadius: 6,
+                                  flexDirection: 'row',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  backgroundColor: desktopColorWithAlpha(p().foreground, p().dark ? 0.045 : 0.03),
+                                  ...DESKTOP_BTN_TRANSITION,
+                                }}
+                                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                                onPress={() => {
+                                  const dir = repoRow()?.group.directory;
+                                  if (dir) collapsedRepos.toggle(dir);
+                                }}
+                              >
+                                <Icon
+                                  name={collapsedRepos.has(repoRow()?.group.directory ?? '') ? 'arrow-right-s' : 'arrow-down-s'}
+                                  size={12}
+                                  color={p().mutedForeground}
+                                />
+                                <Icon name="git-repository" size={12} color={p().mutedForeground} />
+                                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 11.5, fontWeight: '600', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                                  {repoRow()?.group.label ?? ''}
+                                </Text>
+                                <If when={!!repoRow()?.group.branch}>
+                                  <Text style={{ flexShrink: 2, minWidth: 0, fontSize: 11, color: desktopColorWithAlpha(p().mutedForeground, 0.8), numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                                    {repoRow()?.group.branch ?? ''}
+                                  </Text>
+                                </If>
+                                <View style={{ flex: 1, minWidth: 4 }} />
+                                <Text style={{ flexShrink: 0, fontSize: 11, fontFamily: 'monospace', color: p().mutedForeground, fontVariant: ['tabular-nums'] }}>
+                                  {repoRow()?.group.count ?? 0}
+                                </Text>
+                                <ChangeStats insertions={repoRow()?.group.insertions ?? 0} deletions={repoRow()?.group.deletions ?? 0} />
+                              </Button>
+                            </View>
+                          </If>
+                          <If when={!!fileRow()}>
+                            <Button
+                              testID={`desktop-composer-change-${fileRow()?.file.displayPath ?? ''}`}
+                              style={{
+                                height: FILE_ROW_HEIGHT,
+                                width: '100%',
+                                paddingLeft: fileRow()?.grouped ? 18 : 8,
+                                paddingRight: 8,
+                                borderRadius: 6,
+                                flexDirection: 'row',
+                                alignItems: 'center',
+                                gap: 8,
+                                ...DESKTOP_BTN_TRANSITION,
+                              }}
+                              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                              onPress={() => openFile(key())}
+                            >
+                              <NativeFileTypeIcon path={fileRow()?.file.path ?? ''} size={14} />
+                              <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>
+                                {fileRow()?.grouped ? (fileRow()?.file.path ?? '') : (fileRow()?.file.displayPath ?? '')}
+                              </Text>
+                              <ChangeStats insertions={fileRow()?.file.insertions ?? 0} deletions={fileRow()?.file.deletions ?? 0} />
+                            </Button>
+                          </If>
+                        </View>
                       );
                     }}
                   </List>

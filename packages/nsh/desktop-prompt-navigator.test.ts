@@ -232,7 +232,7 @@ describe('desktop-prompt-navigator-core', () => {
     expect(entry.rawText).toBe('@Session 自动滚动 看看这个还是');
     expect(entry.plainPreview).toBe('看看这个还是');
     expect(nativeMessageReferenceContext(entry.sourceParts, entry.rawText).sessionMentions).toEqual([
-      { sessionId: 'ses_scroll', sessionLabel: 'Session 自动滚动' },
+      { sessionId: 'ses_scroll', sessionLabel: 'Session 自动滚动', directory: '/repo' },
     ]);
   });
 });

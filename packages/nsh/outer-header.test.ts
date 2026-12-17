@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test } from 'vitest';
 import { mobileTabHeaderMotion, mobileTabHeaderProgress } from '../ui/src/mobile/mobileTabHeaderGeometry';
 import { HEADER_FADE_LENGTH, headerFadeGradient, headerFadeMask, outerHeaderContentTop, outerHeaderHeight } from './outer-header-core';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
 
 describe('outer header collapse', () => {
   test('progress is clamped, including rubber-band overscroll and bad input', () => {
@@ -40,6 +45,27 @@ describe('outer header collapse', () => {
 
   test('the Android edge-to-edge fade can shield the status icons before fading the header', () => {
     expect(headerFadeGradient('#101010', 120, 30, true)).toBe('linear-gradient(to bottom, #101010 0%, #101010 25.00%, #101010d9 60.00%, #10101000 100%)');
+  });
+
+  test('iOS 26 outer headers align with session soft scroll-edge blur across all top-level tabs', () => {
+    const outerHeaderSource = readFileSync(path.join(root, 'outer-header.tsx'), 'utf8');
+    const swiftEdgeSource = readFileSync(path.join(root, 'ios/OuterHeaderEdge.swift'), 'utf8');
+    const mainSwiftSource = readFileSync(path.join(root, 'ios/main.swift'), 'utf8');
+
+    expect(outerHeaderSource).toContain("'yuri.outer.headerEdge'");
+    expect(outerHeaderSource).toContain('host.params.outerHeaderEdge === true');
+    expect(outerHeaderSource).toContain('<NativeOuterHeaderEdge');
+    expect(swiftEdgeSource).toContain('surface.register(component: "yuri.outer.headerEdge")');
+    expect(swiftEdgeSource).toContain('surface.params["outerHeaderEdge"] = true');
+    expect(swiftEdgeSource).toContain('UIScrollEdgeElementContainerInteraction');
+    expect(swiftEdgeSource).toContain('effect.style = .soft');
+    expect(mainSwiftSource).toContain('NativeOuterHeaderEdge.install(on: surface)');
+
+    expect(readFileSync(path.join(root, 'projects.tsx'), 'utf8')).toContain('scrollTargets="projects-home-scroll"');
+    expect(readFileSync(path.join(root, 'assistants.tsx'), 'utf8')).toContain('scrollTargets="assistant-catalog"');
+    expect(readFileSync(path.join(root, 'schedules.tsx'), 'utf8')).toContain("scrollTargets={ui.view() === 'tasks' ? 'scheduled-tasks' : 'scheduled-history'}");
+    expect(readFileSync(path.join(root, 'settings.tsx'), 'utf8')).toContain('scrollTargets="settings-home-scroll"');
+    expect(readFileSync(path.join(root, 'usage-insights.tsx'), 'utf8')).toContain("scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'}");
   });
 
 });

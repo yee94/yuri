@@ -304,8 +304,10 @@ describe('enterprise channels', () => {
   it('connects every provider over HTTP and never returns the secret', async () => {
     const { call, createAssistant } = await boot();
     const id = await createAssistant();
-    for (const provider of ['wecom', 'lark', 'dingtalk']) {
-      const saved = await call('PUT', `/api/yuri/assistants/${id}/channels/${provider}`, {
+    for (const provider of ['wecom', 'feishu', 'dingtalk']) {
+      const base = `/api/yuri/assistants/${id}/channels/${provider}`;
+      expect((await call('GET', base)).body).toMatchObject({ provider, status: 'disconnected', configured: false, hasSecret: false });
+      const saved = await call('PUT', base, {
         ...account,
         clientID: `client-${provider}`,
       });
@@ -313,9 +315,53 @@ describe('enterprise channels', () => {
       expect(saved.body.status).toBe('connected');
       expect(saved.headers.get('cache-control')).toBe('no-store');
       expect(JSON.stringify(saved.body)).not.toContain('top-secret');
+      expect((await call('POST', `${base}/connect`)).body).toMatchObject({ provider, status: 'connected', configured: true });
+      expect((await call('POST', `${base}/retry`)).body.status).toBe('connected');
+      expect((await call('DELETE', base)).body).toMatchObject({ provider, status: 'disconnected', configured: false });
     }
+    await call('PUT', `/api/yuri/assistants/${id}/channels/wecom`, account);
     const paused = await call('POST', `/api/yuri/assistants/${id}/channels/wecom/disconnect`);
     expect(paused.body).toMatchObject({ status: 'disconnected', configured: true, hasSecret: true });
+  });
+
+  it('discovers a private sender through short HTTP requests and cancels a second attempt', async () => {
+    const { call, createAssistant, channel, replies } = await boot();
+    const id = await createAssistant();
+    const base = `/api/yuri/assistants/${id}/channels/feishu/discovery`;
+    const started = await call('POST', base, account);
+    expect(started.status).toBe(200);
+    const attempt = `${base}/${started.body.id}`;
+    expect((await call('GET', attempt)).body).toEqual({ status: 'waiting' });
+    await vi.waitFor(() => expect(channel.inbound.has('lark')).toBe(true));
+    const competingID = await createAssistant();
+    expect((await call('PUT', `/api/yuri/assistants/${competingID}/channels/feishu`, account)).body.code).toBe('account_in_use');
+    await channel.inbound.get('lark')!({ ...message('group', 'owner'), raw: { chatType: 'group' } });
+    expect((await call('GET', attempt)).body).toEqual({ status: 'waiting' });
+    await channel.inbound.get('lark')!(message('direct', 'owner'));
+    await vi.waitFor(async () => expect((await call('GET', attempt)).body).toEqual({ status: 'found', ownerID: 'owner' }));
+    expect(replies).toEqual([]);
+
+    const next = `${base}/${(await call('POST', base, account)).body.id}`;
+    expect((await call('DELETE', attempt)).status).toBe(200);
+    expect((await call('GET', next)).body).toEqual({ status: 'waiting' });
+    expect((await call('DELETE', next)).status).toBe(200);
+    expect((await call('GET', next)).status).toBe(404);
+    expect((await call('PUT', base.slice(0, -'/discovery'.length), account)).body.status).toBe('connected');
+  });
+
+  it('moves an enterprise binding only from the confirmed source revision', async () => {
+    const { call, createAssistant } = await boot();
+    const sourceAssistantID = await createAssistant(), destinationID = await createAssistant();
+    const source = `/api/yuri/assistants/${sourceAssistantID}/channels/feishu`;
+    const destination = `/api/yuri/assistants/${destinationID}/channels/feishu`;
+    await call('PUT', source, account);
+    const { revision } = (await call('GET', destination)).body.transferSources[0];
+    expect((await call('POST', `${destination}/transfer`, { sourceAssistantID, revision: 'stale' })).body.code).toBe('binding_changed');
+    expect((await call('GET', source)).body.status).toBe('connected');
+    const moved = await call('POST', `${destination}/transfer`, { sourceAssistantID, revision });
+    expect(moved.body).toMatchObject({ status: 'connected', hasSecret: true, clientID: account.clientID, ownerID: account.ownerID });
+    expect(JSON.stringify(moved.body)).not.toContain(account.clientSecret);
+    expect((await call('GET', source)).body.configured).toBe(false);
   });
 
   it('runs only the bound sender and deduplicates by deliveryId', async () => {
@@ -465,6 +511,7 @@ describe('personal WeChat dev-mode invariant', () => {
       ['POST', `${base}/verify`],
       ['POST', `${base}/retry`],
       ['POST', `${base}/transfer`],
+      ['DELETE', `${base}/login`],
       ['DELETE', base],
     ]) {
       const response = await call(method!, url!, method === 'DELETE' ? undefined : {});
@@ -494,13 +541,32 @@ describe('personal WeChat dev-mode invariant', () => {
     db.close();
   });
 
-  it('disconnects in production', async () => {
+  it('moves and disconnects a WeChat binding in production', async () => {
     const { call, createAssistant } = await boot();
     const id = await createAssistant();
     const base = `/api/yuri/assistants/${id}/weixin`;
     await call('POST', base, {});
     await vi.waitFor(async () => expect((await call('GET', base)).body.status).toBe('connected'));
-    expect((await call('DELETE', base)).body.status).toBe('disconnected');
+    const target = `/api/yuri/assistants/${await createAssistant()}/weixin`;
+    const { assistantID, revision } = (await call('GET', target)).body.transferSources[0];
+    expect((await call('POST', `${target}/transfer`, { sourceAssistantID: assistantID, revision })).body.status).toBe('connected');
+    expect((await call('GET', base)).body.status).toBe('disconnected');
+    expect((await call('DELETE', target)).body.status).toBe('disconnected');
+  });
+
+  it('cancels a WeChat QR renewal without deleting its existing binding', async () => {
+    const { call, createAssistant, weixin } = await boot();
+    const id = await createAssistant();
+    const base = `/api/yuri/assistants/${id}/weixin`;
+    await call('POST', `${base}/login`, {});
+    await vi.waitFor(async () => expect((await call('GET', base)).body.status).toBe('connected'));
+    weixin.api.getQRStatus = async (_origin, _qrcode, _code, signal) => {
+      if (!signal.aborted) await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      return { status: 'wait' };
+    };
+    expect((await call('POST', `${base}/login`, {})).body).toMatchObject({ status: 'waiting', qrCode: 'image-content' });
+    expect((await call('DELETE', `${base}/login`)).body.status).toBe('connected');
+    expect((await call('GET', base)).body.status).toBe('connected');
   });
 });
 

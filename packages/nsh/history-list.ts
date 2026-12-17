@@ -3,7 +3,7 @@ import type { NativeBodyRow } from './transcript-body-model';
 
 /** The List tracks order; each mounted cell tracks only its own row payload. */
 export function createNativeHistoryList(rows: Accessor<readonly NativeBodyRow[]>) {
-  const keys = computed<string[]>(prev => { const next = rows(); return prev?.length === next.length && next.every((r, i) => r.key === prev[i]) ? prev : next.map(r => r.key); });
+  const keys = computed((prev: string[] | undefined): string[] => { const next = rows(); return prev?.length === next.length && next.every((r, i) => r.key === prev[i]) ? prev : next.map(r => r.key); });
   const indexes = computed(() => new Map(keys().map((k, i) => [k, i]))), listeners = new Map<string, Set<Signal<NativeBodyRow | undefined>>>();
   const read = (key: string) => { const i = indexes().get(key); return i === undefined ? undefined : rows()[i]; };
   let previousRows: readonly NativeBodyRow[] = [], previousKeys: string[] | undefined;

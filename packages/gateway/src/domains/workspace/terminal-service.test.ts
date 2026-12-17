@@ -222,6 +222,119 @@ describe('terminal-service (unit)', () => {
     mock.spawned[0]!.emitExit(0, null);
     expect(sent.at(-1)).toMatchObject({ t: 'x', v: 2, s: sessionId, exitCode: 0 });
   });
+
+  it('resolves terminal file candidates against live process cwd, osc7 fallback, and private-path guard', async () => {
+    const root = makeTempDir('yuri-term-resolve-');
+    const dataDir = makeTempDir('yuri-term-data-');
+    cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    cleanups.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+    const subDir = path.join(root, 'packages', 'nsh');
+    fs.mkdirSync(subDir, { recursive: true });
+    const targetFile = path.join(subDir, 'desktop-chat.tsx');
+    const spacedFile = path.join(subDir, 'My Notes.md');
+    fs.writeFileSync(targetFile, 'export const ok = true;\n');
+    fs.writeFileSync(spacedFile, '# hello\n');
+    const privateSecret = path.join(dataDir, 'settings.json');
+    fs.writeFileSync(privateSecret, '{"token":"secret"}\n');
+
+    let liveCwd: string | null = subDir;
+    const config = buildGatewayConfig({ dataDir, opencodeWorkspaceDir: root });
+    const mock = createMockSpawner();
+    const svc = createTerminalService({
+      config,
+      spawner: mock.spawner,
+      resolveProcessCwd: async () => liveCwd,
+    });
+    cleanups.push(() => svc.close());
+
+    const router = new GatewayRouter();
+    svc.register(router);
+
+    const call = (reqPath: string, init?: RequestInit) =>
+      Effect.runPromise(router.handle(new Request(`http://127.0.0.1${reqPath}`, init)));
+
+    const createRes = await call('/api/terminal/create', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: root, cols: 80, rows: 24 }),
+    });
+    const { sessionId } = (await createRes.json()) as { sessionId: string };
+
+    // 1. Live process cwd beats initial session cwd (user ran `cd packages/nsh && ls`)
+    const hitRes = await call('/api/terminal/resolve-path', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        cwd: root,
+        workspaceDirectory: root,
+        candidates: [
+          { raw: 'nonexistent.ts', index: 0 },
+          { raw: 'desktop-chat.tsx', line: 42, column: 7, index: 1 },
+        ],
+      }),
+    });
+    expect(hitRes.status).toBe(200);
+    const hit = (await hitRes.json()) as Record<string, unknown>;
+    expect(hit).toEqual({
+      found: true,
+      cwd: subDir,
+      path: targetFile,
+      relativePath: 'packages/nsh/desktop-chat.tsx',
+      kind: 'file',
+      candidateIndex: 1,
+      line: 42,
+      column: 7,
+    });
+
+    // 2. Handles filenames with spaces when passed as a candidate
+    const spacedRes = await call('/api/terminal/resolve-path', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        workspaceDirectory: root,
+        candidates: [{ raw: 'My Notes.md', index: 0 }],
+      }),
+    });
+    const spaced = (await spacedRes.json()) as Record<string, unknown>;
+    expect(spaced.found).toBe(true);
+    expect(spaced.relativePath).toBe('packages/nsh/My Notes.md');
+
+    // 3. Rejects '.'/'..' and host-private settings file
+    const deniedRes = await call('/api/terminal/resolve-path', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        sessionId,
+        workspaceDirectory: root,
+        candidates: [
+          { raw: '.', index: 0 },
+          { raw: '..', index: 1 },
+          { raw: privateSecret, index: 2 },
+        ],
+      }),
+    });
+    const denied = (await deniedRes.json()) as Record<string, unknown>;
+    expect(denied.found).toBe(false);
+
+    // 4. Falls back to osc7Cwd when sessionId is absent (read-only shell log tab)
+    liveCwd = null;
+    const oscRes = await call('/api/terminal/resolve-path', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        osc7Cwd: subDir,
+        cwd: root,
+        workspaceDirectory: root,
+        candidates: [{ raw: 'desktop-chat.tsx', index: 0 }],
+      }),
+    });
+    const osc = (await oscRes.json()) as Record<string, unknown>;
+    expect(osc.found).toBe(true);
+    expect(osc.relativePath).toBe('packages/nsh/desktop-chat.tsx');
+  });
 });
 
 const isBunPosix =

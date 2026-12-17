@@ -3,8 +3,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  canTriggerDesktopSidebarEnterRename,
   collectDesktopSidebarNavigableSessions,
   isRowFullyVisibleInViewport,
+  type DesktopSidebarEnterRenameGuardInput,
   resolveDesktopAdjacentSession,
   resolveDesktopSidebarFocusPlan,
   resolveDesktopSidebarSessionReorderTarget,
@@ -866,5 +868,100 @@ describe('resolveDesktopSidebarSessionReorderTarget', () => {
         delta: -1,
       }),
     ).toBeNull();
+  });
+});
+
+describe('canTriggerDesktopSidebarEnterRename', () => {
+  const baseInput = (): DesktopSidebarEnterRenameGuardInput => ({
+    target: { entityKey: 'local:ses-1', rowKey: 'ses:ses-1', view: 'projects' },
+    alive: true,
+    windowFocused: true,
+    lifecycleActive: true,
+    windowAcceptsKeys: true,
+    sidebarOpen: true,
+    sidebarView: 'projects',
+    activeMainTab: 'chat',
+    newSessionDraftOpen: false,
+    activeChatEntityKey: 'local:ses-1',
+    renamingSessionId: null,
+    sidebarSearchOpen: false,
+    dragging: false,
+    newFolderOpen: false,
+    hasOpenModal: false,
+    sessionSwitcherOpen: false,
+    servicesMenuOpen: false,
+    workStatusOverlayOpen: false,
+    promptNavigatorPanelOpen: false,
+    setupTourOpen: false,
+    leaderPending: false,
+    shortcutCaptureActive: false,
+    hasNativeConfirmation: false,
+    hasEscapeBlocker: false,
+    terminalFocused: false,
+    sessionVisible: true,
+  });
+
+  it('allows Enter rename for a freshly single-clicked local or remote session in both projects and tasks views', () => {
+    expect(canTriggerDesktopSidebarEnterRename(baseInput())).toBe(true);
+    expect(
+      canTriggerDesktopSidebarEnterRename({
+        ...baseInput(),
+        target: { entityKey: 'local:ses-1', rowKey: 'task:ses-1', view: 'tasks' },
+        sidebarView: 'tasks',
+      }),
+    ).toBe(true);
+    expect(
+      canTriggerDesktopSidebarEnterRename({
+        ...baseInput(),
+        target: { entityKey: 'remote:hub-1:host-1:/srv/repo:ses-r1', rowKey: 'task:hub-1:host-1:/srv/repo:ses-r1', view: 'tasks' },
+        sidebarView: 'tasks',
+        activeChatEntityKey: 'remote:hub-1:host-1:/srv/repo:ses-r1',
+      }),
+    ).toBe(true);
+    expect(
+      canTriggerDesktopSidebarEnterRename({
+        ...baseInput(),
+        target: { entityKey: 'remote:hub-1:host-1:/srv/repo:ses-r1', rowKey: 'pin:hub-1:host-1:/srv/repo:ses-r1', view: 'projects' },
+        sidebarView: 'projects',
+        activeChatEntityKey: 'remote:hub-1:host-1:/srv/repo:ses-r1',
+      }),
+    ).toBe(true);
+  });
+
+  it('blocks Enter rename across window, view, focus, modal, search, drag, terminal, and session mismatch boundaries', () => {
+    const cases: Array<Partial<DesktopSidebarEnterRenameGuardInput>> = [
+      { target: null },
+      { alive: false },
+      { windowFocused: false },
+      { lifecycleActive: false },
+      { windowAcceptsKeys: false },
+      { sidebarOpen: false },
+      { sidebarView: 'tasks' },
+      { activeMainTab: 'assistant' },
+      { newSessionDraftOpen: true },
+      { activeChatEntityKey: null },
+      { activeChatEntityKey: 'local:ses-2' },
+      { activeChatEntityKey: 'remote:hub-1:host-1:/srv/repo:ses-1' },
+      { renamingSessionId: 'local:ses-1' },
+      { sidebarSearchOpen: true },
+      { dragging: true },
+      { newFolderOpen: true },
+      { hasOpenModal: true },
+      { sessionSwitcherOpen: true },
+      { servicesMenuOpen: true },
+      { workStatusOverlayOpen: true },
+      { promptNavigatorPanelOpen: true },
+      { setupTourOpen: true },
+      { leaderPending: true },
+      { shortcutCaptureActive: true },
+      { hasNativeConfirmation: true },
+      { hasEscapeBlocker: true },
+      { terminalFocused: true },
+      { sessionVisible: false },
+    ];
+
+    for (const override of cases) {
+      expect(canTriggerDesktopSidebarEnterRename({ ...baseInput(), ...override })).toBe(false);
+    }
   });
 });

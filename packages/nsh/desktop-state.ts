@@ -6,6 +6,14 @@ import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { guiPreferencesKey } from '../ui/src/lib/gui-plugins/preferences';
 import { nativeGuiRuntimeKey } from './gui-plugin-native-context';
 import {
+  readGuiBranding,
+  readGuiChromeDecorations,
+  type GuiChromeDecoration,
+  type GuiWireBranding,
+} from '../ui/src/lib/gui-plugins/chrome-decorations';
+import { isValidTheme } from '../ui/src/contexts/theme-validation';
+import type { Theme } from '../ui/src/types/theme';
+import {
   readGuiAppCatalog,
   readGuiPluginCommandShortcuts,
   readGuiPreviewActions,
@@ -601,6 +609,7 @@ function createDefaultDesktopStateFields(inherited?: PersistedDesktopLayout) {
     // Session actions feedback
     renamingSessionId: null as string | null,
     renameDraft: '',
+    sidebarEnterRenameTarget: null as { entityKey: string; rowKey: string | null; view: DesktopSidebarView } | null,
     toast: null as DesktopToastMessage | null,
     sessionSyncRevision: {} as Record<string, number>,
     pendingFocusMessage: null as { sessionId: string; directory: string; messageID: string; nonce: number } | null,
@@ -1186,6 +1195,7 @@ function createWindowActions(win: DesktopWindowState) {
     isDesktopLayoutHydrating: win.isLayoutHydrating,
     schedulePersistDesktopLayout: win.schedulePersistLayout,
     consumeDesktopFirstSendHandoff: bind(consumeDesktopFirstSendHandoff),
+    desktopArmSidebarEnterRename: bind(desktopArmSidebarEnterRename),
     desktopBumpGitStatus: bind(desktopBumpGitStatus),
     desktopBumpRemoteCatalogSync: bind(desktopBumpRemoteCatalogSync),
     desktopBumpSessionSync: bind(desktopBumpSessionSync),
@@ -1194,6 +1204,7 @@ function createWindowActions(win: DesktopWindowState) {
     desktopClearNavPreviewChat: bind(desktopClearNavPreviewChat),
     desktopClearPendingComposerFocus: bind(desktopClearPendingComposerFocus),
     desktopClearPendingFocusMessage: bind(desktopClearPendingFocusMessage),
+    desktopClearSidebarEnterRename: bind(desktopClearSidebarEnterRename),
     desktopCloseActiveContextPanelTab: bind(desktopCloseActiveContextPanelTab),
     desktopCloseContextTab: bind(desktopCloseContextTab),
     desktopCurrentDirectory: bind(desktopCurrentDirectory),
@@ -1724,6 +1735,23 @@ export function desktopClearNavPreviewChat() {
   }
 }
 
+export function desktopArmSidebarEnterRename(
+  entityKey: string,
+  rowKey: string | null,
+  view: DesktopSidebarView,
+) {
+  const win = resolveDesktopWindowState();
+  win.setState('sidebarEnterRenameTarget', { entityKey, rowKey, view });
+}
+
+export function desktopClearSidebarEnterRename(windowId?: string) {
+  const win = windowId ? getDesktopWindowState(windowId) : resolveDesktopWindowState();
+  if (!win) return;
+  if (untracked(win.state.sidebarEnterRenameTarget) !== null) {
+    win.setState('sidebarEnterRenameTarget', null);
+  }
+}
+
 export function desktopOpenSession(
   session: Session | ChatTarget,
   options?: { messageID?: string; focusComposer?: boolean; firstSend?: DesktopFirstSendHandoff },
@@ -1743,6 +1771,7 @@ export function desktopOpenSession(
     activeChat: target,
     navPreviewChat: null,
     draftSourceSessionId: null,
+    sidebarEnterRenameTarget: null,
     sidebarFocusRevision: ++sidebarFocusSeq,
     sidebarFocusProjectId: null,
     ...(target.kind === 'session' && !target.remote && target.directory ? { lastSessionDirectory: target.directory } : {}),
@@ -1802,6 +1831,7 @@ export function desktopOpenNewSession(
     },
     sessionSwitcherOpen: false,
     commandPaletteOpen: false,
+    sidebarEnterRenameTarget: null,
     sidebarFocusProjectId: null,
     ...(initialPrompt !== undefined ? { draftInitialPrompt: initialPrompt } : {}),
   };
@@ -1880,6 +1910,7 @@ export function desktopOpenMainTab(tab: DesktopMainTab) {
   setDesktopState({
     activeMainTab: tab,
     navPreviewChat: null,
+    sidebarEnterRenameTarget: null,
     commandPaletteOpen: false,
     sessionSwitcherOpen: false,
   });
@@ -1890,6 +1921,7 @@ export function desktopOpenPluginPage(pageKey: string) {
     activePluginPageKey: pageKey,
     activeMainTab: 'plugin',
     navPreviewChat: null,
+    sidebarEnterRenameTarget: null,
     commandPaletteOpen: false,
     sessionSwitcherOpen: false,
   });
@@ -1918,6 +1950,7 @@ export function desktopBumpGitStatus() {
         part === 'desktop-git-status' ||
         part === 'desktop-work-status' ||
         part === 'desktop-work-status-dir' ||
+        part === 'desktop-work-status-worktree' ||
         part === 'changes',
     ),
   );
@@ -2095,6 +2128,7 @@ export function desktopOpenFileAtLocation(options: {
   line?: number;
   column?: number;
   title?: string;
+  remote?: RemoteRuntimeTarget;
   from?: DesktopCodeNavEntry;
 }) {
   if (!options.path) return;
@@ -2119,6 +2153,7 @@ export function desktopOpenFileAtLocation(options: {
     title: options.title || fileBaseTitle(options.path) || options.path,
     directory: options.directory,
     path: options.path,
+    ...(options.remote ? { remote: options.remote } : {}),
     ...(line !== undefined ? { targetLine: line, targetColumn: column, navigationKey: ++fileNavigationSeq } : {}),
   });
 }
@@ -2146,6 +2181,7 @@ export function desktopNavigateCodeBack(current?: DesktopCodeNavEntry): boolean 
     path: prev.path,
     line: prev.line,
     column: prev.column,
+    ...(prev.remote ? { remote: prev.remote } : {}),
   });
   return true;
 }
@@ -2165,6 +2201,7 @@ export function desktopNavigateCodeForward(current?: DesktopCodeNavEntry): boole
     path: next.path,
     line: next.line,
     column: next.column,
+    ...(next.remote ? { remote: next.remote } : {}),
   });
   return true;
 }
@@ -2363,6 +2400,49 @@ export function subscribeDesktopShellLogRequests(
     if (!current) return;
     current.delete(listener);
     if (current.size === 0) desktopShellLogListeners.delete(windowId);
+  };
+}
+
+export type DesktopComposerPathInsert = Readonly<{
+  path: string;
+  directory?: boolean;
+}>;
+
+type DesktopComposerPathInsertListener = (entry: DesktopComposerPathInsert) => boolean;
+const desktopComposerPathInsertListeners = new Map<string, Set<DesktopComposerPathInsertListener>>();
+
+export function desktopInsertComposerPath(
+  entry: DesktopComposerPathInsert,
+  windowId?: string,
+): boolean {
+  const targetWindowId = windowId?.trim() || resolveDesktopWindowState().windowId;
+  const listeners = desktopComposerPathInsertListeners.get(targetWindowId);
+  if (!listeners || listeners.size === 0) return false;
+  for (const listener of [...listeners]) {
+    try {
+      if (listener(entry)) return true;
+    } catch {
+      // Isolate subscriber errors.
+    }
+  }
+  return false;
+}
+
+export function subscribeDesktopComposerPathInserts(
+  windowId: string,
+  listener: DesktopComposerPathInsertListener,
+): () => void {
+  let set = desktopComposerPathInsertListeners.get(windowId);
+  if (!set) {
+    set = new Set();
+    desktopComposerPathInsertListeners.set(windowId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = desktopComposerPathInsertListeners.get(windowId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) desktopComposerPathInsertListeners.delete(windowId);
   };
 }
 
@@ -2618,6 +2698,7 @@ export function desktopResetForHostSwitch() {
     promptNavigatorPanelOpen: false,
     renamingSessionId: null,
     renameDraft: '',
+    sidebarEnterRenameTarget: null,
     pendingFocusMessage: null,
     pendingComposerFocus: null,
   });
@@ -2695,6 +2776,9 @@ export function createDesktopGuiPluginBridgeHandler(options: {
     hasWorkStatus: boolean;
     workStatusPluginIds: readonly string[];
     commandShortcuts?: readonly GuiPluginCommandShortcut[];
+    pluginThemes?: readonly Theme[];
+    chromeDecorations?: readonly GuiChromeDecoration[];
+    pluginBranding?: readonly GuiWireBranding[];
   }): void;
   onResize?(height: number): void;
   nativePreviewControls?: boolean;
@@ -2857,6 +2941,31 @@ export function createDesktopGuiPluginBridgeHandler(options: {
           throw new Error('GUI_PLUGIN_INVALID_INPUT');
         }
       }
+      let pluginThemes: readonly Theme[] | undefined;
+      if (payload.pluginThemes !== undefined) {
+        if (!Array.isArray(payload.pluginThemes) || payload.pluginThemes.length > 128) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+        const validThemes = payload.pluginThemes.filter(isValidTheme);
+        if (validThemes.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+        pluginThemes = Object.freeze(validThemes);
+      }
+      let chromeDecorations: readonly GuiChromeDecoration[] | undefined;
+      if (payload.chromeDecorations !== undefined) {
+        chromeDecorations = readGuiChromeDecorations(payload.chromeDecorations);
+        if (chromeDecorations.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+      }
+      let pluginBranding: readonly GuiWireBranding[] | undefined;
+      if (payload.pluginBranding !== undefined) {
+        pluginBranding = readGuiBranding(payload.pluginBranding);
+        if (pluginBranding.length > 0 && parsed.enabledPluginCount === 0) {
+          throw new Error('GUI_PLUGIN_INVALID_INPUT');
+        }
+      }
       const hasWorkStatus = parsed.enabledPluginCount > 0 && payload.hasWorkStatus === true;
       if (!hasWorkStatus) workStatusPluginIds = [];
       options.onCatalog?.({
@@ -2864,6 +2973,9 @@ export function createDesktopGuiPluginBridgeHandler(options: {
         hasWorkStatus,
         workStatusPluginIds,
         ...(commandShortcuts !== undefined ? { commandShortcuts } : {}),
+        ...(pluginThemes !== undefined ? { pluginThemes } : {}),
+        ...(chromeDecorations !== undefined ? { chromeDecorations } : {}),
+        ...(pluginBranding !== undefined ? { pluginBranding } : {}),
       });
       return true;
     }

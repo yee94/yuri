@@ -1,4 +1,8 @@
 import type { ViewStyle } from 'nsh';
+import { normalizePath } from '../ui/src/lib/pathNormalization';
+import { readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
+import { formatWorktreeDirectorySubtitle } from './desktop-sidebar-model';
+import { record, text } from './model';
 import { nativeDensityScale } from './native-density';
 import { settingsProjectIcons } from './settings-projects-core';
 
@@ -56,3 +60,105 @@ export const worktreeFormLayout = (s = 1) => ({
 export const projectHomeDivider = (fg: string, dark: boolean, kind: 'border' | 'row' | 'press' = 'border') =>
   projectColorOpacity(fg, kind === 'press' ? (dark ? .10 : .07) : dark ? (kind === 'row' ? .02 : .03) : .06);
 export const projectArchiveRailColors = { background: 'oklch(0.58 0.23 27)', foreground: 'white' } as const;
+
+export type PinnedSessionCheckout =
+  | { kind: 'branch'; label: string }
+  | { kind: 'worktree'; label: string };
+
+export function formatPinnedBranchLabel(branch: string, projectLabel?: string): string {
+  const trimmed = branch.trim().replace(/^refs\/heads\//, '').replace(/^heads\//, '').trim();
+  if (!trimmed || trimmed === 'HEAD') return '';
+  const label = projectLabel?.trim();
+  if (label && trimmed === label) return '';
+  return trimmed;
+}
+
+export function readPinnedSessionBranch(session: { directory?: string; branch?: string; metadata?: unknown }): string {
+  const wt = readSessionWorktreeMetadata(session);
+  const dir = session.directory?.trim();
+  const wtMatchesDir = !!wt && (!dir || !wt.path || normalizePath(dir) === normalizePath(wt.path));
+  if (wtMatchesDir && wt.branch?.trim()) return wt.branch.trim();
+  const directBranch = session.branch?.trim();
+  if (directBranch && directBranch !== 'HEAD') return directBranch;
+  const meta = record(session.metadata);
+  const direct = text(record(meta.yuri).branch).trim() || text(meta.branch).trim();
+  return direct && direct !== 'HEAD' ? direct : '';
+}
+
+export function resolvePinnedSessionCheckout(input: {
+  session: { directory?: string; branch?: string; metadata?: unknown };
+  projectPath?: string | null;
+  projectPaths?: readonly string[] | null;
+  projectLabel?: string | null;
+  ownerKind?: 'project' | 'worktree';
+  indexedCheckout?: SessionCheckout;
+  linkedWorktree?: { path: string; branch?: string | null; name?: string | null } | null;
+  liveBranch?: string | null;
+}): PinnedSessionCheckout | null {
+  const { session, projectPath, projectPaths, projectLabel, ownerKind, indexedCheckout, linkedWorktree, liveBranch } = input;
+  const formatBranch = (value?: string | null) => formatPinnedBranchLabel(value ?? '', projectLabel ?? undefined);
+  const rawDir = session.directory?.trim() || '';
+  const normDir = rawDir ? normalizePath(rawDir) : '';
+
+  if (indexedCheckout) {
+    const branch = formatBranch(indexedCheckout.branch);
+    if (branch) return { kind: 'branch', label: branch };
+    if (indexedCheckout.linked) {
+      const dirLabel = formatWorktreeDirectorySubtitle(indexedCheckout.path, rawDir);
+      return dirLabel ? { kind: 'worktree', label: dirLabel } : null;
+    }
+    return null;
+  }
+
+  const directBranch = formatBranch(readPinnedSessionBranch(session) || linkedWorktree?.branch || liveBranch || '');
+  if (directBranch) return { kind: 'branch', label: directBranch };
+
+  const roots = (projectPaths && projectPaths.length > 0 ? projectPaths : projectPath ? [projectPath] : [])
+    .map(p => p.trim())
+    .filter(Boolean)
+    .map(p => normalizePath(p));
+  const isMemberRoot = (dir: string) => roots.includes(dir);
+  const isWithinAnyRoot = (dir: string) => roots.some(root => dir === root || dir.startsWith(root === '/' ? '/' : `${root}/`));
+
+  if (linkedWorktree && (!normDir || !isMemberRoot(normDir))) {
+    const dirLabel = formatWorktreeDirectorySubtitle(linkedWorktree.path, rawDir || linkedWorktree.path, linkedWorktree.name);
+    if (dirLabel) return { kind: 'worktree', label: dirLabel };
+  }
+
+  const rawWt = readSessionWorktreeMetadata(session);
+  const worktree = rawWt && (!normDir || !rawWt.path || normDir === normalizePath(rawWt.path)) ? rawWt : null;
+  if (worktree && (!normDir || !isMemberRoot(normDir))) {
+    const dirLabel = formatWorktreeDirectorySubtitle(worktree.worktreeRoot ?? worktree.path, rawDir || worktree.path, worktree.name);
+    if (dirLabel) return { kind: 'worktree', label: dirLabel };
+  }
+
+  if (normDir && roots.length > 0 && !isMemberRoot(normDir) && (ownerKind === 'worktree' || !isWithinAnyRoot(normDir))) {
+    const dirLabel = formatWorktreeDirectorySubtitle(rawDir, rawDir);
+    if (dirLabel) return { kind: 'worktree', label: dirLabel };
+  }
+  return null;
+}
+
+export type PinnedHomeEntry<L, R> =
+  | { kind: 'local'; key: string; orderId: string; created: number; activity: number; local: L; remote?: never }
+  | { kind: 'remote'; key: string; orderId: string; created: number; activity: number; remote: R; local?: never };
+
+export function mergePinnedHomeEntries<L, R>(
+  local: readonly { item: L; id: string; created: number; activity: number }[],
+  remote: readonly { item: R; key: string; created: number; activity: number }[],
+  manualOrder?: readonly string[],
+): PinnedHomeEntry<L, R>[] {
+  const rank = manualOrder && manualOrder.length > 0 ? new Map(manualOrder.map((id, idx) => [id, idx])) : null;
+  const fallback = manualOrder?.length ?? 0;
+  const combined: PinnedHomeEntry<L, R>[] = [
+    ...local.map(entry => ({ kind: 'local' as const, key: `local:${entry.id}`, orderId: entry.id, created: entry.created, activity: entry.activity, local: entry.item })),
+    ...remote.map(entry => ({ kind: 'remote' as const, key: `remote:${entry.key}`, orderId: entry.key, created: entry.created, activity: entry.activity, remote: entry.item })),
+  ];
+  return combined.sort((a, b) => {
+    if (rank) {
+      const diff = (rank.get(a.orderId) ?? fallback) - (rank.get(b.orderId) ?? fallback);
+      if (diff !== 0) return diff;
+    }
+    return b.created - a.created || b.activity - a.activity;
+  });
+}

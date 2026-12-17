@@ -10,6 +10,7 @@ import { nativeAttachmentImage, nativeAttachmentName } from './attachment-presen
 import { restoreAttachmentCitations } from './composer-attachments';
 import { referenceChipColors } from './composer-inline-chips';
 import {
+  desktopGlassMaterial,
   desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
@@ -286,10 +287,7 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
             borderRadius: 16,
             borderCurve: 'continuous',
             borderWidth: 0,
-            backgroundColor: 'transparent',
-            glassEffect: dark ? 'regular' : 'clear',
-            glassTintColor: fill,
-            backdropFilter: 'blur(22px) saturate(1.4)',
+            ...desktopGlassMaterial(),
             boxShadow: dark
               ? '0 -1px 12px rgba(0, 0, 0, 0.14)'
               : '0 -1px 10px rgba(15, 23, 42, 0.045)',

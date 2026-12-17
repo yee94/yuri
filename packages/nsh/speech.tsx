@@ -11,7 +11,24 @@ import { observeNativeVoiceSettings } from './voice-settings';
 import { desktopGlassHoverFill, desktopGlassPopoverStyle } from './desktop-theme';
 
 let owners = 0;
-export type NativeSpeech = ReturnType<typeof createNativeSpeech>;
+export type NativeSpeech = {
+  state: () => SpeechState;
+  passage: () => SpeechPassage | null;
+  following: ReturnType<typeof signal<boolean>>;
+  target: () => string | undefined;
+  dispose: () => Promise<void>;
+  prepared: () => boolean;
+  capture: () => {
+    play: (...a: Parameters<ReturnType<typeof createSpeechController>['play']>) => Promise<ReturnType<ReturnType<typeof createSpeechController>['play']> extends Promise<infer R> ? R : never>;
+    stop: (...a: Parameters<ReturnType<typeof createSpeechController>['stop']>) => Promise<void>;
+    togglePlayPause?: () => Promise<void>;
+    canResume: (id: string, text: string) => boolean;
+  } | undefined;
+  play: (...a: Parameters<ReturnType<typeof createSpeechController>['play']>) => ReturnType<ReturnType<typeof createSpeechController>['play']>;
+  stop: (...a: Parameters<ReturnType<typeof createSpeechController>['stop']>) => Promise<void>;
+  awake: (enabled: boolean) => Promise<boolean>;
+  subscribeIntent: (fn: (intent: SpeechIntent) => void) => () => void;
+};
 export type NativeSpeechErrorKey = 'chat.messageBody.tts.failed' | 'chat.messageBody.tts.notConfigured';
 const speechVisible = () => (platform.os === 'macos' || platform.os === 'windows') ? lifecycle() !== 'background' : lifecycle() === 'active';
 
@@ -106,7 +123,9 @@ const speechProviderLabel = (provider?: string) =>
 
 /** No network, subscriptions or lifecycle ownership in a message row. */
 export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: string; text: string; color?: string; file?: boolean; buttonClass?: string; iconSize?: number; current?: () => boolean }) {
-  const active = () => props.speech.state().messageID === props.messageID && ['loading', 'playing'].includes(props.speech.state().status);
+  const status = () => props.speech.state().status;
+  const active = () => props.speech.state().messageID === props.messageID && ['loading', 'playing', 'paused', 'buffering'].includes(status());
+  const animated = () => props.speech.state().messageID === props.messageID && ['loading', 'playing', 'buffering'].includes(status());
   const visible = () => props.speech.state().settings?.visible && !!props.text.trim();
   const label = () => t(props.file ? (active() ? 'filesView.tts.stopSpeaking' : 'filesView.tts.readAloud') : (active() ? 'chat.messageBody.tts.stopSpeaking' : 'chat.messageBody.tts.readAloud'));
   const desktopTooltip = () => {
@@ -116,13 +135,25 @@ export function NativeSpeechAction(props: { speech: NativeSpeech; messageID: str
   };
   const testID = () => `speech-${props.messageID}`, cls = () => props.buttonClass ?? 'h-6 w-6 items-center justify-center rounded-lg active:bg-accent', hitSlop = () => (props.buttonClass ? undefined : 10), sty = { overflow: 'visible' } as const;
   const desktopHover = () => platform.desktop && !active() ? { backgroundColor: desktopGlassHoverFill() } : undefined;
-  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={active()} visible={props.current?.() !== false} size={props.iconSize ?? (platform.os === 'android' && !props.file ? 14 : 16)} color={props.color} />;
+  const icon = () => <NativeVoiceActivityIcon kind="speaker" active={animated()} visible={props.current?.() !== false} size={props.iconSize ?? (platform.os === 'android' && !props.file ? 14 : 16)} color={props.color} />;
   const menu = computed(() => { const c = !visible() || active() || props.current?.() === false ? undefined : props.speech.capture(); return c?.canResume(props.messageID, props.text) ? [{ controller: c, messageID: props.messageID, text: props.text, state: props.speech.state() }] : []; });
   const targetCurrent = (id: string, text: string) => props.current?.() !== false && id === props.messageID && text === props.text;
   const press = async () => {
-    const c = props.speech.capture();
+    const c = props.speech.capture() as (NonNullable<ReturnType<NativeSpeech['capture']>> & {
+      persistInPlayer?: boolean;
+      resume?: () => Promise<void>;
+    }) | undefined;
     if (!c || props.current?.() === false) return;
-    if (active()) { await c.stop(); return; }
+    if (active()) {
+      // For the global media player, all pause/resume/close controls live in the player pill;
+      // tapping the active speaker icon never dismisses the player, and only resumes if paused.
+      if (c.persistInPlayer) {
+        if (status() === 'paused') await c.resume?.();
+        return;
+      }
+      await c.stop();
+      return;
+    }
     if (c.canResume(props.messageID, props.text)) return;
     const { messageID, text } = props;
     await c.play(messageID, text, false, 'manual', props.current ? () => targetCurrent(messageID, text) : undefined);

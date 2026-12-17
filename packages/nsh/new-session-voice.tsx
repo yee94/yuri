@@ -1,5 +1,6 @@
 import { batch, cleanup, effect, host, platform, untracked } from 'nsh';
 import { Haptics } from 'nsh/mobile';
+import { prewarmDirectAsr } from './asr-direct-runner';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from './chat-hold-to-talk-view';
 import { createStore } from './kit/store';
@@ -14,7 +15,7 @@ export type NewSessionVoiceDeps = {
   /** Draft surfaces that currently accept dictation. */
   enabled?: () => boolean; canStart: () => boolean; canHold: () => boolean; recording: () => boolean; setRecording: (value: boolean) => void;
   draft: () => string; draftRevision: () => number; attachments: () => unknown; setDraft: (text: string) => void;
-  send: () => void; focus: () => void; failed: () => void;
+  send: () => void; focus: () => void; blur: () => void; failed: () => void;
 };
 
 const draftWithTranscript = (draft: string, transcript: string) => transcript ? `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}${transcript}` : draft;
@@ -50,18 +51,26 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     },
   });
   let previousProvider = provider();
-  effect(() => { const next = provider(); if (previousProvider !== next || !available()) untracked(holdToTalk.cancel); previousProvider = next; });
+  effect(() => {
+    const currentSettings = settings();
+    const next = currentSettings?.dictation ?? null;
+    if (previousProvider !== next || !available()) untracked(holdToTalk.cancel);
+    previousProvider = next;
+    if ((platform.os === 'ios' || platform.os === 'android') && next && currentSettings?.scope) {
+      untracked(() => { void prewarmDirectAsr({ expectedHost: currentSettings.scope, provider: next, call: native }); });
+    }
+  });
   cleanup(holdToTalk.cancel);
 
   return {
     cancel: holdToTalk.cancel,
+    inlineVoice: { owner: holdToTalk, visible: state.tapRecording },
     dictation: {
       enabled: () => provider() !== null && (deps.enabled ? deps.enabled() : available()),
       disabled: () => !state.tapRecording() && !canStart(false),
       recording: state.tapRecording,
-      onPress: holdToTalk.toggle,
+      onPress: () => { if (holdToTalk.startInline()) deps.blur(); },
     },
-    text: () => state.tapRecording() ? draftWithTranscript(deps.draft(), holdToTalk.caption().trim()) : deps.draft(),
     readonly: () => state.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
     overlay: <If when={state.holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,

@@ -84,30 +84,37 @@ test('captured transport remains fixed-route, bounded, authenticated and cancell
   expect(source).toContain('speechTasks.values.forEach { $0.cancel() }');
 });
 
-test('production speech applies the source-aware gate and exposes only same-owner guarded awake requests without a global idle-timer writer', () => {
+test('production speech applies the source-aware gate, supports background media controls, and exposes only same-owner guarded awake requests without a global idle-timer writer', () => {
   const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'ios/SpeechPlaybackBridge.swift'), 'utf8');
   expect(source).toContain('segment.validatePlayback(visible: settings.visible, current: transport.isCurrent(), foreground: UIApplication.shared.applicationState == .active)');
-  expect(source).toContain('self.owner == capturedOwner && self.revision == next && transport.isCurrent() && UIApplication.shared.applicationState == .active');
+  expect(source).toContain('request.validatePlayback(visible: settings.visible, current: mediaAlive())');
+  expect(source).toContain('app.handle("speech.play")');
+  expect(source).toContain('app.handle("speech.pause")');
+  expect(source).toContain('app.handle("speech.resume")');
+  expect(source).toContain('app.handle("speech.seek")');
+  expect(source).toContain('app.handle("speech.setRate")');
   expect(source).toContain('app.handle("speech.awake")');
   expect(source).toContain('NativeSpeechAwakeRequest(input, owner: self.owner, revision: self.awakeRevision)');
-  expect(source).toContain('self.settings != nil && self.transport?.isCurrent() == true');
-  expect(source).toContain('UIApplication.willResignActiveNotification');
-  expect(source).toContain('awakeRevision = 0; stop()');
+  expect(source).toContain('let alive = self.transport?.isMediaCurrent?() ?? self.transport?.isCurrent() ?? false');
+  expect(source).toContain('AVAudioSession.interruptionNotification');
+  expect(source).toContain('AVAudioSession.routeChangeNotification');
+  expect(source).toContain('MPNowPlayingInfoCenter.default()');
   expect(source).not.toMatch(/UIApplication\.shared\.isIdleTimerDisabled\s*=/);
 });
 
-test('a prepare another owner took over, a retired lease or the background ended rejects with the shared cancelled code', () => {
+test('a prepare another owner took over or a retired lease rejects with the shared cancelled code', () => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const source = readFileSync(path.join(directory, 'ios/SpeechPlaybackBridge.swift'), 'utf8');
-  const prepare = source.split('app.handle("speech.prepare")')[1].split('app.handle("speech.segment")')[0];
+  const prepare = source.split('app.handle("speech.prepare")')[1].split('app.handle("speech.play")')[0];
   expect(prepare).toContain('else { throw SpeechFailure.cancelled }');
-  expect(prepare).toContain('guard self.preparing == ticket, transport.isCurrent(), UIApplication.shared.applicationState == .active else { throw SpeechFailure.cancelled }');
-  // The read itself can lose the race too: a stale or backgrounded read must not read as an unavailable Host.
+  expect(prepare).toContain('let alive = transport.isMediaCurrent?() ?? transport.isCurrent()');
+  expect(prepare).toContain('guard self.preparing == ticket, alive else { throw SpeechFailure.cancelled }');
+  // The read itself can lose the race too: a stale lease read must not read as an unavailable Host.
   expect(prepare).toContain('do { response = try await task.value }');
   expect(prepare).toContain('throw error\n            }');
   expect(source).toContain('if case .cancelled = self { return "cancelled" }');
   const android = readFileSync(path.join(directory, 'android/src/com/yee94/yuri/nsh/SpeechPlaybackBridge.java'), 'utf8');
-  const androidPrepare = android.split('private Map<String, Object> prepare(')[1].split('private void segment(')[0];
-  expect(androidPrepare).toContain('if (stale || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");');
-  expect(androidPrepare).toContain('if (!current || !captured.isCurrent() || !foreground) throw SpeechFailure.of("cancelled");');
+  const androidPrepare = android.split('private Map<String, Object> prepare(')[1].split('private void playNodes(')[0];
+  expect(androidPrepare).toContain('if (stale || !isSpeechHostCurrent(captured)) throw SpeechFailure.of("cancelled");');
+  expect(androidPrepare).toContain('if (!current || !isSpeechHostCurrent(captured)) throw SpeechFailure.of("cancelled");');
 });

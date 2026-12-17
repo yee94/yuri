@@ -10,6 +10,7 @@ import { isFileSearchToolName, isPathToolName, nativeMultiFileEntries, nativeSea
 import { toolIconSpec } from '../ui/src/components/chat/message/parts/toolIconModel';
 import { createChangesReader, type ChangesSource } from './chat-changes-model';
 import { nativeDiffIsNew, nativeDiffLayout } from './chat-changes-layout';
+import { hasUsableDiffBody, isCompleteTurnSource } from './desktop-diff-core';
 
 it('resolves read previews and desktop tabs against the host drive', () => {
   const project = 'D:\\project';
@@ -91,6 +92,129 @@ describe('production native tool projection', () => {
       expect(reader.state().diff).toBeNull(); expect(reader.state().diffError).toBe('Historical diff body unavailable');
       expect(calls).toEqual(['/api/yuri/sessions/original/changes?directory=%2Ffixture&messageID=turn&file=a.ts']);
     });
+  });
+  it('treats completed newly created write/create tools as complete added diffs without historical hydration', async () => {
+    const newBody = 'export const oauth = true;\nexport const scope = "read";\n';
+    const cases = [
+      {
+        name: 'write',
+        state: {
+          status: 'completed',
+          input: { path: '/external/worktree/oauth.ts', content: newBody },
+          content: [{ type: 'text', text: 'Created file successfully: /external/worktree/oauth.ts' }],
+          metadata: { truncated: false },
+        },
+      },
+      {
+        tool: 'write',
+        state: {
+          status: 'completed',
+          input: { filePath: '/external/worktree/oauth.ts', content: newBody },
+          output: 'Wrote file successfully.',
+          metadata: { diagnostics: {}, filepath: '/external/worktree/oauth.ts', exists: false, truncated: false },
+        },
+      },
+      {
+        name: 'create',
+        state: {
+          status: 'completed',
+          input: { filePath: '/external/worktree/oauth.ts', content: newBody },
+        },
+      },
+    ];
+    for (const part of cases) {
+      const files = nativeToolDetails(part).files;
+      expect(files).toEqual([
+        {
+          path: '/external/worktree/oauth.ts',
+          patch: '',
+          status: 'added',
+          before: '',
+          after: newBody,
+          additions: 2,
+          deletions: 0,
+        },
+      ]);
+      expect(hasUsableDiffBody(files[0])).toBe(true);
+      const source: ChangesSource = { kind: 'turn', directory: '/fixture', sessionID: 'original', messageID: 'turn', files };
+      expect(isCompleteTurnSource(source)).toBe(true);
+      const reader = createChangesReader(source, async () => { throw new Error('Newly created write tool must not hydrate'); });
+      await reader.select('/external/worktree/oauth.ts');
+      expect(reader.state().diffError).toBe('');
+      expect(reader.state().diff).toMatchObject({ path: '/external/worktree/oauth.ts', status: 'added', before: '', after: newBody });
+      expect(nativeDiffIsNew(source, null, '/external/worktree/oauth.ts', reader.state().diff)).toBe(true);
+      expect(nativeDiffLayout('dynamic', 1600, true)).toBe('unified');
+    }
+
+    // Empty newly created files remain previewable added diffs.
+    const emptyCreated = nativeToolDetails({
+      name: 'write',
+      state: {
+        status: 'completed',
+        input: { path: '/external/worktree/empty.ts', content: '' },
+        content: [{ type: 'text', text: 'Created file successfully: /external/worktree/empty.ts' }],
+        metadata: { truncated: false },
+      },
+    }).files;
+    expect(emptyCreated).toEqual([{ path: '/external/worktree/empty.ts', patch: '', status: 'added', before: '', after: '', additions: 0, deletions: 0 }]);
+    expect(hasUsableDiffBody(emptyCreated[0])).toBe(true);
+
+    // Overwriting an existing file, or failed/running writes, must NOT fabricate before: '' and still hydrate.
+    const completedOverwrites = [
+      { name: 'write', state: { status: 'completed', input: { path: '/fixture/existing.ts', content: newBody }, content: [{ type: 'text', text: 'Wrote file successfully: existing.ts' }], metadata: { truncated: false } } },
+      { tool: 'write', state: { status: 'completed', input: { filePath: '/fixture/existing.ts', content: newBody }, output: 'Wrote file successfully.', metadata: { exists: true } } },
+    ];
+    for (const part of completedOverwrites) {
+      const files = nativeToolDetails(part).files;
+      expect(files[0].before).toBeUndefined();
+      expect(files[0].status).toBeUndefined();
+      expect(files[0].writeFallback).toBe(true);
+      expect(files[0].additions).toBe(2);
+      expect(files[0].deletions).toBe(0);
+      expect(hasUsableDiffBody(files[0])).toBe(false);
+
+      // Hydrates first via workspace-relative path when the Host has a recorded diff.
+      const hydrateCalls: string[] = [];
+      const hydratedReader = createChangesReader(
+        { kind: 'turn', directory: '/fixture', sessionID: 'original', messageID: 'turn', files },
+        async path => { hydrateCalls.push(path); return { diff: { file: 'existing.ts', status: 'modified', before: 'old line\n', after: newBody } }; },
+      );
+      await hydratedReader.select('/fixture/existing.ts');
+      expect(hydrateCalls).toEqual(['/api/yuri/sessions/original/changes?directory=%2Ffixture&messageID=turn&file=existing.ts']);
+      expect(hydratedReader.state().diff).toMatchObject({ path: '/fixture/existing.ts', status: 'modified', before: 'old line\n', after: newBody });
+      expect(hydratedReader.state().diffError).toBe('');
+
+      // Falls back to written content when the Host recorded no diff (e.g. non-Git directory).
+      const fallbackSource: ChangesSource = { kind: 'turn', directory: '/fixture', sessionID: 'original', messageID: 'turn', files };
+      const fallbackReader = createChangesReader(fallbackSource, async path => {
+        if (path.includes('/changes?')) throw Object.assign(new Error('HTTP 404: change_not_found'), { status: 404 });
+        return { data: [] };
+      });
+      await fallbackReader.select('/fixture/existing.ts');
+      expect(fallbackReader.state().diffError).toBe('');
+      expect(fallbackReader.state().diffUnavailable).toBe(false);
+      expect(fallbackReader.state().diff).toMatchObject({ path: '/fixture/existing.ts', status: 'added', before: '', after: newBody });
+      expect(nativeDiffIsNew(fallbackSource, null, '/fixture/existing.ts', fallbackReader.state().diff)).toBe(true);
+      expect(nativeDiffLayout('dynamic', 1600, nativeDiffIsNew(fallbackSource, null, '/fixture/existing.ts', fallbackReader.state().diff))).toBe('unified');
+
+      // Transient Host outages stay retryable instead of silently falling back.
+      const outageReader = createChangesReader(fallbackSource, async () => {
+        throw Object.assign(new Error('HTTP 502: upstream'), { status: 502 });
+      });
+      await outageReader.select('/fixture/existing.ts');
+      expect(outageReader.state()).toMatchObject({ diff: null, diffError: 'HTTP 502: upstream', diffUnavailable: false });
+    }
+
+    for (const nonCompleted of [
+      { name: 'write', state: { status: 'error', input: { path: 'existing.ts', content: newBody }, metadata: { exists: false } } },
+      { name: 'create', state: { status: 'running', input: { path: 'existing.ts', content: newBody } } },
+    ]) {
+      const files = nativeToolDetails(nonCompleted).files;
+      expect(files[0].before).toBeUndefined();
+      expect(files[0].status).toBeUndefined();
+      expect(files[0].writeFallback).toBeUndefined();
+      expect(hasUsableDiffBody(files[0])).toBe(false);
+    }
   });
   it('projects todo rows instead of dumping the tool object', () => {
     expect(nativeToolDetails({ tool: 'todowrite', state: { input: { todos: [{ content: 'Verify', status: 'in_progress' }] } } }).todos).toEqual([{ content: 'Verify', status: 'in_progress' }]);

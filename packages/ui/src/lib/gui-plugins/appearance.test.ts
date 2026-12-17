@@ -69,4 +69,20 @@ describe('plugin appearance catalog', () => {
         catalog.remove('zeta');
         expect(catalog.getSnapshot().branding[0].pluginId).toBe('alpha');
     });
+    it('supports PNG logos, optional wordmark replacement, and theme-scoped branding', () => {
+        const catalog = new GuiPluginAppearance();
+        const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+        catalog.replace('studio', [], [{
+            id: 'full-brand',
+            title: 'Studio Brand',
+            whenThemeIds: ['studio-dark'],
+            logo: { png },
+            wordmark: { svg },
+        }], false);
+        const snap = catalog.getSnapshot().branding;
+        expect(snap).toHaveLength(1);
+        expect(snap[0].whenThemeIds).toEqual(['studio-dark']);
+        expect(snap[0].logo).toEqual({ dark: png, light: png });
+        expect(snap[0].wordmark?.dark).toContain('data:image/svg+xml,');
+    });
 });

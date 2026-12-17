@@ -1024,6 +1024,11 @@ export function makeScheduledTasksService(options: {
     tick,
     resume,
     listRuns: (query: RunQuery = {}) => queryRuns(query, false),
+    sessionTaskKeys: (sessionIds: readonly string[]) => {
+      const rows = db.prepare(`SELECT session_id, project_id, task_id FROM scheduled_task_run
+        WHERE session_id IN (SELECT value FROM json_each(?)) AND task_id <> '' ORDER BY started_at`).all<{ session_id: string; project_id: string; task_id: string }>(JSON.stringify(sessionIds));
+      return new Map(rows.map(row => [row.session_id, JSON.stringify([row.project_id, row.task_id])]));
+    },
     listPendingResults: (query: RunQuery = {}) => queryRuns(query, true),
     getRun,
     cancelRun,

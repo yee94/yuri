@@ -751,6 +751,26 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
+  test('desktop that already runs the OTA package of a release does not re-download the same version as an installer', async () => {
+    const env = loadReactiveClientUpdate({
+      runtimeReload: false,
+      desktop: true,
+      shellVersion: '0.4.3-beta.16',
+      runningPackageVersion: '0.4.3-beta.17',
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({ version: '0.4.3-beta.17', url: 'https://updates.example.com/yuri.zip', canInstall: true, shell: true }),
+    });
+    const active = env.reactive.signal(true);
+    const ready = env.reactive.signal(true);
+    env.mod.NativeClientUpdateNotice({ active, ready });
+    await ticks();
+
+    expect(env.mod.hasClientUpdateOffer()).toBe(false);
+    expect(env.downloadUpdate).not.toHaveBeenCalled();
+    expect(env.downloadPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
   test('desktop silently auto-downloads OTA updates on both beta and stable channels without popping toasts, tracking progress to ready', async () => {
     for (const shellVersion of ['0.4.0-beta.16', '0.4.0']) {
       let emitProgress!: (p: { received: number; total?: number }) => void;

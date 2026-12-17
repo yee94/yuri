@@ -205,12 +205,22 @@ function desktopCommitPushStyle(enabled: boolean): ViewStyle {
   };
 }
 
-export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; compact?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void; onSelectFile?: (path: string, staged: boolean) => void; refreshRevision?: () => number; onMutationComplete?: () => void }) {
+export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; compact?: boolean; bottomInset: number; generationContext?: ChangesGenerationContext; onOpenDiff?: () => void; onSelectFile?: (path: string, staged: boolean) => void; refreshRevision?: () => number; onMutationComplete?: () => void; commitCollapsed?: boolean; onExpandCommit?: () => void; hideCleanIllustration?: boolean }) {
   const desktop = typeof platform !== 'undefined' && platform?.desktop === true;
   const compact = props.compact === true;
+  const hideCleanIllustration = () => props.hideCleanIllustration === true;
   const { reader, state } = props.owner, remote = reader.source.remote;
   const request = remote ? bindRemoteRequest(app.runtimeScope(), remote) : captureHostRequest();
-  const [ui, setUi] = createStore({ version: 0, tree: true, deferredLoaded: false, remotes: null as string[] | null, remoteError: '', commitDockHeight: 168, commitFocused: false, pushHovered: false });
+  const [ui, setUi] = createStore({ version: 0, tree: true, deferredLoaded: false, remotes: null as string[] | null, remoteError: '', commitDockHeight: 168, paneHeight: 0, manualCommitExpanded: false, commitFocused: false, pushHovered: false });
+  const isShortMultiPane = () => Boolean(props.onExpandCommit) && ui.paneHeight() > 0 && ui.paneHeight() < 230;
+  const commitCollapsed = () => props.commitCollapsed === true || (isShortMultiPane() && !ui.manualCommitExpanded());
+  if (props.onExpandCommit && typeof effect === 'function') {
+    effect(() => {
+      if (props.commitCollapsed === true && untracked(ui.manualCommitExpanded)) {
+        untracked(() => setUi('manualCommitExpanded', false));
+      }
+    });
+  }
   const collapsed = createKeySet<string>(), collapsedGroups = createKeySet<'staged' | 'working'>(), alive = createActive(undefined, false);
   let remoteSerial = 0;
   let lastRefreshRevision = props.refreshRevision ? untracked(props.refreshRevision) : 0;
@@ -236,6 +246,10 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
     cleanup(() => { journal.listeners?.delete(onJournal); });
   }
   const actions = createChangesActions(reader, request, current, changed, journal), generation = createChangesGeneration(reader, request, current, changed, () => props.generationContext ?? {}, props.owner.draft);
+  const moveFiles = (targetPaths: string[], staged: boolean) => {
+    if (!staged && commitCollapsed()) props.onExpandCommit?.();
+    return actions.move(targetPaths, staged);
+  };
   const generated = () => { ui.version(); return generation.state(); }, message = () => generated().message, status = () => { ui.version(); state().statusAuthorityRevision; return actions.state(); };
   async function refreshRemotes() {
     if (!current()) return;
@@ -287,7 +301,15 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
   const workspaceNotice = (): ToastMessage | null => status().unknown ? { kind: 'warning', title: t('chat.questionDelegate.uncertain') } : status().error ? { kind: 'error', title: actionError() } : generated().error ? { kind: 'error', title: t('gitView.toast.generateCommitMessageFailed') } : state().error || ui.remoteError() ? { kind: 'error', title: t('gitView.toast.refreshRepositoryFailed') } : null;
   const dirtyBehind = () => (snapshot()?.behind ?? 0) > 0 && (snapshot()?.files.length ?? 0) > 0, showSync = () => (ui.remotes()?.length ?? 0) > 0 && ((snapshot()?.ahead ?? 0) > 0 || (snapshot()?.behind ?? 0) > 0);
   const syncLabel = () => dirtyBehind() ? t('gitView.sync.commitOrStashTooltip') : !ui.remotes()?.length ? t('gitView.sync.noRemoteTooltip') : (snapshot()?.ahead ?? 0) > 0 || (snapshot()?.behind ?? 0) > 0 ? t('gitView.sync.syncChangesTooltip', { ahead: snapshot()?.ahead ?? 0, behind: snapshot()?.behind ?? 0 }) : t('gitView.sync.syncChanges');
-  return <View class="flex-1" style={desktop ? { position: 'relative' } : undefined}>
+  const effectiveCommitDockHeight = () => (commitCollapsed() ? Math.min(ui.commitDockHeight(), 54) : ui.commitDockHeight());
+  return <View
+    class={hideCleanIllustration() && (state().gitRepository === false || (compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0)) ? 'shrink-0' : 'flex-1'}
+    style={desktop ? { position: 'relative' } : undefined}
+    onLayout={desktop && props.onExpandCommit ? e => {
+      const h = Math.ceil(e.bounds.size.height);
+      if (h > 0 && Math.abs(h - untracked(ui.paneHeight)) > 2) setUi('paneHeight', h);
+    } : undefined}
+  >
     <NativeToast testID="changes-workspace-error" active={props.active !== false} message={workspaceNotice()} />
     <If when={!compact}>
       <View class={desktop ? 'px-2.5 py-1.5 gap-1.5 border-b' : 'px-4 pb-1.5 gap-2'} style={desktop ? { borderColor: `color-mix(in srgb, ${token('border')} 30%, transparent)` } : undefined}>
@@ -314,8 +336,9 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
       </View>
     </If>
     <If when={deferred()}><View testID="changes-deferred" class="flex-1 px-6 gap-3 items-center justify-center"><Text class={desktop ? 'text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>{t('gitView.changes.deferredStagedCount', { count: deferredCounts().staged })} · {t('gitView.changes.deferredUnstagedCount', { count: deferredCounts().working })}</Text><Text class={desktop ? 'text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>{t('gitView.changes.deferredHint')}</Text><Button testID="changes-load-deferred" class={action()} style={{ backgroundColor: token('secondary') }} hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} onPress={() => setUi('deferredLoaded', true)}><Text class={desktop ? 'text-xs font-medium' : 'text-sm font-medium'} style={{ color: token('foreground') }}>{t('gitView.changes.deferredLoadAction')}</Text></Button></View></If>
-    <If when={state().gitRepository === false}><View testID="changes-not-repository" class="flex-1 px-6 gap-2 items-center justify-center"><Icon name="git-branch" size={desktop ? 20 : 24} color={token('muted-foreground')} /><Text class={desktop ? 'text-xs font-semibold' : 'text-sm font-semibold'} style={{ color: token('foreground') }}>{t('gitView.empty.notGitRepository')}</Text><Text class={desktop ? 'text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>{t('gitView.empty.notGitRepositoryDescription')}</Text></View></If>
-    <List testID="changes-workspace-list" class="flex-1" style={{ display: deferred() || state().gitRepository === false || (compact && groups().length === 0) ? 'none' : 'flex' }} footer={desktop && groups().length > 0 ? () => <View testID="changes-list-bottom-spacer" style={{ height: ui.commitDockHeight() + 10 }} /> : undefined} each={rows()} keyExtractor={r => r.key}>{item => {
+    <If when={state().gitRepository === false && !hideCleanIllustration()}><View testID="changes-not-repository" class="flex-1 px-6 gap-2 items-center justify-center"><Icon name="git-branch" size={desktop ? 20 : 24} color={token('muted-foreground')} /><Text class={desktop ? 'text-xs font-semibold' : 'text-sm font-semibold'} style={{ color: token('foreground') }}>{t('gitView.empty.notGitRepository')}</Text><Text class={desktop ? 'text-xs' : 'text-sm'} style={{ color: token('muted-foreground') }}>{t('gitView.empty.notGitRepositoryDescription')}</Text></View></If>
+    <If when={state().gitRepository === false && hideCleanIllustration()}><View testID="changes-not-repository-inline" class="px-2.5 py-2 flex-row items-center gap-1.5"><Icon name="git-branch" size={13} color={token('muted-foreground')} /><Text class="flex-1 text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1 }}>{t('gitView.empty.notGitRepository')}</Text></View></If>
+    <List testID="changes-workspace-list" class="flex-1" style={{ display: deferred() || state().gitRepository === false || (compact && groups().length === 0) ? 'none' : 'flex' }} footer={desktop && groups().length > 0 ? () => <View testID="changes-list-bottom-spacer" style={{ height: effectiveCommitDockHeight() + 10 }} /> : undefined} each={rows()} keyExtractor={r => r.key}>{item => {
       const header = () => { const v = item(); return v.kind === 'header' ? v : null; };
       const dirRow = () => { const v = item(); return v.kind === 'entry' && v.row.kind === 'directory' ? v.row : null; };
       const fileRow = () => { const v = item(); return v.kind === 'entry' && v.row.kind === 'file' ? v.row : null; };
@@ -330,45 +353,50 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
           <If when={!compact || first()}>{iconBtn({ compact, testID: 'changes-view-mode', icon: () => ui.tree() ? 'node-tree' : 'list-unordered', label: () => t(ui.tree() ? 'settings.yuri.git.option.flatList' : 'settings.yuri.git.option.treeView'), onPress: () => setUi('tree', !ui.tree()) })}</If>
           <If when={compact && first()}><Button testID="changes-refresh" class={iconAction(true)} hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} hitSlop={2} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><View class={spin(state().loading)}><Icon name={state().loading ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} /></View></Button></If>
           <If when={first()}>{iconBtn({ compact, testID: 'changes-revert-all', icon: 'arrow-go-back', label: t('gitView.changes.revertAll'), disabled, onPress: () => { void revert(paths()); } })}</If>
-          {iconBtn({ compact, testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-all`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageAllAria' : 'gitView.changes.stageAllAria'), disabled, onPress: () => { void actions.move(header()?.paths ?? [], item().staged); } })}
+          {iconBtn({ compact, testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-all`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageAllAria' : 'gitView.changes.stageAllAria'), disabled, onPress: () => { void moveFiles(header()?.paths ?? [], item().staged); } })}
         </View></If>
         <If when={!!dirRow()}><View class={compact ? 'h-7 pr-2 flex-row items-center gap-0' : desktop ? 'min-h-7 pr-1.5 flex-row items-center gap-0' : 'min-h-9 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (compact ? 8 : desktop ? 6 : 16) + (dirRow()?.depth ?? 0) * (desktop || compact ? 12 : 14) }}>
           <Button testID={`changes-directory-${item().staged}-${dirRow()?.directory.path ?? ''}`} hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} class={compact ? 'flex-1 min-w-0 h-7 pr-1 rounded flex-row items-center gap-1.5' : desktop ? 'flex-1 min-w-0 min-h-7 px-1 rounded-md flex-row items-center gap-1.5' : `flex-1 min-h-9 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 ${mobilePressClass('row')}`} accessibilityLabel={t(isCollapsed() ? 'gitView.changes.expandDirectoryAria' : 'gitView.changes.collapseDirectoryAria', { path: dirRow()?.directory.path ?? '' })} onPress={() => collapsed.toggle(dirKey())}><Icon name={isCollapsed() ? 'folder-3-fill' : 'folder-open-fill'} size={desktop || compact ? 14 : 15} color={token('muted-foreground')} /><Text class={compact ? 'flex-1 text-xs' : desktop ? 'flex-1 text-xs' : 'flex-1 text-sm'} style={{ color: compact ? token('foreground') : token('muted-foreground'), numberOfLines: 1 }}>{dirRow()?.directory.name ?? ''}</Text><If when={!compact}><Text class="shrink-0 text-xs font-mono" style={{ color: token('muted-foreground') }}>{dirRow()?.directory.files.length ?? 0}</Text></If></Button>
           <If when={compact}><View class="h-6 min-w-6 shrink-0 items-center justify-center"><Text class="text-xs font-mono" style={{ color: token('muted-foreground'), fontVariant: ['tabular-nums'] }}>{dirRow()?.directory.files.length ?? 0}</Text></View></If>
           <If when={!item().staged}>{iconBtn({ compact, icon: 'arrow-go-back', label: () => t('gitView.changes.revertDirectoryAria', { path: dirRow()?.directory.path ?? '' }), disabled, onPress: () => { void revert(dirPaths(), dirRow()?.directory.path); } })}</If>
-          {iconBtn({ compact, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageDirectoryAria' : 'gitView.changes.stageDirectoryAria', { path: dirRow()?.directory.path ?? '' }), disabled, onPress: () => { void actions.move(dirPaths(), item().staged); } })}
+          {iconBtn({ compact, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageDirectoryAria' : 'gitView.changes.stageDirectoryAria', { path: dirRow()?.directory.path ?? '' }), disabled, onPress: () => { void moveFiles(dirPaths(), item().staged); } })}
         </View></If>
         <If when={!!fileRow()}><View class={compact ? 'h-7 pr-2 flex-row items-center gap-0' : desktop ? 'min-h-7 pr-1.5 flex-row items-center gap-0' : 'min-h-10 pr-2.5 flex-row items-center gap-0.5'} style={{ paddingLeft: (compact ? 8 : desktop ? 6 : 16) + (fileRow()?.depth ?? 0) * (desktop || compact ? 12 : 14) }}>
           <Button testID={`changes-${item().staged ? 'staged' : 'working'}-${file()?.path ?? ''}`} hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} class={compact ? 'flex-1 min-w-0 h-7 pr-1 rounded flex-row items-center gap-1.5 disabled:opacity-40' : desktop ? 'flex-1 min-w-0 min-h-7 px-1 rounded-md flex-row items-center gap-1.5 disabled:opacity-40' : `flex-1 min-h-10 -ml-1.5 px-1.5 rounded-lg flex-row items-center gap-2 ${mobilePressClass('row')} disabled:opacity-40`} disabled={status().pending} onPress={() => { if (!file()) return; if (props.onSelectFile) props.onSelectFile(file()!.path, item().staged); else void reader.select(file()!.path, item().staged); }}><NativeFileTypeIcon path={file()?.path ?? ''} size={compact ? 13 : desktop ? 14 : 15} /><Text class="w-3.5 shrink-0 text-center text-xs font-mono font-medium" style={{ color: gitStatusColor(statusCode()) }}>{statusCode()}</Text><Text class={desktop || compact ? 'flex-1 text-xs' : 'flex-1 text-sm'} style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{ui.tree() ? (file()?.path.split('/').pop() ?? '') : (file()?.path ?? '')}</Text><If when={(stats()?.insertions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono" style={{ color: token('success'), fontVariant: ['tabular-nums'] }}>+{stats()?.insertions}</Text></If><If when={(stats()?.deletions ?? 0) > 0}><Text class="shrink-0 text-xs font-mono" style={{ color: token('destructive'), fontVariant: ['tabular-nums'] }}>−{stats()?.deletions}</Text></If></Button>
           <If when={!item().staged}>{iconBtn({ compact, testID: () => `changes-revert-${file()?.path ?? ''}`, icon: 'arrow-go-back', label: () => t('gitView.changes.revertFileAria', { path: file()?.path ?? '' }), disabled, onPress: () => { if (file()) void revert([file()!.path]); } })}</If>
-          {iconBtn({ compact, testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-${file()?.path ?? ''}`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageFileAria' : 'gitView.changes.stageFileAria', { path: file()?.path ?? '' }), disabled, onPress: () => { if (file()) void actions.move([file()!.path], item().staged); } })}
+          {iconBtn({ compact, testID: () => `changes-${item().staged ? 'unstage' : 'stage'}-${file()?.path ?? ''}`, icon: () => item().staged ? 'subtract' : 'add', label: () => t(item().staged ? 'gitView.changes.unstageFileAria' : 'gitView.changes.stageFileAria', { path: file()?.path ?? '' }), disabled, onPress: () => { if (file()) void moveFiles([file()!.path], item().staged); } })}
         </View></If>
       </View>;
     }}</List>
     <If when={compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0}>
-      <View class="flex-1">
+      <View class={hideCleanIllustration() ? 'shrink-0' : 'flex-1'}>
         <View testID="changes-compact-clean-header" class="h-7 px-2 flex-row items-center gap-0">
           <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
             <Text class="text-xs font-semibold" style={{ color: token('foreground'), numberOfLines: 1 }}>{t('gitView.changes.title')}</Text>
             <Text class="text-xs font-mono" style={{ color: token('muted-foreground'), fontVariant: ['tabular-nums'] }}>0</Text>
+            <If when={hideCleanIllustration()}>
+              <Text testID="changes-clean-inline" class="flex-1 text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>· {t('gitView.empty.cleanTitle')}</Text>
+            </If>
           </View>
           <If when={showSync()}><Button testID="changes-sync" class="h-6 px-1.5 flex-row items-center gap-0.5 rounded disabled:opacity-40" hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} hitSlop={2} disabled={disabled() || dirtyBehind() || !!ui.remoteError()} accessibilityLabel={syncLabel()} onPress={() => { void actions.sync(); }}><View class={spin(status().pending)}><Icon name={status().pending ? 'loader-4' : 'arrow-left-right'} size={13} color={token('muted-foreground')} /></View><If when={(snapshot()?.ahead ?? 0) > 0}><Text class="text-xs font-mono" style={{ color: token('foreground'), fontVariant: ['tabular-nums'] }}>↑{snapshot()?.ahead}</Text></If><If when={(snapshot()?.behind ?? 0) > 0}><Text class="text-xs font-mono" style={{ color: token('foreground'), fontVariant: ['tabular-nums'] }}>↓{snapshot()?.behind}</Text></If></Button></If>
           <Button testID="changes-refresh" class={iconAction(true)} hoverStyle={{ backgroundColor: token('accent') }} activeStyle={{ backgroundColor: token('accent') }} hitSlop={2} disabled={state().loading || status().pending} accessibilityLabel={t('mobile.files.refreshAria')} onPress={() => { void reader.refresh(); void refreshRemotes(); }}><View class={spin(state().loading)}><Icon name={state().loading ? 'loader-4' : 'refresh'} size={14} color={token('muted-foreground')} /></View></Button>
         </View>
-        <DesktopGitCleanEmpty
-          testID="changes-clean-empty"
-          artworkTestID="changes-clean-empty-artwork"
-          compact
-          palette={desktop
-            ? desktopPalette()
-            : {
-                foreground: String(token('foreground')),
-                mutedForeground: String(token('muted-foreground')),
-                card: String(token('card')),
-                border: String(token('border')),
-                success: String(token('success')),
-              }}
-        />
+        <If when={!hideCleanIllustration()}>
+          <DesktopGitCleanEmpty
+            testID="changes-clean-empty"
+            artworkTestID="changes-clean-empty-artwork"
+            compact
+            palette={desktop
+              ? desktopPalette()
+              : {
+                  foreground: String(token('foreground')),
+                  mutedForeground: String(token('muted-foreground')),
+                  card: String(token('card')),
+                  border: String(token('border')),
+                  success: String(token('success')),
+                }}
+          />
+        </If>
       </View>
     </If>
     <If when={!compact && !deferred() && !state().loading && !state().error && state().snapshot !== null && groups().length === 0}>
@@ -416,9 +444,52 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
             top: -14,
             bottom: 0,
             pointerEvents: 'none',
-            backgroundImage: desktopCommitScrimGradient(ui.commitDockHeight()),
+            backgroundImage: desktopCommitScrimGradient(effectiveCommitDockHeight()),
           }}
         />
+        <If when={commitCollapsed()}>
+          <Button
+            testID="changes-commit-collapsed-bar"
+            accessibilityLabel={t('gitView.commit.title')}
+            style={{
+              ...desktopGlassComposerStyle(12),
+              height: 34,
+              paddingHorizontal: 10,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+            }}
+            hoverStyle={desktopGlassPillHoverStyle()}
+            activeStyle={DESKTOP_GLASS_PILL_ACTIVE_STYLE}
+            onPress={() => { setUi('manualCommitExpanded', true); props.onExpandCommit?.(); }}
+          >
+            <Icon name="git-commit" size={13} color={desktopPalette().mutedForeground} />
+            <Text style={{ fontSize: 12, fontWeight: '600', color: desktopPalette().foreground, letterSpacing: -0.1 }}>{t('gitView.commit.title')}</Text>
+            <If when={stagedCount() === 0}>
+              <Text style={{ flex: 1, fontSize: 11, color: desktopColorWithAlpha(desktopPalette().mutedForeground, 0.85), numberOfLines: 1, textOverflow: 'ellipsis' }}>{t('gitView.commit.stageFilesHint')}</Text>
+            </If>
+            <If when={stagedCount() > 0}>
+              <View style={{ flex: 1 }} />
+              <View
+                testID="changes-staged-badge"
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 4,
+                  height: 18,
+                  paddingHorizontal: 6,
+                  borderRadius: 999,
+                  backgroundColor: desktopGlassInsetFill(),
+                }}
+              >
+                <View style={{ width: 5, height: 5, borderRadius: 999, backgroundColor: desktopPalette().success }} />
+                <Text style={{ fontSize: 10.5, fontWeight: '600', color: desktopPalette().mutedForeground, fontVariant: ['tabular-nums'] }}>{stagedCount()}</Text>
+              </View>
+            </If>
+            <Icon name="arrow-up-s" size={13} color={desktopPalette().mutedForeground} />
+          </Button>
+        </If>
+        <If when={!commitCollapsed()}>
         <View testID="changes-commit-card" style={desktopCommitCardStyle(ui.commitFocused())}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 2 }}>
             <Text style={{ fontSize: 12, fontWeight: '600', color: desktopPalette().foreground, letterSpacing: -0.1 }}>{t('gitView.commit.title')}</Text>
@@ -442,6 +513,19 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
                 <View style={{ width: 5, height: 5, borderRadius: 999, backgroundColor: desktopPalette().success }} />
                 <Text style={{ fontSize: 10.5, fontWeight: '600', color: desktopPalette().mutedForeground, fontVariant: ['tabular-nums'] }}>{stagedCount()}</Text>
               </View>
+            </If>
+            <If when={isShortMultiPane()}>
+              <Button
+                testID="changes-commit-collapse"
+                class={iconAction(true)}
+                hoverStyle={{ backgroundColor: token('accent') }}
+                activeStyle={{ backgroundColor: token('accent') }}
+                hitSlop={2}
+                accessibilityLabel={t('gitView.common.close')}
+                onPress={() => setUi('manualCommitExpanded', false)}
+              >
+                <Icon name="arrow-down-s" size={13} color={desktopPalette().mutedForeground} />
+              </Button>
             </If>
           </View>
           <If when={generated().highlights.length > 0}>
@@ -545,6 +629,7 @@ export function NativeWorkspaceChanges(props: { owner: Owner; active?: boolean; 
             </Button>
           </View>
         </View>
+        </If>
       </View>
     </If>
     <If when={!desktop && groups().length > 0}><View class="px-4 pt-3 gap-2.5" style={{ borderTopWidth: 0.5, borderTopColor: hairline(), paddingBottom: 12 + props.bottomInset }}>

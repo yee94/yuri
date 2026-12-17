@@ -339,4 +339,88 @@ describe('desktop mouse distance activation and virtualized list geometry', () =
     expect(drag.moved('s0')).toBe(true);
     drag.dispose();
   });
+
+  it('ignores parked spare virtualized list cells (-1e6) before/after anchor and admits them once re-placed on scroll', async () => {
+    const f = fixture(5);
+    let s0Parked = true;
+    let s4Parked = true;
+    const s0Measure = vi.fn(async () => ({
+      pagePosition: { x: 12, y: s0Parked ? -1_000_000 : f.frames[0]!.y },
+      bounds: { size: { width: 300, height: f.frames[0]!.height } },
+    }));
+    const s4Measure = vi.fn(async () => ({
+      pagePosition: { x: 12, y: s4Parked ? -1_000_000 : f.frames[4]!.y - 120 },
+      bounds: { size: { width: 300, height: f.frames[4]!.height } },
+    }));
+    f.geometry.set('s0', { measure: s0Measure });
+    f.geometry.set('s4', { measure: s4Measure });
+
+    const drag = createProjectsSessionDrag({
+      ...f.options,
+      activation: 'auto',
+      distancePx: 8,
+      allowPartialGeometry: true,
+    });
+
+    const s1Center = f.frames[1]!.y + f.frames[1]!.height / 2;
+    const s3Center = f.frames[3]!.y + f.frames[3]!.height / 2;
+    drag.start('s1', mouseTouch(s1Center, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s1', mouseTouch(s1Center + 10, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(drag.claimed('s1')).toBe(true);
+    expect(f.last()?.id).toBe('s1');
+    expect(s0Measure).toHaveBeenCalledTimes(1);
+    expect(s4Measure).toHaveBeenCalledTimes(1);
+
+    // Moving without scrolling must not repeatedly re-measure parked spare cells.
+    drag.move('s1', mouseTouch(s3Center, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s1', mouseTouch(s3Center + 2, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(s0Measure).toHaveBeenCalledTimes(1);
+    expect(s4Measure).toHaveBeenCalledTimes(1);
+    expect(f.last()?.over).toBe('s3');
+
+    // Once scrolled and the previously parked s4 cell is placed in view, lazy measurement admits it.
+    s4Parked = false;
+    f.offset(120);
+    const s4ScreenCenter = f.frames[4]!.y - 120 + f.frames[4]!.height / 2;
+    drag.move('s1', mouseTouch(s4ScreenCenter, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(s4Measure).toHaveBeenCalledTimes(2);
+    expect(f.last()?.over).toBe('s4');
+
+    drag.finish('s1', mouseTouch(s4ScreenCenter, 20, 0, { pointerType: 'mouse' }));
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s1', 's4', ['s0', 's1', 's2', 's3', 's4']);
+    expect(s0Parked).toBe(true);
+    drag.dispose();
+  });
+
+  it('skips stale overlapping virtualized cells without losing already-verified frames', async () => {
+    const f = fixture(4);
+    // Simulate a stale left-behind cell s3 overlapping s2 during activation.
+    f.geometry.set('s3', {
+      measure: vi.fn(async () => ({
+        pagePosition: { x: 12, y: f.frames[2]!.y + 10 },
+        bounds: { size: { width: 300, height: f.frames[3]!.height } },
+      })),
+    });
+
+    const drag = createProjectsSessionDrag({
+      ...f.options,
+      activation: 'auto',
+      distancePx: 8,
+      allowPartialGeometry: true,
+    });
+    const s0Center = f.frames[0]!.y + f.frames[0]!.height / 2;
+    const s2Center = f.frames[2]!.y + f.frames[2]!.height / 2;
+    drag.start('s0', mouseTouch(s0Center, 20, 1, { pointerType: 'mouse' }));
+    drag.move('s0', mouseTouch(s0Center + 10, 20, 1, { pointerType: 'mouse' }));
+    await settle();
+    expect(drag.claimed('s0')).toBe(true);
+    drag.move('s0', mouseTouch(s2Center, 20, 1, { pointerType: 'mouse' }));
+    expect(f.last()?.over).toBe('s2');
+    drag.finish('s0', mouseTouch(s2Center, 20, 0, { pointerType: 'mouse' }));
+    expect(f.commit).toHaveBeenCalledExactlyOnceWith('s0', 's2', ['s0', 's1', 's2', 's3']);
+    drag.dispose();
+  });
 });

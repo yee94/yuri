@@ -30,6 +30,7 @@ function collectNodes(value: unknown): TestNode[] {
 function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boolean }) {
   const dark = options?.dark ?? true;
   const reduced = options?.reduceMotion ?? false;
+  const motions: unknown[] = [];
   const keyframesCalls: Array<{ frames: number[]; opts: Record<string, unknown> }> = [];
   const palette = dark
     ? {
@@ -59,6 +60,7 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
 
   const modules: Record<string, unknown> = {
     nsh: {
+      createMotion: () => ({ style: {}, play: (frames: unknown) => motions.push(frames), stop: () => {} }),
       createAnimatedValue: (initial: number) => ({
         value: initial,
         set(next: number) {
@@ -75,6 +77,12 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
       lifecycle: () => 'active',
       reduceMotion: () => reduced,
       Scroll: 'Scroll',
+      signal: <T,>(initial: T) => {
+        let value = initial;
+        const fn = (() => value) as (() => T) & { set: (next: T) => void };
+        fn.set = (next: T) => { value = next; };
+        return fn;
+      },
       Text: 'Text',
       View: 'View',
     },
@@ -91,30 +99,37 @@ function loadDesktopIllustrations(options?: { dark?: boolean; reduceMotion?: boo
     './i18n': { t: (key: string) => key },
   };
 
-  const source = readFileSync(path.join(root, 'desktop-illustrations.tsx'), 'utf8');
-  const transpiled = ts.transpileModule(source, {
-    fileName: 'desktop-illustrations.tsx',
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2023,
-      jsx: ts.JsxEmit.React,
-      jsxFactory: 'jsx',
-    },
-  }).outputText;
-
-  const exports: Record<string, unknown> = {};
-  vm.runInNewContext(transpiled, {
-    exports,
-    jsx,
-    If: 'If',
-    require: (id: string) => {
-      if (!(id in modules)) throw new Error(`Unexpected import in desktop-illustrations.tsx: ${id}`);
-      return modules[id];
-    },
-  });
+  const loadTsx = (file: string) => {
+    const out: Record<string, unknown> = {};
+    const code = ts.transpileModule(readFileSync(path.join(root, file), 'utf8'), {
+      fileName: file,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2023,
+        jsx: ts.JsxEmit.React,
+        jsxFactory: 'jsx',
+      },
+    }).outputText;
+    vm.runInNewContext(code, {
+      exports: out,
+      jsx,
+      If: 'If',
+      require: (id: string) => {
+        if (!(id in modules)) throw new Error(`Unexpected import in ${file}: ${id}`);
+        return modules[id];
+      },
+    });
+    return out;
+  };
+  modules['./desktop-chrome-slot'] = {
+    DesktopChromeSlot: 'DesktopChromeSlot',
+    hasActiveChromeSlot: () => false,
+  };
+  const exports = loadTsx('desktop-illustrations.tsx');
 
   return {
     mod: exports as typeof import('./desktop-illustrations'),
+    motions,
     palette,
     keyframesCalls,
   };
@@ -216,15 +231,17 @@ describe('desktop-illustrations artwork rendering', () => {
     const idleSvg = decodeSvgDataUri(
       mod.buildDesktopDictationRingArtworkUri({ stroke: '#F0F0F0', accent: '#2E7CF6', recording: false }),
     );
-    expect(idleSvg).toContain('viewBox="0 0 144 144"');
-    expect(idleSvg).toContain('stroke="#F0F0F0" stroke-width="0.75" stroke-dasharray="24 161.35"');
-    expect(idleSvg).toContain('opacity="0.18"');
+    expect(idleSvg).toContain('viewBox="0 0 280 160"');
+    expect(idleSvg).toContain('id="micGlow"');
+    expect(idleSvg).toContain('stop-color="#2E7CF6" stop-opacity="0.16"');
+    expect(idleSvg).toContain('stroke="url(#arcTop)"');
 
     const recordingSvg = decodeSvgDataUri(
       mod.buildDesktopDictationRingArtworkUri({ stroke: '#F0F0F0', accent: '#2E7CF6', recording: true }),
     );
-    expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-width="0.75" stroke-dasharray="24 161.35"');
-    expect(recordingSvg).toContain('opacity="0.5"');
+    expect(recordingSvg).toContain('stop-color="#2E7CF6" stop-opacity="0.32"');
+    expect(recordingSvg).toContain('stop-opacity="0.88"');
+    expect(recordingSvg).toContain('stroke="#2E7CF6" stroke-opacity="0.28"');
   });
 
   it('renders DesktopConnectingState SVG artwork, staggered pulse beads, reduced-motion fallback, and startup connecting ring', () => {

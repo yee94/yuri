@@ -163,6 +163,13 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(chatSrc).toContain('listRevealed: Boolean(initialFirstSend)');
     expect(chatSrc).toContain('duration: DESKTOP_CHAT_SEND_FLIGHT_DURATION_MS');
     expect(chatSrc).toContain('gap={pendingTailHeader() || (statusInListFooter() && statusBelowRows()) ? 32 : 0}');
+    expect(chatSrc).toContain('const statusInListFooter = () => !latestIsReply() && statusBelowRows();');
+    expect(chatSrc).toContain('const followedByStatus = () => latestIsReply() && latestRowKey() === row().key && statusBelowRows() && !hasReplyFooter();');
+    // Desktop user actions reserve 4px above the 24px bar and trim row/header gap from 28 -> 24
+    // so bubble-to-header cadence stays locked at DESKTOP_CHAT_FIRST_TURN_HEADER_GAP (52px) with zero hover or handoff jump.
+    expect(4 + 24 + 24).toBe(DESKTOP_CHAT_FIRST_TURN_HEADER_GAP);
+    expect(chatSrc).toContain('return session && nativeUserActionsVisible(currentRow) ? 24 : 28;');
+    expect(chatSrc).toContain('marginTop: isUserRow() ? 24 : 28');
     expect(chatSrc).not.toContain('paddingTop: 24, opacity: sendFlight.pending()');
     expect(chatSrc).toContain('...(composerEntryAnimating() ? ensureComposerEntryMotion().style : {})');
     expect(chatSrc).not.toContain('...composerEntryMotion.style');

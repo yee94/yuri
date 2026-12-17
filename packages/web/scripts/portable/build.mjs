@@ -135,9 +135,12 @@ export async function assertContainedSymlinks(root) {
 }
 
 async function main() {
+  const bunVersion = process.versions.bun;
+  const glibcCheck = spawnSync('getconf', ['GNU_LIBC_VERSION'], { encoding: 'utf8' });
+  const isGlibcLinux = glibcCheck.status === 0 && /^glibc\s+\d+\.\d+/i.test(glibcCheck.stdout.trim());
   if (process.platform !== 'linux' || !['x64', 'arm64'].includes(process.arch)
-    || !process.report.getReport().header.glibcVersionRuntime || process.versions.node.split('.')[0] !== '24') {
-    throw new Error('Build portable packages natively on glibc Linux x64/arm64 using Node 24');
+    || !isGlibcLinux || !bunVersion) {
+    throw new Error('Build portable packages natively on glibc Linux x64/arm64 using Bun');
   }
   const output = path.resolve(process.argv.slice(2).find((arg) => arg !== '--') || path.join(webRoot, 'portable-dist'));
   await fs.mkdir(output, { recursive: true });
@@ -146,18 +149,11 @@ async function main() {
     const root = path.join(temporary, 'yuri');
     const lib = path.join(root, 'lib');
     await fs.mkdir(path.join(root, 'runtime'), { recursive: true });
-    await fs.copyFile(process.execPath, path.join(root, 'runtime/node'));
-    await fs.chmod(path.join(root, 'runtime/node'), 0o755);
-    await fs.mkdir(path.join(root, 'runtime/lib'));
-    for (const library of ['libstdc++.so.6', 'libgcc_s.so.1', 'libgomp.so.1', 'libatomic.so.1']) {
-      const resolved = spawnSync('gcc', [`-print-file-name=${library}`], { encoding: 'utf8' });
-      if (resolved.status !== 0 || !path.isAbsolute(resolved.stdout.trim())) throw new Error(`Cannot locate ${library}`);
-      await fs.copyFile(await fs.realpath(resolved.stdout.trim()), path.join(root, 'runtime/lib', library));
-    }
-    await fs.copyFile('/usr/share/doc/libstdc++6/copyright', path.join(root, 'runtime/GCC-COPYRIGHT'));
-    const license = await fetch(`https://raw.githubusercontent.com/nodejs/node/v${process.versions.node}/LICENSE`, { signal: AbortSignal.timeout(30000) });
-    if (!license.ok) throw new Error('Cannot fetch the bundled Node license');
-    await fs.writeFile(path.join(root, 'runtime/NODE-LICENSE'), await license.text());
+    await fs.copyFile(process.execPath, path.join(root, 'runtime/bun'));
+    await fs.chmod(path.join(root, 'runtime/bun'), 0o755);
+    const license = await fetch(`https://raw.githubusercontent.com/oven-sh/bun/bun-v${bunVersion}/LICENSE.md`, { signal: AbortSignal.timeout(30000) });
+    if (!license.ok) throw new Error('Cannot fetch the bundled Bun license');
+    await fs.writeFile(path.join(root, 'runtime/BUN-LICENSE'), await license.text());
     const pkg = JSON.parse(await fs.readFile(path.join(webRoot, 'package.json'), 'utf8'));
     for (const file of pkg.files) {
       await fs.cp(path.join(webRoot, file), path.join(lib, file), {
@@ -182,11 +178,11 @@ async function main() {
     for (const slim of [false, true]) {
       if (slim) await fs.unlink(path.join(root, 'bin/opencode'));
       await fs.writeFile(path.join(root, 'portable.json'), JSON.stringify({
-        format: 1, version: pkg.version, platform: process.platform, arch: process.arch,
-        nodeVersion: process.versions.node, nodeAbi: process.versions.modules, opencodeVersion: slim ? null : version,
+        format: 1, runtime: 'bun', version: pkg.version, platform: process.platform, arch: process.arch,
+        bunVersion, opencodeVersion: slim ? null : version,
       }, null, 2));
-      run(path.join(root, 'runtime/node'), [path.join(root, 'verify.mjs'), pkg.version], {
-        env: { ...process.env, LD_LIBRARY_PATH: path.join(root, 'runtime/lib') },
+      run(path.join(root, 'runtime/bun'), [path.join(root, 'verify.mjs'), pkg.version], {
+        env: { ...process.env },
       });
       const name = `yuri-${pkg.version}-linux-${process.arch}${slim ? '-slim' : ''}.tar.gz`;
       run('tar', ['-czf', path.join(output, name), '-C', temporary, 'yuri']);

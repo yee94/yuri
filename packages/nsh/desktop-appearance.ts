@@ -1,5 +1,6 @@
 import { colorScheme, effect, host, lifecycle, signal, Storage, untracked } from 'nsh';
-import { appearanceFromSettings, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
+import { appearanceFromSettings, nativeAppearanceModePatch, nativeCssVarsForVariant, type AppliedNativeAppearance, type NativeAppearanceMode } from './appearance-core';
+import { guiPluginThemesForHost, primeGuiPluginThemes, subscribeGuiPluginThemes } from './chrome-decorations-catalog';
 import { deviceAppearance, loadDeviceAppearance } from './device-appearance';
 import { runtimeEventFrom, type Row } from './model';
 import { settingsObject } from './settings-protocol';
@@ -66,9 +67,25 @@ export function createDesktopAppearance(windowId: string) {
           remote = Object.fromEntries(behavior.map(field => [field, settings[field]]));
           showReasoningTraces.set(settings.showReasoningTraces === true);
         }
-        const next = { ...local, ...patch };
+        // Resolve both palettes inside the write queue so a previous selection
+        // cannot become the legacy themeId fallback for the opposite variant.
+        const variant = patch?.themeVariant;
+        const appearance = patch && 'useSystemTheme' in patch ? current() : null;
+        const modePatch = appearance && (variant === 'light' || variant === 'dark')
+          ? nativeAppearanceModePatch(appearance, patch?.useSystemTheme ? 'system' : variant, variant)
+          : undefined;
+        const next: Row = { ...local, ...modePatch, ...patch };
         validateLocal(next);
-        const a = await appearanceFromSettings({ ...remote, ...next }, () => request('/api/config/themes'));
+        await primeGuiPluginThemes(sourceHost.hostID);
+        if (!valid()) throw new Error('Retired desktop appearance');
+        const loadAllThemes = async () => {
+          const payload = await request('/api/config/themes');
+          const hostThemes = payload && typeof payload === 'object' && Array.isArray((payload as { themes?: unknown }).themes)
+            ? (payload as { themes: unknown[] }).themes
+            : [];
+          return { themes: [...hostThemes, ...guiPluginThemesForHost(sourceHost.hostID)] };
+        };
+        const a = await appearanceFromSettings({ ...remote, ...next }, loadAllThemes);
         if (!valid()) throw new Error('Retired desktop appearance');
         const serialized = JSON.stringify(next);
         if (patch) await Storage.setItem(key, serialized);
@@ -152,10 +169,14 @@ export function createDesktopAppearance(windowId: string) {
         const event = runtimeEventFrom(payload);
         if (event?.key === 'global' && event.type === 'reconnected') void refresh();
       });
+      const stopThemes = subscribeGuiPluginThemes(changedHostID => {
+        if (changedHostID === conn.id) void refresh();
+      });
       return () => {
         binding = undefined; revision++; modeRevision++; pending.set(null); saving.set(false);
         clearInterval(timer);
         stop();
+        stopThemes();
       };
     });
   }

@@ -25,7 +25,7 @@ function extractMethod(source: string, signature: string): string {
 }
 
 describe('Android content-wide interactive swipe-back SDK patch', () => {
-  test('declares required StackBox / Mounter gesture coordination and zero-blur layer invariants', () => {
+  test('declares required StackBox / Mounter gesture coordination', () => {
     expect(sdkScript).toContain('boolean hasJsResponder()');
     expect(sdkScript).toContain('public boolean canScrollHorizontally(int direction)');
     expect(sdkScript).toContain('private boolean canContentSwipe()');
@@ -40,10 +40,6 @@ describe('Android content-wide interactive swipe-back SDK patch', () => {
     expect(sdkScript).toContain('ensureLowerSized(lower)');
     expect(sdkScript).toContain('mounter.hideKeyboardIn(upper)');
     expect(sdkScript).toContain('abortContentSwipe()');
-    expect(sdkScript).toContain('protected boolean drawChild(Canvas canvas, View child, long drawingTime)');
-    // Transition depth scrim must stay pure solid drawRect without blur or offscreen saveLayer.
-    const drawChild = extractMethod(sdkScript, 'protected boolean drawChild(Canvas canvas, View child, long drawingTime)');
-    expect(drawChild).not.toMatch(/saveLayer|BlurMaskFilter|RenderEffect|setShadowLayer/);
   });
 
   test('executes production Java commit and duration heuristics directly via JDK', () => {

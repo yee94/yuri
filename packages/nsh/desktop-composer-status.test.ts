@@ -28,7 +28,15 @@ test('desktop composer status opens one popover at a time and sends a file to th
     'await app.waitFor("id:composer-tasks-list >> text:Run the checks");',
     'await app.press("id:desktop-composer-changes");',
     'await app.waitFor("text:popover:changes");',
+    'await app.waitFor("id:desktop-composer-repo-header-/root/one");',
+    'await app.waitFor("id:desktop-composer-repo-header-/root/two");',
+    'await app.waitFor("id:desktop-composer-change-one/same.ts");',
     'await app.waitFor("id:desktop-composer-change-two/same.ts");',
+    'await app.press("id:desktop-composer-repo-header-/root/one");',
+    'await app.waitUntil(() => !app.shows("id:desktop-composer-change-one/same.ts"));',
+    'expect(app.shows("id:desktop-composer-change-two/same.ts")).toBe(true);',
+    'await app.press("id:desktop-composer-repo-header-/root/one");',
+    'await app.waitFor("id:desktop-composer-change-one/same.ts");',
     'expect(app.shows("id:composer-tasks-list")).toBe(false);',
     'await app.press("id:desktop-composer-change-two/same.ts");',
     'await app.waitFor("text:popover:none");',
@@ -112,5 +120,35 @@ test('Git sidebar and composer status refresh cleanly after an external commit a
     'expect(app.shows("id:changes-clean-empty-artwork")).toBe(true);',
     'await app.waitFor("id:changes-clean-empty >> text:Working tree clean");',
     'await app.waitFor("id:changes-clean-empty >> text:All changes have been committed");',
+  ]);
+}, 75_000);
+
+test('multi-repo Git sidebar renders independent collapsible fixed repo sections and routes file diffs to the owning repo', () => {
+  run([
+    'await app.waitFor("id:desktop-composer-changes >> text:2 files");',
+    'await app.press("id:fixture-git-sidebar-multi");',
+    'await app.waitFor("id:desktop-git-multi-repo");',
+    'await app.waitFor("id:git-repo-header-/root/one");',
+    'await app.waitFor("id:git-repo-header-/root/two");',
+    // Primary repo starts expanded while secondary repo stays collapsed and pinned at the bottom.
+    'await app.waitFor("id:git-repo-body-/root/one >> id:changes-working-same.ts");',
+    'expect(app.shows("id:git-repo-body-/root/two")).toBe(false);',
+    // Expand the second repo independently: both stay expanded; first repo collapses its commit dock to a compact bar.
+    'await app.press("id:git-repo-header-/root/two");',
+    'await app.waitFor("id:git-repo-body-/root/two >> id:changes-working-same.ts");',
+    'expect(app.shows("id:git-repo-body-/root/one")).toBe(true);',
+    'await app.waitFor("id:git-repo-body-/root/one >> id:changes-commit-collapsed-bar");',
+    'await app.waitFor("id:git-repo-body-/root/two >> id:changes-commit-card");',
+    // Clicking a file in the second repo opens its diff tab under /root/two.
+    'await app.press("id:git-repo-body-/root/two >> id:changes-working-same.ts");',
+    'await app.waitFor("text:tabs:file-diff:/root/two:same.ts:u");',
+    // Collapsing the first repo keeps the second repo expanded and pinned below the first header.
+    'await app.press("id:git-repo-header-/root/one");',
+    'await app.waitUntil(() => !app.shows("id:git-repo-body-/root/one"));',
+    'expect(app.shows("id:git-repo-body-/root/two")).toBe(true);',
+    'const headerOne = app.layout("id:git-repo-header-/root/one");',
+    'const headerTwo = app.layout("id:git-repo-header-/root/two");',
+    'expect(headerOne.height).toBeGreaterThan(0);',
+    'expect(headerTwo.y).toBeGreaterThanOrEqual(headerOne.y + headerOne.height - 1);',
   ]);
 }, 75_000);

@@ -58,7 +58,7 @@ it('production Feishu transfer adopts authoritative client/owner fields after a 
     const captured = currentScope();
     return { scope: captured, generation: 1, current: () => currentScope() === captured, request: bindRequest(captured) };
   };
-  const ports = { ...core, ...model, signal, captureHostOperation, epoch: () => 1,
+  const ports = { ...core, ...model, signal, platform: { desktop: false }, captureHostOperation, epoch: () => 1,
     app: { connection: () => connection, runtimeScope: currentScope }, lifecycle: () => 'active',
     effect: (work: () => unknown) => { const dispose = work(); if (typeof dispose === 'function') cleanups.push(dispose as () => void); },
     cleanup: (work: () => void) => cleanups.push(work), untracked: (work: () => unknown) => work(),

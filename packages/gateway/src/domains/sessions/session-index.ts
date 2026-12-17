@@ -248,10 +248,13 @@ export const createSessionIndex = ({
 
   const trim = (key: string, directory: string) => {
     const res = db.prepare(
-      `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ? AND session_id IN (
-         SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
-         ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?)`,
-    ).run(key, directory, key, directory, MAX_ROOT_SESSIONS);
+      `DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?
+         AND session_id NOT IN (SELECT session_id FROM session_pin WHERE runtime_key = ?)
+         AND session_id IN (
+           SELECT session_id FROM session_summary WHERE runtime_key = ? AND directory = ?
+             AND session_id NOT IN (SELECT session_id FROM session_pin WHERE runtime_key = ?)
+           ORDER BY activity_updated_at DESC, session_id DESC LIMIT -1 OFFSET ?)`,
+    ).run(key, directory, key, key, directory, key, MAX_ROOT_SESSIONS);
     if (res.changes > 0) {
       db.prepare('UPDATE runtime_directory SET has_more = 1, next_cursor = NULL WHERE runtime_key = ? AND directory = ?')
         .run(key, directory);
@@ -577,6 +580,13 @@ export const createSessionIndex = ({
 
   const reconcileDirectoryRows = (key: string, directory: string, rows: SummaryRow[], hasMore: boolean, nextCursor: string | null = null) => {
     const previous = new Map(rowsFor(key, directory).map((row) => [row.session_id, row]));
+    const pinnedIds = hasMore
+      ? new Set(
+          db.prepare('SELECT session_id FROM session_pin WHERE runtime_key = ?')
+            .all<{ session_id: string }>(key)
+            .map((entry) => entry.session_id),
+        )
+      : null;
     const persistedCursor = hasMore ? nextCursor : null;
     db.prepare(`INSERT INTO runtime_directory(runtime_key, directory, has_more, next_cursor, last_synced_at, last_full_synced_at, last_accessed_at, partial)
       VALUES (?, ?, ?, ?, ?, ?, ?, 0)
@@ -584,6 +594,7 @@ export const createSessionIndex = ({
         last_full_synced_at = excluded.last_full_synced_at, last_accessed_at = excluded.last_accessed_at, partial = 0
     `).run(key, directory, hasMore ? 1 : 0, persistedCursor, now(), now(), now());
     db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND directory = ?').run(key, directory);
+    const insertedIds = new Set<string>();
     for (const row of rows) {
       if (isBlockedByMove(key, row.session_id, directory, row.updated_at)) continue;
       const existing = previous.get(row.session_id) ?? findRow(row.session_id);
@@ -592,6 +603,14 @@ export const createSessionIndex = ({
         db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, row.session_id);
       }
       insertRow(key, mergeRow(row, existing));
+      insertedIds.add(row.session_id);
+    }
+    if (pinnedIds && pinnedIds.size > 0) {
+      for (const [sessionId, prevRow] of previous) {
+        if (!insertedIds.has(sessionId) && pinnedIds.has(sessionId)) {
+          insertRow(key, prevRow);
+        }
+      }
     }
   };
 
@@ -764,7 +783,12 @@ export const createSessionIndex = ({
       .run(title, at, runtimeKey(), sessionID, title).changes > 0;
   };
 
-  const move = (sessionID: string, rawDirectory: unknown, at: number, options?: { projectID?: unknown }): boolean => {
+  const move = (
+    sessionID: string,
+    rawDirectory: unknown,
+    at: number,
+    options?: { projectID?: unknown; workspaceId?: string | null },
+  ): boolean => {
     const targetDirectory = resolveDirectory(rawDirectory);
     if (!targetDirectory) return false;
     const key = runtimeKey();
@@ -777,14 +801,19 @@ export const createSessionIndex = ({
       const previous = findRow(sessionID);
       if (!previous) return false;
       const nextProjectId = bounded(options?.projectID, 256) ?? previous.project_id;
+      const nextWorkspaceId =
+        options?.workspaceId !== undefined
+          ? (options.workspaceId === null ? null : bounded(options.workspaceId, 256))
+          : previous.workspace_id;
       const sameDirectory = previous.directory === targetDirectory;
-      if (sameDirectory && previous.project_id === nextProjectId) return false;
+      if (sameDirectory && previous.project_id === nextProjectId && previous.workspace_id === nextWorkspaceId) return false;
       const next: SummaryRow = {
         ...previous,
         directory: targetDirectory,
         updated_at: Math.max(previous.updated_at, moveAt),
         activity_updated_at: Math.max(previous.activity_updated_at, moveAt),
         worktree_json: sameDirectory ? previous.worktree_json : null,
+        workspace_id: nextWorkspaceId,
         project_id: nextProjectId,
       };
       db.prepare('DELETE FROM session_summary WHERE runtime_key = ? AND session_id = ?').run(key, sessionID);
@@ -841,17 +870,32 @@ export const createSessionIndex = ({
     } else if (type === 'session.retry.scheduled') changed = updateStatus(sessionID, 'retry', event.timestamp);
     else if (type === 'session.execution.succeeded') {
       const idleChanged = updateStatus(sessionID, 'idle', event.timestamp);
-      const activityChanged = touchUserActivity(sessionID, event.timestamp);
+      const activityChanged = findRow(sessionID)
+        ? touchUserActivity(sessionID, event.timestamp)
+        : await adopt(sessionID, event.timestamp).catch(() => false);
       changed = idleChanged || activityChanged;
     } else if (type === 'session.execution.failed' || type === 'session.idle' || type === 'session.error') {
       changed = updateStatus(sessionID, 'idle', event.timestamp);
     } else if (type === 'session.execution.interrupted') {
       changed = updateStatus(sessionID, properties.reason === 'shutdown' ? 'busy' : 'idle', event.timestamp);
-    } else if (type === 'turn.completed') changed = touchUserActivity(sessionID, event.timestamp);
-    else if (type === 'message.updated' && info?.role === 'user') {
-      const at = timestamp(info.time?.created) || event.timestamp;
-      if (findRow(sessionID)) changed = touchUserActivity(sessionID, at);
-      else changed = await adopt(sessionID, at).catch(() => false);
+    } else if (type === 'turn.completed') {
+      changed = findRow(sessionID)
+        ? touchUserActivity(sessionID, event.timestamp)
+        : await adopt(sessionID, event.timestamp).catch(() => false);
+    } else if (type === 'session.inbox.enqueued') {
+      const item = isPlainObject(properties.item) ? properties.item : undefined;
+      if (!item || item.type === 'user' || item.role === 'user') {
+        const at = timestamp(item?.createdAt) || timestamp(item?.time?.created) || timestamp(properties.createdAt) || timestamp(event.timestamp) || now();
+        changed = findRow(sessionID) ? touchUserActivity(sessionID, at) : await adopt(sessionID, at).catch(() => false);
+      }
+    } else if (type === 'message.updated') {
+      const message = isPlainObject(properties.info) ? properties.info : (isPlainObject(properties.message) ? properties.message : undefined);
+      const role = message?.role ?? message?.type;
+      if (message && role === 'user' && message.clientRole !== 'system') {
+        const at = timestamp(message.time?.created) || timestamp(message.createdAt) || timestamp(event.timestamp) || now();
+        if (findRow(sessionID)) changed = touchUserActivity(sessionID, at);
+        else changed = await adopt(sessionID, at).catch(() => false);
+      }
     }
     if (changed) publishChange(true);
   };
@@ -919,6 +963,7 @@ const SESSION_INDEX_EVENT_TYPES = new Set([
   'session.error',
   'session.execution.interrupted',
   'turn.completed',
+  'session.inbox.enqueued',
   'message.updated',
 ]);
 
@@ -1143,13 +1188,14 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
   router.post(`${base}/adopt`, bodyRoute(async (_ctx, body) => {
     const sessionID = bounded(body.sessionID ?? body.sessionId);
     if (!sessionID) return json({ error: 'sessionId is required' }, 400);
+    let adopted = false;
     try {
-      const adopted = await index.adopt(sessionID, timestamp(body.activityAt) || undefined);
-      if (!adopted) return notFound(sessionID);
+      adopted = await index.adopt(sessionID, timestamp(body.activityAt) || undefined);
+      if (!adopted && !index.findBySessionId(sessionID)) return notFound(sessionID);
     } catch (error) {
       return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
     }
-    index.publishChange();
+    if (adopted) index.publishChange();
     return noContent();
   }));
   router.get(`${base}/session/:id`, route(async ({ params }) => {
@@ -1172,7 +1218,15 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
       return noContent();
     }));
   };
-  mutate('post', 'pin', (id) => index.setPinned(id));
+  router.post(`${base}/session/:id/pin`, route(async ({ params }) => {
+    const sessionID = params.id!;
+    if (!index.setPinned(sessionID)) return notFound(sessionID);
+    if (!index.findBySessionId(sessionID)) {
+      await index.adopt(sessionID).catch(() => false);
+    }
+    index.publishChange();
+    return noContent();
+  }));
   mutate('delete', 'pin', (id) => index.clearPinned(id));
   mutate('post', 'settle', (id, query) => index.setSettled(id, { unpin: query.get('unpin') === 'true' }));
   mutate('delete', 'settle', (id) => index.clearSettled(id));

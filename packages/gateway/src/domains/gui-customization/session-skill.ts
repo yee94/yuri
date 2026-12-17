@@ -424,10 +424,13 @@ export function createCustomizationSkillInstaller({
     if (typeof put !== 'function') {
       throw new Error('OpenCode client does not support session.instructions.entry.put');
     }
+    const moveHint = projectsCommand
+      ? ' To move a session to a Yuri project or multi-directory workspace, use the bound project helper (`move-session` with `projectId` from `list`) rather than `tools.opencode.session.move` alone (OpenCode only changes the raw directory and cannot bind Yuri workspace ownership).'
+      : '';
     await put({
       sessionID,
       key: CUSTOMIZATION_SKILL_KEY,
-      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${projects}${remote}`,
+      value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${moveHint}${projects}${remote}`,
     });
     return skill;
   };

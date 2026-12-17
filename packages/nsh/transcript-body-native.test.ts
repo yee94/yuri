@@ -30,7 +30,8 @@ it('production body repeats outer/group/input-output disclosure without losing o
     'expect(app.texts().join(" ")).toContain("printf INPUT");',
     'expect(app.texts().indexOf("SECOND TEXT") < app.texts().indexOf("OUTPUT")).toBe(true);',
     'expect(app.texts().indexOf("OUTPUT") < app.texts().indexOf("FINAL TEXT")).toBe(true);',
-    'await app.press("id:tool-expand-call");',
+    'await app.press("id:tool-shell-inspector-close");',
+    'await app.waitFor("id:tool-shell-inspector-sheet", { state: "gone" });',
     'expect(app.shows("text:OUTPUT")).toBe(false);',
     'expect(app.shows("text:FIRST TEXT")).toBe(true);',
     'expect(app.shows("id:tool-expand-call")).toBe(true);',
@@ -45,11 +46,18 @@ it('production body repeats outer/group/input-output disclosure without losing o
 it('production nested tools read current pending/error/completed payload after same-key replacement (headless only)', () => {
   run([
     'await app.press("id:body-activity-step");', 'await app.press("id:body-process:step:call");', 'await app.press("id:tool-expand-call");',
-    'await app.press("id:replace");', 'await app.waitFor("text:OUTPUT UPDATED");',
+    'await app.waitFor("text:OUTPUT");',
+    'await app.press("id:tool-shell-inspector-close");',
+    'await app.waitFor("id:tool-shell-inspector-sheet", { state: "gone" });',
+    'await app.press("id:replace");', 'await app.press("id:body-process:step:call");',
+    'await app.press("id:tool-expand-call");', 'await app.waitFor("text:OUTPUT UPDATED");',
     'expect(app.shows("text:FIRST TEXT")).toBe(false);',
     'expect(app.texts().join(" ")).toContain("printf INPUT UPDATED");',
+    'await app.press("id:tool-shell-inspector-close");',
+    'await app.waitFor("id:tool-shell-inspector-sheet", { state: "gone" });',
     'await app.press("id:pending");', 'await app.waitFor("id:body-process:step:call-active");',
-    'await app.press("id:error");', 'await app.waitFor("text:exit 2");',
+    'await app.press("id:error");', 'await app.press("id:body-process:step:call");',
+    'await app.press("id:tool-expand-call");', 'await app.waitFor("text:exit 2");',
     'expect(app.shows("id:body-process:step:call-settled")).toBe(true);',
     'expect(app.shows("text:OUTPUT UPDATED")).toBe(false);',
   ]);
@@ -98,6 +106,13 @@ it('production Activity has an explicit arrow in both disclosure states (headles
     'expect(app.shows("id:body-activity-arrow-step")).toBe(true);',
     'await app.press("id:body-activity-step");',
     'expect(app.shows("id:body-activity-arrow-step")).toBe(true);',
+  ]);
+}, 75_000);
+it('keeps one line per number in a thousand-line assistant reply', () => {
+  run([
+    'await app.press("id:lines");',
+    'await app.waitFor("id:turn-body-lines");',
+    'expect(app.texts()).toContain(Array.from({length: 1000}, (_, i) => String(1001 + i)).join("\\n"));',
   ]);
 }, 75_000);
 it('production ordered lists retain 9–16 numbering and use smaller markers (headless only)', () => {

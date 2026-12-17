@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createErrorFeedback, feedbackDetails, feedbackErrorKey, feedbackGeometry, type ErrorFeedback } from './error-feedback';
+import { createErrorFeedback, feedbackDetails, feedbackDiagnosticCode, feedbackErrorKey, feedbackGeometry, type ErrorFeedback } from './error-feedback';
 
 const deferred = () => { let resolve!: () => void, reject!: (error: unknown) => void; const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function fixture() {
@@ -87,5 +87,22 @@ describe('error feedback recovery contract', () => {
     expect(feedbackErrorKey({ status: 403, message: 'private' })).toBe('native.feedback.authorization');
     expect(feedbackErrorKey({ status: 503, message: 'private' })).toBe('native.feedback.connection');
     expect(feedbackErrorKey(new Error('private stack'))).toBe('native.feedback.operation');
+  });
+
+  it('classifies attachment and remote scope failures with safe allowlisted diagnostic codes only', () => {
+    expect(feedbackErrorKey({ message: 'attachment_too_large' })).toBe('chat.chatInput.toast.attachmentsTooLarge');
+    expect(feedbackErrorKey({ message: 'attachment_read_failed' })).toBe('chat.chatInput.toast.attachFileFailed');
+    expect(feedbackErrorKey({ message: 'attachment_empty' })).toBe('chat.chatInput.toast.attachFileFailed');
+    expect(feedbackErrorKey({ message: 'attachment_upload_failed:HTTP 400' })).toBe('chat.chatInput.toast.attachFileFailed');
+    expect(feedbackErrorKey({ message: 'attachment_upload_failed:verify' })).toBe('chat.chatInput.toast.attachFileFailed');
+    expect(feedbackErrorKey({ message: 'invalid_remote_target' })).toBe('native.feedback.connection');
+    expect(feedbackErrorKey({ message: 'host_scope_stale' })).toBe('native.feedback.connection');
+
+    expect(feedbackDiagnosticCode('attachment_upload_failed:HTTP 400')).toBe('attachment_upload_failed · HTTP 400');
+    expect(feedbackDiagnosticCode('attachment_read_failed')).toBe('attachment_read_failed');
+    expect(feedbackDiagnosticCode('attachment_upload_failed:verify')).toBe('attachment_upload_failed:verify');
+    expect(feedbackDiagnosticCode('HTTP 502: upstream timeout')).toBe('HTTP 502');
+    expect(feedbackDiagnosticCode('private /Users/alice/secret.md token=abc')).toBeUndefined();
+    expect(feedbackDiagnosticCode('attachment_upload_failed:HTTP 200')).toBeUndefined();
   });
 });

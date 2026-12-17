@@ -112,7 +112,8 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
   const navigationScroll = vi.fn();
   const modules: Record<string, unknown> = {
     './glass-surface': { hasMacGlass: () => false }, './desktop-theme': {},
-    './composer-clipboard': { rememberComposerSnapshot() {} },
+    './composer-clipboard': { rememberComposerSnapshot() {}, forgetAttachmentUriFromComposerClipboard() {}, isAttachmentUriInComposerClipboard: () => false },
+    './composer-history': { isAttachmentUriInComposerHistory: () => false },
     nsh: { signal, computed: (read: () => unknown) => read, colorScheme: () => 'light', token: (name: string) => name, setColorScheme() {}, effect, batch: (work: () => void) => work(), untracked, cleanup: (work: () => void) => cleanups.push(work), lifecycle, platform: { os: 'ios', version: '26' }, reduceMotion: () => !options.animatePreview, host: { available: () => true, call: native, on: () => () => {} }, Scroll: 'Scroll', Text: 'Text', View: 'View', Storage },
     'nsh/base': { Button: 'Button', Radio: 'Radio', RadioGroup: 'RadioGroup', AlertDialog: { show: alert } }, './confirm-dialog': { showNativeConfirm: alert }, './i18n': translations ?? { t: (key: string) => key, language: signal('en') },
     './model': model, './settings-protocol': protocol, './settings-preferences-core': core,
@@ -133,6 +134,7 @@ async function preferencesFixture(options: { compatibility?: { transportID?: str
     './settings-target': { SettingsTarget: 'SettingsTarget' }, './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll: navigationScroll, reveal() {} }) },
     './settings-preferences-preview-visibility': previewVisibility,
     '../ui/src/lib/fontOptions': fonts, '../ui/src/lib/theme/themes': { themes }, '../ui/src/contexts/theme-validation': { isValidTheme: () => false },
+    './chrome-decorations-catalog': { registerBrandThemeScopeReader: () => {} },
   };
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]) => ({ type, props: props ?? {}, children });
   function evaluate<T>(filename: string): T {

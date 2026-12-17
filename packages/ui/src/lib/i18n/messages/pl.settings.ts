@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': 'Szukaj, naciskając klawisze',
   'settings.yuri.keyboardShortcuts.empty': 'Brak pasujących poleceń',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': 'Używany także przez: {actions}',
+  'settings.yuri.keyboardShortcuts.reserved.system': 'Skrót {shortcut} jest zarezerwowany przez system i nie można go przypisać',
   'settings.yuri.keyboardShortcuts.context.terminal': 'Gdy terminal ma fokus',
   'settings.yuri.keyboardShortcuts.edit.aria': 'Edytuj skrót: {action}',
   'settings.yuri.keyboardShortcuts.edit.hint': 'Naciśnij nową kombinację klawiszy. Enter zapisuje, Esc anuluje.',

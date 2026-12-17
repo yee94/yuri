@@ -15,7 +15,7 @@ run('production Projects shows question > permission > running and preserves a v
     const host = path.join(directory, 'host.js');
     const build = spawnSync('bun', ['build', 'projects-attention-host.js', '--target=browser', '--format=esm', '--outfile', host], { cwd: root, encoding: 'utf8', timeout: 30_000 });
     expect(build.error).toBeUndefined(); expect(build.status, build.stdout + build.stderr).toBe(0);
-    writeFileSync(path.join(directory, 'nsh.json'), JSON.stringify({ name: 'Projects attention fixture', id: 'example.yuri.attention', version: '0.1.0', build: 1, theme: path.join(root, 'theme.json'), capabilities: { host: ['runtime.request', 'projects.attention.fixture'] } }));
+    writeFileSync(path.join(directory, 'nsh.json'), JSON.stringify({ name: 'Projects attention fixture', id: 'example.yuri.attention', version: '0.1.0', build: 1, theme: path.join(root, 'theme.json'), capabilities: { host: ['connection.list', 'runtime.request', 'projects.attention.fixture'] } }));
     writeFileSync(path.join(directory, 'App.tsx'), `import ${JSON.stringify(path.join(root, 'projects-attention.fixture.tsx'))};\n`);
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', 'App.tsx', '--web-host', host], { cwd: directory, encoding: 'utf8', timeout: 60_000, input: [
       'await app.waitFor("text:Attention catalog ready");',

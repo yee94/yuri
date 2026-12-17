@@ -169,7 +169,7 @@ function load() {
       desktopGlassToolbarCapsuleStyle: style,
     },
     './desktop-titlebar': { titleBarRightInset: () => 0 },
-    './desktop-motion': { DESKTOP_BTN_TRANSITION: {} },
+    './desktop-motion': { DESKTOP_BTN_TRANSITION: {}, DesktopHorizontalReveal: 'DesktopHorizontalReveal' },
     './Icon': { Icon: 'Icon' },
     './i18n': { t: (key: string) => key, language: () => 'en' },
     './kit': {
@@ -333,10 +333,13 @@ describe('MiniChat pure helpers', () => {
 
   it('limits assistant shortcuts and honors overrides', () => {
     const assistant = env.mini.resolveMiniChatShortcutBindings(true, {});
-    expect(assistant.map(item => item.target.kind)).toEqual(['close', 'new-mini-chat', 'command']);
+    expect(assistant.map(item => item.target.kind)).toEqual(['close', 'new-mini-chat', 'command', 'command']);
     const full = env.mini.resolveMiniChatShortcutBindings(false, {});
     const keyFor = (list: typeof full, command: string) =>
       list.find(item => item.target.kind === 'command' && item.target.command === command)?.keystroke;
+    expect(keyFor(assistant, 'focus-input')).toBe('mod+i');
+    expect(keyFor(assistant, 'find-in-conversation')).toBe('mod+f');
+    expect(keyFor(full, 'find-in-conversation')).toBe('mod+f');
     expect(keyFor(full, 'cycle-favorite-model-forward')).toBe('ctrl+]');
     expect(keyFor(full, 'cycle-favorite-model-backward')).toBe('ctrl+[');
     expect(full.find(item => item.doublePress)?.keystroke).toBe('escape');

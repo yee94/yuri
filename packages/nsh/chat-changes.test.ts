@@ -15,8 +15,28 @@ function run(entry: string, host: string, steps: string[], options?: Parameters<
   } finally { driver.dispose(); }
 }
 
+test.each([['docs/笔记.md', '/workspace/project/docs/笔记.md', 'ios'], ['../docs/笔记.md', '/workspace/docs/笔记.md', 'ios'], ['../docs/笔记.md', '/workspace/docs/笔记.md', 'android']])('batch edit opens the selected Markdown preview for %s at %s on %s', (file, absolute, os) => {
+  run('MobileApp.tsx', 'tests/batch-changes-host.js', [
+    'await app.waitFor("text:Native conversation");',
+    'await app.press("text:Native conversation");',
+    'await app.waitFor("text:Processed");',
+    'await app.press("text:Processed");',
+    'await app.press("text:1 edit");',
+    'await app.waitFor("id:tool-expand-batch");',
+    'await app.press("id:tool-expand-batch");',
+    `await app.press("id:changes-history-file-${file}");`,
+    'await app.waitFor("id:changes-native-diff");',
+    'expect(app.shows("id:changes-wrap")).toBe(false);',
+    'expect(app.shows("id:changes-layout")).toBe(false);',
+    'await app.press("id:changes-open-preview");',
+    'await app.waitUntil(() => !app.shows("id:native-changes-sheet"));',
+    'await app.waitFor("id:resource-markdown-save");',
+    `await app.waitFor("text:Preview ${absolute}");`,
+  ], { fixedNavigationBack: os === 'ios', android: os === 'android' });
+}, 75_000);
+
 test('iOS navigation keeps the Changes sheet mounted after opening a file from a settled turn', () => {
-  run('App.tsx', 'tests/turn-changes-ready-host.js', [
+  run('MobileApp.tsx', 'tests/turn-changes-ready-host.js', [
     'await app.waitFor("text:Native conversation");',
     'await app.press("text:Native conversation");',
     'await app.waitUntil(() => app.enabled("id:turn-change-file-src/alpha.ts"));',

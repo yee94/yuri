@@ -6,6 +6,7 @@ import http from 'node:http';
 import type net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 import { OpenCode } from '@opencode/client';
@@ -727,10 +728,16 @@ async function startBunListener(
     return wrapper;
   };
 
+  const MAX_PROMPT_ATTACHMENT_REQUEST_BODY_BYTES = 2 * 1024 * 1024 * 1024 + 1024 * 1024;
+  const isPromptAttachmentUploadRequest = (method: string, pathname: string): boolean =>
+    method.toUpperCase() === 'PUT' &&
+    /^(\/api\/hosts\/[^/]+)?\/api\/fs\/prompt-attachments\/[^/]+$/.test(pathname);
+
   const server = BunGlobal.serve({
     hostname: host,
     port,
     idleTimeout: 120,
+    maxRequestBodySize: MAX_PROMPT_ATTACHMENT_REQUEST_BODY_BYTES,
     async fetch(
       request: Request,
       srv: {
@@ -796,7 +803,12 @@ async function startBunListener(
         if (upgraded) return undefined as unknown as Response;
         return Response.json({ error: 'WebSocket upgrade failed' }, { status: 400 });
       }
-      if (isSessionGenerateRequest(request.method, url.pathname)) srv.timeout(request, 0);
+      if (
+        isSessionGenerateRequest(request.method, url.pathname) ||
+        isPromptAttachmentUploadRequest(request.method, url.pathname)
+      ) {
+        srv.timeout(request, 0);
+      }
       return Effect.runPromise(router.handle(request));
     },
     websocket: {
@@ -876,19 +888,32 @@ async function startNodeListener(
       const url = new URL(req.url || '/', origin);
       const headers = buildRequestHeaders(req.headers);
       const method = (req.method || 'GET').toUpperCase();
-      let body: Uint8Array | undefined;
-      if (method !== 'GET' && method !== 'HEAD') {
-        const chunks: Buffer[] = [];
-        for await (const chunk of req) {
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const streamUpload =
+        method === 'PUT' &&
+        /^(\/api\/hosts\/[^/]+)?\/api\/fs\/prompt-attachments\/[^/]+$/.test(url.pathname);
+      let request: Request;
+      if (streamUpload) {
+        request = new Request(url.toString(), {
+          method,
+          headers,
+          body: Readable.toWeb(req) as unknown as BodyInit,
+          duplex: 'half',
+        } as RequestInit);
+      } else {
+        let body: Uint8Array | undefined;
+        if (method !== 'GET' && method !== 'HEAD') {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          }
+          if (chunks.length > 0) body = Buffer.concat(chunks);
         }
-        if (chunks.length > 0) body = Buffer.concat(chunks);
+        request = new Request(url.toString(), {
+          method,
+          headers,
+          body: body ? (body as unknown as BodyInit) : undefined,
+        });
       }
-      const request = new Request(url.toString(), {
-        method,
-        headers,
-        body: body ? (body as unknown as BodyInit) : undefined,
-      });
       if (req.socket?.remoteAddress) {
         peerIps.set(request, req.socket.remoteAddress);
       }
@@ -1201,6 +1226,7 @@ export async function startGatewayServer(
         openCodeMode: config.opencodeMode,
         openCodePort: runtimeSupervisorRef?.getDefaultEndpoint()?.port ?? null,
         nativeEngineMode: nativeEngineRef?.mode ?? 'ts-fallback',
+        jsRuntime: typeof (globalThis as Record<string, unknown>).Bun !== 'undefined' ? 'bun' : 'node',
       };
     },
   }).pipe(Layer.provide(coreLayer));
@@ -1893,6 +1919,7 @@ export async function startGatewayServer(
 
   runtimeSupervisorRef = services.supervisor;
   assistantsServicesRef = services.assistants;
+  services.notifications.unread.backfillScheduledTasks(services.assistants.scheduledTasks.sessionTaskKeys);
   pluginHostRef = services.pluginHost;
   nativeEngineRef = services.nativeEngine;
   const projectRegistry = makeProjectRegistry(() => {
@@ -2109,6 +2136,18 @@ export async function startGatewayServer(
     ops: {
       ...options.workspaceOptions?.ops,
       llm: options.workspaceOptions?.ops?.llm ?? services.llm.delegate,
+      voiceConfigLocations: options.workspaceOptions?.ops?.voiceConfigLocations ?? options.pluginHostOptions?.configLocations,
+      onSpeechSettingsChanged: () => {
+        options.workspaceOptions?.ops?.onSpeechSettingsChanged?.();
+        void Effect.runPromise(
+          services.eventBus.publish({
+            type: 'yuri:speech-settings-changed',
+            directory: 'global',
+            properties: { occurredAt: Date.now() },
+            persist: false,
+          }),
+        ).catch(() => {});
+      },
       defaultModel:
         options.workspaceOptions?.ops?.defaultModel ??
         (async (directory, signal) => {
@@ -2195,9 +2234,19 @@ export async function startGatewayServer(
     getAuthHeaders: getSkillAuthHeaders,
     getClientIp: resolveSkillClientIp,
   };
+  const readSettingsFromDiskStrict = async () =>
+    (await workspaceReg.settings.read()) as Record<string, unknown>;
   const sessionLifecycle = createProjectSessionLifecycle({
     sessionIndexService: services.sessions.index,
     sessionMetadata: services.sessions.metadata.metadata,
+    readProjects: async () =>
+      localProjects(await readSettingsFromDiskStrict()).map((project) => ({
+        id: project.id,
+        path: project.path,
+        ...(Array.isArray(project.paths) ? { paths: project.paths } : {}),
+        ...(typeof project.label === 'string' && project.label.trim() ? { label: project.label.trim() } : {}),
+      })),
+    createClient: () => openCodeClient() as unknown as SkillSessionClient,
     publishSessionIndexChange: () => services.sessions.index.publishChange(),
     publishEvent: (type, properties) => {
       void Effect.runPromise(
@@ -2210,8 +2259,6 @@ export async function startGatewayServer(
       ).catch(() => {});
     },
   });
-  const readSettingsFromDiskStrict = async () =>
-    (await workspaceReg.settings.read()) as Record<string, unknown>;
 
   customizationInstallerRef = registerGuiCustomizationRoutes(router, {
     yuriDataDir: config.dataDir,
@@ -2398,7 +2445,16 @@ export async function startGatewayServer(
   services.pluginHost.attach(router);
 
   // Register RuntimeSupervisor routes + extension pass-through + RUNTIME_FALLBACK (/api/*)
-  registerRuntimeRoutes(router, services.supervisor);
+  registerRuntimeRoutes(router, services.supervisor, {
+    onSessionPromptAdmitted: (sessionID, at) => {
+      void services.sessions.index
+        .adopt(sessionID, at)
+        .then((changed) => {
+          if (changed) services.sessions.index.publishChange();
+        })
+        .catch(() => {});
+    },
+  });
 
   // Non-apiOnly SPA static fallback (strictly lowest RouteTier.SPA_FALLBACK)
   if (!config.apiOnly && options.staticDistDir) {

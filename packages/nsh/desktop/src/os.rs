@@ -830,9 +830,8 @@ pub fn save_bytes_file(default_name: &str, content: &[u8]) -> Result<Option<Path
     save_bytes_file_cancellable(default_name, content, &never)
 }
 
-pub fn save_bytes_file_cancellable(
+pub fn choose_save_file_path(
     default_name: &str,
-    content: &[u8],
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<PathBuf>, String> {
     use std::sync::atomic::Ordering;
@@ -866,9 +865,7 @@ pub fn save_bytes_file_cancellable(
         if chosen.is_empty() {
             return Ok(None);
         }
-        let path = PathBuf::from(chosen);
-        std::fs::write(&path, content).map_err(|e| format!("save_write_failed: {e}"))?;
-        Ok(Some(path))
+        Ok(Some(PathBuf::from(chosen)))
     }
 
     #[cfg(target_os = "windows")]
@@ -891,16 +888,26 @@ pub fn save_bytes_file_cancellable(
         if chosen.is_empty() {
             return Ok(None);
         }
-        let path = PathBuf::from(chosen);
-        std::fs::write(&path, content).map_err(|e| format!("save_write_failed: {e}"))?;
-        Ok(Some(path))
+        Ok(Some(PathBuf::from(chosen)))
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (file_name, content);
+        let _ = file_name;
         Err("save_dialog_unsupported".to_owned())
     }
+}
+
+pub fn save_bytes_file_cancellable(
+    default_name: &str,
+    content: &[u8],
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<Option<PathBuf>, String> {
+    let Some(path) = choose_save_file_path(default_name, cancelled)? else {
+        return Ok(None);
+    };
+    std::fs::write(&path, content).map_err(|e| format!("save_write_failed: {e}"))?;
+    Ok(Some(path))
 }
 
 pub fn guess_mime(path: &Path) -> &'static str {

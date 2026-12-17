@@ -1,4 +1,4 @@
-import { cleanup, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
+import { cleanup, computed, effect, lifecycle, platform, Scroll, signal, Storage, Text, untracked, View, type ScrollRef } from 'nsh';
 import { token } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { showNativeConfirm } from './confirm-dialog';
@@ -448,9 +448,12 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
     finally { if (savingOperation === capturedSave) { if (pageAlive) setS('preferenceSaveBusy', false); savingOperation = null; } }
   }
 
-  const themeItems = (variant: 'light' | 'dark') => [...new Map([...themes, ...s.customThemes()].map(theme => [theme.metadata.id, theme])).values()]
+  const buildThemeItems = (variant: 'light' | 'dark') => [...new Map([...themes, ...s.customThemes()].map(theme => [theme.metadata.id, theme])).values()]
     .filter(theme => theme.metadata.variant === variant).sort((a, b) => a.metadata.name.localeCompare(b.metadata.name))
     .map(({ metadata }) => { const suffix = variant === 'light' ? ' Light' : ' Dark'; return { value: metadata.id, title: metadata.name.endsWith(suffix) ? metadata.name.slice(0, -suffix.length) : metadata.name }; });
+  const lightThemeItems = computed(() => buildThemeItems('light'));
+  const darkThemeItems = computed(() => buildThemeItems('dark'));
+  const themeItems = (variant: 'light' | 'dark') => (variant === 'light' ? lightThemeItems() : darkThemeItems());
   const themeValue = (variant: 'light' | 'dark') => nativeAppearance.current()?.themeIDs[variant] || text((desktop ? desktop.preferences() : s.settings())[variant === 'light' ? 'lightThemeId' : 'darkThemeId']);
   const selectTheme = (variant: 'light' | 'dark', id: string, op: SettingsOperation | null = state.operation()) => !op?.current() || disabled() ? Promise.resolve() : perform(async lane => {
     if (s.pending()) { await refreshCommitted(lane); return; }

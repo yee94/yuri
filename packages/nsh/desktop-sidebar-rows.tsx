@@ -22,7 +22,6 @@ import {
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { createStore } from './kit';
-import type { Session } from './model';
 import { projectChevronStyle } from './projects-collapsible';
 import { PINNED_SESSION_ORDER_SCOPE } from './session-order';
 import { createSessionTitleGeneratingSignal } from './session-title-generation';
@@ -107,7 +106,7 @@ export type DesktopSidebarRowEnv = Readonly<{
   renderProjectIcon: (project: () => UnifiedProjectRecord, size: number) => JSX.Element;
   renderSessionProjectBadge: (item: () => UnifiedSessionRecord, size: number) => JSX.Element;
   renderHoverProjectBadge: (item: () => UnifiedSessionRecord, details: DesktopSessionHoverModel) => JSX.Element;
-  renderInlineRename: (session: () => Session, fullWidth?: boolean) => JSX.Element;
+  renderInlineRename: (item: () => UnifiedSessionRecord, fullWidth?: boolean) => JSX.Element;
   renderSlotBadge: (slot: () => number | null, options: { right: number; top?: number; centered?: boolean }) => JSX.Element;
   renderRunElapsed: (startedAt: () => number | undefined, active: () => boolean) => JSX.Element;
 }>;
@@ -471,11 +470,13 @@ export function DesktopUnifiedSessionRow(props: {
   const isRemote = computed(() => props.item().origin.kind === 'remote');
   const [hovered, setHovered] = createRowHover(entityKey);
   const isActive = computed(() => props.env.isActive(entityKey()));
-  const isRenaming = computed(() => props.env.isRenaming(props.item()));
   const busy = computed(() => props.env.isBusy(entityKey()));
   const unread = computed(() => props.env.isUnread(entityKey()));
   const pinned = computed(() => props.env.isPinned(entityKey()));
   const inPinnedSection = () => props.dragScope() === PINNED_SESSION_ORDER_SCOPE;
+  // A pinned session renders in both the pinned section and its project tree; only the pinned row
+  // hosts the rename input, otherwise two autoFocus inputs steal focus and the blur commits instantly.
+  const isRenaming = computed(() => props.env.isRenaming(props.item()) && (inPinnedSection() || !pinned()));
   const isTitleGenerating = createSessionTitleGeneratingSignal(() => props.item().metadata);
   const slot = computed(() => (props.env.modHintsVisible() ? props.env.slotNumber(props.item()) : null));
   const subtitle = computed(() =>
@@ -515,10 +516,6 @@ export function DesktopUnifiedSessionRow(props: {
   const actionCount = () => {
     const origin = props.item().origin;
     return origin.kind === 'local' || origin.online ? 3 : 2;
-  };
-  const localSession = () => {
-    const origin = props.item().origin;
-    return origin.kind === 'local' ? origin.session : null;
   };
   const testID = () => {
     const origin = props.item().origin;
@@ -561,8 +558,8 @@ export function DesktopUnifiedSessionRow(props: {
       hoverStyle={{ backgroundColor: desktopGlassTaskCardHoverBg(isActive()) }}
     >
       <If
-        when={!isRenaming() || !localSession()}
-        else={() => props.env.renderInlineRename(() => localSession()!)}
+        when={!isRenaming()}
+        else={() => props.env.renderInlineRename(props.item)}
       >
         <View
           {...dragHandlers}
@@ -842,10 +839,6 @@ export function DesktopUnifiedTaskCardRow(props: {
     isActive()
       ? desktopColorWithAlpha(p().sidebarInk, 0.60)
       : desktopColorWithAlpha(p().sidebarMutedForeground, 0.60);
-  const localSession = () => {
-    const origin = props.item().origin;
-    return origin.kind === 'local' ? origin.session : null;
-  };
   const remoteHostName = () => {
     const origin = props.item().origin;
     return origin.kind === 'remote' ? origin.hostName : '';
@@ -1010,8 +1003,8 @@ export function DesktopUnifiedTaskCardRow(props: {
 
         {/* Line 2 & 3: Session title (or inline rename) + Branch/path footer */}
         <If
-          when={!isRenaming() || !localSession()}
-          else={() => props.env.renderInlineRename(() => localSession()!, true)}
+          when={!isRenaming()}
+          else={() => props.env.renderInlineRename(props.item, true)}
         >
           <View
             role="button"

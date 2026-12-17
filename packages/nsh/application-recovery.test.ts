@@ -552,7 +552,7 @@ describe('application stable display and replaceable operation owners (no engine
       createChat, createComposerOutsideTap, createSessionOwnershipIndex, getWorkspacePaths,
       createContactCardBranches: () => ({}),
       EMPTY_COMPOSER_QUOTES: [],
-      createSessionReplyMotion: () => ({ active: () => false, bindable: () => false, holding: () => false, distance: () => 0, claim: () => {}, hold: () => () => {}, scrolled: () => {}, dragStart: () => {}, dragEnd: () => {}, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
+      createSessionReplyMotion: () => ({ active: () => false, bindable: () => false, offset: () => undefined, observe: () => () => {}, register: () => ({ translateY: 0, dispose: () => {} }), schedule: () => {}, remove: () => {} }),
       nativeSessionReplyStatus: () => null, createNativeReplyStatusPresentation: () => ({ displayed: () => null }),
       createNativeRetainedState: () => (_key: string, create: () => unknown) => create(),
       createNativeCompactionDisclosure: () => ({ expanded: () => false, toggle: () => {} }),
@@ -574,6 +574,15 @@ describe('application stable display and replaceable operation owners (no engine
       shouldShowChatSyncHint: () => false,
       createChatSyncHintSmoother: () => ({ setRaw: () => {}, cancel: () => {} }),
       createChatHeaderDisplay: () => ({ metadata: () => null, opened: () => {} }),
+      createChatTurnHandleController: () => ({
+        visible: () => false, direction: () => 'up', hintVisible: () => false, hintMounted: () => false, highlightedRowKey: () => null,
+        displayTurn: () => 0, totalTurns: () => 0, canJumpUp: () => false,
+        onDragStart: () => {}, onScroll: () => {}, onScrollEnd: () => {}, onMomentumEnd: () => {},
+        onViewableItemsChange: () => {}, press: async () => false, hide: () => {}, reset: () => {}, dispose: () => {},
+      }),
+      TURN_HANDLE_VIEWABILITY_CONFIG: Object.freeze({ itemVisibleThreshold: 0.01 }),
+      NativeChatTurnHandle: 'NativeChatTurnHandle',
+      chatPressFeedback: () => {},
     }, 'chat, operations, current, scroll, bodyRows, dispatch, activityChoices, headerSelection, voice, previewAttachment');
     const mounted = make({ route, target: route.target });
     const contact = { kind: 'contact', hostID: 'A', assistantID: route.target.id, name: 'note.txt', type: 'file', attachmentID: 'opaque-note', sha256: 'a'.repeat(64), size: 4, mime: 'text/plain', filename: 'note.txt' };

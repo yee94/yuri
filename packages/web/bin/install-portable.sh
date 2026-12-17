@@ -71,6 +71,17 @@ if $link_bin && { [ -e "$bin_dir/yuri" ] || [ -L "$bin_dir/yuri" ]; }; then
   [ -L "$bin_dir/yuri" ] && [ "$(readlink "$bin_dir/yuri")" = "$install_dir/current/yuri" ] \
     || fail "$bin_dir/yuri already belongs to another installation; choose --bin-dir or use --no-link"
 fi
+run_verify() {
+  dir="$1"
+  if [ -x "$dir/runtime/bun" ]; then
+    "$dir/runtime/bun" "$dir/verify.mjs" "$version"
+  elif [ -x "$dir/runtime/node" ]; then
+    LD_LIBRARY_PATH="$dir/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+      "$dir/runtime/node" "$dir/verify.mjs" "$version"
+  else
+    fail "Portable runtime binary is missing"
+  fi
+}
 if [ ! -e "$target" ]; then
   download "$release_base/download/v$version/$name" "$temporary/$name"
   download "$release_base/download/v$version/$name.sha256" "$temporary/checksum"
@@ -78,13 +89,11 @@ if [ ! -e "$target" ]; then
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || fail "Invalid release checksum"
   [ "$(checksum "$temporary/$name")" = "$expected" ] || fail "Release checksum mismatch"
   tar -xzf "$temporary/$name" -C "$temporary"
-  LD_LIBRARY_PATH="$temporary/yuri/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$temporary/yuri/runtime/node" "$temporary/yuri/verify.mjs" "$version"
+  run_verify "$temporary/yuri"
   mkdir -p "$install_dir/versions"
   mv "$temporary/yuri" "$target"
 else
-  LD_LIBRARY_PATH="$target/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    "$target/runtime/node" "$target/verify.mjs" "$version"
+  run_verify "$target"
 fi
 if $link_bin; then
   mkdir -p "$bin_dir"

@@ -16,6 +16,8 @@ import {
   type EditorPosition,
   type EditorRef,
 } from 'nsh/base';
+import { buildWorkspaceRepoLabels } from '../ui/src/components/chat/lib/turns/workspaceTurnChanges';
+import { normalizeDirectoryKey } from '../ui/src/lib/pathNormalization';
 import { getLanguageFromExtension, isImageFile } from '../ui/src/lib/toolHelpers';
 import { DesktopContextUsagePane } from './desktop-context-usage';
 import {
@@ -34,6 +36,7 @@ import {
   changeGroups,
   changesSnapshot,
   HistoricalDiffUnavailable,
+  historicalWriteFallback,
   nativeChangeLocation,
   nativeSourceHunks,
   sameChangesSnapshot,
@@ -48,6 +51,7 @@ import { t } from './i18n';
 import {
   createActive,
   createInterval,
+  createKeySet,
   createMutation,
   createQuery,
   createRuntimeEvent,
@@ -59,19 +63,31 @@ import {
 import { NativeMessageText } from './message-text';
 import { id as generateId, list, nameOf, record, text, unwrap } from './model';
 import { NativeContentImage } from './native-image-preview';
-import { createChangesOwner, matchGitRelevantRuntimeEvent } from './chat-changes-owner';
+import { createChangesOwner, matchGitRelevantRuntimeEvent, workspaceChangesDirectories } from './chat-changes-owner';
+import {
+  computeMultiRepoSectionLayouts,
+  createInitialMultiRepoAccordionState,
+  focusMultiRepoSection,
+  reconcileInitialMultiRepoExpansion,
+  resolveDesktopGitWorkspaceDirectories,
+  toggleMultiRepoSection,
+  type MultiRepoAccordionState,
+  type MultiRepoStatusSummary,
+} from './desktop-git-workspace';
 import { NativeWorkspaceChanges } from './chat-changes-workspace';
 import { resolveResourceLink } from './resources';
 import { type ResourceContent } from './resources-model';
 import {
   classifyDesktopFilePreviewKind,
+  desktopDownloadFilename,
   isDesktopLocalMachineConnection,
   loadDesktopFileContent,
   saveDesktopFileDownload,
   type DesktopLoadedFile,
 } from './desktop-file-preview';
 import { bindResourceRead } from './resources-request';
-import { createNativeSpeech, createNativeSpeechFollow, NativeSpeechAction } from './speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
+import { createNativeSpeechFollow, NativeSpeechAction } from './speech';
 import { native, query, sessionPath, type RemoteRuntimeTarget } from './runtime';
 import { app, run } from './state';
 import { createLazyComponent } from './lazy-component';
@@ -83,6 +99,7 @@ import {
   parseLoopbackHttpUrl,
 } from './desktop-browser-url';
 import {
+  desktopClearSidebarEnterRename,
   registerDesktopLifecycleHooks,
   useDesktopWindowState,
   type DesktopBrowserContextTab,
@@ -119,6 +136,7 @@ import {
   DesktopSpinner,
   DesktopSpringRefreshIcon,
   desktopCloseButtonHoverStyle,
+  desktopConfigureDisclosureLayout,
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
@@ -192,8 +210,8 @@ function desktopDiffFontSize(): number {
   return 12;
 }
 
-function preferredDiffLayout(): 'unified' | 'split' {
-  return nativeDiffLayout(nativeAppearance.current()?.diffLayoutPreference, windowSize().width, false);
+function preferredDiffLayout(isNew = false): 'unified' | 'split' {
+  return nativeDiffLayout(nativeAppearance.current()?.diffLayoutPreference, windowSize().width, isNew);
 }
 
 function basename(filePath: string): string {
@@ -305,7 +323,7 @@ function desktopGitPollIntervalMs(remote?: RemoteRuntimeTarget): number {
     : DESKTOP_GIT_REMOTE_POLL_MS;
 }
 
-export function DesktopGitDirectoryChanges(props: {
+function DesktopSingleRepoGitChanges(props: {
   directory: string;
   remote?: RemoteRuntimeTarget;
   visible?: () => boolean;
@@ -433,22 +451,445 @@ export function DesktopGitDirectoryChanges(props: {
   );
 }
 
+function DesktopMultiRepoGitChanges(props: {
+  directory: string;
+  directories: readonly string[];
+  remote?: RemoteRuntimeTarget;
+  visible?: () => boolean;
+}) {
+  const { desktopBumpGitStatus, desktopOpenFileDiff, desktopState } = useDesktopWindowActions();
+  const p = () => desktopPalette();
+  const alive = createActive(undefined, false);
+  const isVisible = () => (props.visible ? props.visible() : true);
+  const desktopWindow = useDesktopWindowState();
+  const isForegroundFocused = () =>
+    alive() && isVisible() && desktopWindow.windowFocused() && lifecycle() === 'active';
+  const directories = props.directories;
+  const labels = buildWorkspaceRepoLabels(directories);
+  const owners = new Map(
+    directories.map(dir => [
+      dir,
+      createChangesOwner(
+        { kind: 'workspace', directory: dir, ...(props.remote ? { remote: props.remote } : {}) },
+        alive,
+      ),
+    ]),
+  );
+
+  let lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  let lastSeenRevalidateRev = untracked(desktopState.gitRevalidateRevision);
+  let wasVisible = untracked(isVisible);
+  let pendingExternalRefresh = false;
+  let pendingSilentRevalidate = false;
+
+  const bumpSiblingGitStatus = () => {
+    desktopBumpGitStatus();
+    lastSeenGitRev = untracked(desktopState.gitStatusRevision);
+  };
+
+  const refreshAllOwners = () => {
+    for (const owner of owners.values()) {
+      const reader = owner.reader;
+      if (reader.current()) void reader.refresh();
+    }
+  };
+
+  const revalidateSilently = (targetDirs: readonly string[] = directories) => {
+    for (const dir of targetDirs) {
+      const owner = owners.get(dir);
+      const reader = owner?.reader;
+      if (!reader || !reader.current() || reader.state().loading) continue;
+      void reader.refresh({ silent: true }).then(changed => {
+        if (changed && untracked(alive)) {
+          bumpSiblingGitStatus();
+        }
+      });
+    }
+  };
+
+  effect(() => {
+    const rev = desktopState.gitStatusRevision();
+    const visibleNow = isVisible();
+    const revealed = !wasVisible && visibleNow;
+    wasVisible = visibleNow;
+    if (rev !== lastSeenGitRev) {
+      lastSeenGitRev = rev;
+      pendingExternalRefresh = true;
+    }
+    if (!visibleNow) return;
+    if (pendingExternalRefresh) {
+      pendingExternalRefresh = false;
+      pendingSilentRevalidate = false;
+      untracked(refreshAllOwners);
+      return;
+    }
+    if (revealed || pendingSilentRevalidate) {
+      pendingSilentRevalidate = false;
+      untracked(() => revalidateSilently());
+    }
+  });
+
+  effect(() => {
+    const rev = desktopState.gitRevalidateRevision();
+    if (rev === lastSeenRevalidateRev) return;
+    lastSeenRevalidateRev = rev;
+    if (untracked(isVisible)) {
+      untracked(() => revalidateSilently());
+    } else {
+      pendingSilentRevalidate = true;
+    }
+  });
+
+  const pendingEventDirs = new Set<string>();
+  createRuntimeEvent(
+    {
+      key: 'global',
+      remote: props.remote,
+      debounceMs: 200,
+      active: alive,
+      match: event => {
+        const res = matchGitRelevantRuntimeEvent(event, directories, props.directory);
+        if (res.matched) {
+          for (const d of res.targetDirectories) pendingEventDirs.add(d);
+        }
+        return res.matched;
+      },
+      onConnected: () => {
+        pendingEventDirs.clear();
+        if (untracked(isVisible)) revalidateSilently();
+        else pendingSilentRevalidate = true;
+      },
+    },
+    () => {
+      const targets = pendingEventDirs.size > 0 ? [...pendingEventDirs] : directories;
+      pendingEventDirs.clear();
+      if (untracked(isVisible)) revalidateSilently(targets);
+      else pendingSilentRevalidate = true;
+    },
+  );
+
+  createInterval(
+    () => revalidateSilently(),
+    () => (isForegroundFocused() ? desktopGitPollIntervalMs(props.remote) : false),
+    { active: isForegroundFocused },
+  );
+
+  const accordion = signal<MultiRepoAccordionState>(
+    createInitialMultiRepoAccordionState(directories, props.directory),
+  );
+  const everExpanded = createKeySet<string>([...untracked(accordion).expanded]);
+  effect(() => {
+    for (const dir of accordion().expanded) {
+      if (!untracked(() => everExpanded.has(dir))) everExpanded.add(dir);
+    }
+  });
+
+  const statusByDir = computed(() => {
+    const map = new Map<string, MultiRepoStatusSummary>();
+    for (const [dir, owner] of owners) {
+      const st = owner.state();
+      const snap = st.snapshot;
+      const isGit = st.gitRepository !== false;
+      const loaded = !st.loading && (snap !== null || !isGit || Boolean(st.error));
+      const hasChanges = Boolean(snap && !snap.isClean && snap.files.length > 0);
+      map.set(dir, { loaded, hasChanges, isGitRepository: isGit });
+    }
+    return map;
+  });
+
+  effect(() => {
+    const currentAccordion = accordion();
+    if (currentAccordion.userTouched) return;
+    const next = reconcileInitialMultiRepoExpansion(currentAccordion, directories, statusByDir());
+    if (next !== currentAccordion) {
+      untracked(() => accordion.set(next));
+    }
+  });
+
+  const layouts = computed(() =>
+    computeMultiRepoSectionLayouts(directories, accordion(), statusByDir()),
+  );
+
+  const toggleRepo = (dir: string) => {
+    desktopConfigureDisclosureLayout(180);
+    accordion.set(toggleMultiRepoSection(untracked(accordion), directories, dir, untracked(statusByDir)));
+  };
+
+  const focusRepo = (dir: string) => {
+    const prev = untracked(accordion);
+    const next = focusMultiRepoSection(prev, dir);
+    if (next !== prev) {
+      desktopConfigureDisclosureLayout(160);
+      accordion.set(next);
+    }
+  };
+
+  return (
+    <View testID="desktop-git-multi-repo" style={{ flex: 1, flexDirection: 'column', overflow: 'hidden' }}>
+      <Each of={directories} key={d => d}>
+        {dirAccessor => {
+          const dir = untracked(dirAccessor);
+          const idx = directories.indexOf(dir);
+          const owner = owners.get(dir)!;
+          const label = labels.get(dir) ?? dir;
+          const layout = () =>
+            layouts().get(dir) ?? {
+              expanded: false,
+              fillsRemainingSpace: false,
+              flexWeight: 0,
+              compactEmpty: false,
+              commitCollapsed: false,
+            };
+          const st = () => owner.state();
+          const snap = () => st().snapshot;
+          const isGitRepo = () => st().gitRepository !== false;
+          const hasError = () => Boolean(st().error);
+          const fileCount = () => (snap() && !snap()!.isClean ? snap()!.files.length : 0);
+          const branch = () => snap()?.current || '';
+          const ahead = () => snap()?.ahead ?? 0;
+          const behind = () => snap()?.behind ?? 0;
+
+          return (
+            <View
+              testID={`git-repo-section-${dir}`}
+              style={
+                layout().fillsRemainingSpace
+                  ? { flex: layout().flexWeight || 1, minHeight: 0, flexDirection: 'column', overflow: 'hidden' }
+                  : { flexShrink: 0, flexDirection: 'column', overflow: 'hidden' }
+              }
+            >
+              <Button
+                testID={`git-repo-header-${dir}`}
+                accessibilityLabel={t(
+                  layout().expanded ? 'gitView.changes.collapseDirectoryAria' : 'gitView.changes.expandDirectoryAria',
+                  { path: label },
+                )}
+                accessibilityState={{ expanded: layout().expanded }}
+                style={{
+                  height: 30,
+                  flexShrink: 0,
+                  paddingHorizontal: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  backgroundColor: layout().expanded
+                    ? desktopColorWithAlpha(p().foreground, p().dark ? 0.04 : 0.03)
+                    : 'transparent',
+                  ...(idx > 0
+                    ? { borderTopWidth: 0.5, borderTopColor: desktopGlassDividerColor() }
+                    : {}),
+                  ...(layout().expanded || idx === directories.length - 1
+                    ? { borderBottomWidth: 0.5, borderBottomColor: desktopGlassDividerColor() }
+                    : {}),
+                  ...DESKTOP_BTN_TRANSITION,
+                }}
+                hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                activeStyle={{ backgroundColor: desktopGlassActiveFill() }}
+                onPress={() => toggleRepo(dir)}
+              >
+                <Icon
+                  name={layout().expanded ? 'arrow-down-s' : 'arrow-right-s'}
+                  size={13}
+                  color={p().mutedForeground}
+                />
+                <Icon
+                  name="git-repository"
+                  size={13}
+                  color={layout().expanded ? p().foreground : p().mutedForeground}
+                />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '600',
+                    color: p().foreground,
+                    flexShrink: 1,
+                    minWidth: 0,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {label}
+                </Text>
+                <If when={!!branch()}>
+                  <Text
+                    testID={`git-repo-branch-${dir}`}
+                    style={{
+                      fontSize: 11,
+                      color: desktopColorWithAlpha(p().mutedForeground, 0.8),
+                      flexShrink: 2,
+                      minWidth: 0,
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {branch()}
+                  </Text>
+                </If>
+                <View style={{ flex: 1, minWidth: 4 }} />
+                <If when={!layout().expanded && (ahead() > 0 || behind() > 0)}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                    <If when={ahead() > 0}>
+                      <Text style={{ fontSize: 10.5, fontFamily: 'monospace', color: p().mutedForeground, fontVariant: ['tabular-nums'] }}>
+                        {`↑${ahead()}`}
+                      </Text>
+                    </If>
+                    <If when={behind() > 0}>
+                      <Text style={{ fontSize: 10.5, fontFamily: 'monospace', color: p().mutedForeground, fontVariant: ['tabular-nums'] }}>
+                        {`↓${behind()}`}
+                      </Text>
+                    </If>
+                  </View>
+                </If>
+                <If when={hasError()}>
+                  <Icon name="error-warning" size={13} color={p().error} />
+                </If>
+                <If when={!hasError() && !isGitRepo()}>
+                  <Text
+                    testID={`git-repo-count-${dir}`}
+                    style={{
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: desktopColorWithAlpha(p().mutedForeground, 0.55),
+                    }}
+                  >
+                    —
+                  </Text>
+                </If>
+                <If when={!hasError() && isGitRepo() && fileCount() > 0}>
+                  <View
+                    testID={`git-repo-count-${dir}`}
+                    style={{
+                      height: 18,
+                      minWidth: 18,
+                      paddingHorizontal: 5,
+                      borderRadius: 999,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: desktopGlassInsetFill(),
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10.5,
+                        fontWeight: '600',
+                        fontFamily: 'monospace',
+                        color: p().foreground,
+                        fontVariant: ['tabular-nums'],
+                      }}
+                    >
+                      {fileCount()}
+                    </Text>
+                  </View>
+                </If>
+                <If when={!hasError() && isGitRepo() && fileCount() === 0}>
+                  <Text
+                    testID={`git-repo-count-${dir}`}
+                    style={{
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: desktopColorWithAlpha(p().mutedForeground, 0.6),
+                      fontVariant: ['tabular-nums'],
+                    }}
+                  >
+                    0
+                  </Text>
+                </If>
+              </Button>
+              <If when={everExpanded.has(dir)}>
+                <View
+                  testID={`git-repo-body-${dir}`}
+                  style={{
+                    display: layout().expanded ? 'flex' : 'none',
+                    ...(layout().fillsRemainingSpace ? { flex: 1, minHeight: 0 } : { flexShrink: 0 }),
+                    overflow: 'hidden',
+                  }}
+                >
+                  <Each of={[owner.reader]} key={reader => reader}>
+                    {current => {
+                      const reader = untracked(current);
+                      untracked(() => {
+                        if (reader.current() && !reader.state().loading && !reader.state().snapshot) {
+                          void reader.refresh();
+                        }
+                      });
+                      return (
+                        <NativeWorkspaceChanges
+                          owner={owner}
+                          active={isVisible() && layout().expanded}
+                          compact
+                          bottomInset={12}
+                          commitCollapsed={layout().commitCollapsed}
+                          onExpandCommit={() => focusRepo(dir)}
+                          hideCleanIllustration={layout().compactEmpty}
+                          onMutationComplete={bumpSiblingGitStatus}
+                          onSelectFile={(filePath, staged) => {
+                            desktopOpenFileDiff(dir, filePath, staged, props.remote);
+                          }}
+                        />
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+            </View>
+          );
+        }}
+      </Each>
+    </View>
+  );
+}
+
+export function DesktopGitDirectoryChanges(props: {
+  directory: string;
+  workspaceDirectories?: readonly string[];
+  remote?: RemoteRuntimeTarget;
+  visible?: () => boolean;
+}) {
+  const directories = workspaceChangesDirectories(props.directory, props.workspaceDirectories);
+  if (directories.length > 1) {
+    return (
+      <DesktopMultiRepoGitChanges
+        directory={props.directory}
+        directories={directories}
+        remote={props.remote}
+        visible={props.visible}
+      />
+    );
+  }
+  return (
+    <DesktopSingleRepoGitChanges
+      directory={directories[0] ?? props.directory}
+      remote={props.remote}
+      visible={props.visible}
+    />
+  );
+}
+
 function DesktopGitSidebarPane(props: {
   directory: string;
+  workspaceDirectories: readonly string[];
   remote?: RemoteRuntimeTarget;
   visible: () => boolean;
 }) {
-  const scopeKey = () => `${desktopConnKey()}:${desktopRemoteTargetKey(props.remote)}:${props.directory}`;
+  const directories = computed(() => {
+    const primary = props.directory || props.workspaceDirectories[0] || '';
+    if (!primary) return [];
+    return workspaceChangesDirectories(primary, props.workspaceDirectories);
+  });
+  const scopeKey = () =>
+    JSON.stringify([desktopConnKey(), desktopRemoteTargetKey(props.remote), directories()]);
   return (
     <View testID="desktop-git-sidebar" style={{ flex: 1, flexDirection: 'column' }}>
       <If
-        when={!!props.directory}
+        when={directories().length > 0}
         else={() => <WorkbenchCenterState text={t('diffView.state.selectSessionDirectory')} padding={16} fontSize={12} />}
       >
-        <Each of={props.directory ? [scopeKey()] : []} key={k => k}>
+        <Each of={directories().length > 0 ? [scopeKey()] : []} key={k => k}>
           {() => (
             <DesktopGitDirectoryChanges
-              directory={props.directory}
+              directory={props.directory || directories()[0]!}
+              workspaceDirectories={directories()}
               remote={props.remote}
               visible={props.visible}
             />
@@ -482,7 +923,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
   const isMediaImage = computed(() => previewKind() === 'image');
   const isKnownSystemOpen = computed(() => previewKind() === 'system-open');
   const canOpenLocally = computed(() =>
-    isDesktopLocalMachineConnection(app.connection(), desktopState.activeChat()?.remote),
+    isDesktopLocalMachineConnection(app.connection(), props.tab.remote ?? desktopState.activeChat()?.remote),
   );
   const [st, setSt] = createStore<{
     content: string;
@@ -705,6 +1146,21 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       .then(() => desktopShowToast(t('sidebarFilesTree.toast.pathCopied'), 'success'))
       .catch(() => desktopShowToast(t('sidebarFilesTree.toast.copyFailed'), 'error'));
   };
+  const resolveEffectiveRemote = (): RemoteRuntimeTarget | undefined => {
+    const tabRemote = props.tab.remote;
+    if (!tabRemote) return undefined;
+    const liveRemote = untracked(desktopState.activeChat)?.remote;
+    if (
+      liveRemote &&
+      liveRemote.hubId === tabRemote.hubId &&
+      liveRemote.hostId === tabRemote.hostId &&
+      liveRemote.instanceId === tabRemote.instanceId
+    ) {
+      return liveRemote;
+    }
+    return tabRemote;
+  };
+
   const downloadBinaryFile = async () => {
     if (untracked(st.downloading) || !props.tab.path) return;
     const activeLane = lane.lane();
@@ -713,20 +1169,21 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       return;
     }
     setSt('downloading', true);
-    let lease: string | undefined;
     try {
-      const remote = props.tab.remote ? { target: props.tab.remote, directory: props.tab.directory } : undefined;
-      const content = (await bindResourceRead(activeLane.scope, native, remote)(props.tab.path, generateId())) as ResourceContent;
-      lease = content?.lease;
-      if (!lease || !activeLane.current()) return;
-      const result = await saveDesktopFileDownload(native, { kind: 'lease', lease });
+      const result = await saveDesktopFileDownload(native, {
+        kind: 'hostFile',
+        expectedHost: activeLane.scope,
+        filePath: props.tab.path,
+        directory: props.tab.directory,
+        remote: resolveEffectiveRemote(),
+        filename: desktopDownloadFilename(props.tab.path),
+      });
       if (result === 'saved' && alive()) {
         desktopShowToast(t('filesView.editor.saved'), 'success');
       }
     } catch {
       if (alive()) desktopShowToast(t('filesView.toast.saveFailed'), 'error');
     } finally {
-      if (lease) releaseImageLease(lease);
       if (alive()) setSt('downloading', false);
     }
   };
@@ -776,9 +1233,12 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
 
   let markdownScrollRef: ScrollRef | null = null;
   const fileSpeechID = () => `file:${props.tab.path}`;
-  const fileSpeech = createNativeSpeech({
+  const fileSpeech = bindGlobalSpeechSurface({
     current: () => isVisibleActive() && isMarkdown(),
+    scopeKey: () => `workbench:${props.tab.path}`,
     operation: lane.lane,
+    title: () => props.tab.path.split('/').pop() || 'Yuri',
+    subtitle: () => 'Yuri',
     onError: key => {
       if (key === 'chat.messageBody.tts.notConfigured') {
         desktopShowToast(t(key), 'error', {
@@ -798,6 +1258,11 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     current: () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
     owns: id => id === fileSpeechID(),
   });
+  cleanup(getGlobalSpeech().registerFollowResume(
+    () => `workbench:${props.tab.path}`,
+    fileSpeechFollow.resume,
+    () => isVisibleActive() && st.previewMarkdown() && isMarkdown(),
+  ));
 
   effect(() => {
     if (!isVisibleActive()) return;
@@ -993,7 +1458,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
     void Promise.resolve(currentRef.node.measure())
       .then(rect => {
         if (editorSelectionSeq !== seqAtPress || editorRef !== currentRef) return;
-        if (isPointInsideMeasuredRect(event.pagePosition, rect)) {
+        if (isPointInsideMeasuredRect(event.pagePosition, rect, untracked(desktopState.zoomFactor))) {
           // Clicking inside the editor starts a new caret/drag; hide stale pill without blurring.
           dismissEditorSelection(false);
           return;
@@ -1154,7 +1619,8 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
       path: loc.path,
       line: loc.range.start.line,
       column: loc.range.start.column,
-      from,
+      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
+      from: props.tab.remote ? { ...from, remote: props.tab.remote } : from,
     });
   };
 
@@ -1665,6 +2131,7 @@ function DesktopFileTabContent(props: { tab: Extract<DesktopContextTab, { kind: 
                     desktopOpenFileAtLocation({
                       directory: props.tab.directory,
                       path: linkedFile,
+                      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
                     });
                     return;
                   }
@@ -1901,8 +2368,8 @@ async function fetchHydratedTurnFiles(
       merged.push({
         ...fetched,
         ...existing,
-        additions: existing.additions ?? fetched.additions,
-        deletions: existing.deletions ?? fetched.deletions,
+        additions: existing.writeFallback ? (fetched.additions ?? existing.additions) : (existing.additions ?? fetched.additions),
+        deletions: existing.writeFallback ? (fetched.deletions ?? existing.deletions) : (existing.deletions ?? fetched.deletions),
         status: existing.status ?? fetched.status,
         patch: existing.patch || fetched.patch,
         before: existing.before !== undefined ? existing.before : fetched.before,
@@ -1999,6 +2466,10 @@ async function fetchDiffBody(
       return { kind: 'ok', data: normalizeBinaryPatch(resolved) };
     } catch (cause) {
       if (cause instanceof HistoricalDiffUnavailable || [400, 404].includes(Number(record(cause).status))) {
+        const fallback = historicalWriteFallback(item.historical);
+        if (fallback) {
+          return { kind: 'ok', data: normalizeBinaryPatch(fallback) };
+        }
         return { kind: 'unavailable' };
       }
       throw cause;
@@ -2459,13 +2930,6 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
 
   let userToggledLayout = false;
 
-  effect(() => {
-    const preferred = preferredDiffLayout();
-    if (!userToggledLayout) {
-      untracked(() => setUi('layout', preferred));
-    }
-  });
-
   // Resolve the active turn snapshot source: prefer the tab's pinned historical turn/tool
   // snapshot, falling back to the active session's latest diff-bearing turn for the same directory.
   const effectiveTurnSource = computed(() => {
@@ -2592,6 +3056,15 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
     if (isSingleFileView()) return files[0] ?? null;
     const path = ui.expandedPath();
     return path ? files.find(f => f.path === path) ?? null : null;
+  });
+
+  effect(() => {
+    const preferred = preferredDiffLayout(
+      (activeFileItem()?.isNew ?? false) || resolvedDiff()?.status === 'added',
+    );
+    if (!userToggledLayout) {
+      untracked(() => setUi('layout', preferred));
+    }
   });
 
   const inlineTurnDiff = computed<HistoricalChange | null>(() => {
@@ -2728,11 +3201,25 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
   const shouldDiffPoll = () => {
     if (!props.active() || activeScope() === 'turn' || !props.tab.directory) return false;
     if (!desktopWindow.windowFocused() || lifecycle() !== 'active') return false;
-    const sidebarPollingSameDir =
+    const tabDirKey = normalizeDirectoryKey(props.tab.directory);
+    const sidebarDirs =
       desktopState.contextPanelOpen() &&
       desktopState.rightSidebarOpen() &&
-      desktopState.rightSidebarTab() === 'git' &&
-      desktopCurrentDirectory(app.projects()) === props.tab.directory;
+      desktopState.rightSidebarTab() === 'git'
+        ? resolveDesktopGitWorkspaceDirectories({
+            activeChat: desktopState.activeChat(),
+            draftDirectory: desktopState.draftDirectory(),
+            draftProject: desktopState.draftProject(),
+            draftRemoteProject: desktopState.draftRemoteProject(),
+            activeProjectId: desktopState.activeProjectId(),
+            serverActiveProjectId: app.activeProjectId(),
+            projects: app.projects(),
+            sessions: app.sessions(),
+            fallbackDirectory: desktopCurrentDirectory(app.projects()),
+          })
+        : [];
+    const sidebarPollingSameDir =
+      sidebarDirs.length > 0 && sidebarDirs.some(dir => normalizeDirectoryKey(dir) === tabDirKey);
     return !sidebarPollingSameDir;
   };
   createInterval(
@@ -2785,6 +3272,7 @@ function DesktopDiffTabContent(props: { tab: DesktopDiffContextTab; active: () =
       title: basename(rel) || rel,
       directory: dir,
       path: abs,
+      ...(props.tab.remote ? { remote: props.tab.remote } : {}),
     });
   };
 
@@ -3743,6 +4231,19 @@ export function DesktopWorkbench() {
   const ownerWindowId = useDesktopWindowState().windowId;
   const connKey = computed(desktopConnKey);
   const directory = computed(() => desktopCurrentDirectory(app.projects()));
+  const workspaceDirectories = computed(() =>
+    resolveDesktopGitWorkspaceDirectories({
+      activeChat: desktopState.activeChat(),
+      draftDirectory: desktopState.draftDirectory(),
+      draftProject: desktopState.draftProject(),
+      draftRemoteProject: desktopState.draftRemoteProject(),
+      activeProjectId: desktopState.activeProjectId(),
+      serverActiveProjectId: app.activeProjectId(),
+      projects: app.projects(),
+      sessions: app.sessions(),
+      fallbackDirectory: directory(),
+    }),
+  );
   const activeRemote = computed(() => desktopState.activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote);
   const remoteScopeKey = computed(() => desktopRemoteTargetKey(activeRemote()));
   const tabs = () => desktopState.contextTabs();
@@ -3828,8 +4329,14 @@ export function DesktopWorkbench() {
   return (
     <View
       testID="desktop-workbench"
-      onFocusIn={() => setDesktopTerminalFocused(false, ownerWindowId)}
-      onPressDown={() => setDesktopTerminalFocused(false, ownerWindowId)}
+      onFocusIn={() => {
+        setDesktopTerminalFocused(false, ownerWindowId);
+        desktopClearSidebarEnterRename(ownerWindowId);
+      }}
+      onPressDown={() => {
+        setDesktopTerminalFocused(false, ownerWindowId);
+        desktopClearSidebarEnterRename(ownerWindowId);
+      }}
       style={{
         flex: 1,
         height: '100%',
@@ -4032,7 +4539,18 @@ export function DesktopWorkbench() {
           >
             <ResizablePanel visible={showDocPane()} minSize={240}>
               <View style={{ flex: 1, position: 'relative' }}>
-                <Each of={retainedTabEntries()} key={tab => `${connKey()}:${tab.id}`}>
+                <Each
+                  of={retainedTabEntries()}
+                  key={tab => {
+                    const remoteGen =
+                      tab.kind === 'file' || tab.kind === 'diff'
+                        ? (tab.remote?.scopeGeneration ?? '')
+                        : tab.kind === 'chat'
+                          ? (tab.target.remote?.scopeGeneration ?? '')
+                          : '';
+                    return remoteGen ? `${connKey()}:${tab.id}:gen:${remoteGen}` : `${connKey()}:${tab.id}`;
+                  }}
+                >
                   {tabAccessor => {
                     const tab = () => tabAccessor();
                     const selected = () => desktopState.contextPanelOpen() && activeTab()?.id === tab().id;
@@ -4097,15 +4615,17 @@ export function DesktopWorkbench() {
                           <DesktopBtwTabContent
                             tab={tab() as Extract<DesktopContextTab, { kind: 'btw' }>}
                             active={selected}
-                            onOpenFile={(filePath, dir) =>
+                            onOpenFile={(filePath, dir) => {
+                              const activeRemote = untracked(desktopState.activeChat)?.remote;
                               desktopOpenContextTab({
                                 id: `file:${filePath}`,
                                 kind: 'file',
                                 title: basename(filePath) || filePath,
                                 directory: dir,
                                 path: filePath,
-                              })
-                            }
+                                ...(activeRemote ? { remote: activeRemote } : {}),
+                              });
+                            }}
                           />
                         </If>
                         <If when={tab().kind === 'chat'}>
@@ -4154,6 +4674,7 @@ export function DesktopWorkbench() {
                   <If when={gitMounted()}>
                     <DesktopGitSidebarPane
                       directory={directory()}
+                      workspaceDirectories={workspaceDirectories()}
                       remote={activeRemote()}
                       visible={() =>
                         desktopState.contextPanelOpen() &&

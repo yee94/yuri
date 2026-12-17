@@ -255,7 +255,7 @@ struct ResourceWebPreviewScope {
     /// Deterministic non-zero RFC 4122 UUID for per-Host persistent HTML HTTP cache isolation.
     static func htmlCacheIdentifier(for hostID: String) -> UUID {
         let digest = Array(SHA256.hash(data: Data(("yuri.resource.html.cache.v1:" + hostID).utf8)))
-        var bytes: uuid_t = (
+        let bytes: uuid_t = (
             digest[0], digest[1], digest[2], digest[3],
             digest[4], digest[5], (digest[6] & 0x0f) | 0x50, digest[7],
             (digest[8] & 0x3f) | 0x80, digest[9], digest[10], digest[11],

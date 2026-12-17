@@ -1,15 +1,17 @@
 import { batch, effect, signal, untracked, type Signal } from 'nsh';
 import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
-import { attachmentFrom, discardLocalAttachments, sameAttachmentValue, type AttachmentOwner } from './attachments';
+import { attachmentFrom, discardLocalAttachments, localAttachmentURI, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
-import { rememberComposerSnapshot } from './composer-clipboard';
+import { forgetAttachmentUriFromComposerClipboard, isAttachmentUriInComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
+import { isAttachmentUriInComposerHistory } from './composer-history';
 import { editNativeReferences, insertNativeReference, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceKind, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
 
 type DraftRecord = { version: 1; revision: number; draft: string; references: NativeReference[]; attachments: Attachment[]; pendingSend: Submission | null; queueEdit: QueueEdit | null };
 type Lane = { tail: Promise<unknown>; owner: number; flush?: () => Promise<void> };
 // These lanes serialize actual Storage operations; they are not the draft data store.
 const lanes = new Map<string, Lane>();
+const liveDraftLocalAttachments = new Map<number, () => ReadonlySet<string>>();
 let nextOwner = 0;
 
 export const draftKey = (hostID: string, target: ChatTarget) => `nsh:chat-draft:v1:${encodeURIComponent(JSON.stringify([hostID, target.directory, target.kind, target.id]))}`;
@@ -135,16 +137,32 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   };
   const draftField = tracked('draft', ''), filesField = tracked<Attachment[]>('attachments', []), referenceField = tracked<NativeReference[]>('references', []);
   const pendingField = tracked<Submission | null>('pendingSend', null), editField = tracked<QueueEdit | null>('queueEdit', null);
-  const references = () => referenceField.value(), document = (): ScopedReferenceDocument => ({ text: draftField.value(), references: references(), scope: { ...scope } });
-  const syncClipboardSnapshot = () => {
-    if (target.kind !== 'session') return;
-    rememberComposerSnapshot(key, untracked(draftField.value), untracked(referenceField.value), untracked(filesField.value));
+  const currentLocalAttachmentUris = () => new Set(
+    [...untracked(filesField.value), ...(untracked(pendingField.value)?.files ?? [])]
+      .flatMap(f => f.kind !== 'contact' && localAttachmentURI(f.uri) ? [f.uri] : []),
+  );
+  liveDraftLocalAttachments.set(owner, currentLocalAttachmentUris);
+  const isRetainedElsewhere = (uri: string): boolean => {
+    if (typeof isAttachmentUriInComposerClipboard === 'function' && isAttachmentUriInComposerClipboard(uri)) return true;
+    if (typeof isAttachmentUriInComposerHistory === 'function' && isAttachmentUriInComposerHistory(uri)) return true;
+    for (const [otherOwner, readUris] of liveDraftLocalAttachments) {
+      if (otherOwner !== owner && readUris().has(uri)) return true;
+    }
+    return false;
   };
-  const setDocument = (next: ScopedReferenceDocument) => {
+  const references = () => referenceField.value(), document = (): ScopedReferenceDocument => ({ text: draftField.value(), references: references(), scope: { ...scope } });
+  const syncClipboardSnapshot = (snapshotOptions?: { archivePrevious?: boolean }) => {
+    if (target.kind !== 'session') return;
+    rememberComposerSnapshot(key, untracked(draftField.value), untracked(referenceField.value), untracked(filesField.value), snapshotOptions);
+  };
+  const writeDocument = (next: ScopedReferenceDocument) => {
     assert(sameReferenceScope(next.scope, scope), 'native-reference-scope-mismatch');
     const valid = validateNativeReferences(next);
     assert(!valid.some(ref => ref.scope && !sameReferenceScope(ref.scope, scope)), 'native-reference-scope-mismatch');
     batch(() => { draftField.value.set(next.text); if (!sameReferences(untracked(referenceField.value), valid)) referenceField.value.set(valid.map(r => ({ ...r, ...(r.scope ? { scope: { ...r.scope } } : {}) }))); });
+  };
+  const setDocument = (next: ScopedReferenceDocument) => {
+    writeDocument(next);
     syncClipboardSnapshot();
   };
   const setDraftText = (next: string) => {
@@ -171,32 +189,46 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   };
   // Keep legacy draft.set consumers on the same atomic text + reference path.
   const draft = Object.assign(() => draftField.value(), { set: setDraftText, update: (work: (previous: string) => string) => setDraftText(work(untracked(draftField.value))) });
-  const attachments = filesField.value, pendingSend = pendingField.value, queueEdit = editField.value;
+  const attachments = Object.assign(() => filesField.value(), {
+    set(next: Attachment[]) { filesField.value.set(next); syncClipboardSnapshot(); },
+    update(work: (previous: Attachment[]) => Attachment[]) { attachments.set(work(untracked(filesField.value))); },
+  });
+  const pendingSend = pendingField.value, queueEdit = editField.value;
 
   const addPickedAttachments = (files: Attachment[], selection?: { start: number; end: number }, citationOptions?: { includeIconSlot?: boolean }) => {
     if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
     const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection, citationOptions);
-    batch(() => { setDocument({ ...inserted.document, scope }); attachments.set(inserted.files); });
+    batch(() => { writeDocument({ ...inserted.document, scope }); filesField.value.set(inserted.files); });
     syncClipboardSnapshot();
     return inserted.caret;
   };
   const removeAttachment = (file: Attachment) => {
     const prev = untracked(attachments); if (!prev.includes(file)) return;
     const rem = prev.filter(v => v !== file);
-    batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) setDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); attachments.set(rem); });
-    syncClipboardSnapshot();
+    batch(() => { if (target.kind === 'session' && !rem.some(v => v.name.toLowerCase() === file.name.toLowerCase())) writeDocument({ ...removeAttachmentCitation(untracked(document), file.name), scope }); filesField.value.set(rem); });
+    if (file.kind !== 'contact' && typeof forgetAttachmentUriFromComposerClipboard === 'function') {
+      forgetAttachmentUriFromComposerClipboard(file.uri);
+    }
+    syncClipboardSnapshot({ archivePrevious: false });
   };
   const editAttachmentCitations = (next: string, options?: { expandDeletion?: boolean }) => {
     if (target.kind !== 'session') return null;
     const files = untracked(attachments), edited = files.length ? reconcileAttachmentCitations(untracked(document), next, files, options) : null;
-    if (edited) batch(() => { setDraftText(edited.text); attachments.set(edited.files); });
+    if (edited) {
+      batch(() => {
+        if (untracked(referenceField.value).length === 0) draftField.value.set(edited.text);
+        else writeDocument({ ...editNativeReferences(untracked(document), edited.text), scope });
+        filesField.value.set(edited.files);
+      });
+      syncClipboardSnapshot();
+    }
     return edited;
   };
   const applyPersistence = (next: boolean | null) => {
     if (closed || lane.owner !== owner || next === null || next === persistence) return;
     persistence = next;
     if (!next) declinedRestore = ordinaryResolved = true;
-    else if (hydrated && !ordinaryResolved) { if (!declinedRestore && !versions.draft && !versions.references && baseline) batch(() => { draftField.restore(baseline!.draft); referenceField.restore(baseline!.references); }); ordinaryResolved = true; }
+    else if (hydrated && !ordinaryResolved) { if (!declinedRestore && !versions.draft && !versions.references && baseline) { batch(() => { draftField.restore(baseline!.draft); referenceField.restore(baseline!.references); }); syncClipboardSnapshot(); } ordinaryResolved = true; }
     policyDirty = true; scheduleFlush();
   };
   // Subscribe only to device authority, never to text, history or catalog changes.
@@ -245,7 +277,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
         await draftStorage.setItem(key, json);
         if (options.discardLocalAttachment && lane.owner === owner && operationDirty) {
           const retained = new Set([...snapshot.attachments, ...(snapshot.pendingSend?.files ?? []), ...untracked(attachments), ...(untracked(pendingSend)?.files ?? [])].flatMap(f => f.kind === 'contact' ? [] : [f.uri]));
-          discardLocalAttachments([...saved.attachments, ...(saved.pendingSend?.files ?? [])].filter(f => f.kind !== 'contact' && !retained.has(f.uri)), options.discardLocalAttachment);
+          discardLocalAttachments([...saved.attachments, ...(saved.pendingSend?.files ?? [])].filter(f => f.kind !== 'contact' && !retained.has(f.uri) && !isRetainedElsewhere(f.uri)), options.discardLocalAttachment);
         }
         storedRevision = snapshot.revision; baseline = snapshot;
         if (revision === writtenRev) dirty = operationDirty = false;
@@ -262,6 +294,7 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
     async retry() { if (!hydrated) await restore(); await flush(); }, flush,
     close() {
       const finished = flush(); closed = true;
+      liveDraftLocalAttachments.delete(owner);
       if (lane.owner === owner) lane.flush = undefined;
       void finished.finally(() => { if (lane.owner === owner && !lane.flush && lanes.get(key) === lane) lanes.delete(key); }).catch(() => {});
       return finished;

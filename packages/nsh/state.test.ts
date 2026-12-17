@@ -595,6 +595,41 @@ describe('root Projects attention observer', () => {
       unregister();
     }
   });
+  it('prefetchSessionHistory warms remote session metadata and messages and joins in-flight chat open without duplicate requests', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    state.app.online.set(true);
+    const remoteTarget = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'scope' };
+    const meta = deferred<unknown>(), page = deferred<unknown>();
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.remoteRequest') {
+        if (/^\/api\/session\/s-rem\?/.test(input.path)) return { status: 200, body: await meta.promise };
+        if (input.path.includes('/api/session/s-rem/message?')) return { status: 200, body: await page.promise };
+        return { status: 200, body: await handle(input.path, input.method, input.body) };
+      }
+      return bridge(name, input);
+    });
+    const remoteSession = { kind: 'session' as const, id: 's-rem', title: 'Remote', directory: '/repo', remote: remoteTarget };
+    state.prefetchSessionHistory(remoteSession);
+    await flush();
+    const remoteCalls = () => harness.call.mock.calls.filter(([name]) => name === 'runtime.remoteRequest').map(([, input]) => input);
+    expect(remoteCalls().filter(input => /^\/api\/session\/s-rem\?/.test(input.path))).toHaveLength(1);
+    expect(remoteCalls().filter(input => input.path.includes('/api/session/s-rem/message?'))).toHaveLength(1);
+
+    const chat = state.createChat(remoteSession);
+    await flush();
+    const loadPromise = chat.load(false, ['messages']);
+    await flush();
+    // Opening the remote chat joins the in-flight prefetch instead of issuing duplicate remote requests.
+    expect(remoteCalls().filter(input => /^\/api\/session\/s-rem\?/.test(input.path))).toHaveLength(1);
+    expect(remoteCalls().filter(input => input.path.includes('/api/session/s-rem/message?'))).toHaveLength(1);
+
+    meta.resolve({ id: 's-rem', title: 'Remote' });
+    page.resolve({ data: [{ id: 'm1', type: 'user', text: 'hello remote' }] });
+    await loadPromise;
+    expect(chat.messages()[0]?.text).toBe('hello remote');
+  });
 });
 
 describe('native chat authority and lifecycle', () => {
@@ -918,6 +953,31 @@ describe('native chat authority and lifecycle', () => {
     bot.setDraftText('Bot input'); expect(await bot.send({ prepare: async () => ({ text: 'Bot input', skills: [{ id: 'review' }] }) })).toBe(false);
     expect(bot.error()).toContain('not supported'); expect(bot.draft()).toBe('Bot input');
     expect(requests().filter(input => input.method === 'POST')).toHaveLength(0);
+  });
+  it('supports assistant @session references with canonical @session JSON wire and rejects non-session kinds', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const bot = state.createChat({ kind: 'assistant', id: 'bot-ref', title: 'Bot', directory: '' }); await bot.draftReady;
+    expect(() => bot.insertReference({ kind: 'file', value: 'a.ts', label: 'a.ts' })).toThrow('not supported');
+    expect(() => bot.insertReference({ kind: 'agent', value: 'explore', label: 'explore' })).toThrow('not supported');
+    bot.setDraftText('请帮我看 ');
+    expect(bot.insertReference({ kind: 'session', value: 'ses_42', label: '排查支付', directory: '/repo/pay' })).toBe(true);
+    expect(bot.draft()).toBe('请帮我看 @排查支付 ');
+    expect(bot.references()).toHaveLength(1);
+    const previews: string[] = [];
+    const dispatches: string[] = [];
+    const normal = handle;
+    handle = (path, method, body) => path.includes('/assistants/bot-ref/messages') && method === 'POST'
+      ? { admitted: true, messageID: (body as Record<string, unknown>).messageID }
+      : normal(path, method, body);
+    expect(await bot.send({
+      onContactPreview: (_id, text) => { previews.push(text); },
+      onContactDispatch: (_id, text) => { dispatches.push(text); },
+    })).toBe(true);
+    const expectedWire = '请帮我看 @session:{"sessionID":"ses_42","directory":"/repo/pay"} ';
+    expect(previews).toEqual([expectedWire]);
+    expect(dispatches).toEqual([expectedWire]);
+    const post = requests().find(input => input.method === 'POST' && input.path.includes('/assistants/bot-ref/messages'));
+    expect(post?.body).toMatchObject({ parts: [{ type: 'text', text: expectedWire }] });
   });
   it('durably journals compiled unknown sends before POST and reuses their ID/payload after restart without compiling again', async () => {
     let state = await import('./state'); await state.loadConnections(); const first = state.createChat(target); await first.draftReady; await flush();
@@ -2019,6 +2079,38 @@ describe('native chat authority and lifecycle', () => {
     expect(post.body.text).toContain('<system-reminder>');
     expect(post.body.text).toContain('Attachment "huge.png": "/tmp/yuri/huge.png"');
     expect(post.body.text).not.toContain('Attachment "small.png"');
+  });
+  it('demotes uploaded > 1 MB non-image files (e.g. remote zip archives) to <system-reminder> references', async () => {
+    const state = await import('./state');
+    await state.loadConnections();
+    const remoteTarget = { hubId: 'hub', hostId: 'remote', instanceId: 'instance', scopeGeneration: 'scope' };
+    const largeZip = { uri: 'local-attachment:00000000-0000-4000-8000-000000000099', name: '归档 7.zip', mime: 'application/zip' };
+    const bridge = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.uploadStagedAttachment') {
+        return {
+          uri: 'file:///tmp/yuri-prompt-attachments/deadbeef.zip',
+          name: '归档 7.zip',
+          mime: 'application/zip',
+          size: 50 * 1024 * 1024,
+        };
+      }
+      if (name === 'runtime.remoteRequest') {
+        if (input.path.includes('/prompt?')) return { status: 200, body: { id: input.body.id, sessionID: 's', type: 'user', payload: { text: input.body.text } } };
+        if (input.path.includes('/delivery?')) return { status: 200, body: { compactionRunning: false, data: [] } };
+        return { status: 200, body: await handle(input.path, input.method, input.body) };
+      }
+      return bridge(name, input);
+    });
+    const chat = state.createChat({ ...target, remote: remoteTarget });
+    await chat.draftReady;
+    expect(chat.captureAttachment({ scope: fixtureScope, current: () => true }).adopt(largeZip)).toBe(true);
+    expect(await chat.send(), chat.error()).toBe(true);
+    const prompt = harness.call.mock.calls.find(([name, input]) => name === 'runtime.remoteRequest' && input.path.includes('/prompt?'));
+    expect(prompt?.[1].body.files).toBeUndefined();
+    expect(prompt?.[1].body.text).toContain('[归档 7.zip]');
+    expect(prompt?.[1].body.text).toContain('<system-reminder>');
+    expect(prompt?.[1].body.text).toContain('Attachment "归档 7.zip": "/tmp/yuri-prompt-attachments/deadbeef.zip"');
   });
   it('stats already-hosted file:// images and turns > 20 MiB host images into <system-reminder> references', async () => {
     const state = await import('./state');

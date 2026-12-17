@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { compileNativePrompt } from './composer';
-import { compileNativeReferences, createReferenceSearch, editNativeReferences, insertNativeReference, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
+import { compileAssistantSessionReferences, compileNativeReferences, createReferenceSearch, editNativeReferences, insertNativeReference, localSessionReferenceCandidates, nativeReferenceTrigger, referenceCandidates, referenceRoute, type ReferenceCandidate, type ReferenceDocument, type ReferenceSearchState } from './composer-references';
+import { parseSessionMentionInstruction, stripSessionMentionInstruction } from '../ui/src/composer/session-mention-display';
 
 const scope = { host: 'host-a', draft: 'session-a', directory: '/workspace' };
 const candidate = (kind: ReferenceCandidate['kind'], value: string, label = value): ReferenceCandidate => ({ kind, value, label });
@@ -152,4 +153,59 @@ test('session references deduplicate lookup entries and compile without any Host
   expect(result.skills).toBeUndefined();
   await expect(compileNativePrompt({ ...input, isCurrentScope: () => false }, send)).rejects.toThrow('scope-changed');
   expect(send).not.toHaveBeenCalled();
+});
+
+test('session mentions preserve Yuri multi-directory workspace identity and strip/parse round-trip cleanly', () => {
+  const apiRows = referenceCandidates('session', {
+    data: [{ id: 'ses_multi', title: '模型推荐能力', location: { directory: '/apps/ceshiwa-app' }, metadata: { yuri: { workspaceId: 'ws_wx' } } }],
+  }, '', '/fallback');
+  expect(apiRows[0]).toMatchObject({ value: 'ses_multi', directory: '/apps/ceshiwa-app', workspaceId: 'ws_wx' });
+
+  const localRows = localSessionReferenceCandidates(
+    [
+      { id: 'ses_multi', title: '模型推荐能力', directory: '/apps/ceshiwa-app', updated: 2, metadata: { yuri: { workspaceId: 'ws_wx' } } },
+      { id: 'ses_single', title: '语音输入按钮', directory: '/apps/ceshiwa-app', updated: 1 },
+    ],
+    [
+      { id: 'path_single', name: 'ceshiwa-app', path: '/apps/ceshiwa-app' },
+      { id: 'ws_wx', name: '微信哇', path: '/apps/ceshiwa-app', paths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'] },
+    ],
+    'ses_single',
+  );
+  expect(localRows).toEqual([{
+    kind: 'session',
+    value: 'ses_multi',
+    label: '模型推荐能力',
+    directory: '/apps/ceshiwa-app',
+    workspaceId: 'ws_wx',
+    workspaceName: '微信哇',
+    workspacePaths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'],
+  }]);
+
+  const doc = document(localRows[0]!);
+  const compiled = compileNativeReferences(doc, scope);
+  expect(stripSessionMentionInstruction(compiled.text)).toBe(doc.text.trimEnd());
+  expect(parseSessionMentionInstruction(compiled.text)).toEqual([{
+    id: 'ses_multi',
+    title: '模型推荐能力',
+    directory: '/apps/ceshiwa-app',
+    workspaceId: 'ws_wx',
+    workspaceName: '微信哇',
+    workspacePaths: ['/apps/ceshiwa-app', '/apps/wxaaiagentnodelogicsvr'],
+    messages: [],
+  }]);
+});
+
+test('compileAssistantSessionReferences serializes canonical @session JSON/bare tokens and rejects non-session refs', () => {
+  const botScope = { host: 'host-a', draft: 'assistant-a', directory: '' };
+  let doc: ReferenceDocument = { text: '帮我看看 ', references: [] };
+  doc = insertNativeReference(doc, { kind: 'session', value: 'ses_with_dir', label: '登录排查', directory: '/repo/app', scope: botScope });
+  doc = insertNativeReference(doc, { kind: 'session', value: 'ses_bare', label: '历史会话', scope: botScope });
+  const compiled = compileAssistantSessionReferences({ ...doc, scope: botScope }, botScope);
+  expect(compiled).toEqual({
+    text: '帮我看看 @session:{"sessionID":"ses_with_dir","directory":"/repo/app"} @session:ses_bare ',
+  });
+
+  const nonSessionDoc = insertNativeReference({ text: 'Check ', references: [] }, { kind: 'file', value: 'src/a.ts', label: 'src/a.ts', scope: botScope });
+  expect(() => compileAssistantSessionReferences({ ...nonSessionDoc, scope: botScope }, botScope)).toThrow('not supported');
 });

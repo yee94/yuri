@@ -132,7 +132,7 @@ export function ProjectsTaskCard(props: {
         </Button>;
       }}</Each>
     </View></If>
-    <View class="relative flex-col bg-background" style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
+    <View class={`relative flex-col ${st.offset() < 0 ? 'bg-background' : ''}`} style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
       <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
         accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: bodyInset, paddingRight: inset, paddingVertical: 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
         onLongPress={props.onMenu ? () => { if (props.dragMoved?.()) return; props.cancelDrag?.(); if (!suppress) { suppress = true; openMenu(); } } : undefined}

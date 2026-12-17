@@ -1,23 +1,25 @@
-// Test-only Host: real repository handshake/crypto/codec, local fixture HTTP semantics.
+// Assistant routes use the paired Gateway. Other routes serve deterministic wire fixtures.
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
-import {
-  createHostHandshake,
-  exportPublicKeyJwk,
-  generateEcdhKeyPair,
-  MAX_PLAINTEXT_FRAME_BYTES,
-  RELAY_PROTOCOL_VERSION,
-} from '../../../web/server/lib/relay/e2ee.js';
-import {
-  decodeTunnelFrame,
-  encodeJsonPayload,
-  encodeTunnelFrame,
-  MAX_TUNNEL_PAYLOAD_BYTES,
-  TunnelFrameType as Type,
-} from '../../../web/server/lib/relay/tunnel-codec.js';
+import { generateEcdhKeyPair, exportPublicKeyJwk } from '../../../ui/src/lib/relay/crypto.ts';
+import { decodeTunnelFrame, encodeJsonPayload, encodeTunnelFrame } from '../../../ui/src/lib/relay/tunnel-codec.ts';
+import { MAX_PLAINTEXT_FRAME_BYTES, RELAY_PROTOCOL_VERSION, MAX_TUNNEL_PAYLOAD_BYTES, TunnelFrameType as Type } from '../../../ui/src/lib/relay/protocol.ts';
+import { createHostHandshake } from '../../../gateway/src/domains/relay/e2ee.ts';
+import { createTunnelHost } from '../../../gateway/src/domains/relay/tunnel-host.ts';
+import { startGatewayServer } from '../../../gateway/src/server.ts';
 
 const keyPair = await generateEcdhKeyPair();
 const publicKey = await exportPublicKeyJwk(keyPair.publicKey);
+const privateKey = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+assert.ok(process.argv[2], 'a temporary Gateway directory is required');
+const gateway = await startGatewayServer({
+  dataDir: process.argv[2], host: '127.0.0.1', port: 0, runtime: 'test', devMode: false,
+  opencodeMode: 'shared-service', opencodeUrl: 'http://127.0.0.1:1', attachSignals: false,
+});
+const bot = gateway.assistants.assistants.createAssistant({ name: 'Relay fixture', providerID: 'fixture', modelID: 'fixture' });
+const { pairing } = await gateway.auth.pairing.create({ usesRelay: true, relayUrl: 'wss://relay.example/ws' });
+const mobile = await gateway.auth.pairing.redeem({ pairingId: pairing.id, secret: pairing.secret, clientKind: 'mobile', label: 'Fixture' });
+const configPath = `/config/${crypto.randomUUID()}`;
 const credential = 'Bearer native-relay-test-only';
 const encoder = new TextEncoder();
 const compressed = gzipSync(JSON.stringify({ text: '历史内容 '.repeat(40_000) }));
@@ -58,7 +60,15 @@ async function receive(ws, message) {
     const action = await state.handshake.handleText(message);
     if (action.type === 'established') {
       assert.equal(action.batch, false);
-      state.crypto = action.channel;
+      state.crypto = action;
+      state.tunnel = createTunnelHost({
+        engine: gateway.nativeEngine, connectionId: `fixture-${state.connectionID}`,
+        getLocalPort: gateway.getPort, authorizeRequest: gateway.auth.authorizeRelayRequest,
+        sendFrame(frame) {
+          state.outbound = state.outbound.then(async () => { ws.send(await action.encryptor.encrypt(frame)); });
+          return state.outbound;
+        },
+      });
       ws.send(action.replyText);
       ws.send(action.replyText); // Duplicate ready is legal after hello retries.
     } else if (action.type === 'send-text') {
@@ -71,6 +81,11 @@ async function receive(ws, message) {
   const plaintext = await state.crypto.decryptor.decrypt(new Uint8Array(message));
   assert.ok(plaintext.length <= MAX_PLAINTEXT_FRAME_BYTES);
   const { frameType: type, streamId: id, payload, hasMoreFragments } = decodeTunnelFrame(plaintext);
+  if (type === Type.HttpRequest && JSON.parse(new TextDecoder().decode(payload)).path.startsWith('/api/yuri/assistants/')) state.gatewayStreams.add(id);
+  if (state.gatewayStreams.has(id)) {
+    if (type === Type.StreamEnd || type === Type.StreamAbort) state.gatewayStreams.delete(id);
+    return state.tunnel.handleFrame(plaintext);
+  }
   assert.equal(hasMoreFragments, false, 'HTTP body chunks must not use the WS fragment flag');
   assert.ok(payload.length <= MAX_TUNNEL_PAYLOAD_BYTES);
   if (type === Type.Ping) return send(ws, Type.Pong, id);
@@ -207,8 +222,9 @@ const server = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(request, server) {
     const url = new URL(request.url);
-    if (url.pathname === '/config') {
-      return Response.json({ relayUrl: `ws://127.0.0.1:${server.port}/ws`, serverId: 'native-fixture', hostEncPubJwk: publicKey });
+    if (url.pathname === configPath) {
+      return Response.json({ relayUrl: `ws://127.0.0.1:${server.port}/ws`, serverId: 'native-fixture', hostEncPubJwk: publicKey,
+        assistantID: bot.id, clientToken: mobile.token }, { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname !== '/ws' || url.searchParams.get('v') !== String(RELAY_PROTOCOL_VERSION)
         || url.searchParams.get('role') !== 'client' || url.searchParams.get('serverId') !== 'native-fixture'
@@ -216,13 +232,14 @@ const server = Bun.serve({
       return new Response('invalid public routing metadata', { status: 400 });
     }
     if (server.upgrade(request, { data: {
-      connectionID: ++connectionID, handshake: createHostHandshake(keyPair.privateKey),
+      connectionID: ++connectionID, handshake: createHostHandshake(gateway.nativeEngine, privateKey), gatewayStreams: new Set(),
       inbound: Promise.resolve(), outbound: Promise.resolve(), streams: new Map(),
       aborts: 0, maxActive: 0, bodyFrames: 0, lastStreamID: 0,
     } })) return;
     return new Response('upgrade required', { status: 400 });
   },
   websocket: {
+    close(ws) { ws.data.tunnel?.close(); },
     message(ws, message) {
       ws.data.inbound = ws.data.inbound.then(() => receive(ws, message)).catch(error => {
         console.error(error.stack ?? String(error));
@@ -231,4 +248,5 @@ const server = Bun.serve({
     },
   },
 });
-console.log(JSON.stringify({ configURL: `http://127.0.0.1:${server.port}/config` }));
+console.log(JSON.stringify({ configURL: `http://127.0.0.1:${server.port}${configPath}` }));
+process.on('SIGTERM', async () => { server.stop(true); await gateway.stop(); process.exit(0); });

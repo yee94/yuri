@@ -1,6 +1,6 @@
 import { unique } from 'radashi';
-import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Text, token, untracked, View, type Signal } from 'nsh';
-import { Button, Input } from 'nsh/base';
+import { batch, cleanup, colorScheme, computed, effect, host, keyboardFrame, Overlay, Picker, platform, safeArea, Scroll, signal, Storage, Text, token, untracked, View, type Signal } from 'nsh';
+import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { showNativeConfirm } from './confirm-dialog';
 import { NativeActionMenuButton, showNativeActionSheet, supportsAnchoredActionMenu, type NativeActionMenuItem } from './native-action-menu';
@@ -9,16 +9,16 @@ import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, text } from './model';
-import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface } from './projects-presentation';
+import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface, resolvePinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
-import { createRemoteProjectCatalog, readRemoteSessionPage, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
+import { createRemoteProjectActivityTracker, createRemoteProjectCatalog, readRemoteSessionPage, REMOTE_CATALOG_PREWARM_FRESH_MS, remoteCatalogCacheScope, remoteProjectCatalogCache, type RemoteProjectDraftTarget, type RemoteProjectEntry, type RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, query, type RemoteRuntimeTarget } from './runtime';
 import { formatRelativeShort } from '../ui/src/lib/time-format-core';
 import { NativeSheet } from './native-sheet';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { ProjectsTaskCard, taskProjectIconColor, type TaskRailAction } from './projects-task-card';
-import { ProjectsPagination } from './projects-task-presentation';
+import { ProjectsPagination, ProjectsPinnedSubtitle, ProjectsRenameSheet } from './projects-task-presentation';
 import { NativeProjectIcon } from './projects-icon';
 import { resolveMobileSessionIndicator } from '../ui/src/mobile/projects/mobileSessionIndicator';
 import { readRemoteTaskRunStartedAt, type RemoteHostSummaries } from '../ui/src/lib/remote-projects/summaries';
@@ -35,7 +35,7 @@ import { SettingsGroup, SettingsRow, SettingsSelect, SettingsTextInput, Settings
 import { settingsProjectColors, settingsProjectIcons } from './settings-projects-core';
 import { ProjectWorkspaceFields } from './settings-projects-workspace';
 import { listWorkspaceDirectory, sameWorkspacePaths } from './settings-projects-workspace-core';
-import { app, epoch } from './state';
+import { app, epoch, prefetchSessionHistory, subscribeRemoteSessionActivity } from './state';
 import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsOrderScroll, type ProjectsSessionDragProjection, type ProjectsSessionGeometry } from './projects-order-touch';
 import { createSessionListMotion, SessionListAnimatedRow } from './session-list-motion';
 import { buildSessionReorderMutation, orderScopedSessions, remoteOrderScopeKey } from './session-order';
@@ -53,7 +53,10 @@ const confirmAction = (title: string, description: string, id: string, label: st
 
 export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
   const lane = createScopeLane({ active, ...(options?.requireLifecycleActive !== undefined ? { requireLifecycleActive: options.requireLifecycleActive } : {}) }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
-  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
+  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
+  let activeCacheScope: string | null = null, activeCacheLease: string | null = null, hydrating = false;
+  const currentConnection = () => (typeof app.connection === 'function' ? app.connection() : null);
+  const storageApi = typeof Storage?.getItem === 'function' ? Storage : undefined;
   const projectStates = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
   const collapsedSignals = new Map<string, Signal<boolean | undefined>>(), optimisticCollapsed = new Map<string, { value: boolean; seq: number }>();
   const resolvedCollapsed = (projectId: string): boolean | undefined => {
@@ -79,6 +82,10 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     syncCollapsedSignals();
     if (kind === 'collapse') return;
     projectStates.clear();
+    if (!hydrating && activeCacheScope && lane.current()) {
+      const snap = catalog.exportSnapshot();
+      if (snap) remoteProjectCatalogCache.write(activeCacheScope, snap, { lease: activeCacheLease, storage: storageApi });
+    }
     revision.set(++seq);
   });
 
@@ -94,14 +101,57 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   const invalidate = () => { catalog.invalidate(); if (lane.current()) scheduleRefresh.run(); };
 
   createRuntimeEvent({ events: ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'], active: lane.displayCurrent }, invalidate);
+  if (typeof subscribeRemoteSessionActivity === 'function') cleanup(subscribeRemoteSessionActivity(() => { if (lane.current()) invalidate(); }));
   effect(() => {
     const op = lane.lane(), scope = op?.scope, archive = archived();
     untracked(() => {
       scheduleRefresh.cancel();
       optimisticCollapsed.clear();
-      catalog.bind(op && scope ? { cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]), archived: archive, current: op.current, readCatalog: () => op.request('/api/hosts'), readLayout: () => op.request('/api/config/settings'),
-        promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
-        readPage: (t, p) => bindRemoteRequest(scope, t)(p), readSummary: t => bindRemoteRequest(scope, t)('/summaries') } : undefined);
+      stopCacheSub?.();
+      stopCacheSub = undefined;
+      if (op && scope) {
+        const persistScope = remoteCatalogCacheScope(currentConnection() ?? { id: scope.hostID }, archive);
+        activeCacheScope = persistScope;
+        activeCacheLease = scope.lease;
+        const cached = persistScope ? remoteProjectCatalogCache.peek(persistScope) : undefined;
+        const seedLive = Boolean(cached && cached.lease !== null && cached.lease === scope.lease);
+        const seedFresh = Boolean(seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
+        hydrating = true;
+        try {
+          catalog.bind({
+            cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+            ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
+            archived: archive,
+            current: op.current,
+            readCatalog: () => op.request('/api/hosts'),
+            connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
+            readLayout: () => op.request('/api/config/settings'),
+            promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
+            readPage: (t, p) => bindRemoteRequest(scope, t)(p),
+            readSummary: t => bindRemoteRequest(scope, t)('/summaries'),
+            readTaskIndex: t => bindRemoteRequest(scope, t)('/api/yuri/session-index'),
+            readUnread: t => bindRemoteRequest(scope, t)('/api/yuri/session-unread'),
+          });
+        } finally {
+          hydrating = false;
+        }
+        if (persistScope) {
+          stopCacheSub = remoteProjectCatalogCache.subscribe(persistScope, entry => {
+            if (!op.current()) return;
+            const live = entry.lease !== null && entry.lease === scope.lease;
+            const fresh = live && Date.now() - entry.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS;
+            hydrating = true;
+            try { catalog.hydrateSnapshot(entry.snapshot, { live, fresh }); } finally { hydrating = false; }
+          });
+          if (!cached && storageApi) {
+            void remoteProjectCatalogCache.hydrateFromStorage(persistScope, storageApi);
+          }
+        }
+      } else {
+        activeCacheScope = null;
+        activeCacheLease = null;
+        catalog.bind(undefined);
+      }
       syncCollapsedSignals();
     });
   });
@@ -110,7 +160,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     const op = lane.lane(), hubId = observationHub();
     untracked(() => { if (op !== observedLane || hubId !== observedHub) { observedLane = op; observedHub = hubId; stopCatalog?.(); stopCatalog = hubId && op?.scope && op.current() ? observeRemoteCatalog(op.scope, hubId, invalidate) : undefined; } });
   });
-  cleanup(() => { stopCatalog?.(); catalog.bind(undefined); });
+  cleanup(() => { stopCacheSub?.(); stopCatalog?.(); catalog.bind(undefined); });
 
   const capture = (target: RemoteProjectDraftTarget['remote']) => {
     const op = lane.capture(), send = bindRemoteRequest(op.scope, target);
@@ -150,17 +200,58 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
     return true;
   }
   const state = (key: string) => { revision(); let s = projectStates.get(key); if (!s) projectStates.set(key, s = catalog.projectState(key)); return s; };
-  const taskRows = computed(() => entries().flatMap(entry => {
-    const snap = state(entry.key), target = entry.target; if (!target) return [];
-    const pins = new Set(snap.summary?.pinnedSessionIds);
-    return snap.rows.map(row => ({ entry, row, pinned: pins.has(row.id), unread: (snap.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0, key: locationSessionKey({ ...target, directory: row.directory }, row.id) }));
-  }));
+  const taskRows = computed(() => {
+    const isArchived = archived();
+    return entries().flatMap(entry => {
+      const snap = state(entry.key), target = entry.target; if (!target) return [];
+      const pins = new Set(snap.summary?.pinnedSessionIds);
+      const runningIds = new Set<string>();
+      if (snap.online && snap.summary && !snap.summary.stale) {
+        for (const dir of snap.summary.directories) {
+          for (const s of dir.sessions) {
+            const st = text(record(record(record(s.metadata).yuri).sessionStatus).type);
+            if (st === 'busy' || st === 'retry') runningIds.add(s.id);
+          }
+        }
+      }
+      let sourceRows = snap.rows;
+      if (!isArchived && snap.summary && snap.summary.directories.length > 0) {
+        const merged = new Map(snap.taskRows.map(row => [row.id, row]));
+        for (const row of snap.rows) {
+          if (merged.has(row.id) || pins.has(row.id)) merged.set(row.id, row);
+        }
+        sourceRows = [...merged.values()];
+      }
+      return sourceRows.map(row => ({
+        entry,
+        row,
+        pinned: pins.has(row.id),
+        running: runningIds.has(row.id),
+        unread: (snap.summary?.unread?.sessions[row.id]?.unreadCount ?? 0) > 0,
+        key: locationSessionKey({ ...target, directory: row.directory }, row.id),
+      }));
+    });
+  });
+  const remoteActivityTracker = createRemoteProjectActivityTracker();
+  const promoteWithRemoteBaseline = (localActivity: ReadonlyMap<string, number>) => {
+    const activity = new Map(localActivity);
+    const scopeKey = lane.lane()?.scope?.hostID ?? app.connection()?.id ?? '';
+    const freshRemote = remoteActivityTracker.collect(
+      scopeKey,
+      entries().map(entry => {
+        const snap = state(entry.key);
+        return [entry.project.id, Math.max(snap.rows[0]?.activity ?? 0, snap.taskRows[0]?.activity ?? 0)] as const;
+      }),
+    );
+    for (const [id, at] of freshRemote) activity.set(id, at);
+    return catalog.promote(activity);
+  };
   return {
-    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: catalog.promote,
+    entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: promoteWithRemoteBaseline,
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
-    refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, draft: catalog.draft, search: catalog.search,
+    refresh: catalog.refresh, more: catalog.more, worktree: catalog.worktree, checkout: catalog.checkout, draft: catalog.draft, search: catalog.search,
     ready: () => { revision(); return !lane.lane()?.scope || catalog.ready(); },
     open: (key: string, row: Parameters<typeof catalog.open>[1]) => catalog.open(key, row, state(key).rows),
     async reconnect(entry: RemoteProjectEntry) {
@@ -183,7 +274,7 @@ export type RemoteProjectNavigation = { onOpenRemoteSession: (target: RemoteProj
 type WorktreeRemoval = { tree: NonNullable<ReturnType<RemoteList['worktree']>>; target: RemoteRuntimeTarget };
 
 export function RemoteProjectCard(props: {
-  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean;
+  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean; first?: boolean; divider?: boolean;
   selected?: (target: RemoteProjectSessionTarget) => boolean; activeSession?: { id: string; directory: string; remote: RemoteRuntimeTarget };
   revealed?: string | null; onReveal?: (id: string | null) => void; projectMove?: { up: boolean; down: boolean; move: (delta: -1 | 1) => void };
   scroll?: { drag: ProjectsOrderScroll; register: (stop: () => void) => () => void };
@@ -461,6 +552,18 @@ export function RemoteProjectCard(props: {
     props.onOpenRemoteSession(target, draft);
   }
   const openSession = (r: Parameters<RemoteList['open']>[1]) => { const target = props.list.open(props.entry.key, r); if (target) openTarget(target); };
+  const prefetchRemoteRow = (r: Parameters<RemoteList['open']>[1]) => {
+    if (typeof prefetchSessionHistory !== 'function') return;
+    const target = props.list.open(props.entry.key, r);
+    if (!target) return;
+    prefetchSessionHistory({
+      kind: 'session',
+      id: target.sessionId,
+      title: target.title,
+      directory: target.directory,
+      remote: { hubId: target.hubId, hostId: target.hostId, instanceId: target.instanceId, ...(target.scopeGeneration ? { scopeGeneration: target.scopeGeneration } : {}) },
+    });
+  };
   function showNextPage() {
     if (!props.list.current() || !state().online || state().loading) return;
     const next = ui.visibleLimit() + 7; setUi('visibleLimit', next); if (rows().length >= next) return;
@@ -521,7 +624,7 @@ export function RemoteProjectCard(props: {
               <If when={!!node().folder} else={<View>
                 <View ref={ref => geometry.set(node().key, ref)} class="flex-row items-center" style={{ opacity: ui.draggedKey() === node().key ? .3 : 1, transform: [{ translateY: ui.shifts()?.get(node().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: ui.draggedKey() ? 200 : android ? 1 : 0 }}>
                   <View class="min-w-0 flex-1" {...sessionDragHandlers(drag, node().key, () => { dragTarget = props.entry.target; })}>
-                    <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : isCurrentSession(row()) }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
+                    <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : isCurrentSession(row()) }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!drag?.claimed(node().key) && !ui.selection() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
                       <If when={ui.selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                       <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
                         <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, color: token('foreground') }} current={props.list.current} />
@@ -560,28 +663,49 @@ export function RemoteProjectCard(props: {
         const summary = () => indexed().get(row().id), hasUnread = () => !!unread(row().id)?.unreadCount;
         const titleGenerating = createSessionTitleGeneratingSignal(() => row().metadata);
         const startedAt = () => state().online && summary() ? readRemoteTaskRunStartedAt(summary()!) ?? undefined : undefined;
-        const actions = computed<TaskRailAction[]>(() => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
+        const pinnedCheckout = computed(() => {
+          state();
+          const co = props.list.checkout?.(props.entry.key, row().directory);
+          return resolvePinnedSessionCheckout({
+            session: row(),
+            projectPath: project().path,
+            projectPaths: project().paths,
+            projectLabel: label(),
+            indexedCheckout: co ? { path: co.path, linked: co.linked, branch: co.branch || null } : undefined,
+          });
+        });
+        const actions = computed((): TaskRailAction[] => row().archived ? [{ id: 'restore', icon: 'undo-2', label: 'sessions.sidebar.session.menu.unsettle', disabled: ui.pending(), fullSwipe: true }] : [
           { id: 'read', icon: hasUnread() ? 'mail-open' : 'mail', label: hasUnread() ? 'sessions.sidebar.session.menu.markRead' : 'sessions.sidebar.session.menu.markUnread', disabled: ui.pending(), fullSwipe: false },
           { id: 'pin', icon: pinned().has(row().id) ? 'unpin' : 'pushpin', label: pinned().has(row().id) ? 'sessions.sidebar.session.menu.unpin' : 'sessions.sidebar.session.menu.pin', disabled: ui.pending() },
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },
         ]);
-        if (props.compact) return <View class="flex-row items-center gap-2 px-3" style={{ minHeight: dimensions().rowHeight, ...mobilePressTransition('row') }} role="button" accessible accessibilityState={{ disabled: !state().online }} activeStyle={mobilePressActiveStyle('row')} onPress={() => openSession(row())} onLongPress={() => { void openSessionMenu(row()); }}><View class="flex-1 min-w-0"><NativeShimmerText active={titleGenerating()} text={row().title || t('mobile.sessions.untitled')} class="text-foreground" shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, color: token('foreground') }} current={() => state().online} /><Text class="text-xs text-muted-foreground" style={{ numberOfLines: 1 }}>{label()} · {hostLabel()}</Text></View><Icon name={pinned().has(row().id) ? 'pushpin' : 'computer'} size={13} color={muted()} /></View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
+        const rowCorners = () => { const c = projectHomeGeometry.groupRadius - 1; return { borderTopLeftRadius: props.first ? c : 0, borderTopRightRadius: props.first ? c : 0, borderBottomLeftRadius: props.divider ? 0 : c, borderBottomRightRadius: props.divider ? 0 : c }; };
+        if (props.compact) return <View class="overflow-hidden" style={rowCorners()}>
+          <View class="flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight }}>
+            <View class="min-w-0 flex-1" onLongPress={() => { if (state().online && !ui.pending()) void openSessionMenu(row()); }}>
+              <Button testID={`projects-remote-pinned-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={!state().online} accessibilityState={{ disabled: !state().online }} onPressDown={() => { if (state().online) prefetchRemoteRow(row()); }} onPress={() => openSession(row())}>
+                <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} />
+                <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
+                  <View class="flex-row items-center" style={{ gap: 4 * nativeDensity().scale }}>
+                    <Icon name="computer" size={11 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} />
+                    <NativeShimmerText active={titleGenerating()} text={row().title.trim() || t('mobile.sessions.untitled')} class={`text-foreground ${hasUnread() ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...projectHomeGeometry.sessionTitle }} current={() => state().online} />
+                  </View>
+                  <ProjectsPinnedSubtitle sessionID={row().id} projectLabel={label()} checkout={pinnedCheckout()} />
+                </View>
+                <If when={(row().activity || row().updated) > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().activity || row().updated)}</Text></If>
+              </Button>
+            </View>
+            <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button>}>
+              <NativeActionMenuButton testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} title={row().title} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={-36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={14} color={muted()} /></NativeActionMenuButton>
+            </If>
+          </View>
+          <If when={!!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
+        </View>;
+        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />
-    <If when={editorMounted()}><NativeSheet open={!!ui.editor() && props.list.current()} detents={[.5]} closeOnSwipe={!ui.pending()} onOpenChange={e => { if (!e.open && !ui.pending()) setUi('editor', null); }} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} popupClass="bg-background p-5 gap-3">
-      <If when={!!ui.editor()}>
-        <Text class="text-lg font-semibold text-foreground">{ui.editor()?.label}</Text>
-        <Input value={ui.nextTitle()} class="min-h-11 rounded-xl bg-secondary px-3 text-foreground" onChange={e => setUi('nextTitle', e.value)} disabled={ui.pending()} accessibilityLabel={ui.editor()?.label} />
-        <Button class="min-h-11 items-center justify-center rounded-xl bg-secondary" disabled={!ui.nextTitle().trim() || ui.pending()} onPress={() => ui.editor()?.save(ui.nextTitle().trim())}><Text class="text-foreground">{t('sessions.sidebar.session.rename.save')}</Text></Button>
-        <If when={!!ui.editor()?.smartTitle}>
-          <Button testID="projects-remote-session-smart-title" class="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-secondary" disabled={ui.pending()} onPress={() => ui.editor()?.smartTitle?.()}>
-            <Icon name="pencil-ai" size={18} /><Text class="text-foreground">{t('sessions.sidebar.session.rename.smartTitle')}</Text>
-          </Button>
-        </If>
-      </If>
-    </NativeSheet></If>
+    <If when={editorMounted()}><ProjectsRenameSheet open={!!ui.editor() && props.list.current()} title={ui.editor()?.label ?? t('sessions.sidebar.session.menu.rename')} value={ui.nextTitle()} pending={ui.pending()} smartTitleTestID="projects-remote-session-smart-title" onChange={v => setUi('nextTitle', v)} onDismiss={() => setUi('editor', null)} onClose={() => { if (!ui.editor()) { editorUnmountTimer.clear(); editorMounted.set(false); } }} onSave={() => ui.editor()?.save(ui.nextTitle().trim())} onSmartTitle={ui.editor()?.smartTitle} /></If>
     <Each of={ui.worktree() ? [ui.worktree()!] : []}>{draft => <RemoteWorktreeSheet list={props.list} draft={draft()} onClose={() => setUi('worktree', null)} onCreated={path => { setUi('worktree', null); props.onNewRemoteSession?.({ ...draft(), directory: path }); }} />}</Each>
     <Each of={ui.removingWorktree() ? [ui.removingWorktree()!] : []}>{removal => <RemoteWorktreeRemovalSheet list={props.list} projectKey={props.entry.key} removal={removal()} onClose={() => setUi('removingWorktree', null)} />}</Each>
     <Each of={ui.editingProject() ? [ui.editingProject()!] : []}>{ed => <RemoteProjectEdit list={props.list} entry={props.entry} draft={ed().draft} section={ed().section} onClose={() => setUi('editingProject', null)} />}</Each>

@@ -17,7 +17,21 @@ const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|t
 const SLASH_TOKEN_PATTERN = /(^|\s)\/(\u2003)?([A-Za-z0-9][A-Za-z0-9_-]*)/g;
 const CANONICAL_SKILL_PATTERN = draftComposerSkillIdTokenPattern();
 const CANONICAL_COMMAND_PATTERN = /\[command:([^\]\r\n]+)\]/g;
-const SESSION_TOKEN_PATTERN = /(^|[\s([{])(@session:([A-Za-z0-9_-]+))(?=$|[\s)\]},.!?;:])/g;
+const JSON_STRING_PATTERN = '"(?:[^"\\\\\\r\\n]|\\\\.)*"';
+const SESSION_BOUNDARY_BEFORE = '[\\s([{\\u3000（【《「『]';
+const SESSION_BOUNDARY_AFTER = '[\\s)\\]},.!?;:\\u3000，。！？；：、）】》」』]';
+const SESSION_TOKEN_PATTERN = new RegExp(`(^|${SESSION_BOUNDARY_BEFORE})(@session:(\\{"sessionID":${JSON_STRING_PATTERN}(?:,"directory":${JSON_STRING_PATTERN})?(?:,"target":\\{"hubId":${JSON_STRING_PATTERN},"hostId":${JSON_STRING_PATTERN},"instanceId":${JSON_STRING_PATTERN}\\})?\\}|[A-Za-z0-9_-]+))(?=$|${SESSION_BOUNDARY_AFTER})`, 'g');
+const parseSessionReferenceToken = (rawToken: string): { sessionId: string; directory?: string } | null => {
+    if (/^[A-Za-z0-9_-]+$/.test(rawToken)) return { sessionId: rawToken };
+    try {
+        const parsed = JSON.parse(rawToken) as { sessionID?: unknown; directory?: unknown };
+        if (typeof parsed.sessionID !== 'string' || !/^[A-Za-z0-9_-]+$/.test(parsed.sessionID)) return null;
+        const directory = typeof parsed.directory === 'string' && parsed.directory.trim() ? parsed.directory : undefined;
+        return { sessionId: parsed.sessionID, ...(directory ? { directory } : {}) };
+    } catch {
+        return null;
+    }
+};
 const MENTION_PATTERN = /@([^\s]+)/g;
 /** Composer may persist the reserved icon slot between `@` and the session label. */
 const SESSION_VISIBLE_SLOT = DRAFT_COMPOSER_TRIGGER_ICON_SLOT;
@@ -249,7 +263,9 @@ export const sessionReferenceStrategy: MessageReferenceStrategy = {
         SESSION_TOKEN_PATTERN.lastIndex = 0;
         let match: RegExpExecArray | null;
         while ((match = SESSION_TOKEN_PATTERN.exec(text)) !== null) {
-            const sessionId = match[3];
+            const parsed = parseSessionReferenceToken(match[3]);
+            if (!parsed) continue;
+            const { sessionId, directory } = parsed;
             const start = match.index + match[1].length;
             const end = start + match[2].length;
             const sessionLabel = context.sessionTitles?.get(sessionId) ?? sessionId;
@@ -259,7 +275,7 @@ export const sessionReferenceStrategy: MessageReferenceStrategy = {
                 kind: 'session',
                 raw: text.slice(start, end),
                 label: sessionLabel,
-                payload: { kind: 'session', sessionId, sessionLabel },
+                payload: { kind: 'session', sessionId, sessionLabel, ...(directory ? { directory } : {}) },
             });
         }
 
@@ -276,8 +292,8 @@ export const sessionReferenceStrategy: MessageReferenceStrategy = {
                 let start = text.indexOf(token);
                 while (start !== -1) {
                     const end = start + token.length;
-                    const boundaryBefore = start === 0 || /[\s([{]/.test(text[start - 1]);
-                    const boundaryAfter = end === text.length || /[\s)\]},.!?;:]/.test(text[end]);
+                    const boundaryBefore = start === 0 || /[\s([{\u3000（【《「『]/.test(text[start - 1]);
+                    const boundaryAfter = end === text.length || /[\s)\]},.!?;:\u3000，。！？；：、）】》」』]/.test(text[end]);
                     const overlaps = spans.some((span) => span.start < end && span.end > start);
                     if (boundaryBefore && boundaryAfter && !overlaps) {
                         pushSpan(spans, {
@@ -286,7 +302,12 @@ export const sessionReferenceStrategy: MessageReferenceStrategy = {
                             kind: 'session',
                             raw: text.slice(start, end),
                             label: mention.sessionLabel,
-                            payload: { kind: 'session', sessionId: mention.sessionId, sessionLabel: mention.sessionLabel },
+                            payload: {
+                                kind: 'session',
+                                sessionId: mention.sessionId,
+                                sessionLabel: mention.sessionLabel,
+                                ...(mention.directory ? { directory: mention.directory } : {}),
+                            },
                         });
                     }
                     start = text.indexOf(token, end);
@@ -298,12 +319,14 @@ export const sessionReferenceStrategy: MessageReferenceStrategy = {
     decorate: (span) => {
         const sessionId = span.payload.kind === 'session' ? span.payload.sessionId : undefined;
         const sessionLabel = span.payload.kind === 'session' ? span.payload.sessionLabel : span.label;
+        const sessionDirectory = span.payload.kind === 'session' ? span.payload.directory : undefined;
         return {
             kind: 'session',
             label: sessionLabel,
             icon: 'chat-thread',
             className: MESSAGE_REFERENCE_CLASS,
             sessionId,
+            ...(sessionDirectory ? { sessionDirectory } : {}),
         };
     },
 };

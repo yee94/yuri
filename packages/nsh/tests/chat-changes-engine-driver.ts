@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 /** Files live under the real NSH project so open() can discover its nsh.json ancestor. */
-export function prepareChangesEngineDriver(packageDirectory: string, entry: string, steps: string[], options: { title?: string; ios?: boolean; capture?: boolean; fixedNavigationBack?: boolean } = {}) {
+export function prepareChangesEngineDriver(packageDirectory: string, entry: string, steps: string[], options: { title?: string; ios?: boolean; capture?: boolean; fixedNavigationBack?: boolean; android?: boolean } = {}) {
   const directory = mkdtempSync(path.join(packageDirectory, 'tests', '.changes-engine-'));
   const testFile = path.join(directory, 'changes-engine.test.tsx');
   const title = options.title ?? entry;
@@ -14,7 +14,7 @@ export function prepareChangesEngineDriver(packageDirectory: string, entry: stri
   writeFileSync(testFile, [
     'import { expect, open, test } from "nsh/test";',
     `test(${JSON.stringify(title)}, async () => {`,
-    `const app = await open(${JSON.stringify(path.join(packageDirectory, entry))}, ${JSON.stringify({ platform: options.ios || options.fixedNavigationBack ? 'ios' : 'macos', storage: {}, network: {}, ...navigation })});`,
+    `const app = await open(${JSON.stringify(path.join(packageDirectory, entry))}, ${JSON.stringify({ platform: options.android ? 'android' : options.ios || options.fixedNavigationBack ? 'ios' : 'macos', storage: {}, network: {}, ...navigation })});`,
     `const capture = ${options.capture === true};`,
     `const frames = ${JSON.stringify(path.resolve(packageDirectory, '../../.scratch/nsh/chat-frames'))};`,
     'let step = 0;',

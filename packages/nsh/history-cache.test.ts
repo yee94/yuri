@@ -574,3 +574,24 @@ it('retainMemory populates memory only without disk writes, never overwrites exi
   expect(cache.retainMemory(retiredKey, snapshot('blocked'), () => true, validation)).toBe(false);
   expect(cache.peek(retiredKey)).toBeUndefined();
 });
+
+it('slims oversized snapshot.files on disk while preserving authoritative fileCount and truncated flag', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage);
+  const hugeFiles = Array.from({ length: 5000 }, (_, i) => `dir/sub/file_${String(i).padStart(5, '0')}.ts`);
+  const msg = messageFrom({
+    id: 'huge-snap',
+    type: 'assistant',
+    finish: 'stop',
+    time: { created: 1, completed: 2 },
+    snapshot: { start: 'sha1', end: 'sha2', files: hugeFiles },
+    content: [{ type: 'text', text: 'Synced.' }],
+  })!;
+  await cache.write('scope', { messages: [message('u1', 'user'), msg], cursor: null, complete: true, revert: null }, () => true);
+  const restored = await createNativeHistoryCache(storage).read('scope');
+  const restoredSnap = restored?.messages[1]?.projectionInfo?.snapshot as { start?: string; end?: string; files?: string[]; fileCount?: number; filesTruncated?: boolean } | undefined;
+  expect(restoredSnap?.start).toBe('sha1');
+  expect(restoredSnap?.end).toBe('sha2');
+  expect(restoredSnap?.files).toHaveLength(50);
+  expect(restoredSnap?.fileCount).toBe(5000);
+  expect(restoredSnap?.filesTruncated).toBe(true);
+});

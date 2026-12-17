@@ -210,4 +210,39 @@ describe('desktop-file-preview download helpers', () => {
     call.mockResolvedValueOnce({ completed: false });
     await expect(saveDesktopFileDownload(call, { kind: 'lease', lease: 'lease-1' })).resolves.toBe('cancelled');
   });
+
+  it('streams remote and binary host files via desktop.downloadFile with timeout: 0', async () => {
+    const scope = { hostID: 'ssh:box', lease: 'lease-1' };
+    const remote = { hubId: 'hub-1', hostId: 'host-1', instanceId: 'inst-1', scopeGeneration: 'gen-2' };
+    const call = vi.fn(async () => ({ saved: true, path: '/Users/dev/Downloads/video.mp4', bytes: 42_000_000 }));
+    await expect(
+      saveDesktopFileDownload(call, {
+        kind: 'hostFile',
+        expectedHost: scope,
+        filePath: '/home/user/Videos/clip.mp4',
+        directory: '/home/user/Videos',
+        remote,
+      }),
+    ).resolves.toBe('saved');
+    expect(call).toHaveBeenCalledWith(
+      'desktop.downloadFile',
+      {
+        expectedHost: scope,
+        path: '/home/user/Videos/clip.mp4',
+        filename: 'clip.mp4',
+        directory: '/home/user/Videos',
+        remote,
+      },
+      { timeout: 0 },
+    );
+
+    call.mockResolvedValueOnce({ saved: false, cancelled: true });
+    await expect(
+      saveDesktopFileDownload(call, {
+        kind: 'hostFile',
+        expectedHost: scope,
+        filePath: '/home/user/Videos/clip.mp4',
+      }),
+    ).resolves.toBe('cancelled');
+  });
 });

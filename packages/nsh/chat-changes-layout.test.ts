@@ -205,6 +205,28 @@ test('historical on-demand added status remains owned metadata for dynamic layou
   try { expect(f.render('sheet', 'dynamic').props.layout).toBe('unified'); expect(calls).toEqual(['/api/yuri/sessions/s/changes?directory=%2Ffixture&messageID=m&file=new.ts']); } finally { f.dispose(); }
 });
 
+test('completed overwrite write tools fall back to rendering written content in unified layout when Host has no recorded diff', async () => {
+  const written = '{\n  "name": "BetterMac"\n}\n';
+  const calls: string[] = [];
+  const reader = model.createChangesReader(
+    { kind: 'turn', directory: '/workspace/BetterMac', sessionID: 's', messageID: 'm', files: [{ path: '/workspace/BetterMac/nsh.json', patch: '', after: written, additions: 3, deletions: 0, writeFallback: true }] },
+    async path => {
+      calls.push(path);
+      if (path.includes('/changes?')) throw Object.assign(new Error('HTTP 404: change_not_found'), { status: 404 });
+      return { data: [] };
+    },
+  );
+  await reader.select('/workspace/BetterMac/nsh.json');
+  const f = fixture({ reader, state: reader.state, snapshot: () => null, draft: createChangesDraft() }, 1600);
+  try {
+    const nodes = f.nodes(f.sheet('dynamic', () => {}));
+    expect(nodes.some(node => node.type === 'NativeFilePreviewUnavailable')).toBe(false);
+    const diffView = nodes.find(node => node.type === 'DiffView')!;
+    expect(diffView.props).toMatchObject({ layout: 'unified', oldValue: '', newValue: written, language: '/workspace/BetterMac/nsh.json' });
+    expect(calls[0]).toBe('/api/yuri/sessions/s/changes?directory=%2Fworkspace%2FBetterMac&messageID=m&file=nsh.json');
+  } finally { f.dispose(); }
+});
+
 test('historical diff failures render the shared unavailable banner without raw Host text', async () => {
   let fail: () => never = () => { throw Object.assign(new Error('HTTP 502: upstream'), { status: 502 }); };
   const reads: string[] = [];
@@ -596,4 +618,29 @@ test('workspace changes view avoids duplicate refresh icons, commit resize bar, 
       backgroundColor: '#fafafa',
     });
   } finally { desktopReady.dispose(); }
+
+  let expandedCommit = 0;
+  const desktopCollapsedCommit = await buildWorkspace({
+    isClean: false, current: 'feat/nsh-desktop', ahead: 0, behind: 0,
+    files: [{ path: 'src/app.ts', index: 'M', working_dir: ' ' }],
+    diffStats: { 'src/app.ts': { insertions: 4, deletions: 1 } },
+  }, [{ name: 'origin' }], { compact: true, bottomInset: 12, commitCollapsed: true, onExpandCommit: () => { expandedCommit += 1; } }, { platform: { os: 'macos', desktop: true } });
+  try {
+    expect(desktopCollapsedCommit.nodes.some(node => node.props.testID === 'changes-commit-card')).toBe(false);
+    const bar = desktopCollapsedCommit.nodes.find(node => node.props.testID === 'changes-commit-collapsed-bar')!;
+    expect(bar).toBeDefined();
+    expect(typeof bar.props.onPress).toBe('function');
+    (bar.props.onPress as () => void)();
+    expect(expandedCommit).toBe(1);
+  } finally { desktopCollapsedCommit.dispose(); }
+
+  const compactCleanInline = await buildWorkspace({
+    isClean: true, current: 'main', ahead: 0, behind: 0,
+    files: [],
+    diffStats: {},
+  }, [{ name: 'origin' }], { compact: true, hideCleanIllustration: true }, { platform: { os: 'macos', desktop: true } });
+  try {
+    expect(compactCleanInline.nodes.some(node => node.props.testID === 'changes-clean-inline')).toBe(true);
+    expect(compactCleanInline.nodes.some(node => node.type === 'DesktopGitCleanEmpty')).toBe(false);
+  } finally { compactCleanInline.dispose(); }
 });

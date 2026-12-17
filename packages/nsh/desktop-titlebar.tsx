@@ -80,6 +80,7 @@ import {
   createDesktopSessionTitleMotion,
   DESKTOP_BTN_TRANSITION,
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
+  DesktopHorizontalReveal,
   DesktopSpinner,
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
@@ -106,6 +107,7 @@ import {
   desktopPalette,
   desktopStageOpaqueColor,
 } from './desktop-theme';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { DesktopShortcutKbd } from './desktop-shortcuts';
 import {
   formatDesktopShortcutDisplay,
@@ -378,6 +380,9 @@ function titleBarLeftInset(): number {
     titleBarLeft: 0,
   });
 }
+
+// Matches the paddingLeft of the right workbench panel in desktop-workbench.tsx.
+const WORKBENCH_PANEL_LEFT_INSET = 4;
 
 export function titleBarRightInset(zoom?: number): number {
   const width = windowsCaption().right;
@@ -1126,7 +1131,6 @@ export function DesktopHeader(props: {
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const [header, setHeader] = createStore({
-    contextHover: false,
     switcherQuery: '',
     switcherIndex: 0,
     moreMenuOpen: false,
@@ -1264,6 +1268,11 @@ export function DesktopHeader(props: {
     if (chat?.kind === 'session') desktopToggleContextUsageTab(chat.id, chat.directory, t('contextPanel.mode.context'));
   };
 
+  const rightToolbarHovered = signal(false);
+  const contextUsageExpanded = computed(
+    () => rightToolbarHovered() || header.moreMenuOpen() || isContextTabActive(),
+  );
+
   const workStatusFits = computed(() => desktopWorkStatusFits(windowSize().width));
   const workStatusSelected = computed(
     () => (desktopState.workStatusPanelEnabled() && workStatusFits()) || desktopState.workStatusOverlayOpen(),
@@ -1337,8 +1346,11 @@ export function DesktopHeader(props: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: 'transparent',
-        paddingLeft: 10,
-        paddingRight: 12 + titleBarRightInset(),
+        paddingLeft: desktopState.sidebarOpen() ? 0 : 10,
+        paddingRight:
+          (DESKTOP_GEOMETRY.headerHeight - 34) / 2 -
+          (!isWindows() && desktopState.contextPanelOpen() ? WORKBENCH_PANEL_LEFT_INSET : 0) +
+          titleBarRightInset(),
       }}
     >
       {/* Soft top edge fade so scrolled messages glide beneath the floating Liquid Glass pills */}
@@ -1356,6 +1368,10 @@ export function DesktopHeader(props: {
             ? `linear-gradient(to bottom, ${desktopColorWithAlpha(p().background, 0.98)} 0%, ${desktopColorWithAlpha(p().background, 0.94)} 14%, ${desktopColorWithAlpha(p().background, 0.56)} 58%, ${desktopColorWithAlpha(p().background, 0)} 100%)`
             : `linear-gradient(to bottom, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.92)} 0%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.68)} 34%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0.24)} 74%, ${desktopColorWithAlpha(desktopStageOpaqueColor(), 0)} 100%)`,
         }}
+      />
+      <DesktopChromeSlot
+        slot="header.backdrop"
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none' }}
       />
       <View desktop={{ windowDrag: false }} style={{ width: leftSpacerWidth(), flexShrink: 0 }} />
 
@@ -1405,6 +1421,7 @@ export function DesktopHeader(props: {
               hoverStyle={desktopGlassToolbarCapsuleHoverStyle(desktopState.sessionSwitcherOpen())}
               activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
             >
+              <DesktopChromeSlot slot="titlebar.leading" />
               <View style={{ ...headerTitleMotion.style, flexShrink: 1, minWidth: 0 }}>
                 <NativeShimmerText
                   active={headerTitleGenerating()}
@@ -1563,6 +1580,9 @@ export function DesktopHeader(props: {
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}
       >
         <View
+          testID="desktop-header-right-capsule"
+          onMouseEnter={() => rightToolbarHovered.set(true)}
+          onMouseLeave={() => rightToolbarHovered.set(false)}
           style={{
             ...desktopGlassToolbarCapsuleStyle(999),
             height: 34,
@@ -1688,36 +1708,14 @@ export function DesktopHeader(props: {
 
         {/* 2. Subtle Context Usage Ring (reveals % + used / limit on hover or when open) */}
         <If when={showContextUsage()}>
-          <Button
-            testID="desktop-header-context-usage"
-            accessibilityLabel={t('contextUsage.aria.label')}
-            onMouseEnter={() => setHeader('contextHover', true)}
-            onMouseLeave={() => setHeader('contextHover', false)}
-            style={{
-              height: 28,
-              paddingHorizontal: 7,
-              ...desktopGlassSelectionStyle(isContextTabActive(), 14),
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 5,
-              ...DESKTOP_BTN_TRANSITION,
-            }}
-            hoverStyle={isContextTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-            activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
+          <DesktopContextUsagePill
+            ringSrc={contextRingSrc}
+            percentText={contextPercentText}
+            usedLimitText={contextUsedLimitText}
+            active={isContextTabActive}
+            expanded={contextUsageExpanded}
             onPress={toggleContextUsageTab}
-          >
-            <Image src={contextRingSrc()} fadeDuration={0} style={{ width: 16, height: 16 }} />
-            <If when={header.contextHover() || isContextTabActive()}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                  {contextPercentText()}
-                </Text>
-                <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
-                  {contextUsedLimitText()}
-                </Text>
-              </View>
-            </If>
-          </Button>
+          />
         </If>
 
         {/* 3. WorkStatusToggle (settings-2) */}
@@ -1816,6 +1814,50 @@ export function DesktopHeader(props: {
 
       </View>
     </View>
+  );
+}
+
+function DesktopContextUsagePill(props: {
+  ringSrc: () => string;
+  percentText: () => string;
+  usedLimitText: () => string;
+  active: () => boolean;
+  expanded: () => boolean;
+  onPress: () => void;
+}) {
+  const p = () => desktopPalette();
+
+  return (
+    <Button
+      testID="desktop-header-context-usage"
+      accessibilityLabel={t('contextUsage.aria.label')}
+      style={{
+        height: 28,
+        paddingHorizontal: 7,
+        ...desktopGlassSelectionStyle(props.active(), 14),
+        flexDirection: 'row',
+        alignItems: 'center',
+        ...DESKTOP_BTN_TRANSITION,
+      }}
+      hoverStyle={props.active() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+      activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
+      onPress={props.onPress}
+    >
+      <Image src={props.ringSrc()} fadeDuration={0} style={{ width: 16, height: 16 }} />
+      <DesktopHorizontalReveal
+        testID="desktop-header-context-usage-details"
+        open={props.expanded}
+        gap={5}
+        style={{ gap: 6 }}
+      >
+        <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground, flexShrink: 0, numberOfLines: 1 }}>
+          {props.percentText()}
+        </Text>
+        <Text style={{ fontSize: 11.5, color: p().mutedForeground, flexShrink: 0, numberOfLines: 1 }}>
+          {props.usedLimitText()}
+        </Text>
+      </DesktopHorizontalReveal>
+    </Button>
   );
 }
 

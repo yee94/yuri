@@ -71,6 +71,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['general', 'appearance.editor-font-size', 'settings.yuri.visual.field.editorFontSize', 'editor font size 编辑器 字号 字体'],
     ['general', 'appearance.spacing-density', 'settings.yuri.visual.field.spacingDensity', 'spacing density padding 间距 密度'],
     ['general', 'chat.follow-up-behavior', 'settings.yuri.visual.field.followUpBehavior', 'follow up queue steer chat 追问 排队 引导 发送', 'settings.yuri.visual.field.followUpBehaviorDescription'],
+    ['general', 'chat.render-mode', 'settings.yuri.visual.section.chatRenderMode', 'render mode sorted live stream activity 消息 显示 整理 实时 折叠'],
     ['general', 'chat.reasoning-traces', 'settings.yuri.visual.field.showReasoningTraces', 'thinking reasoning traces 思考 推理', 'settings.yuri.visual.field.showReasoningTracesHint'],
     ['general', 'chat.subagent-read-only-banner', 'settings.yuri.visual.field.allowPromptingSubagentSessions', 'subagent child session read only prompt 子智能体 会话 发消息'],
     ['general', 'chat.question-auto-delegate', 'settings.chat.questionDelegate.label', 'question auto delegate 问题 自动 委派', 'settings.chat.questionDelegate.description'],

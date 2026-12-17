@@ -1,0 +1,861 @@
+import { signal, computed, component } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  X,
+  ArrowUp,
+  Pencil,
+  Mic,
+  Paperclip,
+  ChevronLeft,
+  MoreHorizontal,
+  GitBranch,
+  Folder,
+  FileCode2,
+  Loader2,
+  Compass,
+  Scale,
+  Target,
+  SplitSquareHorizontal,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'dark' | 'light';
+type Scene = 'new-session' | 'chat';
+type VoicePhase = 'recording' | 'recording-empty' | 'processing' | 'idle';
+type EnergyLevel = 'quiet' | 'speaking' | 'loud';
+type GreenTone = 'emerald' | 'forest' | 'legacy-mint';
+type CancelStyle = 'dark-pill' | 'ghost';
+type ArrowStyle = 'tinted-green' | 'charcoal';
+
+const appearance = signal<Appearance>('dark');
+const scene = signal<Scene>('new-session');
+const phase = signal<VoicePhase>('recording');
+const energy = signal<EnergyLevel>('speaking');
+const greenTone = signal<GreenTone>('emerald');
+const cancelStyle = signal<CancelStyle>('dark-pill');
+const arrowStyle = signal<ArrowStyle>('tinted-green');
+const showBefore = signal<boolean>(true);
+const toastText = signal<string>('');
+
+const WAVE_PROFILE: Record<EnergyLevel, readonly number[]> = {
+  quiet: [
+    0.16, 0.14, 0.18, 0.15, 0.14, 0.17, 0.15, 0.14, 0.16, 0.18, 0.15, 0.14,
+    0.16, 0.15, 0.14, 0.17, 0.15, 0.16, 0.14, 0.15, 0.18, 0.15, 0.14, 0.16,
+  ],
+  speaking: [
+    0.16, 0.18, 0.15, 0.22, 0.17, 0.24, 0.19, 0.16, 0.21, 0.28, 0.44, 0.62,
+    0.38, 0.56, 0.84, 0.68, 0.92, 0.52, 0.74, 0.48, 0.64, 0.36, 0.28, 0.22,
+  ],
+  loud: [
+    0.26, 0.42, 0.34, 0.58, 0.46, 0.72, 0.52, 0.68, 0.82, 0.64, 0.94, 0.78,
+    0.88, 0.72, 0.98, 0.84, 0.92, 0.66, 0.86, 0.74, 0.9, 0.62, 0.54, 0.44,
+  ],
+};
+
+function notify(msg: string) {
+  toastText.value = msg;
+}
+
+const isDark = computed(() => appearance.value === 'dark');
+
+const theme = computed(() => {
+  if (isDark.value) {
+    return {
+      screenBg: '#121212',
+      text: '#f1ece8',
+      mutedText: '#9f9a96',
+      subtleText: '#6f6b68',
+      cardBg: 'rgba(28, 28, 30, 0.88)',
+      cardBorder: 'rgba(255, 255, 255, 0.08)',
+      glassBg: 'rgba(34, 34, 38, 0.78)',
+      glassBorder: 'rgba(255, 255, 255, 0.11)',
+      glassShadow:
+        'inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 12px 32px -8px rgba(0, 0, 0, 0.54)',
+      editBg: 'rgba(255, 255, 255, 0.09)',
+      editBorder: 'rgba(255, 255, 255, 0.08)',
+      editFg: '#f1ece8',
+      monoSendBg: '#f1ece8',
+      monoSendFg: '#141414',
+      headerPillBg: 'rgba(34, 34, 38, 0.78)',
+      headerPillBorder: 'rgba(255, 255, 255, 0.10)',
+    };
+  }
+  return {
+    screenBg: '#f7f7f8',
+    text: '#1c1c1e',
+    mutedText: '#666461',
+    subtleText: '#96938f',
+    cardBg: 'rgba(255, 255, 255, 0.92)',
+    cardBorder: 'rgba(0, 0, 0, 0.07)',
+    glassBg: 'rgba(255, 255, 255, 0.84)',
+    glassBorder: 'rgba(0, 0, 0, 0.08)',
+    glassShadow:
+      'inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 10px 28px -8px rgba(0, 0, 0, 0.12)',
+    editBg: 'rgba(0, 0, 0, 0.055)',
+    editBorder: 'rgba(0, 0, 0, 0.05)',
+    editFg: '#1c1c1e',
+    monoSendBg: '#1c1c1e',
+    monoSendFg: '#ffffff',
+    headerPillBg: 'rgba(255, 255, 255, 0.84)',
+    headerPillBorder: 'rgba(0, 0, 0, 0.07)',
+  };
+});
+
+const greenPalette = computed(() => {
+  const dark = isDark.value;
+  if (greenTone.value === 'emerald') {
+    return {
+      bg: dark
+        ? 'linear-gradient(180deg, rgba(35, 148, 97, 0.92), rgba(27, 130, 84, 0.94))'
+        : 'linear-gradient(180deg, rgba(38, 168, 108, 0.94), rgba(31, 152, 96, 0.96))',
+      border: dark ? 'rgba(130, 240, 185, 0.24)' : 'rgba(255, 255, 255, 0.35)',
+      shadow: dark
+        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px -8px rgba(14, 96, 58, 0.55)'
+        : 'inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 10px 24px -8px rgba(24, 132, 82, 0.32)',
+      arrowColor: dark ? '#166843' : '#167549',
+      cancelPillBg: dark ? 'rgba(0, 0, 0, 0.22)' : 'rgba(0, 0, 0, 0.16)',
+      tokenLabel: dark ? '#1f8c5a' : '#22a066',
+    };
+  }
+  if (greenTone.value === 'forest') {
+    return {
+      bg: dark
+        ? 'linear-gradient(180deg, rgba(26, 114, 76, 0.93), rgba(20, 96, 63, 0.95))'
+        : 'linear-gradient(180deg, rgba(29, 144, 92, 0.94), rgba(24, 128, 81, 0.96))',
+      border: dark ? 'rgba(116, 224, 172, 0.20)' : 'rgba(255, 255, 255, 0.30)',
+      shadow: dark
+        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 10px 28px -8px rgba(8, 68, 42, 0.60)'
+        : 'inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 10px 24px -8px rgba(18, 108, 68, 0.30)',
+      arrowColor: dark ? '#125638' : '#146640',
+      cancelPillBg: dark ? 'rgba(0, 0, 0, 0.25)' : 'rgba(0, 0, 0, 0.18)',
+      tokenLabel: dark ? '#186d48' : '#1b8956',
+    };
+  }
+  return {
+    bg: dark
+      ? 'linear-gradient(180deg, rgba(72, 214, 140, 0.88), rgba(59, 204, 128, 0.90))'
+      : '#38cd80',
+    border: 'rgba(255, 255, 255, 0.28)',
+    shadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.32)',
+    arrowColor: '#1a7a4b',
+    cancelPillBg: 'rgba(0, 0, 0, 0.18)',
+    tokenLabel: '#3bcc80',
+  };
+});
+
+const PhoneBackdrop = component(() => {
+  const t = theme.value;
+  if (scene.value === 'new-session') {
+    return (
+      <div className="flex-1 flex flex-col justify-between px-4 pt-2 pb-3 select-none relative overflow-hidden">
+        <div className="flex items-center justify-between">
+          <div
+            className="w-9 h-9 rounded-full flex items-center justify-center"
+            style={{
+              background: t.headerPillBg,
+              border: `1px solid ${t.headerPillBorder}`,
+              color: t.text,
+            }}
+          >
+            <ChevronLeft className="w-4 h-4" />
+          </div>
+          <span className="text-[14px] font-semibold tracking-tight" style={{ color: t.text }}>
+            新建聊天
+          </span>
+          <div className="w-9" />
+        </div>
+
+        <div className="flex flex-col items-center text-center my-auto py-8 relative">
+          <div
+            className="w-16 h-16 rounded-2xl mb-4 flex items-center justify-center text-3xl"
+            style={{
+              background: isDark.value
+                ? 'radial-gradient(circle at 50% 35%, rgba(235, 118, 72, 0.26), rgba(34, 34, 38, 0.5) 75%)'
+                : 'radial-gradient(circle at 50% 35%, rgba(235, 118, 72, 0.18), rgba(0, 0, 0, 0.03) 75%)',
+              border: `1px solid ${t.cardBorder}`,
+            }}
+          >
+            🏡
+          </div>
+          <div
+            className="text-[22px] font-semibold tracking-tight mb-5"
+            style={{ color: t.text }}
+          >
+            今天想跟 yuri 穿越去哪?
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px]" style={{ color: t.mutedText }}>
+            <span className="inline-flex items-center gap-1">
+              <Compass className="w-3.5 h-3.5 opacity-70" />
+              探索代码库
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Scale className="w-3.5 h-3.5 opacity-70" />
+              权衡方案选择
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Target className="w-3.5 h-3.5 opacity-70" />
+              创建 Goal
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 text-[12px] px-1 mb-1" style={{ color: t.mutedText }}>
+          <span className="inline-flex items-center gap-1.5">
+            <Folder className="w-3.5 h-3.5 opacity-75" />
+            yuri
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <GitBranch className="w-3.5 h-3.5 opacity-75" />
+            main
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col justify-between px-4 pt-2 pb-2 select-none overflow-hidden">
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <div
+          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+          style={{
+            background: t.headerPillBg,
+            border: `1px solid ${t.headerPillBorder}`,
+            color: t.text,
+          }}
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </div>
+        <div
+          className="flex-1 h-9 rounded-full px-3 flex items-center justify-between"
+          style={{
+            background: t.headerPillBg,
+            border: `1px solid ${t.headerPillBorder}`,
+          }}
+        >
+          <div className="leading-tight min-w-0">
+            <div className="text-[12px] font-semibold truncate" style={{ color: t.text }}>
+              ASR 插件接入方案
+            </div>
+            <div className="text-[10px]" style={{ color: t.subtleText }}>
+              yuri
+            </div>
+          </div>
+          <div
+            className="w-4 h-4 rounded-full border-2"
+            style={{ borderColor: '#36cf84', borderTopColor: 'transparent' }}
+          />
+        </div>
+        <div
+          className="w-9 h-9 rounded-full flex items-center justify-center shrink-0"
+          style={{
+            background: t.headerPillBg,
+            border: `1px solid ${t.headerPillBorder}`,
+            color: t.text,
+          }}
+        >
+          <MoreHorizontal className="w-4 h-4" />
+        </div>
+      </div>
+
+      <div className="space-y-3 text-[13px] leading-relaxed flex-1">
+        <div className="font-semibold" style={{ color: t.text }}>
+          3. 验证结果
+        </div>
+        <p style={{ color: t.mutedText }}>
+          单元测试全部通过，nsh:check 零类型错误。现在可以直接对比沉稳绿底方案与旧薄荷绿的视觉差异。
+        </p>
+        <div
+          className="rounded-xl p-3 space-y-2"
+          style={{
+            background: t.cardBg,
+            border: `1px solid ${t.cardBorder}`,
+          }}
+        >
+          <div className="flex items-center justify-between">
+            <div className="text-[12px] font-medium" style={{ color: t.text }}>
+              Edited 25 files{' '}
+              <span className="text-emerald-500 ml-1">+1265</span>{' '}
+              <span className="text-rose-400">-312</span>
+            </div>
+            <span
+              className="text-[11px] px-2 py-0.5 rounded-md"
+              style={{ background: t.editBg, color: t.text }}
+            >
+              View
+            </span>
+          </div>
+          <div className="space-y-1 text-[11px] font-mono" style={{ color: t.mutedText }}>
+            <div className="flex justify-between">
+              <span className="truncate">packages/nsh/chat-hold-to-talk-view.tsx</span>
+              <span className="text-emerald-500 ml-2">+64 -28</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="truncate">packages/nsh/theme.json</span>
+              <span className="text-emerald-500 ml-2">+2 -2</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 text-[11px] px-1 pt-2 mb-1" style={{ color: t.mutedText }}>
+        <FileCode2 className="w-3.5 h-3.5 opacity-70" />
+        <span>36 files</span>
+        <span className="text-emerald-500">+1416</span>
+        <span className="text-rose-400">-408</span>
+      </div>
+    </div>
+  );
+});
+
+const IdleComposer = component(() => {
+  const t = theme.value;
+  return (
+    <div
+      className="h-12 rounded-[24px] px-2 flex items-center gap-2 transition-all duration-200"
+      style={{
+        background: t.glassBg,
+        border: `1px solid ${t.glassBorder}`,
+        boxShadow: t.glassShadow,
+        backdropFilter: 'blur(24px)',
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => notify('点击了附件')}
+        className="w-8 h-8 rounded-full flex items-center justify-center transition-transform active:scale-90"
+        style={{ color: t.mutedText }}
+        aria-label="附件"
+      >
+        <Paperclip className="w-4 h-4" />
+      </button>
+      <div className="flex-1 text-[14px] truncate" style={{ color: t.subtleText }}>
+        说点什么，或按住直接说话
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          phase.value = 'recording';
+          notify('已进入录音态（方案 B）');
+        }}
+        className="w-8 h-8 rounded-full flex items-center justify-center transition-transform active:scale-90"
+        style={{ background: t.monoSendBg, color: t.monoSendFg }}
+        aria-label="开始录音"
+      >
+        <Mic className="w-4 h-4" />
+      </button>
+    </div>
+  );
+});
+
+const PlanBComposer = component(() => {
+  const t = theme.value;
+  const g = greenPalette.value;
+  if (phase.value === 'idle') return <IdleComposer />;
+
+  const hasTranscript = phase.value === 'recording' || phase.value === 'processing';
+  const isProcessing = phase.value === 'processing';
+  const profile = WAVE_PROFILE[energy.value];
+  const primaryIconColor =
+    arrowStyle.value === 'tinted-green' ? g.arrowColor : '#1a1a1c';
+
+  return (
+    <div className="space-y-2">
+      {/* Refined transcript bar: harmonized radius & breathing room around Edit pill */}
+      {hasTranscript && (
+        <div
+          className="min-h-[42px] rounded-[22px] flex items-center gap-2.5 pl-3.5 pr-2 py-1.5 transition-all duration-200"
+          style={{
+            background: t.glassBg,
+            border: `1px solid ${t.glassBorder}`,
+            boxShadow: t.glassShadow,
+            backdropFilter: 'blur(24px)',
+          }}
+        >
+          <span
+            className="flex-1 min-w-0 text-[13.5px] font-medium truncate"
+            style={{ color: isProcessing ? t.mutedText : t.text }}
+          >
+            {isProcessing
+              ? '正在整理语音转写...'
+              : '…我定位处理一下，就是我有这么一个情况。'}
+          </span>
+          {phase.value === 'recording' && (
+            <button
+              type="button"
+              onClick={() => {
+                phase.value = 'idle';
+                notify('已切回文字编辑态');
+              }}
+              className="h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[12px] font-medium shrink-0 transition-transform active:scale-95"
+              style={{
+                background: t.editBg,
+                border: `1px solid ${t.editBorder}`,
+                color: t.editFg,
+              }}
+            >
+              <Pencil className="w-3 h-3 opacity-80" />
+              编辑
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Refined green voice bar: pure-white foreground system, balanced containers, no stray dot */}
+      <div
+        className="h-12 rounded-[24px] flex items-center gap-2 px-2 transition-all duration-200"
+        style={{
+          background: g.bg,
+          border: `1px solid ${g.border}`,
+          boxShadow: g.shadow,
+          backdropFilter: 'blur(20px)',
+        }}
+      >
+        {/* Left cancel: clear translucent dark-emerald circle + pure white X */}
+        <button
+          type="button"
+          onClick={() => {
+            phase.value = 'idle';
+            notify('已取消本次录音');
+          }}
+          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-90"
+          style={{
+            background:
+              cancelStyle.value === 'dark-pill' ? g.cancelPillBg : 'transparent',
+            color: 'rgba(255, 255, 255, 0.94)',
+          }}
+          aria-label="取消录音"
+        >
+          <X className="w-4 h-4 stroke-[2.2]" />
+        </button>
+
+        {/* Center waveform (no redundant leading white dot) + pure white timer */}
+        <div className="flex-1 min-w-0 flex items-center gap-2.5 px-0.5">
+          <div className="flex-1 h-7 flex items-center justify-between gap-[3px]">
+            {profile.map((val, idx) => {
+              const active = !isProcessing && val > 0.24;
+              const heightPx = isProcessing ? 4 : Math.max(3, Math.round(val * 22));
+              return (
+                <span
+                  key={idx}
+                  className={isProcessing ? 'rounded-full transition-all duration-300' : 'voice-bar rounded-full transition-all duration-200'}
+                  style={{
+                    width: '2.5px',
+                    height: `${heightPx}px`,
+                    background: active
+                      ? 'rgba(255, 255, 255, 0.96)'
+                      : 'rgba(255, 255, 255, 0.50)',
+                    animationDelay: `${(idx % 8) * 90}ms`,
+                    animationDuration: energy.value === 'quiet' ? '1.8s' : '0.95s',
+                  }}
+                />
+              );
+            })}
+          </div>
+          <span
+            className="text-[12px] font-semibold tabular-nums shrink-0 min-w-[32px] text-right"
+            style={{ color: 'rgba(255, 255, 255, 0.94)' }}
+          >
+            {isProcessing ? '整理' : phase.value === 'recording-empty' ? '0:02' : '0:27'}
+          </span>
+        </div>
+
+        {/* Right primary finish/send: crisp solid white circle + deep emerald arrow */}
+        <button
+          type="button"
+          disabled={isProcessing}
+          onClick={() => {
+            phase.value = 'idle';
+            notify(
+              phase.value === 'recording-empty'
+                ? '已结束录音'
+                : '已直接发送语音转写内容',
+            );
+          }}
+          className="w-8 h-8 rounded-full bg-white flex items-center justify-center shrink-0 shadow-sm transition-transform active:scale-90 disabled:opacity-50"
+          style={{ color: primaryIconColor }}
+          aria-label="发送"
+        >
+          {isProcessing ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : phase.value === 'recording-empty' ? (
+            <span
+              className="w-2.5 h-2.5 rounded-[2.5px]"
+              style={{ background: primaryIconColor }}
+            />
+          ) : (
+            <ArrowUp className="w-4 h-4 stroke-[2.4]" />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const CurrentBeforeComposer = component(() => {
+  const t = theme.value;
+  if (phase.value === 'idle') return <IdleComposer />;
+  const hasTranscript = phase.value === 'recording' || phase.value === 'processing';
+  const profile = WAVE_PROFILE[energy.value];
+
+  return (
+    <div className="space-y-2">
+      {hasTranscript && (
+        <div
+          className="min-h-[40px] rounded-[18px] flex items-center gap-2 px-3"
+          style={{
+            background: t.glassBg,
+            border: `1px solid ${t.glassBorder}`,
+            backdropFilter: 'blur(20px)',
+          }}
+        >
+          <span className="flex-1 min-w-0 text-[13.5px] font-medium truncate" style={{ color: t.text }}>
+            {phase.value === 'processing'
+              ? '正在整理语音转写...'
+              : '…我定位处理一下，就是我有这么一个情况。'}
+          </span>
+          {phase.value === 'recording' && (
+            <span
+              className="h-9 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[12px] font-semibold shrink-0"
+              style={{
+                background: isDark.value ? '#1b1b1a' : '#ebebeb',
+                color: t.text,
+              }}
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              编辑
+            </span>
+          )}
+        </div>
+      )}
+      <div
+        className="h-12 rounded-[24px] flex items-center gap-2 px-2"
+        style={{
+          background: isDark.value
+            ? 'linear-gradient(180deg, rgba(72, 214, 140, 0.88), rgba(59, 204, 128, 0.90))'
+            : '#38cd80',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.35)',
+        }}
+      >
+        <div
+          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
+          style={{ background: 'rgba(255, 255, 255, 0.31)', color: '#1b1b1b' }}
+        >
+          <X className="w-4 h-4" />
+        </div>
+        <div className="flex-1 min-w-0 flex items-center gap-2">
+          <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" />
+          <div className="flex-1 h-6 flex items-center justify-between gap-[2px]">
+            {profile.map((val, idx) => (
+              <span
+                key={idx}
+                className="rounded-full bg-white"
+                style={{
+                  width: '2.5px',
+                  height: `${Math.max(2.5, Math.round(val * 20))}px`,
+                }}
+              />
+            ))}
+          </div>
+          <span className="text-[12px] font-semibold tabular-nums shrink-0" style={{ color: '#1b1b1b' }}>
+            {phase.value === 'recording-empty' ? '0:02' : '0:27'}
+          </span>
+        </div>
+        <div
+          className="w-8 h-8 rounded-full bg-white flex items-center justify-center shrink-0"
+          style={{ color: '#1b1b1b' }}
+        >
+          {phase.value === 'recording-empty' ? (
+            <span className="w-2.5 h-2.5 rounded-sm bg-[#1b1b1b]" />
+          ) : (
+            <ArrowUp className="w-4 h-4" />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const PhoneFrame = component(
+  (props: { label: string; tag: string; accentTag?: boolean; children: React.ReactNode }) => {
+    const t = theme.value;
+    return (
+      <div className="flex flex-col items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          <span className="text-sm font-semibold text-foreground">{props.label}</span>
+          <span
+            className="text-[11px] px-2 py-0.5 rounded-full font-medium"
+            style={{
+              background: props.accentTag
+                ? 'rgba(34, 160, 102, 0.20)'
+                : 'rgba(255, 255, 255, 0.08)',
+              color: props.accentTag ? '#36cf84' : 'var(--muted-foreground)',
+            }}
+          >
+            {props.tag}
+          </span>
+        </div>
+
+        <div
+          className="w-[348px] h-[640px] rounded-[46px] p-[10px] shadow-2xl relative"
+          style={{
+            background: isDark.value
+              ? 'linear-gradient(145deg, #2d2d31, #19191c)'
+              : 'linear-gradient(145deg, #d7d7dc, #b7b7be)',
+          }}
+        >
+          <div
+            className="w-full h-full rounded-[38px] flex flex-col overflow-hidden relative"
+            style={{ background: t.screenBg }}
+          >
+            <div className="h-11 px-6 flex items-center justify-between shrink-0 relative">
+              <span className="text-[13px] font-semibold tabular-nums" style={{ color: t.text }}>
+                18:17
+              </span>
+              <div className="w-[96px] h-[26px] rounded-full bg-black flex items-center justify-end pr-2.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <div className="flex items-end gap-[1.5px] h-2.5">
+                  <span className="w-[2.5px] h-1 rounded-sm" style={{ background: t.text }} />
+                  <span className="w-[2.5px] h-1.5 rounded-sm" style={{ background: t.text }} />
+                  <span className="w-[2.5px] h-2 rounded-sm" style={{ background: t.text }} />
+                  <span className="w-[2.5px] h-2.5 rounded-sm" style={{ background: t.text }} />
+                </div>
+                <div
+                  className="w-5 h-2.5 rounded-[3px] p-[1.5px] flex"
+                  style={{ border: `1px solid ${t.text}` }}
+                >
+                  <div className="flex-1 rounded-[1px]" style={{ background: t.text }} />
+                </div>
+              </div>
+            </div>
+
+            <PhoneBackdrop />
+
+            <div className="px-3 pb-4 pt-1 shrink-0">{props.children}</div>
+
+            <div className="pb-2 flex justify-center shrink-0">
+              <div
+                className="w-28 h-1 rounded-full opacity-35"
+                style={{ background: t.text }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  },
+);
+
+const Segmented = component(
+  <T extends string>(props: {
+    label: string;
+    value: T;
+    options: readonly { value: T; label: string }[];
+    onChange: (next: T) => void;
+  }) => (
+    <div className="flex items-center gap-1.5 flex-wrap">
+      <span className="text-[11px] text-muted-foreground mr-0.5">{props.label}</span>
+      <div className="inline-flex rounded-lg bg-secondary/70 p-0.5 border border-border/60">
+        {props.options.map(opt => {
+          const active = props.value === opt.value;
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => props.onChange(opt.value)}
+              className="px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors"
+              style={{
+                background: active ? 'var(--foreground)' : 'transparent',
+                color: active ? 'var(--background)' : 'var(--muted-foreground)',
+              }}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  ),
+);
+
+const App = component(() => (
+  <main className="min-h-screen bg-background text-foreground px-5 py-6">
+    <style>{`
+      @keyframes voiceWaveBreath {
+        0%, 100% { transform: scaleY(0.86); }
+        50% { transform: scaleY(1.16); }
+      }
+      .voice-bar { animation: voiceWaveBreath 1.1s ease-in-out infinite; transform-origin: center; }
+    `}</style>
+
+    <div className="max-w-5xl mx-auto space-y-6">
+      {/* Header */}
+      <header className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-border/70 pb-4">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-2 text-xs text-emerald-400 font-medium">
+            <span className="w-2 h-2 rounded-full bg-emerald-400" />
+            设计稿 · 方案 B
+          </div>
+          <h1 className="text-xl font-bold tracking-tight">
+            沉稳绿底统一配色 · 语音录音栏
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            保留整条绿色的强录音识别度，但压低暗色荧光感、栏内全面去黑改纯白、平衡左右圆形容器并去掉冗余小白点。
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              showBefore.value = !showBefore.value;
+            }}
+            className="h-8 px-3 rounded-lg border border-border text-xs font-medium inline-flex items-center gap-1.5 hover:bg-accent transition-colors"
+          >
+            <SplitSquareHorizontal className="w-3.5 h-3.5" />
+            {showBefore.value ? '隐藏改造前对照' : '显示改造前对照'}
+          </button>
+          <a
+            href="./voice-bar-plan-a.eficy"
+            className="h-8 px-3 rounded-lg bg-secondary text-foreground text-xs font-medium inline-flex items-center hover:opacity-90 transition-opacity"
+          >
+            ← 查看方案 A（中性玻璃）
+          </a>
+        </div>
+      </header>
+
+      {/* Interactive Controls */}
+      <section className="rounded-xl border border-border/70 bg-card/50 p-3.5 flex flex-wrap items-center gap-x-5 gap-y-2.5">
+        <Segmented
+          label="外观"
+          value={appearance.value}
+          options={[
+            { value: 'dark', label: '深色' },
+            { value: 'light', label: '浅色' },
+          ]}
+          onChange={v => {
+            appearance.value = v;
+          }}
+        />
+        <Segmented
+          label="页面"
+          value={scene.value}
+          options={[
+            { value: 'new-session', label: '新建聊天' },
+            { value: 'chat', label: '会话页' },
+          ]}
+          onChange={v => {
+            scene.value = v;
+          }}
+        />
+        <Segmented
+          label="状态"
+          value={phase.value}
+          options={[
+            { value: 'recording', label: '录音中（有转写）' },
+            { value: 'recording-empty', label: '刚开口（无转写）' },
+            { value: 'processing', label: '整理中' },
+            { value: 'idle', label: '收起态（点麦体验）' },
+          ]}
+          onChange={v => {
+            phase.value = v;
+          }}
+        />
+        <Segmented
+          label="音量"
+          value={energy.value}
+          options={[
+            { value: 'quiet', label: '安静' },
+            { value: 'speaking', label: '说话中' },
+            { value: 'loud', label: '高音量' },
+          ]}
+          onChange={v => {
+            energy.value = v;
+          }}
+        />
+        <div className="w-full h-px bg-border/50" />
+        <Segmented
+          label="绿底色阶"
+          value={greenTone.value}
+          options={[
+            { value: 'emerald', label: '沉稳祖母绿（推荐）' },
+            { value: 'forest', label: '深森玻璃绿' },
+            { value: 'legacy-mint', label: '原薄荷绿对比' },
+          ]}
+          onChange={v => {
+            greenTone.value = v;
+          }}
+        />
+        <Segmented
+          label="左取消钮"
+          value={cancelStyle.value}
+          options={[
+            { value: 'dark-pill', label: '半透暗绿圆底 + 白 ×' },
+            { value: 'ghost', label: '无底纯白 ×' },
+          ]}
+          onChange={v => {
+            cancelStyle.value = v;
+          }}
+        />
+        <Segmented
+          label="右箭头色"
+          value={arrowStyle.value}
+          options={[
+            { value: 'tinted-green', label: '白圆 + 深绿箭头（推荐）' },
+            { value: 'charcoal', label: '白圆 + 深灰箭头' },
+          ]}
+          onChange={v => {
+            arrowStyle.value = v;
+          }}
+        />
+        {toastText.value && (
+          <span className="ml-auto text-xs text-emerald-400">
+            交互反馈：{toastText.value}
+          </span>
+        )}
+      </section>
+
+      {/* Phone Showcase */}
+      <section className="flex flex-wrap items-start justify-center gap-8 py-2">
+        <PhoneFrame
+          label="方案 B · 沉稳绿底统一配色"
+          tag={`绿底 ${greenPalette.value.tokenLabel}`}
+          accentTag
+        >
+          <PlanBComposer />
+        </PhoneFrame>
+
+        {showBefore.value && (
+          <PhoneFrame label="当前线上版本" tag="改造前对照">
+            <CurrentBeforeComposer />
+          </PhoneFrame>
+        )}
+      </section>
+
+      {/* Design Spec Summary */}
+      <section className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-1.5">
+          <div className="font-semibold text-foreground">1. 全面去黑，统一纯白前景体系</div>
+          <p className="text-muted-foreground leading-relaxed">
+            取消 <code className="text-foreground">×</code>、波形、时长 <code className="text-foreground">0:27</code> 统一使用纯白与半透白；压低暗色下绿底明度后，纯白字对比度清晰且不再刺眼。
+          </p>
+        </div>
+        <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-1.5">
+          <div className="font-semibold text-foreground">2. 左右容器「一沉一亮」建立重心</div>
+          <p className="text-muted-foreground leading-relaxed">
+            左边取消钮改用 22% 透明暗底圆承载白 <code className="text-foreground">×</code>，不再糊成一片；右边纯白实心圆配同色系深绿箭头，主操作清晰又不显得生硬。
+          </p>
+        </div>
+        <div className="rounded-xl border border-border/70 bg-card/40 p-4 space-y-1.5">
+          <div className="font-semibold text-foreground">3. 去掉错位白点，收口转写条留白</div>
+          <p className="text-muted-foreground leading-relaxed">
+            移除最左侧与静音波形撞脸的小白点；上方转写胶囊圆角提升至 22px，「编辑」按钮缩至 28px 高度，上下留白对称。
+          </p>
+        </div>
+      </section>
+    </div>
+  </main>
+));
+
+export default App;

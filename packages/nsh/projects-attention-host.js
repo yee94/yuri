@@ -3,13 +3,15 @@ import { fixtureRequest } from './tests/new-session-request.js';
 /** Isolated synthetic Host. It never opens a socket, filesystem or real Host. */
 export function createHost(player) {
   const directory = '/fixture/repo';
+  const scope = { hostID: 'attention-fixture', lease: 'fixture-lease' };
   const root = { id: 'root', title: 'Attention root', location: { directory }, time: { created: 1, updated: 30 } };
   let forms = [{ id: 'frm_fixture', sessionID: 'root', metadata: { kind: 'question' }, title: 'Fixture question', fields: [] }];
   let permissions = [{ id: 'perm_fixture', sessionID: 'root', action: 'shell' }];
   let failure = false, rejectedRequests = 0, sequence = 0, serial = 0;
   const reads = [];
-  const emit = (type, data) => player.hostEvent('runtime.event', { key: 'global', data: JSON.stringify({ directory, payload: { type, data, id: `attention-event-${++serial}` } }) });
+  const emit = (type, data) => player.hostEvent('runtime.event', { key: 'global', expectedHost: scope, data: JSON.stringify({ directory, payload: { type, data, id: `attention-event-${++serial}` } }) });
   return { call(name, input) {
+    if (name === 'connection.list') return { connections: [{ id: scope.hostID, url: 'https://host.example', label: 'Fixture', lastUsedAt: 0 }], selected: scope.hostID, runtimeScope: scope };
     if (name === 'projects.attention.fixture') {
       if (!input || Object.keys(input).length !== 1 || !['question', 'permission', 'fail', 'recover', 'audit'].includes(input.action)) throw new Error('Invalid attention fixture action');
       if (input.action === 'audit') return { attentionAudit: ++sequence, reads: [...reads], rejectedRequests };

@@ -10,10 +10,15 @@ export interface SkillSessionClient {
     readonly get: (input: { sessionID: string }, options?: { signal?: AbortSignal }) => Promise<Record<string, unknown> | null | undefined>;
     readonly create?: (input: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<Record<string, unknown>>;
     readonly remove?: (input: { sessionID: string }, options?: { signal?: AbortSignal }) => Promise<unknown>;
+    readonly move?: (
+      input: { sessionID: string; directory: string; delivery?: 'steer' | 'queue' },
+      options?: { signal?: AbortSignal },
+    ) => Promise<unknown>;
     readonly import?: (transfer: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<Record<string, unknown>>;
     readonly instructions?: {
       readonly entry?: {
         readonly put?: (input: { sessionID: string; key: string; value: string }) => Promise<unknown>;
+        readonly remove?: (input: { sessionID: string; key: string }) => Promise<unknown>;
       };
     };
   };

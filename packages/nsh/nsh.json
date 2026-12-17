@@ -88,6 +88,11 @@
       "authorization.cache.ack",
       "authorization.cache.retry",
       "speech.segment",
+      "speech.play",
+      "speech.pause",
+      "speech.resume",
+      "speech.seek",
+      "speech.setRate",
       "speech.stop",
       "speech.release",
       "speech.awake",
@@ -99,6 +104,12 @@
       "voiceRecognition.start",
       "voiceRecognition.finish",
       "voiceRecognition.cancel",
+      "asrDirect.capabilities",
+      "asrDirect.driverLoad",
+      "asrDirect.sessionStart",
+      "asrDirect.sessionReplay",
+      "asrDirect.sessionFinish",
+      "asrDirect.sessionCancel",
       "appearance.reset",
       "appearance.apply",
       "appearance.fonts.retry",
@@ -138,6 +149,7 @@
       "desktop.dockMenu.set",
       "desktop.githubStar",
       "desktop.saveFile",
+      "desktop.downloadFile",
       "desktop.viewExport.capabilities",
       "desktop.viewExport.exportPDF",
       "desktop.viewExport.exportLongImage",
@@ -167,7 +179,9 @@
       "desktop.ssh.upgrade",
       "desktop.ssh.retryUpdate",
       "desktop.browserProxy.resolve",
-      "desktop.browserProxy.release"
+      "desktop.browserProxy.release",
+      "desktop.terminal.setHoverLink",
+      "desktop.terminal.hoverModifier"
     ]
   }
 }

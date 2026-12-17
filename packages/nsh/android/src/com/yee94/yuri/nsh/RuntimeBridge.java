@@ -99,6 +99,8 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private QrScannerBridge qrScanner;
 
     private int generation;
+    private int hostEpoch;
+    private final List<Runnable> speechHostRetireCallbacks = new ArrayList<>();
     private int voiceSettingsGeneration;
     private CompletableFuture<HostLease.JsonResponse> voiceSettingsFlight;
     private int connectionAttempt;
@@ -916,9 +918,11 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     }
 
     private final class Lease implements HostLease, PasskeyTransportSource, NotificationHostScope.Authorization,
-            TerminalTransport.RawPost, VoiceRecognitionRuntime.RawUpload, SpeechPlaybackBridge.TextPost, VolcengineSpeechTicket.Source {
+            TerminalTransport.RawPost, VoiceRecognitionRuntime.RawUpload, SpeechPlaybackBridge.TextPost,
+            SpeechPlaybackBridge.BackgroundSpeechLease, VolcengineSpeechTicket.Source {
         private final ConnectionEditorConnection connection;
         private final int leaseGeneration;
+        private final int leaseHostEpoch;
         private final Scope scope;
         private final List<Runnable> cleanups = new ArrayList<>();
         private boolean retired;
@@ -926,7 +930,28 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         Lease(ConnectionEditorConnection connection, int leaseGeneration, RuntimeHostScope scope) {
             this.connection = connection.copy();
             this.leaseGeneration = leaseGeneration;
+            synchronized (stateLock) { this.leaseHostEpoch = hostEpoch; }
             this.scope = scope.toLeaseScope();
+        }
+
+        @Override public boolean isSpeechHostCurrent() {
+            try {
+                checkHostForBackgroundSpeech(connection, leaseHostEpoch);
+                return true;
+            } catch (RuntimeBridgeFailure failure) {
+                return false;
+            }
+        }
+
+        @Override public void onSpeechHostRetired(Runnable cleanup) {
+            if (cleanup == null) return;
+            synchronized (stateLock) {
+                if (!destroyed && hostEpoch == leaseHostEpoch) {
+                    speechHostRetireCallbacks.add(cleanup);
+                    return;
+                }
+            }
+            cleanup.run();
         }
 
         @Override public Scope scope() { return scope; }
@@ -1254,8 +1279,58 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         @Override public RawResponse requestSpeechTicket(String kind) throws Exception {
             if (!"asr".equals(kind) && !"tts".equals(kind)) throw new RuntimeBridgeFailure("invalid_post");
             byte[] body = RuntimeBridgeJson.stringify(Map.of("kind", kind)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            return postRaw("/api/voice/session", Map.of("Content-Type", "application/json", "Accept", "application/json"),
-                body, VolcengineSpeechTicket.TICKET_LIMIT, 20000);
+            Map<String, String> headers = Map.of("Content-Type", "application/json", "Accept", "application/json");
+            if ("tts".equals(kind)) {
+                return postRawForBackgroundSpeech("/api/voice/session", headers, body,
+                    VolcengineSpeechTicket.TICKET_LIMIT, 20000);
+            }
+            return postRaw("/api/voice/session", headers, body, VolcengineSpeechTicket.TICKET_LIMIT, 20000);
+        }
+
+        private RawResponse postRawForBackgroundSpeech(String path, Map<String, String> headers, byte[] body,
+                int limit, long timeoutMs) throws Exception {
+            checkHostForBackgroundSpeech(connection, leaseHostEpoch);
+            Request request = makeRequest(path, connection, "POST", null, false);
+            if (headers != null) {
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (entry.getKey() == null || entry.getValue() == null) continue;
+                    request.headers.put(entry.getKey(), entry.getValue());
+                }
+            }
+            request.body = body;
+            request.timeoutMs = timeoutMs;
+            if (connection.relay != null) {
+                final java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                RelayTunnel.Response response = tunnelFor(connection.relay).stream(route(request), "POST",
+                    request.headers, body, Math.max(1, timeoutMs / 1000), (status, received) -> {
+                        String declared = header(received, "content-length");
+                        if (declared != null) {
+                            try {
+                                if (Long.parseLong(declared.trim()) > limit) {
+                                    throw new RuntimeBridgeFailure("post_limit", "响应超过大小限制");
+                                }
+                            } catch (NumberFormatException ignored) {
+                                // The byte bound in onData answers a malformed length.
+                            }
+                        }
+                    }, chunk -> {
+                        if (buffer.size() + chunk.length > limit) {
+                            throw new RuntimeBridgeFailure("post_limit", "响应超过大小限制");
+                        }
+                        buffer.write(chunk, 0, chunk.length);
+                    });
+                checkHostForBackgroundSpeech(connection, leaseHostEpoch);
+                String relayMime = header(response.headers, "content-type");
+                return new RawResponse(response.status,
+                    relayMime == null ? "application/octet-stream" : relayMime, buffer.toByteArray(),
+                    normalizeHeaders(response.headers));
+            }
+            RuntimeBridgeHttp.Response response = readDirect(request, limit, null);
+            checkHostForBackgroundSpeech(connection, leaseHostEpoch);
+            String mimeHeader = response.header("content-type");
+            return new RawResponse(response.status,
+                mimeHeader == null ? "application/octet-stream" : mimeHeader, response.data,
+                normalizeHeaders(response.headers));
         }
 
         private RawResponse postRaw(String path, Map<String, String> headers, byte[] body, int limit, long timeoutMs)
@@ -1616,13 +1691,21 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             return value;
         }
         Request request = makeRequest(path, admission.connection, method, args.get("body"), false);
-        boolean writesVoiceSettings = "PUT".equals(method) && Set.of("/api/voice/settings", "/api/voice/volcengine").contains(path);
-        if (writesVoiceSettings) invalidateVoiceSettingsRead();
+        boolean speechRateOnlyWrite = "PUT".equals(method) && "/api/voice/settings".equals(path)
+                && isSpeechRateOnlyBody(args.get("body"));
+        boolean writesVoiceSettings = "PUT".equals(method) && Set.of("/api/voice/settings", "/api/voice/volcengine").contains(path)
+                && !speechRateOnlyWrite;
+        if (writesVoiceSettings || speechRateOnlyWrite) invalidateVoiceSettingsRead();
         try {
             return jsonReply(executeScopedJSON(request, admission));
         } finally {
-            if (writesVoiceSettings) invalidateVoiceSettingsRead();
+            if (writesVoiceSettings || speechRateOnlyWrite) invalidateVoiceSettingsRead();
         }
+    }
+
+    private static boolean isSpeechRateOnlyBody(Object body) {
+        if (!(body instanceof Map<?, ?> map)) return false;
+        return map.size() == 1 && map.containsKey("speechRate");
     }
 
     private HostLease.JsonResponse executeScopedJSON(Request request, HostAdmission admission) throws Exception {
@@ -2851,7 +2934,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         if (parts.query != null) url.append('?').append(RuntimeHostUri.encodeForWire(parts.query));
         request.url = url.toString();
         request.headers.put("Accept", "application/json");
-        if (connection.relay != null && "GET".equals(method) && decoded.matches("/api/session/[^/]+/message")) {
+        if ("GET".equals(method) && decoded.matches("/api/session/[^/]+/message")) {
             request.headers.put("X-Yuri-Message-Projection", "compact-tool-output-v1");
         }
         if (connection.token == null || RuntimeHostText.utf8Length(connection.token) > 8192
@@ -3030,11 +3113,39 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         }
     }
 
+    /** Host validity check for background TTS ticket renewal without requiring foreground activity. */
+    private void checkHostForBackgroundSpeech(ConnectionEditorConnection connection, int expectedHostEpoch)
+            throws RuntimeBridgeFailure {
+        int currentHostEpoch;
+        synchronized (stateLock) {
+            if (destroyed) throw new RuntimeBridgeFailure(RuntimeHostScopeFailure.STALE);
+            currentHostEpoch = hostEpoch;
+        }
+        ConnectionEditorConnection selected = store.selected();
+        boolean same = selected != null && selected.id.equals(connection.id) && selected.url.equals(connection.url)
+            && selected.token.equals(connection.token)
+            && (selected.relay == null ? connection.relay == null : selected.relay.equals(connection.relay))
+            && (selected.authorizationID == null ? connection.authorizationID == null
+                : selected.authorizationID.equals(connection.authorizationID));
+        if (expectedHostEpoch != currentHostEpoch || !same) {
+            throw new RuntimeBridgeFailure(RuntimeHostScopeFailure.STALE);
+        }
+    }
+
     /** Called under stateLock, together with any authority change. */
     private RetiredResources detachResources(boolean preserveAppearance, boolean keepTunnels) {
         generation += 1;
         voiceSettingsFlight = null;
         connectionAttempt += 1;
+        List<Runnable> speechRetirements = List.of();
+        if (!preserveAppearance) {
+            hostEpoch += 1;
+            if (!speechHostRetireCallbacks.isEmpty()) {
+                speechRetirements = new ArrayList<>(speechHostRetireCallbacks);
+                speechHostRetireCallbacks.clear();
+            }
+            SpeechPlaybackBridge.clearForegroundInvalidation();
+        }
         List<StreamJob> jobs = new ArrayList<>(streams.values());
         jobs.addAll(openStreams);
         openStreams.clear();
@@ -3053,19 +3164,35 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         List<PasskeyManagementSession> management = new ArrayList<>(passkeySessions.values());
         passkeySessions.clear();
         var listener = onInvalidate;
+        Runnable invalidation = null;
+        if (listener != null) {
+            if (preserveAppearance) {
+                invalidation = () -> {
+                    SpeechPlaybackBridge.beginForegroundInvalidation();
+                    listener.accept(true);
+                    new android.os.Handler(android.os.Looper.getMainLooper())
+                        .post(SpeechPlaybackBridge::endForegroundInvalidation);
+                };
+            } else {
+                invalidation = () -> listener.accept(false);
+            }
+        }
         return new RetiredResources(jobs, retired, tunnelsToClose, management, guiNetworkLeases,
-                listener == null ? null : () -> listener.accept(preserveAppearance));
+                speechRetirements, invalidation);
     }
 
     private record RetiredResources(List<StreamJob> jobs, List<Lease> leases, List<RelayTunnel> tunnels,
                                     List<PasskeyManagementSession> management, GuiNetworkLeases guiNetworkLeases,
-                                    Runnable invalidation) {
+                                    List<Runnable> speechRetirements, Runnable invalidation) {
         void close() {
             guiNetworkLeases.revoke();
             for (RelayTunnel tunnel : tunnels) tunnel.close();
             for (PasskeyManagementSession session : management) session.retire();
             for (StreamJob job : jobs) job.cancel();
             for (Lease lease : leases) lease.retire();
+            for (Runnable cleanup : speechRetirements) {
+                try { cleanup.run(); } catch (RuntimeException ignored) { /* isolation */ }
+            }
             if (invalidation != null) invalidation.run();
         }
     }

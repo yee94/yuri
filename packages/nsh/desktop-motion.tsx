@@ -26,6 +26,7 @@ import { t } from './i18n';
 import {
   desktopGlassHoverFill,
   desktopGlassPillStyle,
+  desktopSmallGlassFill,
   desktopModalBackdropStyle,
   desktopPalette,
 } from './desktop-theme';
@@ -262,12 +263,7 @@ export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = Object.freeze({
  * `NSGlassEffectView` material with an opaque layer and flatten the pill on hover.
  */
 export function desktopFloatingPillHoverStyle(): ViewStyle {
-  if (hasMacGlass()) {
-    const dark = desktopPalette().dark;
-    return {
-      glassTintColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.62)',
-    };
-  }
+  if (hasMacGlass()) return { backgroundColor: desktopSmallGlassFill('hover') };
   return {
     backgroundColor: desktopGlassHoverFill(),
   };
@@ -771,6 +767,93 @@ export function DesktopModalOverlay(props: {
         </View>
       )}
     </If>
+  );
+}
+
+/**
+ * Interruptible horizontal reveal container driven by node-scoped `animateLayout`
+ * plus compositor-side opacity and translateX transitions.
+ *
+ * Keeps content mounted inside a clipped `width: 0 <-> auto` slot so layout frames
+ * and opacity/transform transitions reverse smoothly from their live in-flight state
+ * whenever `open()` flips mid-transition (e.g. rapid hover enter/leave).
+ */
+export function DesktopHorizontalReveal(props: {
+  open: () => boolean;
+  testID?: string;
+  gap?: number;
+  offsetX?: number;
+  expandDurationMs?: number;
+  collapseDurationMs?: number;
+  style?: ViewStyle;
+  children: JSX.Element | (() => JSX.Element);
+}) {
+  const offsetX = props.offsetX ?? -4;
+  const expandDurationMs = props.expandDurationMs ?? 220;
+  const collapseDurationMs = props.collapseDurationMs ?? 160;
+  const open = signal(untracked(props.open));
+  let slot: ViewRef | null = null;
+
+  effect(() => {
+    const next = props.open();
+    if (next === untracked(open)) return;
+    untracked(() => {
+      if (!reduceMotion()) {
+        slot?.animateLayout({
+          type: 'bezier',
+          bezier: DESKTOP_SESSION_SWITCH_EASING,
+          duration: next ? expandDurationMs : collapseDurationMs,
+        });
+      }
+      open.set(next);
+    });
+  });
+
+  cleanup(() => {
+    slot = null;
+  });
+
+  const isOpen = () => open();
+  const skipMotion = () => reduceMotion();
+
+  return (
+    <View
+      ref={node => {
+        slot = node;
+      }}
+      testID={props.testID}
+      accessibilityElementsHidden={!isOpen()}
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        width: isOpen() ? undefined : 0,
+        overflow: 'hidden',
+        pointerEvents: isOpen() ? 'auto' : 'none',
+      }}
+    >
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          flexShrink: 0,
+          ...(props.gap ? { paddingLeft: props.gap } : {}),
+          opacity: isOpen() ? 1 : 0,
+          transform: [{ translateX: skipMotion() || isOpen() ? 0 : offsetX }],
+          ...(skipMotion()
+            ? {}
+            : {
+                transitionProperty: 'opacity, transform',
+                transitionDuration: isOpen()
+                  ? Math.max(80, expandDurationMs - 20)
+                  : Math.max(60, collapseDurationMs - 40),
+                transitionTimingFunction: DESKTOP_PANEL_EASE,
+              }),
+          ...props.style,
+        }}
+      >
+        {typeof props.children === 'function' ? props.children() : props.children}
+      </View>
+    </View>
   );
 }
 

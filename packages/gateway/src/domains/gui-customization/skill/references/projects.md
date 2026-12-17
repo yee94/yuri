@@ -92,6 +92,23 @@ workflow until a new supported session's bound describe succeeds.
    failures separately; after an interrupted response, re-list the same Host
    to check whether the ID is still registered before retrying.
 
+## Moving a session to a Yuri project or multi-directory workspace
+
+OpenCode's built-in `tools.opencode.session.move({ directory })` only changes the raw working directory; it has no knowledge of Yuri multi-directory workspaces (`ws_*`) or `metadata.yuri.workspaceId`, so moving to a directory shared with a single-path project lands in the single-path project instead of the multi-directory workspace. Use `commands["move-session"]` whenever moving a session to a Yuri project or multi-directory workspace (use `tools.opencode.session.move` only for raw directories or worktrees within the current project).
+
+1. Run the bound `describe` command. Continue only if it returns `commands["move-session"]`.
+2. Resolve the exact target `projectId` from `commands.list` (or from a referenced session's `workspaceId`, verified against `commands.list`). Multi-directory and blank workspaces have `ws_*` IDs and `paths` arrays.
+3. Run `commands["move-session"]` with JSON on stdin:
+
+   ```json
+   {"projectId":"ws_xxxxxxxx"}
+   ```
+
+   - `projectId` (required): exact local project or workspace ID from `list`.
+   - `sessionID` (optional when called from a session; required for assistants): defaults to the current bound session.
+   - `directory` (optional): specific absolute directory belonging to the target project/workspace. When omitted, if the session is already in one of the target workspace's attached directories it stays there; otherwise it moves to the target project's primary directory.
+4. The Host moves the OpenCode session directory when needed (`delivery: "steer"`), writes authoritative `metadata.yuri.workspaceId`, updates the session's `yuri.workspace` multi-directory instructions, and refreshes the session index. Confirm `{"sessionID":"…","project":{…},"directory":"…","workspaceId":"<projectId>","directoryChanged":true|false}`. If `directoryChanged:true` on the current session, the directory change takes effect at the next safe step boundary.
+
 ## Interface and scope
 
 The helper calls `POST /api/yuri/session-skills/projects` with

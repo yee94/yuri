@@ -15,6 +15,7 @@ use crate::relay::{
     RelayTunnel, RelayWsMessage, TunnelInner, release_relay_ws, send_relay_ws_binary,
     send_relay_ws_text,
 };
+use crate::resources::remote_headers_and_prefix;
 use crate::store::SavedConnection;
 
 pub struct SseParser {
@@ -451,12 +452,16 @@ async fn bind_relay_terminal(
     tunnel: &RelayTunnel,
     session_id: &str,
     cursor: u64,
+    ws_path: &str,
+    remote_headers: &HashMap<String, String>,
 ) -> Result<RelayTerminalSocket, String> {
     let token = socket_url_token(connection, Some(tunnel.clone()), "terminal")
         .await?
         .ok_or_else(|| "terminal_url_token_required".to_owned())?;
     let query = format!("yuri_url_token={token}");
-    let (id, inner, messages) = tunnel.open_ws("/api/terminal/ws", &query).await?;
+    let (id, inner, messages) = tunnel
+        .open_ws_with_headers(ws_path, &query, remote_headers.clone())
+        .await?;
     let socket = RelayTerminalSocket {
         id,
         inner,
@@ -473,10 +478,13 @@ fn flush_terminal_output(out: &mut String, mut emit: impl FnMut(Value)) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_relay_terminal(
     connection: SavedConnection,
     tunnel: RelayTunnel,
     session_id: String,
+    ws_path: String,
+    remote_headers: HashMap<String, String>,
     initial_socket: RelayTerminalSocket,
     mut input: mpsc::UnboundedReceiver<String>,
     mut emit: impl FnMut(Value),
@@ -566,7 +574,16 @@ async fn run_relay_terminal(
         loop {
             tokio::time::sleep(retry_delay).await;
             retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
-            match bind_relay_terminal(&connection, &tunnel, &session_id, cursor).await {
+            match bind_relay_terminal(
+                &connection,
+                &tunnel,
+                &session_id,
+                cursor,
+                &ws_path,
+                &remote_headers,
+            )
+            .await
+            {
                 Ok(next) => {
                     // Keystrokes queued during the interruption must not run after reconnect.
                     while input.try_recv().is_ok() {}
@@ -594,18 +611,36 @@ pub async fn open_terminal_socket(
     relay: Option<RelayTunnel>,
     session_id: String,
     expected_host: Value,
+    remote_target: Option<Value>,
 ) -> Result<TerminalSession, String> {
+    let (ws_path, remote_headers) = match remote_target.as_ref().filter(|v| !v.is_null()) {
+        Some(target) => {
+            let (prefix, headers) = remote_headers_and_prefix(target)?;
+            (format!("{prefix}/api/terminal/ws"), headers)
+        }
+        None => ("/api/terminal/ws".to_owned(), HashMap::new()),
+    };
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let emit_scope = expected_host;
     let host_id = connection.id.clone();
     let sid = session_id.clone();
     if let Some(tunnel) = relay {
-        let socket = bind_relay_terminal(&connection, &tunnel, &session_id, 0).await?;
+        let socket = bind_relay_terminal(
+            &connection,
+            &tunnel,
+            &session_id,
+            0,
+            &ws_path,
+            &remote_headers,
+        )
+        .await?;
         let expected_host_id = host_id.clone();
         let task = tokio::spawn(run_relay_terminal(
             connection,
             tunnel,
             session_id,
+            ws_path,
+            remote_headers,
             socket,
             rx,
             move |event| {
@@ -640,8 +675,8 @@ pub async fn open_terminal_socket(
         return Err("invalid_terminal_url".to_owned());
     };
     let ws_url = match url_token {
-        Some(tok) if !tok.is_empty() => format!("{ws_base}/api/terminal/ws?yuri_url_token={tok}"),
-        _ => format!("{ws_base}/api/terminal/ws"),
+        Some(tok) if !tok.is_empty() => format!("{ws_base}{ws_path}?yuri_url_token={tok}"),
+        _ => format!("{ws_base}{ws_path}"),
     };
     let mut req = ws_url
         .into_client_request()
@@ -653,6 +688,14 @@ pub async fn open_terminal_socket(
         && let Ok(hv) = format!("Bearer {}", connection.token).parse()
     {
         req.headers_mut().insert("Authorization", hv);
+    }
+    for (k, v) in &remote_headers {
+        if let (Ok(name), Ok(val)) = (
+            tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(k.as_bytes()),
+            tokio_tungstenite::tungstenite::http::HeaderValue::from_str(v),
+        ) {
+            req.headers_mut().insert(name, val);
+        }
     }
 
     let (ws, _) = connect_async(req)

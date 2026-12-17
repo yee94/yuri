@@ -2,7 +2,7 @@ import { signal } from 'nsh';
 import type { VoiceTestAsrSession } from './settings-voice-test-core';
 
 type Intent = 'send' | 'cancel' | 'edit';
-type Completion = Exclude<Intent, 'cancel'> | 'dictate';
+type Completion = Exclude<Intent, 'cancel'>;
 type Point = { identifier: number; pageX: number; pageY: number };
 type Targets = { middle: number; top: number; bottom: number };
 type Capture = { cleanup?: () => Promise<void>; session?: VoiceTestAsrSession; release?: Completion };
@@ -40,7 +40,7 @@ export function createChatHoldToTalk(input: {
     void input.start({
       current, onCancel: fn => { value.cleanup = fn; },
       partial: t => { if (current() && !value.release && caption() !== t) caption.set(t); },
-      level: n => { if (hold && current() && !value.release && level() !== n) level.set(n); },
+      level: n => { if (current() && !value.release && level() !== n) level.set(n); },
       invalidated: () => fail(value),
     }).then(session => { if (!current()) return; value.session = session; if (value.release) void finish(value); else phase.set('recording'); }, () => fail(value));
     return true;
@@ -71,6 +71,13 @@ export function createChatHoldToTalk(input: {
       clearGesture(); if (input.canStart(true)) input.focus();
     },
     interrupt: (point: Point) => { if (gesture?.identifier === point.identifier) cancel(); },
-    toggle: () => { if (!gesture && phase() !== 'processing') { if (capture) release('dictate'); else if (begin(false)) input.haptic('light'); } },
+    startInline() {
+      if (gesture || !begin(false)) return false;
+      input.haptic('light');
+      return true;
+    },
+    finishInline(selection: Completion) {
+      if (!held()) release(selection);
+    },
   };
 }

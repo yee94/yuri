@@ -54,7 +54,7 @@ function harness() {
     return { current, request: async (path: string, method = 'GET', body?: unknown) => { if (!current()) throw Error('stale'); calls.push({ path, method, body, generation: captured }); const result = await respond(path, method, body); if (!current()) throw Error('stale'); return result; } };
   };
   const tick = () => effects.forEach(work => work());
-  const ports = { ...model, ...core, signal, lifecycle, app, epoch: generation, captureHostOperation, captureHostRequest: () => captureHostOperation().request,
+  const ports = { ...model, ...core, signal, lifecycle, app, platform: { desktop: false }, epoch: generation, captureHostOperation, captureHostRequest: () => captureHostOperation().request,
     cleanup: (work: () => void) => cleanups.push(work), effect: (work: () => void) => { effects.push(work); work(); }, untracked: (work: () => unknown) => work(),
     host: { on: () => () => {} }, t: (key: string) => key, setTimeout: vi.fn(() => 1), clearTimeout: vi.fn(), wireLanguage: () => 'en', assistantQRSvg: () => '',
     AlertDialog: { show: async () => ({ action: 'clear' }) },
@@ -165,6 +165,62 @@ describe('retained assistant production page callbacks', () => {
     h.respond(() => ({ provider: 'feishu', status: 'connected', configured: true, hasSecret: true, clientID: 'server-client', ownerID: 'server-owner' }));
     h.reconnect(); await flush(); expect(owner.state().clientID).toBe('server-client');
     expect(owner.clientID()).toBe('dirty-client'); expect(owner.ownerID()).toBe('dirty-owner'); expect(owner.secret()).toBe('dirty-secret'); h.dispose();
+  });
+  it.each(['wecom', 'feishu', 'dingtalk'])('accepts the Gateway unconfigured and disabled %s snapshots', async provider => {
+    const h = harness();
+    let status = 'disconnected';
+    h.respond(() => ({ provider, status, configured: false, error: null, transport: 'websocket' }));
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'load, state, error')({ bot: { id: 'bot' }, provider });
+    await flush();
+    expect(owner.state()).toMatchObject({ status: 'disconnected', configured: false });
+    status = 'disabled';
+    await owner.load();
+    expect(owner.state()).toMatchObject({ status: 'disabled' });
+    expect(owner.error()).toBe('');
+    h.dispose();
+  });
+  it('uses the Gateway WeChat pairing status and permits a fresh attempt after a rejected verification', async () => {
+    const h = harness();
+    let verifies = 0;
+    h.respond((path) => {
+      if (path.endsWith('/capability')) return { supported: true, enabled: true };
+      if (path.endsWith('/login')) return { status: 'pairing', qrCode: 'https://example.test/scan' };
+      if (path.endsWith('/verify')) {
+        if (++verifies === 1) throw Object.assign(new Error('validation_error'), { status: 400 });
+        return { status: 'pairing' };
+      }
+      return { status: 'disconnected' };
+    });
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'perform, state, error')({ bot: { id: 'bot' }, provider: 'weixin' });
+    await flush();
+    await owner.perform('/login', 'POST');
+    expect(owner.state()).toMatchObject({ status: 'pairing' });
+    await owner.perform('/verify', 'POST', { code: '1234' });
+    expect(owner.error()).toBe('validation_error');
+    await owner.perform('/verify', 'POST', { code: '5678' });
+    expect(verifies).toBe(2);
+    h.dispose();
+  });
+  it('cancels the active owner discovery when credentials change and ignores its late result', async () => {
+    const h = harness(), gate = deferred(), id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const path = '/api/yuri/assistants/bot/channels/feishu/discovery';
+    h.respond((route, method) => {
+      if (route.endsWith('/capability')) return { supported: true, enabled: true };
+      if (route === path && method === 'POST') return { id };
+      if (route === `${path}/${id}` && method === 'GET') return gate.promise;
+      if (route === `${path}/${id}` && method === 'DELETE') return { ok: true };
+      return { provider: 'feishu', status: 'disconnected', configured: false };
+    });
+    const owner = production('assistants-channels.tsx', 'ChannelPanel', h, 'discover, cancelDiscovery, clientID, ownerID, secret')({ bot: { id: 'bot' }, provider: 'feishu' });
+    await flush();
+    owner.clientID.set('fixture-client'); owner.secret.set('fixture-secret');
+    const discovery = owner.discover(); await flush();
+    expect(h.calls.some(call => call.path === `${path}/${id}` && call.method === 'GET')).toBe(true);
+    owner.cancelDiscovery(); owner.ownerID.set('manual-owner');
+    gate.resolve({ status: 'found', ownerID: 'old-owner' }); await discovery;
+    expect(h.calls.filter(call => call.path === `${path}/${id}` && call.method === 'DELETE')).toHaveLength(1);
+    expect(owner.ownerID()).toBe('manual-owner');
+    h.dispose();
   });
   it('transfer ACK recovery preserves edits made after the failed GET', async () => {
     const h = harness();

@@ -459,7 +459,15 @@ const readBody = (request: Request) =>
     catch: () => new GatewayValidationError({ code: 'INVALID_BODY', message: 'Request body must be valid JSON' }),
   });
 
-export function registerRuntimeRoutes(router: GatewayRouter, supervisor: RuntimeSupervisorService): void {
+const SESSION_PROMPT_PATH_RE = /^\/api\/session\/([^/]+)\/(?:prompt|command|shell)$/;
+
+export function registerRuntimeRoutes(
+  router: GatewayRouter,
+  supervisor: RuntimeSupervisorService,
+  options?: {
+    readonly onSessionPromptAdmitted?: (sessionID: string, at: number) => void;
+  },
+): void {
   const tier = RouteTier.YURI_DOMAINS;
 
   router.get(
@@ -551,7 +559,27 @@ export function registerRuntimeRoutes(router: GatewayRouter, supervisor: Runtime
     router,
     '*',
     '/api',
-    (ctx) => supervisor.handleRuntimeRequest(supervisor.defaultInstanceId(), ctx.request, ctx.url.pathname),
+    (ctx) =>
+      supervisor.handleRuntimeRequest(supervisor.defaultInstanceId(), ctx.request, ctx.url.pathname).pipe(
+        Effect.map((response) => {
+          if (
+            options?.onSessionPromptAdmitted &&
+            ctx.request.method.toUpperCase() === 'POST' &&
+            response.ok
+          ) {
+            const match = SESSION_PROMPT_PATH_RE.exec(ctx.url.pathname);
+            if (match?.[1]) {
+              try {
+                const sessionID = decodeURIComponent(match[1]);
+                if (sessionID) options.onSessionPromptAdmitted(sessionID, Date.now());
+              } catch {
+                // Ignore malformed percent-encoding.
+              }
+            }
+          }
+          return response;
+        }),
+      ),
     RouteTier.RUNTIME_FALLBACK,
   );
 }

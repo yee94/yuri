@@ -1,7 +1,9 @@
 /** Durable attention, independent of notification delivery settings and client presence. */
 import type { SqliteDb } from '../../core/sqlite.ts';
+import { addColumn } from '../assistants/support.ts';
 
 export interface UnreadSession {
+  readonly scheduledTaskKey?: string;
   readonly directory: string;
   readonly unreadCount: number;
   readonly hasError: boolean;
@@ -15,6 +17,7 @@ export interface UnreadSnapshot {
 }
 
 interface Row {
+  scheduledTaskKey?: string | null;
   id: string;
   directory: string;
   unreadCount: number;
@@ -41,6 +44,7 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
     SET revision = MAX(revision, COALESCE((SELECT MAX(revision) FROM session_unread), 0))
     WHERE id = 1;
   `);
+  addColumn(db, 'session_unread', 'scheduledTaskKey', 'TEXT');
   const find = db.prepare('SELECT * FROM session_unread WHERE id = ?');
   const readRevision = db.prepare('SELECT revision FROM unread_meta WHERE id = 1');
   const revision = () => Number(readRevision.get<{ revision: number }>()!.revision);
@@ -49,8 +53,8 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
     return revision();
   };
   const write = db.prepare(`INSERT OR REPLACE INTO session_unread
-    (id, directory, unreadCount, hasError, manual, revision, terminal, eventAt, sequence)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    (id, directory, unreadCount, hasError, manual, revision, terminal, eventAt, sequence, scheduledTaskKey)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const current = (id: string): Row =>
     find.get<Row>(id) ?? { id, directory: '', unreadCount: 0, hasError: 0, manual: 0, revision: 0, terminal: 0, eventAt: 0, sequence: 0 };
 
@@ -60,7 +64,7 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
       if (!next) return null;
       const { row } = next;
       if (next.publish) row.revision = bump();
-      write.run(row.id, row.directory, row.unreadCount, row.hasError, row.manual, row.revision, row.terminal, row.eventAt, row.sequence);
+      write.run(row.id, row.directory, row.unreadCount, row.hasError, row.manual, row.revision, row.terminal, row.eventAt, row.sequence, row.scheduledTaskKey ?? '');
       return next.publish ? row.revision : null;
     });
     if (published !== null) onChanged(published);
@@ -74,6 +78,7 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
           row.id,
           {
             directory: row.directory,
+            ...(row.scheduledTaskKey ? { scheduledTaskKey: row.scheduledTaskKey } : {}),
             unreadCount: Number(row.unreadCount),
             hasError: Boolean(row.hasError),
             manual: Boolean(row.manual),
@@ -85,7 +90,16 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
 
   return {
     snapshot,
-    observe(input: { id: string; directory?: string; kind: 'running' | 'complete' | 'error'; eventAt?: number; sequence?: number }) {
+    backfillScheduledTasks(load: (sessionIds: readonly string[]) => ReadonlyMap<string, string>) {
+      const pending = db.prepare('SELECT id FROM session_unread WHERE scheduledTaskKey IS NULL AND unreadCount > 0').all<{ id: string }>();
+      if (!pending.length) return;
+      const keys = load(pending.map(row => row.id));
+      const update = db.prepare('UPDATE session_unread SET scheduledTaskKey = ? WHERE id = ? AND scheduledTaskKey IS NULL');
+      db.transaction(() => {
+        for (const { id } of pending) update.run(keys.get(id) ?? '', id);
+      });
+    },
+    observe(input: { id: string; directory?: string; scheduledTaskKey?: string; kind: 'running' | 'complete' | 'error'; eventAt?: number; sequence?: number }) {
       const { id, directory = '', kind, eventAt = 0, sequence = 0 } = input;
       commit(() => {
         const existing = find.get<Row>(id);
@@ -95,6 +109,7 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
         const row: Row = {
           ...before,
           directory: directory || before.directory,
+          scheduledTaskKey: input.scheduledTaskKey ?? before.scheduledTaskKey,
           eventAt: Math.max(eventAt, before.eventAt),
           sequence: Math.max(sequence, before.sequence),
         };
@@ -107,14 +122,15 @@ export function createUnreadStore(db: SqliteDb, onChanged: (revision: number) =>
           row.unreadCount += 1;
           if (kind === 'error') row.hasError = 1;
         }
-        const changed =
+        const reclassified = row.scheduledTaskKey !== before.scheduledTaskKey;
+        const changed = reclassified ||
           !existing ||
           row.terminal !== before.terminal ||
           row.unreadCount !== before.unreadCount ||
           row.hasError !== before.hasError ||
           row.directory !== before.directory;
         if (!changed) return null;
-        return { row, publish: row.unreadCount !== before.unreadCount || row.hasError !== before.hasError };
+        return { row, publish: (reclassified && row.unreadCount > 0) || row.unreadCount !== before.unreadCount || row.hasError !== before.hasError };
       });
     },
     mark(input: { id: string; directory?: string; unread: boolean; expectedRevision?: number }): UnreadSnapshot {

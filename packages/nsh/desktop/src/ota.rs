@@ -204,7 +204,12 @@ mod tests {
         let mut shipped = nsh_engine::Bundle::source("export default () => null;".to_owned());
         shipped.app_id = Some("com.yee94.yuri.nsh".to_owned());
 
-        let launch = nsh_engine::updates::launch(shipped, &dir, Some(&support));
+        let launch = nsh_engine::updates::launch(
+            shipped,
+            &dir,
+            Some(&support),
+            &crate::platform::host_profile(),
+        );
         assert!(launch.package.is_none());
         assert_eq!(launch.assets, assets);
         assert_eq!(

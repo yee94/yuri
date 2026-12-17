@@ -27,7 +27,7 @@ export function NativeStartup(props?: { forceDesktop?: boolean }) {
   const ready = () => cleanupReady() && localeReady();
   return <View class="flex-1 bg-background">
     <NativeAuthorizationCacheCleanupRoot retire={retireHistoryAuthorization} onReady={() => cleanupReady.set(true)}
-      onState={status.set} onRetryAvailable={next => { retry = next; }} />
+      onState={next => status.set(next)} onRetryAvailable={next => { retry = next; }} />
     <If when={ready()} else={() => <>
       <If when={desktop} else={() => <StartupConnectionSplash />}>
         <DesktopStartupSplash statusText={status().failed ? undefined : desktopStartupBootstrapMessage('connecting')} />

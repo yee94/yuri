@@ -435,7 +435,9 @@ public final class RelayTunnel {
                 sendSocket(id, inbox, value, 8);
             },
             value -> {
-                if (!terminalPath && !guiNetwork) throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+                if (!terminalPath && !guiNetwork) {
+                    throw new RelayTunnelFailure(RelayTunnelFailure.Kind.INVALID_REQUEST);
+                }
                 if (value.length > (terminalPath ? 1024 * 1024 : 16 * 1024 + 4)) {
                     throw new RelayTunnelFailure(RelayTunnelFailure.Kind.LIMIT);
                 }

@@ -30,7 +30,7 @@ import {
   useHostRuntime,
   type HostRuntimeInstance,
 } from './desktop-host-pool';
-import { DESKTOP_BTN_TRANSITION } from './desktop-motion';
+import { DESKTOP_BTN_TRANSITION, DesktopHorizontalReveal } from './desktop-motion';
 import type { DesktopNewSessionWelcomeProps } from './desktop-new-session';
 import {
   desktopShortcutOverrides,
@@ -256,6 +256,7 @@ const MINI_CHAT_SHARED_SHORTCUTS: ReadonlyArray<readonly [string, MiniChatShortc
   ['close_context_panel_tab', { kind: 'close' }],
   ['new_mini_chat', { kind: 'new-mini-chat' }],
   ['focus_input', command('focus-input')],
+  ['find_in_conversation', command('find-in-conversation')],
 ];
 
 const MINI_CHAT_SESSION_SHORTCUTS: ReadonlyArray<readonly [string, MiniChatShortcutTarget]> = [
@@ -481,6 +482,7 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
   const projects = () => (ownerHost ? ownerHost.projects() : app.projects());
   const bots = () => (ownerHost ? ownerHost.bots() : app.bots());
   const catalog = () => (ownerHost ? ownerHost.notificationCatalog() : app.notificationCatalog());
+  const rightControlsHovered = signal(false);
 
   const miniFocused = signal(true);
   const pinned = signal(false);
@@ -826,9 +828,15 @@ export function DesktopMiniChatSurface(props: MiniChatSurfaceProps) {
             </If>
           </View>
 
-          <View desktop={{ windowDrag: false }} style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+          <View
+            testID="desktop-mini-chat-right-controls"
+            desktop={{ windowDrag: false }}
+            onMouseEnter={() => rightControlsHovered.set(true)}
+            onMouseLeave={() => rightControlsHovered.set(false)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 }}
+          >
             <If when={contextUsage() !== null}>
-              {() => <MiniChatContextUsage usage={() => contextUsage()!} />}
+              {() => <MiniChatContextUsage usage={() => contextUsage()!} expanded={rightControlsHovered} />}
             </If>
             <Button
               testID="desktop-mini-chat-pin-button"
@@ -1107,9 +1115,8 @@ function MiniChatSessionSwitcher(props: {
   );
 }
 
-function MiniChatContextUsage(props: { usage: () => DesktopContextUsage }) {
+function MiniChatContextUsage(props: { usage: () => DesktopContextUsage; expanded: () => boolean }) {
   const p = () => desktopPalette();
-  const hovered = signal(false);
   const ring = computed(() =>
     buildMiniChatContextRingSvg({
       percentage: props.usage().percentage,
@@ -1123,17 +1130,19 @@ function MiniChatContextUsage(props: { usage: () => DesktopContextUsage }) {
       testID="desktop-mini-chat-context-usage"
       accessibilityLabel={`${t('contextUsage.aria.label')} ${formatMiniChatContextTokens(props.usage())}`}
       desktop={{ windowDrag: false }}
-      onMouseEnter={() => hovered.set(true)}
-      onMouseLeave={() => hovered.set(false)}
-      style={{ height: 28, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center', gap: 5 }}
+      style={{ height: 28, paddingHorizontal: 6, flexDirection: 'row', alignItems: 'center' }}
     >
-      <Image src={ring()} fadeDuration={0} style={{ width: 18, height: 18 }} />
-      <Text style={{ fontSize: 11.5, fontWeight: '600', color: p().foreground }}>
-        {formatMiniChatContextPercent(props.usage(), t('contextUsage.pending'))}
-      </Text>
-      <If when={hovered()}>
-        <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>{formatMiniChatContextTokens(props.usage())}</Text>
-      </If>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+        <Image src={ring()} fadeDuration={0} style={{ width: 18, height: 18 }} />
+        <Text style={{ fontSize: 11.5, fontWeight: '600', color: p().foreground, flexShrink: 0, numberOfLines: 1 }}>
+          {formatMiniChatContextPercent(props.usage(), t('contextUsage.pending'))}
+        </Text>
+      </View>
+      <DesktopHorizontalReveal testID="desktop-mini-chat-context-usage-details" open={props.expanded} gap={5}>
+        <Text style={{ fontSize: 11.5, color: p().mutedForeground, flexShrink: 0, numberOfLines: 1 }}>
+          {formatMiniChatContextTokens(props.usage())}
+        </Text>
+      </DesktopHorizontalReveal>
     </View>
   );
 }

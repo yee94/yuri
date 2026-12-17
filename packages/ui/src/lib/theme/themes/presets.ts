@@ -61,6 +61,8 @@ import mono_dark_Raw from './mono-dark.json';
 import mono_light_Raw from './mono-light.json';
 import vitesse_dark_dark_Raw from './vitesse-dark-dark.json';
 import vitesse_light_light_Raw from './vitesse-light-light.json';
+import christmas_dark_Raw from './christmas-dark.json';
+import christmas_light_Raw from './christmas-light.json';
 
 export const presetThemes: Theme[] = [
   yuri_dark_Raw as Theme,
@@ -123,4 +125,6 @@ export const presetThemes: Theme[] = [
   mono_light_Raw as Theme,
   vitesse_dark_dark_Raw as Theme,
   vitesse_light_light_Raw as Theme,
+  christmas_dark_Raw as Theme,
+  christmas_light_Raw as Theme,
 ].map((theme) => withPrColors(theme));

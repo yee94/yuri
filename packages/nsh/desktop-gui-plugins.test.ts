@@ -528,6 +528,61 @@ describe('Desktop GUI plugin port and bridge', () => {
     expect(seenHeaders.at(-1)?.['x-yuri-gui-revision']).toBeUndefined();
   });
 
+  it('invokes onBundleRevisionChanged only when a cached bundle revalidates to a different revision', async () => {
+    let clock = 1_000;
+    const rev1 = '1'.repeat(64);
+    const rev2 = '2'.repeat(64);
+    let activeRev = rev1;
+    let activeCode = 'export default 1';
+    const changed: Array<{ hostID: string; lease: string; route: string }> = [];
+    const cache = createDesktopGuiWireCache({
+      ttlMs: 30_000,
+      now: () => clock,
+      onBundleRevisionChanged: (scope, route) => {
+        changed.push({ hostID: scope.hostID, lease: scope.lease, route });
+      },
+    });
+    const scope = { hostID: 'host-a', lease: 'lease-1' };
+    const wire = { method: 'GET' as const, route: '/api/plugin/gui?id=zmultica', headers: {} };
+    const send = vi.fn(async (req: { headers: Readonly<Record<string, string>> }) => {
+      if (req.headers['x-yuri-gui-revision'] === activeRev) {
+        return {
+          status: 200,
+          mime: 'application/json',
+          headers: { 'x-yuri-gui-revision': activeRev, 'x-yuri-gui-code': 'cached' },
+          base64: encodeUtf8Base64(JSON.stringify({ code: '', revision: activeRev, options: {} })),
+        };
+      }
+      return {
+        status: 200,
+        mime: 'application/json',
+        headers: { 'x-yuri-gui-revision': activeRev, 'x-yuri-gui-code': 'full' },
+        base64: encodeUtf8Base64(JSON.stringify({ code: activeCode, revision: activeRev, options: {} })),
+      };
+    });
+
+    // Initial load does not fire revision-changed callback.
+    await cache.request(wire, scope, send);
+    expect(changed).toEqual([]);
+
+    // Revalidation with identical revision does not fire.
+    clock += 31_000;
+    await cache.request(wire, scope, send);
+    expect(changed).toEqual([]);
+
+    // Revalidation returning a new revision triggers the callback once.
+    activeRev = rev2;
+    activeCode = 'export default 2';
+    clock += 31_000;
+    await cache.request(wire, scope, send);
+    expect(changed).toEqual([{ hostID: 'host-a', lease: 'lease-1', route: '/api/plugin/gui?id=zmultica' }]);
+
+    // Subsequent revalidation at rev2 stays quiet.
+    clock += 31_000;
+    await cache.request(wire, scope, send);
+    expect(changed).toHaveLength(1);
+  });
+
   it('generates valid CSS custom properties in buildDesktopGuiThemeCSS fallback without character-indexed corruption', () => {
     const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'desktop-gui-plugins.tsx');
     const source = readFileSync(file, 'utf8');

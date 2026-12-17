@@ -473,7 +473,7 @@ enum VoiceRecognitionPCM {
             }
             do {
                 while value.recording {
-                    try await Task.sleep(nanoseconds: 200_000_000); try self.check(value)
+                    try await Task.sleep(nanoseconds: 60_000_000); try self.check(value)
                     guard value.recording else { return }
                     if self.now() >= deadline { throw VoiceRecognitionFailure.limit }
                     let bytes = try await value.audio.readPCM(); try self.check(value)

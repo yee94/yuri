@@ -1,3 +1,5 @@
+import type { SttProvider } from '../lib/voice/speechSettings';
+
 export type SettingsBootstrap = {
   schemaVersion: 1;
   /** Read-only Hub discovery hint; delivered with the existing bootstrap request. */
@@ -10,7 +12,7 @@ export type SettingsBootstrap = {
   defaultFileViewerPreview?: boolean;
   zenModel?: string;
   messageStreamTransport?: 'auto' | 'ws' | 'sse';
-  sttProvider?: 'local' | 'openai-compatible' | 'volcengine';
+  sttProvider?: SttProvider;
   sttServerUrl?: string;
   sttModel?: string;
   sttLocalModel?: string;

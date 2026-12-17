@@ -2,10 +2,10 @@ import { expect, test, vi } from 'vitest';
 import { nativeCommandRows, shouldSubmitCommandOnSelection } from './composer-commands-model';
 import { rankCommandsForQuery } from '../ui/src/lib/composer-autocomplete/slash-rank';
 import { buildSlashCommandRows } from '../ui/src/lib/composer-autocomplete/rows';
-import { androidChatComposerSurface, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
+import { androidChatComposerSurface, compactComposerPressGlowStyle, compactComposerPressStyle, nativeAutocompleteSurface, nativeComposerSurface } from './composer-surface';
 import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 
-const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', platform: { os: 'android' } } }));
+const { appearance } = vi.hoisted(() => ({ appearance: { scheme: 'dark', reduced: false, platform: { os: 'android' } } }));
 const colors: Record<string, string> = { background: '#141414', foreground: '#dedede', card: '#232323', border: '#434343' };
 
 vi.mock('nsh', () => ({
@@ -13,6 +13,7 @@ vi.mock('nsh', () => ({
   colorScheme: () => appearance.scheme,
   nativeComponent: () => () => null,
   platform: appearance.platform,
+  reduceMotion: () => appearance.reduced,
   token: (name: string) => colors[name],
   signal: <T,>(initial: T) => { let value = initial; return Object.assign(() => value, { set: (next: T) => { value = next; } }); },
 }));
@@ -143,4 +144,39 @@ test('floating controls keep a solid theme fill and read as raised through a qui
 
 test('Android autocomplete panels replace the shared glass with a solid fill', () => {
   expect({ ...nativeAutocompleteSurface, ...androidFloatingSurface() }).toMatchObject({ backgroundColor: '#232323', borderWidth: 0.5, backdropFilter: 'none', glassEffect: 'none' });
+});
+
+test('compact composer press adds spring swell and luminous highlight while keeping Android free of blurred shadows', () => {
+  appearance.scheme = 'dark';
+  appearance.reduced = false;
+  appearance.platform.os = 'ios';
+  const iosResting = compactComposerPressStyle(false);
+  expect(iosResting).toMatchObject({ transform: [{ scaleX: 1 }, { scaleY: 1 }], transitionProperty: 'transform' });
+  const iosPressed = compactComposerPressStyle(true);
+  expect(iosPressed).toMatchObject({ transform: [{ scaleX: 1.028 }, { scaleY: 1.055 }], glassTintColor: 'rgba(255, 255, 255, 0.16)' });
+  expect(typeof iosPressed.boxShadow).toBe('string');
+
+  const glow = compactComposerPressGlowStyle(true, 32);
+  expect(glow).toMatchObject({ opacity: 1, pointerEvents: 'none', transform: [{ scale: 1 }] });
+  expect(glow.backgroundImage).toContain('at 32% 36%');
+  expect(compactComposerPressGlowStyle(false, 95)).toMatchObject({ opacity: 0, transform: [{ scale: 0.9 }] });
+  expect(compactComposerPressGlowStyle(false, 95).backgroundImage).toContain('at 86% 36%');
+
+  appearance.platform.os = 'android';
+  const androidPressed = compactComposerPressStyle(true);
+  expect(androidPressed).toMatchObject({
+    transform: [{ scaleX: 1.028 }, { scaleY: 1.055 }],
+    backgroundColor: 'color-mix(in srgb, #141414, #dedede 14%)',
+    borderColor: 'rgba(255, 255, 255, 0.28)',
+  });
+  expect(androidPressed.boxShadow).toBeUndefined();
+  expect(androidPressed.glassTintColor).toBeUndefined();
+
+  const shellGlow = compactComposerPressGlowStyle(true, 50, { shellMode: true });
+  expect(shellGlow.backgroundImage).toContain('rgba(251, 191, 36, 0.30)');
+
+  appearance.reduced = true;
+  expect(compactComposerPressStyle(true).transform).toBeUndefined();
+  expect(compactComposerPressGlowStyle(true, 50).transform).toBeUndefined();
+  appearance.reduced = false;
 });

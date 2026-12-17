@@ -8,7 +8,48 @@ export function feedbackErrorKey(error: unknown) {
   if (f.code === 'ERR_ACCESS_DENIED' || (typeof f.message === 'string' && f.message.startsWith('nsh/host:') && f.message.includes('not granted'))) return 'native.feedback.permission';
   if (f.status === 401 || f.status === 403) return 'native.feedback.authorization';
   if (f.code === 'ETIMEDOUT' || f.code === 'ECONNREFUSED' || f.code === 'ERR_NETWORK' || (typeof f.status === 'number' && f.status >= 502 && f.status <= 504)) return 'native.feedback.connection';
+  if (typeof f.message === 'string') {
+    const msg = f.message.trim();
+    if (msg === 'attachment_too_large') return 'chat.chatInput.toast.attachmentsTooLarge';
+    if (
+      msg === 'attachment_read_failed' ||
+      msg === 'attachment_empty' ||
+      msg === 'staged_attachment_not_found' ||
+      msg === 'invalid_attachment_path' ||
+      msg === 'attachment_upload_failed' ||
+      msg.startsWith('attachment_upload_failed:')
+    ) {
+      return 'chat.chatInput.toast.attachFileFailed';
+    }
+    if (msg === 'host_scope_stale' || msg === 'remote_chat_scope_stale' || msg === 'invalid_remote_target') {
+      return 'native.feedback.connection';
+    }
+  }
   return 'native.feedback.operation';
+}
+
+const KNOWN_DIAGNOSTIC_CODES = new Set([
+  'attachment_read_failed',
+  'attachment_empty',
+  'attachment_too_large',
+  'attachment_upload_failed',
+  'attachment_upload_failed:verify',
+  'attachment_upload_failed:network',
+  'staged_attachment_not_found',
+  'invalid_attachment_path',
+  'invalid_remote_target',
+  'host_scope_stale',
+  'remote_chat_scope_stale',
+]);
+
+/** Extracts a safe, allowlisted diagnostic subtitle (HTTP status or known native code) without leaking raw messages. */
+export function feedbackDiagnosticCode(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const uploadHttp = trimmed.match(/^attachment_upload_failed:HTTP\s+([45]\d{2})$/);
+  if (uploadHttp) return `attachment_upload_failed · HTTP ${uploadHttp[1]}`;
+  if (KNOWN_DIAGNOSTIC_CODES.has(trimmed)) return trimmed;
+  return trimmed.match(/^HTTP [45]\d{2}\b/)?.[0];
 }
 // Only known diagnostics and numeric HTTP statuses may reach the notice.
 export function feedbackDetails(error: unknown, t: (key: I18nKey) => string): FeedbackDetails {

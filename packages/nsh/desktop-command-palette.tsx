@@ -70,6 +70,7 @@ import {
   DesktopKbd,
   DesktopShortcutComboList,
   DesktopShortcutKbd,
+  emitDesktopShortcutCommand,
 } from './desktop-shortcuts';
 import {
   desktopShortcutDisplayCombos,
@@ -462,6 +463,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
     desktopToggleSidebar,
     desktopZoomIn,
     desktopZoomOut,
+    owner,
   } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const lane = createScopeLane({
@@ -935,6 +937,19 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         keywords: 'setup tour guide onboarding welcome 引导 教程 向导',
         icon: 'sparkling',
         run: () => desktopOpenSetupTour(true),
+      },
+      {
+        id: 'cmd:find-in-conversation',
+        category: 'commands',
+        title: t('chat.find.label'),
+        subtitle: t('settings.page.commands.title'),
+        keywords: 'find search conversation transcript chat 查找 搜索 对话 会话内',
+        shortcut: shortcutLabelFor('find_in_conversation'),
+        icon: 'search',
+        run: () => {
+          const winId = owner.windowId;
+          setTimeout(() => emitDesktopShortcutCommand('find-in-conversation', winId), 0);
+        },
       },
       {
         id: 'cmd:zoom-in',
@@ -2136,6 +2151,11 @@ export function DesktopShortcutsHelpDialog() {
             icon: 'text',
             label: t('helpDialog.item.focusChatInput'),
             combos: actionCombos('focus_input'),
+          },
+          {
+            icon: 'search',
+            label: t('chat.find.label'),
+            combos: actionCombos('find_in_conversation'),
           },
           {
             icon: 'list-unordered',

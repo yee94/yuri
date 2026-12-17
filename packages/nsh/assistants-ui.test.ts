@@ -17,17 +17,18 @@ it('native engine renders real AssistantHome and details without catalog search'
     'expect(app.shows("id:assistant-swipe-delete-a")).toBe(false);',
     'await app.drag("id:assistant-open-a",{x:-100,y:2});',
     'await app.waitFor("id:assistant-swipe-delete-a");',
-    'app.onDialog(()=>"Cancel");',
     'const beforeCancel=app.host.calls().length;',
     'await app.press("id:assistant-swipe-delete-a");',
+    'await app.press("id:native-confirm-action-cancel");',
     'expect(app.host.calls().length).toBe(beforeCancel);',
     'expect(app.shows("id:assistant-open-a")).toBe(true);',
     'await app.press("id:assistants-fixture-audit");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"auditReads\\":1")));',
     'expect(JSON.parse(app.texts().find(text => text.startsWith("{\\"requests\\":")))).toMatchObject({deleteAttempts:0});',
     'await app.drag("id:assistant-open-a",{x:-100,y:0});',
-    'app.onDialog(()=>"Delete");',
+    'await app.waitFor("id:assistant-swipe-delete-a");',
     'await app.press("id:assistant-swipe-delete-a");',
+    'await app.press("id:native-confirm-action-delete");',
     'await app.press("id:assistants-fixture-audit");',
     'await app.waitUntil(() => app.texts().some(text => text.includes("\\"deleteAttempts\\":1")));',
     'expect(app.shows("id:assistant-open-a")).toBe(true);',
@@ -40,7 +41,7 @@ it('native engine renders real AssistantHome and details without catalog search'
     'expect(app.texts().join("\\n")).not.toContain("Bot secret");',
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected request|Unexpected Assistant|runtime_stale|page_operation_stale/);',
   ];
-  const result = runSettingsEngineFixture(directory, 'assistants-test-app.tsx', 'tests/assistants-host.js', steps, 60_000);
+  const result = runSettingsEngineFixture(directory, 'assistants-test-app.tsx', 'tests/assistants-host.js', steps, 60_000, [], 'ios');
   expect(result.error, result.stdout + result.stderr).toBeUndefined();
   expect(result.status, result.stdout + result.stderr).toBe(0);
 }, 90_000);

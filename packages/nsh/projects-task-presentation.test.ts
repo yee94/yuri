@@ -143,3 +143,71 @@ mount(() => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 }, 60000);
+
+test('rename sheet exposes compact header actions, inline clear, horizontal smart-title button, error, and pending lock', () => {
+  const directory = path.dirname(fileURLToPath(import.meta.url));
+  withProjectsNativeFixture(directory, 'home', fixture => {
+    writeFileSync(path.join(fixture.directory, fixture.entry), `
+import { mount, signal, Text, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { ProjectsRenameSheet } from ${JSON.stringify(path.join(directory, 'projects-task-presentation'))};
+mount(() => {
+  const open = signal(false), value = signal('ceshiwa-app 项目'), pending = signal(false), error = signal(''), log = signal('');
+  return <View class="flex-1 bg-background">
+    <Button testID="open-rename" onPress={() => { value.set('ceshiwa-app 项目'); error.set(''); pending.set(false); open.set(true); }}><Text>Open</Text></Button>
+    <Button testID="toggle-error" onPress={() => error.set('Rename failed')}><Text>Err</Text></Button>
+    <Button testID="toggle-pending" onPress={() => pending.set(!pending())}><Text>Pending</Text></Button>
+    <Text testID="rename-log">{log()}</Text>
+    <ProjectsRenameSheet
+      open={open()}
+      title="Rename"
+      value={value()}
+      pending={pending()}
+      error={error()}
+      onChange={v => value.set(v)}
+      onSave={() => { log.set('saved:' + value()); open.set(false); }}
+      onSmartTitle={() => { log.set('smart'); open.set(false); }}
+      onDismiss={() => { log.set('dismissed'); open.set(false); }}
+    />
+  </View>;
+});
+`);
+    const steps = [
+      'await app.press("id:open-rename");',
+      'await app.waitFor("id:projects-rename-input");',
+      'expect(app.value("id:projects-rename-input")).toBe("ceshiwa-app 项目");',
+      'expect(app.enabled("id:projects-rename-save")).toBe(true);',
+      'expect(app.shows("id:projects-rename-clear")).toBe(true);',
+      'expect(app.shows("id:projects-rename-smart-title")).toBe(true);',
+      // Clearing disables Save and hides the clear button.
+      'await app.press("id:projects-rename-clear");',
+      'expect(app.value("id:projects-rename-input")).toBe("");',
+      'expect(app.enabled("id:projects-rename-save")).toBe(false);',
+      'expect(app.shows("id:projects-rename-clear")).toBe(false);',
+      // Typing re-enables Save and saves on press.
+      'await app.type("id:projects-rename-input", "Updated title");',
+      'expect(app.enabled("id:projects-rename-save")).toBe(true);',
+      'await app.press("id:projects-rename-save");',
+      'await app.waitFor("text:saved:Updated title");',
+      // Smart title triggers its callback.
+      'await app.press("id:open-rename");',
+      'await app.waitFor("id:projects-rename-smart-title");',
+      'await app.press("id:projects-rename-smart-title");',
+      'await app.waitFor("text:smart");',
+      // Close dismisses cleanly.
+      'await app.press("id:open-rename");',
+      'await app.waitFor("id:projects-rename-close");',
+      'await app.press("id:projects-rename-close");',
+      'await app.waitFor("text:dismissed");',
+    ].join('\n');
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--trace'], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    expect(result.error).toBeUndefined();
+    const output = result.stdout + result.stderr;
+    expect(result.status, output.slice(-8000)).toBe(0);
+    // Smart title button must render at its compact horizontal row height (46pt), not vertically stacked.
+    const smart = /ViewProps \{ id: (\d+),.*test_id: Some\("projects-rename-smart-title"\)/.exec(output)?.[1];
+    expect(smart).toBeDefined();
+    expect(output).toMatch(new RegExp(`Frame \\{ id: ${smart}, x: [\\d.]+, y: [\\d.]+, w: [\\d.]+, h: 46(?:\\.0+)?[, ]`));
+    expect(output).toMatch(/ComponentProps \{[^}]*"detents", Some\(Array \[Number\(0\.[23]/);
+  });
+}, 60000);

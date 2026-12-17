@@ -2,29 +2,61 @@ import { unique } from 'radashi';
 import { record } from './model';
 
 const endpoint = '/api/yuri/session-unread', bridgeMs = 15_000, isRev = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
-type UnreadSnapshot = { revision: number; sessions: ReadonlyMap<string, { unreadCount: number; manual: boolean; revision: number }> };
+type UnreadRow = { unreadCount: number; manual: boolean; revision: number; scheduledTaskKey?: string };
+type UnreadSnapshot = { revision: number; sessions: ReadonlyMap<string, UnreadRow> };
 
 function snapshotFrom(value: unknown): UnreadSnapshot {
   const { revision: watermark, sessions } = record(value);
   if (!isRev(watermark) || !sessions || typeof sessions !== 'object' || Array.isArray(sessions)) throw new Error('Invalid session unread snapshot');
-  const rows = new Map<string, { unreadCount: number; manual: boolean; revision: number }>();
+  const rows = new Map<string, UnreadRow>();
   for (const [id, entry] of Object.entries(sessions)) {
-    const { directory, unreadCount, manual, hasError, revision } = record(entry);
+    const { directory, unreadCount, manual, hasError, revision, scheduledTaskKey } = record(entry);
     if (typeof directory !== 'string' || typeof manual !== 'boolean' || typeof hasError !== 'boolean' || !isRev(unreadCount) || !isRev(revision) || revision > watermark) throw new Error('Invalid session unread row');
-    rows.set(id, { unreadCount, manual, revision });
+    rows.set(id, { unreadCount, manual, revision, scheduledTaskKey: typeof scheduledTaskKey === 'string' ? scheduledTaskKey : undefined });
   }
   return { revision: watermark, sessions: rows };
 }
 
 /** One foreground Host lease, using the same revisioned unread resource as WebView. */
-export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; publish: (counts: Readonly<Record<string, number>>) => void; onWriteFailure?: (error: unknown) => void }) {
-  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = {}, flight: Promise<void> | undefined, refreshAgain = false;
+export function createProjectsUnread(input: { request: (path: string, method?: string, body?: unknown) => Promise<unknown>; current: () => boolean; viewed: () => string | null; isViewed?: (id: string) => boolean; initialCounts?: Readonly<Record<string, number>>; initialScheduled?: Readonly<Record<string, string>>; publish: (counts: Readonly<Record<string, number>>, scheduled: Readonly<Record<string, string>>) => void; onWriteFailure?: (error: unknown) => void }, showScheduled = true) {
+  let snapshot: UnreadSnapshot | undefined, legacy = false, disposed = false, counts: Readonly<Record<string, number>> = input.initialCounts ? { ...input.initialCounts } : {}, flight: Promise<void> | undefined, refreshAgain = false;
   let expiry: ReturnType<typeof setTimeout> | undefined, retry: ReturnType<typeof setTimeout> | undefined;
   const pendingOpens = new Set<string>(), bridge = new Map<string, { count: number; revision: number; expiresAt: number }>(), clearing = new Map<string, number>(), writes = new Map<string, Promise<void>>();
   const isViewed = (id: string) => input.isViewed ? input.isViewed(id) : input.viewed() === id;
-  const current = () => !disposed && input.current(), count = (id: string) => { const r = snapshot?.sessions.get(id); return Math.max(r && clearing.get(id) !== r.revision ? r.unreadCount : 0, bridge.get(id)?.count ?? 0); };
-  const project = () => { const next = Object.fromEntries(unique([...(snapshot?.sessions.keys() ?? []), ...bridge.keys()]).map(id => [id, count(id)] as const).filter(([, v]) => v > 0)); if (Object.keys(next).length !== Object.keys(counts).length || Object.entries(next).some(([id, v]) => counts[id] !== v)) input.publish(counts = next); };
-  const projectSession = (id: string) => { const next = count(id); if ((counts[id] ?? 0) === next) return; const p = { ...counts, [id]: next }; if (!next) delete p[id]; input.publish(counts = p); };
+  const current = () => !disposed && input.current();
+  const count = (id: string) => {
+    const r = snapshot?.sessions.get(id);
+    if (!showScheduled && r?.scheduledTaskKey) return 0;
+    return Math.max(r && clearing.get(id) !== r.revision ? r.unreadCount : 0, bridge.get(id)?.count ?? 0);
+  };
+  let scheduled: Record<string, string> = input.initialScheduled ? { ...input.initialScheduled } : {};
+  function project() {
+    const next: Record<string, number> = {}, tasks: Record<string, string> = {};
+    let changed = false, size = 0;
+    for (const id of unique([...(snapshot?.sessions.keys() ?? []), ...bridge.keys()])) {
+      const value = count(id);
+      if (!value) continue;
+      size++;
+      next[id] = value;
+      const key = snapshot?.sessions.get(id)?.scheduledTaskKey;
+      if (key) tasks[id] = key;
+      if (counts[id] !== value || scheduled[id] !== key) changed = true;
+    }
+    if (changed || size !== Object.keys(counts).length) input.publish(counts = next, scheduled = tasks);
+  }
+  function projectSession(id: string) {
+    const next = count(id);
+    if ((counts[id] ?? 0) === next) return;
+    const p = { ...counts, [id]: next };
+    if (!next) delete p[id];
+    const key = next ? snapshot?.sessions.get(id)?.scheduledTaskKey : undefined;
+    if (key !== scheduled[id]) {
+      scheduled = { ...scheduled };
+      if (key) scheduled[id] = key;
+      else delete scheduled[id];
+    }
+    input.publish(counts = p, scheduled);
+  }
   function updateBridge() {
     clearTimeout(expiry); expiry = undefined; if (legacy || disposed) return;
     const now = Date.now(); let nextExpiry = Infinity;
@@ -73,8 +105,20 @@ export function createProjectsUnread(input: { request: (path: string, method?: s
     });
     writes.set(key, pending); return pending;
   }
-  const complete = (id: string) => { bridge.set(id, { count: (bridge.get(id)?.count ?? 0) + 1, revision: snapshot?.sessions.get(id)?.revision ?? 0, expiresAt: Date.now() + bridgeMs }); if (expiry === undefined) updateBridge(); projectSession(id); };
+  const complete = (id: string, awaitClassification = false) => {
+    if (!current()) return;
+    // A work-only identity may be a hidden scheduled session. Its completion tip carries no task key.
+    if (awaitClassification && !legacy) return;
+    bridge.set(id, { count: (bridge.get(id)?.count ?? 0) + 1, revision: snapshot?.sessions.get(id)?.revision ?? 0, expiresAt: Date.now() + bridgeMs });
+    if (expiry === undefined) updateBridge();
+    projectSession(id);
+  };
   return {
+    setScheduledVisible(visible: boolean) {
+      if (showScheduled === visible || disposed) return;
+      showScheduled = visible;
+      project();
+    },
     refresh, complete, dispose() { disposed = true; clearTimeout(expiry); clearTimeout(retry); },
     read(id: string) { if (!current()) return; bridge.delete(id); const r = snapshot?.sessions.get(id); if (!r && !legacy && isViewed(id)) pendingOpens.add(id); if (r?.unreadCount) void write(id, false, r.revision); projectSession(id); },
     async markUnread(id: string) { if (!current()) return; if (!snapshot && !legacy) await (flight ?? refresh()); if (!current()) return; if (legacy) { if (!count(id)) complete(id); return; } if (snapshot) { pendingOpens.delete(id); if (clearing.delete(id)) project(); await write(id, true); } else input.onWriteFailure?.(new Error('Session unread state unavailable')); },

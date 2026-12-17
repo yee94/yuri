@@ -17,6 +17,25 @@ public final class AndroidRunner {
         RuntimeBridgeJson.object(config.get("hostEncPubJwk")).forEach((name, value) -> key.put(name, (String) value));
         RelayTunnel tunnel = new RelayTunnel((String) config.get("relayUrl"), (String) config.get("serverId"), key);
         try {
+            String base = "/api/yuri/assistants/" + config.get("assistantID");
+            var auth = Map.of("Authorization", "Bearer " + config.get("clientToken"), "Accept", "application/json", "Content-Type", "application/json");
+            require(tunnel.request(base + "/weixin", "GET", Map.of(), null, 5).status == 403, "missing pairing must be rejected");
+            var capability = json(tunnel.request("/api/yuri/assistants/capability", "GET", auth, null, 5).body);
+            require(Boolean.TRUE.equals(capability.get("supported")) && Boolean.TRUE.equals(capability.get("enabled")), "mutation admission failed");
+            for (String provider : new String[]{"weixin", "wecom", "feishu", "dingtalk"}) {
+                String path = base + (provider.equals("weixin") ? "/weixin" : "/channels/" + provider);
+                var channel = tunnel.request(path, "GET", auth, null, 5);
+                require(channel.status == 200, "channel failed: " + provider + " " + channel.status);
+                require(channel.header("content-type").startsWith("application/json"), "invalid response type");
+                var state = json(channel.body);
+                require("disconnected".equals(state.get("status")), "wrong initial channel status");
+                if (!provider.equals("weixin")) {
+                    require(provider.equals(state.get("provider")) && Boolean.FALSE.equals(state.get("configured")), "invalid channel form");
+                    var rejected = tunnel.request(path, "PUT", auth, "{\"clientID\":\"fixture\"}".getBytes(StandardCharsets.UTF_8), 5);
+                    require(rejected.status == 400 && "owner_required".equals(json(rejected.body).get("code")), "save missed the channel validator");
+                }
+            }
+            require(tunnel.request(base + "/weixin/login", "DELETE", auth, null, 5).status == 200, "login cancellation failed");
             var response = tunnel.request("/api/gzip", "GET", HEADERS, null, 5);
             require(response.status == 200 && "历史内容 ".repeat(40_000).equals(json(response.body).get("text")), "gzip bytes changed");
             Object connection = connectionID(tunnel);

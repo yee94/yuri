@@ -110,7 +110,7 @@ export function AssistantHome(props: AssistantHomeProps) {
   const addMenu = { testID: 'assistants-open-menu', get label() { return t('assistants.settings.create'); }, get active() { return foreground() && capability()?.supported === true && enabled() === true; }, get options() { return [{ testID: 'assistants-option-create', label: t('assistants.settings.create'), icon: 'add', symbol: 'plus', onSelect: () => props.onCreate() }] as const; } };
   return <View class="flex-1" testID="assistant-home">
     <If when={props.wallpaper !== false}><AssistantWallpaper /></If>
-    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset}>
+    <OuterHeader title={t('assistants.title')} collapse={headerCollapse} topInset={props.topInset} scrollTargets="assistant-catalog">
       <If when={app.bots().some(b => Number(b.unreadCount) > 0)}><OuterHeaderAction disabled={busy()} accessibilityLabel={t('assistants.unread.markAll')} onPress={() => { void perform(async fence => { const failed = await markAssistantCatalogRead(fence, app.bots()); if (!fence.current()) return; swr.invalidate(); await load(); if (fence.current() && failed) throw new Error(t('assistants.unread.markAllFailed')); }); }}><Icon name="check-double" /></OuterHeaderAction></If>
       <OuterHeaderAddMenu menu={addMenu} />
     </OuterHeader>

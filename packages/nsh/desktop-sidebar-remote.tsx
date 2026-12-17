@@ -40,11 +40,15 @@ import { NativeProjectIcon } from './projects-icon';
 import { configuredProjectIcon } from './projects-presentation';
 import {
   createRemoteProjectCatalog,
+  REMOTE_CATALOG_PREWARM_FRESH_MS,
+  remoteCatalogCacheScope,
+  remoteProjectCatalogCache,
   remoteProjectDraft,
   type RemoteProjectEntry,
   type RemoteProjectSessionTarget,
 } from './projects-remote-catalog';
 import { bindRemoteRequest, observeRemoteCatalog, type RemoteRuntimeTarget } from './runtime';
+import { app, subscribeRemoteSessionActivity } from './state';
 import { followRemoteSmartSessionTitle, requestSmartSessionTitle } from './session-title-actions';
 import {
   buildSessionReorderMutation,
@@ -504,6 +508,37 @@ export function buildRemoteSessionChatTarget(
   };
 }
 
+export function reconcileActiveRemoteChatScope(
+  activeChat: ChatTarget | null,
+  meta: RemoteCatalogMeta | null | undefined,
+): ChatTarget | null {
+  if (!activeChat || activeChat.kind !== 'session' || !activeChat.remote) return null;
+  if (!meta?.supported || !meta.hubId || meta.hubId !== activeChat.remote.hubId) return null;
+  const host = meta.hosts.find(item => item.id === activeChat.remote!.hostId);
+  if (!host || host.state !== 'connected' || host.available === false) return null;
+  if (!host.instanceId || host.instanceId !== activeChat.remote.instanceId) return null;
+  const nextScope = typeof host.scopeGeneration === 'string' ? host.scopeGeneration.trim() : '';
+  if (!nextScope || nextScope === activeChat.remote.scopeGeneration) return null;
+  const nextRemote: RemoteRuntimeTarget = {
+    hubId: activeChat.remote.hubId,
+    hostId: activeChat.remote.hostId,
+    instanceId: activeChat.remote.instanceId,
+    scopeGeneration: nextScope,
+  };
+  return {
+    ...activeChat,
+    remote: nextRemote,
+    ...(activeChat.remoteProject
+      ? {
+          remoteProject: {
+            ...activeChat.remoteProject,
+            remote: nextRemote,
+          },
+        }
+      : {}),
+  };
+}
+
 export function isRemoteSessionActive(
   activeChat: ChatTarget | null,
   target: RemoteRuntimeTarget | undefined,
@@ -549,6 +584,7 @@ export type DesktopRemoteSidebarControllerOptions = {
   searchQuery: () => string;
   onOpenRemoteSession: (target: RemoteProjectSessionTarget, entry: RemoteProjectEntry) => void;
   onNewRemoteSession: (draft: RemoteProjectDraftTarget) => void;
+  onStartRenameRemoteSession?: (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow) => void;
   onHydrateCollapsed?: (collapsedIds: readonly string[]) => void;
 };
 
@@ -558,13 +594,14 @@ export type DesktopRemoteSidebarControllerOptions = {
  * narrow interface consumed by DesktopSidebar.
  */
 export function createDesktopRemoteSidebarController(options: DesktopRemoteSidebarControllerOptions) {
-  const { desktopShowToast, desktopState } = useDesktopWindowActions();
+  const { desktopClearSidebarEnterRename, desktopShowToast, desktopState } = useDesktopWindowActions();
   const { hostLane, alive } = options;
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);
   const [ui, setUi] = createStore({
     visibleLimits: {} as Record<string, number>,
     orderOverrides: {} as Record<string, SessionOrderSnapshot>,
+    titleOverrides: {} as Record<string, string>,
   });
 
   let seq = 0;
@@ -614,9 +651,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     }),
   );
 
+  let activeCacheScope: string | null = null;
+  let activeCacheLease: string | null = null;
+  let hydrating = false;
+  const currentConnection = () => (typeof app.connection === 'function' ? app.connection() : null);
+
   const catalog = createRemoteProjectCatalog(kind => {
     if (kind === 'collapse') return;
     projectStateCache.clear();
+    if (!hydrating && activeCacheScope && hostLane.current()) {
+      const snap = catalog.exportSnapshot();
+      if (snap) remoteProjectCatalogCache.write(activeCacheScope, snap, { lease: activeCacheLease });
+    }
     revision.set(++seq);
   });
 
@@ -651,42 +697,70 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     });
   });
 
+  cleanup(
+    subscribeRemoteSessionActivity(() => {
+      if (!hostLane.current()) return;
+      catalog.invalidate();
+      void catalog.refresh(true);
+    }),
+  );
+
+  let boundHostID: string | null = null;
   effect(() => {
     const op = hostLane.lane();
     const scope = op?.scope;
     untracked(() => {
       scheduleRefresh.cancel();
-      projectStateCache.clear();
-      orderedRowsCache.clear();
-      hydratedLayoutHub = null;
-      clearRemoteOrderWriteTimers();
-      remoteOrderWriteSeqByKey.clear();
-      remoteOrderWriteQueueByKey.clear();
-      confirmedRemoteOrderByKey.clear();
-      setUi({ visibleLimits: {}, orderOverrides: {} });
-      if (!op || !scope) {
+      const hostChanged = !scope || scope.hostID !== boundHostID;
+      boundHostID = scope?.hostID ?? null;
+      if (hostChanged) {
+        projectStateCache.clear();
+        orderedRowsCache.clear();
+        hydratedLayoutHub = null;
+        clearRemoteOrderWriteTimers();
+        remoteOrderWriteSeqByKey.clear();
+        remoteOrderWriteQueueByKey.clear();
+        confirmedRemoteOrderByKey.clear();
+        setUi({ visibleLimits: {}, orderOverrides: {}, titleOverrides: {} });
         catalogMeta.set(null);
+      }
+      if (!op || !scope) {
+        activeCacheScope = null;
+        activeCacheLease = null;
         catalog.bind(undefined);
         return;
       }
-      catalogMeta.set(null);
-      catalog.bind({
-        cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
-        current: op.current,
-        readCatalog: async () => {
-          const payload = await op.request('/api/hosts');
-          if (op.current()) {
-            const parsed = parseRemoteCatalogSnapshot(payload);
-            if (parsed) catalogMeta.set(parsed);
-          }
-          return payload;
-        },
-        readLayout: () => op.request('/api/config/settings'),
-        promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
-        readPage: (target, path) => bindRemoteRequest(scope, target)(path),
-        readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
-        readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
-      });
+      const persistScope = remoteCatalogCacheScope(currentConnection() ?? { id: scope.hostID }, false);
+      activeCacheScope = persistScope;
+      activeCacheLease = scope.lease;
+      const cached = persistScope ? remoteProjectCatalogCache.peek(persistScope) : undefined;
+      const seedLive = Boolean(cached && cached.lease !== null && cached.lease === scope.lease);
+      const seedFresh = Boolean(seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
+      hydrating = true;
+      try {
+        catalog.bind({
+          cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+          ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
+          current: op.current,
+          readCatalog: async () => {
+            const payload = await op.request('/api/hosts');
+            if (op.current()) {
+              const parsed = parseRemoteCatalogSnapshot(payload);
+              if (parsed) catalogMeta.set(parsed);
+            }
+            return payload;
+          },
+          connectHost: hostId => op.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
+          readLayout: () => op.request('/api/config/settings'),
+          promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
+          readPage: (target, path) => bindRemoteRequest(scope, target)(path),
+          readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
+          readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
+          readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
+        });
+      } finally {
+        hydrating = false;
+      }
     });
   });
 
@@ -727,6 +801,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         options.onHydrateCollapsed?.(collapsedIds);
       });
     }
+  });
+
+  effect(() => {
+    const meta = catalogMeta();
+    const cur = desktopState.activeChat();
+    const next = reconcileActiveRemoteChatScope(cur, meta);
+    if (!next) return;
+    untracked(() => {
+      if (desktopState.activeChat() === cur) {
+        desktopState.activeChat.set(next);
+      }
+    });
   });
 
   cleanup(() => {
@@ -807,6 +893,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     revision();
     const meta = catalogMeta();
     const orderOverrides = ui.orderOverrides();
+    const titleOverrides = ui.titleOverrides();
+    const hasTitleOverrides = Object.keys(titleOverrides).length > 0;
+    const applyRowTitleOverride = (entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): RemoteSidebarSessionRow => {
+      if (!hasTitleOverrides) return row;
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      const override = titleOverrides[identity];
+      return override !== undefined && override !== row.title ? { ...row, title: override } : row;
+    };
     if (!meta || !meta.supported || !hostLane.displayCurrent()) {
       return {
         projects: [] as RemoteProjectSourceInput[],
@@ -845,7 +939,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         entry.project.path.toLowerCase().includes(q);
       const orderedRows = resolveCachedOrderedRows(
         entry,
-        state.rows,
+        hasTitleOverrides ? state.rows.map(r => applyRowTitleOverride(entry, r)) : state.rows,
         state.summary?.order ?? null,
         orderOverrides[entry.key],
         q,
@@ -871,9 +965,13 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         projectById.set(entry.project.id, source);
       }
 
-      const taskRows = new Map(state.taskRows.map(row => [row.id, row]));
-      for (const row of state.rows) {
-        if (taskRows.has(row.id) || flags.pinnedSessionIds.has(row.id)) taskRows.set(row.id, row);
+      const taskRows = new Map(
+        state.taskRows.map(row => [row.id, applyRowTitleOverride(entry, row)] as const),
+      );
+      for (const rawRow of state.rows) {
+        if (taskRows.has(rawRow.id) || flags.pinnedSessionIds.has(rawRow.id)) {
+          taskRows.set(rawRow.id, applyRowTitleOverride(entry, rawRow));
+        }
       }
       for (const row of taskRows.values()) {
         if (row.archived) continue;
@@ -1016,6 +1114,68 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       if (op.current()) invalidate();
     } catch {
       if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+    }
+  }
+
+  async function renameRemoteSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow, nextTitle: string): Promise<boolean> {
+    const trimmed = nextTitle.trim();
+    if (!trimmed || trimmed === row.title) return false;
+    const op = hostLane.lane();
+    const remote = entry.target;
+    if (!op?.scope || !op.current() || !remote || !entry.online) return false;
+    try {
+      const dir = row.directory || entry.project.path;
+      await bindRemoteRequest(op.scope, remote)(
+        `/api/session/${encodeURIComponent(row.id)}?directory=${encodeURIComponent(dir)}`,
+        'PATCH',
+        { title: trimmed },
+      );
+      if (!op.current()) return false;
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      orderedRowsCache.clear();
+      setUi('titleOverrides', prev => ({ ...prev, [identity]: trimmed }));
+      const cur = untracked(desktopState.activeChat);
+      if (
+        cur?.kind === 'session' &&
+        cur.remote &&
+        cur.id === row.id &&
+        cur.remote.hostId === entry.project.hostId &&
+        cur.remote.hubId === remote.hubId
+      ) {
+        desktopState.activeChat.set({ ...cur, title: trimmed });
+      }
+      catalog.invalidate();
+      void catalog.refresh(true);
+      return true;
+    } catch {
+      if (alive()) desktopShowToast(t('native.feedback.operation'), 'error');
+      return false;
+    }
+  }
+
+  async function smartRenameRemoteSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow): Promise<boolean> {
+    const op = hostLane.lane();
+    const target = catalog.open(entry.key, row);
+    if (!op?.scope || !op.current() || !target) return false;
+    try {
+      const lane = { ...op, request: bindRemoteRequest(op.scope, target) };
+      const session = { id: target.sessionId, directory: target.directory, title: target.title };
+      const requestedAt = await requestSmartSessionTitle(lane.request, session);
+      const identity = remoteSessionLocationIdentity(entry, row.directory, row.id);
+      if (Object.hasOwn(untracked(ui.titleOverrides), identity)) {
+        orderedRowsCache.clear();
+        setUi('titleOverrides', prev => {
+          if (!Object.hasOwn(prev, identity)) return prev;
+          const next = { ...prev };
+          delete next[identity];
+          return next;
+        });
+      }
+      followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
+      return true;
+    } catch {
+      if (op.current()) desktopShowToast(t('native.feedback.operation'), 'error');
+      return false;
     }
   }
 
@@ -1173,6 +1333,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     pinned: boolean,
     position?: Point,
   ) {
+    desktopClearSidebarEnterRename();
     if (!isDesktopAvailable || !entry.target) return;
     const att = remoteUnreadEntry(entry.key, row.id);
     const unread = (att?.unreadCount ?? 0) > 0;
@@ -1193,19 +1354,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           void mutateRemoteSessionUnread(entry, row, !unread);
         },
       },
+      entry.online && options.onStartRenameRemoteSession && {
+        label: t('sessions.sidebar.session.menu.rename'),
+        icon: remoteMenuIcon('pencil-ai'),
+        onSelect: () => {
+          options.onStartRenameRemoteSession?.(entry, row);
+        },
+      },
       op?.scope && target && {
         label: t('sessions.sidebar.session.rename.smartTitle'),
         icon: remoteMenuIcon('pencil-ai'),
-        onSelect: async () => {
-          if (!op.current()) return;
-          try {
-            const lane = { ...op, request: bindRemoteRequest(op.scope, target) };
-            const session = { id: target.sessionId, directory: target.directory, title: target.title };
-            const requestedAt = await requestSmartSessionTitle(lane.request, session);
-            followRemoteSmartSessionTitle(lane, session, requestedAt, invalidate);
-          } catch {
-            if (op.current()) desktopShowToast(t('native.feedback.operation'), 'error');
-          }
+        onSelect: () => {
+          void smartRenameRemoteSession(entry, row);
         },
       },
       entry.online && { type: 'separator' },
@@ -1418,6 +1578,8 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     worktreeLabelFor,
     openSession: handleOpenSession,
     newSession: handleNewSession,
+    renameSession: renameRemoteSession,
+    smartRenameSession: smartRenameRemoteSession,
     togglePin: toggleRemoteSessionPinned,
     toggleUnread: mutateRemoteSessionUnread,
     archiveSession: archiveRemoteSession,

@@ -104,8 +104,10 @@ async function productionFixture(initialActive = true) {
       DESKTOP_BUTTON_ACTIVE_STYLE: {},
       desktopButtonHoverStyle: () => ({}),
       desktopButtonStyle: () => ({}),
+      desktopColorWithAlpha: (color: string) => color,
       desktopGlassDividerColor: () => 'rgba(0,0,0,0.08)',
-      desktopPalette: () => ({ dark: false, foreground: '#111111', primary: '#2E7CF6' }),
+      desktopGlassInsetFill: () => 'rgba(0,0,0,0.045)',
+      desktopPalette: () => ({ dark: false, foreground: '#111111', mutedForeground: '#666666', primary: '#2E7CF6', error: '#D93025', warning: '#B25E00', success: '#1E8E3E' }),
     },
     './desktop-illustrations': {
       buildDesktopDictationRingArtworkUri: () => 'data:image/svg+xml,',
@@ -268,7 +270,7 @@ test('actual Voice production field -> confirm prop -> complete receipt -> actua
   expect(receipt!.settings.sayVoice).toBe('Authority not in page fields');
   expect(h.props().dirty).toBe(false); h.mountTester(); await h.press('settings-voice-preview');
   expect(h.wire.map(call => call.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
-  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'speech.prepare', 'speech.segment', 'speech.stop', 'speech.release']);
+  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities', 'speech.prepare', 'speech.segment', 'speech.stop', 'speech.release']);
   await h.dispose();
 });
 
@@ -288,7 +290,7 @@ test('actual tester preview saves the current dirty production draft itself befo
   await h.press('settings-voice-preview');
   expect(h.wire).toEqual([{ method: 'GET' }, { method: 'PUT', body: { speechRate: 1.4, apiKey: 'synthetic-current-key' } }, { method: 'GET' }]);
   expect(h.props()).toMatchObject({ dirty: false, draftRevision: 2 });
-  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'speech.prepare', 'speech.segment', 'speech.stop', 'speech.release']); await h.dispose();
+  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities', 'speech.prepare', 'speech.segment', 'speech.stop', 'speech.release']); await h.dispose();
 });
 
 test('production Save button and test confirmation share the same ACK journal; failed read never repeats PUT', async () => {
@@ -304,9 +306,9 @@ test('actual tester preview cannot prepare audio after unknown credential ACK or
   const h = await productionFixture(); h.edit('apiKey', 'synthetic-snapshot-secret'); h.put(async () => ({})); h.mountTester();
   await h.press('settings-voice-preview'); await h.press('settings-voice-preview');
   expect(h.wire.map(call => call.method)).toEqual(['GET', 'PUT', 'GET']); expect(h.props().dirty).toBe(true);
-  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities']); await h.dispose();
+  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities']); await h.dispose();
   const incomplete = await productionFixture(); incomplete.mountTester(); incomplete.get(async () => ({ voiceProvider: 'say', configured: true }));
-  await incomplete.press('settings-voice-preview'); expect(incomplete.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities']); await incomplete.dispose();
+  await incomplete.press('settings-voice-preview'); expect(incomplete.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities']); await incomplete.dispose();
 });
 
 test('actual production edit during delayed GET keeps new secret dirty and returns no receipt', async () => {
@@ -348,7 +350,7 @@ test('a covered production Voice page does not read settings, discover capabilit
   const h = await productionFixture(false); expect(h.wire).toEqual([]); expect(h.nativeCalls).toEqual([]);
   await h.setActive(true); // Signal dependencies schedule the ready-dependent acquisition after load.
   await h.setActive(true); expect(h.wire.map(call => call.method)).toEqual(['GET']);
-  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities']); await h.dispose();
+  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities']); await h.dispose();
 });
 
 test('production capability discovery failure remains a retryable failure, not authoritative unsupported success', async () => {
@@ -381,13 +383,13 @@ test('production settingsLifetime uses the real bound runtime sender and ASR sta
 test('stale/missing synthetic scope is rejected at native admission before any write, TTS/audio or ASR capture fake', async () => {
   const h = await productionFixture(); h.edit('apiKey', 'synthetic-current-key'); h.mountTester(); h.retireNativeAdmission();
   await h.press('settings-voice-preview'); expect(h.wire.map(call => call.method)).toEqual(['GET']);
-  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities']); expect(h.rejectedAdmissions).toEqual(['scope_mismatch']);
+  expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities']); expect(h.rejectedAdmissions).toEqual(['scope_mismatch']);
   for (const expectedHost of [undefined, null, { hostID: 'fixture-host', lease: '44444444-4444-4444-8444-444444444444', extra: true }]) {
     await expect(h.rawNative('runtime.request', { path: '/api/voice/settings', method: 'PUT', body: { apiKey: 'synthetic-current-key' }, ...(expectedHost === undefined ? {} : { expectedHost }) })).rejects.toThrow();
     await expect(h.rawNative('voiceRecognition.start', { owner: 'settings-voice-admission', revision: 1, provider: 'local', ...(expectedHost === undefined ? {} : { expectedHost }) })).rejects.toThrow();
   }
   await expect(h.rawNative('voiceRecognition.start', { owner: 'settings-voice-admission', revision: 1, provider: 'local', expectedHost: h.originalScope })).rejects.toThrow('scope_mismatch');
-  expect(h.wire.map(call => call.method)).toEqual(['GET']); expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities']); await h.dispose();
+  expect(h.wire.map(call => call.method)).toEqual(['GET']); expect(h.nativeCalls.map(call => call.name)).toEqual(['voiceRecognition.capabilities', 'asrDirect.capabilities']); await h.dispose();
 });
 
 test.each(['ack', 'unknown'] as const)('real operation factory + reactive page retains %s journal across renewal without a latest-request proxy', async mode => {
@@ -427,4 +429,84 @@ test('reactive lane replacement preserves new secret edits and rejects an old de
   expect((await h.confirm('tts'))!.draftRevision).toBe(2);
   expect(h.wire.filter(call => call.method === 'PUT').map(call => call.body)).toEqual([{ apiKey: 'synthetic-old' }, { apiKey: 'synthetic-new' }]);
   expect(h.rejectedAdmissions).toEqual([]); await h.dispose();
+});
+
+test('desktop plugin ASR provider opens Microphone Test as idle and completes start -> partial -> finish', async () => {
+  const h = await productionFixture();
+  h.settings.sttProvider = 'plugin:opencode-plugin-asr:wetype';
+  h.capabilities(() => ({
+    supported: true,
+    device: true,
+    host: true,
+    providers: ['local', 'openai-compatible', 'volcengine', 'plugin:*'],
+    pluginProviders: true,
+    maximumSeconds: 60,
+    maximumBytes: 1_920_000,
+    streaming: true,
+  }));
+  // Re-run capability discovery with the updated desktop plugin:* capabilities.
+  await h.setForeground(false);
+  await h.setForeground(true);
+  h.mountTester();
+  await h.press('settings-voice-asr-open');
+  const primary = h.button('settings-voice-asr-primary');
+  expect(primary.props.disabled).toBe(false);
+  expect(h.button('settings-voice-asr-unsupported').props.message).toBeNull();
+  await h.press('settings-voice-asr-primary');
+  const startCall = h.nativeCalls.find(call => call.name === 'voiceRecognition.start');
+  expect(startCall?.input).toMatchObject({ provider: 'plugin:opencode-plugin-asr:wetype' });
+  h.emit('voiceRecognition.partial', { owner: startCall!.input.owner, revision: startCall!.input.revision, text: '你好世界' });
+  await flush();
+  await h.press('settings-voice-asr-primary');
+  expect(h.nativeCalls.some(call => call.name === 'voiceRecognition.finish')).toBe(true);
+  expect(h.rejectedAdmissions).toEqual([]);
+  await h.dispose();
+});
+
+test('legacy native capabilities without plugin:* mark plugin ASR test unsupported with clear unavailable feedback', async () => {
+  const h = await productionFixture();
+  h.settings.sttProvider = 'plugin:opencode-plugin-asr:wetype';
+  h.mountTester();
+  await h.press('settings-voice-asr-open');
+  expect(h.button('settings-voice-asr-primary').props.disabled).toBe(true);
+  expect(h.button('settings-voice-asr-unsupported').props.message).toEqual({
+    kind: 'info',
+    title: 'settings.voice.volcengine.asrTest',
+    description: 'common.unavailable',
+  });
+  await h.dispose();
+});
+
+test('unavailable IME ASR plugin is disabled in sttProvider selector and shows install/refresh guidance', async () => {
+  const h = await productionFixture();
+  h.get(async () => ({
+    ...h.settings,
+    apiKey: '********',
+    sttProviders: [
+      {
+        id: 'plugin:opencode-plugin-asr:wetype',
+        name: '微信输入法',
+        source: 'plugin',
+        pluginId: 'opencode-plugin-asr',
+        streaming: true,
+        available: false,
+        configured: true,
+        reason: '当前宿主电脑未安装微信输入法，请先安装后重试',
+        installUrl: 'https://z.weixin.qq.com/',
+      },
+    ],
+  }));
+  await h.setForeground(false);
+  await h.setForeground(true);
+  const select = h.button('settings-basics-sttProvider');
+  const items = select.props.items as Array<{ value: string; title: string; disabled?: boolean }>;
+  const wetypeItem = items.find(i => i.value === 'plugin:opencode-plugin-asr:wetype');
+  expect(wetypeItem).toEqual({
+    value: 'plugin:opencode-plugin-asr:wetype',
+    title: '微信输入法 (common.unavailable)',
+    disabled: true,
+  });
+  expect(h.button('settings-voice-plugin-install-plugin:opencode-plugin-asr:wetype')).toBeTruthy();
+  expect(h.button('settings-voice-plugin-refresh-plugin:opencode-plugin-asr:wetype')).toBeTruthy();
+  await h.dispose();
 });

@@ -573,3 +573,78 @@ export async function scrollDesktopSidebarScrollRowIntoView(options: {
   options.scroll.scrollTo({ y: nextTop, animated: options.animated });
   return true;
 }
+
+export type DesktopSidebarEnterRenameTarget = Readonly<{
+  entityKey: string;
+  rowKey: string | null;
+  view: 'projects' | 'tasks';
+}>;
+
+export type DesktopSidebarEnterRenameGuardInput = Readonly<{
+  target: DesktopSidebarEnterRenameTarget | null;
+  alive: boolean;
+  windowFocused: boolean;
+  lifecycleActive: boolean;
+  windowAcceptsKeys: boolean;
+  sidebarOpen: boolean;
+  sidebarView: 'projects' | 'tasks';
+  activeMainTab: string;
+  newSessionDraftOpen: boolean;
+  activeChatEntityKey: string | null;
+  renamingSessionId: string | null;
+  sidebarSearchOpen: boolean;
+  dragging: boolean;
+  newFolderOpen: boolean;
+  hasOpenModal: boolean;
+  sessionSwitcherOpen: boolean;
+  servicesMenuOpen: boolean;
+  workStatusOverlayOpen: boolean;
+  promptNavigatorPanelOpen: boolean;
+  setupTourOpen: boolean;
+  leaderPending: boolean;
+  shortcutCaptureActive: boolean;
+  hasNativeConfirmation: boolean;
+  hasEscapeBlocker: boolean;
+  terminalFocused: boolean;
+  sessionVisible: boolean;
+}>;
+
+/**
+ * Pure guard for Finder/Electron-style sidebar Enter-to-rename:
+ * only fires for a freshly single-clicked local or online remote session in the
+ * focused window when no modal, popover, search, drag, terminal, leader chord,
+ * or other editing surface owns the keyboard.
+ */
+export function canTriggerDesktopSidebarEnterRename(
+  input: DesktopSidebarEnterRenameGuardInput,
+): boolean {
+  const { target } = input;
+  if (!target) return false;
+  if (!input.alive || !input.windowFocused || !input.lifecycleActive || !input.windowAcceptsKeys) {
+    return false;
+  }
+  if (!input.sidebarOpen || input.sidebarView !== target.view) return false;
+  if (input.activeMainTab !== 'chat' || input.newSessionDraftOpen) return false;
+  if (!input.activeChatEntityKey || input.activeChatEntityKey !== target.entityKey) {
+    return false;
+  }
+  if (input.renamingSessionId || input.sidebarSearchOpen || input.dragging || input.newFolderOpen) {
+    return false;
+  }
+  if (
+    input.hasOpenModal ||
+    input.sessionSwitcherOpen ||
+    input.servicesMenuOpen ||
+    input.workStatusOverlayOpen ||
+    input.promptNavigatorPanelOpen ||
+    input.setupTourOpen ||
+    input.leaderPending ||
+    input.shortcutCaptureActive ||
+    input.hasNativeConfirmation ||
+    input.hasEscapeBlocker ||
+    input.terminalFocused
+  ) {
+    return false;
+  }
+  return input.sessionVisible;
+}

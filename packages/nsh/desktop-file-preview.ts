@@ -1,5 +1,7 @@
 import { record, type Connection } from './model';
 import { resourceKind } from './resources-model';
+import type { RemoteRuntimeTarget } from './runtime';
+import type { RuntimeScope } from './runtime-scope';
 import type { ScopeLaneRequest } from './kit';
 
 export type DesktopFilePreviewKind = 'image' | 'system-open' | 'inspect';
@@ -29,7 +31,15 @@ export async function saveDesktopFileDownload(
   call: DesktopNativeCall,
   target:
     | { kind: 'text'; filePath: string; content: string }
-    | { kind: 'lease'; lease: string },
+    | { kind: 'lease'; lease: string }
+    | {
+        kind: 'hostFile';
+        expectedHost: RuntimeScope;
+        filePath: string;
+        directory?: string;
+        remote?: RemoteRuntimeTarget;
+        filename?: string;
+      },
 ): Promise<DesktopDownloadResult> {
   if (target.kind === 'text') {
     const res = await call<{ saved?: boolean; cancelled?: boolean; path?: string }>(
@@ -37,6 +47,20 @@ export async function saveDesktopFileDownload(
       {
         filename: desktopDownloadFilename(target.filePath),
         content: target.content,
+      },
+      { timeout: 0 },
+    );
+    return res?.saved === true ? 'saved' : 'cancelled';
+  }
+  if (target.kind === 'hostFile') {
+    const res = await call<{ saved?: boolean; cancelled?: boolean; path?: string }>(
+      'desktop.downloadFile',
+      {
+        expectedHost: target.expectedHost,
+        path: target.filePath,
+        filename: target.filename ?? desktopDownloadFilename(target.filePath),
+        ...(target.directory ? { directory: target.directory } : {}),
+        ...(target.remote ? { remote: target.remote } : {}),
       },
       { timeout: 0 },
     );

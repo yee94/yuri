@@ -8,12 +8,13 @@ import { language } from './i18n';
 import type { ChatTarget, Row } from './model';
 import { app, captureHostOperation } from './state';
 import { settingsEngineFixtureBoot } from './settings-engine-fixture-boot';
+import { NativeConfirmDialogHost } from './confirm-dialog';
 
 type Route = { kind: 'settings' } | { kind: 'away' } | { kind: 'bot'; bot: Row } | { kind: 'create' } | { kind: 'chat'; target: ChatTarget } | { kind: 'task'; item: Row } | { kind: 'task-run'; runs: ScheduledTaskRun[] };
 function AssistantSettingsTestApp() {
   language.set('en');
   const boot = settingsEngineFixtureBoot();
-  return <If when={boot.mounted()}><AdmittedAssistantSettings active={boot.active()} /></If>;
+  return <If when={boot.mounted()}><AdmittedAssistantSettings active={boot.active()} /><NativeConfirmDialogHost /></If>;
 }
 function AdmittedAssistantSettings(props: { active: boolean }) {
   app.projects.set([{ id: 'project', name: 'Native fixture project', path: '/workspace/project' }]);

@@ -159,9 +159,19 @@ export function makeAssistantChannelsService(options: {
   const lanes = new Map<string, Lane>();
   const busy = new Map<string, Promise<void>>();
   const mutations = new Map<string, Promise<unknown>>();
+  const pendingAccounts = new Set<string>();
+  const discoveryLifetime = new AbortController();
   let closed = false;
 
   const laneKey = (assistantID: string, provider: string) => `${assistantID}\u0000${provider}`;
+
+  const withAccount = async <T>(provider: string, clientID: string, work: () => Promise<T>) => {
+    const key = JSON.stringify([provider, clientID]);
+    if (pendingAccounts.has(key)) throw fail('account_in_use');
+    pendingAccounts.add(key);
+    try { return await work(); }
+    finally { pendingAccounts.delete(key); }
+  };
 
   const store = (): SqliteDb => {
     if (!db) throw fail('channel_disabled');
@@ -199,6 +209,8 @@ export function makeAssistantChannelsService(options: {
   const locked = <T>(key: string, work: () => Promise<T>): Promise<T> => {
     const next = (mutations.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
     mutations.set(key, next);
+    const release = () => { if (mutations.get(key) === next) mutations.delete(key); };
+    void next.then(release, release);
     return next;
   };
 
@@ -424,11 +436,19 @@ export function makeAssistantChannelsService(options: {
 
   /** One pass over every binding; accounts are isolated and never overlap themselves. */
   const tick = async (): Promise<void> => {
-    if (!db || closed || !lease!.acquire(clock())) return;
+    if (!db || closed) return;
+    if (!lease!.acquire(clock())) {
+      for (const entry of discoveries.values()) if (entry.result.status === 'waiting') entry.controller.abort();
+      return;
+    }
+    for (const [key, entry] of discoveries) {
+      if (entry.expiresAt <= clock() && entry.result.status !== 'waiting') discoveries.delete(key);
+    }
     const rows = db.prepare('SELECT * FROM channel ORDER BY assistant_id, provider').all<ChannelRow>();
     await Promise.all(
       rows.map((row) => {
         const key = laneKey(row.assistant_id, row.provider);
+        if (mutations.has(key)) return;
         const running = busy.get(key);
         if (running) return running;
         const work = processBinding(row)
@@ -463,7 +483,7 @@ export function makeAssistantChannelsService(options: {
   const view = (assistantID: string, providerName: string) => {
     const { stored, adapter } = parseProvider(providerName);
     assistants.getAssistant(assistantID);
-    if (!db) return { provider: providerName, status: 'disabled', error: null, configured: false, transport: 'websocket' };
+    if (!db) return { provider: providerName, status: 'disabled', error: null, configured: false, hasSecret: false, transport: 'websocket' };
     const row = get(assistantID, stored);
     if (!row) {
       const transferSources = db
@@ -481,6 +501,7 @@ export function makeAssistantChannelsService(options: {
         status: 'disconnected',
         error: null,
         configured: false,
+        hasSecret: false,
         transport: 'websocket',
         ...(transferSources.length ? { transferSources } : {}),
       };
@@ -518,9 +539,10 @@ export function makeAssistantChannelsService(options: {
     const { stored } = parseProvider(providerName);
     assistants.getAssistant(assistantID);
     store();
-    return locked(laneKey(assistantID, stored), async () => {
+    const clientID = field(input.clientID, 'clientID');
+    return locked(laneKey(assistantID, stored), () => withAccount(stored, clientID, async () => {
       const database = owned();
-      const clientID = field(input.clientID, 'clientID');
+      assistants.getAssistant(assistantID);
       if (typeof input.ownerID !== 'string' || !input.ownerID.trim()) throw fail('owner_required');
       const ownerID = field(input.ownerID, 'ownerID');
       const language = typeof input.language === 'string' ? input.language.slice(0, 32) : 'en';
@@ -562,7 +584,7 @@ export function makeAssistantChannelsService(options: {
       });
       await connectLane(get(assistantID, stored)!);
       return view(assistantID, providerName);
-    });
+    }));
   };
 
   const connect = (assistantID: string, providerName: string) => {
@@ -612,6 +634,13 @@ export function makeAssistantChannelsService(options: {
 
   const forget = async (assistantID: string): Promise<void> => {
     if (!db || closed) return;
+    for (const provider of ENTERPRISE_PROVIDERS) {
+      const key = laneKey(assistantID, parseProvider(provider).stored), entry = discoveries.get(key);
+      if (!entry) continue;
+      entry.controller.abort();
+      await entry.work;
+      if (discoveries.get(key) === entry) discoveries.delete(key);
+    }
     for (const row of db.prepare('SELECT * FROM channel WHERE assistant_id=?').all<ChannelRow>(assistantID)) {
       const key = laneKey(assistantID, row.provider);
       const lane = lanes.get(key);
@@ -629,8 +658,10 @@ export function makeAssistantChannelsService(options: {
     assistants.getAssistant(assistantID);
     store();
     const sourceID = field(input.sourceAssistantID, 'sourceAssistantID');
-    return locked(laneKey(sourceID, stored), () =>
-      locked(laneKey(assistantID, stored), async () => {
+    if (sourceID === assistantID) throw fail('binding_changed');
+    const [first, second] = [laneKey(sourceID, stored), laneKey(assistantID, stored)].sort();
+    return locked(first!, () =>
+      locked(second!, async () => {
         const database = owned();
         const source = get(sourceID, stored);
         if (!source || source.epoch !== input.revision || get(assistantID, stored)) throw fail('binding_changed');
@@ -657,15 +688,20 @@ export function makeAssistantChannelsService(options: {
     const { stored, adapter } = parseProvider(providerName);
     assistants.getAssistant(assistantID);
     store();
-    return locked(laneKey(assistantID, stored), async () => {
+    const clientID = field(input.clientID, 'clientID');
+    const active = AbortSignal.any([signal, discoveryLifetime.signal, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]);
+    const cancelled = () => fail(active.reason?.name === 'TimeoutError' ? 'discovery_timeout' : 'cancelled');
+    return locked(laneKey(assistantID, stored), () => withAccount(stored, clientID, async () => {
+      if (active.aborted) throw cancelled();
       const database = owned();
-      const clientID = field(input.clientID, 'clientID');
+      assistants.getAssistant(assistantID);
       const account = database
         .prepare('SELECT assistant_id FROM channel WHERE provider=? AND client_id=?')
         .get<{ assistant_id: string }>(stored, clientID);
       if (account && account.assistant_id !== assistantID) throw fail('account_in_use');
       const secret = readSecret(get(assistantID, stored), clientID, input.clientSecret);
-      await stopLane(assistantID, stored);
+      if (get(assistantID, stored)?.client_id === clientID) await stopLane(assistantID, stored);
+      if (active.aborted) throw cancelled();
       let found: (ownerID: string) => void = () => {};
       let abort: (error: Error) => void = () => {};
       const first = new Promise<string>((resolve, reject) => {
@@ -673,10 +709,8 @@ export function makeAssistantChannelsService(options: {
         abort = reject;
       });
       first.catch(() => {});
-      const timer = setTimeout(() => abort(fail('discovery_timeout')), DISCOVERY_TIMEOUT_MS);
-      const onAbort = () => abort(fail('cancelled'));
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) onAbort();
+      const onAbort = () => abort(cancelled());
+      active.addEventListener('abort', onAbort, { once: true });
       let close = async () => {};
       try {
         const handle = await Effect.runPromise(
@@ -685,18 +719,55 @@ export function makeAssistantChannelsService(options: {
             async (message) => {
               // The discovery message never reaches the assistant pipeline.
               const group = (message.raw as { chatType?: string } | undefined)?.chatType === 'group';
-              if (!group && message.senderId && message.senderId.length <= MAX_ACCOUNT_FIELD) found(message.senderId);
+              if (group || !message.senderId.trim() || message.senderId.length > MAX_ACCOUNT_FIELD || active.aborted) return;
+              if (!lease!.owns(clock()) || !assistants.hasAssistant(assistantID)) abort(fail('cancelled'));
+              else found(message.senderId);
             },
           ),
         );
         close = () => Effect.runPromise(handle.disconnect());
         return { ownerID: await first };
       } finally {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
+        active.removeEventListener('abort', onAbort);
         await close();
       }
-    });
+    }));
+  };
+
+  type DiscoveryResult = { status: 'waiting' } | { status: 'found'; ownerID: string } | { status: 'error'; error: string };
+  type Discovery = { id: string; controller: AbortController; result: DiscoveryResult; expiresAt: number; work: Promise<void> };
+  const discoveries = new Map<string, Discovery>();
+  const discoveryKey = (assistantID: string, providerName: string) => {
+    assistants.getAssistant(assistantID);
+    store();
+    return laneKey(assistantID, parseProvider(providerName).stored);
+  };
+  const startDiscovery = (assistantID: string, providerName: string, input: Record<string, unknown>) => {
+    const key = discoveryKey(assistantID, providerName);
+    owned();
+    if (discoveries.get(key)?.result.status === 'waiting') throw fail('channel_in_use');
+    const id = randomUUID(), controller = new AbortController();
+    const work = discover(assistantID, providerName, input, controller.signal).then(
+      ({ ownerID }) => { entry.result = { status: 'found', ownerID }; },
+      (error: unknown) => { entry.result = { status: 'error', error: errorCode(error) }; },
+    );
+    const entry: Discovery = { id, controller, result: { status: 'waiting' }, expiresAt: clock() + 2 * DISCOVERY_TIMEOUT_MS, work };
+    discoveries.set(key, entry);
+    return { id };
+  };
+  const discoveryStatus = (assistantID: string, providerName: string, id: string) => {
+    const entry = discoveries.get(discoveryKey(assistantID, providerName));
+    if (entry?.id !== id || entry.expiresAt <= clock()) throw fail('not_found');
+    return entry.result;
+  };
+  const cancelDiscovery = async (assistantID: string, providerName: string, id: string) => {
+    const key = discoveryKey(assistantID, providerName), entry = discoveries.get(key);
+    if (entry?.id === id) {
+      entry.controller.abort();
+      await entry.work;
+      if (discoveries.get(key) === entry) discoveries.delete(key);
+    }
+    return { ok: true };
   };
 
   /** Explicit outbound batch with a durable receipt per message; a replay never resends. */
@@ -774,12 +845,19 @@ export function makeAssistantChannelsService(options: {
     forget,
     transfer,
     discover,
+    startDiscovery,
+    discoveryStatus,
+    cancelDiscovery,
     send,
     test,
     tick,
     close: async () => {
       if (closed) return;
       unsubscribeTurns();
+      discoveryLifetime.abort();
+      const pendingDiscoveries = [...discoveries.values()];
+      discoveries.clear();
+      await Promise.all(pendingDiscoveries.map((entry) => entry.work));
       const handles = [...lanes.values()];
       lanes.clear();
       await Promise.all(handles.map((lane) => lane.disconnect?.().catch(() => {})));

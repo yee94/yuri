@@ -15,6 +15,6 @@ export function ProjectDirectorySheet(props: { active: () => boolean; onAdded: (
   effect(() => { if (!props.active()) untracked(() => { afterClose = undefined; open.set(false); }); });
   return <NativeSheet testID="project-directory-sheet" open={open()} detents={[.98]} viewportDetents closeOnSwipe={!pending()} closeOnBackdropPress={!pending()} closeOnEscape={!pending()} onOpenChange={e => { if (!e.open) dismiss(); }} onClose={() => { const next = afterClose; afterClose = undefined; props.onClosed(); next?.(); }} popupClass="bg-background">
     <SettingsEditorSheetHeader title={t('directoryExplorerDialog.title')} closeTestID="project-directory-close" closeDisabled={pending()} onClose={dismiss} />
-    <NavStack state={navigation} class="flex-1">{() => <ProjectDirectoryPage headerVisible={false} onPendingChange={pending.set} onAdded={(p, opts) => { if (opts.openDraft) close(() => props.onAdded(p)); }} onRemoteAdded={(d, opts) => { if (opts.openDraft) close(() => props.onRemoteAdded(d)); }} />}</NavStack>
+    <NavStack state={navigation} class="flex-1">{() => <ProjectDirectoryPage headerVisible={false} onPendingChange={next => pending.set(next)} onAdded={(p, opts) => { if (opts.openDraft) close(() => props.onAdded(p)); }} onRemoteAdded={(d, opts) => { if (opts.openDraft) close(() => props.onRemoteAdded(d)); }} />}</NavStack>
   </NativeSheet>;
 }

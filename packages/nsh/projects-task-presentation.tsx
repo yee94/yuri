@@ -1,13 +1,39 @@
-import { colorScheme, computed, Image, platform, safeArea, Scroll, Text, token, View, windowSize } from 'nsh';
-import { Button } from 'nsh/base';
+import { colorScheme, computed, effect, Image, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type InputRef } from 'nsh';
+import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
 import { tasksAllDoneArtwork as artwork } from '../ui/src/lib/tasksAllDoneArtwork';
 import { Icon } from './Icon';
+import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
-import { projectHomeGeometry } from './projects-presentation';
+import { projectHomeGeometry, type PinnedSessionCheckout } from './projects-presentation';
+import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
+import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsSpinner, settingsCanvasStyle, settingsPalette } from './settings-controls';
+
+export function ProjectsPinnedSubtitle(props: {
+  sessionID: string;
+  projectLabel: string;
+  checkout?: PinnedSessionCheckout | null;
+}) {
+  const scale = () => nativeDensity().scale;
+  const muted = () => String(token('muted-foreground'));
+  const iconSize = () => 10 * scale();
+  const labelStyle = () => ({ ...projectHomeGeometry.sessionMeta, flexShrink: 1, minWidth: 0, numberOfLines: 1, textOverflow: 'ellipsis' as const });
+  return <View class="flex-row items-center min-w-0" style={{ gap: 6 * scale() }}>
+    <View class="flex-row items-center min-w-0" style={{ gap: 3 * scale(), maxWidth: props.checkout ? '55%' : '100%' }}>
+      <Icon name="folder" size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
+      <Text testID={`projects-pinned-session-project-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{props.projectLabel.trim() || t('sessions.sidebar.task.unassigned')}</Text>
+    </View>
+    <If when={props.checkout}>
+      {sub => <View class="flex-1 flex-row items-center min-w-0" style={{ gap: 3 * scale() }}>
+        <Icon name={sub().kind === 'branch' ? 'git-branch' : 'node-tree'} size={iconSize()} color={muted()} style={{ flexShrink: 0 }} />
+        <Text testID={`projects-pinned-session-checkout-${props.sessionID}`} class="min-w-0 text-muted-foreground" style={labelStyle()}>{sub().label}</Text>
+      </View>}
+    </If>
+  </View>;
+}
 
 export function ProjectsPagination(props: {
   showFewer: boolean; showMore: boolean; fewerTestID: string; moreTestID: string; onFewer: () => void; onMore: () => void;
@@ -30,8 +56,14 @@ function allDoneArtworkSource() {
 
 export function ProjectsTasksEmpty(props: { filtered?: boolean; onNewSession?: () => void; disabled?: boolean }) {
   const id = () => props.filtered ? 'projects-task-filtered-empty' : 'projects-task-all-done';
+  const festive = () => !props.filtered && hasActiveChromeSlot('sidebar.footer-corner');
   return <View testID={id()} class="items-center" style={{ paddingHorizontal: 24, paddingVertical: 64 }}>
-    <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />
+    <If
+      when={festive()}
+      else={() => <Image testID={`${id()}-artwork`} accessible={false} src={allDoneArtworkSource()} style={{ width: 112, height: 112 }} />}
+    >
+      <DesktopChromeSlot slot="sidebar.footer-corner" active={() => true} scale={128 / 88} testID={`${id()}-diorama`} containerStyle={{ position: 'relative' }} />
+    </If>
     <Text class="text-center text-muted-foreground" style={{ marginTop: 12, fontSize: 14, lineHeight: 20 }}>{t(props.filtered ? 'mobile.tasks.empty.filtered' : 'mobile.tasks.empty.allDone')}</Text>
     <If when={!!props.onNewSession}><Button testID="projects-task-new-session" class="relative flex-row items-center justify-center gap-2 rounded-full overflow-hidden" style={{ marginTop: 20, minHeight: 40, paddingHorizontal: 20, ...mobilePressTransition('control') }} activeStyle={mobilePressActiveStyle('control')} accessibilityLabel={t('mobile.projects.menu.newChat')} disabled={props.disabled} onPress={() => { if (!props.disabled) props.onNewSession?.(); }}>
       <View class="absolute inset-0 rounded-full bg-foreground" style={{ opacity: .14, pointerEvents: 'none' }} /><Icon name="chat-new" size={16} /><Text class="text-foreground font-medium" style={{ fontSize: 14, lineHeight: 20 }}>{t('mobile.projects.menu.newChat')}</Text>
@@ -72,5 +104,187 @@ export function ProjectsRowMenu(props: { open: boolean; title: string; items: re
         </Button>}</Each>
       </View>}</Each>
     </Scroll>
+  </NativeSheet>;
+}
+
+const renameHeaderHeight = 48, renameInputHeight = 50, renameSmartTitleHeight = 46, renameGap = 12, renameTopInset = 14, renameBottomInset = 20;
+
+export function ProjectsRenameSheet(props: {
+  open: boolean;
+  title: string;
+  value: string;
+  pending?: boolean;
+  error?: string | null;
+  placeholder?: string;
+  smartTitleTestID?: string;
+  onChange: (value: string) => void;
+  onSave: () => void;
+  onSmartTitle?: () => void;
+  onDismiss: () => void;
+  onClose?: () => void;
+}) {
+  const focused = signal(false), activeAction = signal<'save' | 'smart' | null>(null);
+  let inputRef: InputRef | null = null;
+  effect(() => {
+    if (!props.pending) untracked(() => activeAction.set(null));
+  });
+  effect(() => {
+    if (!props.open) untracked(() => { focused.set(false); activeAction.set(null); });
+  });
+  const pending = () => props.pending === true;
+  const canSave = () => props.value.trim().length > 0 && !pending();
+  const palette = () => settingsPalette();
+  const android = platform.os === 'android';
+  const ios26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  const detents = () => {
+    const topSpace = android ? androidSheetGrabberHeight : renameTopInset;
+    const errorHeight = props.error ? 24 + 6 : 0;
+    const smartHeight = props.onSmartTitle ? renameGap + renameSmartTitleHeight : 0;
+    const contentHeight = topSpace + renameHeaderHeight + renameGap + renameInputHeight + errorHeight + smartHeight + renameBottomInset;
+    const fraction = (contentHeight + Math.max(16, safeArea().bottom)) / Math.max(1, windowSize().height);
+    return [Math.min(0.65, Math.max(0.24, fraction))];
+  };
+  const submitSave = () => {
+    if (!canSave()) return;
+    Haptics.impact('light');
+    activeAction.set('save');
+    props.onSave();
+  };
+  const triggerSmartTitle = () => {
+    if (pending() || !props.onSmartTitle) return;
+    Haptics.impact('light');
+    activeAction.set('smart');
+    props.onSmartTitle();
+  };
+  const dismiss = () => {
+    if (!pending()) props.onDismiss();
+  };
+  const clearInput = () => {
+    if (pending()) return;
+    Haptics.impact('light');
+    props.onChange('');
+    inputRef?.focus();
+  };
+  const saveButton = () => <SettingsConfirmButton testID="projects-rename-save" label={t('sessions.sidebar.session.rename.save')} disabled={!canSave()} status={pending() && activeAction() === 'save' ? 'saving' : undefined} active={props.open} onPress={submitSave} />;
+  return <NativeSheet
+    testID="projects-rename-sheet"
+    open={props.open}
+    detents={detents()}
+    viewportDetents
+    closeOnSwipe={!pending()}
+    closeOnEscape={!pending()}
+    closeOnBackdropPress={!pending()}
+    accessibilityLabel={props.title}
+    onOpen={() => { if (props.open && !pending()) inputRef?.focus(); }}
+    onOpenChange={e => { if (!e.open && !pending()) props.onDismiss(); }}
+    onClose={props.onClose}
+    popupClass="bg-background rounded-t-3xl overflow-hidden"
+    popupStyle={[settingsCanvasStyle(), android ? undefined : { paddingTop: renameTopInset }]}
+  >
+    <If
+      when={platform.desktop === true}
+      else={() => (
+        <View class="flex-row items-center" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, minHeight: renameHeaderHeight }}>
+          <Button
+            testID="projects-rename-close"
+            accessibilityLabel={t('mobile.surface.closeAria')}
+            disabled={pending()}
+            onPress={dismiss}
+            class="size-10 shrink-0 items-center justify-center rounded-full p-0 disabled:opacity-40"
+            style={{ ...(ios26Glass ? { glassEffect: 'regular' as const } : { backgroundColor: token('secondary') }), ...mobilePressTransition('icon') }}
+            activeStyle={mobilePressActiveStyle('icon')}
+          >
+            <Icon name="close" size={20} color={palette().label} />
+          </Button>
+          <Text class="flex-1 min-w-0 text-center font-semibold" style={{ fontSize: 16, lineHeight: 22, color: palette().label, numberOfLines: 1 }}>{props.title}</Text>
+          <View class="min-w-10 flex-row justify-end items-center gap-2">{saveButton()}</View>
+        </View>
+      )}
+    >
+      <SettingsEditorSheetHeader title={props.title} closeTestID="projects-rename-close" closeDisabled={pending()} onClose={dismiss} actions={saveButton()} />
+    </If>
+    <View class="flex-col" style={{ paddingHorizontal: nativeDensity().settings.page.paddingHorizontal, paddingTop: renameGap, paddingBottom: renameBottomInset + (android ? safeArea().bottom : 0), gap: renameGap }}>
+      <View
+        class="flex-row items-center"
+        style={{
+          minHeight: renameInputHeight,
+          paddingLeft: 16,
+          paddingRight: 8,
+          borderRadius: 16,
+          borderWidth: 0.5,
+          borderColor: focused() ? palette().insetLine : (android ? palette().androidCardBorder : palette().cardBorder),
+          backgroundColor: palette().card,
+          ...(android ? {} : { borderCurve: 'continuous' as const }),
+        }}
+      >
+        <Input
+          testID="projects-rename-input"
+          ref={node => { inputRef = node; }}
+          class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
+          style={{
+            fontSize: 16,
+            lineHeight: 22,
+            minHeight: 46,
+            paddingVertical: 10,
+            paddingHorizontal: 0,
+            borderWidth: 0,
+            backgroundColor: 'transparent',
+            color: palette().label,
+            caretColor: palette().label,
+          }}
+          value={props.value}
+          placeholder={props.placeholder ?? t('mobile.sessions.untitled')}
+          accessibilityLabel={props.title}
+          disabled={pending()}
+          autoFocus={props.open}
+          returnKeyType="done"
+          submitBehavior="submit"
+          onFocus={() => focused.set(true)}
+          onBlur={() => focused.set(false)}
+          onChange={e => props.onChange(e.value)}
+          onSubmit={submitSave}
+        />
+        <If when={props.value.length > 0 && !pending()}>
+          <Button
+            testID="projects-rename-clear"
+            class="size-9 shrink-0 items-center justify-center rounded-full"
+            style={mobilePressTransition('icon')}
+            activeStyle={mobilePressActiveStyle('icon')}
+            accessibilityLabel={t('mobile.sessions.clearSearchAria')}
+            onPress={clearInput}
+          >
+            <View accessible={false} class="size-5 items-center justify-center rounded-full" style={{ backgroundColor: palette().inset }}>
+              <Icon name="close" size={12} color={palette().secondaryLabel} />
+            </View>
+          </Button>
+        </If>
+      </View>
+      <If when={!!props.error}>
+        <Text testID="projects-rename-error" class="text-destructive" style={{ fontSize: 12, lineHeight: 16, paddingHorizontal: 4 }}>{props.error}</Text>
+      </If>
+      <If when={!!props.onSmartTitle}>
+        <Button
+          testID={props.smartTitleTestID ?? 'projects-rename-smart-title'}
+          class="flex-row items-center justify-center disabled:opacity-45"
+          style={{
+            minHeight: renameSmartTitleHeight,
+            paddingHorizontal: 16,
+            gap: 8,
+            borderRadius: 16,
+            backgroundColor: palette().inset,
+            ...(android ? {} : { borderCurve: 'continuous' as const }),
+            ...mobilePressTransition('row'),
+          }}
+          activeStyle={mobilePressActiveStyle('row')}
+          disabled={pending()}
+          onPress={triggerSmartTitle}
+        >
+          <If when={pending() && activeAction() === 'smart'} else={<Icon name="pencil-ai" size={16} color={palette().label} />}>
+            <SettingsSpinner active={props.open} size={16} color={palette().secondaryLabel} />
+          </If>
+          <Text class="font-medium" style={{ fontSize: 14, lineHeight: 20, color: palette().label, numberOfLines: 1 }}>{t('sessions.sidebar.session.rename.smartTitle')}</Text>
+        </Button>
+      </If>
+    </View>
   </NativeSheet>;
 }

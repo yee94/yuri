@@ -707,13 +707,13 @@ test('production project-tree session menu closes before dispatch and preserves 
       'for (const id of ["pin", "toggleRead", "rename", "refreshTranscript", "archive", "delete"]) expect(app.shows(`id:projects-session-option-${id}`)).toBe(true);',
       'expect(app.shows("id:projects-session-option-stop")).toBe(false);',
       'await app.press("id:projects-session-options-close"); await app.waitFor("id:projects-session-actions-sheet", {state: "gone"});',
-      'expect(app.shows("text:Save session name")).toBe(false);',
+      'expect(app.shows("id:projects-rename-input")).toBe(false);',
       'await app.press(trigger); await app.waitFor("id:projects-session-option-rename");',
       'await app.setLifecycle("background"); await app.waitFor("id:projects-session-actions-sheet", {state: "gone"});',
-      'await app.setLifecycle("active"); expect(app.shows("text:Save session name")).toBe(false);',
+      'await app.setLifecycle("active"); expect(app.shows("id:projects-rename-input")).toBe(false);',
       'await app.waitFor(trigger);',
       'await app.press(trigger); await app.press("id:projects-session-option-rename");',
-      'await app.waitFor("text:Save session name"); expect(app.shows("id:projects-session-actions-sheet")).toBe(false);',
+      'await app.waitFor("id:projects-rename-input"); expect(app.shows("id:projects-rename-save")).toBe(true); expect(app.shows("id:projects-session-actions-sheet")).toBe(false);',
     ].join('\n');
     const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();

@@ -16,6 +16,7 @@ import { body, fail, json, required, route, text } from './http.ts';
 export const EXEC_JOB_TTL_MS = 30 * 60 * 1000;
 export const OUTSIDE_FILE_GRANT_TTL_MS = 10 * 60 * 1000;
 export const MAX_SERVE_BYTES = 100 * 1024 * 1024;
+export const MAX_TEMP_PROMPT_ATTACHMENT_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FINGERPRINT_BYTES = 32 * 1024 * 1024;
 const FINGERPRINT_MEMO_LIMIT = 128;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
@@ -435,31 +436,65 @@ export function createFsService({ config, native, settings, now = () => Date.now
       }
       const expectedSize = Number(ctx.headers.get('x-yuri-content-length') ?? ctx.headers.get('content-length') ?? NaN);
       const temporary = ctx.query.get('storage') === 'temporary';
-      const limit = temporary ? MAX_SERVE_BYTES : MAX_ATTACHMENT_BYTES;
+      const limit = temporary ? MAX_TEMP_PROMPT_ATTACHMENT_BYTES : MAX_ATTACHMENT_BYTES;
       if (!Number.isSafeInteger(expectedSize) || expectedSize < 0) throw fail(400, 'validation_error', 'Attachment size is required');
       if (expectedSize > limit) throw fail(413, 'attachment_too_large', 'Attachment too large');
       const expectedSha256 = ctx.headers.get('x-yuri-sha256') ?? '';
       if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw fail(400, 'validation_error', 'Attachment digest is required');
       const mime = (ctx.headers.get('x-yuri-mime') || ctx.headers.get('content-type') || 'application/octet-stream').split(';', 1)[0]!.trim();
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      for await (const chunk of (ctx.request.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
-        size += chunk.byteLength;
-        if (size > expectedSize) throw fail(400, 'attachment_size_mismatch', 'Attachment size mismatch');
-        chunks.push(chunk);
-      }
-      if (size !== expectedSize) throw fail(400, 'attachment_size_mismatch', 'Attachment size mismatch');
-      const buffer = Buffer.concat(chunks);
-      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-      if (sha256 !== expectedSha256) throw fail(400, 'attachment_hash_mismatch', 'Attachment digest mismatch');
       const extensions: Record<string, string> = {
         'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp',
         'text/plain': '.txt', 'application/pdf': '.pdf',
       };
+      const rawFilenameHeader = ctx.headers.get('x-yuri-filename') ?? '';
+      let decodedFilename = rawFilenameHeader;
+      try {
+        decodedFilename = decodeURIComponent(rawFilenameHeader);
+      } catch {
+        // Keep raw header when percent-decoding fails.
+      }
+      const rawExt = path.extname(decodedFilename.trim()).toLowerCase();
+      const safeExt = /^\.[a-z0-9]{1,10}$/.test(rawExt) ? rawExt : '';
+      const ext = extensions[mime] ?? (safeExt || '.bin');
       const root = temporary ? path.join(os.tmpdir(), 'yuri-prompt-attachments') : path.join(config.dataDir, 'prompt-attachments');
-      const target = path.join(root, `${sha256}${extensions[mime] ?? '.bin'}`);
-      await writeFileAtomic(target, buffer, 0o600);
-      return json({ success: true, path: target, size, mime, sha256 });
+      await fsp.mkdir(root, { recursive: true, mode: 0o700 });
+      const target = path.join(root, `${expectedSha256}${ext}`);
+      const tempTarget = path.join(root, `.${expectedSha256}.${crypto.randomUUID()}.tmp`);
+      const hash = crypto.createHash('sha256');
+      let size = 0;
+      let handle: fsp.FileHandle | null = null;
+      let committed = false;
+      try {
+        handle = await fsp.open(tempTarget, 'wx', 0o600);
+        for await (const chunk of (ctx.request.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
+          const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+          if (bytes.byteLength === 0) continue;
+          size += bytes.byteLength;
+          if (size > expectedSize) throw fail(400, 'attachment_size_mismatch', 'Attachment size mismatch');
+          hash.update(bytes);
+          let offset = 0;
+          while (offset < bytes.byteLength) {
+            const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset);
+            if (bytesWritten <= 0) throw fail(500, 'attachment_write_failed', 'Failed to write attachment');
+            offset += bytesWritten;
+          }
+        }
+        if (size !== expectedSize) throw fail(400, 'attachment_size_mismatch', 'Attachment size mismatch');
+        const sha256 = hash.digest('hex');
+        if (sha256 !== expectedSha256) throw fail(400, 'attachment_hash_mismatch', 'Attachment digest mismatch');
+        await handle.close();
+        handle = null;
+        await fsp.rename(tempTarget, target);
+        committed = true;
+        return json({ success: true, path: target, size, mime, sha256 });
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => {});
+        }
+        if (!committed) {
+          await fsp.rm(tempTarget, { force: true }).catch(() => {});
+        }
+      }
     }));
 
     router.post('/api/fs/delete', route(async (ctx) => {

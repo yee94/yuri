@@ -198,6 +198,7 @@ import {
   isAnchorYInsideViewport,
   isPointInsideMeasuredRect,
   normalizeEditorSelectionRange,
+  normalizeZoomedPageBounds,
   registerDesktopSelection,
   unregisterDesktopSelection,
 } from './desktop-selection-core';
@@ -303,6 +304,78 @@ describe('desktop selection & btw alignment', () => {
     expect(isAnchorYInsideViewport(500, rect)).toBe(true);
     expect(isAnchorYInsideViewport(195, rect)).toBe(false);
     expect(isAnchorYInsideViewport(505, rect)).toBe(false);
+
+    // Zoomed viewport scales local bounds sizes into root coordinates.
+    expect(isPointInsideMeasuredRect({ x: 550, y: 540 }, rect, 1.2)).toBe(true);
+    expect(isPointInsideMeasuredRect({ x: 581, y: 540 }, rect, 1.2)).toBe(false);
+    expect(isAnchorYInsideViewport(555, rect, 2, 1.2)).toBe(true);
+    expect(isAnchorYInsideViewport(565, rect, 2, 1.2)).toBe(false);
+  });
+
+  it('normalizes zoomed TextView selection pageBounds idempotently across unpatched and patched native cores', () => {
+    const local = { origin: { x: 89.65, y: 3324.5 }, size: { width: 55.56, height: 22 } };
+    // Unpatched nsh-core: page = tv.page + local.origin, size = local.size (zoom=1.1 -> shifted up by 332.45pt)
+    const unpatched = { origin: { x: 90.65, y: 41.9 }, size: { width: 55.56, height: 22 } };
+    const fixed = normalizeZoomedPageBounds(unpatched, local, 1.1)!;
+    expect(fixed.origin.x).toBeCloseTo(90.65 + 89.65 * 0.1, 3);
+    expect(fixed.origin.y).toBeCloseTo(41.9 + 3324.5 * 0.1, 3);
+    expect(fixed.size.width).toBeCloseTo(55.56 * 1.1, 3);
+    expect(fixed.size.height).toBeCloseTo(22 * 1.1, 3);
+
+    // Patched nsh-core already scales local origin and size: must never double-scale.
+    expect(normalizeZoomedPageBounds(fixed, local, 1.1)).toEqual(fixed);
+
+    // Zoomed out (< 1): shifts downward offset back up to exact root position, idempotent too.
+    const unpatchedZoomOut = { origin: { x: 100, y: 800 }, size: { width: 60, height: 20 } };
+    const localZoomOut = { origin: { x: 50, y: 2000 }, size: { width: 60, height: 20 } };
+    const fixedZoomOut = normalizeZoomedPageBounds(unpatchedZoomOut, localZoomOut, 0.85)!;
+    expect(fixedZoomOut.origin.x).toBeCloseTo(100 - 50 * 0.15, 3);
+    expect(fixedZoomOut.origin.y).toBeCloseTo(800 - 2000 * 0.15, 3);
+    expect(fixedZoomOut.size.width).toBeCloseTo(60 * 0.85, 3);
+    expect(fixedZoomOut.size.height).toBeCloseTo(20 * 0.85, 3);
+    expect(normalizeZoomedPageBounds(fixedZoomOut, localZoomOut, 0.85)).toEqual(fixedZoomOut);
+
+    // Zoom === 1 returns the original reference untouched.
+    expect(normalizeZoomedPageBounds(unpatched, local, 1)).toBe(unpatched);
+  });
+
+  it('applies per-window zoom normalization in text selection controller for tall tables', async () => {
+    setDesktopState({ zoomFactor: 1.1 });
+    const tv = {
+      node: {
+        clearSelection: vi.fn(),
+        measure: vi.fn(async () => ({
+          pagePosition: { x: 40, y: -3282.6 },
+          bounds: { origin: { x: 0, y: 0 }, size: { width: 620, height: 3400 } },
+        })),
+      } as any,
+      selectedText: vi.fn(async () => '存储策略'),
+    };
+    const controller = createDesktopTextSelectionController({
+      allowed: () => true,
+      canAddToChat: () => true,
+      canAddToSideChat: () => true,
+      onAddToChat: vi.fn(),
+      onAddToSideChat: vi.fn(),
+    });
+
+    const local = { origin: { x: 90, y: 3324.5 }, size: { width: 56, height: 22 } };
+    const unpatchedPage = { origin: { x: 130, y: 41.9 }, size: { width: 56, height: 22 } };
+    controller.onQuoteSelection(tv as any, '存储策略', {
+      text: '存储策略',
+      bounds: local,
+      pageBounds: unpatchedPage,
+    });
+    const anchor = controller.anchor() as { origin: { x: number; y: number }; size: { width: number; height: number } };
+    expect(anchor.origin.x).toBeCloseTo(139, 3);
+    expect(anchor.origin.y).toBeCloseTo(374.35, 3);
+    expect(anchor.size.width).toBeCloseTo(61.6, 3);
+    expect(anchor.size.height).toBeCloseTo(24.2, 3);
+
+    // Click inside zoomed right edge (40 + 620 * 1.1 = 722 > 660) does not clear native highlight.
+    controller.handlePressOutside({ pagePosition: { x: 700, y: 380 } });
+    await Promise.resolve();
+    expect(tv.node.clearSelection).not.toHaveBeenCalled();
   });
 
   it('formats code selection quotes with file/line header and safe markdown fence', () => {

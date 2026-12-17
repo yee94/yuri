@@ -113,6 +113,8 @@ export interface TurnRecord {
     turnDiffFromMessageId?: string;
     /** OpenCode v2: sorted unique relative paths from assistant snapshot.files across the execution cycle. */
     turnDiffFiles?: string[];
+    /** Authoritative total touched file count when `turnDiffFiles` carries a truncated preview slice. */
+    turnDiffFileCount?: number;
     /** Secondary-repo file edits in a multi-path workspace extracted from completed assistant tool parts. */
     turnWorkspaceChanges?: TurnWorkspaceFileChange[];
     /** Deterministic revision signature for v2 turn diff query invalidation. */

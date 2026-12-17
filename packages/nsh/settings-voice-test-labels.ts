@@ -7,8 +7,9 @@ export const voiceTestErrorLabels: Record<VoiceTestError, I18nKey> = {
   'asr-failed': 'chat.dictation.failed', 'cleanup-failed': 'common.unavailable',
 };
 export const voiceTestAsrAction = (state: VoiceTestState): I18nKey =>
-  state.asr === 'failed' ? 'chat.dictation.retry' : state.asr === 'recording' ? 'settings.voice.volcengine.finishRecording'
-    : state.asr === 'processing' ? 'chat.dictation.processing' : 'settings.voice.volcengine.startRecording';
+  state.asr === 'unsupported' ? 'common.unavailable'
+    : state.asr === 'failed' ? 'chat.dictation.retry' : state.asr === 'recording' ? 'settings.voice.volcengine.finishRecording'
+      : state.asr === 'processing' ? 'chat.dictation.processing' : 'settings.voice.volcengine.startRecording';
 
 /** Existing shared keys, all shipped in the ten dictionaries; no English-only native copy. */
 export const voiceTestLabels: readonly I18nKey[] = [

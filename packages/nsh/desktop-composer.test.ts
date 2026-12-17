@@ -200,6 +200,7 @@ vi.mock('./appearance', () => ({
 }));
 
 import {
+  editNativeReferences,
   insertNativeReference,
   type NativeReference,
   type ReferenceCandidate,
@@ -236,6 +237,7 @@ function makeScope(overrides: Partial<ReferenceScope> = {}): ReferenceScope {
 function createFixture(opts?: {
   nextPrompt?: { text: () => string };
   initialText?: string;
+  references?: ScopedReferenceDocument['references'];
   commands?: Row[];
   loadCommands?: () => Promise<void>;
   request?: (path: string) => Promise<unknown>;
@@ -249,7 +251,7 @@ function createFixture(opts?: {
   const scopeSig = signal<ReferenceScope>(makeScope());
   const docSig = signal<ScopedReferenceDocument>({
     text: opts?.initialText ?? '',
-    references: [],
+    references: opts?.references ?? [],
     scope: scopeSig(),
   });
   const revSig = signal(0);
@@ -874,6 +876,63 @@ describe('Desktop Composer `!` Shell Mode', () => {
     expect(fx.attachmentsSig()).toEqual([]);
     expect(fx.controller.selectedRange()).toEqual({ start: 5 });
   });
+
+  it('does not falsely snap the caret across a chip when AppKit delivers onSelectionChange before onChange during typing', () => {
+    const fx = createFixture({
+      initialText: '@src/auth.ts ',
+      references: [
+        {
+          kind: 'file',
+          value: 'src/auth.ts',
+          label: 'src/auth.ts',
+          display: '@src/auth.ts',
+          start: 0,
+          end: 12,
+        },
+      ],
+    });
+    fx.controller.handleFocus();
+    fx.controller.handleSelectionChange({ start: 0, end: 0 });
+    fx.inputSetSelection.mockClear();
+
+    // macOS AppKit fires onKeyPress -> textViewDidChangeSelection: -> textDidChange:
+    // Typing ' ' at index 0 moves native caret to 1 while JS draft still has chip at 0..12.
+    fx.controller.handleKeyPress({ key: ' ' });
+    fx.controller.handleSelectionChange({ start: 1, end: 1 });
+    expect(fx.inputSetSelection).not.toHaveBeenCalled();
+
+    fx.controller.handleChange(' @src/auth.ts ');
+    expect(fx.inputSetSelection).not.toHaveBeenCalled();
+    expect(fx.controller.selectedRange()).toBeUndefined();
+    expect(fx.docSig().references[0]).toMatchObject({ start: 1, end: 13 });
+
+    // Multi-char IME commit before an inline attachment citation (" [image-1.png] ")
+    const attFx = createFixture({
+      initialText: ' [image-1.png] ',
+      attachments: [
+        {
+          kind: 'session',
+          uri: 'local-attachment:22222222-2222-4222-8222-222222222222',
+          name: 'image-1.png',
+          mime: 'image/png',
+        },
+      ],
+    });
+    attFx.controller.handleFocus();
+    attFx.controller.handleSelectionChange({ start: 0, end: 0 });
+    attFx.inputSetSelection.mockClear();
+
+    attFx.controller.handleKeyPress({ key: '你好' });
+    attFx.controller.handleSelectionChange({ start: 2, end: 2 });
+    expect(attFx.inputSetSelection).not.toHaveBeenCalled();
+
+    attFx.controller.handleChange('你好 [image-1.png] ');
+    expect(attFx.inputSetSelection).not.toHaveBeenCalled();
+
+    // Pure caret navigation (click / arrow key with no edit key) still snaps cleanly across a chip.
+    attFx.controller.handleSelectionChange({ start: 6, end: 6 });
+    expect(attFx.inputSetSelection).toHaveBeenCalledWith(16, 16);
+  });
 });
 
 describe('Desktop Composer Liquid Glass Styling', () => {
@@ -881,15 +940,15 @@ describe('Desktop Composer Liquid Glass Styling', () => {
     mockRuntime.appearance.os = 'macos';
     mockRuntime.appearance.scheme = 'dark';
     const darkGlass = desktopComposerPopupSurfaceStyle();
-    expect(darkGlass.glassEffect).toBe('clear');
-    expect(darkGlass.backgroundColor).toMatch(/, 0\.68\)$/);
+    expect(darkGlass.glassEffect).toBe('regular');
+    expect(darkGlass.backgroundColor).toMatch(/, 0\.6\)$/);
     expect(darkGlass.borderWidth).toBe(0);
     expect(darkGlass.borderRadius).toBe(14);
 
     mockRuntime.appearance.scheme = 'light';
     const lightGlass = desktopComposerPopupSurfaceStyle();
-    expect(lightGlass.glassEffect).toBe('clear');
-    expect(lightGlass.backgroundColor).toMatch(/, 0\.82\)$/);
+    expect(lightGlass.glassEffect).toBe('regular');
+    expect(lightGlass.backgroundColor).toBe('transparent');
     expect(lightGlass.borderWidth).toBe(0.5);
 
     // Shell mode composer accent style toggles cleanly
@@ -1133,5 +1192,223 @@ describe('Desktop Composer Native Keymap Navigation & Focus Preservation', () =>
     // Blur releases the composer-scoped binding
     ctrl.handleBlur();
     expect(mockRuntime.getBoundKeys().some(b => b.key === 'mod+t')).toBe(false);
+  });
+
+  it('supports session-only mode for assistants: enables @ session search with empty directory and disables / commands and ! shell', async () => {
+    const botScope: ReferenceScope = { host: 'host-1', draft: 'bot-1', directory: '' };
+    const docSig = mockRuntime.nsh.signal<ScopedReferenceDocument>({ text: '', references: [], scope: botScope });
+    const revSig = mockRuntime.nsh.signal(0);
+    const requested: string[] = [];
+    const send = vi.fn(async () => true);
+
+    const ctrl = createDesktopComposerController({
+      mode: 'session-only',
+      trackFocus: true,
+      scope: () => botScope,
+      draft: () => docSig().text,
+      draftRevision: revSig,
+      references: () => docSig().references,
+      referenceDocument: docSig,
+      commands: () => [],
+      commandContext: () => ({ hasSession: false, hasMessages: false, hasNewDraft: false }),
+      loadCommands: async () => {},
+      request: async path => {
+        requested.push(path);
+        return { data: [{ id: 'ses_prev', title: '修复支付', location: { directory: '/repo/pay' } }] };
+      },
+      localSessions: () => [{ kind: 'session', value: 'ses_prev', label: '修复支付', directory: '/repo/pay' }],
+      setDraftText: next => {
+        docSig.update(prev => ({ ...editNativeReferences(prev, next), scope: botScope }));
+        revSig.update(n => n + 1);
+      },
+      setReferenceDocument: next => {
+        docSig.set({ ...next, scope: botScope });
+        revSig.update(n => n + 1);
+        return true;
+      },
+      insertReference: (candidate, start, end) => {
+        docSig.update(prev => ({ ...insertNativeReference(prev, candidate, start, end), scope: botScope }));
+        revSig.update(n => n + 1);
+        return true;
+      },
+      send,
+      searchDelayMs: 0,
+      translate: key => key,
+    });
+
+    ctrl.handleFocus();
+
+    // Slash commands and `!` shell mode are disabled in session-only mode.
+    ctrl.handleChange('/new');
+    expect(ctrl.slashOpen()).toBe(false);
+    ctrl.handleChange('');
+    ctrl.handleChange('!ls');
+    expect(ctrl.isShellMode()).toBe(false);
+
+    // `@` opens session-only mention popup even when scope.directory is empty.
+    ctrl.handleChange('看看 @支付');
+    expect(ctrl.mentionOpen()).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(requested.every(p => p.startsWith('/api/session?'))).toBe(true);
+    expect(ctrl.mentionRows().some(r => r.candidate.kind === 'session' && r.candidate.value === 'ses_prev')).toBe(true);
+
+    const row = ctrl.mentionRows().find(r => r.candidate.value === 'ses_prev')!;
+    expect(ctrl.selectMention(row)).toBe(true);
+    expect(docSig().text).toBe('看看 @修复支付 ');
+    expect(docSig().references).toHaveLength(1);
+
+    // Submitting in session-only mode delegates without session prompt prepare compiler.
+    expect(await ctrl.submit()).toBe(true);
+    expect(send).toHaveBeenCalledWith({ inputMode: 'normal' });
+  });
+
+  it('restores image chips, @references, and attachments on delete -> Cmd+Z undo -> Cmd+Shift+Z redo', async () => {
+    const { reconcileAttachmentCitations, insertAttachmentCitations, removeAttachmentCitation } = await import('./composer-attachments');
+    const scope = makeScope();
+    const docSig = signal<ScopedReferenceDocument>({ text: '', references: [], scope });
+    const filesSig = signal<Attachment[]>([]);
+    const revSig = signal(0);
+    const readySig = signal(false);
+    const inputFocus = vi.fn();
+    const inputSetSelection = vi.fn();
+    let clock = 1000;
+
+    const image: Attachment = {
+      uri: 'local-attachment:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      name: 'image-1.png',
+      mime: 'image/png',
+    };
+    const agentRef: NativeReference = {
+      kind: 'agent',
+      value: 'reviewer',
+      label: 'reviewer',
+      display: '@reviewer',
+      start: 0,
+      end: 9,
+    };
+
+    const ctrl = createDesktopComposerController({
+      trackFocus: true,
+      scope: () => scope,
+      draft: () => docSig().text,
+      draftRevision: revSig,
+      draftReady: readySig,
+      references: () => docSig().references,
+      referenceDocument: docSig,
+      attachments: filesSig,
+      commands: () => [],
+      commandContext: () => ({ hasSession: true, hasMessages: false, hasNewDraft: false }),
+      loadCommands: async () => {},
+      request: async () => ({ data: [] }),
+      setDraftText: next => {
+        docSig.update(prev => ({ ...editNativeReferences(prev, next), scope }));
+        revSig.update(n => n + 1);
+      },
+      setReferenceDocument: next => {
+        docSig.set({ ...next, scope });
+        revSig.update(n => n + 1);
+        return true;
+      },
+      insertReference: (candidate, start, end) => {
+        docSig.update(prev => ({ ...insertNativeReference(prev, candidate, start, end), scope }));
+        revSig.update(n => n + 1);
+        return true;
+      },
+      editAttachmentCitations: next => {
+        const edited = reconcileAttachmentCitations(docSig(), next, filesSig());
+        if (!edited) return null;
+        docSig.update(prev => ({ ...editNativeReferences(prev, edited.text), scope }));
+        filesSig.set(edited.files);
+        revSig.update(n => n + 1);
+        return edited;
+      },
+      applyDocumentSnapshot: next => {
+        docSig.set({ text: next.text, references: next.references, scope });
+        filesSig.set(next.files);
+        revSig.update(n => n + 1);
+        return true;
+      },
+      send: async () => true,
+      inputRef: () => ({ focus: inputFocus, setSelection: inputSetSelection }) as unknown as import('nsh').InputRef,
+      now: () => clock,
+      translate: key => key,
+    });
+
+    ctrl.handleFocus();
+
+    // Hydrating a saved draft (`draftReady: false -> true` with rev === 0) must NOT become an undo step.
+    docSig.set({ text: '@reviewer ', references: [agentRef], scope });
+    readySig.set(true);
+    expect(ctrl.canUndo()).toBe(false);
+    expect(mockRuntime.getBoundKeys().some(b => b.key === 'mod+z')).toBe(false);
+
+    // 1. Paste image chip via addPickedAttachments.
+    clock += 100;
+    const inserted = insertAttachmentCitations(docSig(), filesSig(), [image], { start: 10, end: 10 }, { includeIconSlot: false });
+    docSig.set({ ...inserted.document, scope });
+    filesSig.set(inserted.files);
+    revSig.update(n => n + 1);
+    expect(docSig().text).toBe('@reviewer [image-1.png] ');
+    expect(filesSig()).toEqual([image]);
+    expect(ctrl.canUndo()).toBe(true);
+    expect(mockRuntime.getBoundKeys().some(b => b.key === 'mod+z')).toBe(true);
+
+    // 2. Delete trailing space, then atomic single-Backspace deletion on `[image-1.png]`.
+    clock += 50;
+    ctrl.handleChange('@reviewer [image-1.png]');
+    clock += 50;
+    ctrl.handleChange('@reviewer [image-1.png');
+    expect(docSig().text).toBe('@reviewer');
+    expect(filesSig()).toEqual([]);
+
+    // 3. Cmd+Z via keymap restores `[image-1.png]` chip + attachment + caret!
+    expect(mockRuntime.pressKeymap('mod+z')).toBe(true);
+    expect(docSig().text).toBe('@reviewer [image-1.png]');
+    expect(docSig().references).toEqual([agentRef]);
+    expect(filesSig()).toEqual([image]);
+    expect(inputSetSelection).toHaveBeenLastCalledWith(23);
+    expect(ctrl.canRedo()).toBe(true);
+
+    // 4. Cmd+Shift+Z redoes the chip deletion.
+    expect(mockRuntime.pressKeymap('mod+shift+z')).toBe(true);
+    expect(docSig().text).toBe('@reviewer');
+    expect(filesSig()).toEqual([]);
+
+    // 5. Cmd+Z restores again; now delete ALL (`Cmd+A` + `Backspace`) and undo via native context-menu `onChange` fallback!
+    expect(mockRuntime.pressKeymap('mod+z')).toBe(true);
+    expect(filesSig()).toEqual([image]);
+    clock += 100;
+    ctrl.handleChange('');
+    expect(docSig().text).toBe('');
+    expect(docSig().references).toEqual([]);
+    expect(filesSig()).toEqual([]);
+
+    // Native context-menu Undo replays the deleted plain text through `onChange`: Layer-2 safety net restores chips + attachment!
+    ctrl.handleChange('@reviewer [image-1.png]');
+    expect(docSig().text).toBe('@reviewer [image-1.png]');
+    expect(docSig().references).toEqual([agentRef]);
+    expect(filesSig()).toEqual([image]);
+
+    // 6. Removing attachment via card `×` button (`removeAttachment`) is also undoable via Cmd+Z.
+    clock += 100;
+    docSig.set({ ...removeAttachmentCitation(docSig(), image.name), scope });
+    filesSig.set([]);
+    revSig.update(n => n + 1);
+    expect(docSig().text).toBe('@reviewer');
+    expect(filesSig()).toEqual([]);
+
+    expect(mockRuntime.pressKeymap('mod+z')).toBe(true);
+    expect(docSig().text).toBe('@reviewer [image-1.png]');
+    expect(filesSig()).toEqual([image]);
+
+    // 7. Windows `mod+y` redo binding also works when redo becomes available on Windows.
+    mockRuntime.appearance.os = 'windows';
+    clock += 100;
+    ctrl.handleChange('@reviewer [image-1.png] 看看');
+    expect(mockRuntime.pressKeymap('mod+z')).toBe(true);
+    expect(docSig().text).toBe('@reviewer [image-1.png]');
+    expect(mockRuntime.pressKeymap('mod+y')).toBe(true);
+    expect(docSig().text).toBe('@reviewer [image-1.png] 看看');
+    expect(filesSig()).toEqual([image]);
   });
 });

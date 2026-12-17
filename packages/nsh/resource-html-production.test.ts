@@ -134,6 +134,7 @@ function production(options: { targetLine?: number; route?: 'files' | 'preview';
     './message-text': { NativeMessageText: 'TextView' },
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './attachment-presentation': { nativeMarkdownLink: () => null },
+    './global-speech': { bindGlobalSpeechSurface: () => null, getGlobalSpeech: () => ({ visible: () => false, registerFollowResume: () => () => {} }) },
     './speech': { createNativeSpeech: () => null, createNativeSpeechFollow: () => null, NativeSpeechAction: 'NativeSpeechAction', NativeSpeechFollowButton: 'NativeSpeechFollowButton' },
     '../ui/src/lib/markdown/frontmatter': { stripLeadingFrontmatter },
     '../ui/src/lib/formatFileSize': { formatFileSize },

@@ -10,6 +10,7 @@ const sameOwner = (a: ReferenceKeyboardOwner, b: ReferenceKeyboardOwner) => same
 export const createReferenceKeyboard = (options: {
   read: () => ReferenceKeyboardContext | null; publish: (state: ReferenceKeyboardState) => void;
   choose: (candidate: ReferenceCandidate, context: ReferenceKeyboardContext) => boolean | void; dismiss: () => void;
+  requireDirectory?: boolean;
 }) => createAutocompleteKeyboard<MixedReferenceRow>({
   ...options, choose: (row, ctx) => options.choose(row.candidate, ctx), id: row => row.presentation.id, scope: row => row.candidate.scope,
   validate: next => { const t = resolveComposerAutocompleteTrigger({ text: next.text, cursor: next.end }); return t?.kind === 'mention' && t.tokenStart === next.start && t.query === next.query; },
@@ -20,13 +21,15 @@ export function createAutocompleteKeyboard<T>(options: {
   read: () => ReferenceKeyboardContext | null; publish: (state: { rows: readonly T[]; index: number; id?: string }) => void;
   choose: (row: T, context: ReferenceKeyboardContext, submit: boolean) => boolean | void; dismiss: () => void;
   id: (row: T) => string; scope: (row: T) => ReferenceScope | undefined; validate: (context: ReferenceKeyboardContext) => boolean;
+  requireDirectory?: boolean;
 }) {
+  const requireDirectory = options.requireDirectory !== false;
   const empty = () => ({ rows: [] as readonly T[], index: 0, id: undefined as string | undefined });
   let context: ReferenceKeyboardContext | null = null, state = empty(), preferredID: string | undefined;
   const emit = (next: typeof state) => { state = next; options.publish(state); };
   function sync() {
     const next = options.read();
-    const valid = next && next.scope.host && next.scope.draft && next.scope.directory && Number.isInteger(next.start) && Number.isInteger(next.end) && next.start >= 0 && next.end >= next.start && next.end <= next.text.length && options.validate(next);
+    const valid = next && next.scope.host && next.scope.draft && (!requireDirectory || next.scope.directory) && Number.isInteger(next.start) && Number.isInteger(next.end) && next.start >= 0 && next.end >= next.start && next.end <= next.text.length && options.validate(next);
     if (!valid || !context || !sameOwner(context, next) || context.owner !== next.owner) { preferredID = undefined; if (state.rows.length || state.id) emit(empty()); }
     return context = valid ? { ...next, scope: { ...next.scope } } : null;
   }

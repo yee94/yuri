@@ -3,34 +3,17 @@ import { showNativeConfirm } from './confirm-dialog';
 import { downloadPackage, downloadUpdate, installAndRestart, restartToPackage, runningPackage, shellInfo } from 'nsh/updater';
 import { language, t } from './i18n';
 import { native } from './runtime';
-import { compareRelease, discoverPublicRelease, readPackageReleaseNotes, readReleaseNotes } from './settings-about-release';
+import { discoverPublicRelease, readPackageReleaseNotes, readReleaseNotes } from './settings-about-release';
 import { AboutUpdateSheet } from './settings-about-update-view';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { createKeySet, createStore } from './kit';
-import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, observeDesktopHostUpdates, restartDesktopUpdate, restoreDesktopClientOffer, type ClientUpdateOffer as Offer } from './desktop-host-update';
+import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, installerCoveredByRunningPackage, observeDesktopHostUpdates, restartDesktopUpdate, restoreDesktopClientOffer, type ClientUpdateOffer as Offer } from './desktop-host-update';
 
 type Channel = 'stable' | 'beta';
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
 const prefKey = 'yuri.clientUpdate.channel', dismissedKey = 'yuri.clientUpdate.dismissedVersion';
 const DESKTOP_BACKGROUND_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const canAutoDownload = (offer: Offer) => offer.kind === 'package' || offer.update.canInstall;
-
-/**
- * NSH's `AppUpdate.shell` compares versions with `version_at_least`, which strips `-beta.N`
- * prerelease suffixes and falsely marks newer same-core releases (e.g. `0.4.0-beta.60` ->
- * `0.4.0-beta.66` or `0.4.0`) as already covered by the running OTA package. Re-check with
- * full release ordering so mobile only suppresses redundant same/older installer prompts.
- */
-function mobileInstallerCoveredByRunningPackage(appUpdate: { version: string; shell?: boolean }): boolean {
-  if (!appUpdate.shell) return false;
-  const running = runningPackage()?.version;
-  if (!running) return true;
-  try {
-    return compareRelease(running, appUpdate.version) >= 0;
-  } catch {
-    return true;
-  }
-}
 
 /** Pending version for the root ready toast when download finishes outside the update sheet. */
 /** Tracks currently visible update sheets across root notice and About page instances. */
@@ -108,8 +91,9 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         try {
           const appUpdate = await checkClientInstaller(updateOpts);
           // `shell`: the running OTA package already covers this version and only the installed app is older.
-          // Desktop installs that in-app; mobile skips only when the running package truly covers the offered release.
-          if (appUpdate && (platform?.desktop === true || !mobileInstallerCoveredByRunningPackage(appUpdate))) {
+          // Both desktop and mobile skip it when the running package truly covers the offered release, otherwise
+          // a freshly applied OTA would immediately re-download the same version as a full installer.
+          if (appUpdate && !installerCoveredByRunningPackage(appUpdate)) {
             found = { kind: 'installer', update: appUpdate };
             primaryError = null;
           }

@@ -143,17 +143,89 @@ export type MeasuredViewRect = {
   pagePosition: Point;
 };
 
+function readWindowZoomFactor(windowId: string): number {
+  const win = getDesktopWindowState(windowId) ?? useDesktopWindowState();
+  const zoom = win ? untracked(win.state.zoomFactor) : 1;
+  return typeof zoom === 'number' && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+function sameBounds(a: Bounds | null, b: Bounds | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.origin.x === b.origin.x &&
+    a.origin.y === b.origin.y &&
+    a.size.width === b.size.width &&
+    a.size.height === b.size.height
+  );
+}
+
+/**
+ * Compensates for unpatched NSH Core `page_bounds` returning `measure(id).page + localBounds.origin`
+ * without multiplying `localBounds` by the enclosing `<DesktopZoomViewport>` zoom factor.
+ * Idempotent once native `nsh-core` applies `origin.scale`: detects already-scaled bounds via size ratio.
+ */
+export function normalizeZoomedPageBounds(
+  pageBounds: Bounds | null | undefined,
+  localBounds: Bounds | null | undefined,
+  zoom: number,
+): Bounds | null {
+  if (!pageBounds) return null;
+  if (!localBounds || !Number.isFinite(zoom) || zoom <= 0 || Math.abs(zoom - 1) < 1e-4) {
+    return pageBounds;
+  }
+  const lx = localBounds.origin.x;
+  const ly = localBounds.origin.y;
+  const lw = localBounds.size.width;
+  const lh = localBounds.size.height;
+  const px = pageBounds.origin.x;
+  const py = pageBounds.origin.y;
+  const pw = pageBounds.size.width;
+  const ph = pageBounds.size.height;
+  if (
+    !Number.isFinite(lx) ||
+    !Number.isFinite(ly) ||
+    !Number.isFinite(lw) ||
+    !Number.isFinite(lh) ||
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(pw) ||
+    !Number.isFinite(ph)
+  ) {
+    return pageBounds;
+  }
+  const [localExtent, pageExtent] = lw >= lh ? [lw, pw] : [lh, ph];
+  if (localExtent <= 0) return pageBounds;
+  const unscaledErr = Math.abs(pageExtent - localExtent);
+  const scaledErr = Math.abs(pageExtent - localExtent * zoom);
+  if (scaledErr <= unscaledErr) {
+    return pageBounds;
+  }
+  return {
+    origin: {
+      x: px + lx * (zoom - 1),
+      y: py + ly * (zoom - 1),
+    },
+    size: {
+      width: lw * zoom,
+      height: lh * zoom,
+    },
+  };
+}
+
 /** Returns whether a root-view point lies inside a measured view rect. */
 export function isPointInsideMeasuredRect(
   point: Point | null | undefined,
   rect: MeasuredViewRect | null | undefined,
+  zoom = 1,
 ): boolean {
   if (!point || !rect) return false;
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const { x, y } = point;
   const rx = rect.pagePosition.x;
   const ry = rect.pagePosition.y;
-  const rw = rect.bounds.size.width;
-  const rh = rect.bounds.size.height;
+  const rw = rect.bounds.size.width * scale;
+  const rh = rect.bounds.size.height * scale;
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -172,10 +244,12 @@ export function isAnchorYInsideViewport(
   anchorY: number,
   viewport: MeasuredViewRect | null | undefined,
   tolerance = 2,
+  zoom = 1,
 ): boolean {
   if (!viewport || !Number.isFinite(anchorY)) return true;
+  const scale = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
   const top = viewport.pagePosition.y;
-  const height = viewport.bounds.size.height;
+  const height = viewport.bounds.size.height * scale;
   if (!Number.isFinite(top) || !Number.isFinite(height) || height <= 0) return true;
   return anchorY >= top - tolerance && anchorY <= top + height + tolerance;
 }
@@ -533,12 +607,17 @@ export function createDesktopTextSelectionController(deps: {
     clearTimer = undefined;
     if (!deps.allowed()) return;
 
-    const pageBounds = event?.pageBounds ?? previous?.pageBounds ?? null;
+    const pageBounds =
+      event?.pageBounds !== undefined
+        ? normalizeZoomedPageBounds(event.pageBounds, event.bounds, readWindowZoomFactor(windowId))
+        : previous?.source === source
+          ? previous.pageBounds
+          : null;
     if (
       previous &&
       previous.source === source &&
       previous.text === text &&
-      previous.pageBounds === pageBounds
+      sameBounds(previous.pageBounds, pageBounds)
     ) {
       return;
     }
@@ -581,7 +660,7 @@ export function createDesktopTextSelectionController(deps: {
     void Promise.resolve(measure.call(current.source.node))
       .then(rect => {
         if (untracked(entry) !== current) return;
-        dismiss(!isPointInsideMeasuredRect(point, rect));
+        dismiss(!isPointInsideMeasuredRect(point, rect, readWindowZoomFactor(windowId)));
       })
       .catch(() => {
         if (untracked(entry) === current) dismiss(true);
@@ -752,7 +831,7 @@ export function createDesktopDiffSelectionController(deps: {
         return;
       }
       if (!anchorRect || !diffRect) return;
-      anchorInView.set(isAnchorYInsideViewport(anchorRect.pagePosition.y, diffRect));
+      anchorInView.set(isAnchorYInsideViewport(anchorRect.pagePosition.y, diffRect, 2, readWindowZoomFactor(windowId)));
     });
   };
 

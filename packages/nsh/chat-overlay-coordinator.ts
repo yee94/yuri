@@ -12,7 +12,14 @@ import type { PageOperation } from './page-operations';
 import { bindRequest } from './runtime';
 import { sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import type { NativeBodyRow } from './transcript-body-model';
-import { searchTranscriptRows, stepTranscriptSearchIndex, type TranscriptSearchHit } from './transcript-search';
+import {
+  buildRowSearchHighlightMap,
+  searchTranscriptDetailed,
+  searchTranscriptRows,
+  stepTranscriptSearchIndex,
+  type TranscriptRowSearchHighlight,
+  type TranscriptSearchHit,
+} from './transcript-search';
 
 export type ChatResource = { directory: string } & ({ path?: string; targetLine?: number; media?: undefined } | { media: NativeMediaSource });
 export type ChatSessionResource = ChatResource & { expectedHost: RuntimeScope };
@@ -66,13 +73,26 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const statusPopovers: ChatStatusPopoversController = { ...statusCtrl, opened: computed(() => { statusRev(); return statusCtrl.opened(); }) };
 
   // In-transcript search
-  const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0);
-  const searchMatches = computed<TranscriptSearchHit[]>(() => (searchOpen() ? searchTranscriptRows(deps.bodyRows(), searchQuery()) : []));
+  const searchOpen = signal(false), searchQuery = signal(''), searchIndex = signal(0), searchNavRev = signal(0);
+  const searchDetailedMatches = computed(() =>
+    searchOpen() && typeof searchTranscriptDetailed === 'function'
+      ? searchTranscriptDetailed(deps.bodyRows(), searchQuery(), { contact: deps.mode.isAssistant })
+      : null,
+  );
+  const searchMatches = computed<TranscriptSearchHit[]>(() =>
+    searchDetailedMatches() ?? (searchOpen() ? searchTranscriptRows(deps.bodyRows(), searchQuery()) : []),
+  );
   const activeSearchIndex = () => { const total = searchMatches().length; return total ? Math.min(Math.max(0, searchIndex()), total - 1) : 0; };
   const searchMatch = computed<TranscriptSearchHit | null>(() => searchMatches()[activeSearchIndex()] ?? null);
+  const searchRowHighlights = computed<ReadonlyMap<string, TranscriptRowSearchHighlight>>(() => {
+    const detailed = searchDetailedMatches();
+    if (!searchOpen() || !detailed || typeof buildRowSearchHighlightMap !== 'function') return new Map();
+    return buildRowSearchHighlightMap(detailed, searchQuery(), activeSearchIndex(), searchNavRev());
+  });
+  const searchRowHighlight = (rowKey: string): TranscriptRowSearchHighlight | undefined => searchRowHighlights().get(rowKey);
   const openSearch = () => searchOpen.set(true), closeSearch = () => { searchOpen.set(false); searchQuery.set(''); searchIndex.set(0); };
-  const updateSearchQuery = (v: string) => { searchQuery.set(v); searchIndex.set(0); deps.onRevealSearchHit?.(searchMatches()[0] ?? null); };
-  const stepSearch = (delta: -1 | 1) => { const hits = searchMatches(); if (!hits.length) return; const next = stepTranscriptSearchIndex(activeSearchIndex(), hits.length, delta); searchIndex.set(next); deps.onRevealSearchHit?.(hits[next] ?? null); };
+  const updateSearchQuery = (v: string) => { searchQuery.set(v); searchIndex.set(0); searchNavRev.set(untracked(searchNavRev) + 1); deps.onRevealSearchHit?.(searchMatches()[0] ?? null); };
+  const stepSearch = (delta: -1 | 1) => { const hits = searchMatches(); if (!hits.length) return; const next = stepTranscriptSearchIndex(activeSearchIndex(), hits.length, delta); searchIndex.set(next); searchNavRev.set(untracked(searchNavRev) + 1); deps.onRevealSearchHit?.(hits[next] ?? null); };
   cleanup(keymap.bind('mod+f', () => untracked(() => { if (deps.current() && deps.active() && lifecycle() === 'active') searchOpen.set(true); })));
   effect(() => { if (searchOpen() && deps.current() && deps.active() && lifecycle() === 'active') return keymap.bind('escape', () => untracked(closeSearch)); });
   effect(() => { if (!deps.current() || !deps.active()) untracked(closeSearch); });
@@ -120,7 +140,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
 
   // Authoritative single-source-of-truth derived gates
   /** Keep the editor visible while the keyboard, resize gesture or editor tools own it. */
-  const composerPinned = () => resizedComposer() || deps.editorFocused() || (keyboardFrame().height > 0 && !deps.keyboardElsewhere?.()) || tapRecording() || !!modelPicker();
+  const composerPinned = () => resizedComposer() || deps.editorFocused() || (keyboardFrame().height > 0 && !deps.keyboardElsewhere?.()) || !!modelPicker();
   /** Authoritative gate for the horizontal session-switcher swipe gesture. */
   const sheetSwipeAllowed = (extra?: boolean | (() => boolean)) => (extra === undefined ? true : typeof extra === 'function' ? extra() : extra) && deps.active() && lifecycle() === 'active' && !searchOpen() && !deps.selectedQuote() && !resizedComposer() && !deps.editorFocused() && !keyboardFrame().height && !attaching() && !recording() && !tapRecording() && !voiceOverlayVisible() && !mcpPanel() && !goalPanel() && !modelPicker() && !timelineOpen() && sessionInfo() === 'closed' && !changesSource() && !sessionResource() && !statusPopovers.opened() && !btw()?.state().open;
   /** Suppress live stream haptics while a modal obscures the transcript. */
@@ -145,7 +165,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
     modelPicker, timelineOpen, sessionInfo, closeSessionInfo, goalPanel, mcpPanel, changesSource, sessionResource, linkedImage, statusPopovers,
     btw, btwModel, btwOnTop, btwRouteActive, btwOperations, btwOperation, btwPresentation,
     fullscreenComposer, composerDragTop, composerAccessoriesHeight, resizedComposer,
-    searchOpen, searchQuery, searchIndex, searchMatches, searchMatch, activeSearchIndex, openSearch, closeSearch, updateSearchQuery, stepSearch,
+    searchOpen, searchQuery, searchIndex, searchMatches, searchMatch, searchRowHighlight, activeSearchIndex, openSearch, closeSearch, updateSearchQuery, stepSearch,
     recording, tapRecording, attaching, voiceOverlayVisible, composerPinned, sheetSwipeAllowed, liveContentBlocked, closeTransientPanels, openHeaderOption,
   });
 }

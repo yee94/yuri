@@ -165,3 +165,25 @@ it('production List matches primitive identities, not replacement grouped row ob
   expect(source).toContain('when={observedRow()}');
   expect(source).not.toContain('each={bodyRows()}');
 });
+
+it('takes the O(1) tail-append fast path when appending a new user message after a settled huge-snapshot turn', () => {
+  const project = createNativeHistoryRows(undefined, '/repo');
+  const hugeFiles = Array.from({ length: 5000 }, (_, i) => `src/file_${i}.ts`);
+  const initial = messagesFrom({ data: [
+    { type: 'idle', id: 'idle-1', outcome: 'succeeded' },
+    { type: 'assistant', id: 'a1', parentID: 'u1', finish: 'stop', snapshot: { start: 'sha1', end: 'sha2', files: hugeFiles }, content: [{ type: 'text', text: 'Synced.' }] },
+    { type: 'user', id: 'u1', text: 'Run repo sync' },
+  ] }, false).messages;
+  const first = project(initial, ['/repo'], true);
+  expect(first).toHaveLength(2);
+  expect(first[1]?.turn?.turnDiffFiles).toHaveLength(5000);
+
+  const appended = [...initial, message('u2', 'user')];
+  const second = project(appended, ['/repo'], true);
+  expect(second).toHaveLength(3);
+  // The settled turn object is reused by reference rather than re-projecting 5000 files.
+  expect(second[1]?.turn).toBe(first[1]?.turn);
+  expect(second[1]?.isLastTurn).toBe(false);
+  expect(second[2]?.head.id).toBe('u2');
+  expect(second[2]?.isLastTurn).toBe(true);
+});

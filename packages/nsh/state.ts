@@ -15,7 +15,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, isOversizedImageAttachment, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft, inboxRequeueBody, planInboxReorder } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -31,6 +31,7 @@ import { clearDesktopImageCache } from './desktop-image-cache';
 import type { HistoricalChange } from './chat-changes-model';
 import { nativeCatalogCache } from './catalog-cache';
 import { flushPersistedCatalog, hydratePersistedCatalog, retirePersistedCatalogAuthorization } from './catalog-persistence';
+import { remoteCatalogCacheScope, remoteProjectCatalogCache } from './projects-remote-catalog';
 import { retireUsageInsightsAuthorization } from './usage-insights-cache';
 import { createReadSWR } from './read-swr';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
@@ -57,8 +58,8 @@ const contactLanguage = () => {
 };
 import { createErrorFeedback, feedbackDetails, feedbackErrorKey, type ErrorFeedback } from './error-feedback';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
-import { sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
-import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
+import { compileAssistantSessionReferences, sameReferenceScope, validateNativeReferences, type NativeReference, type ReferenceCandidate, type ReferenceScope, type ScopedReferenceDocument } from './composer-references';
+import { errMsg, activeFrom, applySessionContent, eventBusy, eventSessionID, id, inboxFrom, isSessionContentEvent, list, mergeMessages, messageFrom, messagesFrom, projectOrderFrom, projectsFrom, record, rowsFrom, runtimeEventDataFrom, runtimeEventFrom, sessionActivityAt, sessionTitleUpdate, sessionWorkLifecycleEvent, slashCommand, text, unwrap, type Attachment, type ChatTarget, type CompiledFile, type CompiledSubmission, type Connection, type FormAnswer, type Message, type Project, type ProjectSortOrder, type Row, type RuntimeEvent, type Session, type Submission } from './model';
 import { messageWithComposerQuotes } from '../ui/src/stores/composerQuotes';
 import { answersToFormAnswer } from '../ui/src/sync/question-form';
 import { isQuestionRequestNotFound } from './question-model';
@@ -451,7 +452,7 @@ const resetHostDisplay = () => { singletonSessionWork.set(emptySessionWork); sin
 function retireRuntimeAuthority(reason: 'suspend' | 'host' = 'host') {
   batch(() => {
     rootErrorActions.retire(); generation++; connectionRead++;
-    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
+    if (reason === 'host') { historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear(); clearQueryClient(); singletonSessionIndexSnapshot.set(null); }
     retireCatalog(); chatAuthorityRetirements.forEach(retire => retire(reason));
     connectivityRevision++; globalDisconnected = false; pendingRetirement = reason; reconnectPending = true; refreshFlight = undefined; dirtyDomains.clear(); runtimeReady.set(false);
     setApp({ runtimeScope: null, online: false, loading: false, ...(reason === 'host' ? { authExpired: false, relayAuthFailed: false, everConnectedForHost: false } : {}) });
@@ -469,7 +470,7 @@ function adoptConnections(saved: ConnectionSnapshot) {
       rootErrorActions.retire();
       if (!sameHostResume) {
         if (pendingRetirement !== 'host') resetHostDisplay();
-        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); sessionIndexReader.clear();
+        historyCache.clearMemory(); clearSessionPrefetchCache(); nativeCatalogCache.clear(); remoteProjectCatalogCache.clearMemory(); sessionIndexReader.clear();
         if (typeof clearQueryClient === 'function') clearQueryClient();
       }
       if (!reconnectPending) { generation++; retireCatalog(); chatAuthorityRetirements.forEach(retire => retire()); }
@@ -490,6 +491,8 @@ function adoptConnections(saved: ConnectionSnapshot) {
     singletonApp.connectionsReady.set(true); reconnectPending = false; pendingRetirement = undefined; runtimeReady.set(true);
   });
   void hydratePersistedCatalog(next);
+  const remoteScope = remoteCatalogCacheScope(next, false);
+  if (remoteScope) void remoteProjectCatalogCache.hydrateFromStorage(remoteScope, Storage);
 }
 
 async function runConnectionChange(call: () => Promise<unknown>, after?: () => Promise<void>, onError?: (read: number) => Promise<void>) {
@@ -863,7 +866,7 @@ export const invalidateSessionHistoryCache = async (target: ChatTarget): Promise
   historyCache.invalidateValidation(key);
   await historyCache.invalidate(key).catch(() => {});
 };
-export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID)]); };
+export const retireHistoryAuthorization = async (connectionID: string, authorizationID: string) => { clearQueryClient(); clearDesktopImageCache(); clearSessionPrefetchCache(); await Promise.all([historyCache.retireAuthorization(connectionID, authorizationID), retirePersistedCatalogAuthorization(connectionID, authorizationID), retireUsageInsightsAuthorization(connectionID, authorizationID), remoteProjectCatalogCache.retireAuthorization(connectionID, authorizationID, Storage)]); };
 
 type PrefetchedSessionFlight = {
   session: Promise<Row>;
@@ -880,7 +883,10 @@ function clearSessionPrefetchCache() {
 }
 
 function prefetchScopeKey(scope: RuntimeScope | null | undefined, target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>): string | null {
-  if (!scope || target.kind !== 'session' || target.remote || !target.id || !target.directory) return null;
+  if (!scope || target.kind !== 'session' || !target.id || !target.directory) return null;
+  if (target.remote) {
+    return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id, target.remote.hubId, target.remote.hostId, target.remote.instanceId, target.remote.scopeGeneration ?? null]);
+  }
   return JSON.stringify([scope.hostID, scope.lease, target.directory, target.id]);
 }
 
@@ -920,8 +926,8 @@ export function prefetchSessionHistory(target: ChatTarget): void {
       ? (activeRuntime.ready ? activeRuntime.ready() : Boolean(activeRuntime.runtimeScope()))
       : runtimeReady();
   });
-  if (target.kind !== 'session' || target.remote || !untracked(app.online) || !ready) return;
-  const hostOp = captureHostOperation();
+  if (target.kind !== 'session' || !untracked(app.online) || !ready) return;
+  const hostOp = captureHostOperation(target.remote);
   const key = prefetchScopeKey(hostOp.scope, target);
   if (!key || prefetchedSessionFlights.has(key) || prefetchedSessionFlights.size >= 2) return;
   const connection = untracked(app.connection);
@@ -950,7 +956,7 @@ export function prefetchSessionHistory(target: ChatTarget): void {
       if (cacheKey && readFence()) {
         const page = messagesFrom(messagesRaw, false, 20);
         const revert = session.revert ? nativeRevertFrom(session.revert) : null;
-        const idle = record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
+        const idle = !target.remote && record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
         const validation = idle ? { generation: startGen, at: Date.now() } : undefined;
         historyCache.retainMemory(cacheKey, { ...page, revert }, () => hostOp.current() && readFence(), validation);
       }
@@ -984,7 +990,17 @@ export function loadTurnChanges(target: ChatTarget, turn: string, read: () => Pr
   return flight;
 }
 
-const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required']);
+const REMOTE_RETIRE_CODES = new Set(['remote_instance_mismatch', 'stale_host', 'remote_authorization_required', 'remote_hub_mismatch']);
+const remoteSessionActivityListeners = new Set<(target: RemoteRuntimeTarget) => void>();
+export function subscribeRemoteSessionActivity(listener: (target: RemoteRuntimeTarget) => void): () => void {
+  remoteSessionActivityListeners.add(listener);
+  return () => { remoteSessionActivityListeners.delete(listener); };
+}
+function emitRemoteSessionActivity(target: RemoteRuntimeTarget): void {
+  for (const listener of [...remoteSessionActivityListeners]) {
+    try { listener(target); } catch { /* Listener errors must not affect send completion. */ }
+  }
+}
 const TERMINAL_SESSION_EVENTS = new Set(['session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted', 'session.idle', 'session.error']);
 const IGNORED_SESSION_REFRESH_EVENTS = new Set(['session.execution.started', 'session.retry.scheduled', 'session.instructions.updated', 'session.status', 'session.usage.updated']);
 const PRESENTATION_KEYS = ['authority', 'more', 'historyError', 'boundaryMissing', 'repairPending', 'hasGap', 'readError', 'resolved'] as const;
@@ -1036,7 +1052,11 @@ export function createChat(target: ChatTarget, dependencies: {
     const lane: OperationLane = Object.freeze({
       scope, generation: gen, history: openNativeHistoryLane(historyKey), releaseRequest: send,
       request: remote ? gatedRequest(() => laneCurrent(lane) && runtimeForeground(), 'remote_chat_scope_stale', async (p, m, b) => {
-        try { return await send(p, m, b); } catch (f) { if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(text(record(f).code))) { fail(f); retireAuthority(); } throw f; }
+        try { return await send(p, m, b); } catch (f) {
+          const code = text(record(f).code) || (f instanceof Error ? f.message : text(record(f).message));
+          if (laneCurrent(lane) && REMOTE_RETIRE_CODES.has(code)) { fail(f); retireAuthority(); }
+          throw f;
+        }
       }) : send,
     });
     return lane;
@@ -1144,6 +1164,13 @@ export function createChat(target: ChatTarget, dependencies: {
   const resetHistoryAuthority = () => {
     invalidateHistoryValidation(); initialHistoryTimer.clear(); pub.historySeedShown.set(false); cancelActivityFill?.(true);
     batch(() => { priv.resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection(); setPub('historyGeneration', v => v + 1); });
+  };
+  const suspendHistoryAuthority = (keepDisplayed: boolean) => {
+    invalidateHistoryValidation(); initialHistoryTimer.clear(); cancelActivityFill?.(true);
+    batch(() => {
+      if (keepDisplayed) pub.historySeedShown.set(true);
+      priv.resolvedAuthority.set(false); assistantQueue?.set(null); clearStreamingSelection();
+    });
   };
 
   const fillInitialContext = isSession && !!dependencies.loadLatestUser && !dependencies.disableInitialContextFill;
@@ -1256,6 +1283,13 @@ export function createChat(target: ChatTarget, dependencies: {
   // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
   // view computed while suspended (e.g. the send button) never hears that the lane was rebuilt.
   const current = () => { priv.laneRevision(); return laneCurrent(operationLane); };
+  const authorityRetired = () => {
+    priv.laneRevision();
+    if (!alive) return false;
+    if (retiredAuthority) return !suspendedOperations;
+    if (!chatRuntimeReady() || chatSwitching()) return false;
+    return operationLane.generation !== chatEpoch() || !sameRuntimeScope(operationLane.scope, chatRuntimeScope());
+  };
   const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
   const localRelaySession = () => isSession && !remote && chatConnection()?.transport === 'relay';
@@ -1342,7 +1376,7 @@ export function createChat(target: ChatTarget, dependencies: {
   };
   const validatePayloadFiles = (files: Attachment[], compiled?: CompiledSubmission, refs?: ScopedReferenceDocument) => {
     if (isAssistant) {
-      if (refs?.references.length || compiled?.agents?.length || compiled?.skills?.length) throw new Error('Assistant references are not supported by this client');
+      if (refs?.references.some(r => r.kind !== 'session') || compiled?.agents?.length || compiled?.skills?.length) throw new Error('Assistant references are not supported by this client');
       assertContactFiles(files, compiled?.files);
     } else { validateSessionDraftFiles(files); if (compiled?.files) validateSessionDraftFiles(compiled.files); }
   };
@@ -1356,7 +1390,7 @@ export function createChat(target: ChatTarget, dependencies: {
   const setDraftText = (value: string) => current() ? (durable.setDraftText(value), true) : false;
   const insertReference = (candidate: ReferenceCandidate, start?: number, end?: number) => {
     if (!referenceCurrent()) return false;
-    if (!isSession) throw new Error('Assistant references are not supported by this client');
+    if (!isSession && candidate.kind !== 'session') throw new Error('Assistant references are not supported by this client');
     durable.insertReference(candidate, start, end); return true;
   };
   const setReferenceDocument = (next: ScopedReferenceDocument, expected?: ScopedReferenceDocument) => {
@@ -1478,17 +1512,27 @@ export function createChat(target: ChatTarget, dependencies: {
   const streamingMessageIDs = (): ReadonlySet<string> => foreground() ? priv.streamingIDs() : emptyStreamingIDs;
   let retiredAuthority = false, suspendedOperations = false;
   const clearHostAuthority = () => { historyPresentationListener = undefined; messageCommitListeners.clear(); goalCore.retire(); setInt({ parentAuthority: { parentID: null, fresh: false }, taskSnapshot: [] }); };
+  const clearRemoteTranscript = () => {
+    // A revoked remote lease must not keep serving its transcript from the display seed.
+    dropCachedHistory();
+    batch(() => { setPub({ messages: [], inbox: [], permissions: [], forms: [], busy: false, retry: null }); setInt({ resolvedAuthority: false, laneRevision: priv.laneRevision() + 1 }); });
+  };
   const retireAuthority = (reason: 'suspend' | 'host' = 'host') => {
-    if (retiredAuthority) { if (reason === 'host' && suspendedOperations) { suspendedOperations = false; clearHostAuthority(); } return; }
-    retiredAuthority = true; suspendedOperations = reason === 'suspend'; previousHistoryPresentation = undefined;
-    // Keep the confirmed footer across same-Host suspension; writes still require a fresh read.
-    if (suspendedOperations) { priv.parentAuthority.set({ parentID: priv.parentAuthority().parentID, fresh: false }); goalCore.cancel(); } else clearHostAuthority();
-    resetHistoryAuthority(); goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
-    if (remote && !suspendedOperations) {
-      // A revoked remote lease must not keep serving its transcript from the display seed.
-      dropCachedHistory();
-      batch(() => { setPub({ messages: [], inbox: [], permissions: [], forms: [], busy: false, retry: null }); setInt({ resolvedAuthority: false, laneRevision: priv.laneRevision() + 1 }); });
+    if (retiredAuthority) {
+      if (reason === 'host' && suspendedOperations) {
+        suspendedOperations = false; clearHostAuthority(); resetHistoryAuthority();
+        if (remote) clearRemoteTranscript(); else setInt('laneRevision', v => v + 1);
+      }
+      return;
     }
+    const keepDisplayed = reason === 'suspend' && isSession && (pub.historySeedShown() || priv.resolvedAuthority() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser)));
+    retiredAuthority = true; suspendedOperations = reason === 'suspend'; previousHistoryPresentation = undefined;
+    // Keep the confirmed footer and mounted transcript across same-Host suspension; writes still require a fresh read.
+    if (suspendedOperations) { priv.parentAuthority.set({ parentID: priv.parentAuthority().parentID, fresh: false }); goalCore.cancel(); suspendHistoryAuthority(keepDisplayed); }
+    else { clearHostAuthority(); resetHistoryAuthority(); }
+    goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
+    if (remote && !suspendedOperations) clearRemoteTranscript();
+    else setInt('laneRevision', v => v + 1);
   };
   function rebuildOperationLane() {
     if (!alive || !suspendedOperations || !chatRuntimeReady() || chatSwitching() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;
@@ -1502,7 +1546,7 @@ export function createChat(target: ChatTarget, dependencies: {
     });
     return true;
   }
-  chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane);
+  if (!boundRuntime) { chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane); }
 
   const fail = (failure: unknown) => { if (current()) pub.error.set(errMsg(failure)); };
   const activityFill = createActivityMaterializer({
@@ -1532,7 +1576,7 @@ export function createChat(target: ChatTarget, dependencies: {
       if (!laneCurrent(lane) || !valid()) throw new Error('Session history source changed');
       return lastSessionRecord.value;
     }
-    const pKey = !remote ? prefetchScopeKey(lane.scope, target) : null;
+    const pKey = prefetchScopeKey(lane.scope, target);
     if (opts?.reuseFreshMs && pKey) {
       const prefetchedRecord = prefetchedSessionRecords.get(pKey);
       if (prefetchedRecord && Date.now() - prefetchedRecord.at <= opts.reuseFreshMs) {
@@ -1936,7 +1980,7 @@ export function createChat(target: ChatTarget, dependencies: {
         const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
         // Make metadata and first-page message reads concurrent on cold open, joining any
         // matching in-flight hover prefetch for the same host scope to avoid duplicate HTTP.
-        const pKey = !older && !messagesLoaded && !reuseHistory && !remote && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
+        const pKey = !older && !messagesLoaded && !reuseHistory && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
         const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
         const initialPage = !older && !messagesLoaded && !reuseHistory
           ? (prefetchFlight ? prefetchFlight.messages : request(path)).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f }))
@@ -2355,7 +2399,7 @@ export function createChat(target: ChatTarget, dependencies: {
         const uploadedName = typeof uploaded.name === 'string' && uploaded.name ? uploaded.name : (file.name ?? original.name);
         const uploadedMime = typeof uploaded.mime === 'string' && uploaded.mime ? uploaded.mime : original.mime;
         const uploadedSize = typeof uploaded.size === 'number' ? uploaded.size : undefined;
-        const referenceOnly = isOversizedImageAttachment({ uri: uploaded.uri, name: uploadedName, mime: uploadedMime, size: uploadedSize });
+        const referenceOnly = isOversizedHostFileReference({ uri: uploaded.uri, name: uploadedName, mime: uploadedMime, size: uploadedSize });
         files[index] = {
           uri: uploaded.uri,
           name: uploadedName,
@@ -2473,7 +2517,8 @@ export function createChat(target: ChatTarget, dependencies: {
           try { options.onPromptPreview(promptPreview(captured, draftAtStart)); } catch { /* Presentation cannot prevent send preparation. */ }
         } else if (options.onContactPreview && isAssistant && !captured.uncertain && (newInput || retryPending) && fg()) {
           // Staged contact attachments preview from their device copies; upload continues behind the optimistic bubble.
-          try { options.onContactPreview(captured.id, captured.text, draftAtStart, contactPreviewFiles(captured)); } catch { /* Presentation cannot prevent send preparation. */ }
+          const previewText = captured.compiled?.text ?? (references.references.length > 0 ? compileAssistantSessionReferences(references, durable.scope).text : captured.text);
+          try { options.onContactPreview(captured.id, previewText, draftAtStart, contactPreviewFiles(captured)); } catch { /* Presentation cannot prevent send preparation. */ }
         }
       });
       const prepareInput = !submission.compiled && (!submission.command || nativeGoal && !goalPanel) && submission.inputMode !== 'shell' && (options.prepare || references.references.length > 0 || retryPending && !!submission.references && !!magicCommand(submission.text));
@@ -2486,7 +2531,11 @@ export function createChat(target: ChatTarget, dependencies: {
       assertRefScope(references, refCurr);
       if (prepareInput) {
         const input: SendPreparationInput = { text: submission.text, files: submission.files.map(f => ({ ...f })), references, scope: { ...durable.scope }, isCurrentScope: refCurr };
-        const compiled = await (options.prepare ? options.prepare(input) : compileNativePrompt(input, request));
+        const compiled = await (options.prepare
+          ? options.prepare(input)
+          : isAssistant
+            ? Promise.resolve(compileAssistantSessionReferences(references, durable.scope))
+            : compileNativePrompt(input, request));
         if (!curr()) return false;
         if (nativeGoal && !refCurr()) throw new Error('Connection changed');
         assertRefScope(references, refCurr);
@@ -2596,6 +2645,50 @@ export function createChat(target: ChatTarget, dependencies: {
       }
       if (nativeGoal && goalArmCapture?.submissionID === submission.id) goalArmCapture = undefined;
       if (editMessageID && pub.committingEdit() === editMessageID) pub.committingEdit.set(null);
+      if (isSession) {
+        const sentAt = Date.now();
+        if (remote) {
+          emitRemoteSessionActivity(remote);
+        } else {
+          const sessionsSig = boundRuntime ? boundRuntime.sessions : singletonApp.sessions;
+          if (isWritableSignal(sessionsSig)) {
+            const prev = untracked(sessionsSig);
+            const idx = prev.findIndex(s => s.id === target.id);
+            if (idx >= 0) {
+              const existing = prev[idx]!;
+              const prevMeta = record(existing.metadata);
+              const prevYuri = record(prevMeta.yuri);
+              const prevRefresh = record(prevYuri.titleRefresh);
+              const nextActivity = Math.max(sentAt, sessionActivityAt(existing));
+              const next = prev.slice();
+              next[idx] = {
+                ...existing,
+                updated: Math.max(existing.updated, nextActivity),
+                settledAt: undefined,
+                metadata: {
+                  ...prevMeta,
+                  yuri: {
+                    ...prevYuri,
+                    titleRefresh: { ...prevRefresh, activityUpdatedAt: nextActivity },
+                  },
+                },
+              };
+              sessionsSig.set(next);
+            } else if (target.directory) {
+              sessionsSig.set([
+                {
+                  id: target.id,
+                  title: untracked(pub.title) || target.title,
+                  directory: target.directory,
+                  updated: sentAt,
+                  metadata: { yuri: { titleRefresh: { activityUpdatedAt: sentAt } } },
+                },
+                ...prev,
+              ]);
+            }
+          }
+        }
+      }
       await durable.flush();
       if (!retained || fg()) { if (queuePrompt) void load(false, allChatDomains, lane).catch(f => { if (curr()) fail(f); }); else await load(false, allChatDomains, lane); }
       return true;
@@ -3001,7 +3094,7 @@ export function createChat(target: ChatTarget, dependencies: {
   return {
     ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
     compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
-    editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks,
+    editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, authorityRetired, rebuildOperationLane, goal, tasks,
     activityMaterialization, observeMessageCommits, observeSessionEvents, get messageScope() { priv.laneRevision(); return messageScope; },
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,

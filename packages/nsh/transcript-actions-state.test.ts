@@ -582,7 +582,7 @@ it('keeps post-commit prompt failures retryable with the optimistic send ID iden
 const sessionCard = async () => (await import('../ui/src/composer/session-mention-instruction')).buildSessionMentionInstruction([{ id: 'ses_other', title: 'Other chat', directory: '/other', messages: [] }])!;
 const referencedMessage = async () => ({ id: 'a-boundary', type: 'user', text: `ask @Other chat with [skill:review] and @build on @src/a b.ts\n${await sessionCard()}`, agents: [{ name: 'build' }], files: [{ source: { type: 'uri', uri: 'file:///repo/src/a%20b.ts' }, name: 'a b.ts', mime: 'text/plain' }] });
 /** The production history owner over the real chat/draft owner; its JSX stays unevaluated. */
-async function history(c: unknown, state: typeof import('./state')) {
+async function history(c: unknown, state: typeof import('./state'), onOpenChat: (target: unknown) => void = vi.fn()) {
   const filename = path.join(path.dirname(fileURLToPath(import.meta.url)), 'transcript-actions.tsx');
   const source = ts.createSourceFile(filename, readFileSync(filename, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const fn = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node) && node.name?.text === 'createNativeTranscriptHistory')!;
@@ -592,7 +592,7 @@ async function history(c: unknown, state: typeof import('./state')) {
     signal: nsh.signal, effect: nsh.effect, cleanup: nsh.cleanup, lifecycle: nsh.lifecycle, Storage: nsh.Storage, platform: { os: 'ios' }, t: (value: string) => value };
   const make = new Function(...Object.keys(ports), `${output}; return createNativeTranscriptHistory;`)(...Object.values(ports));
   const lane = { current: () => true, request: state.captureHostRequest(), generation: (c as { messageScope: { generation: number } }).messageScope.generation };
-  const owner = make({ chat: c, target, current: () => true, key: 'reference-history', storageKey: 'reference-history', onOpenChat: vi.fn(),
+  const owner = make({ chat: c, target, current: () => true, key: 'reference-history', storageKey: 'reference-history', onOpenChat,
     operation: () => lane });
   const raw = await referencedMessage(), original = handle;
   handle = (at, method, body) => {
@@ -659,4 +659,54 @@ it('failed-send Edit keeps both the failed and the later typed references', asyn
   c.setDraftText(''); c.insertReference({ kind: 'agent', value: 'later', label: 'later', scope: c.referenceScope });
   expect(await c.editPendingSend()).toBe(true);
   expect(c.references().map(r => [r.value, c.draft().slice(r.start, r.end)])).toEqual([['first', '@first'], ['later', '@later']]);
+});
+it('releases historyBusy when fork deactivates the warm source chat during onOpenChat so returning to send works', async () => {
+  staged = null; const { state, chat: c } = await chat();
+  const opened: unknown[] = [];
+  const f = await history(c, state, next => {
+    opened.push(next);
+    c.active.set(false);
+  });
+  const original = handle;
+  handle = (at, method, body) => {
+    if (at.includes('/fork?') && method === 'POST') return { data: { id: 'ses_forked', title: 'Forked', location: { directory: '/repo/forked' } } };
+    return original(at, method, body);
+  };
+
+  await f.actions().fork();
+  expect(opened).toEqual([{ kind: 'session', id: 'ses_forked', directory: '/repo/forked', title: 'Forked' }]);
+  expect(c.historyBusy()).toBe(false);
+
+  c.active.set(true);
+  await flush();
+  c.setDraftText('continue on source after row fork');
+  expect(await c.send()).toBe(true);
+  expect(requests().filter(input => input.path.includes('/prompt?'))).toHaveLength(1);
+
+  await f.owner.sessionActions.fork();
+  expect(c.historyBusy()).toBe(false);
+
+  c.active.set(true);
+  await flush();
+  c.setDraftText('continue on source after session fork');
+  expect(await c.send()).toBe(true);
+  expect(requests().filter(input => input.path.includes('/prompt?'))).toHaveLength(2);
+});
+it('releasing a disposed history lane clears only its own history token so reopening the session can send', async () => {
+  staged = null; const { state, chat: first } = await chat();
+  const sibling = state.createChat(target); await sibling.draftReady; await flush();
+  first.historyBusy.set(true);
+  expect(sibling.historyBusy()).toBe(true);
+
+  // Disposing a non-owning sibling must not unlock the first handle's active history lock.
+  sibling.dispose();
+  expect(first.historyBusy()).toBe(true);
+
+  // Disposing the owning chat must release its history token instead of poisoning the shared lane map.
+  first.dispose();
+  const reopened = state.createChat(target); await reopened.draftReady; await flush();
+  expect(reopened.historyBusy()).toBe(false);
+  reopened.setDraftText('send after reopen');
+  expect(await reopened.send()).toBe(true);
+  expect(requests().filter(input => input.path.includes('/prompt?'))).toHaveLength(1);
 });

@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, platform, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
-import { TextView, type MarkdownExtension, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
+import { TextView, type MarkdownExtension, type TextViewDocument, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
@@ -16,6 +16,13 @@ import { t } from './i18n';
 import { indexSpeechDocument, speechAnchor } from './speech-document';
 import type { SpeechPassage } from './speech-core';
 import type { createNativeSpeechFollow, NativeSpeech } from './speech';
+import type { TranscriptPartSearchHighlight } from './transcript-search';
+import {
+  highlightTextViewDocument,
+  resolveTranscriptFindHighlightColors,
+  splitPlainTextForSearch,
+  TRANSCRIPT_FIND_ANCHOR,
+} from './transcript-search-document';
 import {
   applyStreamFadeToDocument,
   createStreamFadeFrameDriver,
@@ -37,6 +44,17 @@ import {
 const mermaidExtension: MarkdownExtension = { name: 'yuri-mermaid', language: 'mermaid' };
 const mermaidExtensions = [mermaidExtension];
 const defaultMarkdownOptions: NonNullable<TextViewProps['options']> = { math: true };
+const searchMarkdownOptions: NonNullable<TextViewProps['options']> = { math: true, preserveLineBreaks: true, streaming: false };
+
+/** Parses Markdown using the exact options/extensions of `NativeMessageText` so search counts match highlights 1:1. */
+export function parseNativeMessageMarkdown(markdown: string): TextViewDocument | null {
+  if (!markdown || typeof TextView?.parse !== 'function') return null;
+  try {
+    return TextView.parse(markdown, searchMarkdownOptions, mermaidExtensions);
+  } catch {
+    return null;
+  }
+}
 const mergedOptionsCache = new WeakMap<object, NonNullable<TextViewProps['options']>>();
 const themeColors = () => {
   const s = colorScheme(), appearance = nativeAppearance.current(), wt = appearance?.webTheme?.[s];
@@ -86,8 +104,9 @@ function extractStyleMetric(style: unknown, key: 'fontSize' | 'lineHeight'): num
   return undefined;
 }
 
-export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; rawText?: string; textMetrics?: { fontSize?: number; lineHeight?: number }; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void }) {
+export function NativeMessageReference(props: { decoration: MessageReferenceDecoration; rawText?: string; textMetrics?: { fontSize?: number; lineHeight?: number }; toneColor?: string; onOpenSkill?: (name: string) => void; onOpenFile?: (path: string) => void; onOpenSession?: (sessionId: string, directory?: string) => void }) {
   const color = () => {
+    if (props.toneColor) return props.toneColor;
     const scheme = colorScheme(), appearance = nativeAppearance.current(), wt = appearance?.webTheme?.[scheme];
     let resolved = wt && wt.metadata?.variant === scheme ? wt : undefined;
     if (!resolved) {
@@ -126,7 +145,8 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
   };
   const interactive = () => Boolean(
     (props.decoration.skillName && props.onOpenSkill)
-    || (props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile),
+    || (props.decoration.kind === 'file' && props.decoration.path && props.onOpenFile)
+    || (props.decoration.kind === 'session' && props.decoration.sessionId && props.onOpenSession),
   );
   const labelStyle = () => {
     const base = nativeChatTextStyle('user');
@@ -146,6 +166,7 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
     onPress={interactive() ? () => {
       if (props.decoration.skillName) props.onOpenSkill?.(props.decoration.skillName);
       if (props.decoration.kind === 'file' && props.decoration.path) props.onOpenFile?.(props.decoration.path);
+      if (props.decoration.kind === 'session' && props.decoration.sessionId) props.onOpenSession?.(props.decoration.sessionId, props.decoration.sessionDirectory);
     } : undefined}>
     <If when={!!agentName()} else={<If when={!!iconName()}><Icon name={iconName()!} size={iconSize()} color={color()} /></If>}>
       <NativeAgentAvatar name={agentName()} size={iconSize()} radius={2.5} fallback={<Icon name="ai-agent" size={iconSize()} color={color()} />} />
@@ -173,14 +194,19 @@ function extractStyleColor(style: unknown): string | undefined {
 
 /** Keeps the cheap native Markdown path when there are no reference decorations or active stream fades. */
 export function NativeMessageText(props: TextViewProps & {
-  referenceContext?: MessageReferenceDetectContext; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void;
+  referenceContext?: MessageReferenceDetectContext; referenceToneColor?: string; onOpenSkill?: (name: string) => void; onOpenReferenceFile?: (path: string) => void; onOpenSession?: (sessionId: string, directory?: string) => void;
   current?: () => boolean; speech?: NativeSpeech; speechMessageID?: string; speechFollow?: ReturnType<typeof createNativeSpeechFollow>;
   onQuoteSelection?: (source: TextViewRef, text: string, event?: TextViewSelectionEvent) => void;
-  streamFade?: boolean; streamFadeKey?: string; streamFadeTone?: 'foreground' | 'muted';
+  streamFade?: boolean; streamFadeInitial?: boolean; streamFadeKey?: string; streamFadeTone?: 'foreground' | 'muted';
+  searchHighlight?: TranscriptPartSearchHighlight;
 }) {
   let selectionView: TextViewRef | undefined;
-  cleanup(() => { if (selectionView) props.onQuoteSelection?.(selectionView, ''); });
-  const options = computed<NonNullable<TextViewProps['options']>>(previous => {
+  let lastSearchParsed: { source: string; options: unknown; extensions: unknown; doc: TextViewDocument } | undefined;
+  cleanup(() => {
+    lastSearchParsed = undefined;
+    if (selectionView) props.onQuoteSelection?.(selectionView, '');
+  });
+  const options = computed((previous: NonNullable<TextViewProps['options']> | undefined): NonNullable<TextViewProps['options']> => {
     const incoming = props.options;
     if (!incoming) return defaultMarkdownOptions;
     const cached = mergedOptionsCache.get(incoming);
@@ -207,13 +233,51 @@ export function NativeMessageText(props: TextViewProps & {
     return buildMessageReferenceParts(source, props.referenceContext)
       ? decorateNativeMessageDocument(TextView.parse(source, options(), extensions()), props.referenceContext) : undefined;
   });
+  const searchHighlighted = computed(() => {
+    const sh = props.searchHighlight;
+    if (!sh || !sh.query.trim()) {
+      lastSearchParsed = undefined;
+      return undefined;
+    }
+    let baseDoc = props.document ?? referenceDocument();
+    if (!baseDoc) {
+      const source = props.markdown ?? '';
+      if (!source || typeof TextView?.parse !== 'function') return undefined;
+      const opts = options();
+      const exts = extensions();
+      if (lastSearchParsed && lastSearchParsed.source === source && lastSearchParsed.options === opts && lastSearchParsed.extensions === exts) {
+        baseDoc = lastSearchParsed.doc;
+      } else {
+        baseDoc = TextView.parse(source, opts, exts);
+        lastSearchParsed = { source, options: opts, extensions: exts, doc: baseDoc };
+      }
+    }
+    const result = highlightTextViewDocument(baseDoc, sh.query, {
+      activeOccurrence: sh.activeOccurrence,
+      colors: resolveTranscriptFindHighlightColors(colorScheme() === 'dark'),
+      anchorName: TRANSCRIPT_FIND_ANCHOR,
+    });
+    return result.matchCount > 0 ? result : undefined;
+  });
+  const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
+  const hasInlineViewRisk = computed(() => {
+    if (platform?.os !== 'macos') return false;
+    if (referenceDocument() || props.document || props.renderCustom || tracking() || searchHighlighted()?.hasActiveAnchor) return true;
+    const source = props.markdown ?? '';
+    if (!source) return false;
+    const opts = options();
+    if (opts.math !== false && (source.includes('$') || source.includes('\\('))) return true;
+    if (source.includes('![')) return true;
+    if (opts.html !== false && /<img\b/i.test(source)) return true;
+    return false;
+  });
   let prevStyles: { linkColor: string; primaryColor: string; incoming: TextViewProps['styles']; inlineViews: boolean; result: TextViewProps['styles'] } | undefined;
   const styles = computed(() => {
     const { markdown, primary } = themeColors();
     const linkColor = markdown?.link || primary.base;
     const primaryColor = primary.base;
     const incoming = props.styles;
-    const inlineViews = platform?.os === 'macos' && !!referenceDocument();
+    const inlineViews = hasInlineViewRisk();
     if (prevStyles && prevStyles.linkColor === linkColor && prevStyles.primaryColor === primaryColor && prevStyles.incoming === incoming && prevStyles.inlineViews === inlineViews) {
       return prevStyles.result;
     }
@@ -224,7 +288,6 @@ export function NativeMessageText(props: TextViewProps & {
     prevStyles = { linkColor, primaryColor, incoming, inlineViews, result };
     return result;
   });
-  const tracking = computed(() => props.speechMessageID !== undefined && props.speech?.target() === props.speechMessageID);
   const indexed = computed(() => tracking() && props.markdown
     ? indexSpeechDocument(referenceDocument() ?? TextView.parse(props.markdown, options(), extensions()), props.markdown) : undefined);
   const passage = () => tracking() ? props.speech?.passage() : null;
@@ -246,6 +309,7 @@ export function NativeMessageText(props: TextViewProps & {
     !props.document
       && !referenceDocument()
       && !marked()
+      && !searchHighlighted()
       && isStreamFadeEnvironmentLive(props.current),
   );
   const streamFadeMode = computed<StreamFadeSyncMode>(() => {
@@ -312,7 +376,7 @@ export function NativeMessageText(props: TextViewProps & {
       fadeTracker.sync(doc?.plainText ?? '', false, now, key);
       return null;
     }
-    const active = fadeTracker.sync(doc.plainText, mode, now, key);
+    const active = fadeTracker.sync(doc.plainText, mode, now, key, props.streamFadeInitial === true);
     return active ? { doc, now, tick: untracked(fadeDriver.frame) } : null;
   });
   const fadedDocument = computed(() => {
@@ -361,14 +425,15 @@ export function NativeMessageText(props: TextViewProps & {
     const lineHeight = extractStyleMetric(resolvedStyles?.paragraph, 'lineHeight') ?? extractStyleMetric(resolvedStyles?.root, 'lineHeight') ?? extractStyleMetric(props.style, 'lineHeight');
     return fontSize !== undefined || lineHeight !== undefined ? { fontSize, lineHeight } : undefined;
   };
-  const document = computed(() => referenceDocument() ?? fadedDocument());
+  const document = computed(() => searchHighlighted()?.document ?? referenceDocument() ?? fadedDocument());
   return <TextView {...props} options={options()} styles={styles()} extensions={extensions()}
     ref={props.onQuoteSelection ? view => { selectionView = view; } : props.ref}
     onSelectionChange={props.onQuoteSelection ? event => { if (selectionView) props.onQuoteSelection?.(selectionView, event.text, event); } : props.onSelectionChange}
     classes={marked() ? { ...props.classes, highlight: `${props.classes?.highlight ?? ''} bg-voice-active-fill/35` } : props.classes}
     markdown={marked() || document() ? undefined : props.markdown} document={marked() ?? document() ?? props.document}
     renderCustom={node => node.name === speechAnchor ? <SpeechAnchor passage={passage()} follow={props.speechFollow} />
-      : node.name === nativeReferenceNode ? <NativeMessageReference decoration={node.data as MessageReferenceDecoration} rawText={node.text} textMetrics={referenceTextMetrics()} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} />
+      : node.name === TRANSCRIPT_FIND_ANCHOR ? <TranscriptFindAnchor anchorKey={props.searchHighlight?.anchorKey} onAnchor={props.searchHighlight?.onAnchor} />
+      : node.name === nativeReferenceNode ? <NativeMessageReference decoration={node.data as MessageReferenceDecoration} rawText={node.text} textMetrics={referenceTextMetrics()} toneColor={props.referenceToneColor} onOpenSkill={props.onOpenSkill} onOpenFile={props.onOpenReferenceFile} onOpenSession={props.onOpenSession} />
       : node.name === mermaidExtension.name ? <NativeMessageMermaid source={node.text ?? ''} meta={node.attributes?.meta} current={props.current} styles={props.styles} />
       : props.renderCustom?.(node)} />;
 }
@@ -385,11 +450,64 @@ export function nativeQuoteBorderColor(): string {
 
 export function NativeConversationMessageText(props: Parameters<typeof NativeMessageText>[0]) {
   const quoted = computed(() => splitQuotedConversationMessage(props.markdown ?? ''));
+  const quoteSearch = computed(() => {
+    const value = quoted();
+    const sh = props.searchHighlight;
+    if (!value || !sh || !sh.query.trim()) return null;
+    const dark = colorScheme() === 'dark';
+    const colors = resolveTranscriptFindHighlightColors(dark);
+    const activeInk = dark ? '#1f1e1c' : '#f4f3f0';
+    let offset = 0;
+    const perQuote = value.quotes.map(quote => {
+      const localActive = sh.activeOccurrence !== null ? sh.activeOccurrence - offset : null;
+      const split = splitPlainTextForSearch(quote, sh.query, localActive);
+      offset += split.matchCount;
+      return split;
+    });
+    const bodyActive = sh.activeOccurrence !== null && sh.activeOccurrence >= offset
+      ? sh.activeOccurrence - offset
+      : null;
+    return {
+      colors,
+      activeInk,
+      perQuote,
+      bodyHighlight: {
+        ...sh,
+        activeOccurrence: bodyActive,
+      } satisfies TranscriptPartSearchHighlight,
+    };
+  });
   return <If when={quoted()} else={<NativeMessageText {...props} />}>{value => <View onLayout={props.onLayout}>
     <View testID="conversation-quotes" class={value().body.trim() ? 'mb-2 gap-1' : 'gap-1'} accessibilityLabel={t('chat.message.conversationQuotesLabel')}>
-      <Each of={value().quotes}>{(quote, index) => <View testID={`conversation-quote-${index()}`} class="border-l-2 border-border pl-3" style={{ borderLeftColor: nativeQuoteBorderColor() }}><Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text></View>}</Each>
+      <Each of={value().quotes}>{(quote, index) => {
+        const split = () => quoteSearch()?.perQuote[index()] ?? null;
+        return <View testID={`conversation-quote-${index()}`} class="border-l-2 border-border pl-3" style={{ borderLeftColor: nativeQuoteBorderColor() }}>
+          <If when={split()?.segments} else={<Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>{quote()}</Text>}>
+            {segments => (
+              <Text class="text-muted-foreground" style={nativeChatTextStyle('meta')}>
+                <Each of={segments()}>{seg => (
+                  <>
+                    <If when={seg().anchor}>
+                      <TranscriptFindAnchor anchorKey={props.searchHighlight?.anchorKey} onAnchor={props.searchHighlight?.onAnchor} />
+                    </If>
+                    <Text
+                      style={seg().matched ? {
+                        backgroundColor: seg().active ? quoteSearch()!.colors.active : quoteSearch()!.colors.match,
+                        color: seg().active ? quoteSearch()!.activeInk : '#1f1e1c',
+                        ...(seg().active ? { textDecorationLine: 'underline' as const } : {}),
+                      } : undefined}
+                    >
+                      {seg().text}
+                    </Text>
+                  </>
+                )}</Each>
+              </Text>
+            )}
+          </If>
+        </View>;
+      }}</Each>
     </View>
-    <If when={!!value().body.trim()}><NativeMessageText {...props} markdown={value().body} onLayout={undefined} /></If>
+    <If when={!!value().body.trim()}><NativeMessageText {...props} markdown={value().body} searchHighlight={quoteSearch()?.bodyHighlight ?? props.searchHighlight} onLayout={undefined} /></If>
   </View>}</If>;
 }
 
@@ -398,4 +516,28 @@ function SpeechAnchor(props: { passage?: SpeechPassage | null; follow?: ReturnTy
   const register = () => { const value = props.passage; if (view && value) props.follow?.anchor(view, value); };
   effect(register);
   return <View accessible={false} style={{ width: 0, height: 0, pointerEvents: 'none' }} ref={value => { view = value; register(); }} />;
+}
+
+export function TranscriptFindAnchor(props: { anchorKey?: string; onAnchor?: (view: ViewRef | null, key: string) => void }) {
+  let view: ViewRef | null = null;
+  let registeredKey: string | undefined;
+  const sync = () => {
+    const key = props.anchorKey;
+    if (registeredKey && registeredKey !== key) {
+      props.onAnchor?.(null, registeredKey);
+      registeredKey = undefined;
+    }
+    if (view && key) {
+      registeredKey = key;
+      props.onAnchor?.(view, key);
+    }
+  };
+  effect(sync);
+  cleanup(() => {
+    if (registeredKey) {
+      props.onAnchor?.(null, registeredKey);
+      registeredKey = undefined;
+    }
+  });
+  return <View accessible={false} style={{ width: 0, height: 0, pointerEvents: 'none' }} ref={value => { view = value; sync(); }} />;
 }

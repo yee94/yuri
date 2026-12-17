@@ -65,11 +65,37 @@ function deferredToolPart(part: Row): Row {
   const { output, content, ...rest } = state;
   return (JSON.stringify(output) ?? '').length + (JSON.stringify(content) ?? '').length < largeToolOutput ? part : { ...part, slim: true, state: rest };
 }
+const durableSnapshotFilesLimit = 50;
+function slimSnapshotRecord(value: unknown): Row | undefined {
+  if (!isRec(value) || !Array.isArray(value.files) || value.files.length <= durableSnapshotFilesLimit) return undefined;
+  const fileCount = typeof value.fileCount === 'number' && Number.isFinite(value.fileCount) && value.fileCount > value.files.length ? value.fileCount : value.files.length;
+  return { ...value, files: value.files.slice(0, durableSnapshotFilesLimit), fileCount, filesTruncated: true };
+}
 function durableMessage(message: Message): Message {
-  if (message.role !== 'assistant' || !(Number(message.time?.completed) > 0) || !message.content?.some(p => deferredToolPart(p) !== p)) return message;
-  const deferred = new Map<Row, Row>(), parts = <T,>(items: T): T => Array.isArray(items) ? items.map(item => item && typeof item === 'object' ? (deferred.get(item as Row) ?? deferred.set(item as Row, deferredToolPart(item as Row)).get(item as Row)!) : item) as T : items;
-  const raw = isRec(message.contextRaw) ? message.contextRaw : undefined, content = parts(message.content);
-  return { ...message, content, tools: parts(message.tools), files: parts(message.files), contextContent: message.contextContent === message.content ? content : parts(message.contextContent), ...(raw ? { contextRaw: { ...raw, ...(Array.isArray(raw.parts) ? { parts: parts(raw.parts) } : {}), ...(Array.isArray(raw.content) ? { content: parts(raw.content) } : {}) } } : {}) };
+  const slimProjSnap = slimSnapshotRecord(message.projectionInfo?.snapshot);
+  const raw = isRec(message.contextRaw) ? message.contextRaw : undefined;
+  const slimRawSnap = slimSnapshotRecord(raw?.snapshot);
+  const slimRawInfoSnap = isRec(raw?.info) ? slimSnapshotRecord(raw.info.snapshot) : undefined;
+  const deferTools = message.role === 'assistant' && Number(message.time?.completed) > 0 && Boolean(message.content?.some(p => deferredToolPart(p) !== p));
+  if (!deferTools && !slimProjSnap && !slimRawSnap && !slimRawInfoSnap) return message;
+  const deferred = new Map<Row, Row>(), parts = <T,>(items: T): T => deferTools && Array.isArray(items) ? items.map(item => item && typeof item === 'object' ? (deferred.get(item as Row) ?? deferred.set(item as Row, deferredToolPart(item as Row)).get(item as Row)!) : item) as T : items;
+  const content = parts(message.content);
+  const nextRaw = raw ? {
+    ...raw,
+    ...(deferTools && Array.isArray(raw.parts) ? { parts: parts(raw.parts) } : {}),
+    ...(deferTools && Array.isArray(raw.content) ? { content: parts(raw.content) } : {}),
+    ...(slimRawSnap ? { snapshot: slimRawSnap } : {}),
+    ...(slimRawInfoSnap && isRec(raw.info) ? { info: { ...raw.info, snapshot: slimRawInfoSnap } } : {}),
+  } : undefined;
+  return {
+    ...message,
+    content,
+    tools: parts(message.tools),
+    files: parts(message.files),
+    contextContent: message.contextContent === message.content ? content : parts(message.contextContent),
+    ...(slimProjSnap && message.projectionInfo ? { projectionInfo: { ...message.projectionInfo, snapshot: slimProjSnap } } : {}),
+    ...(nextRaw ? { contextRaw: nextRaw } : {}),
+  };
 }
 
 /** The record form writes contextContent that is the content array itself once. */
@@ -77,7 +103,30 @@ const recordRow = (m: Message): Message => m.contextContent && m.contextContent 
 // Unchanged rows keep their identity, so each row is measured and slimmed once instead of serializing the window per commit.
 const memoryRowSizes = new WeakMap<Message, number>(), durableRows = new WeakMap<Message, Message>(), durableRowSizes = new WeakMap<Message, number>();
 /** Approximate heap bytes. `tools`, `content`, `contextContent` and `contextRaw.parts` share part objects, so each object counts once. */
-const heapSize = (value: unknown, seen: Set<object>): number => typeof value === 'string' ? value.length * 2 + 16 : !value || typeof value !== 'object' || seen.has(value) ? 8 : (seen.add(value), Array.isArray(value) ? value.reduce((s, item) => s + heapSize(item, seen), 32) : Object.entries(value).reduce((s, [k, item]) => s + k.length * 2 + 8 + heapSize(item, seen), 32));
+const heapSize = (value: unknown, seen: Set<object>): number => {
+  if (typeof value === 'string') return value.length * 2 + 16;
+  if (!value || typeof value !== 'object' || seen.has(value)) return 8;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    if (value.length > 256 && typeof value[0] === 'string') {
+      let sample = 0;
+      const step = Math.max(1, Math.floor(value.length / 64));
+      let count = 0;
+      for (let i = 0; i < value.length; i += step) {
+        const item = value[i];
+        sample += typeof item === 'string' ? item.length * 2 + 16 : 64;
+        count++;
+      }
+      return 32 + Math.round((sample / Math.max(1, count)) * value.length);
+    }
+    let total = 32;
+    for (let i = 0; i < value.length; i++) total += heapSize(value[i], seen);
+    return total;
+  }
+  let total = 32;
+  for (const [k, item] of Object.entries(value)) total += k.length * 2 + 8 + heapSize(item, seen);
+  return total;
+};
 const memoryRowSize = (m: Message) => memo(memoryRowSizes, m, row => heapSize(row, new Set())), durableRow = (m: Message) => memo(durableRows, m, durableMessage);
 /** UTF-8 bytes a durable row adds to its record, including its originalContentIDs entry. */
 const durableRowSize = (m: Message) => memo(durableRowSizes, m, row => utf8Bytes(JSON.stringify(recordRow(row)) ?? '') + 1 + (row.contextContent && row.contextContent === row.content ? utf8Bytes(JSON.stringify(row.id)) + 1 : 0));

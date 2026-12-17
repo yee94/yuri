@@ -69,6 +69,40 @@ const ActionIcon = (props: { testID: string; icon: 'arrow-go-back' | 'edit' | 'g
 const CopyAction = (props: { id: string; copied: () => boolean; disabled?: boolean; onPress: () => void }) =>
   <ActionIcon testID={`history-copy-${props.id}`} icon={props.copied() ? 'check' : 'file-copy'} label={t(props.copied() ? 'chat.messageBody.shellCommand.copied' : 'chat.messageBody.actions.copyMessage')} disabled={props.disabled} onPress={props.onPress} />;
 
+function copyableUserFiles(files: readonly import('./model').Row[]): Attachment[] {
+  const result: Attachment[] = [];
+  for (const file of files) {
+    if (file.slim === true) continue;
+    const mime = typeof file.mime === 'string' && file.mime.trim() ? file.mime.trim() : 'application/octet-stream';
+    const src = record(file.source);
+    const uri = (typeof file.uri === 'string' && file.uri.trim())
+      || (src.type === 'uri' && typeof src.uri === 'string' && src.uri.trim())
+      || (typeof file.url === 'string' && file.url.trim())
+      || (typeof file.data === 'string' && file.data ? `data:${mime};base64,${file.data}` : '');
+    const name = (typeof file.name === 'string' && file.name.trim()) || (typeof file.filename === 'string' && file.filename.trim()) || '';
+    if (!uri || !name) continue;
+    result.push({ uri, name, mime });
+  }
+  return result;
+}
+
+function stashUserMessageForCopy(
+  copiedText: string,
+  msg: Message,
+  directory: string,
+  sessions?: readonly { id: string; title?: string }[],
+): void {
+  try {
+    const restored = restoreNativeComposer({
+      ...composerSourceFromMessage(record(msg.contextRaw), msg),
+      files: copyableUserFiles(msg.files),
+      directory,
+      sessions,
+    });
+    stashCopiedMessageForComposer(copiedText, restored);
+  } catch { /* Plain text copy still succeeds if an attachment is non-restorable. */ }
+}
+
 /** Session user footer while a new session is still being created: server actions stay disabled, while local copy works once landed. */
 export function NativeProvisionalUserActions(props: { message: () => Message; concealed?: boolean }) {
   const copied = signal(false), alive = createActive(() => true, false);
@@ -78,7 +112,7 @@ export function NativeProvisionalUserActions(props: { message: () => Message; co
     <ActionIcon testID={`history-revert-${props.message().id}`} icon="arrow-go-back" label={t('chat.messageBody.actions.revert')} disabled onPress={() => {}} />
     <ActionIcon testID={`history-edit-${props.message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled onPress={() => {}} />
     <ActionIcon testID={`history-fork-${props.message().id}`} icon="git-branch" label={t('chat.messageBody.actions.fork')} disabled onPress={() => {}} />
-    <If when={!!(props.message().text || props.message().error)}><CopyAction id={props.message().id} copied={copied} disabled={!!props.concealed} onPress={() => { const content = props.message().text || props.message().error; if (content) void Clipboard.writeText(content).then(() => { if (alive()) copied.set(true); }, () => {}); }} /></If>
+    <If when={!!(props.message().text || props.message().error)}><CopyAction id={props.message().id} copied={copied} disabled={!!props.concealed} onPress={() => { const msg = props.message(); const content = nativeUserCopyText(msg) || msg.text || msg.error; if (content) { stashUserMessageForCopy(content, msg, ''); void Clipboard.writeText(content).then(() => { if (alive()) copied.set(true); }, () => {}); } }} /></If>
   </View></View>;
 }
 
@@ -88,7 +122,7 @@ export function NativeFailedUserActions(props: { message: () => Message; editDis
   return <View class="gap-2"><View testID={`history-actions-${props.message().id}-failed`} class="flex-row items-center justify-end gap-2">
     <If when={!!props.message().time?.created}><NativeUserTimestamp created={props.message().time!.created!} /></If>
     <ActionIcon testID={`history-edit-${props.message().id}`} icon="edit" label={t('chat.messageBody.actions.edit')} disabled={props.editDisabled} onPress={props.onEdit} />
-    <If when={!!props.message().text}><CopyAction id={props.message().id} copied={copied} onPress={() => { void Clipboard.writeText(nativeUserCopyText(props.message())).then(() => copied.set(true), () => {}); }} /></If>
+    <If when={!!props.message().text}><CopyAction id={props.message().id} copied={copied} onPress={() => { const msg = props.message(); const content = nativeUserCopyText(msg); if (content) { stashUserMessageForCopy(content, msg, ''); void Clipboard.writeText(content).then(() => copied.set(true), () => {}); } }} /></If>
   </View></View>;
 }
 
@@ -356,7 +390,7 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
   function props(message: () => Message | undefined) {
     const lane = capture(), { current, request } = lane, scope = { key: `${input.key}:${lane.generation}`, current, busy: () => chat.busy() || chat.sending(), message };
     let acquired = false;
-    const release = () => { if (!acquired) return; acquired = false; if (!chat.messageScope || chat.messageScope.generation === lane.generation) chat.historyBusy?.set(false); if (releaseHistory === release) releaseHistory = undefined; };
+    const release = () => { if (!acquired) return; acquired = false; const ownsLock = releaseHistory === release; if (ownsLock) releaseHistory = undefined; if (ownsLock && (!chat.messageScope || chat.messageScope.generation === lane.generation)) chat.historyBusy?.set(false); };
     const applyDraft = async (draft: NativeEditDraft, strict: boolean) => {
       if ((!strict && chat.draftStatus() !== 'ready') || chat.sending() || chat.pendingSend() || chat.queueEdit()) { if (strict) throw new Error('消息正在发送或有待恢复操作，未覆盖草稿'); return; }
       const previous = historyDraftSnapshot(chat), references = (draft.references ?? []).map(r => ({ ...r, scope: { ...chat.referenceScope } }));
@@ -376,13 +410,13 @@ export function createNativeTranscriptHistory(input: { chat: HistoryChat; target
       canEditDraft: () => chat.draftStatus() === 'ready' && !chat.pendingSend() && !chat.queueEdit(), onEditDraft: (d: NativeEditDraft) => applyDraft(d, true), onRevertDraft: (d: NativeEditDraft) => applyDraft(d, false),
       onOpenChat: (t: ChatTarget) => { if (current()) input.onOpenChat(t); }, onForkStage: (s: 'preparing' | 'copying' | 'opening' | null) => { if (s === null || current()) input.onForkStage?.(s); },
       onRevert: (v: NativeRevert | null) => { if (current()) { if (v) stagedEdit.set(null); revert.set(v); } }, onChanged: async () => { if (!current()) return; await refresh(lane); if (current()) await chat.load(); },
-      onPending: (v: boolean) => { if (!v) { if (current()) release(); return; } if (!current()) throw new Error('history_operation_stale'); chat.historyBusy?.set(true); acquired = true; releaseHistory = release; },
+      onPending: (v: boolean) => { if (!v) { release(); return; } if (!current()) throw new Error('history_operation_stale'); chat.historyBusy?.set(true); acquired = true; releaseHistory = release; },
       onUncertain: () => { if (current()) uncertain.set(true); }, onError: (f: unknown, kind: HistoryNoticeAction = 'history') => { if (current()) reportFailure(f, kind); },
     };
   }
   const revertedItems = () => { const marker = revert()?.messageID, rows = marker ? chat.messages() : [], start = marker ? rows.findIndex(m => m.id === marker) : -1; return start < 0 ? [] : rows.slice(start).filter(m => m.role === 'user' && (!m.projectionInfo?.nativeType || m.projectionInfo.nativeType === 'user')).map(m => ({ id: m.id, message: m, text: nativeUserCopyText(m) || t('chat.revertPopover.noTextContent') })); };
   const revertFileSummary = () => (revert()?.files ?? []).map(f => String(f.file || f.path || '')).filter(Boolean).join(', ');
-  const runBarAction = async (kind: 'redo' | 'fork', work: () => Promise<void>) => { const { current } = capture(); if (!current() || pending()) return; pending.set(true); try { await work(); } catch (f) { if (current()) reportFailure(f, kind); } finally { if (current()) pending.set(false); } };
+  const runBarAction = async (kind: 'redo' | 'fork', work: () => Promise<void>) => { const { current } = capture(), started = revision; if (!current() || pending()) return; pending.set(true); try { await work(); } catch (f) { if (current()) reportFailure(f, kind); } finally { if (alive && started === revision) pending.set(false); } };
   const tailActions = () => createTranscriptActions(props(() => undefined as unknown as Message));
   const Indicator = () => <>
     <If when={!committingEdit() && (!!revert() || uncertain())}><NativeRevertIndicator revert={revert} items={revertedItems} fileSummary={revertFileSummary} busy={() => pending() || chat.busy() || chat.sending()} collapsed={dockCollapsed} onToggleCollapsed={() => dockCollapsed.set(!dockCollapsed())} onRedo={() => { void runBarAction('redo', () => tailActions().redo()); }} onFork={item => { void runBarAction('fork', () => createTranscriptActions(props(() => item.message)).fork()); }} onRestore={messageID => { const items = revertedItems(), next = items[items.findIndex(i => i.id === messageID) + 1]; void runBarAction('redo', () => next ? tailActions().revertTo(next.id, true) : tailActions().redo()); }} /></If>

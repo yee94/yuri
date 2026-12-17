@@ -7,20 +7,45 @@ import { fileURLToPath } from 'node:url';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'portable.json'), 'utf8'));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'lib/package.json'), 'utf8'));
-if (manifest.format !== 1 || manifest.version !== pkg.version
+if (manifest.format !== 1 || manifest.runtime !== 'bun' || manifest.version !== pkg.version
   || manifest.platform !== process.platform || manifest.arch !== process.arch
-  || manifest.nodeVersion !== process.versions.node || manifest.nodeAbi !== process.versions.modules
+  || !process.versions.bun || manifest.bunVersion !== process.versions.bun
   || (process.argv[2] && manifest.version !== process.argv[2])) {
-  throw new Error('Portable package version, platform or Node ABI mismatch');
+  throw new Error('Portable package version, platform or Bun runtime mismatch');
 }
 if (process.platform === 'linux') {
-  const [major, minor] = String(process.report.getReport().header.glibcVersionRuntime || '').split('.').map(Number);
+  const libc = spawnSync('getconf', ['GNU_LIBC_VERSION'], { encoding: 'utf8' });
+  const match = /^glibc\s+(\d+)\.(\d+)/i.exec((libc.stdout || '').trim());
+  const major = match ? Number(match[1]) : 0;
+  const minor = match ? Number(match[2]) : 0;
   if (!(major > 2 || (major === 2 && minor >= 36))) throw new Error('This portable package requires glibc 2.36+; musl/Alpine is not supported');
 }
-const { DatabaseSync } = await import('node:sqlite');
-const db = new DatabaseSync(':memory:');
-if (db.prepare('SELECT 1 AS ok').get().ok !== 1) throw new Error('SQLite probe failed');
+const { Database } = await import('bun:sqlite');
+const db = new Database(':memory:');
+if (db.query('SELECT 1 AS ok').get().ok !== 1) throw new Error('SQLite probe failed');
 db.close();
+if (typeof globalThis.Bun?.spawn !== 'function' || typeof globalThis.Bun?.Terminal !== 'function') {
+  throw new Error('Bun native PTY support is missing');
+}
+{
+  let ptyOutput = '';
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const proc = globalThis.Bun.spawn(['/bin/sh', '-c', 'echo YURI_PORTABLE_PTY_OK'], {
+    terminal: {
+      cols: 80,
+      rows: 24,
+      name: 'xterm-256color',
+      data(_term, bytes) {
+        ptyOutput += decoder.decode(bytes, { stream: true });
+      },
+    },
+  });
+  const code = await proc.exited;
+  ptyOutput += decoder.decode();
+  if (code !== 0 || !ptyOutput.includes('YURI_PORTABLE_PTY_OK')) {
+    throw new Error(`PTY probe failed (code=${code})`);
+  }
+}
 const isolated = fs.mkdtempSync(path.join(os.tmpdir(), 'yuri-portable-preflight-'));
 try {
   const env = { ...process.env, HOME: isolated, YURI_DATA_DIR: path.join(isolated, 'yuri') };
@@ -39,4 +64,4 @@ try {
 for (const file of ['lib/dist-gateway/index.mjs', 'lib/dist-gateway/bridge-plugin.bundle.js']) {
   if (!fs.existsSync(path.join(root, file))) throw new Error(`Missing portable asset: ${file}`);
 }
-console.log(`Verified Yuri ${manifest.version}, Node ${manifest.nodeVersion}, ${manifest.platform}-${manifest.arch}`);
+console.log(`Verified Yuri ${manifest.version}, Bun ${manifest.bunVersion}, ${manifest.platform}-${manifest.arch}`);

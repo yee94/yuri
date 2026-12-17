@@ -37,6 +37,7 @@ const COALESCEABLE_READ_PREFIXES = [
   '/api/config/settings',
   '/api/git/status',
   '/api/yuri/assistants/snapshot',
+  '/api/hosts',
 ];
 const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
 

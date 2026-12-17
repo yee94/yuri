@@ -31,12 +31,14 @@ import {
 import { projectsFrom, record, unwrap, type Connection, type Session } from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { nativeAppearance } from './appearance';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
 import { createDesktopAppearance } from './desktop-appearance';
 import { setWindowColorReader } from './appearance-colors';
 import { assistantChatTarget } from './assistants';
 import { orderedAssistants } from './assistants-core';
 import { deepLinkSettingsPage, findDeepLinkSession, nativePairingLink, parseNativeDeepLink, resolveDeepLinkTarget } from './deep-links';
 import { Icon } from './Icon';
+import { NativeDesktopTtsMediaPlayer } from './tts-media-player';
 import { language, setWindowLanguageReader, t } from './i18n';
 import {
   createActive,
@@ -52,6 +54,7 @@ import {
   app,
   captureHostOperation,
   disconnectConnection,
+  epoch,
   loadConnections,
   refresh,
   rootErrorActions,
@@ -64,6 +67,8 @@ import {
   EMPTY_DESKTOP_RETAINED_CHAT_POOL,
   desktopChatMountKey,
   desktopChatSessionKey,
+  desktopHostTransportScopeKey,
+  pruneDesktopRetainedChatsForHostScope,
   reconcileDesktopRetainedChats,
   type DesktopRetainedChatEntry,
   type DesktopRetainedChatPoolState,
@@ -281,6 +286,25 @@ const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
   desktopOpenNewSession();
 });
 
+const openFindInConversationFromMenu = () => {
+  const focusedId =
+    (isDesktopAvailable ? focusedWindow()?.id : null) ??
+    getFocusedDesktopWindowId() ??
+    'main';
+  if (miniChatOwnerWindowId(focusedId)) {
+    emitDesktopShortcutCommand('find-in-conversation', focusedId);
+    return;
+  }
+  runInFocusedDesktopWindow(() => {
+    const winState = useDesktopWindowState();
+    if (!app.connection() || desktopHasOpenModal() || isDesktopTerminalFocused(winState.windowId)) return;
+    const tab = desktopState.activeMainTab();
+    if ((tab === 'chat' && desktopState.activeChat()) || tab === 'assistant') {
+      emitDesktopShortcutCommand('find-in-conversation', winState.windowId);
+    }
+  });
+};
+
 const openNewMiniChatFromMenu = () => runInFocusedDesktopWindow(() => {
   if (!app.connection() || desktopHasOpenModal()) return;
   const winState = useDesktopWindowState();
@@ -375,6 +399,12 @@ function buildDesktopMenus(
         { role: 'copy' },
         { role: 'paste' },
         { role: 'selectAll' },
+        { type: 'separator' },
+        {
+          label: t('chat.find.label'),
+          shortcut: menuShortcutFor('find_in_conversation'),
+          onSelect: openFindInConversationFromMenu,
+        },
       ],
     },
     {
@@ -611,6 +641,7 @@ function YuriDesktopShell(props: {
   const {
     desktopClearNavPreviewChat,
     desktopCloseActiveContextPanelTab,
+    desktopClearSidebarEnterRename,
     desktopCurrentDirectory,
     desktopDismissToast,
     desktopHasOpenModal,
@@ -647,11 +678,14 @@ function YuriDesktopShell(props: {
     const chat = desktopState.activeChat();
     return chat ? desktopChatSessionKey(chat) : '';
   });
+  const hostTransportScope = computed(() =>
+    desktopHostTransportScopeKey(app.connection(), app.runtimeScope(), epoch()),
+  );
   const activeChatMountKey = computed(() => {
     const chat = desktopState.activeChat();
     if (!chat) return '';
     const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
-    return desktopChatMountKey(chat, rev);
+    return desktopChatMountKey(chat, rev, hostTransportScope());
   });
 
   // Bounded warm LRU pool of recently visited DesktopChat views (max 3 per window).
@@ -662,8 +696,9 @@ function YuriDesktopShell(props: {
       const chat = desktopState.activeChat();
       if (!chat) return EMPTY_DESKTOP_RETAINED_CHAT_POOL;
       const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
+      const hostScope = hostTransportScope();
       return reconcileDesktopRetainedChats(EMPTY_DESKTOP_RETAINED_CHAT_POOL, {
-        mountKey: desktopChatMountKey(chat, rev),
+        mountKey: desktopChatMountKey(chat, rev, hostScope),
         sessionKey: desktopChatSessionKey(chat),
         target: chat,
       });
@@ -701,10 +736,11 @@ function YuriDesktopShell(props: {
 
   effect(() => {
     const chat = desktopState.activeChat();
+    const hostScope = hostTransportScope();
     const rev = chat ? (desktopState.sessionSyncRevision()[chat.id] ?? 0) : 0;
     const nextEntry: DesktopRetainedChatEntry | null = chat
       ? {
-          mountKey: desktopChatMountKey(chat, rev),
+          mountKey: desktopChatMountKey(chat, rev, hostScope),
           sessionKey: desktopChatSessionKey(chat),
           target: chat,
         }
@@ -718,8 +754,9 @@ function YuriDesktopShell(props: {
         }
       }
       const prevPool = retainedChats();
+      const prunedPool = pruneDesktopRetainedChatsForHostScope(prevPool, hostScope);
       const nextPool = reconcileDesktopRetainedChats(
-        prevPool,
+        prunedPool,
         nextEntry,
         DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
       );
@@ -1365,7 +1402,10 @@ function YuriDesktopShell(props: {
         unbinds.push(
           safeBindDesktopKeymap(
             shortcutComboToNshKeystroke(combo),
-            handler,
+            () => {
+              desktopClearSidebarEnterRename();
+              handler();
+            },
             boundOptions,
           ),
         );
@@ -1414,6 +1454,17 @@ function YuriDesktopShell(props: {
       else desktopOpenSettings();
     });
     bindConnected('toggle_sidebar', () => desktopToggleSidebar());
+    bindConnected(
+      'find_in_conversation',
+      () => {
+        if (isDesktopTerminalFocused(props.windowId)) return;
+        const tab = desktopState.activeMainTab();
+        if ((tab === 'chat' && desktopState.activeChat()) || tab === 'assistant') {
+          emitDesktopShortcutCommand('find-in-conversation', props.windowId);
+        }
+      },
+      { when: 'always', overFocused: true },
+    );
     bindConnected('toggle_prompt_navigator', () => {
       if (desktopState.activeMainTab() !== 'chat' || !desktopState.promptNavigatorEnabled()) return;
       emitDesktopShortcutCommand('toggle-prompt-navigator', props.windowId);
@@ -1728,6 +1779,7 @@ function YuriDesktopShell(props: {
             shortcutComboToNshKeystroke(combo),
             () => {
               clearDesktopModHints();
+              desktopClearSidebarEnterRename();
               if (pendingStepTarget) flushPendingSessionStep();
               if (!untracked(canMoveFocusedSession)) return;
               emitDesktopShortcutCommand(command, props.windowId);
@@ -1753,6 +1805,7 @@ function YuriDesktopShell(props: {
         : { when: 'always', overFocused: true };
       if (!props.isPrimaryWindow) options.scope = 'window';
       cleanup(safeBindDesktopKeymap(key, () => {
+        desktopClearSidebarEnterRename();
         if (isInChatOrNewSession()) desktopLeaderKey.arm();
       }, options));
     }
@@ -2058,6 +2111,10 @@ function YuriDesktopShell(props: {
       {/* Connected 3-Column + Bottom-Dock Electron Desktop Shell */}
       <If when={boot.phase() === 'ready' && isConnected() && !desktopState.firstRunTourActive()}>
         <View style={{ flex: 1, flexDirection: 'row', position: 'relative' }}>
+          <DesktopChromeSlot
+            slot="window.backdrop"
+            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+          />
           <DesktopGuiPluginCatalogProbe />
           {/* Persistent Top-Left Controls overlaying SidebarTopBar / Header */}
           <DesktopTitlebarLeftControls
@@ -2113,7 +2170,15 @@ function YuriDesktopShell(props: {
 
             {/* Primary Stage (Exclusive views OR ChatWorkspace + ContextPanel) */}
             <ResizablePanel minSize={DESKTOP_GEOMETRY.primaryChatMinWidth}>
-              <View style={{ flex: 1, flexDirection: 'column' }}>
+              <View
+                style={{ flex: 1, flexDirection: 'column' }}
+                onTouchStartCapture={() => {
+                  desktopClearSidebarEnterRename();
+                }}
+                onPressDown={() => {
+                  desktopClearSidebarEnterRename();
+                }}
+              >
                 {/* Auth Expired / Relay Re-authorization Recovery Banner */}
                 <If when={needsReauth()}>
                   <View
@@ -2416,7 +2481,13 @@ function YuriDesktopShell(props: {
                         accessibilityElementsHidden={!workbenchPanel.open()}
                         style={workbenchPanel.slotStyle()}
                       >
-                        <View style={workbenchPanel.contentStyle()}>
+                        <View style={{ ...workbenchPanel.contentStyle(), position: 'relative' }}>
+                          <DesktopChromeSlot
+                            slot="panel.backdrop"
+                            active={() => workbenchPanel.open()}
+                            quiet
+                            containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+                          />
                           <If when={shell.workbenchMounted()}>
                             <LazyDesktopWorkbench />
                           </If>
@@ -2425,6 +2496,7 @@ function YuriDesktopShell(props: {
                     </ResizablePanel>
                   </ResizablePanelGroup>
                   {platform.os === 'windows' && workspaceHeader()}
+                  <NativeDesktopTtsMediaPlayer windowId={props.windowId} />
                 </View>
               </View>
             </ResizablePanel>

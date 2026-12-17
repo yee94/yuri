@@ -36,6 +36,10 @@ test('settings test component has its own native dialog/lifecycle and reuses Set
   expect(source).toContain('controller.dispose()');
   expect(source).toContain('props.asrAdapter ?? null');
   expect(source).toContain('document={voiceTestTranscriptDocument(state().partial || state().transcript)} selectable links="report"');
+  expect(source).toContain("navigationIconActionClass('navigation')");
+  expect(source).toContain('headerShadowVisible={false}');
+  expect(source).toContain('testID="settings-voice-asr-ring-artwork"');
+  expect(source).toContain('grabber');
   expect(source).not.toMatch(/<Text\b[^>]*\bselectable\b/);
   expect(source).not.toMatch(/\bSpeech\.start\s*\(|\bnew Audio\s*\(|\bfetch\s*\(/);
   expect(source).not.toContain('createNativeSpeech');

@@ -33,9 +33,19 @@ export function NativeAutocompleteList<T extends { presentation: ComposerAutocom
   }}</List>;
 }
 /** Mount inside the owner's picker presence boundary. No app/catalog subscriptions. */
-export function NativeReferencePicker(props: { scope: ReferenceScope; open: boolean; query?: string; currentSessionID?: string; /** Optional smaller anchor/keyboard budget. The panel otherwise follows Web's 40% viewport cap, up to 320pt. */ maxHeight?: number; keyboard?: NativeReferenceKeyboard; request: (path: string) => Promise<unknown>; onChoose?: (candidate: ReferenceCandidate) => void; onClose: () => void }) {
+export function NativeReferencePicker(props: { scope: ReferenceScope; open: boolean; query?: string; currentSessionID?: string; sessionOnly?: boolean; localSessions?: (scope: ReferenceScope, currentSessionID?: string) => readonly ReferenceCandidate[]; /** Optional smaller anchor/keyboard budget. The panel otherwise follows Web's 40% viewport cap, up to 320pt. */ maxHeight?: number; keyboard?: NativeReferenceKeyboard; request: (path: string) => Promise<unknown>; onChoose?: (candidate: ReferenceCandidate) => void; onClose: () => void }) {
   const state = signal<MixedReferenceSearchState>({ rows: [], busy: false, failed: false }), retry = signal(0); let owner: ReferenceKeyboardOwner | undefined;
-  const search = createMixedReferenceSearch(props.request, value => { state.set(value); if (owner) props.keyboard?.core.rows(owner, value.rows, value.busy); });
+  const search = createMixedReferenceSearch(
+    props.request,
+    value => { state.set(value); if (owner) props.keyboard?.core.rows(owner, value.rows, value.busy); },
+    180,
+    props.sessionOnly || props.localSessions
+      ? {
+          ...(props.sessionOnly ? { sessionOnly: true } : {}),
+          ...(props.localSessions ? { localSessions: props.localSessions } : {}),
+        }
+      : undefined,
+  );
   // The button token `primary` is intentionally neutral. Query spans use Web's primary-base instead.
   const queryColor = computed(() => { const a = nativeAppearance.current(), v = colorScheme(); return referenceHighlightColor(a?.cssVars[v], a?.themeIDs[v], v === 'dark'); });
   cleanup(() => search.dispose());

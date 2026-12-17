@@ -38,6 +38,23 @@ const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => 
   if (url.pathname === '/api/hosts/capabilities') {
     return Response.json({ protocol: 1, remoteProjects: true, instanceId: remoteInstance });
   }
+  if (url.pathname === '/api/yuri/session-index') {
+    return Response.json({
+      available: true,
+      revision: 7,
+      pinnedSessionIds: ['ses_pin_1'],
+      directories: [{ directory: '/remote/repo', lastSyncedAt: 1000, hasMore: false, sessions: [{ id: 'ses_pin_1', directory: '/remote/repo', title: 'Pinned', time: { created: 100, updated: 200 } }] }],
+    });
+  }
+  if (url.pathname === '/api/yuri/session-unread') {
+    return Response.json({ revision: 3, sessions: { ses_pin_1: { directory: '/remote/repo', unreadCount: 1, hasError: false, manual: false, revision: 3 } } });
+  }
+  if (url.pathname === '/api/session-folders/order') {
+    return Response.json({ revision: 2, sessionOrderByScope: { '/remote/repo': ['ses_pin_1'] }, sessionOrderActivityByScope: { '/remote/repo': { ses_pin_1: 200 } } });
+  }
+  if (url.pathname === '/api/session-folders') {
+    return Response.json({ version: 1, updatedAt: 200, collapsedFolderIds: [], foldersMap: {} });
+  }
   if (url.pathname === '/api/event') {
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -345,6 +362,73 @@ describe('workspace read boundary', () => {
     } finally {
       fs.rmSync(body.path, { force: true });
     }
+  });
+
+  it('streams temporary prompt attachments, preserves safe filename extension, cleans up temp files on mismatch, and enforces 2 GiB cap', async () => {
+    const payload = Buffer.from('PK\x03\x04remote-zip-content');
+    const sha256 = nodeCrypto.createHash('sha256').update(payload).digest('hex');
+    const uploaded = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-zip-1?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-mime': 'application/zip',
+            'x-yuri-content-length': String(payload.length),
+            'x-yuri-sha256': sha256,
+            'x-yuri-filename': encodeURIComponent('归档 7.zip'),
+          },
+          body: payload,
+        }),
+      ),
+    );
+    expect(uploaded.status).toBe(200);
+    const body = (await uploaded.json()) as { success: boolean; path: string; size: number; sha256: string };
+    expect(body.success).toBe(true);
+    expect(body.path.endsWith('.zip')).toBe(true);
+    expect(body.size).toBe(payload.length);
+    expect(body.sha256).toBe(sha256);
+    try {
+      expect(fs.readFileSync(body.path)).toEqual(payload);
+    } finally {
+      fs.rmSync(body.path, { force: true });
+    }
+
+    const tempRoot = path.join(os.tmpdir(), 'yuri-prompt-attachments');
+    const beforeTmp = new Set(fs.existsSync(tempRoot) ? fs.readdirSync(tempRoot).filter((f) => f.endsWith('.tmp')) : []);
+    const badHash = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-zip-bad?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-content-length': String(payload.length),
+            'x-yuri-sha256': '0'.repeat(64),
+            'x-yuri-filename': 'bad.zip',
+          },
+          body: payload,
+        }),
+      ),
+    );
+    expect(badHash.status).toBe(400);
+    const afterTmp = fs.existsSync(tempRoot) ? fs.readdirSync(tempRoot).filter((f) => f.endsWith('.tmp')) : [];
+    expect(afterTmp.filter((f) => !beforeTmp.has(f))).toEqual([]);
+
+    const overTwoGib = await Effect.runPromise(
+      router.handle(
+        new Request('http://gateway.test/api/fs/prompt-attachments/temp-huge?storage=temporary', {
+          method: 'PUT',
+          headers: {
+            'content-type': 'application/zip',
+            'x-yuri-content-length': String(2 * 1024 * 1024 * 1024 + 1),
+            'x-yuri-sha256': 'a'.repeat(64),
+          },
+          body: null,
+        }),
+      ),
+    );
+    expect(overTwoGib.status).toBe(413);
+    expect((await overTwoGib.json() as { code?: string }).code).toBe('attachment_too_large');
   });
 
   it('allows reading temporary OpenCode output files via stat/read/raw while keeping serve restricted', async () => {
@@ -885,6 +969,23 @@ describe('remote hosts', () => {
         generation: expect.any(String),
       }),
     ]);
+
+    // Aggregated /summaries returns live session-index, pins, unread, order, and folders in a single Hub round-trip.
+    const summaries = await call('GET', '/api/hosts/h1/summaries', undefined, {
+      ...client,
+      'x-yuri-target-instance': 'instance-a',
+    });
+    expect(summaries.status).toBe(200);
+    expect(summaries.data).toMatchObject({
+      hostId: 'h1',
+      stale: false,
+      revision: 7,
+      pinnedSessionIds: ['ses_pin_1'],
+      unread: { revision: 3, sessions: { ses_pin_1: { unreadCount: 1 } } },
+      order: { revision: 2, sessionOrderByScope: { '/remote/repo': ['ses_pin_1'] } },
+      folders: { version: 1, collapsedFolderIds: [] },
+    });
+    expect(summaries.data.directories).toHaveLength(1);
 
     // Verify content lease returns channelId + readyGeneration, forwards upstream SSE events, and cleans up on DELETE.
     publishedRemoteEvents.length = 0;

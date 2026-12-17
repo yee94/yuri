@@ -20,7 +20,15 @@ Required fields (all non-empty strings; `metadata.variant` must be `'light'` or 
 - `colors.syntax.base`: `background`, `foreground`, `keyword`, `string`, `number`, `function`, `variable`, `type`, `comment`, `operator`
 - `colors.syntax.highlights`: `diffAdded`, `diffRemoved`, `lineNumber`
 
-Optional `colors.chat`, `colors.markdown`, `colors.tools` and `config.fonts.sans` are also consumed when present. Native shell validates palettes and enforces base-text brightness floors; unsupported custom font files or `@font-face` bundles are outside this contract (pick supported UI/mono font options in Settings).
+Optional `colors.chat`, `colors.markdown`, `colors.tools`, `config.fonts.sans`, and inline `chrome` (full `brand.mark` / `brand.wordmark` Logo replacement, `composerRim` / `sidebarRim`, and declarative background/texture `slots` such as `window.backdrop`, `workspace.backdrop`, `sidebar.backdrop`, `header.backdrop`, `composer.backdrop`, `panel.backdrop`) are also consumed when present. Native shell validates palettes and enforces base-text brightness floors; unsupported custom font files or `@font-face` bundles are outside this contract (pick supported UI/mono font options in Settings).
+
+### Declarative brand & background texture overlays (`yuri.chrome-decorations` / `theme.chrome`)
+
+Both Host theme JSON (`theme.chrome`) and GUI plugins (`Registry.define('yuri.chrome-decorations')`) share the same declarative contract for NSH Native shells:
+
+- **Full Logo replacement** (`brand: { mark?, wordmark? }`): replaces `YuriMark` / `YuriWordmark` holistically across sidebar, About, welcome, and empty states (cold startup splashes stay built-in). Accepts inline SVG, PNG, WebP, or JPEG data URIs (dark/light variants or single shared asset). External `yuri.branding` plugins (with optional `wordmark` and `whenThemeIds`) also sync to NSH Desktop and take highest priority.
+- **Background & surface overlay slots**: `window.backdrop` (unified overall window canvas behind sidebar and main stage), `workspace.backdrop` (chat/new-session main content), `sidebar.backdrop`, `header.backdrop`, `composer.backdrop`, `panel.backdrop` (right workbench/context panel), plus structural/artwork slots (`sidebar.top-canopy`, `sidebar.footer-corner`, `titlebar.leading`, `composer.frame`, `welcome.hero`, `empty.tasks`).
+- **Generic layer primitives**: each layer provides at least one of `asset` (SVG/PNG/WebP/JPEG data URI up to 1 MiB), `gradient` (`linear-gradient(...)` / `radial-gradient(...)`), or `fill` (color or semantic token). Image layers support `fit: 'fill' | 'contain' | 'cover' | 'tile'` (`tileWidth` / `tileHeight` for viewport-only seamless texture tiling), `tintColor` (literal color or semantic token: `foreground`, `mutedForeground`, `primary`, `border`, `background`), `mask` (gradient edge fade), `opacity` / `quietOpacity`, and optional GPU-composited `motion` / `stateMotions`.
 
 ## Activation and priority (DOM-shell plugins)
 

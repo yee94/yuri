@@ -1,6 +1,6 @@
 import { normalizeDirectoryKey as norm } from '../ui/src/lib/pathNormalization';
 import { parseRemoteHostSummaries, resolveRemoteProjectOwner, type RemoteHostSummaries, type RemoteWorktreeTopology } from '../ui/src/lib/remote-projects/summaries';
-import { parseHostCatalog, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
+import { parseHostCatalog, parseRemoteHost, type HostCatalog, type RemoteHost, type RemoteProject } from '../ui/src/lib/remote-projects/types';
 import { readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 import { parseHubProjectLayout, type HubProjectLayout } from '../ui/src/queries/hubProjectLayout';
 import type { ProjectSortOrder } from '../ui/src/lib/projectOrder';
@@ -17,12 +17,36 @@ type RemoteSession = { id: string; title: string; directory: string; updated: nu
 type DirectoryPage = { rows: RemoteSession[]; cursor: string | null };
 type RemoteWorktree = { projectDirectory: string; directory: string; path: string; branch: string };
 type Bucket = DirectoryPage & { pages: number; failed: boolean };
-type CatalogLane = { cacheKey?: string; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readLayout?: () => Promise<unknown>; promote?: (activity: Record<string, number>) => Promise<unknown>; archived?: boolean };
+export type RemoteProjectCatalogSnapshot = Readonly<{
+  version: 1;
+  hubId: string;
+  supportsLayout: boolean;
+  entries: readonly RemoteProjectEntry[];
+  layout: HubProjectLayout | null;
+  sortOrder?: ProjectSortOrder;
+  since: number;
+  activityById: Record<string, number>;
+  summaries: readonly (readonly [string, RemoteHostSummaries])[];
+  worktrees: readonly (readonly [string, { trees: RemoteWorktree[]; failed: boolean }])[];
+  buckets?: readonly (readonly [string, Bucket])[];
+}>;
+export type RemoteProjectCatalogSeed = Readonly<{
+  snapshot: RemoteProjectCatalogSnapshot;
+  live: boolean;
+  fresh?: boolean;
+}>;
+type CatalogLane = { cacheKey?: string; seed?: RemoteProjectCatalogSeed; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readUnread?: (t: Target) => Promise<unknown>; connectHost?: (hostId: string) => Promise<unknown>; readLayout?: () => Promise<unknown>; promote?: (activity: Record<string, number>) => Promise<unknown>; archived?: boolean };
 
 const dedupePaths = (paths: readonly string[]) => [...new Map(paths.map(p => [norm(p), p])).values()];
 const roots = (e: RemoteProjectEntry) => dedupePaths(e.project.paths ?? [e.project.path]);
 const canRead = (e: RemoteProjectEntry) => e.online || (!!e.target && e.host?.state === 'idle' && e.host.available !== false && e.project.remoteState === 'ok');
-const denied = (f: unknown) => [401, 403, 409].includes(Number(record(f).status));
+const isStaleHostError = (f: unknown) => {
+  const r = record(f);
+  const code = text(r.code);
+  const msg = f instanceof Error ? f.message : text(r.message);
+  return code === 'stale_host' || msg === 'stale_host' || (Number(r.status) === 409 && /\bstale_host\b/i.test(msg));
+};
+const denied = (f: unknown) => !isStaleHostError(f) && [401, 403, 409].includes(Number(record(f).status));
 const retainKeys = <V>(m: Map<string, V>, allowed: Set<string>) => new Map([...m].filter(([k]) => allowed.has(k)));
 const runBatched = async <T>(items: readonly T[], valid: () => boolean, work: (i: T) => Promise<unknown>) => { for (let i = 0; i < items.length && valid(); i += 4) await Promise.all(items.slice(i, i + 4).map(work)); };
 
@@ -78,11 +102,44 @@ export function readRemoteSessionPage(payload: unknown, directory: string, archi
   return { rows, cursor: text(record(value.cursor).next) || null };
 }
 
+export function createRemoteProjectActivityTracker() {
+  let activeScope = '';
+  const baselines = new Map<string, number>();
+  return {
+    /**
+     * Collects only genuinely new remote project activity observed *after* each remote
+     * project's initial snapshot baseline, so remote connection completion timing never
+     * disturbs local/PC project ordering.
+     */
+    collect(scopeKey: string, items: Iterable<readonly [projectId: string, latestActivity: number]>): Map<string, number> {
+      if (scopeKey !== activeScope) {
+        activeScope = scopeKey;
+        baselines.clear();
+      }
+      const fresh = new Map<string, number>();
+      for (const [id, at] of items) {
+        if (!id || typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue;
+        const baseline = baselines.get(id);
+        if (baseline === undefined) {
+          baselines.set(id, at);
+          continue;
+        }
+        if (at > baseline) fresh.set(id, at);
+      }
+      return fresh;
+    },
+    reset() {
+      activeScope = '';
+      baselines.clear();
+    },
+  };
+}
+
 /** Page-owned Hub catalog and bounded directory reads. All publications and actions recheck the captured lane. */
 export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collapse') => void) {
   let lane: CatalogLane | undefined, hubId: string | undefined, observationHub: string | undefined, lastScope: string | CatalogLane | undefined;
   let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: ProjectSortOrder | undefined;
-  let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false;
+  let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false, hasTaskIndex = false;
   let since = Infinity, activityById: Row = {};
   const pendingActivity = new Map<string, number>();
   function acceptActivity(value: unknown) {
@@ -125,22 +182,25 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   }
   let buckets = new Map<string, Bucket>(), summaries = new Map<string, RemoteHostSummaries>(), worktrees = new Map<string, { trees: RemoteWorktree[]; failed: boolean }>();
   const pending = new Set<string>(), blocked = new Set<string>(), probed = new Set<string>();
+  let staleRetries = 0;
   const organizationOnly = new WeakSet<RemoteHostSummaries>();
   const swr = createReadSWR(() => lane?.cacheKey === undefined ? lane : JSON.stringify([lane.cacheKey, !!lane.archived]));
 
-  const tKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId, t.scopeGeneration]), dKey = (t: Target, dir: string) => JSON.stringify([tKey(t), norm(dir)]);
-  const pKey = (t: Target, dir: string, arch?: boolean) => arch ? JSON.stringify([tKey(t), norm(dir), 'archived']) : dKey(t, dir);
+  const tKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId, t.scopeGeneration]);
+  const iKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId]);
+  const dKey = (t: Target, dir: string) => JSON.stringify([iKey(t), norm(dir)]);
+  const pKey = (t: Target, dir: string, arch?: boolean) => arch ? JSON.stringify([iKey(t), norm(dir), 'archived']) : dKey(t, dir);
   const readable = (t: Target) => !blocked.has(tKey(t)) && entries.some(e => canRead(e) && e.target && tKey(e.target) === tKey(t));
   const dirsOf = (e: RemoteProjectEntry, t: Target) => dedupePaths([...roots(e), ...roots(e).flatMap(r => worktrees.get(dKey(t, r))?.trees.map(w => w.directory) ?? [])]);
   const activeEntry = (key: string) => { const e = entries.find(i => i.key === key), t = e?.target; return admitted && lane?.current() && e?.online && t && readable(t) ? { entry: e, target: t } : undefined; };
   const clearCatalog = () => { entries = []; observationHub = undefined; layout = null; sortOrder = undefined; acceptActivity(null); buckets.clear(); worktrees.clear(); summaries.clear(); };
   const sessionTarget = (e: RemoteProjectEntry, r: RemoteSession): RemoteProjectSessionTarget => ({ ...e.target!, projectId: e.project.id, remoteProjectId: e.project.remoteProjectId, projectDirectory: e.project.path, projectPaths: roots(e), sessionId: r.id, directory: r.directory, title: r.title, updated: r.updated });
-  const revoke = (t: Target) => { const id = tKey(t); blocked.add(id); summaries.delete(id); for (const m of [buckets, worktrees]) for (const k of m.keys()) if (JSON.parse(k)[0] === id) m.delete(k); };
+  const revoke = (t: Target) => { const id = iKey(t); blocked.add(tKey(t)); summaries.delete(id); for (const m of [buckets, worktrees]) for (const k of m.keys()) if (JSON.parse(k)[0] === id) m.delete(k); };
   const usableEntries = () => entries.filter((e): e is RemoteProjectEntry & { target: Target } => !!e.target && e.host?.state !== 'unauthorized' && e.project.remoteState !== 'remote-removed');
 
   function select(owner: RemoteProjectEntry, rows: RemoteSession[]) {
     const t = owner.target; if (!t) return [];
-    const scoped = entries.filter(e => e.target && tKey(e.target) === tKey(t)), projects = scoped.map(e => e.project);
+    const scoped = entries.filter(e => e.target && iKey(e.target) === iKey(t)), projects = scoped.map(e => e.project);
     const topology: RemoteWorktreeTopology = { projectDirectories: {}, staleProjectDirectories: [] }, bySession = new Map<string, RemoteSession>();
     for (const r of new Set(scoped.flatMap(roots))) { const w = worktrees.get(dKey(t, r)); if (w) topology.projectDirectories[r] = w.trees.map(i => i.directory); if (w?.failed) topology.staleProjectDirectories.push(r); }
     const rowRank = (r: RemoteSession) => r.activity || r.updated;
@@ -151,10 +211,10 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     }
     return [...bySession.values()].sort((a, b) => rowRank(b) - rowRank(a) || b.updated - a.updated);
   }
-  async function fetchDirectory(cap: CatalogLane, t: Target, dir: string, more = false) {
+  async function fetchDirectory(cap: CatalogLane, t: Target, dir: string, more = false, silent = false) {
     const valid = () => cap === lane && cap.current() && readable(t), key = pKey(t, dir, cap.archived), prev = buckets.get(key);
     if (!valid() || pending.has(key) || (more && !prev?.cursor)) return;
-    pending.add(key); changed();
+    pending.add(key); if (!silent) changed();
     try {
       let cursor = more ? prev!.cursor : null, pages = more ? prev!.pages : 0;
       const rows = more ? [...prev!.rows] : [], limit = more ? 1 : prev?.pages || 1;
@@ -165,17 +225,32 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         rows.push(...page.rows); pages++; cursor = cursor === page.cursor ? null : page.cursor; if (!cursor) break;
       }
       if (valid()) buckets.set(key, { rows, cursor, pages, failed: false });
-    } catch (f) { if (valid()) { if (denied(f)) revoke(t); else buckets.set(key, { ...(prev ?? { rows: [], cursor: null, pages: 0 }), failed: true }); } }
-    finally { if (cap === lane) { pending.delete(key); changed(); } }
+    } catch (f) {
+      if (valid()) {
+        if (isStaleHostError(f)) {
+          if (staleRetries < 2) { staleRetries++; queuedRefresh = true; }
+        } else if (denied(f)) revoke(t);
+        else buckets.set(key, { ...(prev ?? { rows: [], cursor: null, pages: 0 }), failed: true });
+      }
+    }
+    finally { if (cap === lane) { pending.delete(key); if (!silent) changed(); } }
   }
   async function fetchWorktrees(cap: CatalogLane, t: Target, root: string) {
     const valid = () => cap === lane && cap.current() && readable(t), key = dKey(t, root); if (!valid()) return;
     try { const v = await cap.readPage(t, `/api/git/worktrees?directory=${encodeURIComponent(root)}`); if (valid()) worktrees.set(key, { trees: readWorktrees(v, root), failed: false }); }
-    catch (f) { if (valid()) { if (denied(f)) revoke(t); else worktrees.set(key, { trees: worktrees.get(key)?.trees ?? [], failed: true }); } }
+    catch (f) {
+      if (valid()) {
+        if (isStaleHostError(f)) {
+          if (staleRetries < 2) { staleRetries++; queuedRefresh = true; }
+        } else if (denied(f)) revoke(t);
+        else worktrees.set(key, { trees: worktrees.get(key)?.trees ?? [], failed: true });
+      }
+    }
   }
   const refresh = (force = true) => lane?.current() ? swr.load(ticket => read(lane!, ticket), force) : Promise.resolve();
   async function read(cap: CatalogLane, ticket: () => boolean) {
     const valid = () => ticket() && cap === lane && cap.current(); if (!valid()) return false;
+    const hadEntries = entries.length > 0;
     refreshing = true;
     try {
       const rev = layoutRev, [payload, settings] = await Promise.all([cap.readCatalog(), cap.readLayout?.().then(value => ({ value })).catch(() => null)]);
@@ -191,77 +266,167 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         } catch { /* Keep the last confirmed layout and its baseline together. */ }
       }
       admitted = ready = true; blocked.clear();
+      if (cap.connectHost) {
+        const idleHostIds = [...new Set(usableEntries().filter(e => canRead(e) && !e.online).map(e => e.project.hostId))];
+        if (idleHostIds.length > 0) {
+          await runBatched(idleHostIds, valid, async hostId => {
+            try {
+              const rawRes = record(await cap.connectHost!(hostId));
+              if (!valid() || !rawRes.host) return;
+              const connectedHost = parseRemoteHost(rawRes.host);
+              if (connectedHost.id !== hostId) return;
+              entries = entries.map(e => {
+                if (e.project.hostId !== hostId) return e;
+                const instanceId = connectedHost.instanceId;
+                const target = instanceId && (!e.project.instanceId || e.project.instanceId === instanceId)
+                  ? { hubId: hubId!, hostId, instanceId, scopeGeneration: connectedHost.scopeGeneration }
+                  : undefined;
+                return {
+                  ...e,
+                  host: connectedHost,
+                  target,
+                  online: !!target && connectedHost.state === 'connected' && connectedHost.available !== false && e.project.remoteState === 'ok',
+                };
+              });
+            } catch {
+              // Keep existing idle/offline entry state when pre-connect fails.
+            }
+          });
+          if (!valid()) return false;
+        }
+      }
       const plannedRoots = new Map<string, { target: Target; directory: string }>(), retainedRoots = new Set<string>(), idleProbes = new Set<string>();
       for (const e of usableEntries()) for (const directory of roots(e)) {
         const k = dKey(e.target, directory); retainedRoots.add(k);
-        if (canRead(e)) { plannedRoots.set(k, { target: e.target, directory }); if (!e.online && !probed.has(tKey(e.target))) idleProbes.add(tKey(e.target)); }
+        if (canRead(e)) { plannedRoots.set(k, { target: e.target, directory }); if (!e.online && !probed.has(iKey(e.target))) idleProbes.add(iKey(e.target)); }
       }
       worktrees = retainKeys(worktrees, retainedRoots);
-      const rootsToRead = [...plannedRoots.values()], hostsToRead = [...new Map(rootsToRead.map(({ target }) => [tKey(target), target])).values()];
-      changed();
-      summaries = retainKeys(summaries, new Set(entries.filter(e => e.target && e.host?.state !== 'unauthorized').map(e => tKey(e.target!))));
-      if (cap.readSummary) await runBatched(hostsToRead, valid, async t => {
-        try {
-          const raw = record(await cap.readSummary!(t));
-          if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
-          const organization = raw.directories === undefined;
-          const previous = summaries.get(tKey(t));
-          // Organization-only Hubs may hold a migrated order. Read the target's current
-          // revision once per Host, shared by all of its project cards.
-          const [index, order] = await Promise.all([
-            organization && cap.readTaskIndex ? cap.readTaskIndex(t).then(record) : undefined,
-            organization && !cap.archived ? cap.readPage(t, '/api/session-folders/order').then(parseSessionOrderSnapshot).catch(f => {
-              if (denied(f)) throw f;
-              return undefined;
-            }) : undefined,
-          ]);
-          let payload = raw;
-          if (index) {
-            if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
-            payload = { ...raw, directories: index.directories, pinnedSessionIds: raw.pinnedSessionIds ?? index.pinnedSessionIds };
-          } else if (organization) {
-            payload = { ...raw, directories: [] };
-          }
-          const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
-          if (order) s.order = order;
-          if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
-          if (organization) organizationOnly.add(s);
-          if (valid() && readable(t)) summaries.set(tKey(t), s);
-        }
-        catch (f) { if (valid() && denied(f)) revoke(t); }
-      });
-      await runBatched(rootsToRead, valid, ({ target, directory }) => fetchWorktrees(cap, target, directory));
+      const rootsToRead = [...plannedRoots.values()], hostsToRead = [...new Map(rootsToRead.map(({ target }) => [iKey(target), target])).values()];
+      if (!hadEntries && entries.length > 0) changed();
+      summaries = retainKeys(summaries, new Set(entries.filter(e => e.target && e.host?.state !== 'unauthorized').map(e => iKey(e.target!))));
+      await Promise.all([
+        cap.readSummary
+          ? runBatched(hostsToRead, valid, async t => {
+              try {
+                const raw = record(await cap.readSummary!(t));
+                if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
+                const organization = raw.directories === undefined;
+                const previous = summaries.get(iKey(t));
+                const needIndex = Boolean(cap.readTaskIndex && !cap.archived && (organization || !Array.isArray(raw.pinnedSessionIds)));
+                const needOrder = Boolean(organization && !cap.archived && raw.order === undefined);
+                const needUnread = Boolean(!cap.archived && cap.readUnread && raw.unread === undefined);
+                // Organization-only Hubs (or legacy Hubs missing live fields) need one per-Host
+                // follow-up for live index/order/unread; aggregated Hubs answer in a single read.
+                const [index, order, unread] = needIndex || needOrder || needUnread
+                  ? await Promise.all([
+                      needIndex
+                        ? cap.readTaskIndex!(t).then(record).catch(f => {
+                            if (denied(f) || isStaleHostError(f)) throw f;
+                            if (organization) throw f;
+                            return undefined;
+                          })
+                        : undefined,
+                      needOrder ? cap.readPage(t, '/api/session-folders/order').then(parseSessionOrderSnapshot).catch(f => {
+                        if (denied(f) || isStaleHostError(f)) throw f;
+                        return undefined;
+                      }) : undefined,
+                      needUnread ? cap.readUnread!(t).then(record).catch(f => {
+                        if (denied(f) || isStaleHostError(f)) throw f;
+                        return undefined;
+                      }) : undefined,
+                    ])
+                  : [undefined, undefined, undefined];
+                let payload = raw;
+                if (index) {
+                  if (index.available !== true || !Array.isArray(index.directories)) throw new Error('Remote session index unavailable');
+                  payload = {
+                    ...raw,
+                    directories: index.directories,
+                    pinnedSessionIds: Array.isArray(index.pinnedSessionIds) ? index.pinnedSessionIds : raw.pinnedSessionIds,
+                  };
+                } else if (organization) {
+                  payload = { ...raw, directories: [] };
+                }
+                if (unread && typeof unread.sessions === 'object' && unread.sessions && !Array.isArray(unread.sessions)) {
+                  payload = { ...payload, unread };
+                }
+                const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
+                if (order) s.order = order;
+                if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
+                if (organization && !index) organizationOnly.add(s);
+                if (valid() && readable(t)) summaries.set(iKey(t), s);
+              }
+              catch (f) {
+                if (valid()) {
+                  if (isStaleHostError(f)) {
+                    if (staleRetries < 2) { staleRetries++; queuedRefresh = true; }
+                  } else if (denied(f)) revoke(t);
+                }
+              }
+            })
+          : Promise.resolve(),
+        runBatched(rootsToRead, valid, ({ target, directory }) => fetchWorktrees(cap, target, directory)),
+      ]);
       if (!valid()) return false;
       const planned = new Map<string, { target: Target; directory: string }>(), retained = new Set<string>();
       for (const e of usableEntries()) for (const directory of dirsOf(e, e.target)) {
         retained.add(pKey(e.target, directory)); retained.add(pKey(e.target, directory, true));
         if (canRead(e)) planned.set(pKey(e.target, directory, cap.archived), { target: e.target, directory });
       }
-      buckets = retainKeys(buckets, retained); changed();
+      buckets = retainKeys(buckets, retained);
       const reads = [...planned.values()].filter(({ target, directory }) => {
-        const summary = summaries.get(tKey(target));
+        const summary = summaries.get(iKey(target));
         return cap.archived || buckets.has(dKey(target, directory)) || !summary || organizationOnly.has(summary)
           || !summary.directories.some(r => r.lastSyncedAt > 0 && norm(r.directory) === norm(directory));
       });
-      await runBatched(reads, valid, ({ target, directory }) => fetchDirectory(cap, target, directory));
+      if (!hadEntries && reads.length > 0 && summaries.size > 0) changed();
+      await runBatched(reads, valid, ({ target, directory }) => fetchDirectory(cap, target, directory, false, true));
       if (idleProbes.size && valid()) { idleProbes.forEach(id => probed.add(id)); queuedRefresh = true; }
-      return valid() && (!cap.readLayout || !!sv) && rootsToRead.every(({ target, directory }) => worktrees.get(dKey(target, directory))?.failed === false) && reads.every(({ target, directory }) => buckets.get(pKey(target, directory, cap.archived))?.failed === false);
+      const complete = valid() && (!cap.readLayout || !!sv) && rootsToRead.every(({ target, directory }) => worktrees.get(dKey(target, directory))?.failed === false) && reads.every(({ target, directory }) => buckets.get(pKey(target, directory, cap.archived))?.failed === false);
+      if (complete && !queuedRefresh) staleRetries = 0;
+      return complete;
     } catch (f) { if (valid()) { admitted = false; ready = true; if (denied(f)) clearCatalog(); } return false; }
     finally { if (valid()) { refreshing = false; changed(); if (queuedRefresh) { queuedRefresh = false; swr.invalidate(); void refresh(false); } } }
   }
+  function applyHydration(snapshot: RemoteProjectCatalogSnapshot, live: boolean) {
+    if (snapshot.version !== 1 || !snapshot.hubId) return false;
+    if (admitted || (!live && entries.length > 0)) return false;
+    hubId = snapshot.hubId;
+    supportsLayout = snapshot.supportsLayout === true;
+    entries = [...snapshot.entries];
+    layout = snapshot.layout ?? null;
+    sortOrder = snapshot.sortOrder;
+    since = typeof snapshot.since === 'number' && Number.isFinite(snapshot.since) && snapshot.since > 0 ? snapshot.since : Infinity;
+    activityById = { ...snapshot.activityById };
+    summaries = new Map(snapshot.summaries);
+    worktrees = new Map(snapshot.worktrees);
+    if (snapshot.buckets?.length) buckets = new Map(snapshot.buckets);
+    admitted = live;
+    ready = true;
+    observationHub = live && supportsLayout && entries.length ? hubId : undefined;
+    return true;
+  }
   function bind(next: CatalogLane | undefined) {
-    swr.suspend(); lane = next; refreshing = queuedRefresh = false; pending.clear(); pendingActivity.clear();
-    if (next && lastScope !== (next.cacheKey ?? next)) { lastScope = next.cacheKey ?? next; hubId = undefined; admitted = ready = supportsLayout = false; clearCatalog(); blocked.clear(); probed.clear(); }
-    changed(); if (next) void refresh(false);
+    swr.suspend(); lane = next; refreshing = queuedRefresh = false; staleRetries = 0; pending.clear(); pendingActivity.clear();
+    if (next?.readTaskIndex) hasTaskIndex = true;
+    let skipRefresh = false;
+    if (next && lastScope !== (next.cacheKey ?? next)) {
+      lastScope = next.cacheKey ?? next; hubId = undefined; admitted = ready = supportsLayout = false; hasTaskIndex = Boolean(next.readTaskIndex); clearCatalog(); blocked.clear(); probed.clear();
+      if (next.seed && applyHydration(next.seed.snapshot, next.seed.live) && next.seed.live && next.seed.fresh) {
+        swr.markFresh();
+        skipRefresh = true;
+      }
+    }
+    changed(); if (next && !skipRefresh) void refresh(false);
   }
   function projectState(key: string) {
     const entry = entries.find(i => i.key === key), target = entry?.target, paths = entry && target ? dirsOf(entry, target) : [];
-    const pages = target ? paths.map(d => pKey(target, d, lane?.archived)) : [], data = pages.map(p => buckets.get(p)), summary = target && summaries.get(tKey(target));
+    const pages = target ? paths.map(d => pKey(target, d, lane?.archived)) : [], data = pages.map(p => buckets.get(p)), summary = target && summaries.get(iKey(target));
     const covered = new Map(summary && !lane?.archived ? summary.directories.filter(r => r.lastSyncedAt > 0).map(r => [norm(r.directory), r]) : []);
     const indexedRows = summary && !lane?.archived ? summary.directories.flatMap(({ directory, sessions }) => { const b = buckets.get(dKey(target!, directory)); return b && !b.failed && !b.cursor ? [] : readRemoteSessionPage({ data: sessions }, directory).rows; }) : [];
     const moreDirectories = new Set(paths.filter((d, i) => data[i] ? !!data[i]!.cursor : covered.get(norm(d))?.hasMore === true));
     let taskRows: RemoteSession[] = [];
-    if (entry && lane?.readTaskIndex && summary) {
+    if (entry && (lane?.readTaskIndex || hasTaskIndex) && summary) {
       const pinned = new Set(summary.pinnedSessionIds);
       const activeRows = summary.directories.flatMap(({ directory, sessions }) => {
         const active = sessions.filter(s => {
@@ -271,7 +436,10 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         });
         return readRemoteSessionPage({ data: active }, directory).rows;
       });
-      taskRows = select(entry, activeRows);
+      const pinnedFromBuckets = pinned.size > 0
+        ? data.flatMap(p => p?.rows ?? []).filter(r => !r.archived && pinned.has(r.id))
+        : [];
+      taskRows = select(entry, [...activeRows, ...pinnedFromBuckets]);
     }
     return {
       rows: entry ? select(entry, [...data.flatMap(p => p?.rows ?? []), ...indexedRows]) : [], taskRows, summary, paths, moreDirectories, hasMore: moreDirectories.size > 0,
@@ -298,6 +466,15 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       const member = norm(dir), members = roots(r.entry); if (members.some(p => norm(p) === member)) return;
       for (const root of members) { const inv = worktrees.get(dKey(r.target, root)), tree = !inv?.failed && inv?.trees.find(i => norm(i.directory) === member); if (tree) return tree; }
     },
+    checkout(key: string, dir: string) {
+      const entry = entries.find(i => i.key === key), target = entry?.target; if (!entry || !target) return;
+      const member = norm(dir), members = roots(entry), linked = !members.some(p => norm(p) === member);
+      for (const root of members) {
+        const inv = worktrees.get(dKey(target, root));
+        const tree = !inv?.failed && inv?.trees.find(i => norm(i.directory) === member);
+        if (tree) return { ...tree, linked };
+      }
+    },
     async search(value: string) {
       const cap = lane, term = value.trim(); if (!cap?.current() || !term) return [];
       await refresh(false); const valid = () => cap === lane && cap.current() && admitted; if (!valid()) return [];
@@ -319,7 +496,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       const scopeKey = scope === undefined ? undefined : norm(scope);
       for (const dir of dirsOf(entry, target)) {
         if (scopeKey !== undefined && norm(dir) !== scopeKey) continue;
-        const page = buckets.get(pKey(target, dir, cap.archived)), indexed = !cap.archived && summaries.get(tKey(target))?.directories.some(r => r.hasMore && norm(r.directory) === norm(dir));
+        const page = buckets.get(pKey(target, dir, cap.archived)), indexed = !cap.archived && summaries.get(iKey(target))?.directories.some(r => r.hasMore && norm(r.directory) === norm(dir));
         if (page?.cursor || (!page && indexed)) await fetchDirectory(cap, target, dir, !!page);
       }
     },
@@ -327,5 +504,317 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
       const r = activeEntry(key), cur = r && (snap ?? projectState(key).rows).find(c => c.id === row.id && c.directory === row.directory && c.archived === row.archived);
       return cur ? sessionTarget(r.entry, cur) : undefined;
     },
+    exportSnapshot(): RemoteProjectCatalogSnapshot | null {
+      if (!admitted || !ready || !hubId) return null;
+      return {
+        version: 1,
+        hubId,
+        supportsLayout,
+        entries: entries.slice(),
+        layout,
+        ...(sortOrder ? { sortOrder } : {}),
+        since: Number.isFinite(since) ? since : 0,
+        activityById: Object.fromEntries(
+          Object.entries(activityById).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])),
+        ),
+        summaries: [...summaries.entries()],
+        worktrees: [...worktrees.entries()],
+        buckets: [...buckets.entries()],
+      };
+    },
+    hydrateSnapshot(snapshot: RemoteProjectCatalogSnapshot, options?: { live?: boolean; fresh?: boolean }): boolean {
+      const live = options?.live === true;
+      if (!applyHydration(snapshot, live)) return false;
+      if (live && options?.fresh) swr.markFresh();
+      changed('catalog');
+      return true;
+    },
   };
+}
+
+type CatalogStorage = {
+  getItem: (key: string) => Promise<string | null>;
+  setItem: (key: string, value: string) => Promise<void>;
+  removeItem: (key: string) => Promise<void>;
+};
+
+export type CachedRemoteCatalogEntry = Readonly<{
+  snapshot: RemoteProjectCatalogSnapshot;
+  lease: string | null;
+  updatedAt: number;
+}>;
+
+const REMOTE_CATALOG_STORAGE_PREFIX = 'nsh:remote-catalog:v1:';
+const REMOTE_CATALOG_MAX_PERSIST_BYTES = 256 * 1024;
+const REMOTE_CATALOG_FLUSH_DELAY_MS = 200;
+export const REMOTE_CATALOG_PREWARM_FRESH_MS = 8_000;
+
+export const remoteCatalogCacheScope = (
+  connection: Readonly<{ id?: string; authorizationID?: string | null }> | null | undefined,
+  archived = false,
+): string | null =>
+  !connection?.id ? null : JSON.stringify([connection.id, connection.authorizationID ?? null, archived ? 'archived' : 'active']);
+
+function parseRemoteCatalogSnapshot(raw: string | null): RemoteProjectCatalogSnapshot | null {
+  if (!raw) return null;
+  try {
+    const parsed = record(JSON.parse(raw));
+    if (parsed.version !== 1 || typeof parsed.hubId !== 'string' || !parsed.hubId || !Array.isArray(parsed.entries)) return null;
+    const summaries = Array.isArray(parsed.summaries)
+      ? (parsed.summaries as unknown[]).filter(
+          (item): item is readonly [string, RemoteHostSummaries] =>
+            Array.isArray(item) && item.length === 2 && typeof item[0] === 'string' && !!item[1] && typeof item[1] === 'object',
+        )
+      : [];
+    const worktrees = Array.isArray(parsed.worktrees)
+      ? (parsed.worktrees as unknown[]).filter(
+          (item): item is readonly [string, { trees: RemoteWorktree[]; failed: boolean }] =>
+            Array.isArray(item) && item.length === 2 && typeof item[0] === 'string' && !!item[1] && typeof item[1] === 'object',
+        )
+      : [];
+    const rawActivity = record(parsed.activityById);
+    const activityById: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawActivity)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > 0) activityById[k] = v;
+    }
+    const sortOrder = ['manual', 'a-z', 'z-a', 'date-added', 'recent'].includes(String(parsed.sortOrder))
+      ? (parsed.sortOrder as ProjectSortOrder)
+      : undefined;
+    return {
+      version: 1,
+      hubId: parsed.hubId,
+      supportsLayout: parsed.supportsLayout === true,
+      entries: parsed.entries as RemoteProjectEntry[],
+      layout: parsed.layout && typeof parsed.layout === 'object' ? parseHubProjectLayout(parsed.layout) : null,
+      ...(sortOrder ? { sortOrder } : {}),
+      since: typeof parsed.since === 'number' && Number.isFinite(parsed.since) ? parsed.since : 0,
+      activityById,
+      summaries,
+      worktrees,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function createRemoteProjectCatalogCache() {
+  const memory = new Map<string, CachedRemoteCatalogEntry>();
+  const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const hydrateFlights = new Map<string, Promise<CachedRemoteCatalogEntry | null>>();
+  const listeners = new Map<string, Set<(entry: CachedRemoteCatalogEntry) => void>>();
+  const persistedKeys = new Set<string>();
+  const storageKey = (scopeKey: string) => `${REMOTE_CATALOG_STORAGE_PREFIX}${encodeURIComponent(scopeKey)}`;
+
+  const cancelFlush = (scopeKey: string) => {
+    const timer = flushTimers.get(scopeKey);
+    if (timer) {
+      clearTimeout(timer);
+      flushTimers.delete(scopeKey);
+    }
+  };
+
+  const notify = (scopeKey: string, entry: CachedRemoteCatalogEntry) => {
+    const set = listeners.get(scopeKey);
+    if (!set?.size) return;
+    for (const fn of [...set]) {
+      try { fn(entry); } catch { /* Isolate cache observers. */ }
+    }
+  };
+
+  return {
+    peek(scopeKey: string): CachedRemoteCatalogEntry | undefined {
+      return memory.get(scopeKey);
+    },
+    subscribe(scopeKey: string, listener: (entry: CachedRemoteCatalogEntry) => void): () => void {
+      let set = listeners.get(scopeKey);
+      if (!set) {
+        set = new Set();
+        listeners.set(scopeKey, set);
+      }
+      set.add(listener);
+      return () => {
+        const cur = listeners.get(scopeKey);
+        cur?.delete(listener);
+        if (cur && cur.size === 0) listeners.delete(scopeKey);
+      };
+    },
+    hydrateFromStorage(scopeKey: string, storage?: CatalogStorage): Promise<CachedRemoteCatalogEntry | null> {
+      const mem = memory.get(scopeKey);
+      if (mem) return Promise.resolve(mem);
+      if (!storage || typeof storage.getItem !== 'function') return Promise.resolve(null);
+      const existing = hydrateFlights.get(scopeKey);
+      if (existing) return existing;
+      let flight!: Promise<CachedRemoteCatalogEntry | null>;
+      flight = (async () => {
+        try {
+          const raw = await storage.getItem(storageKey(scopeKey));
+          const parsed = parseRemoteCatalogSnapshot(raw);
+          if (!parsed) return null;
+          persistedKeys.add(scopeKey);
+          const cur = memory.get(scopeKey);
+          if (cur) return cur;
+          const entry: CachedRemoteCatalogEntry = { snapshot: parsed, lease: null, updatedAt: 0 };
+          memory.set(scopeKey, entry);
+          notify(scopeKey, entry);
+          return entry;
+        } catch {
+          return null;
+        } finally {
+          if (hydrateFlights.get(scopeKey) === flight) hydrateFlights.delete(scopeKey);
+        }
+      })();
+      hydrateFlights.set(scopeKey, flight);
+      return flight;
+    },
+    write(
+      scopeKey: string,
+      snapshot: RemoteProjectCatalogSnapshot,
+      options?: { lease?: string | null; storage?: CatalogStorage },
+    ) {
+      const entry: CachedRemoteCatalogEntry = {
+        snapshot,
+        lease: options?.lease ?? null,
+        updatedAt: Date.now(),
+      };
+      memory.set(scopeKey, entry);
+      if (memory.size > 8) {
+        const oldest = memory.keys().next().value;
+        if (oldest && oldest !== scopeKey) memory.delete(oldest);
+      }
+      notify(scopeKey, entry);
+      const storage = options?.storage;
+      if (!storage || typeof storage.setItem !== 'function') return;
+      cancelFlush(scopeKey);
+      const timer = setTimeout(() => {
+        flushTimers.delete(scopeKey);
+        const latest = memory.get(scopeKey)?.snapshot;
+        if (!latest) return;
+        // Persist compact summary view (without deep paginated buckets) to stay well within Storage quota.
+        const compact: RemoteProjectCatalogSnapshot = {
+          version: 1,
+          hubId: latest.hubId,
+          supportsLayout: latest.supportsLayout,
+          entries: latest.entries,
+          layout: latest.layout,
+          ...(latest.sortOrder ? { sortOrder: latest.sortOrder } : {}),
+          since: latest.since,
+          activityById: latest.activityById,
+          summaries: latest.summaries,
+          worktrees: latest.worktrees,
+        };
+        try {
+          const encoded = JSON.stringify(compact);
+          if (encoded.length * 2 > REMOTE_CATALOG_MAX_PERSIST_BYTES) return;
+          persistedKeys.add(scopeKey);
+          void storage.setItem(storageKey(scopeKey), encoded).catch(() => {});
+        } catch {
+          // Ignore unserializable or quota-exceeded snapshots.
+        }
+      }, REMOTE_CATALOG_FLUSH_DELAY_MS);
+      flushTimers.set(scopeKey, timer);
+    },
+    clearMemory() {
+      memory.clear();
+      hydrateFlights.clear();
+    },
+    async retireAuthorization(connectionID: string, authorizationID: string, storage?: CatalogStorage) {
+      const targets = new Set([
+        JSON.stringify([connectionID, authorizationID, 'active']),
+        JSON.stringify([connectionID, authorizationID, 'archived']),
+        JSON.stringify([connectionID, null, 'active']),
+        JSON.stringify([connectionID, null, 'archived']),
+        JSON.stringify([connectionID, authorizationID]),
+        JSON.stringify([connectionID, null]),
+      ]);
+      for (const k of [...memory.keys(), ...persistedKeys]) {
+        try {
+          const parsed = JSON.parse(k);
+          if (Array.isArray(parsed) && parsed[0] === connectionID && (parsed[1] === authorizationID || parsed[1] === null)) {
+            targets.add(k);
+          }
+        } catch {
+          // Ignore non-tuple keys.
+        }
+      }
+      for (const k of targets) {
+        cancelFlush(k);
+        memory.delete(k);
+        hydrateFlights.delete(k);
+        persistedKeys.delete(k);
+        if (storage && typeof storage.removeItem === 'function') {
+          await storage.removeItem(storageKey(k)).catch(() => {});
+        }
+      }
+    },
+    async clear(storage?: CatalogStorage) {
+      for (const k of [...flushTimers.keys()]) cancelFlush(k);
+      const keys = new Set([...memory.keys(), ...persistedKeys]);
+      memory.clear();
+      hydrateFlights.clear();
+      persistedKeys.clear();
+      if (storage && typeof storage.removeItem === 'function') {
+        await Promise.all([...keys].map(k => storage.removeItem(storageKey(k)).catch(() => {})));
+      }
+    },
+  };
+}
+
+export const remoteProjectCatalogCache = createRemoteProjectCatalogCache();
+
+const prewarmFlights = new Map<string, Promise<void>>();
+
+/**
+ * Opportunistically pre-warms remote projects & summaries in parallel with local startup refresh,
+ * writing the confirmed snapshot into `remoteProjectCatalogCache` (and compact Storage) so
+ * ProjectsHome and SessionSwitcher present remote projects immediately without waiting for mount.
+ */
+export function prewarmRemoteProjectsCatalog(options: {
+  scopeKey: string;
+  lease: string;
+  current: () => boolean;
+  request: (path: string, method?: string, body?: unknown) => Promise<unknown>;
+  remoteRequest: (target: Target, path: string, method?: string, body?: unknown) => Promise<unknown>;
+  storage?: CatalogStorage;
+  cache?: ReturnType<typeof createRemoteProjectCatalogCache>;
+}): Promise<void> {
+  const cache = options.cache ?? remoteProjectCatalogCache;
+  const existing = cache.peek(options.scopeKey);
+  if (existing && existing.lease === options.lease && Date.now() - existing.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS) {
+    return Promise.resolve();
+  }
+  const flightKey = `${options.scopeKey}\0${options.lease}`;
+  const inFlight = prewarmFlights.get(flightKey);
+  if (inFlight) return inFlight;
+
+  let flight!: Promise<void>;
+  flight = (async () => {
+    const catalog = createRemoteProjectCatalog(() => {});
+    try {
+      catalog.bind({
+        cacheKey: flightKey,
+        archived: false,
+        current: options.current,
+        readCatalog: () => options.request('/api/hosts'),
+        connectHost: hostId => options.request(`/api/hosts/${encodeURIComponent(hostId)}/connect`, 'POST'),
+        readLayout: () => options.request('/api/config/settings'),
+        readPage: (t, p) => options.remoteRequest(t, p),
+        readSummary: t => options.remoteRequest(t, '/summaries'),
+        readTaskIndex: t => options.remoteRequest(t, '/api/yuri/session-index'),
+        readUnread: t => options.remoteRequest(t, '/api/yuri/session-unread'),
+      });
+      await catalog.refresh(false);
+      if (!options.current()) return;
+      const snap = catalog.exportSnapshot();
+      if (snap) {
+        cache.write(options.scopeKey, snap, { lease: options.lease, storage: options.storage });
+      }
+    } catch {
+      // Prewarm is purely opportunistic; active views handle authoritative error states.
+    } finally {
+      catalog.bind(undefined);
+      if (prewarmFlights.get(flightKey) === flight) prewarmFlights.delete(flightKey);
+    }
+  })();
+  prewarmFlights.set(flightKey, flight);
+  return flight;
 }

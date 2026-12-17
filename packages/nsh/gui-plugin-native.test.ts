@@ -240,6 +240,61 @@ it.skipIf(process.platform !== 'darwin')('Foundation lease rejects stale/closed/
   precondition(GuiPluginResponseCache.activeGuiCount(diskActiveHit.data) == 1)
   precondition(coldActiveCache.shouldRevalidateSynchronously(invKey, hit:diskActiveHit, isCatalog:true, now:now))
   precondition(!coldActiveCache.shouldRevalidateSynchronously(invKey, hit:diskActiveHit, isCatalog:false, now:now))
+
+  // Serial background SWR revalidation: at most 1 in-flight Host read across 6 stale hits,
+  // coalesced onChanged, and yieldAndWait() preemption when foreground needs all 8 lanes.
+  var fgSlots = 0, activeRevals = 0, peakRevals = 0, startedOrder: [String] = [], changedCalls = 0
+  var firstStarted: CheckedContinuation<Void, Never>?
+  var releaseFirst: CheckedContinuation<Void, Never>?
+  var allFinished: CheckedContinuation<Void, Never>?
+  var completedKeys = Set<String>()
+  let docGen = UUID()
+  let revalQueue = GuiPluginRevalidationQueue(
+   canStart: { fgSlots < 7 },
+   run: { key, req, _ in
+    activeRevals += 1
+    peakRevals = max(peakRevals, activeRevals)
+    defer { activeRevals -= 1 }
+    startedOrder.append(req.route)
+    if req.route == "/api/plugin" && startedOrder.filter({ $0 == "/api/plugin" }).count == 1 {
+     await withTaskCancellationHandler(operation: {
+      await withCheckedContinuation { cont in
+       releaseFirst = cont
+       firstStarted?.resume(); firstStarted = nil
+      }
+     }, onCancel: {
+      Task { @MainActor in releaseFirst?.resume(); releaseFirst = nil }
+     })
+     if Task.isCancelled { return false }
+    }
+    completedKeys.insert(req.route)
+    if completedKeys.count == 6 { allFinished?.resume(); allFinished = nil }
+    return req.route == "/api/plugin" || req.route.hasSuffix("asr")
+   },
+   onChanged: { gen in
+    precondition(gen == docGen)
+    changedCalls += 1
+   }
+  )
+  let staleRoutes = ["/api/plugin", "/api/plugin/gui?id=wecom", "/api/plugin/gui?id=runmark", "/api/plugin/gui?id=eficy", "/api/plugin/gui?id=taptable", "/api/plugin/gui?id=asr"]
+  for route in staleRoutes {
+   let req = try GuiPluginPreviewRequest(["method":"GET", "route":route])
+   let key = GuiPluginResponseCache.key(for:req)!
+   revalQueue.enqueue(key:key, request:req, generation:docGen)
+   revalQueue.enqueue(key:key, request:req, generation:docGen)
+  }
+  await withCheckedContinuation { firstStarted = $0 }
+  precondition(activeRevals == 1 && peakRevals == 1 && revalQueue.inFlightCount == 1 && revalQueue.queuedCount == 5)
+  // Foreground surges to 8 slots: yieldAndWait() preempts the active background revalidation and re-queues it.
+  fgSlots = 8
+  await revalQueue.yieldAndWait()
+  precondition(activeRevals == 0 && revalQueue.inFlightCount == 0 && revalQueue.queuedCount == 6)
+  // Foreground drains: queued revalidations resume serially (max concurrency 1) and coalesce onChanged.
+  fgSlots = 0
+  revalQueue.pump()
+  await withCheckedContinuation { allFinished = $0 }
+  await Task.yield()
+  precondition(peakRevals == 1 && completedKeys.count == 6 && revalQueue.inFlightCount == 0 && revalQueue.queuedCount == 0 && changedCalls == 1)
   print("GUI Foundation lifecycle passed")
  }
 }`);

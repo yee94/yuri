@@ -78,7 +78,7 @@ async function setup(options: RuntimeSupervisorOptions = {}) {
     return (await events()).find(predicate)!;
   };
 
-  return { dir, configDir, runtime, supervisor, host, router, call, json, events, waitFor };
+  return { dir, configDir, runtime, supervisor, host, bus, router, call, json, events, waitFor };
 }
 
 const echo: TurnExecutor = async (turn) => {
@@ -615,6 +615,44 @@ describe('/api/plugin/gui', () => {
     expect(cached.headers.get('x-yuri-gui-code')).toBe('cached');
     expect(cached.headers.get('cache-control')).toBe('private, no-store');
     expect(((await cached.json()) as any).data).toEqual({ ...wecom, code: '' });
+  });
+
+  it('publishes yuri:plugins-changed only when an already-observed plugin GUI revision changes', async () => {
+    let currentBundle = { ...wecom };
+    const gateway = await setup({ catalog: { guiBundle: (id) => (id === 'wecom' ? currentBundle : null) } });
+    const events: CanonicalEvent[] = [];
+    const unsubscribe = gateway.bus.onEvent?.((event) => {
+      if (event.type === 'yuri:plugins-changed') events.push(event);
+    });
+    try {
+      // First observation establishes baseline without emitting.
+      const first = await gateway.call('GET', '/api/plugin/gui?id=wecom');
+      expect(first.status).toBe(200);
+      expect(events).toHaveLength(0);
+
+      // Same revision (full or cached) emits nothing.
+      const second = await gateway.call('GET', '/api/plugin/gui?id=wecom', undefined, {
+        'x-yuri-gui-revision': REVISION,
+      });
+      expect(second.status).toBe(200);
+      expect(events).toHaveLength(0);
+
+      // Updated local bundle revision emits one yuri:plugins-changed notification.
+      currentBundle = { ...wecom, code: 'export default 2', revision: 'r2' };
+      const updated = await gateway.call('GET', '/api/plugin/gui?id=wecom', undefined, {
+        'x-yuri-gui-revision': REVISION,
+      });
+      expect(updated.status).toBe(200);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.properties).toMatchObject({ source: 'gui.revision', pluginId: 'wecom' });
+
+      // Subsequent reads at r2 do not re-emit.
+      const settled = await gateway.call('GET', '/api/plugin/gui?id=wecom');
+      expect(settled.status).toBe(200);
+      expect(events).toHaveLength(1);
+    } finally {
+      unsubscribe?.();
+    }
   });
 
   it('strips conditional headers before the upstream handler', async () => {

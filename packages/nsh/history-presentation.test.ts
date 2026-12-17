@@ -45,6 +45,11 @@ vi.mock('nsh', () => {
   const life = signal('active'); h.setLifecycle = life.set; h.watch = effect;
   return {
     signal, effect, untracked, lifecycle: life,
+    computed: <T>(read: () => T) => read,
+    keyboardFrame: () => ({ height: 0, duration: 0 }),
+    safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+    locale: () => 'en',
+    platform: { os: 'ios', desktop: false, version: '18.0' },
     batch: <T>(work: () => T) => { h.depth++; try { return work(); } finally { h.depth--; flush(); } },
     cleanup: (work: () => void) => h.cleanups.push(work),
     Storage: { getItem: async () => null, setItem: async () => {} },
@@ -319,4 +324,182 @@ it('constructs no presentation facts or scope without the optional listener', as
   await chat.load(false, ['messages']); await chat.loadOlder();
   expect(freeze.mock.calls.filter(([value]) => value && typeof value === 'object' && ('targetKind' in value || 'authority' in value && 'scope' in value))).toEqual([]);
   freeze.mockRestore();
+});
+
+it('keeps transcript mounted and preserves reader scroll state across same-Host inactive/active suspension', async () => {
+  const state = await import('./state'), reactive = await import('nsh');
+  const { createChatScrollController, FOLLOW_BOTTOM_IDLE } = await import('./chat-scroll-controller');
+  const { createChatModeAdapter } = await import('./chat-mode');
+  state.runtimeLifecycle();
+  await state.loadConnections();
+  const normal = read;
+  read = (path, method, body) => path.includes('cursor=older') ? page(0, 'oldest') : normal(path, method, body);
+  const chat = state.createChat(target, { loadLatestUser: true });
+  await ticks();
+
+  expect(chat.historySeedShown()).toBe(false);
+  expect(chat.messagesResolved()).toBe(true);
+  expect(chat.historyDisplayable()).toBe(true);
+  expect(chat.initialHistoryPending()).toBe(false);
+  await chat.loadOlder();
+  await ticks();
+  expect(chat.messages()).toHaveLength(40);
+  const generationBefore = chat.historyGeneration();
+
+  const scrollToEnd = vi.fn();
+  const turnHandleReset = vi.fn();
+  const scroll = createChatScrollController({
+    mode: createChatModeAdapter(target),
+    current: () => true,
+    active: chat.active,
+    isRouteOnTop: () => true,
+    operation: () => null,
+    historyGeneration: chat.historyGeneration,
+    bodyRowCount: () => chat.presentedMessages().length,
+    historyKeys: () => chat.presentedMessages().map(m => m.id),
+    historyIndexOf: key => { const idx = chat.presentedMessages().findIndex(m => m.id === key); return idx >= 0 ? idx : undefined; },
+    more: chat.more,
+    loading: chat.loading,
+    olderLoading: chat.olderLoading,
+    historyError: chat.historyError,
+    hasGap: chat.hasGap,
+    streamState: chat.streamState,
+    loadOlder: a => chat.loadOlder(a),
+    loadLatestMessages: () => chat.load(false, ['messages']),
+    busy: chat.busy,
+    sending: chat.sending,
+    sendDispatchActive: () => false,
+    sendFlightPending: () => false,
+    streamingCount: () => chat.streamingMessageIDs().size,
+    replyStatusDisplayed: () => false,
+    searchOpen: () => false,
+    focusLoading: () => false,
+    editorFocused: () => false,
+    footerContentKey: () => 'en:390',
+    turnHandleObserver: { onDragStart: () => {}, onScroll: () => {}, onScrollEnd: () => {}, onMomentumEnd: () => {}, reset: turnHandleReset },
+  });
+  scroll.transcriptRef.set({ scrollToEnd } as never);
+  turnHandleReset.mockClear();
+
+  // Reader scrolls up away from the latest end.
+  const events = scroll.listHistoryEvents();
+  events.onScroll({ offset: { x: 0, y: 1200 }, size: { width: 390, height: 600 }, contentSize: { width: 390, height: 1800 } });
+  events.onScrollDragStart({ offset: { x: 0, y: 1200 } });
+  events.onScroll({ offset: { x: 0, y: 400 }, size: { width: 390, height: 600 }, contentSize: { width: 390, height: 1800 } });
+  events.onScrollEnd({ offset: { y: 400 } });
+  expect(scroll.following()).toBe(false);
+  expect(scroll.atLatest()).toBe(false);
+  expect(scroll.chromeState().dock).toBe(1);
+  expect(scroll.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+
+  const openingObserved: boolean[] = [];
+  const listReadyObserved: boolean[] = [];
+  h.watch(() => {
+    const opening = !chat.historyDisplayable() && chat.active() && reactive.lifecycle() === 'active' && chat.initialHistoryPending();
+    const listReady = !opening && (chat.presentedMessages().length > 0 || chat.more());
+    openingObserved.push(opening);
+    listReadyObserved.push(listReady);
+  });
+
+  // Pull down Control Center (inactive) and return (active) while resume revalidation GET is still in flight.
+  const resumeGate = deferred<unknown>();
+  const olderRequestsBefore = h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && String(input.path).includes('cursor=')).length;
+  read = (path, method, body) => path.includes('/message?') ? resumeGate.promise : normal(path, method, body);
+
+  h.setLifecycle('inactive');
+  await ticks();
+  h.setLifecycle('active');
+  await ticks();
+
+  // During the in-flight resume revalidation window: authority is unresolved, yet transcript stays mounted & reader state intact.
+  expect(chat.messagesResolved()).toBe(false);
+  expect(chat.historyDisplayable()).toBe(true);
+  expect(chat.historyGeneration()).toBe(generationBefore);
+  expect(openingObserved.every(v => v === false)).toBe(true);
+  expect(listReadyObserved.every(v => v === true)).toBe(true);
+  expect(scroll.following()).toBe(false);
+  expect(scroll.atLatest()).toBe(false);
+  expect(scroll.chromeState().dock).toBe(1);
+  expect(scroll.followBottomConfig()).toBe(FOLLOW_BOTTOM_IDLE);
+  expect(turnHandleReset).not.toHaveBeenCalled();
+  expect(scrollToEnd).not.toHaveBeenCalled();
+
+  // A second suspend/resume before the first revalidation resolves still keeps the transcript mounted.
+  const secondResumeGate = deferred<unknown>();
+  read = (path, method, body) => path.includes('/message?') ? secondResumeGate.promise : normal(path, method, body);
+  h.setLifecycle('inactive');
+  await ticks();
+  h.setLifecycle('active');
+  await ticks();
+  expect(chat.historyDisplayable()).toBe(true);
+  expect(openingObserved.every(v => v === false)).toBe(true);
+  expect(listReadyObserved.every(v => v === true)).toBe(true);
+
+  secondResumeGate.resolve(page(20, 'older'));
+  await ticks();
+  expect(chat.messagesResolved()).toBe(true);
+  expect(chat.messages()).toHaveLength(40);
+  expect(chat.historyGeneration()).toBe(generationBefore);
+  expect(h.call.mock.calls.filter(([name, input]) => name === 'runtime.request' && String(input.path).includes('cursor=')).length).toBe(olderRequestsBefore);
+  expect(scroll.following()).toBe(false);
+  expect(scroll.atLatest()).toBe(false);
+  expect(scroll.chromeState().dock).toBe(1);
+  expect(scrollToEnd).not.toHaveBeenCalled();
+});
+
+it('upgrades a suspended retirement to full history reset when the Host changes before resume', async () => {
+  const state = await import('./state');
+  state.runtimeLifecycle();
+  await state.loadConnections();
+  const chat = state.createChat(target, { loadLatestUser: true });
+  await ticks();
+  const generationBefore = chat.historyGeneration();
+  expect(chat.historyDisplayable()).toBe(true);
+
+  h.setLifecycle('inactive');
+  await ticks();
+  expect(chat.historyGeneration()).toBe(generationBefore);
+  expect(chat.historySeedShown()).toBe(true);
+
+  const baseCall = h.call.getMockImplementation()!;
+  h.call.mockImplementation(async (name, input) => {
+    if (name === 'connection.list') {
+      return {
+        selected: 'other-host',
+        runtimeScope: { hostID: 'other-host', lease: 'other-lease' },
+        connections: [{ id: 'other-host', label: 'Other', url: 'https://other.example' }],
+      };
+    }
+    return baseCall(name, input);
+  });
+  h.setLifecycle('active');
+  await ticks();
+  expect(chat.historyGeneration()).toBe(generationBefore + 1);
+  expect(chat.historySeedShown()).toBe(false);
+  expect(chat.messagesResolved()).toBe(false);
+});
+
+it('does not mark an undisplayed cold-opening session displayable across inactive/active suspension', async () => {
+  const state = await import('./state');
+  state.runtimeLifecycle();
+  await state.loadConnections();
+  const initialGate = deferred<unknown>(), normal = read;
+  read = (path, method, body) => path.includes('/message?') ? initialGate.promise : normal(path, method, body);
+  const chat = state.createChat(target, { loadLatestUser: true });
+  await ticks();
+  expect(chat.historyDisplayable()).toBe(false);
+
+  const resumeGate = deferred<unknown>();
+  read = (path, method, body) => path.includes('/message?') ? resumeGate.promise : normal(path, method, body);
+  h.setLifecycle('inactive');
+  await ticks();
+  h.setLifecycle('active');
+  await ticks();
+  expect(chat.historyDisplayable()).toBe(false);
+  expect(chat.historySeedShown()).toBe(false);
+
+  resumeGate.resolve(page(20, null));
+  await ticks();
+  expect(chat.messagesResolved()).toBe(true);
+  expect(chat.historyDisplayable()).toBe(true);
 });

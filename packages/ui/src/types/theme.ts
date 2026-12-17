@@ -177,4 +177,7 @@ export interface Theme {
       slow?: string;
     };
   };
+
+  /** Optional declarative brand logo replacement, rims, and surface/background texture slots (`yuri.chrome-decorations` shape). */
+  chrome?: Record<string, unknown>;
 }

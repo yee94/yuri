@@ -208,10 +208,11 @@ export function createChatDispatchController(deps: ChatDispatchDeps) {
   });
 
   const referenceKeyboard = createNativeReferenceKeyboard({
-    active: () => !deps.readOnlyPrompt() && target.kind === 'session' && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
-    scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(), attachments: () => displayingSubmittedDraft() ? [] : displayedAttachments(),
-    editAttachmentCitations: (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
-    chooseCommand: (...args) => batch(() => commandRouter.choose(...args)), commandOwner: operations.operation,
+    active: () => !deps.readOnlyPrompt() && current() && chat.active() && lifecycle() === 'active' && inputMode() === 'normal' && !deps.recording(),
+    requireDirectory: !isAssistant,
+    scope: () => chat.referenceScope, text: displayedDraft, references: () => displayingSubmittedDraft() ? [] : chat.references(), attachments: () => isAssistant || displayingSubmittedDraft() ? [] : displayedAttachments(),
+    editAttachmentCitations: isAssistant ? undefined : (v, opts) => displayingSubmittedDraft() ? null : chat.editAttachmentCitations(v, opts), insert: (c, s, e) => chat.insertReference(c, s, e),
+    chooseCommand: isAssistant ? undefined : (...args) => batch(() => commandRouter.choose(...args)), commandOwner: isAssistant ? undefined : operations.operation,
     commandActions: () => remote ? ['new', 'undo', 'redo', 'fork', 'compact', 'model'] : ['new', 'undo', 'redo', 'fork', 'compact', 'model', 'btw'],
     returnSubmits: { active: () => btwDraft(true), submit: () => sendDraft() },
   });

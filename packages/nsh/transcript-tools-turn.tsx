@@ -124,13 +124,34 @@ function NativeReplyOrb(props: { current?: () => boolean; size?: number; color?:
 /** The active page owns one presentation, even when the latest List cell changes. */
 export function createNativeReplyStatusPresentation(read: () => NativeReplyStatus | null, current: () => boolean) {
   const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
+  const quiet = createTimeout();
+  const hidden = signal(false);
+  const reveal = () => hidden.set(false);
+  const heightChanged = () => {
+    const status = untracked(displayed);
+    if (!status?.label || status.waiting || status.retry) return;
+    hidden.set(true);
+    quiet.schedule(reveal, 450);
+  };
   let motion: ReturnType<typeof createMotion> | null = null;
   const ensureMotion = () => {
     if (!motion) motion = createMotion({ initial: { opacity: 1 } });
     return motion;
   };
   let generation = 0, fading = false, shownAt = 0;
-  const resetFade = (label: string) => { generation++; fading = false; motion?.reset(); paintedLabel.set(label); };
+  const resetFade = (label: string) => {
+    if (!label) { quiet.clear(); reveal(); }
+    generation++; fading = false; motion?.reset(); paintedLabel.set(label);
+  };
+  const fadeIn = (id: number) => {
+    fading = true;
+    void ensureMotion().play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(result => {
+      if (id !== generation) return;
+      fading = false;
+      if (result.finished) fadeToLatest();
+      else resetFade(displayed()?.label ?? '');
+    });
+  };
   const fadeToLatest = () => {
     const label = () => displayed()?.label ?? ''; if (fading || paintedLabel() === label()) return;
     fading = true; const id = ++generation;
@@ -139,12 +160,17 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
       if (id !== generation || !res.finished) return;
       paintedLabel.set(label());
       // Commit the replacement while the persistent label and clock are hidden.
-      return activeMotion.play({ keyframes: [{ opacity: 0 }, { opacity: 1 }], duration: STATUS_FADE_IN_MS, easing: 'easeOut' }).then(r2 => { if (id === generation && r2.finished) { fading = false; fadeToLatest(); } });
+      fadeIn(id);
     });
   };
   const show = (next: NativeReplyStatus, immediate = false) => {
     timer.clear(); const prev = displayed(); if (prev?.label !== next.label || prev.waiting !== next.waiting) shownAt = Date.now();
-    displayed.set(next); if (immediate || !prev || prev.retry || next.retry || !animate()) resetFade(next.label); else fadeToLatest();
+    displayed.set(next);
+    if (next.waiting || next.retry) { quiet.clear(); reveal(); }
+    else if (!prev || immediate) heightChanged();
+    if (hidden() || next.waiting || next.retry || prev?.retry || !animate()) resetFade(next.label);
+    else if (!prev || immediate) { paintedLabel.set(next.label); fadeIn(++generation); }
+    else fadeToLatest();
   };
   // Subscribe to presentation facts only. Token deltas with the same label
   // cannot restart a timer, publish to the List, or touch the animation.
@@ -173,7 +199,7 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
     }));
   });
   cleanup(() => { generation++; motion?.stop(); });
-  return { displayed, paintedLabel, get opacity() { return ensureMotion().opacity; } };
+  return { displayed, paintedLabel, hidden, heightChanged, get opacity() { return ensureMotion().opacity; } };
 }
 export function NativeSessionReplyStatus(props: {
   presentation: ReturnType<typeof createNativeReplyStatusPresentation>;
@@ -183,6 +209,7 @@ export function NativeSessionReplyStatus(props: {
   const desktop = isDesktop(), palette = nativeToolPaletteTokens, rowHeight = desktop ? 24 : 20;
   const status = props.presentation.displayed, now = signal(Date.now()), deadline = computed(() => status()?.retry?.next), started = computed(() => status()?.retry ? undefined : status()?.turnStartedAt);
   const abortPromptActive = () => Boolean(props.abortPrompt?.());
+  const hidden = () => props.presentation.hidden() && !abortPromptActive();
   createInterval(() => now.set(Date.now()), () => { const r = deadline(), s = started(); return abortPromptActive() || (s === undefined && r === undefined) || (r !== undefined && r <= now()) ? false : r === undefined ? 1000 : 500; }, { active: () => props.current(), immediate: true });
   const elapsed = () => started() === undefined ? '' : formatDuration(Math.max(0, now() - started()!)).replace(/m(?=\d)/u, 'm\u2009');
   const retryLabel = computed(() => { const r = status()?.retry; return r ? formatAssistantRetryLabel(r, r.next === undefined ? 0 : Math.max(0, Math.ceil((r.next - now()) / 1000)), currentLocale(), t) : ''; });
@@ -199,7 +226,7 @@ export function NativeSessionReplyStatus(props: {
   return (
     <>
       <If when={abortPromptActive()}>
-        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}>
+        <View class={desktop ? 'pt-0.5 pb-2 justify-center' : 'pt-0.5 pb-3'} style={desktop ? { minHeight: 36 } : undefined}>
           <View
             testID="session-reply-abort-prompt"
             class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'}
@@ -227,7 +254,11 @@ export function NativeSessionReplyStatus(props: {
         </View>
       </If>
       <If when={!abortPromptActive()}>
-        <View class={desktop ? 'pt-1 pb-3' : 'pt-0.5 pb-3'}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} style={retryLabel() ? { minHeight: lineBoxHeight() } : { height: lineBoxHeight() }} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
+        <View class={desktop ? 'pt-0.5 pb-2 justify-center' : 'pt-0.5 pb-3'} accessibilityElementsHidden={hidden()} style={{
+          minHeight: desktop ? 36 : 34,
+          opacity: hidden() ? 0 : 1,
+          ...(!hidden() && !reduceMotion() && !androidMotionInFlight() && !status()?.waiting && !status()?.retry ? { transitionProperty: 'opacity', transitionDuration: '220ms' as const, transitionTimingFunction: 'ease-out' as const } : {}),
+        }}><View testID="session-reply-status" class={desktop ? 'min-h-6 flex-row items-center gap-1.5' : 'min-h-5 flex-row items-center gap-1.5'} style={retryLabel() ? { minHeight: lineBoxHeight() } : { height: lineBoxHeight() }} accessibilityLiveRegion={status()?.waiting ? 'assertive' : 'polite'} accessibilityLabel={retryLabel() || status()?.label} accessible>
           <View class="items-center justify-center" style={{ width: desktop ? 14 : 16, height: lineBoxHeight() }} accessibilityElementsHidden><NativeReplyOrb current={props.current} color={palette()?.mutedForeground} /></View>
           <View class="min-w-0 shrink flex-row items-center gap-1.5" style={{ ...(retryLabel() ? { minHeight: lineBoxHeight() } : { height: lineBoxHeight(), overflow: 'hidden' as const }), opacity: props.presentation.opacity }}>
             <NativeShimmerText class="shrink min-w-0 text-muted-foreground" testID="session-reply-status-label" active={!retryLabel()} text={retryLabel() || props.presentation.paintedLabel()} shimmerBaseColor={palette()?.mutedForeground} highlightColor={palette()?.foreground} style={labelStyle()} current={props.current} />

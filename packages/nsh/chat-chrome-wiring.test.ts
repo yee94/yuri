@@ -13,33 +13,41 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
   type Node = { props: { style: Record<string, unknown>; accessibilityElementsHidden?: boolean }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
   const platform = { os };
-  vm.runInNewContext(output, { exports, platform, androidGlass: () => false, View: 'View', AndroidComposerGlass: 'AndroidComposerGlass', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
-  function render(dock: number, expanded: boolean) {
-    const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, bottomPadding: 0 }).children;
+  vm.runInNewContext(output, { exports, platform, androidGlass: () => false, AndroidComposerGlass: 'AndroidComposerGlass', View: 'View', If: 'If', DesktopChromeSlot: 'DesktopChromeSlot', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), mobileComposerFrostBorderStyle: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  function render(dock: number, expanded: boolean, voiceInline = false) {
+    const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, voiceInline, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
-    const [plate, editor, preview] = slot.children;
-    expect(plate.props).toMatchObject({ visible: true });
-    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden };
+    const [plate, editor, preview, frameSlot] = slot.children;
+    expect(plate.props.visible).toBe(!voiceInline);
+    const frameProps = frameSlot.props as { active?: () => boolean; containerStyle?: Record<string, unknown> };
+    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden, frameActive: frameProps.active?.(), frameOpacity: frameProps.containerStyle?.opacity };
   }
-  const compact = render(0, false), docked = render(1, false), expanded = render(1, true);
-  expect(compact).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, previewHidden: false });
-  expect(docked).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, previewHidden: false });
-  expect(expanded).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' }, previewHidden: true });
+  const compact = render(0, false), docked = render(1, false), expanded = render(1, true), recording = render(0, false, true);
+  expect(compact).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, previewHidden: false, frameActive: true, frameOpacity: 1 });
+  expect(docked).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, previewHidden: false, frameActive: true, frameOpacity: 1 });
+  expect(expanded).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' }, previewHidden: true, frameActive: false, frameOpacity: 0 });
+  expect(recording).toMatchObject({ frameActive: false, frameOpacity: 0 });
   expect(compact.preview).not.toHaveProperty('opacity');
   expect(expanded.preview).not.toHaveProperty('display');
 });
 
-test('production latest action scrolls to the forward list end and resumes following', () => {
+test('production latest action scrolls to the forward list end and resumes following without compact-latest button', () => {
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const pageSource = readFileSync(path.join(dir, 'chat-page.tsx'), 'utf8');
   const pageFile = ts.createSourceFile('chat-page.tsx', pageSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const scrollSource = readFileSync(path.join(dir, 'chat-scroll-controller.ts'), 'utf8');
   const scrollFile = ts.createSourceFile('chat-scroll-controller.ts', scrollSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  let handler: string | undefined, resume: string | undefined;
+  let hasCompactLatest = false, handler: string | undefined, resume: string | undefined;
   function visitPage(node: ts.Node) {
     if (ts.isJsxOpeningElement(node) && node.attributes.properties.some(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(pageFile) === 'testID' && attribute.initializer && ts.isStringLiteral(attribute.initializer) && attribute.initializer.text === 'compact-latest')) {
-      const attribute = node.attributes.properties.find(attribute => ts.isJsxAttribute(attribute) && attribute.name.getText(pageFile) === 'onPress');
-      if (attribute && ts.isJsxAttribute(attribute) && attribute.initializer && ts.isJsxExpression(attribute.initializer)) handler = attribute.initializer.expression?.getText(pageFile);
+      hasCompactLatest = true;
+    }
+    if (ts.isCallExpression(node) && node.expression.getText(pageFile) === 'createChatTurnHandleController') {
+      const arg = node.arguments[0];
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        const prop = arg.properties.find(p => ts.isPropertyAssignment(p) && p.name.getText(pageFile) === 'resumeLatest');
+        if (prop && ts.isPropertyAssignment(prop)) handler = prop.initializer.getText(pageFile);
+      }
     }
     ts.forEachChild(node, visitPage);
   }
@@ -47,7 +55,9 @@ test('production latest action scrolls to the forward list end and resumes follo
     if (ts.isFunctionDeclaration(node) && node.name?.text === 'resumeLatest') resume = node.getText(scrollFile);
     ts.forEachChild(node, visitScroll);
   }
-  visitPage(pageFile); visitScroll(scrollFile); expect(handler).toBeDefined(); expect(resume).toBeDefined();
+  visitPage(pageFile); visitScroll(scrollFile);
+  expect(hasCompactLatest).toBe(false);
+  expect(handler).toBeDefined(); expect(resume).toBeDefined();
   const scrollToIndex = vi.fn(), scrollToEnd = vi.fn();
   const following = Object.assign(() => false, { set: vi.fn() });
   let active = true;
@@ -58,4 +68,14 @@ test('production latest action scrolls to the forward list end and resumes follo
   expect(scrollToIndex).not.toHaveBeenCalled();
   expect(following.set).toHaveBeenCalledExactlyOnceWith(true);
   active = false; exports.press!(); expect(scrollToEnd).toHaveBeenCalledTimes(1);
+});
+
+test('chat-page keeps NSH signal setters bound and session-composer never double-evaluates resizeHandle', () => {
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const pageSource = readFileSync(path.join(dir, 'chat-page.tsx'), 'utf8');
+  const composerSource = readFileSync(path.join(dir, 'session-composer.tsx'), 'utf8');
+  expect(pageSource).not.toContain('onDrag={overlays.composerDragTop.set}');
+  expect(pageSource).not.toContain('onSnap={overlays.fullscreenComposer.set}');
+  expect(composerSource).not.toContain('props.resizeHandle ? 4 : 0');
+  expect(composerSource).toContain('props.hasResizeHandle ? 4 : 0');
 });

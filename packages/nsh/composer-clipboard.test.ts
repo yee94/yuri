@@ -3,13 +3,19 @@ import {
   applyComposerPaste,
   applyComposerPasteFromChange,
   clearComposerClipboardForTest,
+  forgetAttachmentUriFromComposerClipboard,
+  isAttachmentUriInComposerClipboard,
   rememberComposerSnapshot,
+  rememberSentMessageSnapshot,
   stashCopiedMessageForComposer,
   stashComposerCopy,
 } from './composer-clipboard';
+import { deliverAttachmentCitations } from './composer-attachments';
 import { buildInlineChips } from './composer-inline-chips';
 import { compileNativeReferences, snapSelectionToChips, validateNativeReferences, type NativeReference } from './composer-references';
-import type { Attachment } from './model';
+import { decorateNativeMessageDocument, nativeMessageReferenceContext } from './message-references';
+import { messageFrom, type Attachment } from './model';
+import { nativeMessageEntry } from './transcript-body-model';
 
 const imageA: Attachment = { uri: 'file:///tmp/a.png', name: 'image-1.png', mime: 'image/png' };
 const imageB: Attachment = { uri: 'file:///tmp/b.png', name: 'image-1.png', mime: 'image/png' };
@@ -195,6 +201,154 @@ describe('composer cross-dialog chip copy/paste', () => {
     expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, long)).toBeNull();
     expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, 'short', { pastedTextLabel: pastedLabel })).toBeNull();
     expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, 'x'.repeat(2000), { pastedTextLabel: pastedLabel })).toBeNull();
+  });
+
+  it('restores sent-message text selection (full or partial) with original image names, attachments, and @ references', () => {
+    const hashPath = `/var/folders/5l/tlc/T/yuri-prompt-attachments/${'a'.repeat(64)}.png`;
+    const file: Attachment = { uri: `file:///private${hashPath}`, name: 'shot.png', mime: 'image/png' };
+    const restoredText = '[\u2003shot.png] 让 @explore 帮我看 @review';
+    const restoredRefs: NativeReference[] = [
+      refAt(restoredText, 'agent', 'explore', 'explore'),
+      refAt(restoredText, 'skill', 'review', 'review'),
+    ];
+    rememberSentMessageSnapshot('sent:m1', `[${hashPath}] 让 @explore 帮我看 [skill:review]`, {
+      text: restoredText,
+      references: restoredRefs,
+      files: [file],
+    });
+
+    // Partial selection from the sent bubble includes the raw path citation + @explore, excluding @review.
+    const partial = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      `[${hashPath}] 让 @explore 帮我看`,
+      { includeIconSlot: false },
+    );
+    expect(partial).not.toBeNull();
+    expect(partial!.text).toBe('[shot.png] 让 @explore 帮我看');
+    expect(partial!.files).toEqual([file]);
+    expect(partial!.references.map(r => [r.kind, r.value])).toEqual([['agent', 'explore']]);
+    expect(validateNativeReferences({ text: partial!.text, references: partial!.references })).toHaveLength(1);
+  });
+
+  it('materializes unstashed Yuri prompt-attachment image paths into short chips + file attachments across restarts, and round-trips cleanly on re-send', () => {
+    const hashA = `/var/folders/5l/tlc/T/yuri-prompt-attachments/${'a'.repeat(64)}.png`;
+    const hashB = `/var/folders/5l/tlc/T/yuri-prompt-attachments/${'b'.repeat(64)}.png`;
+    const pastedText = `[${hashA}] 看看这个 [skill:review] 和 [${hashB}]`;
+
+    // Even with completely empty clipboard history (e.g. after restart), Yuri temp hash paths restore as short chips.
+    const first = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      pastedText,
+      { includeIconSlot: false },
+    );
+    expect(first).not.toBeNull();
+    expect(first!.text).toBe('[image-1.png] 看看这个 @review 和 [image-2.png]');
+    expect(first!.files).toEqual([
+      { uri: `file://${hashA}`, name: 'image-1.png', mime: 'image/png' },
+      { uri: `file://${hashB}`, name: 'image-2.png', mime: 'image/png' },
+    ]);
+    expect(first!.references.map(r => [r.kind, r.value, r.display])).toEqual([['skill', 'review', '@review']]);
+    expect(validateNativeReferences({ text: first!.text, references: first!.references })).toHaveLength(1);
+
+    // Pasting the same path again into the same composer deduplicates without creating a second attachment.
+    const deduped = applyComposerPaste(
+      { text: first!.text, references: first!.references, files: first!.files, selection: { start: first!.text.length, end: first!.text.length } },
+      ` 再看 [${hashA}]`,
+      { includeIconSlot: false },
+    );
+    expect(deduped).not.toBeNull();
+    expect(deduped!.text).toBe('[image-1.png] 看看这个 @review 和 [image-2.png] 再看 [image-1.png]');
+    expect(deduped!.files).toHaveLength(2);
+
+    // Re-sending expands back to the durable host paths, and the OpenCode 2 echo displays `image-1.png` / `image-2.png` again.
+    const delivered = deliverAttachmentCitations(first!.text, first!.files);
+    expect(delivered).toBe(`[${hashA}] 看看这个 @review 和 [${hashB}]`);
+    const echoed = messageFrom({
+      id: 'm-re-sent',
+      type: 'user',
+      text: delivered,
+      files: first!.files.map(f => ({ name: f.name, mime: f.mime, source: { type: 'uri', uri: f.kind === 'contact' ? '' : f.uri } })),
+    })!;
+    const entry = nativeMessageEntry(echoed);
+    const doc = decorateNativeMessageDocument(
+      { blocks: [{ type: 'paragraph', content: [{ type: 'text', text: echoed.text }] }] },
+      nativeMessageReferenceContext(entry.sourceParts ?? entry.parts, echoed.text),
+    );
+    const serialized = JSON.stringify(doc);
+    expect(serialized).toContain('"label":"image-1.png"');
+    expect(serialized).toContain('"label":"image-2.png"');
+    expect(serialized).not.toContain(`"label":"${'a'.repeat(64)}.png"`);
+    expect(serialized).not.toContain(`"label":"${'b'.repeat(64)}.png"`);
+
+    // Never auto-attach arbitrary non-prompt-attachment paths or traversal paths.
+    expect(applyComposerPaste({ text: '', references: [], files: [], selection: { start: 0, end: 0 } }, '[/etc/passwd] [/tmp/yuri-prompt-attachments/../secret.png]')).toBeNull();
+  });
+
+  it('tracks explicit copy/cut staged attachment URIs so drafts do not discard them prematurely', () => {
+    const localImg: Attachment = { uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'image-1.png', mime: 'image/png' };
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(false);
+    stashComposerCopy('[image-1.png] hi', [], [localImg]);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(true);
+    stashComposerCopy('plain text only', [], []);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(false);
+  });
+
+  it('preserves image chips and staged attachments across macOS menu Cut/Clear/Edit without onKeyPress', () => {
+    const localImg: Attachment = { kind: 'session', uri: 'local-attachment:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', name: 'image-1.png', mime: 'image/png' };
+    rememberComposerSnapshot('draft:session-a', '[image-1.png] 帮我看看', [], [localImg]);
+
+    // Simulate macOS Cmd+A + Cmd+X (AppKit Edit menu Cut never emits onKeyPress, then clears the source draft).
+    rememberComposerSnapshot('draft:session-a', '', [], []);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(true);
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '[image-1.png] 帮我看看',
+      { includeIconSlot: false },
+    );
+    expect(pasted).not.toBeNull();
+    expect(pasted!.text).toBe('[image-1.png] 帮我看看');
+    expect(pasted!.files).toEqual([localImg]);
+
+    // Explicit card removal drops archived retention without breaking an active explicit copy.
+    forgetAttachmentUriFromComposerClipboard(localImg.uri);
+    expect(isAttachmentUriInComposerClipboard(localImg.uri)).toBe(false);
+  });
+
+  it('prefers newer composer snapshots over stale explicitCopy with the same text and handles whitespace padding', () => {
+    const oldImg: Attachment = { kind: 'session', uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'image-1.png', mime: 'image/png' };
+    const newImg: Attachment = { kind: 'session', uri: 'local-attachment:22222222-2222-4222-8222-222222222222', name: 'image-1.png', mime: 'image/png' };
+
+    stashComposerCopy('[image-1.png] ', [], [oldImg]);
+    rememberComposerSnapshot('draft:session-newer', '[image-1.png] ', [], [newImg]);
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '[image-1.png] ',
+      { includeIconSlot: false },
+    );
+    expect(pasted?.files).toEqual([newImg]);
+
+    // Trimmed whitespace tolerance preserves pasted leading/trailing whitespace and restores the chip.
+    const padded = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '\n[image-1.png]\n',
+      { includeIconSlot: false },
+    );
+    expect(padded?.text).toBe('\n[image-1.png]\n');
+    expect(padded?.files).toEqual([newImg]);
+  });
+
+  it('drops replaced target attachments when select-all paste overwrites an existing image chip', () => {
+    rememberComposerSnapshot('draft:source', '[image-1.png] new', [], [imageA]);
+    const replaced = applyComposerPaste(
+      { text: '[image-1.png] old', references: [], files: [imageB], selection: { start: 0, end: 17 } },
+      '[image-1.png] new',
+      { includeIconSlot: false },
+    );
+    expect(replaced).not.toBeNull();
+    expect(replaced!.text).toBe('[image-1.png] new');
+    expect(replaced!.files).toEqual([imageA]);
   });
 });
 

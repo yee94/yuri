@@ -37,6 +37,8 @@ import {
   type NativeSlashCommand,
 } from './composer-commands-model';
 import { attachmentCitationRanges } from './composer-attachments';
+import { applyComposerPasteFromChange } from './composer-clipboard';
+import { createComposerEditHistory, type ComposerHistorySnapshot } from './composer-history';
 import { composerSkillColor } from './composer-inline-chips';
 import {
   createMixedReferenceSearch,
@@ -83,8 +85,10 @@ export type DesktopComposerCommandActions = {
 };
 
 export type DesktopComposerControllerOptions = {
-  /** False on assistant surfaces or read-only sessions; disables popups and shell entry. */
+  /** False on read-only sessions; disables popups and shell entry. */
   enabled?: () => boolean;
+  /** `'session-only'` restricts `@` mentions to sessions and disables `/` commands and `!` shell mode (Assistant contact mode). */
+  mode?: 'full' | 'session-only';
   /** True while this chat surface is active and not covered by a modal/picker/dictation overlay. */
   keyboardActive?: () => boolean;
   /** True while window-level Escape may exit Shell Mode even if `<Input>` is not focused. Defaults to `keyboardActive`. */
@@ -119,6 +123,18 @@ export type DesktopComposerControllerOptions = {
   insertReference: (candidate: ReferenceCandidate, start?: number, end?: number) => boolean;
   /** Atomic inline attachment citation reconciliation (matches mobile `createNativeReferenceKeyboard`). */
   editAttachmentCitations?: (next: string) => { text: string; caret: number } | null;
+  /** Atomic text + references + attachments write used by composer undo/redo and change-based restoration. */
+  applyDocumentSnapshot?: (next: { text: string; references: NativeReference[]; files: Attachment[] }) => boolean;
+  /** False while persisted draft hydration is still loading (prevents initial hydration from becoming an undo step). */
+  draftReady?: () => boolean;
+  /** True while the displayed draft is temporarily suppressed (e.g. in-flight send preview). */
+  historyPaused?: () => boolean;
+  /** Optional session list for restoring `@session:` tokens during change-based undo fallback. */
+  sessions?: () => readonly { id: string; title?: string }[];
+  /** Optional coalescing window override (ms) for composer undo history tests. */
+  historyCoalesceMs?: number;
+  /** Optional clock override for deterministic composer undo history tests. */
+  now?: () => number;
   /** Primary send callback (`options => chat.send(options)`). */
   send: (options?: SendOptions) => Promise<boolean>;
   /** Optional handler invoked on `mod+enter` (defaults to `submit()`). */
@@ -442,6 +458,7 @@ function buildClearAliasRow(scope: ReferenceScope, translate: (key: I18nKey) => 
  */
 export function createDesktopComposerController(options: DesktopComposerControllerOptions) {
   const translate = options.translate ?? defaultTranslate;
+  const sessionOnly = options.mode === 'session-only';
   const isEnabled = () => (options.enabled ? options.enabled() : true);
   const fallbackOwner = {};
   const currentOwner = () => (options.owner ? options.owner() : fallbackOwner);
@@ -465,6 +482,37 @@ export function createDesktopComposerController(options: DesktopComposerControll
   let commandsAttempted = false;
   let commandsInFlight = false;
   let previousScope: ReferenceScope | undefined;
+  let pendingEditTicket = 0;
+  let pendingEditActive = false;
+  let pendingSelectionRange: { start: number; end: number } | null = null;
+
+  const NON_EDIT_KEYS = new Set([
+    'Escape',
+    'Tab',
+    'ArrowUp',
+    'ArrowDown',
+    'ArrowLeft',
+    'ArrowRight',
+    'Home',
+    'End',
+    'PageUp',
+    'PageDown',
+  ]);
+
+  function isTextEditKeyPress(event: {
+    key: string;
+    modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean };
+  }): boolean {
+    const mods = event.modifiers;
+    if (mods?.platform || mods?.control || mods?.alt) return false;
+    return typeof event.key === 'string' && event.key.length > 0 && !NON_EDIT_KEYS.has(event.key);
+  }
+
+  function clearPendingEditSelection() {
+    pendingEditTicket += 1;
+    pendingEditActive = false;
+    pendingSelectionRange = null;
+  }
 
   const mixedSearch = createMixedReferenceSearch(
     options.request,
@@ -472,17 +520,86 @@ export function createDesktopComposerController(options: DesktopComposerControll
       if (!disposed) mentionSearch.set(next);
     },
     options.searchDelayMs ?? 180,
-    options.recentFiles || options.localSessions
+    sessionOnly || options.recentFiles || options.localSessions
       ? {
-          recentFiles: options.recentFiles,
+          ...(sessionOnly ? { sessionOnly: true } : { recentFiles: options.recentFiles }),
           localSessions: options.localSessions,
         }
       : undefined,
   );
 
+  const composerHistory = createComposerEditHistory({
+    ...(options.historyCoalesceMs !== undefined ? { coalesceMs: options.historyCoalesceMs } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  });
+  const canUndo = signal(false);
+  const canRedo = signal(false);
+  const syncHistoryFlags = () => {
+    canUndo.set(composerHistory.canUndo());
+    canRedo.set(composerHistory.canRedo());
+  };
+  let applyingHistory = false;
+  let historyScope: ReferenceScope | undefined;
+  let historyWasPaused = false;
+  let historyWasReady = false;
+
   cleanup(() => {
     disposed = true;
     mixedSearch.dispose();
+    composerHistory.dispose();
+  });
+
+  // Track every structured composer edit (text + references + attachments) for reliable undo/redo
+  // even when controlled `<Input value>` updates reset native AppKit/RichEdit undo buffers.
+  effect(() => {
+    const scope = options.scope();
+    const textValue = options.draft();
+    const refs = options.references();
+    const files = options.attachments ? options.attachments() : [];
+    const rev = options.draftRevision();
+    const paused = options.historyPaused ? options.historyPaused() : false;
+    const ready = options.draftReady ? options.draftReady() : true;
+    const scopeChanged = historyScope !== undefined && !sameReferenceScope(historyScope, scope);
+    historyScope = { ...scope };
+
+    untracked(() => {
+      if (paused) {
+        if (!historyWasPaused || scopeChanged) {
+          composerHistory.reset({ text: '', references: [], files: [], caret: 0 });
+          syncHistoryFlags();
+        }
+        historyWasPaused = true;
+        historyWasReady = ready;
+        return;
+      }
+
+      const snapshot: ComposerHistorySnapshot = {
+        text: textValue,
+        references: [...refs],
+        files: [...files],
+      };
+
+      if (scopeChanged || historyWasPaused) {
+        historyWasPaused = false;
+        historyWasReady = ready;
+        composerHistory.reset(snapshot);
+        syncHistoryFlags();
+        return;
+      }
+
+      if ((!ready || !historyWasReady) && rev === 0 && !composerHistory.canUndo() && !composerHistory.canRedo()) {
+        historyWasReady = ready;
+        composerHistory.reset(snapshot);
+        syncHistoryFlags();
+        return;
+      }
+      historyWasReady = ready;
+
+      if (applyingHistory) return;
+      if (composerHistory.sync(snapshot)) {
+        syncHistoryFlags();
+      }
+    });
   });
 
   // Reset transient popup / shell state when switching sessions or disabling the surface.
@@ -497,6 +614,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
         if (!enabled && options.trackFocus === true) inputFocused.set(false);
         caret.set(null);
         selectedRange.set(undefined);
+        clearPendingEditSelection();
         composing.set(false);
         dismissedText.set(null);
         slashSelectedIndex.set(0);
@@ -519,6 +637,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
   });
 
   const slashTrigger = computed(() => {
+    if (sessionOnly) return null;
     const trigger = activeTrigger();
     return trigger?.kind === 'slash-command'
       ? { start: trigger.tokenStart, end: trigger.tokenEnd, query: trigger.query }
@@ -853,13 +972,100 @@ export function createDesktopComposerController(options: DesktopComposerControll
     return ok;
   }
 
+  function applyHistorySnapshot(target: ComposerHistorySnapshot): boolean {
+    applyingHistory = true;
+    let applied = false;
+    try {
+      if (options.applyDocumentSnapshot) {
+        applied = options.applyDocumentSnapshot({
+          text: target.text,
+          references: target.references,
+          files: target.files,
+        });
+      } else {
+        const doc = options.referenceDocument();
+        if (target.references.length > 0 || doc.references.length > 0) {
+          applied = options.setReferenceDocument(
+            { text: target.text, references: target.references, scope: { ...doc.scope } },
+            doc,
+          );
+          if (!applied) {
+            options.setDraftText(target.text);
+            applied = true;
+          }
+        } else {
+          options.setDraftText(target.text);
+          applied = true;
+        }
+      }
+    } finally {
+      applyingHistory = false;
+    }
+    syncHistoryFlags();
+    if (!applied) return false;
+    dismissedText.set(target.text);
+    const nextCaret = Math.max(0, Math.min(target.caret ?? target.text.length, target.text.length));
+    caret.set({ start: nextCaret, end: nextCaret });
+    selectedRange.set({ start: nextCaret });
+    restoreFocusAndCaret(nextCaret);
+    return true;
+  }
+
+  function undo(): boolean {
+    if (!isEnabled() || composing() || options.historyPaused?.()) return false;
+    const target = composerHistory.undo();
+    if (!target) {
+      syncHistoryFlags();
+      return false;
+    }
+    return applyHistorySnapshot(target);
+  }
+
+  function redo(): boolean {
+    if (!isEnabled() || composing() || options.historyPaused?.()) return false;
+    const target = composerHistory.redo();
+    if (!target) {
+      syncHistoryFlags();
+      return false;
+    }
+    return applyHistorySnapshot(target);
+  }
+
   function handleChange(nextValue: string) {
+    const deferredSelection = pendingSelectionRange;
+    clearPendingEditSelection();
     if (!isEnabled()) {
       options.setDraftText(nextValue);
       return;
     }
     const prevDraft = options.draft();
     const refs = options.references();
+
+    // 0. Fallback for native context-menu Undo/Redo that bypasses `keymap.bind` and replays text via `onChange`.
+    if (inputMode() === 'normal' && !composing() && nextValue.length > prevDraft.length) {
+      const undoPeek = composerHistory.peekUndo();
+      if (undoPeek && undoPeek.text === nextValue && (undoPeek.references.length > 0 || undoPeek.files.length > 0)) {
+        if (undo()) return;
+      }
+      const redoPeek = composerHistory.peekRedo();
+      if (redoPeek && redoPeek.text === nextValue && (redoPeek.references.length > 0 || redoPeek.files.length > 0)) {
+        if (redo()) return;
+      }
+      if (options.applyDocumentSnapshot && nextValue.length - prevDraft.length >= 2) {
+        const restored = applyComposerPasteFromChange(
+          { text: prevDraft, references: refs, files: options.attachments?.() ?? [] },
+          nextValue,
+          { sessions: options.sessions?.(), includeIconSlot: false },
+        );
+        if (restored && options.applyDocumentSnapshot(restored)) {
+          dismissedText.set(null);
+          caret.set({ start: restored.caret, end: restored.caret });
+          selectedRange.set({ start: restored.caret });
+          restoreFocusAndCaret(restored.caret);
+          return;
+        }
+      }
+    }
 
     // 1. Expand partial backspace inside an `@reference` token to the entire reference run.
     let value = nextValue;
@@ -906,8 +1112,13 @@ export function createDesktopComposerController(options: DesktopComposerControll
         // Transition through `value` -> `stripped` so controlled `value` bindings flush `''`,
         // and replace the native selection via `InputRef` in case the bridge coalesces same-turn writes.
         selectedRange.set(undefined);
-        options.setDraftText(value);
-        options.setDraftText(stripped);
+        applyingHistory = true;
+        try {
+          options.setDraftText(value);
+          options.setDraftText(stripped);
+        } finally {
+          applyingHistory = false;
+        }
         const input = options.inputRef?.();
         if (input && typeof input.setSelection === 'function' && typeof input.insertText === 'function') {
           input.setSelection(0, value.length);
@@ -941,6 +1152,10 @@ export function createDesktopComposerController(options: DesktopComposerControll
     } else {
       options.setDraftText(value);
     }
+
+    if (nextPos === undefined && deferredSelection) {
+      applySelectionWithChipSnap(deferredSelection);
+    }
   }
 
   function handleFocus() {
@@ -948,6 +1163,7 @@ export function createDesktopComposerController(options: DesktopComposerControll
   }
 
   function handleBlur() {
+    clearPendingEditSelection();
     inputFocused.set(false);
     composing.set(false);
   }
@@ -962,9 +1178,29 @@ export function createDesktopComposerController(options: DesktopComposerControll
     return true;
   }
 
+  function applySelectionWithChipSnap(range: { start: number; end: number }) {
+    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
+    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
+    if (snapped) {
+      caret.set(snapped);
+      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+      return;
+    }
+    caret.set(range);
+  }
+
   function handleKeyPress(event: { key: string; modifiers?: { platform?: boolean; control?: boolean; alt?: boolean; shift?: boolean } }): boolean {
     if (composing()) return false;
     const mods = event.modifiers;
+    if (mods && (mods.platform || mods.control) && !mods.alt) {
+      const k = event.key?.toLowerCase();
+      if (k === 'z') {
+        return mods.shift ? redo() : undo();
+      }
+      if (platform.os === 'windows' && mods.control && !mods.shift && k === 'y') {
+        return redo();
+      }
+    }
     if (
       mods &&
       (mods.platform || mods.control) &&
@@ -983,19 +1219,28 @@ export function createDesktopComposerController(options: DesktopComposerControll
       exitShellMode();
       return true;
     }
+    if (isTextEditKeyPress(event)) {
+      const ticket = ++pendingEditTicket;
+      pendingEditActive = true;
+      pendingSelectionRange = null;
+      queueMicrotask(() => {
+        if (disposed || pendingEditTicket !== ticket || !pendingEditActive) return;
+        pendingEditActive = false;
+        const deferred = pendingSelectionRange;
+        pendingSelectionRange = null;
+        if (deferred) applySelectionWithChipSnap(deferred);
+      });
+    }
     return false;
   }
 
   function handleSelectionChange(range: { start: number; end: number }) {
     selectedRange.set(undefined);
-    const chips = composing() ? [] : [...options.references(), ...attachmentCitationRanges(options.draft(), options.attachments?.() ?? [])];
-    const snapped = chips.length ? snapSelectionToChips(chips, range, untracked(caret)) : null;
-    if (snapped) {
-      caret.set(snapped);
-      options.inputRef?.()?.setSelection(snapped.start, snapped.end);
+    if (pendingEditActive) {
+      pendingSelectionRange = range;
       return;
     }
-    caret.set(range);
+    applySelectionWithChipSnap(range);
   }
 
   function handleCompositionChange(event: { composing: boolean }) {
@@ -1005,16 +1250,25 @@ export function createDesktopComposerController(options: DesktopComposerControll
   async function dispatchSend(intent: Pick<SendOptions, 'steerAfterAdmit'> = {}): Promise<boolean> {
     options.onBeforeSend?.();
     const mode = inputMode();
+    let ok: boolean;
     if (mode === 'shell') {
-      return options.send({ inputMode: 'shell' });
+      ok = await options.send({ inputMode: 'shell' });
+    } else if (sessionOnly) {
+      ok = await options.send({ ...intent, inputMode: 'normal' });
+    } else {
+      const textValue = options.draft();
+      const needsPrepare = Boolean(magicCommand(textValue) || options.references().length > 0);
+      ok = await options.send({
+        ...intent,
+        inputMode: 'normal',
+        ...(needsPrepare ? { prepare: input => compileNativePrompt(input, options.request) } : {}),
+      });
     }
-    const textValue = options.draft();
-    const needsPrepare = Boolean(magicCommand(textValue) || options.references().length > 0);
-    return options.send({
-      ...intent,
-      inputMode: 'normal',
-      ...(needsPrepare ? { prepare: input => compileNativePrompt(input, options.request) } : {}),
-    });
+    if (ok && !disposed && !options.historyPaused?.() && options.draft() === '' && (options.attachments?.() ?? []).length === 0) {
+      composerHistory.reset({ text: '', references: [], files: [], caret: 0 });
+      syncHistoryFlags();
+    }
+    return ok;
   }
 
   async function submit(intent?: Pick<SendOptions, 'steerAfterAdmit'>): Promise<boolean> {
@@ -1023,6 +1277,10 @@ export function createDesktopComposerController(options: DesktopComposerControll
     const attachments = options.attachments?.() ?? [];
     const references = options.references();
     if (!textValue.trim() && attachments.length === 0) return false;
+
+    if (sessionOnly) {
+      return dispatchSend(intent);
+    }
 
     // Shell mode submission: validate text-only constraint before hitting transport.
     if (inputMode() === 'shell') {
@@ -1253,6 +1511,30 @@ export function createDesktopComposerController(options: DesktopComposerControll
 
   effect(() => {
     if (typeof keymap?.bind !== 'function') return;
+    if (!keyboardEligible() || !canUndo()) return;
+    cleanup(
+      keymap.bind(
+        'mod+z',
+        () => {
+          untracked(() => { undo(); });
+        },
+        keymapBindOptions({ repeat: true }),
+      ),
+    );
+  });
+
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
+    if (!keyboardEligible() || !canRedo()) return;
+    const redoBindings: Record<string, () => void> = {
+      'mod+shift+z': () => { untracked(() => { redo(); }); },
+      ...(platform.os === 'windows' ? { 'mod+y': () => { untracked(() => { redo(); }); } } : {}),
+    };
+    cleanup(keymap.bind(redoBindings, keymapBindOptions({ repeat: true })));
+  });
+
+  effect(() => {
+    if (typeof keymap?.bind !== 'function') return;
     if (!keyboardEligible() || !options.onCycleThinkingVariant) return;
     const configured = options.thinkingVariantCombos?.();
     const combos = [...new Set([...(configured && configured.length > 0 ? configured : ['mod+t']), 'ctrl+t'])];
@@ -1277,6 +1559,16 @@ export function createDesktopComposerController(options: DesktopComposerControll
   function handleKeyDown(e: DesktopComposerKeyEvent): boolean {
     if (composing()) return false;
     const mods = e.modifiers ?? {};
+
+    if ((mods.platform || mods.control) && !mods.alt) {
+      const k = e.key.toLowerCase();
+      if (k === 'z') {
+        return mods.shift ? redo() : undo();
+      }
+      if (platform.os === 'windows' && mods.control && !mods.shift && k === 'y') {
+        return redo();
+      }
+    }
 
     if (
       (mods.platform || mods.control) &&
@@ -1421,10 +1713,14 @@ export function createDesktopComposerController(options: DesktopComposerControll
     selectedRange,
     inputFocused,
     composing,
+    canUndo,
+    canRedo,
     captureKeys,
     placeholder,
 
     // Actions & Input event adapters
+    undo,
+    redo,
     acceptNextPrompt,
     restoreFocusAndCaret,
     selectSlashCommand,

@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : pl
   throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = '3208c3c59f5c0dca5e294e8e0123d33c52ffcf1d2ddc65d27976d0066a8c0d0a';
+const archiveHash = 'ccce7ab87a62eb0878ce35135774ce86cb2b927ae209039a5ed546c5caf6729d';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -99,7 +99,7 @@ if (platform === 'ios') {
         let directory = path.parent();
         if let Some(resources) = directory.filter(|dir| crate::in_app_bundle(path) && dir.join("assets/nsh-updater.json").is_file()) {
             let support = SurfaceOptions::default().support_dir;
-            let launch = nsh_engine::updates::launch(bundle, resources, support.as_deref());
+            let launch = nsh_engine::updates::launch(bundle, resources, support.as_deref(), &crate::host_profile());
             app.view.set_asset_base(Some(AssetBase::Directory(launch.assets)));
             app.view.load(launch.bundle);
         } else {
@@ -125,7 +125,7 @@ if (platform === 'ios') {
     `        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());
         if (next != 0 && lifecycle == 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
   // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.setBackdrop(v, fx.backdrop.blur);', 'decor.setBackdrop(v, 0);');
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', 'setBlur(view, glassy ? Glass.blurRadius(fx.glass, density) : fx.backdrop.blur);', 'setBlur(view, 0);');
   // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
   // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
@@ -148,7 +148,7 @@ if (platform === 'ios') {
         None => e.bool(false),
     }`);
   edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
-  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, 0);', `decor.setBackdrop(v, 0);
+  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density);', `decor.setBackdrop(v, fx, density);
             if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background, glassFlags);`);
   edit(`${androidJava}/Mounter.java`, '        boolean sheetScrollHandoff = b.getInt() != 0;', `        boolean sheetScrollHandoff = b.getInt() != 0;
         boolean hasOverlayAnchor = b.getInt() != 0;
@@ -411,11 +411,13 @@ if (platform === 'ios') {
     void setContentPaddingBottom(int px) {
         keyboardPadding = px;
         scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);
+        if (fading) scroller.invalidate();
     }`,
     `    /** Room below the content (keyboard avoidance), under \`contentInset\`. */
     void setContentPaddingBottom(int px) {
         keyboardPadding = px;
         scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+        if (fading) scroller.invalidate();
     }
 
     /** Extra bottom scroll room when inside a detent bottom sheet clipped below the screen edge. */
@@ -425,6 +427,7 @@ if (platform === 'ios') {
         boolean shrank = next < sheetPadding;
         sheetPadding = next;
         scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);
+        if (fading) scroller.invalidate();
         if (shrank && !horizontal && !(scroller instanceof ZScroll)) {
             int maxY = Math.max(0, content.getHeight() + scroller.getPaddingTop() + scroller.getPaddingBottom() - scroller.getHeight());
             if (scroller.getScrollY() > maxY) {
@@ -486,7 +489,8 @@ if (platform === 'ios') {
     `    // Detents make their own translation and fade, only while the sheet
     // shows with some (\`Detents::graph\`): a sheet without them makes no
     // more of the graph than the nodes above.
-    let detents = Detents::new(&props, cx, motion);`,
+    let presented_height = signal(None::<Points>);
+    let detents = Detents::new(&props, cx, motion, presented_height);`,
     `    let ignore_host_keyboard = signal(false);
     let was_shown = stored(false);
     effect(move || {
@@ -511,7 +515,8 @@ if (platform === 'ios') {
     // Detents make their own translation and fade, only while the sheet
     // shows with some (\`Detents::graph\`): a sheet without them makes no
     // more of the graph than the nodes above.
-    let detents = Detents::new(&props, cx, motion, ignore_host_keyboard);`);
+    let presented_height = signal(None::<Points>);
+    let detents = Detents::new(&props, cx, motion, presented_height, ignore_host_keyboard);`);
   edit('crates/nsh-base/src/sheet.rs',
     `                    let lift = keyboard_lift();
                     let above = Length::from(lift);`,
@@ -533,7 +538,12 @@ if (platform === 'ios') {
 }
 
 impl Detents {
-    fn new(props: &SheetProps, cx: Scope<SheetEvent>, motion: SheetMotion) -> Self {`,
+    fn new(
+        props: &SheetProps,
+        cx: Scope<SheetEvent>,
+        motion: SheetMotion,
+        presented_height: Signal<Option<Points>>,
+    ) -> Self {`,
     `    /// A finger moves it.
     dragging: Stored<bool>,
     ignore_host_keyboard: Signal<bool>,
@@ -553,6 +563,7 @@ impl Detents {
         props: &SheetProps,
         cx: Scope<SheetEvent>,
         motion: SheetMotion,
+        presented_height: Signal<Option<Points>>,
         ignore_host_keyboard: Signal<bool>,
     ) -> Self {`);
   edit('crates/nsh-base/src/sheet.rs',
@@ -972,8 +983,8 @@ impl Detents {
     '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);',
     '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);\n        syncWillNotDraw();');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
-    '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n        }',
-    '        if (v instanceof Box) {\n            ((Box) v).clip = overflow;\n            ((Box) v).updateClip();\n            ((Box) v).syncWillNotDraw();\n        }');
+    '            ((Box) v).updateClip();\n        } else if (v instanceof ScrollBox) {',
+    '            ((Box) v).updateClip();\n            ((Box) v).syncWillNotDraw();\n        } else if (v instanceof ScrollBox) {');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `            if (changed) {
                 decor.fill = fill;
                 for (int i = 0; i < 4; i++) decor.borderColors[i] = look.border(d.borderColors[i]);
@@ -1054,10 +1065,6 @@ impl Detents {
                 clearJsResponder();
                 if (block && v != null) {
                     jsResponderActive = true;`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `import android.graphics.Canvas;
-import android.graphics.ColorFilter;`, `import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.ColorFilter;`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -1090,8 +1097,6 @@ import android.view.animation.DecelerateInterpolator;`);
     private float swipeDownX, swipeDownY, swipeStartX, swipeDragX;
     private boolean swipeDownBlocked;
     private VelocityTracker swipeVelocity;
-    private final Paint swipeScrimPaint = new Paint();
-    private final Paint swipeEdgePaint = new Paint();
 
     private boolean canContentSwipe() {
         if (!canSwipe() || transition != null || navTransition != null || navPending != null
@@ -1266,7 +1271,7 @@ import android.view.animation.DecelerateInterpolator;`);
         List<ScreenBox> leaving = new ArrayList<>();
         leaving.add(upper);
         int duration = swipePopDuration(w, progress, velocityX);
-        animate(lower, upper, false, false, progress, leaving, duration);
+        animate(lower, upper, false, false, progress, leaving, false, duration);
         syncBottomBar(true);
         mounter.event(upper.id, Native.DISMISS);
     }
@@ -1322,29 +1327,6 @@ import android.view.animation.DecelerateInterpolator;`);
             transition = null;
         }
         super.onDetachedFromWindow();
-    }
-
-    @Override
-    protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
-        int w = getWidth();
-        if (w > 0 && getChildCount() >= 2 && child == getChildAt(getChildCount() - 1)) {
-            float edge = child.getTranslationX();
-            if (edge > 0.5f && edge < w) {
-                float remaining = 1f - Math.max(0f, Math.min(1f, edge / w));
-                int scrimAlpha = Math.round(0x22 * remaining);
-                if (scrimAlpha > 0) {
-                    swipeScrimPaint.setColor(Color.argb(scrimAlpha, 0, 0, 0));
-                    canvas.drawRect(0, 0, edge, getHeight(), swipeScrimPaint);
-                }
-                int edgeAlpha = Math.round(0x24 * remaining);
-                if (edgeAlpha > 0) {
-                    float stroke = Math.max(1f, mounter.density);
-                    swipeEdgePaint.setColor(Color.argb(edgeAlpha, 0, 0, 0));
-                    canvas.drawRect(Math.max(0f, edge - stroke), 0, edge, getHeight(), swipeEdgePaint);
-                }
-            }
-        }
-        return super.drawChild(canvas, child, drawingTime);
     }
 
     @Override
@@ -1450,7 +1432,8 @@ import android.view.animation.DecelerateInterpolator;`);
         abortContentSwipe();
         // A change through a shader still running ends first: its screens`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
-                         List<ScreenBox> leaving) {
+                         List<ScreenBox> leaving, boolean started) {
+        if (!started) tell(upper, Native.TRANSITION_START, !push);
         float w = getWidth();
         lower.setVisibility(VISIBLE);
         upper.setVisibility(VISIBLE);
@@ -1465,12 +1448,13 @@ import android.view.animation.DecelerateInterpolator;`);
         a.setDuration(push ? 300 : Math.round(300 * (1 - progress)));
         a.setInterpolator(new DecelerateInterpolator(1.5f));
         a.addUpdateListener(x -> place(lower, upper, (float) x.getAnimatedValue(), w, fade));`, `    private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
-                         List<ScreenBox> leaving) {
-        animate(lower, upper, push, fade, progress, leaving, push ? 300 : Math.round(300 * (1 - progress)));
+                         List<ScreenBox> leaving, boolean started) {
+        animate(lower, upper, push, fade, progress, leaving, started, push ? 300 : Math.round(300 * (1 - progress)));
     }
 
     private void animate(ScreenBox lower, ScreenBox upper, boolean push, boolean fade, float progress,
-                         List<ScreenBox> leaving, int duration) {
+                         List<ScreenBox> leaving, boolean started, int duration) {
+        if (!started) tell(upper, Native.TRANSITION_START, !push);
         float w = getWidth();
         lower.setVisibility(VISIBLE);
         upper.setVisibility(VISIBLE);
@@ -1500,6 +1484,7 @@ import android.view.animation.DecelerateInterpolator;`);
         slideLayer(lower);
         slideLayer(top());
         place(lower, top(), 0, getWidth(), false);
+        tell(top(), Native.TRANSITION_START, true);
     }
 
     /** Predictive back: the finger moved (\`progress\` 0..1). */
@@ -1526,6 +1511,7 @@ import android.view.animation.DecelerateInterpolator;`);
             }
         });
         a.start();
+        tell(upper, Native.GESTURE_CANCEL, true);
     }`, `    /** Predictive back: the gesture started. */
     void backStarted() {
         abortContentSwipe();
@@ -1543,6 +1529,7 @@ import android.view.animation.DecelerateInterpolator;`);
         slideLayer(lower);
         slideLayer(top());
         place(lower, top(), 0, getWidth(), false);
+        tell(top(), Native.TRANSITION_START, true);
         invalidate();
     }
 
@@ -1562,6 +1549,7 @@ import android.view.animation.DecelerateInterpolator;`);
         ScreenBox upper = top();
         float progress = upper != null ? upper.getTranslationX() / Math.max(1, getWidth()) : 0f;
         cancelContentSwipeFrom(progress);
+        if (upper != null) tell(upper, Native.GESTURE_CANCEL, true);
     }`);
 }
 
@@ -1662,7 +1650,8 @@ function extractPatchedSource(work) {
       continue;
     }
     const text = readFileSync(target, 'utf8');
-    if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
+    const matches = text.split(before).length - 1;
+    if (matches !== 1) throw new Error(`NSH ${version} expected one patch anchor in ${file}, found ${matches}: ${JSON.stringify(before.slice(0, 160))}`);
     writeFileSync(target, text.replace(before, () => after));
   }
   return checkout;

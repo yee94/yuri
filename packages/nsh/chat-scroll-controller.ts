@@ -16,10 +16,16 @@ export type ChatScrollControllerDeps = {
   loadOlder: (automatic: boolean) => Promise<void>; loadLatestMessages: () => Promise<void>; onLoadOlderError?: () => void;
   busy: () => boolean; sending: () => boolean; sendDispatchActive: () => boolean; sendFlightPending: () => boolean; cancelSendFlight?: () => void;
   streamingCount: () => number; replyStatusDisplayed: () => boolean; searchOpen: () => boolean; focusLoading: () => boolean; editorFocused: () => boolean;
-  onReadHistory?: () => void; composerHeight?: Signal<number>; footerExperiment?: Signal<boolean>; footerContentKey: () => string;
+  onReadHistory?: () => void; onContentHeightChange?: () => void; composerHeight?: Signal<number>; footerExperiment?: Signal<boolean>; footerContentKey: () => string;
   speechFollow?: () => SpeechFollowHooks | undefined; clearQuoteSelection?: () => void;
-  /** Reports transcript scrolling to the reply footprint owner; it may be absent while that owner is still being created. */
-  transcriptMotion?: { scrolled: (frame: { offset: number; contentHeight: number; viewportHeight: number } | null) => void; dragStart: () => void; dragEnd: () => void };
+  /** Reports transcript scrolling to the mobile turn-jump handle controller. */
+  turnHandleObserver?: {
+    onDragStart: (frame: { offset: { y: number } }) => void;
+    onScroll: (frame: { offset: { y: number }; size: { height: number }; contentSize: { height: number } }) => void;
+    onScrollEnd: () => void;
+    onMomentumEnd: () => void;
+    reset: () => void;
+  };
   /** Override chrome factory for testing (defaults to createNativeChatChrome). */
   createChrome?: typeof createNativeChatChrome;
 };
@@ -36,11 +42,24 @@ export const FOLLOW_BOTTOM_IDLE: FollowBottomConfig = Object.freeze({});
 export function createChatScrollController(deps: ChatScrollControllerDeps) {
   const composerHeight = deps.composerHeight ?? signal(160), transcriptRef = signal<ListRef | null>(null), following = signal(true);
   const setFollowing = (next: boolean) => following.set(next);
-  let viewportHeight = 0, scrollMetrics: TranscriptViewport | null = null, historyOlderEdge: ViewRef | undefined, contactEndOffset = 0;
+  let viewportHeight = 0, listContentHeight: number | undefined, scrollMetrics: TranscriptViewport | null = null, historyOlderEdge: ViewRef | undefined, contactEndOffset = 0;
 
   const isLive = () => deps.current() && deps.active() && lifecycle() === 'active';
-  const readTranscriptMetrics = (): TranscriptViewport | null => scrollMetrics ?? (viewportHeight > 0 && deps.bodyRowCount() <= 1 ? { contentHeight: composerHeight() + 64, viewportHeight } : null);
+  const readTranscriptMetrics = (): TranscriptViewport | null =>
+    listContentHeight !== undefined && viewportHeight > 0
+      ? { contentHeight: listContentHeight, viewportHeight }
+      : scrollMetrics ?? (viewportHeight > 0 && deps.bodyRowCount() <= 1 ? { contentHeight: composerHeight() + 64, viewportHeight } : null);
   const onListLayout = (height: number) => { if (height > 0) viewportHeight = height; };
+  const onContentSizeChange = (height: number) => {
+    const prev = listContentHeight;
+    if (prev !== undefined && Math.abs(height - prev) < 0.5) return;
+    listContentHeight = height;
+    if (prev !== undefined) deps.onContentHeightChange?.();
+  };
+  const bindTranscriptRef = (node: ListRef | null) => {
+    if (!node) listContentHeight = undefined;
+    transcriptRef.set(node);
+  };
   const bindHistoryOlderEdge = (node: ViewRef | null | undefined) => { historyOlderEdge = node ?? undefined; };
 
   // History footer measurement controller
@@ -88,7 +107,7 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
     do { const rest = historyScroll.waitForRest(); if (rest) await rest; const afterCommit = await readingHold.prepare(); if (historyScroll.idle()) return afterCommit; } while (deps.current() && deps.active());
   }
 
-  const resetOnHostChange = () => { scrollMetrics = null; deps.transcriptMotion?.scrolled(null); untracked(chrome.reset); };
+  const resetOnHostChange = () => { scrollMetrics = null; listContentHeight = undefined; deps.turnHandleObserver?.reset(); untracked(chrome.reset); };
   const stopHistory = () => { historyScroll.reset(); readingHold.cancel(); };
   effect(() => { deps.historyGeneration(); resetOnHostChange(); });
   effect(() => { if (!isLive()) stopHistory(); });
@@ -100,13 +119,14 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
     return {
       onScrollDragStart: (e: Parameters<typeof historyScroll.onScrollDragStart>[0]) => {
         if (!admitted()) return;
-        deps.clearQuoteSelection?.(); deps.speechFollow?.()?.pause(); following.set(false); deps.transcriptMotion?.dragStart();
+        deps.clearQuoteSelection?.(); deps.speechFollow?.()?.pause(); following.set(false); deps.turnHandleObserver?.onDragStart(e);
         if (deps.sendFlightPending()) deps.cancelSendFlight?.();
         events.onScrollDragStart(e); historyScroll.onScrollDragStart(e); chrome.begin(e);
       },
       onScroll: (e: Parameters<typeof historyScroll.onScroll>[0]) => {
         if (!admitted()) return;
-        if (e.size.height > 0) { viewportHeight = e.size.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; deps.transcriptMotion?.scrolled({ offset: e.offset.y, ...scrollMetrics }); }
+        if (e.size.height > 0) { viewportHeight = e.size.height; listContentHeight = e.contentSize.height; scrollMetrics = { contentHeight: e.contentSize.height, viewportHeight: e.size.height }; }
+        deps.turnHandleObserver?.onScroll(e);
         deps.speechFollow?.()?.onScroll(e);
         if (deps.mode.isAssistant) contactEndOffset = Math.max(0, e.contentSize.height - e.size.height);
         events.onScroll(e); historyScroll.onScroll(e); chrome.scroll(e);
@@ -114,10 +134,10 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
       onScrollEnd: (e: { offset: { y: number } }) => {
         if (!admitted()) return;
         if (deps.mode.isAssistant) following.set(contactEndOffset - e.offset.y <= 8);
-        deps.transcriptMotion?.dragEnd(); events.onScrollEnd(e); historyScroll.onScrollEnd(); chrome.end(e);
+        deps.turnHandleObserver?.onScrollEnd(); events.onScrollEnd(e); historyScroll.onScrollEnd(); chrome.end(e);
         if (!deps.mode.isAssistant) following.set(chrome.atLatest());
       },
-      onMomentumEnd: () => { if (admitted()) chrome.end(); },
+      onMomentumEnd: () => { if (admitted()) { deps.turnHandleObserver?.onMomentumEnd(); chrome.end(); } },
       onLoadMore: () => { if (admitted()) historyScroll.onLoadMore(); },
       onLoadMoreAtStart: () => { if (admitted()) historyScroll.onLoadMoreAtStart(); },
       onTouchStart: (e: Parameters<typeof historyScroll.onTouchStart>[0]) => { if (admitted()) { deps.speechFollow?.()?.onTouchStart(); historyScroll.onTouchStart(e); } },
@@ -147,8 +167,8 @@ export function createChatScrollController(deps: ChatScrollControllerDeps) {
   }
 
   return Object.freeze({
-    composerHeight, transcriptRef, transcriptViewportHeight: () => viewportHeight, transcriptScrollMetrics: () => scrollMetrics,
-    readTranscriptMetrics, onListLayout, bindHistoryOlderEdge, following, setFollowing,
+    composerHeight, transcriptRef, bindTranscriptRef, transcriptViewportHeight: () => viewportHeight, transcriptScrollMetrics: () => scrollMetrics,
+    readTranscriptMetrics, onListLayout, onContentSizeChange, bindHistoryOlderEdge, following, setFollowing,
     chromeState, chrome, footer, footerState, footerExperiment, beforeHistoryPresentationFlush: footer.beforeHistoryPresentationFlush,
     historyScroll, historyLoadingVisible, keepSessionHistorySlot, readingHold, holdReadingPosition, listHistoryEvents,
     followBottom, followBottomConfig, resumeLatest, atLatest: () => chrome.atLatest(), resetOnHostChange,

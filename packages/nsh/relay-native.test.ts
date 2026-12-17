@@ -76,7 +76,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
     binary = path.join(temporary, 'relay-runner');
     await run('xcrun', ['swiftc', '-parse-as-library', '-swift-version', '5', '-warnings-as-errors',
       path.join(directory, 'ios/RelayTunnel.swift'), path.join(directory, 'ios/SessionMessageStream.swift'), path.join(fixtures, 'Runner.swift'), '-o', binary], 45_000);
-    server = launch('bun', [path.join(fixtures, 'fixture.mjs')]);
+    server = launch('bun', [path.join(fixtures, 'fixture.mjs'), path.join(temporary, 'gateway')]);
     const running = server;
     configURL = await new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`fixture startup timed out\n${running.output.stderr}`)), 5_000);
@@ -89,7 +89,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
         running.child.stdout!.off('data', onData);
         try {
           const startup = JSON.parse(text.slice(0, newline)) as { configURL: string };
-          expect(startup.configURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/config$/);
+          expect(startup.configURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/config\/[a-f0-9-]+$/);
           resolve(startup.configURL);
         } catch (error) { reject(error); }
       };
@@ -114,6 +114,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
   });
 
   const scenarios = [
+    ['channels', 'opens all four assistant channels with a paired mobile credential through the Gateway'],
     ['multiplex', 'interleaves eight 300 KB request/response bodies on one authenticated channel'],
     ['sse', 'preserves SSE byte order across UTF-8 boundaries and delivers response head first'],
     ['gzip', 'decodes negotiated gzip and isolates malformed or oversized responses'],
@@ -132,7 +133,7 @@ describe.skipIf(Boolean(unavailable))(`native Relay ↔ repository JS Host${unav
   }
 
   const javac = spawnSync('javac', ['--version'], { encoding: 'utf8', timeout: 5_000 });
-  test.skipIf(javac.error || javac.status !== 0)('Android Relay decodes gzip, keeps SSE uncompressed and preserves media ranges', async () => {
+  test.skipIf(javac.error || javac.status !== 0)('Android Relay opens four paired channels, decodes gzip, and preserves SSE and media ranges', async () => {
     const classes = path.join(directory, 'android/src/com/yee94/yuri/nsh');
     const names = ['RelayTunnel', 'RelayTunnelFrame', 'RelayTunnelCrypto', 'RelayTunnelFailure', 'RuntimeBridgeWebSocket', 'RuntimeHostUri', 'RuntimeHostText', 'RuntimeBridgeJson', 'RuntimeBridgeFailure', 'ConnectionEditorRelay', 'ConnectionEditorFailure', 'SessionMessageStream'];
     await run('javac', ['--release', '17', '-d', temporary!, ...names.map(name => path.join(classes, `${name}.java`)), path.join(fixtures, 'AndroidRunner.java')], 10_000);

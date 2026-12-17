@@ -43,9 +43,22 @@ export const stripSessionMentionInstruction = (text: string): string => {
 
 const parseSessionMentionContextEntry = (item: unknown): SessionMentionContext | null => {
     if (!item || typeof item !== 'object') return null;
-    const candidate = item as { id?: unknown; title?: unknown; directory?: unknown; messages?: unknown };
+    const candidate = item as {
+        id?: unknown;
+        title?: unknown;
+        directory?: unknown;
+        workspaceId?: unknown;
+        workspaceName?: unknown;
+        workspacePaths?: unknown;
+        messages?: unknown;
+    };
     if (typeof candidate.id !== 'string' || typeof candidate.title !== 'string') return null;
     const directory = typeof candidate.directory === 'string' ? candidate.directory : undefined;
+    const workspaceId = typeof candidate.workspaceId === 'string' && candidate.workspaceId.trim() ? candidate.workspaceId.trim() : undefined;
+    const workspaceName = typeof candidate.workspaceName === 'string' && candidate.workspaceName.trim() ? candidate.workspaceName.trim() : undefined;
+    const workspacePaths = Array.isArray(candidate.workspacePaths) && candidate.workspacePaths.every((p) => typeof p === 'string')
+        ? (candidate.workspacePaths as string[])
+        : undefined;
     const messages = Array.isArray(candidate.messages) ? candidate.messages.flatMap((message) => {
         if (!message || typeof message !== 'object') return [];
         const entry = message as { role?: unknown; text?: unknown };
@@ -53,7 +66,15 @@ const parseSessionMentionContextEntry = (item: unknown): SessionMentionContext |
             ? [{ role: entry.role, text: entry.text }]
             : [];
     }) : [];
-    return { id: candidate.id, title: candidate.title, ...(directory !== undefined ? { directory } : {}), messages };
+    return {
+        id: candidate.id,
+        title: candidate.title,
+        ...(directory !== undefined ? { directory } : {}),
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(workspaceName ? { workspaceName } : {}),
+        ...(workspacePaths ? { workspacePaths } : {}),
+        messages,
+    };
 };
 
 /** Recover session mention metadata from standalone synthetic instructions or OpenCode 2 joined text. */

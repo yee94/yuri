@@ -84,7 +84,7 @@ export function DirectResourcePreview(props: DirectResourcePreviewProps) {
         }, () => { if (active() && !viewerClosed) setState('failed', true); });
       });
     });
-    const previewItem = computed<NativeImagePreviewItem>(() => {
+    const previewItem = computed((): NativeImagePreviewItem => {
       const v = state.content();
       if (v?.kind === 'image') return { src: v.thumbnail ?? '', label: name, intrinsicSize: v.width && v.height ? { width: v.width, height: v.height } : undefined, save: createNativeMediaSaver({ getLease: () => state.content()?.lease, label: name, kind: 'image', getScope: () => scope }), saveKey: `${sourceKey}\n${v.lease}`, renderImage: fs => fs ? <ResourceRasterPresentation thumbnail={v.thumbnail} config={{ lease: v.lease, expectedHost: scope, active: active() && state.content()?.lease === v.lease }} /> : <Image class="w-full h-full" style={{ objectFit: 'contain' }} src={v.thumbnail ?? ''} /> };
       return state.failed() ? { src: '', label: name } : { src: '', label: name, renderImage: () => <View testID="direct-image-loading" class="flex-1 items-center justify-center"><View class={active() && !reduceMotion() ? 'animate-spin' : undefined}><Icon name="loader-4" size={24} color="#ffffff" /></View></View> };

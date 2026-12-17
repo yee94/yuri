@@ -1,0 +1,372 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import {
+  getDirectAsrStatsForTest,
+  invalidateDirectAsrTickets,
+  prewarmDirectAsr,
+  resetDirectAsrCachesForTest,
+} from './asr-direct-runner';
+import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
+
+const HOST_SCOPE = { hostID: 'host-1', lease: 'lease-1' };
+
+const MOCK_DRIVER_CODE = `return { createSession() { return {}; } };`;
+
+function createMockNativeBridge(options?: {
+  directSupported?: boolean;
+  driverRuntime?: string;
+  audioFormats?: string[];
+  hostTransport?: 'plugin-direct' | 'host';
+  sessionStatus?: number;
+  driverHash?: string;
+  driverCode?: string;
+  expireMidStreamOnce?: boolean;
+  expireOnFinishOnce?: boolean;
+}) {
+  const listeners = new Map<string, Set<(value: unknown) => void>>();
+  const calls: Array<{ name: string; input: Record<string, unknown> }> = [];
+  const loadedHashes = new Set<string>();
+  const sessionToken = new Map<string, string>();
+  let tokenVersion = 1;
+  let driverHash = options?.driverHash ?? 'hash-v1';
+  let driverCode = options?.driverCode ?? MOCK_DRIVER_CODE;
+  let activeSessionId = '';
+  let expiredMidStream = false;
+  let expiredOnFinish = false;
+
+  const emit = (name: string, payload: unknown) => {
+    for (const cb of listeners.get(name) ?? []) cb(payload);
+  };
+
+  const on = (name: string, cb: (value: unknown) => void) => {
+    let set = listeners.get(name);
+    if (!set) {
+      set = new Set();
+      listeners.set(name, set);
+    }
+    set.add(cb);
+    return () => set?.delete(cb);
+  };
+
+  const call = async (name: string, input: Record<string, unknown>): Promise<unknown> => {
+    calls.push({ name, input });
+    if (name === 'voiceRecognition.capabilities') {
+      const desktopWildcard = options?.directSupported === false || options?.driverRuntime === 'unsupported';
+      return {
+        providers: desktopWildcard
+          ? ['local', 'openai-compatible', 'volcengine', 'plugin:*']
+          : ['local', 'openai-compatible', 'volcengine'],
+        ...(desktopWildcard ? { pluginProviders: true } : {}),
+        maximumSeconds: 60,
+        maximumBytes: 1_920_000,
+        streaming: true,
+      };
+    }
+    if (name === 'voiceRecognition.start') {
+      return { provider: input.provider, owner: input.owner, revision: input.revision };
+    }
+    if (name === 'voiceRecognition.finish') {
+      return { text: 'desktop-host-result' };
+    }
+    if (name === 'voiceRecognition.cancel') {
+      return null;
+    }
+    if (name === 'asrDirect.capabilities') {
+      if (options?.directSupported === false) throw new Error('unsupported');
+      return {
+        audioFormats: options?.audioFormats ?? ['opus-20ms', 'pcm16-16k'],
+        driverRuntime: options?.driverRuntime ?? 'native',
+        maximumSeconds: 60,
+      };
+    }
+    if (name === 'runtime.request') {
+      const path = String(input.path ?? '');
+      const method = String(input.method ?? 'GET');
+      // Native RuntimeBridge expects body to be a plain JSON object (never pre-stringified)
+      if (input.body !== undefined) {
+        expect(typeof input.body).toBe('object');
+      }
+      if (path === '/api/voice/session' && method === 'POST') {
+        const body = (input.body ?? {}) as Record<string, unknown>;
+        if (body.forceRefresh === true) tokenVersion += 1;
+        if (options?.sessionStatus && options.sessionStatus >= 400) {
+          return { status: options.sessionStatus, body: { error: 'asr_direct_unsupported' } };
+        }
+        if (options?.hostTransport === 'host') {
+          return { status: 200, body: { transport: 'host' } };
+        }
+        return {
+          status: 200,
+          body: {
+            transport: 'plugin-direct',
+            providerId: body.provider,
+            driverHash,
+            audioFormat: 'opus-20ms',
+            expiresAt: Date.now() + 3600_000,
+            allowedOrigins: ['wss://asr.example.test'],
+            ticket: {
+              token: `tok-${tokenVersion}`,
+              aesKey: '0123456789abcdef0123456789abcdef',
+            },
+          },
+        };
+      }
+      if (path.endsWith('/driver') && method === 'GET') {
+        return {
+          status: 200,
+          body: {
+            providerId: 'plugin:mock-asr:demo',
+            hash: driverHash,
+            audioFormat: 'opus-20ms',
+            code: driverCode,
+          },
+        };
+      }
+      throw new Error(`unexpected runtime.request ${method} ${path}`);
+    }
+    if (name === 'asrDirect.driverLoad') {
+      const hash = String(input.hash ?? '');
+      const compiled = !loadedHashes.has(hash);
+      loadedHashes.add(hash);
+      return { hash, compiled };
+    }
+    if (name === 'asrDirect.sessionStart') {
+      const sessionId = String(input.sessionId);
+      const ticket = (input.ticket ?? {}) as Record<string, unknown>;
+      activeSessionId = sessionId;
+      sessionToken.set(sessionId, String(ticket.token ?? ''));
+      if (options?.expireMidStreamOnce && !expiredMidStream && ticket.token === 'tok-1') {
+        expiredMidStream = true;
+        queueMicrotask(() => {
+          emit('asrDirect.error', { sessionId, message: 'ticket expired', ticketExpired: true });
+        });
+      }
+      return { sessionId };
+    }
+    if (name === 'asrDirect.sessionReplay') {
+      const sessionId = String(input.sessionId);
+      const ticket = (input.ticket ?? {}) as Record<string, unknown>;
+      sessionToken.set(sessionId, String(ticket.token ?? ''));
+      return { sessionId };
+    }
+    if (name === 'asrDirect.sessionFinish') {
+      const sessionId = String(input.sessionId);
+      const tok = sessionToken.get(sessionId) ?? '';
+      if (options?.expireOnFinishOnce && !expiredOnFinish && tok === 'tok-1') {
+        expiredOnFinish = true;
+        throw new Error('asr_direct_ticket_expired');
+      }
+      return { text: `final-${tok}` };
+    }
+    if (name === 'asrDirect.sessionCancel') {
+      const sessionId = String(input.sessionId);
+      sessionToken.delete(sessionId);
+      if (activeSessionId === sessionId) activeSessionId = '';
+      return null;
+    }
+    throw new Error(`unexpected call ${name}`);
+  };
+
+  return {
+    call,
+    on,
+    emit,
+    calls,
+    getSessionId: () => activeSessionId,
+    setDriverVersion(nextHash: string, nextCode = MOCK_DRIVER_CODE) {
+      driverHash = nextHash;
+      driverCode = nextCode;
+    },
+  };
+}
+
+describe('asr-direct-runner (native driver runtime)', () => {
+  beforeEach(() => {
+    resetDirectAsrCachesForTest();
+  });
+
+  it('prewarms once, compiles driver strictly once in native runtime across 3 dictations, and avoids extra Host RTTs', async () => {
+    const bridge = createMockNativeBridge();
+    await prewarmDirectAsr({
+      expectedHost: HOST_SCOPE,
+      provider: 'plugin:mock-asr:demo',
+      call: bridge.call,
+    });
+    expect(getDirectAsrStatsForTest()).toMatchObject({
+      compileCount: 1,
+      driverFetchCount: 1,
+      ticketFetchCount: 1,
+    });
+
+    const levels: number[] = [];
+    const adapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: bridge.call,
+      on: bridge.on,
+      current: () => true,
+      streaming: true,
+      level: (v) => levels.push(v),
+    });
+
+    for (let i = 1; i <= 3; i += 1) {
+      const partials: string[] = [];
+      const session = await adapter.start({
+        owner: `chat:${i}`,
+        revision: i,
+        provider: 'plugin:mock-asr:demo',
+        partial: (text) => partials.push(text),
+      });
+      bridge.emit('asrDirect.level', { sessionId: bridge.getSessionId(), level: 0.42 });
+      bridge.emit('asrDirect.partial', { sessionId: bridge.getSessionId(), text: `partial-${i}` });
+      const res = await session.finish();
+      expect(res.text).toBe('final-tok-1');
+      expect(partials).toEqual([`partial-${i}`]);
+    }
+    expect(levels).toEqual([0.42, 0.42, 0.42]);
+
+    // Strictly 1 native driverLoad compile, 1 driver download, 1 ticket fetch across prewarm + 3 dictations
+    expect(getDirectAsrStatsForTest()).toMatchObject({
+      compileCount: 1,
+      driverFetchCount: 1,
+      ticketFetchCount: 1,
+    });
+    expect(bridge.calls.filter((c) => c.name === 'asrDirect.driverLoad')).toHaveLength(1);
+    expect(bridge.calls.filter((c) => c.name === 'voiceRecognition.start')).toHaveLength(0);
+
+    // When driver hash changes after invalidation, downloads & compiles the new version once
+    invalidateDirectAsrTickets();
+    bridge.setDriverVersion('hash-v2');
+    const s4 = await adapter.start({
+      owner: 'chat:4',
+      revision: 4,
+      provider: 'plugin:mock-asr:demo',
+      partial: () => {},
+    });
+    expect((await s4.finish()).text).toBe('final-tok-1');
+    expect(getDirectAsrStatsForTest()).toMatchObject({
+      compileCount: 2,
+      driverFetchCount: 2,
+      ticketFetchCount: 2,
+    });
+    await adapter.dispose();
+  });
+
+  it('auto-refreshes ticket and replays buffered audio on mid-stream ticketExpired without recompiling', async () => {
+    const bridge = createMockNativeBridge({ expireMidStreamOnce: true });
+    const adapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: bridge.call,
+      on: bridge.on,
+      current: () => true,
+      streaming: true,
+    });
+
+    const session = await adapter.start({
+      owner: 'chat:retry-mid',
+      revision: 1,
+      provider: 'plugin:mock-asr:demo',
+      partial: () => {},
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const res = await session.finish();
+    expect(res.text).toBe('final-tok-2');
+    expect(bridge.calls.filter((c) => c.name === 'asrDirect.sessionReplay')).toHaveLength(1);
+    expect(getDirectAsrStatsForTest().compileCount).toBe(1);
+    expect(getDirectAsrStatsForTest().ticketFetchCount).toBe(2);
+    await adapter.dispose();
+  });
+
+  it('auto-refreshes ticket and replays on finish-time asr_direct_ticket_expired', async () => {
+    const bridge = createMockNativeBridge({ expireOnFinishOnce: true });
+    const adapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: bridge.call,
+      on: bridge.on,
+      current: () => true,
+      streaming: true,
+    });
+
+    const session = await adapter.start({
+      owner: 'chat:retry-finish',
+      revision: 1,
+      provider: 'plugin:mock-asr:demo',
+      partial: () => {},
+    });
+    const res = await session.finish();
+    expect(res.text).toBe('final-tok-2');
+    expect(bridge.calls.filter((c) => c.name === 'asrDirect.sessionReplay')).toHaveLength(1);
+    expect(getDirectAsrStatsForTest().compileCount).toBe(1);
+    expect(getDirectAsrStatsForTest().ticketFetchCount).toBe(2);
+    await adapter.dispose();
+  });
+
+  it('fails explicitly without silent Host fallback when native runtime, ticket, or audio format is unavailable', async () => {
+    const cases: Array<{ cfg: Parameters<typeof createMockNativeBridge>[0]; expected: string }> = [
+      { cfg: { directSupported: false }, expected: 'asr_direct_native_runtime_unavailable' },
+      { cfg: { driverRuntime: 'unsupported' }, expected: 'asr_direct_native_runtime_unavailable' },
+      { cfg: { hostTransport: 'host' }, expected: 'asr_direct_ticket_invalid' },
+      { cfg: { sessionStatus: 422 }, expected: 'asr_direct_ticket_failed:asr_direct_unsupported' },
+      { cfg: { audioFormats: ['pcm16-16k'] }, expected: 'asr_direct_unsupported_audio_format:opus-20ms' },
+    ];
+    for (const { cfg, expected } of cases) {
+      resetDirectAsrCachesForTest();
+      const bridge = createMockNativeBridge(cfg);
+      const adapter = await createSettingsVoiceRecognitionAdapter({
+        expectedHost: HOST_SCOPE,
+        call: bridge.call,
+        on: bridge.on,
+        current: () => true,
+        streaming: true,
+      });
+      await expect(
+        adapter.start({
+          owner: 'chat:no-fallback',
+          revision: 1,
+          provider: 'plugin:mock-asr:demo',
+          partial: () => {},
+        }),
+      ).rejects.toThrow(expected);
+      expect(bridge.calls.filter((c) => c.name === 'voiceRecognition.start')).toHaveLength(0);
+      await adapter.dispose();
+    }
+  });
+
+  it('uses native direct ASR in mobile Settings test (asrDirect present) and Host route on desktop (asrDirect absent)', async () => {
+    // Mobile Settings voice test: asrDirect is registered -> uses direct native runtime
+    const mobileBridge = createMockNativeBridge();
+    const mobileAdapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: mobileBridge.call,
+      on: mobileBridge.on,
+      current: () => true,
+    });
+    const mobileSession = await mobileAdapter.start({
+      owner: 'settings:mobile',
+      revision: 1,
+      provider: 'plugin:mock-asr:demo',
+      partial: () => {},
+    });
+    expect(await mobileSession.finish()).toEqual({ text: 'final-tok-1' });
+    expect(mobileBridge.calls.filter((c) => c.name === 'asrDirect.sessionStart')).toHaveLength(1);
+    expect(mobileBridge.calls.filter((c) => c.name === 'voiceRecognition.start')).toHaveLength(0);
+    await mobileAdapter.dispose();
+
+    // Desktop Settings voice test: no asrDirect registered -> uses localhost voiceRecognition
+    resetDirectAsrCachesForTest();
+    const desktopBridge = createMockNativeBridge({ directSupported: false });
+    const desktopAdapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: desktopBridge.call,
+      on: desktopBridge.on,
+      current: () => true,
+    });
+    const desktopSession = await desktopAdapter.start({
+      owner: 'settings:desktop',
+      revision: 1,
+      provider: 'plugin:mock-asr:demo',
+      partial: () => {},
+    });
+    expect(await desktopSession.finish()).toEqual({ text: 'desktop-host-result' });
+    expect(desktopBridge.calls.filter((c) => c.name === 'voiceRecognition.start')).toHaveLength(1);
+    await desktopAdapter.dispose();
+  });
+});

@@ -28,7 +28,8 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './appearance-core') return { nativeWebThemeForVariant: () => ({ colors: { primary: { base: 'theme-primary' } } }) };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
-    if (id === './desktop-theme') return {};
+    if (id === './desktop-theme') return { mobileComposerFrostBorderStyle: () => ({}) };
+    if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false };
     if (id === './glass-surface') return { androidGlass: () => false, androidGlassMotion: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
     if (id === './i18n') return { t: (key: string) => key };
     if (id === './Icon') return { Icon: 'Icon' };
@@ -165,6 +166,29 @@ it('Android glass tabs track a horizontal drag without navigating until release 
   track.onResponderRelease(finger(240));
   expect(onChange).toHaveBeenCalledTimes(1);
   expect(render(false).props.panActivation).toBeUndefined();
+});
+
+it('renders idle dictation inside NativeComposerSend as a solid foreground disc matching send-disc', () => {
+  const controls = load('composer-send.tsx', 100, 'ios') as unknown as typeof import('./composer-send');
+  const onDictate = vi.fn();
+  const tree = controls.NativeComposerSend({
+    testIDPrefix: 'compact-', compact: true, filledWhenDisabled: true, disabled: true, inFlight: false, hasContent: false, onPress: () => {},
+    dictation: { enabled: () => true, recording: () => false, onPress: onDictate },
+  }) as Node;
+  expect(tree.props.when).toBe(true);
+  const button = tree.children[0] as Node;
+  expect(button.props.testID).toBe('compact-dictation');
+  const iconBranch = button.children[0] as Node;
+  expect(iconBranch.props.when).toBe(false);
+  const disc = iconBranch.props.else as Node;
+  expect(disc.props.testID).toBe('compact-dictation-disc');
+  expect(String(disc.props.class)).toContain('bg-foreground');
+  expect(disc.props.style).toEqual({ width: 26, height: 26 });
+  const icon = disc.children[0] as Node;
+  expect(icon.props.name).toBe('mic');
+  expect(icon.props.tone).toBe('background');
+  (button.props.onPress as () => void)();
+  expect(onDictate).toHaveBeenCalledOnce();
 });
 
 it.each([false, true])('Android tabs respect reduced motion (%s) and share compact 54dp geometry with the usage dock while iOS orb stays 62pt', (reduceMotion) => {

@@ -30,7 +30,7 @@ export type MessageReferencePayload =
     | { kind: 'command'; commandName: string; reference?: string }
     | { kind: 'image'; filename: string }
     | { kind: 'attachment'; filename: string }
-    | { kind: 'session'; sessionId?: string; sessionLabel: string }
+    | { kind: 'session'; sessionId?: string; sessionLabel: string; directory?: string }
     | { kind: 'file'; path: string }
     | { kind: 'agent'; agentName: string };
 
@@ -54,6 +54,7 @@ export interface MessageReferenceDecoration {
     href?: string;
     skillName?: string;
     sessionId?: string;
+    sessionDirectory?: string;
     agentName?: string;
     filename?: string;
     path?: string;
@@ -69,7 +70,7 @@ export interface MessageReferenceDetectContext {
     /** sessionId -> title used when materializing `@session:id`. */
     sessionTitles?: ReadonlyMap<string, string>;
     /** Exact visible Session mentions recovered from the message's semantic context. */
-    sessionMentions?: readonly { sessionId: string; sessionLabel: string }[];
+    sessionMentions?: readonly { sessionId: string; sessionLabel: string; directory?: string }[];
     /** Lowercased agent names that should highlight as mentions. */
     agentNames?: ReadonlySet<string>;
     /** Confirmed file mention paths (composer confirmation / delivery extraction). */

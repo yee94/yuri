@@ -10,7 +10,7 @@ import { resolveNshBinSync } from './scripts/nsh-toolchain.mjs';
 const nshRoot = path.dirname(fileURLToPath(import.meta.url));
 const cli = resolveNshBinSync();
 
-function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean }) {
+function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'windows'; leaderKey?: string; localConnection?: boolean; draftDir?: string; starPrompt?: 'browser' | 'cli' | 'starred'; urlScheme?: string; createSessionDelayMs?: number; promptDelayMs?: number; pasteImage?: boolean; quoteControls?: boolean; windowModeControls?: boolean; clock?: boolean; questionAutoDelegate?: boolean; extraSessionCount?: number; pinnedAssistant?: boolean; pagedSessions?: boolean; smartTitle?: 'local' | 'remote'; pinnedSessions?: boolean; configSyncDemo?: boolean; mixedTaskOrder?: boolean; longHistoryCount?: number; invalidSchedules?: boolean; createdWriteTool?: boolean; overwrittenWriteTool?: boolean; dictation?: boolean }) {
   const temp = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-smoke-'));
   const hostPath = path.join(temp, 'desktop-host.js');
   const imagePath = path.join(temp, 'shot.png');
@@ -61,6 +61,8 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       const pinnedSessions = ${JSON.stringify(options?.pinnedSessions === true)};
       const configSyncDemo = ${JSON.stringify(options?.configSyncDemo === true)};
       const longHistoryCount = ${JSON.stringify(options?.longHistoryCount ?? 0)};
+      const createdWriteTool = ${JSON.stringify(options?.createdWriteTool === true)};
+      const overwrittenWriteTool = ${JSON.stringify(options?.overwrittenWriteTool === true)};
       const configSyncApplies = [];
       let recentSearches = [];
       let qadRevision = 1;
@@ -128,6 +130,18 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
       };
       return {
         call(name, input) {
+          if (${options?.dictation === true}) {
+            if (name === 'voiceRecognition.capabilities') return { supported: true, providers: ['local'], streaming: true };
+            if (name === 'voiceRecognition.start') {
+              const capture = { owner: input.owner, revision: input.revision };
+              player.hostEvent('voiceRecognition.partial', { ...capture, text: 'Draft from speech' });
+              setTimeout(() => player.hostEvent('voiceRecognition.partial', { ...capture, text: 'Draft from speech continues' }), 700);
+              return { ...capture, ok: true, provider: 'local' };
+            }
+            if (name === 'voiceRecognition.finish') return { text: 'Finished speech' };
+            if (name === 'voiceRecognition.cancel') return true;
+            if (name === 'runtime.request' && input.path === '/api/voice/settings') return { status: 200, body: { sttProvider: 'local', dictationEnabled: true } };
+          }
           if (name === 'runtime.stagePastedAttachments') return { staged: [{ uri: 'local-attachment:11111111-1111-4111-8111-111111111111', name: 'shot.png', mime: 'image/png' }], fallbackPaths: [] };
           if (name === 'runtime.uploadStagedAttachment') return { uri: 'file:///fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png', name: input.name, mime: 'image/png' };
           if (name === 'runtime.stream' && String(input.key || '').startsWith('global')) globalStream = input;
@@ -227,6 +241,14 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               }
               remoteTitleRequestedAt = refresh.requestedAt;
               return { status: 200, body: { metadata: { yuri: { titleRefresh: refresh } } } };
+            }
+            if (path.startsWith('/api/session/ses_remote?') && input.method === 'PATCH') {
+              const nextTitle = typeof input.body?.title === 'string' ? input.body.title.trim() : '';
+              if (nextTitle) {
+                remoteSession.title = nextTitle;
+                if (remoteRows[0]) remoteRows[0].title = nextTitle;
+              }
+              return { status: 200, body: { data: remoteRows[0] ?? remoteSession } };
             }
             if (path === '/api/session/ses_remote?directory=%2Fremote%2Frepo' && remoteTitleRequestedAt) {
               if (++remoteTitleReads === 1) return { status: 200, body: { data: { ...remoteSession, metadata: { yuri: { titleRefresh: { requestedAt: remoteTitleRequestedAt } } } } } };
@@ -423,7 +445,39 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                   parentID: 'msg_user_1',
                   finish: 'stop',
                   snapshot: { start: 'snap_a', end: 'snap_b', files: ['snapshot-only.ts'] },
-                  content: [{ type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' }],
+                  content: [
+                    ...(createdWriteTool ? [{
+                      type: 'tool',
+                      id: 'tool_write_new',
+                      name: 'write',
+                      executed: true,
+                      state: {
+                        status: 'completed',
+                        input: {
+                          path: '/external/worktree/oauth.ts',
+                          content: 'export const oauth = true;\\nexport const scope = "read";\\n',
+                        },
+                        content: [{ type: 'text', text: 'Created file successfully: /external/worktree/oauth.ts' }],
+                        metadata: { truncated: false },
+                      },
+                    }] : []),
+                    ...(overwrittenWriteTool ? [{
+                      type: 'tool',
+                      id: 'tool_write_overwrite',
+                      name: 'write',
+                      executed: true,
+                      state: {
+                        status: 'completed',
+                        input: {
+                          path: '/workspace/yuri/nsh.json',
+                          content: '{\\n  "name": "BetterMac",\\n  "version": "1.0.0"\\n}\\n',
+                        },
+                        content: [{ type: 'text', text: 'Wrote file successfully: nsh.json' }],
+                        metadata: { truncated: false },
+                      },
+                    }] : []),
+                    { type: 'text', text: sent ? 'Desktop reply received' : 'Welcome to Yuri Desktop NSH' },
+                  ],
                 },
                 {
                   id: 'msg_user_1',
@@ -988,6 +1042,27 @@ test("steps", async () => {
 }
 
 describe('Yuri NSH Desktop PC client', () => {
+  test('switches from a saved light palette to the default dark palette in General settings', () => {
+    runDesktopSmoke(`
+      const key = 'desktop-appearance-v1.main.desktop-fixture-transport';
+      const restored = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos', width: 1280, height: 800, network: 'live',
+        storage: { [key]: JSON.stringify({ codeFontSize: 100, editorFontSize: 13, useSystemTheme: false,
+          themeVariant: 'light', lightThemeId: 'jetbrains-light', themeId: 'jetbrains-light' }) },
+      });
+      await restored.waitFor('id:desktop-sidebar-brand-button');
+      await restored.press('id:desktop-sidebar-brand-button');
+      await restored.waitFor('id:settings-general-theme-mode-dark');
+      const saved = () => JSON.parse(restored.storage()[key]);
+      await restored.press('id:settings-general-theme-mode-dark');
+      await restored.waitUntil(() => saved().themeVariant === 'dark');
+      expect(restored.viewStyle('id:desktop-app-root').backgroundColor).toBe('#1a1a1aff');
+      await restored.press('id:settings-general-theme-mode-system');
+      await restored.waitUntil(() => saved().useSystemTheme === true);
+      expect(saved().lightThemeId).toBe('jetbrains-light');
+    `, { platform: 'macos', localConnection: true });
+  }, 30000);
+
   test('outgoing image captions and About controls follow the window palette', () => {
     runDesktopSmoke(`
       await app.waitFor('Desktop smoke session');
@@ -1018,6 +1093,13 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor('id:session-send-flight', { state: 'gone' });
       const caption = 'id:user-attachments-bubble >> text:这些地方还有残留啊';
       await app.waitFor('Desktop reply received');
+      expect(app.accessibility('id:user-attachments-bubble >> id:message-reference-image').name).toBe('shot.png');
+      expect(app.texts().some(value => value.includes('a'.repeat(64)))).toBe(false);
+      // Pasting the copied raw wire citation back into the composer restores the short image chip + attachment strip.
+      await app.paste(input, { text: '[/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png] 再次粘贴测试' });
+      await app.waitFor('id:desktop-composer-attachments');
+      expect(app.value(input)).toBe('[image-1.png] 再次粘贴测试');
+      await app.clear(input);
       expect(app.spanStyle(caption).color).toBe('#212121ff');
       expect(app.viewStyle('id:user-attachments-bubble').effectiveOpacity).toBe(1);
       await app.setColorScheme('dark');
@@ -1706,6 +1788,15 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-model-picker-modal");
       await app.waitFor("id:model-search");
       await app.keyboard.press("escape");
+      // Reopen while the previous popover is still fading out.
+      await app.keyboard.press("ctrl+x");
+      await app.keyboard.press("m");
+      await app.wait(50);
+      await app.waitFor("id:model-search");
+      await app.keyboard.press("g");
+      await app.waitUntil(() => app.value("id:model-search") === "g");
+      expect(app.value("id:desktop-composer-input")).toBe("hi");
+      await app.keyboard.press("escape");
       await app.waitFor("id:desktop-model-picker-modal", { state: "gone" });
       await app.wait(220);
       await app.keyboard.press("shift+1");
@@ -1883,6 +1974,38 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitUntil(() => app.layout(source).y < app.layout(target).y, { timeout: 1500 });
       expect(app.shows('Welcome to Yuri Desktop NSH')).toBe(false);
     `, { platform: 'windows' });
+  }, 60_000);
+
+  test('reorders macOS Tasks view sessions after switching sidebar views with recycled list cells', () => {
+    runDesktopSmoke(`
+      const first = 'id:desktop-session-row-ses_desk_1';
+      const second = 'id:desktop-session-row-ses_desk_run';
+      const fourth = 'id:desktop-session-row-ses_scroll_2';
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor(first);
+      await app.waitFor(fourth);
+      // Toggling Tasks -> Projects -> Tasks leaves spare recycled cells parked offscreen in <List>.
+      await app.press('id:desktop-sidebar-view-projects');
+      await app.waitFor('id:desktop-project-row-proj_1');
+      await app.press('id:desktop-sidebar-view-tasks');
+      await app.waitFor(first);
+      await app.waitFor(fourth);
+
+      const downDistance = app.layout(fourth).y - app.layout(first).y;
+      expect(downDistance).toBeGreaterThan(8);
+      await app.dragAndHold(first, { y: downDistance }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(first).y > app.layout(fourth).y, { timeout: 1500 });
+
+      const upDistance = app.layout(second).y - app.layout(first).y;
+      expect(upDistance).toBeLessThan(-8);
+      await app.dragAndHold(first, { y: upDistance }, { hold: 0 });
+      await app.waitFor('id:desktop-sidebar-drag-overlay', { timeout: 1000 });
+      await app.drop();
+      await app.waitUntil(() => app.layout(first).y < app.layout(second).y, { timeout: 1500 });
+      expect(app.shows('Welcome to Yuri Desktop NSH')).toBe(false);
+    `, { platform: 'macos', extraSessionCount: 120 });
   }, 60_000);
 
   test('leaves Windows caption buttons to the host across views and keeps Ctrl shortcuts', () => {
@@ -2077,6 +2200,46 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-new-session-send-button");
       await app.waitFor("Verify new");
     `);
+  }, 60_000);
+
+  test('uses a white primary microphone until the desktop composer has a finished draft', () => {
+    const screenshot = process.env.NSH_DESKTOP_DICTATION_SCREENSHOT;
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      const rightMic = "id:desktop-composer-send-dictation", leftMic = "id:desktop-composer-dictation", input = "id:desktop-composer-input";
+      await app.waitFor(rightMic);
+      expect(app.viewStyle(rightMic).backgroundColor).toBe("#ffffffff");
+      expect(app.shows(leftMic)).toBe(false);
+      await app.press(rightMic);
+      await app.waitUntil(() => app.value(input) === "Draft from speech");
+      await app.waitFor("id:desktop-dictation-caret");
+      expect(app.layout("id:desktop-dictation-caret").width).toBe(2);
+      expect(app.shows("id:desktop-dictation-caret-trail")).toBe(false);
+      await app.waitUntil(() => app.value(input) === "Draft from speech continues");
+      expect(["#38cd80ff", "#3bcc80ff"].includes(app.viewStyle(rightMic).backgroundColor)).toBe(true);
+      expect(app.viewStyle(rightMic).effectiveOpacity).toBe(1);
+      expect(app.shows(rightMic)).toBe(true);
+      expect(app.shows(leftMic)).toBe(false);
+      await app.press(rightMic);
+      await app.waitUntil(() => app.value(input) === "Finished speech");
+      await app.waitFor(leftMic);
+      expect(app.shows("id:desktop-composer-send")).toBe(true);
+      expect(app.shows(rightMic)).toBe(false);
+      await app.keyboard.press("a");
+      expect(app.value(input)).toBe("Finished speecha");
+      await app.clear(input);
+      await app.waitFor(rightMic);
+      await app.dragAndHold(input, { x: 0, y: 0 }, { hold: 600 });
+      await app.waitFor("id:desktop-listening-cursor");
+      const cursor = app.layout("id:desktop-listening-cursor");
+      expect(cursor.width).toBe(27);
+      expect(cursor.height).toBe(21);
+      ${screenshot ? `await app.screenshot(${JSON.stringify(screenshot)});` : ''}
+      await app.drop();
+      await app.waitFor("id:desktop-listening-cursor", { state: "gone" });
+    `, { dictation: true });
   }, 60_000);
 
   test('runs native send-flight animation on outgoing messages in both session and assistant chats', () => {
@@ -2619,6 +2782,79 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos' });
   }, 60_000);
 
+  test('zoomed sidebar hover detail card never overlaps session rows or blocks clicking adjacent sessions', () => {
+    runDesktopSmoke(`
+      const zoomed = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos',
+        width: 1280,
+        height: 800,
+        network: 'live',
+        storage: {
+          'yuri.nsh.desktop.layout.v1': JSON.stringify({
+            sidebarWidth: 260,
+            sidebarView: 'tasks',
+            zoomFactor: 1.2,
+          }),
+        },
+      });
+      await zoomed.waitFor("id:desktop-sidebar");
+      await zoomed.waitFor("id:desktop-session-row-ses_desk_1");
+      await zoomed.waitFor("id:desktop-session-row-ses_desk_run");
+
+      await zoomed.hover("id:desktop-session-row-ses_desk_1");
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_1");
+
+      const sidebar = zoomed.layout("id:desktop-sidebar");
+      const row1 = zoomed.layout("id:desktop-session-row-ses_desk_1");
+      const row2 = zoomed.layout("id:desktop-session-row-ses_desk_run");
+      const card = zoomed.layout("id:desktop-session-hover-details-ses_desk_1");
+      const row1VisualRight = row1.x + row1.width * 1.2;
+      const sidebarGlassRight = (sidebar.width - 10) * 1.2;
+      const cardOuterLeft = card.x - 12;
+      expect(cardOuterLeft).toBeGreaterThanOrEqual(row1VisualRight);
+      expect(cardOuterLeft).toBeGreaterThanOrEqual(sidebarGlassRight);
+
+      // Clicking the right side of the adjacent row below while the hover card is open
+      // must hit the session row directly (never occluded by the hover card) and dismiss the card.
+      const row2RightX = row2.x + row2.width * 1.2 - 12;
+      expect(row2RightX).toBeLessThan(cardOuterLeft);
+      await zoomed.press("id:desktop-session-row-ses_desk_run", {
+        position: { x: Math.max(4, row2.width - 8), y: Math.max(2, row2.height / 2) },
+      });
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_1", { state: "gone" });
+
+      // Scrolling the sidebar list immediately dismisses an open hover detail card.
+      await zoomed.hover("id:desktop-session-row-ses_desk_run");
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_run");
+      await zoomed.scroll("id:desktop-sidebar-list", 80);
+      await zoomed.waitFor("id:desktop-session-hover-details-ses_desk_run", { state: "gone" });
+
+      // Zoomed out (80%) also keeps the hover card cleanly outside the sidebar border without a huge gap.
+      const zoomedOut = await open(${JSON.stringify(path.join(nshRoot, 'desktop-test-app.tsx'))}, {
+        platform: 'macos',
+        width: 1280,
+        height: 800,
+        network: 'live',
+        storage: {
+          'yuri.nsh.desktop.layout.v1': JSON.stringify({
+            sidebarWidth: 260,
+            sidebarView: 'tasks',
+            zoomFactor: 0.8,
+          }),
+        },
+      });
+      await zoomedOut.waitFor("id:desktop-session-row-ses_desk_1");
+      await zoomedOut.hover("id:desktop-session-row-ses_desk_1");
+      await zoomedOut.waitFor("id:desktop-session-hover-details-ses_desk_1");
+      const outSidebar = zoomedOut.layout("id:desktop-sidebar");
+      const outCard = zoomedOut.layout("id:desktop-session-hover-details-ses_desk_1");
+      const outGlassRight = (outSidebar.width - 10) * 0.8;
+      const outCardOuterLeft = outCard.x - 12;
+      expect(outCardOuterLeft).toBeGreaterThanOrEqual(outGlassRight);
+      expect(outCardOuterLeft - outGlassRight).toBeLessThan(20);
+    `, { platform: 'macos', extraSessionCount: 18 });
+  }, 60_000);
+
   test('shows inline Git changes at Windows scaled desktop widths and switches to a popover on narrow windows', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
@@ -3012,5 +3248,320 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-config-sync-dialog", { state: "gone" });
       await app.waitFor("id:desktop-settings-window");
     `, { platform: 'macos', localConnection: true, configSyncDemo: true });
+  }, 60_000);
+
+  test('previews a newly created external write tool file directly in the diff workbench without history unavailable error', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("Used");
+      await app.press("Used");
+      await app.waitFor("/external/worktree/oauth.ts");
+      await app.press("/external/worktree/oauth.ts");
+      await app.waitFor("id:desktop-diff-pane");
+      await app.waitFor("id:desktop-diff-file-header-/external/worktree/oauth.ts");
+      await app.waitFor("id:desktop-native-diff-view");
+      expect(app.shows("id:desktop-diff-preview-error")).toBe(false);
+      const visible = app.texts().join("\\n");
+      expect(visible).toContain("A");
+      expect(visible).toContain("+2");
+    `, { platform: 'macos', createdWriteTool: true });
+  }, 60_000);
+
+  test('previews an overwritten write tool file when the Host has no recorded diff for it', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("Used");
+      await app.press("Used");
+      await app.waitFor("nsh.json");
+      await app.press("nsh.json");
+      await app.waitFor("id:desktop-diff-pane");
+      await app.waitFor("id:desktop-diff-file-header-/workspace/yuri/nsh.json");
+      await app.waitFor("id:desktop-native-diff-view");
+      expect(app.shows("id:desktop-diff-preview-error")).toBe(false);
+      const visible = app.texts().join("\\n");
+      expect(visible).toContain("+4");
+    `, { platform: 'macos', overwrittenWriteTool: true });
+  }, 60_000);
+
+  test('reveals top-right header context usage text with interruptible easing on hover and stays open when active', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("id:desktop-header-context-usage");
+
+      const pill = "id:desktop-header-context-usage";
+      const details = "id:desktop-header-context-usage-details";
+      const moreBtn = "id:desktop-header-more-button";
+      const workStatusBtn = "id:desktop-header-work-status-toggle";
+
+      // Collapsed by default: ring-only pill (~30px wide), details slot hidden/0-width.
+      const collapsedPill = app.layout(pill);
+      expect(collapsedPill).not.toBeNull();
+      expect(collapsedPill.width).toBeGreaterThanOrEqual(28);
+      expect(collapsedPill.width).toBeLessThanOrEqual(34);
+      const collapsedDetails = app.layout(details);
+      expect(collapsedDetails === null || collapsedDetails.width <= 1).toBe(true);
+      const pillRightEdge = collapsedPill.x + collapsedPill.width;
+
+      // Hovering any item in the top-right capsule reveals context usage text smoothly.
+      await app.hover(workStatusBtn);
+      await app.waitUntil(() => {
+        const box = app.layout(details);
+        return Boolean(box && box.width > 60);
+      }, { timeout: 1500 });
+      const expandedPill = app.layout(pill);
+      const expandedDetails = app.layout(details);
+      const expandedMoreBtn = app.layout(moreBtn);
+      expect(expandedPill.width).toBeGreaterThan(collapsedPill.width + 60);
+      expect(Math.abs((expandedPill.x + expandedPill.width) - pillRightEdge)).toBeLessThanOrEqual(2);
+      expect(expandedDetails.width).toBeGreaterThan(60);
+
+      // Moving inside the capsule across the ring and over the overflow button (···) keeps width steady so ··· does not jump.
+      await app.hover(pill);
+      await app.hover(moreBtn);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      const steadyMoreBtn = app.layout(moreBtn);
+      expect(Math.abs(steadyMoreBtn.x - expandedMoreBtn.x)).toBeLessThanOrEqual(1);
+      expect(app.layout(details)?.width).toBeGreaterThan(60);
+
+      // Opening the ··· menu keeps the capsule expanded even while pointer moves outside into the menu.
+      await app.press(moreBtn);
+      await app.waitFor("id:desktop-header-more-menu");
+      await app.hover("id:desktop-session-title-button");
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(app.layout(details)?.width).toBeGreaterThan(60);
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-header-more-menu", { state: "gone" });
+      await app.waitUntil(() => {
+        const box = app.layout(pill);
+        const detailBox = app.layout(details);
+        return Boolean(box && Math.abs(box.width - collapsedPill.width) <= 1 && (detailBox === null || detailBox.width <= 1));
+      }, { timeout: 1500 });
+
+      // Interruptible hover-enter -> mid-flight hover-leave -> mid-flight hover-enter -> hover-leave settles cleanly.
+      await app.hover(workStatusBtn);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await app.hover("id:desktop-session-title-button");
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await app.hover(pill);
+      await new Promise(resolve => setTimeout(resolve, 40));
+      await app.hover("id:desktop-session-title-button");
+      await app.waitUntil(() => {
+        const box = app.layout(pill);
+        const detailBox = app.layout(details);
+        return Boolean(box && Math.abs(box.width - collapsedPill.width) <= 1 && (detailBox === null || detailBox.width <= 1));
+      }, { timeout: 1500 });
+      const recollapsedPill = app.layout(pill);
+      expect(Math.abs(recollapsedPill.width - collapsedPill.width)).toBeLessThanOrEqual(1);
+
+      // Clicking opens the context usage tab so the pill remains expanded even after pointer leaves.
+      await app.press(pill);
+      await app.hover("id:desktop-session-title-button");
+      await app.waitUntil(() => {
+        const box = app.layout(details);
+        return Boolean(box && box.width > 60);
+      }, { timeout: 1500 });
+      await new Promise(resolve => setTimeout(resolve, 250));
+      expect(app.layout(details)?.width).toBeGreaterThan(60);
+
+      // Clicking again closes the context tab and collapses the details slot back to collapsed width.
+      await app.press(pill);
+      await app.hover("id:desktop-session-title-button");
+      await app.waitUntil(() => {
+        const box = app.layout(pill);
+        const detailBox = app.layout(details);
+        return Boolean(box && Math.abs(box.width - collapsedPill.width) <= 1 && (detailBox === null || detailBox.width <= 1));
+      }, { timeout: 1500 });
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test.each(['macos', 'windows'] as const)('renames a single-clicked sidebar session on Enter in Projects, Tasks, and Settled views without focus or window conflicts on %s', platform => {
+    runDesktopSmoke(`
+      const first = "id:desktop-app-root >> nth=0 >> id:";
+      const second = "id:desktop-app-root >> nth=1 >> id:";
+      const row = "id:desktop-session-row-ses_desk_1";
+      const renameInput = "id:desktop-session-rename-input";
+      const composer = "id:desktop-composer-input";
+
+      await app.setViewport(1280, 800);
+      await app.waitFor(row);
+
+      // 1. Projects view: single-click session -> Enter opens inline rename -> Enter commits, second Enter does not re-open.
+      await app.press(row);
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput);
+      await app.clear(renameInput);
+      await app.type(renameInput, "Renamed via Enter");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput, { state: "gone" });
+      await app.waitFor("Renamed via Enter");
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.shows(renameInput)).toBe(false);
+
+      // 2. Single-click session -> typing directly into composer disarms Enter rename so Enter sends normally.
+      await app.press(row);
+      await app.wait(80);
+      await app.keyboard.press("h");
+      await app.waitUntil(() => app.value(composer) === "h");
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.shows(renameInput)).toBe(false);
+
+      // 3. Single-click session -> clicking inside composer area or pressing Mod+I disarms Enter rename.
+      await app.press(row);
+      await app.wait(80);
+      await app.touch([{
+        id: 1,
+        actions: [
+          { type: "down", target: "id:desktop-composer-editor" },
+          { type: "up" },
+        ],
+      }]);
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.shows(renameInput)).toBe(false);
+
+      await app.press(row);
+      await app.wait(80);
+      await app.keyboard.press("mod+i");
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.shows(renameInput)).toBe(false);
+
+      // 4. Tasks view: single-click task card -> Enter opens inline rename -> Escape cancels.
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor(row);
+      await app.press(row);
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput);
+      await app.keyboard.press("escape");
+      await app.waitFor(renameInput, { state: "gone" });
+
+      // 5. Settled tasks shelf: expand -> single-click settled row -> Enter opens inline rename -> Escape cancels.
+      await app.press("id:desktop-sidebar-settled-toggle");
+      await app.waitFor("id:desktop-settled-session-ses_desk_settled");
+      await app.press("id:desktop-settled-session-ses_desk_settled");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput);
+      await app.keyboard.press("escape");
+      await app.waitFor(renameInput, { state: "gone" });
+
+      // 6. Switching sidebar view via Mod+E disarms Enter rename.
+      await app.press(row);
+      await app.keyboard.press("mod+e");
+      await app.waitFor(row);
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.shows(renameInput)).toBe(false);
+
+      // 7. Multi-window isolation: arming in window 1 then opening/focusing window 2 does not trigger rename in window 1,
+      // and arming in window 2 only renames inside window 2.
+      await app.press(row);
+      await app.keyboard.press("mod+shift+n");
+      await app.waitUntil(() => app.windowIds().includes("main-2"));
+      await app.waitUntil(() => app.window("main-2").state()?.focused === true);
+      await app.keyboard.press("enter");
+      await app.wait(80);
+      expect(app.layout(first + "desktop-session-rename-input")).toBeNull();
+      expect(app.layout(second + "desktop-session-rename-input")).toBeNull();
+
+      await app.waitFor(second + "desktop-session-row-ses_desk_1");
+      await app.press(second + "desktop-session-row-ses_desk_1");
+      await app.keyboard.press("enter");
+      await app.waitFor(second + "desktop-session-rename-input");
+      expect(app.layout(first + "desktop-session-rename-input")).toBeNull();
+      await app.keyboard.press("escape");
+      await app.waitFor(second + "desktop-session-rename-input", { state: "gone" });
+    `, { platform, localConnection: true });
+  }, 65_000);
+
+  test('renames a single-clicked remote project session on Enter in both Projects and Tasks views', () => {
+    runDesktopSmoke(`
+      const projectRow = "id:desktop-remote-session-remote-project-ses_remote";
+      const renameInput = "id:desktop-session-rename-input";
+
+      await app.setViewport(1280, 800);
+      await app.press("id:desktop-sidebar-view-projects");
+      await app.waitFor(projectRow);
+
+      // 1. Projects view: single-click remote session -> Enter -> rename -> Enter commits.
+      await app.press(projectRow);
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput);
+      await app.clear(renameInput);
+      await app.type(renameInput, "Remote renamed in Projects");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput, { state: "gone" });
+      await app.waitFor("Remote renamed in Projects");
+
+      // 2. Tasks view: single-click remote task card -> Enter -> rename -> Enter commits.
+      await app.press("id:desktop-sidebar-view-tasks");
+      await app.waitFor("Remote renamed in Projects");
+      await app.press("Remote renamed in Projects");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput);
+      await app.clear(renameInput);
+      await app.type(renameInput, "Remote renamed in Tasks");
+      await app.keyboard.press("enter");
+      await app.waitFor(renameInput, { state: "gone" });
+      await app.waitFor("Remote renamed in Tasks");
+
+      // 3. Context menu also offers inline Rename for online remote sessions.
+      await app.press("id:desktop-sidebar-view-projects");
+      await app.waitFor(projectRow);
+      await app.rightClick(projectRow);
+      await app.chooseMenuItem("Rename");
+      await app.waitFor(renameInput);
+      await app.keyboard.press("escape");
+      await app.waitFor(renameInput, { state: "gone" });
+    `, { platform: 'macos', mixedTaskOrder: true });
+  }, 60_000);
+
+  test('supports Cmd+F in-conversation find with compact floating bar, match navigation, and auto-scroll', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("Desktop smoke session");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.waitFor("id:desktop-composer-card");
+
+      // Open compact find bar via Cmd+F
+      await app.keyboard.press("mod+f");
+      await app.waitFor("id:desktop-transcript-find-bar");
+      const bar = app.layout("id:desktop-transcript-find-bar");
+      expect(bar.height).toBeLessThanOrEqual(38);
+      expect(bar.width).toBeLessThanOrEqual(320);
+
+      // Search for a phrase from an off-screen earlier turn -> matches #1 and #10 and scrolls into view
+      await app.type("id:desktop-transcript-find-input", "Older user prompt #1");
+      await app.waitFor("1 / 2");
+      await app.waitFor("Older user prompt #1");
+
+      // Step forward via Mod+G and backward via Shift+Enter
+      await app.keyboard.press("mod+g");
+      await app.waitFor("2 / 2");
+      await app.keyboard.press("shift+enter");
+      await app.waitFor("1 / 2");
+
+      // Non-matching query displays 0 / 0 and disables prev/next navigation
+      await app.clear("id:desktop-transcript-find-input");
+      await app.type("id:desktop-transcript-find-input", "no-such-phrase-xyz");
+      await app.waitFor("0 / 0");
+      expect(app.enabled("id:desktop-transcript-find-next")).toBe(false);
+      expect(app.enabled("id:desktop-transcript-find-prev")).toBe(false);
+
+      // Escape closes the find bar cleanly
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-transcript-find-bar", { state: "gone" });
+    `, { platform: 'macos', longHistoryCount: 10 });
   }, 60_000);
 });

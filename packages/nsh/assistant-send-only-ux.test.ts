@@ -32,6 +32,34 @@ it('discovers Relay without exposing credentials and forwards task HTTP through 
   const response = await transport.fetch(`${transport.baseUrl}/api/session/s/prompt?directory=%2Fwork`, { method: 'POST', body: '{"text":"hi"}' });
   expect(await response.json()).toEqual({ ok: true });
   expect(call).toHaveBeenCalledWith('relayRequest', expect.objectContaining({ hostId: 'paired', serverId: 'server', transportId: 'generation', verb: 'POST', path: '/api/session/s/prompt?directory=%2Fwork', body: Buffer.from('{"text":"hi"}').toString('base64') }), expect.any(Number));
+  await transport.fetch(`${transport.baseUrl}/api/fs/prompt-attachments/att-1?storage=temporary`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'text/markdown',
+      'x-yuri-mime': 'text/markdown',
+      'x-yuri-content-length': '5',
+      'x-yuri-sha256': 'a'.repeat(64),
+      'x-yuri-filename': 'note.md',
+      authorization: 'Bearer leak',
+      cookie: 'yuri_ui=leak',
+    },
+    body: '# hi\n',
+  });
+  expect(call).toHaveBeenLastCalledWith(
+    'relayRequest',
+    expect.objectContaining({
+      verb: 'PUT',
+      path: '/api/fs/prompt-attachments/att-1?storage=temporary',
+      contentType: 'text/markdown',
+      headers: {
+        'x-yuri-mime': 'text/markdown',
+        'x-yuri-content-length': '5',
+        'x-yuri-sha256': 'a'.repeat(64),
+        'x-yuri-filename': 'note.md',
+      },
+    }),
+    expect.any(Number),
+  );
   await expect(transport.fetch('https://other.invalid/api/session', {})).rejects.toThrow('invalid_relay_target');
   writeFileSync(file, JSON.stringify({ connections: [] }));
   await expect(adapter.prepareHost('paired')).rejects.toThrow('host_unavailable');

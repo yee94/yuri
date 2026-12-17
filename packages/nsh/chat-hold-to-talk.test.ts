@@ -81,6 +81,24 @@ it('remembers edit release while setup is pending and never sends it', async () 
   expect(h.complete).toHaveBeenCalledExactlyOnceWith('edit', '可编辑');
 });
 
+it('keeps inline partials and levels separate from the full result and finishes only once', async () => {
+  const h = setup();
+  expect(h.owner.startInline()).toBe(true);
+  expect(h.owner.startInline()).toBe(false);
+  const capture = h.start.mock.calls[0][0];
+  capture.partial('流式预览'); capture.level(.5);
+  expect([h.owner.caption(), h.owner.level()]).toEqual(['流式预览', .5]);
+  h.owner.finishInline('send');
+  h.owner.finishInline('edit');
+  capture.partial('迟到的预览');
+  expect(h.owner.caption()).toBe('流式预览');
+  expect(h.complete).not.toHaveBeenCalled();
+  h.ready.resolve(); h.result.resolve({ text: '需要完整发送的识别结果。' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.session.finish).toHaveBeenCalledOnce();
+  expect(h.complete).toHaveBeenCalledExactlyOnceWith('send', '需要完整发送的识别结果。');
+});
+
 it.each(['left', 'interrupt', 'retire'] as const)('%s discards capture and ignores late recognition', async reason => {
   const h = setup(); h.owner.down(point());
   await vi.advanceTimersByTimeAsync(300);

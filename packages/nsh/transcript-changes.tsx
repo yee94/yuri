@@ -12,7 +12,7 @@ import type { PageOperation } from './page-operations';
 import type { ChangesSource } from './chat-changes-model';
 import type { TurnRecord } from '../ui/src/components/chat/lib/turns/types';
 import { cachedTurnChanges, loadTurnChanges } from './state';
-import { needsTurnChangesRead, readTurnChanges, turnChangeRows, turnChangesCacheKey, turnChangesMessageID, turnChangesSignature, type TurnChangeFile } from './transcript-changes-model';
+import { MOBILE_TURN_CHANGES_AUTO_DIFF_LIMIT, MOBILE_TURN_CHANGES_DISPLAY_LIMIT, needsTurnChangesRead, readTurnChanges, turnChangeRows, turnChangesCacheKey, turnChangesMessageID, turnChangesSignature, turnChangesTotalCount, type TurnChangeFile } from './transcript-changes-model';
 
 const previewLimit = 3;
 const surfaceLayer = (percent: number) => `color-mix(in srgb, ${token('foreground')} ${percent}%, ${token('background')})`;
@@ -34,12 +34,58 @@ export function NativeTurnChangesCard(props: { turn: TurnRecord; target: ChatTar
     try { const files = await loadTurnChanges(props.target, key, () => readTurnChanges(operation.request, props.target, turn)); if (alive() && attempt === readAttempt && operation.current()) loadedState.set({ key, files }); }
     catch { /* Keep the projected file list when the historical diff is unavailable. */ }
   }
-  effect(() => { const op = props.operation(), needed = readNeeded(), key = cacheKey(), scrolling = androidMotionInFlight(); untracked(() => { readAttempt++; if (!needed) return; const cached = cachedTurnChanges(props.target, key); if (cached) { if (loadedFiles() !== cached) loadedState.set({ key, files: cached }); return; } if (!scrolling && op?.current() && !loadedFiles()) void load(op, key); }); });
-  const files = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined));
-  const count = () => files().length || (readNeeded() && !loadedFiles() ? props.turn.diffStats?.files ?? 0 : 0), hidden = () => files().length - previewLimit;
-  const totals = computed(() => { const hasCounts = files().some(f => f.additions !== undefined || f.deletions !== undefined); return readNeeded() && !loadedFiles() && !hasCounts ? undefined : hasCounts ? { additions: files().reduce((s, f) => s + (f.additions ?? 0), 0), deletions: files().reduce((s, f) => s + (f.deletions ?? 0), 0) } : props.turn.diffStats?.hasDiffs ? { additions: props.turn.diffStats.additions, deletions: props.turn.diffStats.deletions } : undefined; });
-  const messageID = () => turnChangesMessageID(props.turn), canOpen = (file?: TurnChangeFile) => !readNeeded() || !!loadedFiles() || (file ? !!file.repoDirectory : files().some(e => !!e.repoDirectory));
-  const open = (file?: TurnChangeFile) => { if (props.operation()?.current() && canOpen(file)) props.onOpen({ kind: 'turn', directory: props.target.directory, sessionID: props.target.id, messageID: messageID(), files: !readNeeded() || !!loadedFiles() ? files() : files().filter(e => !!e.repoDirectory), path: file?.path, revision: signature() }); };
+  effect(() => {
+    const op = props.operation(), needed = readNeeded(), key = cacheKey(), scrolling = androidMotionInFlight();
+    const total = turnChangesTotalCount(props.turn);
+    untracked(() => {
+      readAttempt++;
+      if (!needed) return;
+      const cached = cachedTurnChanges(props.target, key);
+      if (cached) { if (loadedFiles() !== cached) loadedState.set({ key, files: cached }); return; }
+      if (!desktop && total > MOBILE_TURN_CHANGES_AUTO_DIFF_LIMIT) return;
+      if (!scrolling && op?.current() && !loadedFiles()) void load(op, key);
+    });
+  });
+  const mobileCap = desktop ? undefined : MOBILE_TURN_CHANGES_DISPLAY_LIMIT;
+  const visibleFiles = computed(() => turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined, { limit: expanded() ? mobileCap : previewLimit }));
+  const count = () => turnChangesTotalCount(props.turn, loadedFiles()?.length);
+  const availableCount = () => {
+    const loaded = loadedFiles();
+    if (loaded) return loaded.length;
+    return props.turn.turnDiffFiles?.length ?? props.turn.changedFiles?.length ?? 0;
+  };
+  const hidden = () => Math.max(0, count() - Math.min(previewLimit, visibleFiles().length));
+  const canToggleExpand = () => expanded() || availableCount() > previewLimit;
+  const cappedHidden = () => expanded() && mobileCap !== undefined ? Math.max(0, count() - visibleFiles().length) : 0;
+  const totals = computed(() => {
+    const loaded = loadedFiles();
+    if (loaded) {
+      if (!loaded.some(f => f.additions !== undefined || f.deletions !== undefined)) return undefined;
+      let additions = 0, deletions = 0;
+      for (let i = 0; i < loaded.length; i++) { additions += loaded[i]!.additions ?? 0; deletions += loaded[i]!.deletions ?? 0; }
+      return { additions, deletions };
+    }
+    if (readNeeded()) return undefined;
+    const legacy = props.turn.changedFiles;
+    if (legacy?.length) {
+      let additions = 0, deletions = 0;
+      for (let i = 0; i < legacy.length; i++) { additions += legacy[i]!.additions ?? 0; deletions += legacy[i]!.deletions ?? 0; }
+      return { additions, deletions };
+    }
+    const workspace = props.turn.turnWorkspaceChanges;
+    if (workspace?.length) {
+      let additions = 0, deletions = 0;
+      for (let i = 0; i < workspace.length; i++) { additions += workspace[i]!.additions ?? 0; deletions += workspace[i]!.deletions ?? 0; }
+      return { additions, deletions };
+    }
+    return props.turn.diffStats?.hasDiffs ? { additions: props.turn.diffStats.additions, deletions: props.turn.diffStats.deletions } : undefined;
+  });
+  const messageID = () => turnChangesMessageID(props.turn), canOpen = (file?: TurnChangeFile) => !readNeeded() || !!loadedFiles() || (file ? !!file.repoDirectory : Boolean(props.turn.turnWorkspaceChanges?.length));
+  const open = (file?: TurnChangeFile) => {
+    if (!props.operation()?.current() || !canOpen(file)) return;
+    const rows = turnChangeRows(props.turn, props.target.directory, props.directories, readNeeded() ? loadedFiles() : undefined, mobileCap !== undefined ? { limit: mobileCap } : undefined);
+    props.onOpen({ kind: 'turn', directory: props.target.directory, sessionID: props.target.id, messageID: messageID(), files: !readNeeded() || !!loadedFiles() ? rows : rows.filter(e => !!e.repoDirectory), path: file?.path, revision: signature() });
+  };
   async function revert() { if (!props.onRevert || props.revertDisabled || reverting() || !props.operation()?.current()) return; const key = cacheKey(); revertingKey.set(key); try { await props.onRevert(messageID()); } finally { if (alive() && revertingKey() === key) revertingKey.set(null); } }
   return <If when={count() > 0}><View testID={`turn-changes-${props.turn.turnId}`} class={desktop ? 'rounded-xl p-1' : 'rounded-2xl p-1.5 android:p-1'} style={{ backgroundColor: surfaceLayer(5.5), borderWidth: 0.5, borderColor: hairline(8) }}>
     <View class={desktop ? 'flex-row items-center gap-2 px-2 py-1' : 'flex-row items-center gap-2 px-2 py-1.5 android:flex-wrap'}>
@@ -57,9 +103,10 @@ export function NativeTurnChangesCard(props: { turn: TurnRecord; target: ChatTar
         <Button testID="turn-changes-open" class={desktop ? 'h-7 min-w-0 px-2.5 items-center justify-center rounded-md disabled:opacity-40' : 'min-h-9 android:min-h-7 min-w-0 px-2.5 items-center justify-center rounded-lg disabled:opacity-40'} style={{ backgroundColor: surfaceLayer(11), borderWidth: 0.5, borderColor: hairline(10) }} hoverStyle={desktop ? { backgroundColor: surfaceLayer(16) } : undefined} activeStyle={{ backgroundColor: surfaceLayer(20) }} disabled={!canOpen() || !props.operation()?.current()} onPress={() => open()}><Text class="text-xs font-semibold" style={{ ...actionLabel, color: token('foreground') }}>{t('chat.changedFiles.actions.viewChanges')}</Text></Button>
       </View>
     </View>
-    <If when={files().length > 0}><View class={desktop ? 'rounded-lg overflow-hidden' : 'rounded-xl overflow-hidden'} style={{ backgroundColor: surfaceLayer(2) }}>
-      <NativeVirtualRows each={expanded() ? files() : files().slice(0, previewLimit)} rowKey={f => f.path} estimatedHeight={desktop ? 28 : android ? 32 : 36}>{file => { const sep = () => file().path.lastIndexOf('/') + 1; return <Button testID={`turn-change-file-${file().path}`} class={desktop ? 'min-h-7 px-2 flex-row items-center gap-2' : 'min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2'} hoverStyle={desktop ? { backgroundColor: surfaceLayer(6) } : undefined} activeStyle={{ backgroundColor: surfaceLayer(10) }} disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}><NativeFileTypeIcon path={file().path} size={14} /><Text class={desktop ? 'flex-1 min-w-0 text-xs' : 'flex-1 min-w-0 text-sm android:text-xs'} style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text style={{ color: token('muted-foreground') }}>{file().path.slice(0, sep())}</Text><Text class="font-medium">{file().path.slice(sep())}</Text></Text><ChangeCounts additions={file().additions} deletions={file().deletions} /></Button>; }}</NativeVirtualRows>
+    <If when={visibleFiles().length > 0}><View class={desktop ? 'rounded-lg overflow-hidden' : 'rounded-xl overflow-hidden'} style={{ backgroundColor: surfaceLayer(2) }}>
+      <NativeVirtualRows each={visibleFiles()} rowKey={f => f.path} estimatedHeight={desktop ? 28 : android ? 32 : 36}>{file => { const sep = () => file().path.lastIndexOf('/') + 1; return <Button testID={`turn-change-file-${file().path}`} class={desktop ? 'min-h-7 px-2 flex-row items-center gap-2' : 'min-h-9 android:min-h-8 px-2.5 flex-row items-center gap-2'} hoverStyle={desktop ? { backgroundColor: surfaceLayer(6) } : undefined} activeStyle={{ backgroundColor: surfaceLayer(10) }} disabled={!canOpen(file()) || !props.operation()?.current()} accessibilityLabel={t('chat.changedFiles.actions.openFileTitle', { path: file().path })} onPress={() => open(file())}><NativeFileTypeIcon path={file().path} size={14} /><Text class={desktop ? 'flex-1 min-w-0 text-xs' : 'flex-1 min-w-0 text-sm android:text-xs'} style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis-middle' }}><Text style={{ color: token('muted-foreground') }}>{file().path.slice(0, sep())}</Text><Text class="font-medium">{file().path.slice(sep())}</Text></Text><ChangeCounts additions={file().additions} deletions={file().deletions} /></Button>; }}</NativeVirtualRows>
     </View></If>
-    <If when={hidden() > 0}><Button testID="turn-changes-expand" class={desktop ? 'h-7 px-2 flex-row items-center gap-1.5 rounded-md' : 'min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5'} hoverStyle={desktop ? { backgroundColor: surfaceLayer(10) } : undefined} activeStyle={{ backgroundColor: surfaceLayer(14) }} onPress={() => setExpanded(!expanded())}><Text class="text-xs font-medium" style={{ ...actionLabel, color: token('muted-foreground') }}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} color={String(token('muted-foreground'))} /></Button></If>
+    <If when={cappedHidden() > 0}><Text testID="turn-changes-mobile-capped" class="px-2 pt-1 text-xs" style={{ ...actionLabel, color: token('muted-foreground') }}>{t(cappedHidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: cappedHidden() })}</Text></If>
+    <If when={canToggleExpand() && (expanded() || hidden() > 0)}><Button testID="turn-changes-expand" class={desktop ? 'h-7 px-2 flex-row items-center gap-1.5 rounded-md' : 'min-h-9 android:min-h-7 px-2 flex-row items-center gap-1.5'} hoverStyle={desktop ? { backgroundColor: surfaceLayer(10) } : undefined} activeStyle={{ backgroundColor: surfaceLayer(14) }} onPress={() => setExpanded(!expanded())}><Text class="text-xs font-medium" style={{ ...actionLabel, color: token('muted-foreground') }}>{expanded() ? t('chat.changedFiles.actions.showLess') : t(hidden() === 1 ? 'chat.changedFiles.actions.showMoreSingle' : 'chat.changedFiles.actions.showMorePlural', { count: hidden() })}</Text><Icon name={expanded() ? 'arrow-up-s' : 'arrow-down-s'} size={14} color={String(token('muted-foreground'))} /></Button></If>
   </View></If>;
 }

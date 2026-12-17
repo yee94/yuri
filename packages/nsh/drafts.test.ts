@@ -323,4 +323,151 @@ describe('native durable draft storage boundary', () => {
     expect(JSON.parse((await storage.get(first.key))!).draft).toBe('unsaved first draft');
     expect(JSON.parse((await storage.get(second.key))!).draft).toBe('unsaved second draft');
   });
+  it('retains a staged local attachment while another open draft or explicit clipboard copy still holds it', async () => {
+    const { openDraft } = await import('./drafts');
+    const { clearComposerClipboardForTest, stashComposerCopy } = await import('./composer-clipboard');
+    clearComposerClipboardForTest();
+    const discarded: string[] = [];
+    const discardLocalAttachment = async (uri: string) => { discarded.push(uri); };
+    const staged = { uri: 'local-attachment:22222222-2222-4222-8222-222222222222', name: 'image-1.png', mime: 'image/png' };
+    const first = openDraft('host', target, { discardLocalAttachment });
+    const second = openDraft('host', { ...target, id: 'session-copy-target' }, { discardLocalAttachment });
+    stores.push(first, second);
+    await Promise.all([first.ready, second.ready]);
+
+    first.addPickedAttachments([staged], { start: 0, end: 0 }, { includeIconSlot: false });
+    await first.flush();
+
+    // User cuts `[image-1.png]` from first draft before pasting into second draft.
+    stashComposerCopy(first.draft(), first.references(), first.attachments());
+    first.removeAttachment(first.attachments()[0]!);
+    await first.flush();
+    expect(discarded).toEqual([]);
+
+    // User pastes into second draft and then copies something else; second draft still retains the staged URI.
+    second.applyPastedContent({ text: '[image-1.png]', references: [], files: [staged] });
+    await second.flush();
+    stashComposerCopy('other text', [], []);
+
+    // Even if first draft is touched/flushed again, second draft keeps the file alive.
+    first.setDraftText('after cut');
+    await first.flush();
+    expect(discarded).toEqual([]);
+
+    // Once second draft also removes it, no draft or clipboard holds it, so it is discarded cleanly.
+    second.removeAttachment(second.attachments()[0]!);
+    await second.flush();
+    expect(discarded).toEqual([staged.uri]);
+    clearComposerClipboardForTest();
+  });
+
+  it('restores pasted image chip across drafts after macOS menu Cut (no stashComposerCopy) and keeps staged URI alive', async () => {
+    const { openDraft } = await import('./drafts');
+    const { applyComposerPaste, clearComposerClipboardForTest } = await import('./composer-clipboard');
+    clearComposerClipboardForTest();
+    const discarded: string[] = [];
+    const discardLocalAttachment = async (uri: string) => { discarded.push(uri); };
+    const staged = { kind: 'session' as const, uri: 'local-attachment:33333333-3333-4333-8333-333333333333', name: 'image.png', mime: 'image/png' };
+    const first = openDraft('host', target, { discardLocalAttachment });
+    const second = openDraft('host', { ...target, id: 'session-cut-target' }, { discardLocalAttachment });
+    stores.push(first, second);
+    await Promise.all([first.ready, second.ready]);
+
+    first.addPickedAttachments([staged], { start: 0, end: 0 }, { includeIconSlot: false });
+    first.setDraftText(`${first.draft()}看看这张图`);
+    const copiedText = first.draft();
+    expect(copiedText).toBe(' [image-1.png] 看看这张图');
+    await first.flush();
+
+    // Simulate macOS Cmd+A + Cmd+X: onChange clears the draft without calling stashComposerCopy.
+    first.editAttachmentCitations('');
+    await first.flush();
+    expect(first.draft()).toBe('');
+    expect(first.attachments()).toEqual([]);
+    expect(discarded).toEqual([]);
+
+    // Pasting the copied text into another conversation restores the image chip and staged attachment.
+    const pasted = applyComposerPaste(
+      { text: second.draft(), references: second.references(), files: second.attachments(), selection: { start: 0, end: 0 } },
+      copiedText,
+      { includeIconSlot: false },
+    );
+    expect(pasted).not.toBeNull();
+    expect(pasted!.text).toBe(' [image-1.png] 看看这张图');
+    expect(pasted!.files).toEqual([{ ...staged, name: 'image-1.png' }]);
+    second.applyPastedContent(pasted!);
+    await second.flush();
+
+    // Explicit card removal in target draft reclaims the staged URI once unreferenced.
+    second.removeAttachment(second.attachments()[0]!);
+    await second.flush();
+    expect(discarded).toEqual([staged.uri]);
+    clearComposerClipboardForTest();
+  });
+
+  it('syncs clipboard snapshot when attachments are restored directly via attachments.set', async () => {
+    const { openDraft } = await import('./drafts');
+    const { applyComposerPaste, clearComposerClipboardForTest } = await import('./composer-clipboard');
+    clearComposerClipboardForTest();
+    const restoredFile = { kind: 'session' as const, uri: 'file:///tmp/restored.png', name: 'restored.png', mime: 'image/png' };
+    const source = openDraft('host', { ...target, id: 'session-restored-source' });
+    stores.push(source);
+    await source.ready;
+
+    // Matches state.ts queue-edit / edit-restore order: setDocument first, then attachments.set.
+    source.setDocument({ text: '[restored.png] 再查一下', references: [], scope: source.scope });
+    source.attachments.set([restoredFile]);
+
+    const pasted = applyComposerPaste(
+      { text: '', references: [], files: [], selection: { start: 0, end: 0 } },
+      '[restored.png] 再查一下',
+      { includeIconSlot: false },
+    );
+    expect(pasted).not.toBeNull();
+    expect(pasted!.files).toEqual([restoredFile]);
+    clearComposerClipboardForTest();
+  });
+
+  it('retains a staged local attachment removed from draft while composer undo history still holds it', async () => {
+    const { openDraft } = await import('./drafts');
+    const { clearComposerClipboardForTest } = await import('./composer-clipboard');
+    const { clearComposerHistoryForTest, createComposerEditHistory } = await import('./composer-history');
+    clearComposerClipboardForTest();
+    clearComposerHistoryForTest();
+    const discarded: string[] = [];
+    const discardLocalAttachment = async (uri: string) => { discarded.push(uri); };
+    const staged = { uri: 'local-attachment:44444444-4444-4444-8444-444444444444', name: 'image.png', mime: 'image/png' };
+    const store = openDraft('host', { ...target, id: 'session-undo-retention' }, { discardLocalAttachment });
+    stores.push(store);
+    await store.ready;
+
+    const history = createComposerEditHistory();
+    history.sync({ text: store.draft(), references: store.references(), files: store.attachments() });
+
+    store.addPickedAttachments([staged], { start: 0, end: 0 }, { includeIconSlot: false });
+    history.sync({ text: store.draft(), references: store.references(), files: store.attachments() });
+    await store.flush();
+
+    // User clicks `×` on attachment card (`removeAttachment`), which forgets clipboard retention,
+    // while composer undo history still holds the snapshot so `Cmd+Z` can restore it.
+    store.removeAttachment(store.attachments()[0]!);
+    history.sync({ text: store.draft(), references: store.references(), files: store.attachments() });
+    await store.flush();
+    expect(discarded).toEqual([]);
+
+    // User presses Cmd+Z -> restores the attachment cleanly.
+    const undone = history.undo()!;
+    store.applyPastedContent({ text: undone.text, references: undone.references, files: undone.files });
+    await store.flush();
+    expect(store.attachments()).toHaveLength(1);
+    expect(discarded).toEqual([]);
+
+    // Once user deletes again and history is disposed (e.g. session closed/sent), flush reclaims the staged URI.
+    store.removeAttachment(store.attachments()[0]!);
+    history.dispose();
+    await store.flush();
+    expect(discarded).toEqual([staged.uri]);
+    clearComposerClipboardForTest();
+    clearComposerHistoryForTest();
+  });
 });

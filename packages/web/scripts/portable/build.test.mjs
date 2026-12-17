@@ -82,7 +82,7 @@ it('rejects absolute or escaping links inside copied runtime assets', async () =
   await expect(assertContainedSymlinks(packed)).rejects.toThrow('Non-portable symlink');
 });
 
-it('launches through relative symlinks and spaced paths without exposing private Node on PATH', async () => {
+it('launches through relative symlinks and spaced paths without exposing private Bun on PATH', async () => {
   const root = await directory();
   let packed = path.join(root, 'portable');
   await fs.mkdir(path.join(packed, 'runtime'), { recursive: true });
@@ -90,8 +90,8 @@ it('launches through relative symlinks and spaced paths without exposing private
   const launcher = path.join(packed, 'yuri');
   await fs.copyFile(path.join(path.dirname(fileURLToPath(import.meta.url)), 'launcher.sh'), launcher);
   await fs.chmod(launcher, 0o755);
-  const node = path.join(packed, 'runtime/node');
-  await fs.writeFile(node, '#!/bin/sh\nprintf "%s\\n" "$PATH" "$LD_LIBRARY_PATH" "$@"\n', { mode: 0o755 });
+  const bun = path.join(packed, 'runtime/bun');
+  await fs.writeFile(bun, '#!/bin/sh\nprintf "%s\\n" "$PATH" "$@"\n', { mode: 0o755 });
   await fs.symlink('portable/yuri', path.join(root, 'first'));
   await fs.symlink('first', path.join(root, 'yuri'));
   const result = spawnSync(path.join(root, 'yuri'), ['serve', '--name', 'with spaces'], {
@@ -99,7 +99,7 @@ it('launches through relative symlinks and spaced paths without exposing private
   });
   expect(result.status, result.stderr).toBe(0);
   expect(result.stdout.trim().split('\n')).toEqual([
-    `${packed}/bin:/usr/bin:/bin`, `${packed}/runtime/lib`,
-    '--title=yuri', `${packed}/lib/bin/cli.js`, 'serve', '--name', 'with spaces',
+    `${packed}/bin:/usr/bin:/bin`,
+    `${packed}/lib/bin/cli.js`, 'serve', '--name', 'with spaces',
   ]);
 });

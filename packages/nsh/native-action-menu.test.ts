@@ -158,7 +158,7 @@ function findNodes(nodes: Node[], predicate: (node: Node) => boolean): Node[] {
 function collectProductionSourceFiles(dir: string): string[] {
   const result: string[] = [];
   for (const entry of readdirSync(dir)) {
-    if (entry === 'tests' || entry === 'ios' || entry === 'android' || entry === 'desktop' || entry === 'scripts' || entry === 'node_modules') {
+    if (entry.startsWith('.') || entry === 'tests' || entry === 'ios' || entry === 'android' || entry === 'desktop' || entry === 'scripts' || entry === 'node_modules') {
       continue;
     }
     const full = path.join(dir, entry);

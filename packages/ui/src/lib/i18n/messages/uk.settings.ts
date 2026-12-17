@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': 'Шукати натисканням клавіш',
   'settings.yuri.keyboardShortcuts.empty': 'Немає відповідних команд',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': 'Також використовується: {actions}',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut} зарезервовано системою і не може бути призначено',
   'settings.yuri.keyboardShortcuts.context.terminal': 'Коли фокус у терміналі',
   'settings.yuri.keyboardShortcuts.edit.aria': 'Редагувати комбінацію клавіш для «{action}»',
   'settings.yuri.keyboardShortcuts.edit.hint': 'Натисніть нову комбінацію клавіш. Enter — зберегти, Esc — скасувати.',

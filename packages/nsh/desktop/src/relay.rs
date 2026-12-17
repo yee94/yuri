@@ -1242,7 +1242,7 @@ mod tests {
 
         let tunnel = RelayTunnel::new(config);
         let mut session = crate::stream::open_terminal_socket(
-            nsh_engine::HostChannel::new(), conn, Some(tunnel.clone()), "pty".to_owned(), Value::Null,
+            nsh_engine::HostChannel::new(), conn, Some(tunnel.clone()), "pty".to_owned(), Value::Null, None,
         ).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), wait_rebound).await.unwrap().unwrap();
         session.tx.send("exit\r".to_owned()).unwrap();

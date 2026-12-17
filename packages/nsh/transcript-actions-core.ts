@@ -109,7 +109,7 @@ export function createTranscriptActions(options: TranscriptActionOptions) {
     forkStage('copying'); const value = record(await request(path('fork'), 'POST', before ? { before } : {})); guard();
     const forked = record(value.data ?? value); ensure(text(forked.id), 'Invalid fork acknowledgement');
     await onAck?.(); forkStage('opening');
-    options.onOpenChat?.({ kind: 'session', id: text(forked.id), directory: text(forked.directory) || target.directory, title: text(forked.title) || target.title });
+    options.onOpenChat?.({ kind: 'session', id: text(forked.id), directory: text(forked.directory) || text(record(forked.location).directory) || target.directory, title: text(forked.title) || target.title });
   };
   const buildDraft = (raw: Row, messageID: string, strict: boolean): NativeEditDraft | undefined => {
     const auth = messageFrom(raw);

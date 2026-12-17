@@ -5,8 +5,11 @@ import { nativeChatTextStyle, nativeDensity } from './appearance';
 import { chatPressFeedback } from './chat-haptics';
 import { NativeComposerAttachmentMenu } from './composer-attachment-menu';
 import type { createNativeReferenceKeyboard } from './composer-reference-keyboard-native';
+import type { NativeComposerDictation } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { AndroidComposerGlass } from './android-composer-glass';
+import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { mobileComposerFrostBorderStyle } from './desktop-theme';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -68,7 +71,7 @@ export function MobilePromptHint(props: { compact?: boolean; text: string; onAcc
 
 /** Shared editor and expanded toolbar. The page owns its draft, voice and send operations. */
 export function NativeSessionComposer(props: {
-  inputID: string; attachID: string; active: boolean; decorate: boolean; resized?: boolean; value: string; sharedGlass?: boolean;
+  inputID: string; attachID: string; active: boolean; chromeActive?: boolean; decorate: boolean; resized?: boolean; value: string; sharedGlass?: boolean;
   submittedPreview?: JSX.Element; showingSubmittedPreview?: boolean; decorationText: string;
   references: readonly NativeReference[]; attachments?: readonly Attachment[]; label: string; placeholder: string; readonly: boolean;
   suggestion?: string; onAcceptSuggestion?: () => void;
@@ -78,9 +81,9 @@ export function NativeSessionComposer(props: {
   onFocus?: () => void; onBlur?: () => void; onChange: NonNullable<InputProps['onChange']>;
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
-  dictation?: { enabled: () => boolean; recording: () => boolean; disabled?: () => boolean; onPress: () => void }; dictationID?: string;
+  dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean; secondaryDictation?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
-  accessories?: JSX.Element; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
+  accessories?: JSX.Element; hasResizeHandle?: boolean; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
   const glassReady = signal(false);
   let editorHeight: number | undefined;
@@ -91,7 +94,8 @@ export function NativeSessionComposer(props: {
     return {
       ...(platform.os === 'android' ? androidChatComposerSurface(!props.resized) : glassReady() ? {} : nativeComposerSurface),
       ...spacing,
-      paddingTop: spacing.paddingTop + (props.resizeHandle ? 4 : 0),
+      paddingTop: spacing.paddingTop + (props.hasResizeHandle ? 4 : 0),
+      ...(!props.shellMode ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
       ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };
   };
@@ -113,12 +117,19 @@ export function NativeSessionComposer(props: {
       ),
     );
   });
-  return <View class={resizedClass()}>
+  return <View class={resizedClass()} style={{ position: 'relative' }}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
     </If>
-    <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={surfaceStyle()}>
+    <View testID={glassID} ref={props.surfaceRef} class={props.resized ? 'flex-1 min-h-0 px-3 pt-1 pb-1' : 'px-3 pt-1 pb-1'} style={{ ...surfaceStyle(), position: 'relative', overflow: 'hidden' }}>
       <AndroidComposerGlass visible={props.active && !props.sharedGlass && !props.resized} />
+      <DesktopChromeSlot
+        slot="composer.backdrop"
+        active={() => props.chromeActive ?? props.active}
+        lazy
+        compact
+        containerStyle={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
+      />
       {props.resizeHandle}
       {props.accessories}
       <NativeInputMetadata ownerID={glassID} inputID={props.inputID} label={props.label} active={props.active} />
@@ -165,7 +176,7 @@ export function NativeSessionComposer(props: {
           </Button>
         </If>
         {props.modeControl}
-        <If when={props.dictation?.enabled()}>
+        <If when={(props.secondaryDictation ?? props.hasContent) && props.dictation?.enabled()}>
           <Button
             testID={props.dictationID ?? 'composer-dictation'}
             class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
@@ -181,5 +192,21 @@ export function NativeSessionComposer(props: {
         {props.children}
       </View>
     </View>
+    <DesktopChromeSlot
+      slot="composer.frame"
+      active={() => (props.chromeActive ?? props.active) && !props.resized && !props.shellMode}
+      lazy
+      compact
+      containerStyle={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        zIndex: 2,
+        opacity: props.resized || props.shellMode ? 0 : 1,
+        pointerEvents: props.resized || props.shellMode ? 'none' : 'box-none',
+      }}
+    />
   </View>;
 }

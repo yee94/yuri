@@ -1,14 +1,26 @@
-import { record, text, type CompiledSubmission } from './model';
+import { record, text, type CompiledSubmission, type Project, type Session } from './model';
+import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { buildSessionMentionInstruction, type SessionMentionContext } from '../ui/src/composer/session-mention-instruction';
 import { buildMentionRows } from '../ui/src/lib/composer-autocomplete/rows';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
 import type { ComposerAutocompleteListRow } from '../ui/src/lib/composer-autocomplete/types';
 import { DRAFT_COMPOSER_REFERENCE_LIMITS } from '../ui/src/sync/input-draft-types';
 import { rankFileMentionSearch, resolveFileMentionSearchQuery } from '../ui/src/lib/search/fileMentionSearch';
+import { getWorkspacePaths, isBlankWorkspace, readSessionWorkspaceId } from '../ui/src/lib/workspacePaths';
 
 export type ReferenceKind = 'file' | 'directory' | 'agent' | 'skill' | 'session' | 'paste';
 export type ReferenceScope = { host: string; draft: string; directory: string };
-export type ReferenceCandidate = { kind: ReferenceKind; value: string; label: string; directory?: string; description?: string; scope?: ReferenceScope };
+export type ReferenceCandidate = {
+  kind: ReferenceKind;
+  value: string;
+  label: string;
+  directory?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  workspacePaths?: string[];
+  description?: string;
+  scope?: ReferenceScope;
+};
 export type NativeReference = ReferenceCandidate & { start: number; end: number; display: string };
 export type ReferenceDocument = { text: string; references: NativeReference[] };
 export type ScopedReferenceDocument = ReferenceDocument & { scope: ReferenceScope };
@@ -19,7 +31,7 @@ export type MixedReferenceSearchState = { rows: MixedReferenceRow[]; busy: boole
 export const referenceKinds: ReferenceKind[] = ['file', 'directory', 'agent', 'skill', 'session', 'paste'];
 const limit = 12, normSlash = (p: string) => p.replace(/\\/g, '/'), isPathKind = (k: ReferenceKind) => k === 'file' || k === 'directory';
 export const sameReferenceScope = (a: ReferenceScope, b: ReferenceScope) => a.host === b.host && a.draft === b.draft && a.directory === b.directory;
-const isScopeValid = (s: ReferenceScope) => !!(s.host && s.draft && s.directory), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
+const isScopeValid = (s: ReferenceScope, requireDirectory = true) => !!(s.host && s.draft && (!requireDirectory || s.directory)), stampScope = (rows: ReferenceCandidate[], scope: ReferenceScope) => rows.map(c => ({ ...c, scope: { ...scope } }));
 
 /** Explicit sidecars only: arbitrary @ text never becomes an attachment or skill. */
 export function validateNativeReferences(document: ReferenceDocument): NativeReference[] {
@@ -93,10 +105,52 @@ export function referenceCandidates(kind: ReferenceKind, response: unknown, quer
     if (kind === 'session' && !isVisibleGlobalSession({ title: text(row.title), metadata: record(row.metadata) }, { includeChildren: true })) continue;
     const value = text(isPathKind(kind) ? row.path : kind === 'agent' ? row.name : row.id), label = kind === 'session' ? text(row.title) || value : kind === 'skill' ? text(row.name) || value : value;
     if (!value || (!`${value} ${label}`.toLowerCase().includes(needle) && !isPathKind(kind) && kind !== 'session')) continue;
-    result.push({ kind, value, label, ...(kind === 'session' ? { directory: text(record(row.location).directory) || text(row.directory) || directory } : {}), description: text(row.description) });
+    const workspaceId = kind === 'session' ? readSessionWorkspaceId({ metadata: row.metadata }) ?? undefined : undefined;
+    result.push({
+      kind,
+      value,
+      label,
+      ...(kind === 'session'
+        ? {
+            directory: text(record(row.location).directory) || text(row.directory) || directory,
+            ...(workspaceId ? { workspaceId } : {}),
+          }
+        : {}),
+      description: text(row.description),
+    });
     if (result.length === max) break;
   }
   return result;
+}
+
+/** Build local session reference candidates enriched with authoritative Yuri project/workspace ownership. */
+export function localSessionReferenceCandidates(
+  sessions: readonly Session[],
+  projects: readonly Project[],
+  currentSessionID?: string,
+): ReferenceCandidate[] {
+  const visible = sessions.filter(s => s.id && s.id !== currentSessionID);
+  if (!visible.length) return [];
+  const projectById = new Map(projects.map(p => [p.id, p]));
+  const registry = projects.map(p => ({ id: p.id, normalizedPath: p.path, paths: p.paths }));
+  const ownership = createSessionOwnershipIndex(visible, registry, new Map(), false);
+  return visible.map(s => {
+    const owner = ownership.bySessionId.get(s.id);
+    const project = owner ? projectById.get(owner.projectId) : undefined;
+    const workspaceId = project?.id ?? readSessionWorkspaceId(s) ?? undefined;
+    const workspaceName = project?.name?.trim() || project?.label?.trim() || undefined;
+    const attached = project ? getWorkspacePaths(project) : [];
+    const workspacePaths = project && (attached.length > 1 || isBlankWorkspace(project)) ? attached : undefined;
+    return {
+      kind: 'session' as const,
+      value: s.id,
+      label: s.title || s.id,
+      directory: s.directory,
+      ...(workspaceId ? { workspaceId } : {}),
+      ...(workspaceName ? { workspaceName } : {}),
+      ...(workspacePaths ? { workspacePaths } : {}),
+    };
+  });
 }
 const createSearchDebounce = (delay: number) => {
   let generation = 0, timer: ReturnType<typeof setTimeout> | undefined;
@@ -173,6 +227,8 @@ export function mixedReferenceRows(
 export type MixedReferenceSearchExtras = {
   recentFiles?: (scope: ReferenceScope) => readonly ReferenceCandidate[];
   localSessions?: (scope: ReferenceScope, currentSessionID?: string) => readonly ReferenceCandidate[];
+  /** Restrict `@` search strictly to sessions (used by Assistant contact mode). */
+  sessionOnly?: boolean;
 };
 
 /** A single mounted mixed surface. Catalogs are metadata-only, one scope, at most two bounded entries. */
@@ -182,6 +238,7 @@ export function createMixedReferenceSearch(
   delay = 180,
   extras?: MixedReferenceSearchExtras,
 ) {
+  const sessionOnly = extras?.sessionOnly === true;
   const gate = createSearchDebounce(delay), catalogs: Partial<Record<'agent' | 'skill', { entries?: ReferenceCandidate[]; flight?: Promise<unknown> }>> = {};
   let scope: ReferenceScope | undefined, scopeVersion = 0, opened = false, disposed = false;
   const valid = (v: number) => !disposed && opened && gate.current(v);
@@ -204,41 +261,54 @@ export function createMixedReferenceSearch(
     publish({ rows: [], busy: false, failed: false });
   }
   function update(at: ReferenceScope, query: string, open: boolean, currentSessionID?: string) {
-    gate.cancel(); if (disposed) return; if (!open || !isScopeValid(at)) { close(); return; }
+    gate.cancel(); if (disposed) return; if (!open || !isScopeValid(at, !sessionOnly)) { close(); return; }
     if (!scope || !sameReferenceScope(scope, at)) { scopeVersion++; delete catalogs.agent; delete catalogs.skill; scope = { ...at }; }
     opened = true; const epoch = scopeVersion, captured = { ...at }, needle = query.trim(); publish({ rows: [], busy: true, failed: false });
     gate.schedule(version => {
       if (!valid(version)) return;
-      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {}, pathQuery = resolveFileMentionSearchQuery(needle);
+      const buckets: Partial<Record<ReferenceKind, ReferenceCandidate[]>> = {}, pathQuery = sessionOnly ? '' : resolveFileMentionSearchQuery(needle);
       let failed = false;
       const jobs: Array<{ kind: ReferenceKind; run: () => Promise<ReferenceCandidate[] | null> }> = [
-        { kind: 'agent', run: () => catalog('agent', captured, epoch) }, { kind: 'skill', run: () => catalog('skill', captured, epoch) },
+        ...(sessionOnly ? [] : [{ kind: 'agent' as const, run: () => catalog('agent', captured, epoch) }, { kind: 'skill' as const, run: () => catalog('skill', captured, epoch) }]),
         { kind: 'session', run: async () => { const res = await send(referenceRoute('session', captured.directory, needle, needle ? 12 : 6)); return valid(version) ? referenceCandidates('session', res, '', captured.directory).filter(r => r.value !== currentSessionID).slice(0, needle ? 12 : 5) : null; } },
         ...(pathQuery ? (['file', 'directory'] as const).map(kind => ({ kind, run: async () => { const max = kind === 'file' ? 80 : 40, res = await send(referenceRoute(kind, captured.directory, pathQuery, max)); return valid(version) ? referenceCandidates(kind, res, '', captured.directory, max) : null; } })) : []),
       ];
       let pending = jobs.length;
       const emit = () => {
         if (!valid(version)) return;
-        const recentFiles = stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
+        const recentFiles = sessionOnly ? [] : stampScope([...(extras?.recentFiles?.(captured) ?? [])], captured);
         const extraSessions = stampScope([...(extras?.localSessions?.(captured, currentSessionID) ?? [])], captured).filter(r => r.kind === 'session' && r.value && r.value !== currentSessionID);
+        const extraByID = new Map(extraSessions.map(r => [r.value, r]));
         const mergedSessions: ReferenceCandidate[] = [];
         const seenSession = new Set<string>();
         for (const row of [...(buckets.session ?? []), ...extraSessions]) {
           if (seenSession.has(row.value)) continue;
           seenSession.add(row.value);
-          mergedSessions.push(row);
+          const extra = extraByID.get(row.value);
+          if (extra && extra !== row) {
+            mergedSessions.push({
+              ...row,
+              ...(row.workspaceId || extra.workspaceId ? { workspaceId: row.workspaceId ?? extra.workspaceId } : {}),
+              ...(row.workspaceName || extra.workspaceName ? { workspaceName: row.workspaceName ?? extra.workspaceName } : {}),
+              ...(row.workspacePaths || extra.workspacePaths ? { workspacePaths: row.workspacePaths ?? extra.workspacePaths } : {}),
+            });
+          } else {
+            mergedSessions.push(row);
+          }
         }
         const sessionList = needle ? mergedSessions : mergedSessions.slice(0, 5);
         /* Match Web source order before shared ranking; async response order never becomes a rank signal. */
         publish({
           rows: mixedReferenceRows(
-            [
-              ...(buckets.skill ?? []),
-              ...(buckets.agent ?? []),
-              ...sessionList,
-              ...(buckets.directory ?? []),
-              ...(buckets.file ?? []),
-            ],
+            sessionOnly
+              ? sessionList
+              : [
+                  ...(buckets.skill ?? []),
+                  ...(buckets.agent ?? []),
+                  ...sessionList,
+                  ...(buckets.directory ?? []),
+                  ...(buckets.file ?? []),
+                ],
             needle,
             recentFiles.length ? { recentFiles } : undefined,
           ),
@@ -270,9 +340,40 @@ export function compileNativeReferences(document: ScopedReferenceDocument, scope
     const key = `${r.kind}:${r.value}`; if (seen.has(key)) continue; seen.add(key);
     if (isPathKind(r.kind)) { const uri = fileUri(r.value, scope.directory); if (!files.some(f => f.kind !== 'contact' && f.uri === uri)) files.push({ uri, name: normSlash(r.value).replace(/\/$/, '').split('/').pop() }); }
     else if (r.kind === 'agent') agents.push({ name: r.value }); else if (r.kind === 'skill') skills.push({ id: r.value });
-    else sessions.push({ id: r.value, title: r.label, directory: r.directory || scope.directory, messages: [] });
+    else sessions.push({
+      id: r.value,
+      title: r.label,
+      directory: r.directory || scope.directory,
+      ...(r.workspaceId ? { workspaceId: r.workspaceId } : {}),
+      ...(r.workspaceName ? { workspaceName: r.workspaceName } : {}),
+      ...(r.workspacePaths ? { workspacePaths: r.workspacePaths } : {}),
+      messages: [],
+    });
   }
   authored = compiledText ?? (authored + document.text.slice(cursor));
   const instruction = buildSessionMentionInstruction(sessions);
   return { text: instruction ? `${authored}\n${instruction}` : authored, ...(files.length ? { files } : {}), ...(agents.length ? { agents } : {}), ...(skills.length ? { skills } : {}) };
+}
+
+/**
+ * Assistant contact protocol (`contact-protocol.ts`): serialize confirmed session reference chips
+ * as `@session:{"sessionID":...,"directory":...}` (or `@session:<id>` when directory is unknown).
+ * Rejects every non-session reference kind.
+ */
+export function compileAssistantSessionReferences(document: ScopedReferenceDocument, scope: ReferenceScope): CompiledSubmission {
+  if (!isScopeValid(scope, false)) throw new Error('native-reference-scope-invalid');
+  const references = validateNativeReferences(document);
+  if (!sameReferenceScope(document.scope, scope) || references.some(r => r.scope && !sameReferenceScope(r.scope, scope))) throw new Error('native-reference-scope-mismatch');
+  let cursor = 0, rendered = '';
+  for (const r of references) {
+    if (r.kind !== 'session') throw new Error('Assistant references are not supported by this client');
+    const dir = r.directory?.trim();
+    const token = dir
+      ? `@session:${JSON.stringify({ sessionID: r.value, directory: dir })}`
+      : `@session:${r.value}`;
+    rendered += document.text.slice(cursor, r.start) + token;
+    cursor = r.end;
+  }
+  rendered += document.text.slice(cursor);
+  return { text: rendered };
 }

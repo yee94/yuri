@@ -72,6 +72,7 @@ export type CanonicalEventType =
   | 'yuri:assistants-changed'
   | 'yuri:assistant-trigger-changed'
   | 'yuri:plugins-changed'
+  | 'yuri:speech-settings-changed'
   | 'yuri:contact-turn-start'
   | 'yuri:contact-bubble-delta'
   | 'yuri:contact-turn-end'

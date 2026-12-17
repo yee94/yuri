@@ -27,7 +27,7 @@ const VOLCENGINE_WS_HOST: &str = "openspeech.bytedance.com";
 const VOLCENGINE_TTS_WS_PATH: &str = "/api/v3/tts/bidirection";
 const VOLCENGINE_ASR_WS_PATH: &str = "/api/v3/sauc/bigmodel_async";
 
-const ASR_AUTHORITY_KEYS: [&str; 9] = [
+const ASR_AUTHORITY_KEYS: [&str; 10] = [
     "sttProvider",
     "configured",
     "sttApiKeyConfigured",
@@ -37,19 +37,44 @@ const ASR_AUTHORITY_KEYS: [&str; 9] = [
     "sttLanguage",
     "asrResourceId",
     "asrContext",
+    "sttPluginRevision",
 ];
+
+pub(crate) fn is_plugin_asr_provider(provider: &str) -> bool {
+    let Some(rest) = provider.strip_prefix("plugin:") else {
+        return false;
+    };
+    if rest.is_empty() || rest.len() > 121 {
+        return false;
+    }
+    let mut bytes = rest.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !matches!(first, b'a'..=b'z' | b'0'..=b'9') {
+        return false;
+    }
+    bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b':' | b'-'))
+}
+
+pub(crate) fn is_allowed_asr_provider(provider: &str) -> bool {
+    matches!(provider, "local" | "openai-compatible" | "volcengine")
+        || is_plugin_asr_provider(provider)
+}
 
 #[derive(Clone, Debug)]
 pub(crate) struct VolcengineSpeechTicket {
     pub(crate) url: String,
     pub(crate) resource_id: String,
+    pub(crate) expires_at_ms: f64,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct VolcengineTtsTicket {
     pub(crate) speech: VolcengineSpeechTicket,
     pub(crate) voice: String,
-    pub(crate) speed: f64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) playback_rate: f64,
     pub(crate) pitch: f64,
     pub(crate) volume: f64,
 }
@@ -60,7 +85,7 @@ pub(crate) struct VolcengineAsrTicket {
     pub(crate) context: String,
 }
 
-fn now_unix_ms() -> f64 {
+pub(crate) fn now_unix_ms() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
@@ -149,11 +174,11 @@ fn parse_speech_ticket(
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let expires_at = number_in_range(obj.get("expiresAt"), now_ms + 5_000.0, now_ms + 360_000.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
-    let _ = expires_at;
     let url = build_volcengine_ws_url(path, app_id, token, resource_id)?;
     Ok(VolcengineSpeechTicket {
         url,
         resource_id: resource_id.to_owned(),
+        expires_at_ms: expires_at,
     })
 }
 
@@ -169,6 +194,7 @@ pub(crate) fn parse_tts_ticket(body: &Value, now_ms: f64) -> Result<VolcengineTt
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let speed = number_in_range(obj.get("speed"), 0.5, 2.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
+    let playback_rate = number_in_range(obj.get("playbackRate"), 0.5, 2.0).unwrap_or(speed);
     let pitch = number_in_range(obj.get("pitch"), 0.5, 2.0)
         .ok_or_else(|| "invalid_speech_ticket".to_owned())?;
     let volume = number_in_range(obj.get("volume"), 0.0, 1.0)
@@ -176,7 +202,7 @@ pub(crate) fn parse_tts_ticket(body: &Value, now_ms: f64) -> Result<VolcengineTt
     Ok(VolcengineTtsTicket {
         speech,
         voice: voice.to_owned(),
-        speed,
+        playback_rate,
         pitch,
         volume,
     })
@@ -366,7 +392,8 @@ where
 
     let (mut sink, mut stream) = ws.split();
     let session_id = random_uuid();
-    let speech_rate = ((ticket.speed - 1.0) * 100.0 + 0.5).floor() as i64;
+    // Server synthesis is always 1.0x (speech_rate = 0); client engine applies real-time pitch-preserving rate.
+    let speech_rate = 0i64;
     let mut audio_params = json!({
         "format": "pcm",
         "sample_rate": VOLCENGINE_TTS_SAMPLE_RATE,
@@ -681,7 +708,7 @@ pub(crate) fn parse_asr_settings_authority(
     let provider = obj
         .get("sttProvider")
         .and_then(Value::as_str)
-        .filter(|p| matches!(*p, "local" | "openai-compatible" | "volcengine"))
+        .filter(|p| is_allowed_asr_provider(p))
         .ok_or_else(|| "invalid_voice_settings".to_owned())?;
     if let Some(expected) = expected_provider
         && provider != expected
@@ -700,6 +727,18 @@ pub(crate) fn parse_asr_settings_authority(
             .is_empty()
     {
         return Err("voice_recognition_unavailable".to_owned());
+    }
+    if is_plugin_asr_provider(provider)
+        && let Some(providers) = obj.get("sttProviders").and_then(Value::as_array)
+        && let Some(meta) = providers.iter().find(|entry| {
+            entry.get("id").and_then(Value::as_str) == Some(provider)
+        })
+    {
+        let available = meta.get("available").and_then(Value::as_bool).unwrap_or(true);
+        let configured = meta.get("configured").and_then(Value::as_bool).unwrap_or(true);
+        if !available || !configured {
+            return Err("voice_recognition_unavailable".to_owned());
+        }
     }
     let mut snapshot = serde_json::Map::new();
     for key in ASR_AUTHORITY_KEYS {
@@ -729,7 +768,8 @@ mod tests {
                 "resourceId": "seed-tts-2.0",
                 "expiresAt": now + 120_000.0,
                 "voice": "zh_female_vv_uranus_bigtts",
-                "speed": 1.1,
+                "speed": 1.0,
+                "playbackRate": 1.25,
                 "pitch": 1.0,
                 "volume": 0.9,
             }),
@@ -739,6 +779,8 @@ mod tests {
         assert!(tts.speech.url.starts_with("wss://openspeech.bytedance.com/api/v3/tts/bidirection?"));
         assert!(tts.speech.url.contains("api_app_key=app_123"));
         assert!(tts.speech.url.contains("api_resource_id=seed-tts-2.0"));
+        assert!((tts.speech.expires_at_ms - (now + 120_000.0)).abs() < f64::EPSILON);
+        assert!((tts.playback_rate - 1.25).abs() < f64::EPSILON);
 
         let asr = parse_asr_ticket(
             &json!({
@@ -858,6 +900,54 @@ mod tests {
             )
             .unwrap_err(),
             "settingsChanged"
+        );
+    }
+
+    #[test]
+    fn validates_plugin_asr_providers_and_tracks_plugin_revision() {
+        assert!(is_plugin_asr_provider("plugin:opencode-plugin-asr:wetype"));
+        assert!(is_plugin_asr_provider("plugin:opencode-plugin-asr:doubao"));
+        assert!(!is_plugin_asr_provider("plugin:"));
+        assert!(!is_plugin_asr_provider("plugin:BadUpper"));
+        assert!(!is_plugin_asr_provider("plugin:bad space"));
+
+        let (prov, snap) = parse_asr_settings_authority(
+            &json!({
+                "sttProvider": "plugin:opencode-plugin-asr:wetype",
+                "sttPluginRevision": "rev-abc123",
+                "sttProviders": [
+                    {
+                        "id": "plugin:opencode-plugin-asr:wetype",
+                        "available": true,
+                        "configured": true
+                    }
+                ]
+            }),
+            Some("plugin:opencode-plugin-asr:wetype"),
+        )
+        .unwrap();
+        assert_eq!(prov, "plugin:opencode-plugin-asr:wetype");
+        assert_eq!(
+            snap.get("sttPluginRevision").and_then(Value::as_str),
+            Some("rev-abc123")
+        );
+
+        assert_eq!(
+            parse_asr_settings_authority(
+                &json!({
+                    "sttProvider": "plugin:opencode-plugin-asr:doubao",
+                    "sttProviders": [
+                        {
+                            "id": "plugin:opencode-plugin-asr:doubao",
+                            "available": true,
+                            "configured": false
+                        }
+                    ]
+                }),
+                Some("plugin:opencode-plugin-asr:doubao"),
+            )
+            .unwrap_err(),
+            "voice_recognition_unavailable"
         );
     }
 }

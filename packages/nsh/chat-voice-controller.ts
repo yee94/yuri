@@ -2,6 +2,7 @@ import { batch, cleanup, effect, host, keyboardFrame, lifecycle, platform, signa
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { displayedRoute, nav, retainedChatRoute, type Route } from './app-navigation';
+import { prewarmDirectAsr } from './asr-direct-runner';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { t } from './i18n';
@@ -12,7 +13,8 @@ import type { createPageOperations, PageOperation } from './page-operations';
 import { native } from './runtime';
 import { sameRuntimeScope } from './runtime-scope';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
-import { createNativeSpeech, createNativeSpeechFollow } from './speech';
+import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
+import { createNativeSpeechFollow } from './speech';
 import { app, epoch, reportOwnedError, run, type createChat } from './state';
 import type { NativeBodyRow } from './transcript-body-model';
 import { nextVoiceRecognitionOwner, observeNativeVoiceSettings } from './voice-settings';
@@ -24,6 +26,7 @@ export type ChatVoiceDeps = {
   inputMode: Accessor<'normal' | 'shell'>; admissionState: Accessor<NewSessionAdmissionState>;
   displayingSubmittedDraft: () => boolean; displayedDraft: () => string; composerComposing: () => boolean; sendDisabled: () => boolean;
   sendDraft: () => void; cancelSendDispatch: () => void; editCompactDraft: () => void; canEditDraft: () => boolean;
+  blurComposer: () => void;
   focusEditor: (caret?: number) => void; referenceSelection: () => { start: number; end: number } | undefined;
   composerHeight: Accessor<number>; transcriptRef: Accessor<ListRef | null>; coldOpeningRows: Accessor<readonly NativeBodyRow[]>;
   indexOfRow: (key: string) => number | undefined; setFollowing: (value: boolean) => void; hasSessionResource: () => boolean;
@@ -50,7 +53,34 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const { target, chat, operations } = deps, remote = target.remote, isSession = target.kind === 'session', current = operations.displayCurrent;
   const voiceSettings = observeNativeVoiceSettings(() => operations.operation()?.scope);
 
-  const messageSpeech = createNativeSpeech({ current: () => !remote && current() && chat.active(), operation: operations.operation, settings: () => voiceSettings()?.playback, onError: deps.showChatError });
+  const speechScopeKey = () => JSON.stringify([app.connection()?.id, target.kind, target.directory, target.id]);
+  const revealPlayingMessage = (id: string) => {
+    const top = displayedRoute(nav.routes().at(-1));
+    if (top !== deps.route) {
+      const idx = nav.routes().findIndex(r => displayedRoute(r) === deps.route);
+      if (idx >= 0) {
+        while (nav.routes().length - 1 > idx) nav.pop();
+      } else {
+        nav.push({ kind: 'chat', target: deps.target, messageID: id });
+      }
+    }
+    const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id));
+    const index = row ? deps.indexOfRow(row.key) : undefined;
+    if (index !== undefined) {
+      deps.setFollowing(false);
+      deps.transcriptRef()?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+    }
+  };
+  const messageSpeech = bindGlobalSpeechSurface({
+    current: () => !remote && current(),
+    scopeKey: speechScopeKey,
+    operation: operations.operation,
+    settings: () => voiceSettings()?.playback,
+    title: () => (isSession ? chat.title?.() || 'Yuri' : target.id || 'Yuri'),
+    subtitle: () => 'Yuri',
+    onReveal: revealPlayingMessage,
+    onError: deps.showChatError,
+  });
   const autoReadScope = () => JSON.stringify([app.connection()?.id, epoch(), target.kind, target.directory, target.id, chat.historyGeneration()]);
   const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: !remote && isSession && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
   const autoReadHeader = () => !remote && isSession ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
@@ -60,11 +90,12 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     current: () => deps.statusCurrent() && !deps.hasSessionResource(), owns: () => !deps.hasSessionResource(),
     reveal: id => { const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id)), index = row ? deps.indexOfRow(row.key) : undefined; if (index !== undefined) { deps.setFollowing(false); deps.transcriptRef()?.scrollToIndex({ index, animated: false, viewPosition: .5 }); } },
   });
+  cleanup(getGlobalSpeech().registerFollowResume(speechScopeKey, speechFollow.resume, () => deps.statusCurrent() && !deps.hasSessionResource()));
 
   const stopReply = () => { if (isSession) deps.cancelSendDispatch(); void run(chat.stop); };
   const voiceProvider = signal<SpeechSettings['sttProvider'] | null>(null);
   const voiceEnabled = () => voiceProvider() !== null && deps.inputMode() === 'normal';
-  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && (!hold || (chat.draft() === '' && !deps.composerComposing() && keyboardFrame().height === 0));
+  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (chat.draft() === '' && keyboardFrame().height === 0));
 
   let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>;
   const holdToTalk = createChatHoldToTalk({
@@ -96,7 +127,15 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     failed: () => { if (deps.statusCurrent()) deps.showChatError('chat.dictation.failed'); },
   });
 
-  effect(() => { if (platform.os !== 'ios' && platform.os !== 'android') return; const next = voiceSettings()?.dictation ?? null; untracked(() => { if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); } }); });
+  effect(() => {
+    if (platform.os !== 'ios' && platform.os !== 'android') return;
+    const settings = voiceSettings();
+    const next = settings?.dictation ?? null;
+    untracked(() => {
+      if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); }
+      if (next && settings?.scope) void prewarmDirectAsr({ expectedHost: settings.scope, provider: next, call: native });
+    });
+  });
   effect(() => { const top = displayedRoute(nav.routes().at(-1)); batch(() => { chat.syncActive.set(top !== deps.route && retainedChatRoute() === deps.route && current()); chat.active.set(top === deps.route); }); });
   effect(() => { voiceProvider(); if (!deps.statusCurrent() || deps.readOnlyPrompt() || !voiceEnabled()) untracked(holdToTalk.cancel); });
   cleanup(holdToTalk.cancel);
@@ -124,11 +163,11 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     messageSpeech, speechFollow, autoReadScope, autoRead, autoReadHeader, voiceProvider, voiceEnabled, voiceCanStart, holdToTalk,
     voiceTouchVisible: () => holdToTalk.held() || (!deps.recording() && voiceCanStart(true)),
     voiceOverlayVisible: () => deps.recording() && !deps.tapRecording(),
-    composerText: () => deps.tapRecording() ? draftWithTranscript(deps.displayedDraft(), holdToTalk.caption().trim()) : deps.displayedDraft(),
+    inlineVoice: { owner: holdToTalk, visible: deps.tapRecording },
     voiceReadonly: () => deps.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     composerPlaceholder: () => t('chat.dictation.inputPlaceholder'),
     sessionComposerPlaceholder: () => deps.inputMode() === 'shell' ? t('chat.chatInput.placeholder.shell') : t('chat.dictation.inputPlaceholder'),
-    pressDictation: () => holdToTalk.toggle(),
+    pressDictation: () => { if (holdToTalk.startInline()) deps.blurComposer(); },
     attachmentPicker, chooseAttachment: (kind: 'images' | 'files') => { void run(() => attach(kind)); }, attach, stopReply,
   };
 }

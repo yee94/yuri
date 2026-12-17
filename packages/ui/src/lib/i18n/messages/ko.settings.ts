@@ -7,6 +7,7 @@ export const settingsDict = {
   'settings.yuri.keyboardShortcuts.search.recordKeys': '키를 눌러 검색',
   'settings.yuri.keyboardShortcuts.empty': '일치하는 명령이 없습니다',
   'settings.yuri.keyboardShortcuts.conflict.alsoUsedBy': '{actions}에서도 사용 중',
+  'settings.yuri.keyboardShortcuts.reserved.system': '{shortcut}은(는) 시스템 예약 단축키이므로 지정할 수 없습니다',
   'settings.yuri.keyboardShortcuts.context.terminal': '터미널에 포커스가 있을 때',
   'settings.yuri.keyboardShortcuts.edit.aria': '“{action}” 단축키 편집',
   'settings.yuri.keyboardShortcuts.edit.hint': '새 키 조합을 누르세요. Enter로 저장, Esc로 취소.',

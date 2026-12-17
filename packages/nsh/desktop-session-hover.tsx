@@ -1,4 +1,4 @@
-import { cleanup, effect, Text, View, windowSize, type JSX } from 'nsh';
+import { cleanup, effect, host, Text, View, windowSize, type JSX } from 'nsh';
 import { HoverCard } from 'nsh/base';
 import { NativeModelLogo } from './chat-identity';
 import {
@@ -8,10 +8,14 @@ import {
   desktopGlassPopoverStyle,
   desktopPalette,
 } from './desktop-theme';
+import { useDesktopWindowState } from './desktop-state';
 import { Icon } from './Icon';
 import { createStore } from './kit';
 import { clamp } from 'radashi';
-import type { DesktopSessionHoverModel } from './desktop-session-hover-core';
+import {
+  computeDesktopSessionHoverOffset,
+  type DesktopSessionHoverModel,
+} from './desktop-session-hover-core';
 
 type SessionHoverCardController = Readonly<{
   open: () => boolean;
@@ -26,6 +30,11 @@ type ActiveSessionHoverCard = {
 };
 
 let activeSessionHoverCard: ActiveSessionHoverCard | null = null;
+
+/** Dismisses whichever sidebar session hover detail card is currently open (e.g. on list scroll). */
+export function dismissActiveSessionHoverCard(): void {
+  activeSessionHoverCard?.dismiss();
+}
 
 /**
  * Manages lazy mount + controlled visibility for a sidebar session row's hover detail card.
@@ -82,8 +91,7 @@ export function createSessionHoverCardController(
       }
     },
     close() {
-      releaseActive();
-      setSt('open', false);
+      dismiss();
     },
   };
 }
@@ -261,14 +269,21 @@ export function DesktopSessionHoverCard(props: {
   details: () => DesktopSessionHoverModel;
   projectBadge: (details: DesktopSessionHoverModel) => JSX.Element;
 }) {
+  const win = useDesktopWindowState();
   const cardWidth = () => clamp(windowSize().width - 32, 180, 288);
+  const cardOffset = () =>
+    computeDesktopSessionHoverOffset({
+      zoomFactor: win.state.zoomFactor(),
+      sidebarWidth: win.state.sidebarWidth(),
+      scaledOverlayAnchors: host.params.scaledOverlayAnchors === true,
+    });
 
   return (
     <HoverCard
       open={props.controller.open()}
       placement="right"
       align="start"
-      offset={8}
+      offset={cardOffset()}
       margin={8}
       openDelay={600}
       closeDelay={200}

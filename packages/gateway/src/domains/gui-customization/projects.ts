@@ -254,6 +254,8 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
               'archive-session':
                 '{sessionID, directory?} session-level archive (archivedAt metadata); not the task-view 「归档」',
               'unarchive-session': '{sessionID, directory?}',
+              'move-session':
+                '{projectId: exact local project/workspace ID from list, sessionID?: defaults to current bound session, directory?: optional absolute directory inside the target project} moves the session to the target Yuri project or multi-directory workspace (updates OpenCode directory when needed, binds metadata.yuri.workspaceId, and syncs workspace instructions)',
               'remote-hosts': '{}',
               'add-remote': '{target: {hubId,hostId,instanceId} from remote-hosts, path: existing absolute remote directory, label?}',
               'remote-projects': '{}',
@@ -310,7 +312,14 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
           if (!sessionLifecycle) {
             return noStoreJson({ code: 'unsupported', error: 'Session lifecycle is unavailable on this Host' }, 501);
           }
-          const result = await sessionLifecycle(operation as LifecycleOperation, input);
+          const lifecycleInput =
+            operation === 'move-session' && input.sessionID === undefined && caller.kind === 'session'
+              ? { ...input, sessionID: caller.id }
+              : input;
+          if (operation === 'move-session' && typeof lifecycleInput.sessionID !== 'string') {
+            return noStoreJson({ code: 'invalid_input', error: 'Invalid project input' }, 400);
+          }
+          const result = await sessionLifecycle(operation as LifecycleOperation, lifecycleInput);
           return noStoreJson(result);
         }
 
