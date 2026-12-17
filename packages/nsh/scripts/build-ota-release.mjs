@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
+import { compactOtaI18n } from './compact-ota-i18n.mjs';
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest } from './desktop-ota-config.mjs';
 import { desktopUpdatePlatforms } from './desktop-update-assets.mjs';
 import { assertNshRevision, nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
@@ -73,6 +74,7 @@ try {
         : await stageNativeApplication({ root: process.env.YURI_OTA_COLLECT ? path.join(process.env.YURI_OTA_COLLECT, target) : path.join(work, 'source'), entry });
       const scopedConfig = JSON.parse(await readFile(path.join(stage.cwd, 'nsh.json'), 'utf8'));
       await writeFile(path.join(stage.cwd, 'nsh.json'), JSON.stringify({ ...scopedConfig, version: release.version, build: release.build }));
+      await compactOtaI18n(stage.cwd);
       const publishArgs = [
         'publish', stage.entry,
         '--key', path.resolve(process.env.YURI_NSH_OTA_RELEASE_SECRET_FILE),
