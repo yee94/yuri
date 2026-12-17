@@ -227,6 +227,7 @@ import {
   desktopVoiceRecordingPlaceholder,
 } from './desktop-voice';
 import { NativeChatBackgroundWork } from './chat-background-work';
+import { createRemoteShells } from './chat-background-work-model';
 import { DesktopWorkStatusPanel } from './desktop-work-status';
 import { DesktopPromptNavigatorRail } from './desktop-prompt-navigator';
 import {
@@ -801,6 +802,7 @@ export function DesktopChat(props: DesktopChatProps) {
   });
   const readOnlyPrompt = computed(chat.subagentPromptReadOnly);
   const statusCurrent = createActive(() => current() && chat.active() && viewActive(), false);
+  const remoteShells = createRemoteShells(props.target, statusCurrent);
   const goalEnabled = () => session && nativeAppearance.current()?.sessionGoalEnabled === true;
   const statusPopovers = createNativeChatStatusPopovers();
 
@@ -5199,8 +5201,10 @@ export function DesktopChat(props: DesktopChatProps) {
             <history.Indicator />
           </If>
 
-          <If when={session && !assistantSurface() && !remote && rawMessages().length > 0}>
+          <If when={session && !assistantSurface() && rawMessages().length > 0}>
             <NativeChatBackgroundWork
+              remote={props.target.remote}
+              remoteShells={remoteShells}
               sessionID={props.target.id}
               directory={props.target.directory}
               messages={rawMessages}
@@ -6263,6 +6267,7 @@ export function DesktopChat(props: DesktopChatProps) {
 
       <If when={session && !assistantSurface() && !props.miniChat && !contextPanel()}>
         <DesktopWorkStatusPanel
+          remoteShells={remoteShells}
           target={props.target}
           messages={rawMessages}
           busy={chat.busy}

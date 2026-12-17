@@ -805,7 +805,7 @@ export function Chat(props: ChatPageProps) {
             onOpenSettings={() => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'chat', target: 'chat.subagent-read-only-banner' } }); }}
             accessories={<>
               <history.Indicator />
-              <If when={!remote && !!backgroundWork}><NativeChatBackgroundWork directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
+              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
             </>}
             onHeight={v => scroll.composerHeight.set(v)}
           />
@@ -873,8 +873,8 @@ export function Chat(props: ChatPageProps) {
             </NativeInlineVoiceComposer>}
             accessories={<View class="flex-col" onLayout={e => { if (!overlays.resizedComposer()) overlays.composerAccessoriesHeight.set(e.bounds.size.height); }}>
               <history.Indicator />
+              <If when={!!backgroundWork}><NativeChatBackgroundWork remote={props.target.remote} directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
               <If when={!remote}>
-                <If when={!!backgroundWork}><NativeChatBackgroundWork directory={props.target.directory} work={backgroundWork!} active={liveChat()} expanded={scroll.chromeState().dock === 0} onOpenChat={t => { if (liveChat()) openChildChat(t); }} /></If>
                 <View testID="composer-status-row" class="flex-row items-center gap-2 px-3 py-0.5" style={sessionGlass ? { ...nativeDensity().chat.status, paddingVertical: 0 } : nativeDensity().chat.status}>
                   <View class="flex-1 min-w-0"><NativeComposerChanges directory={props.target.directory} workspaceDirectories={workspaceDirectories()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'changes'} onExpandedChange={o => overlays.statusPopovers.changes(o)} generationContext={changesGenerationContext()} diffLayoutPreference={nativeAppearance.current()?.diffLayoutPreference ?? null} onOpenPreview={(p, line, dir) => { overlays.statusPopovers.close(); void run(async () => openChatFile(p, dir ?? props.target.directory, line)); }} /></View>
                   <NativeComposerTasks todos={chat.tasks()} liveWorking={chat.busy()} active={chat.active()} expanded={overlays.statusPopovers.opened() === 'tasks'} onExpandedChange={o => overlays.statusPopovers.tasks(o)} />
