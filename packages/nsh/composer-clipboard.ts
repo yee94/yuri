@@ -76,10 +76,11 @@ const isAbsolutePath = (value: string): boolean =>
   value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\');
 const hasUnsafePathSegments = (rawPath: string): boolean =>
   /[\x00-\x1f\x7f]/.test(rawPath) || rawPath.replaceAll('\\', '/').split('/').includes('..');
+const FILE_URI_PREFIX = 'file://';
 const fileUriFromAbsolutePath = (rawPath: string): string => {
   const normalized = rawPath.replaceAll('\\', '/');
-  const prefix = /^[A-Za-z]:/.test(normalized) ? 'file:///' : 'file://';
-  return `${prefix}${normalized.split('/').map(segment => (/^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment))).join('/')}`;
+  const encoded = normalized.split('/').map(segment => (/^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment))).join('/');
+  return /^[A-Za-z]:/.test(normalized) ? `${FILE_URI_PREFIX}/${encoded}` : `${FILE_URI_PREFIX}${encoded}`;
 };
 const extractPathFromAttachmentUri = (uri: string): string | undefined => {
   const trimmed = uri.trim();

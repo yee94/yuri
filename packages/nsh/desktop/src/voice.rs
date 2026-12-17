@@ -1422,14 +1422,14 @@ mod asr {
             event: EventHandle,
         }
 
-        pub(super) struct WinAudioCapture {
+        pub(in crate::voice) struct WinAudioCapture {
             control: Arc<WinCaptureControl>,
             worker: Option<JoinHandle<()>>,
             disposed: bool,
         }
 
         impl WinAudioCapture {
-            pub(super) fn start() -> Result<
+            pub(in crate::voice) fn start() -> Result<
                 (
                     Self,
                     mpsc::UnboundedReceiver<Vec<u8>>,
@@ -1668,7 +1668,7 @@ mod asr {
                 }
             }
 
-            pub(super) fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
+            pub(in crate::voice) fn stop_and_dispose(&mut self, keep_flushed_audio: bool) {
                 if self.disposed {
                     return;
                 }
