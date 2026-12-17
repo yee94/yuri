@@ -1073,8 +1073,8 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
     onPanResponderTerminationRequest: () => !swiping(),
     onShouldBlockNativeResponder: () => swiping(),
   });
-  const buildRowActionItems = (): ProjectsRowMenuItem[] => {
-    const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(), current = () => mounted && op.current() && props.row.id === id && props.row.directory === directory;
+  const buildRowActionItems = (current: () => boolean = () => mounted && props.controller.current()): ProjectsRowMenuItem[] => {
+    const { id } = props.row;
     const executing = () => props.controller.running().includes(id), isRunning = () => executing() || sessionWork().running.has(id), isPending = () => props.controller.pending().includes(id);
     const rename = () => { title.set(props.row.title); renaming.set(current); }, stop = () => { if (executing()) void props.controller.mutate(props.row, 'stop'); }, sync = () => { if (!isRunning()) void props.controller.syncMessages(props.row); };
     const remove = async () => { const res = await showNativeConfirm({ title: t('sessions.sidebar.dialogs.deleteSession.title'), description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: props.row.title }), actions: [{ id: 'cancel', label: t('gitView.common.cancel'), role: 'cancel' }, { id: 'delete', label: t('sessions.sidebar.dialogs.deleteSession.titleAction'), role: 'destructive' }] }); if (res.action === 'delete' && current()) void props.controller.mutate(props.row, 'delete'); };
@@ -1087,15 +1087,16 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
   const selectRowAction = (action: string) => {
     if (!props.controller.current()) return;
     props.drag?.cancel(); closeRail();
-    const isPending = props.controller.pending().includes(props.row.id);
-    buildRowActionItems().find(i => i.id === action && !i.disabled && (i.id === 'toggleRead' || !isPending))?.onClick();
+    const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(), current = () => mounted && op.current() && props.row.id === id && props.row.directory === directory;
+    const isPending = props.controller.pending().includes(id);
+    buildRowActionItems(current).find(i => i.id === action && !i.disabled && (i.id === 'toggleRead' || !isPending))?.onClick();
   };
   async function menu() {
     if (!props.controller.current()) return;
     Haptics.impact('light'); props.drag?.cancel(); closeRail();
     const { id, directory } = props.row, op = props.controller.captureWorktreeOperation(), current = () => mounted && op.current() && props.row.id === id && props.row.directory === directory;
     const isPending = () => props.controller.pending().includes(id);
-    const items = buildRowActionItems();
+    const items = buildRowActionItems(current);
     const rowTitle = props.row.title.trim() || t('mobile.sessions.untitled');
     if (props.showRowOptions) {
       const res = await props.showRowOptions('session', rowTitle, items, current);
@@ -1643,7 +1644,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
                     <View class="shrink-0" style={projectChevronStyle(expanded(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={geometry.chevron} color={mutedIcon()} /></View>
                   </View>
                   <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: homeGeometry().action, height: homeGeometry().action, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void projectMenu(project()); }}><Icon name="more-2" size={16} color={mutedIcon()} /></Button>}>
-                    <NativeActionMenuButton testID={`projects-menu-${project().id}`} title={project().name} class="shrink-0 rounded-full items-center justify-center" style={{ width: homeGeometry().action, height: homeGeometry().action, marginRight: 4 * nativeDensity().scale }} coverOffset={-homeGeometry().action} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={toActionMenuItems(buildProjectHeaderMenu(project(), (controller.worktrees()[project().path]?.length ?? 0) > 0, () => controller.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === project().id && i.path === project().path)))} onSelect={action => { const p = project(), op = controller.captureWorktreeOperation(), cur = () => op.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === p.id && i.path === p.path); if (cur()) buildProjectHeaderMenu(p, (controller.worktrees()[p.path]?.length ?? 0) > 0, cur).find(i => i.id === action)?.onClick(); }}><Icon name="more-2" size={16} color={mutedIcon()} /></NativeActionMenuButton>
+                    <NativeActionMenuButton testID={`projects-menu-${project().id}`} title={project().name} class="shrink-0 rounded-full items-center justify-center" style={{ width: homeGeometry().action, height: homeGeometry().action, marginRight: 4 * nativeDensity().scale }} coverOffset={-homeGeometry().action} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={toActionMenuItems(buildProjectHeaderMenu(project(), (controller.worktrees()[project().path]?.length ?? 0) > 0, () => controller.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === project().id && i.path === project().path)))} onSelect={action => { if (!controller.current()) return; const p = project(), op = controller.captureWorktreeOperation(), cur = () => op.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === p.id && i.path === p.path); if (cur()) buildProjectHeaderMenu(p, (controller.worktrees()[p.path]?.length ?? 0) > 0, cur).find(i => i.id === action)?.onClick(); }}><Icon name="more-2" size={16} color={mutedIcon()} /></NativeActionMenuButton>
                   </If>
                 </View>
                 <ProjectsCollapsible expanded={expanded} animateToken={toggleSeq} radius={geometry.radius} style={() => ({ paddingHorizontal: homeGeometry().groupsInset, paddingTop: homeGeometry().groupsTop, paddingBottom: homeGeometry().groupsBottom })}>
