@@ -30,6 +30,11 @@ export function wideSheetPopupStyle(wide: boolean, windowWidth: number): ViewSty
   return { left: sideMargin, right: sideMargin };
 }
 
+/** Width for the iOS system sheet in the wide layout; 0 keeps UIKit's own width (phones, and native shells that predate the prop). */
+export function systemSheetPreferredWidth(wide: boolean, windowWidth: number): number {
+  return wide ? wideSheetFrame(windowWidth).width : 0;
+}
+
 export type SheetPresentation = Readonly<{ generation: number; phase: 'opening' | 'open' | 'closing' }>;
 
 /** The presented UIKit controller owns completion; intent never recycles a closing root. */

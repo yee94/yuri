@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,6 +42,23 @@ test('wide layout centers the bottom sheet panel with side insets and phones add
   expect(wideSheetPopupStyle(false, 1000)).toBeUndefined();
   expect(wideSheetPopupStyle(true, 1000)).toEqual({ left: 200, right: 200 });
   expect(wideSheetPopupStyle(true, 640)).toEqual({ left: 32, right: 32 });
+});
+
+test('wide layout bounds the iOS system sheet width and phones keep the system width', () => {
+  expect(systemSheetPreferredWidth(false, 1000)).toBe(0);
+  expect(systemSheetPreferredWidth(true, 834)).toBe(600);
+  expect(systemSheetPreferredWidth(true, 640)).toBe(576);
+});
+
+test('the iOS presentation owner applies the preferred width so an edge-attached iPad sheet follows it', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  const swift = readFileSync(path.join(root, 'ios/SheetPresentation.swift'), 'utf8');
+  expect(swift).toMatch(/case "preferredWidth":/);
+  expect(swift).toMatch(/preferredContentSize = CGSize\(width: preferredWidth/);
+  const sheet = readFileSync(path.join(root, 'native-sheet.tsx'), 'utf8');
+  expect(sheet).toMatch(/<Presentation [^>]*preferredWidth=\{systemSheetPreferredWidth\(wideLayout\(\), windowSize\(\)\.width\)\}/);
+  // Regular-width pageSheets ignore the preferred width; a formSheet is the centered card that honors it. Phones keep pageSheet.
+  expect(sheet).toMatch(/presentation=\{wideLayout\(\) \? 'formSheet' : 'pageSheet'\}/);
 });
 
 test('system sheet waits for real dismissal before reopening and fences old completions', () => {

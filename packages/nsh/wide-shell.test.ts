@@ -7,6 +7,7 @@ import {
   selectedSessionKey,
   sessionSelectionKey,
   tabBarFrame,
+  usesSystemTabBar,
   viewedLocalSessionID,
   WIDE_DIVIDER_WIDTH,
   type ShellRoute,
@@ -39,6 +40,21 @@ describe('tabBarFrame', () => {
 
   it('is limited to the left column when given its width', () => {
     expect(tabBarFrame(320)).toEqual({ position: 'absolute', left: 0, bottom: 0, width: 320 });
+  });
+});
+
+describe('usesSystemTabBar', () => {
+  it('keeps the UIKit tab bar on full-width iOS screens', () => {
+    expect(usesSystemTabBar('ios')).toBe(true);
+  });
+
+  it('uses the floating pill inside the iOS list column, where regular-width UIKit would lay titles inline and truncate them', () => {
+    expect(usesSystemTabBar('ios', 375)).toBe(false);
+  });
+
+  it('never uses the UIKit tab bar outside iOS', () => {
+    expect(usesSystemTabBar('android')).toBe(false);
+    expect(usesSystemTabBar('android', 375)).toBe(false);
   });
 });
 

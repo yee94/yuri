@@ -9,7 +9,7 @@ import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg 
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
-import { tabBarFrame } from './wide-shell';
+import { tabBarFrame, usesSystemTabBar } from './wide-shell';
 
 const filledGlyphs = {
   folder: 'folder-fill', sparkling: 'sparkling-fill', calendar: 'calendar-fill', 'settings-3': 'settings-3-fill',
@@ -48,7 +48,7 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
 
 /** iOS uses its system TabBar. Android uses a floating pill with a solid theme fill. */
 export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element; /** Limits the bar to the two-pane list column instead of the whole screen. */ width?: number }) {
-  if (platform.os === 'ios') {
+  if (usesSystemTabBar(platform.os, props.width)) {
     const laidOut = signal(false);
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     const avatarIndex = () => props.avatar?.index ?? -1, detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;

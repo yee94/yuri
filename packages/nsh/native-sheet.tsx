@@ -1,7 +1,7 @@
 import { cleanup, createMotion, effect, keymap, nativeComponent, platform, reduceMotion, signal, untracked, View, windowSize, type NativeComponentRef, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
-import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
+import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
 import { PaneSizeProvider, wideLayout, wideSheetFrame } from './wide-layout';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
@@ -20,7 +20,7 @@ export type NativeSheetProps = Omit<SheetProps, 'detents'> & {
   onDismissing?: (event: { interactive: boolean }) => void;
 };
 
-const Presentation = nativeComponent<{ generation: number; detents: readonly number[]; initialDetent: number; viewportDetents: boolean; dismissible: boolean; diagnostic?: NativeSheetDiagnostic }, { ready: { generation: number }; opened: { generation: number }; dismissing: { generation: number; interactive: boolean }; dismissed: { generation: number; interactive: boolean }; cancel: { generation: number } }>('yuri.sheet.presentation', { props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
+const Presentation = nativeComponent<{ generation: number; detents: readonly number[]; initialDetent: number; viewportDetents: boolean; dismissible: boolean; preferredWidth: number; diagnostic?: NativeSheetDiagnostic }, { ready: { generation: number }; opened: { generation: number }; dismissing: { generation: number; interactive: boolean }; dismissed: { generation: number; interactive: boolean }; cancel: { generation: number } }>('yuri.sheet.presentation', { props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'preferredWidth', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
 const androidGrabberStyle = { width: 44, height: 6, marginVertical: 8 }, androidSheetEdgeReset: ViewStyle = { borderLeftWidth: 0, borderRightWidth: 0, borderBottomWidth: 0 };
 export const androidSheetGrabberHeight = androidGrabberStyle.height + androidGrabberStyle.marginVertical * 2;
 const androidSheetSurfaceStyle = (): ViewStyle => ({ borderTopLeftRadius: 28, borderTopRightRadius: 28, borderTopWidth: 0.5, borderTopColor: colorScheme() === 'dark' ? 'rgb(255 255 255 / 0.10)' : `color-mix(in srgb, ${token('foreground')} 10%, transparent)` });
@@ -50,13 +50,13 @@ export function NativeSheet(props: NativeSheetProps) {
       if (ready() && native()) untracked(dismiss); else if (headlessDialog() && !ready()) untracked(() => finish(false));
     });
     cleanup(dismiss);
-    return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation="pageSheet" detents={opening.detents} defaultDetent={opening.defaultDetent} grabber class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
+    return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation={wideLayout() ? 'formSheet' : 'pageSheet'} detents={opening.detents} defaultDetent={opening.defaultDetent} grabber class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
       onOpen={() => { if (!ready()) { headlessDialog.set(true); if (owner.opened(id)) props.onOpen?.(); } }} onCancel={cancel}>
-      <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true} diagnostic={props.diagnostic} dismissible={props.closeOnSwipe !== false && props.closeOnBackdropPress !== false}
+      <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true} preferredWidth={systemSheetPreferredWidth(wideLayout(), windowSize().width)} diagnostic={props.diagnostic} dismissible={props.closeOnSwipe !== false && props.closeOnBackdropPress !== false}
         ref={r => native.set(r)} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}
         onReady={e => { if (e.generation === id) ready.set(true); }} onOpened={e => { if (e.generation === id && owner.opened(id)) props.onOpen?.(); }}
         onDismissing={e => { if (e.generation === id) leave(e.interactive); }} onDismissed={e => { if (e.generation === id) finish(e.interactive); }} onCancel={() => props.onCancel?.()} />
-      <View testID={props.testID} class={`flex-1 ${stripRoundedClasses(props.popupClass) ?? ''}`} style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}>{props.children}</View>
+      <View testID={props.testID} class={`flex-1 ${stripRoundedClasses(props.popupClass) ?? ''}`} style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}><PaneSizeProvider value={sheetPaneSize}>{props.children}</PaneSizeProvider></View>
       <NativeConfirmDialogHost />
     </Dialog>;
   }}</Each>;

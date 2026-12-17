@@ -23,6 +23,14 @@ export function tabBarFrame(width?: number) {
   return width === undefined ? { position: 'absolute' as const, left: 0, right: 0, bottom: 0 } : { position: 'absolute' as const, left: 0, bottom: 0, width };
 }
 
+/**
+ * iOS keeps UIKit's tab bar across the screen. Inside the list column a regular-width UIKit bar would lay
+ * each title beside its icon and truncate it, so the column uses the floating pill with stacked titles instead.
+ */
+export function usesSystemTabBar(os: string, width?: number): boolean {
+  return os === 'ios' && width === undefined;
+}
+
 /** The local session id whose attention should read as viewed, or null for remote, assistant and non-chat pages. */
 export function viewedLocalSessionID(route: ShellRoute | undefined): string | null {
   const target = route?.kind === 'chat' ? route.target : undefined;

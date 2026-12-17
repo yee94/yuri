@@ -245,7 +245,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 - **前台判断**：凡是“这个页面是否在前台”的判断都必须用 `routeOnTop(route)` 或 `topDisplayedRoute()`，不能直接读 `nav.routes().at(-1)`。宽屏下主栈只有 Home 时，Home 和详情栏栈顶同时在前台。会话 `chat.active`、未读标记、资源来源 `sessionId`、设置目录继承、朗读跳转（`revealChatRoute`）都依赖这一点。
 - **挂载**：详情栏里非栈顶的会话保持挂载但隐藏（`display` 只看 `detailNav` 栈顶，不看主栈是否覆盖），这样主栈整页弹回时不会重新布局 transcript。切换连接和登录失效时，`detailNav` 与主栈一起清空。`NativeRetentionRoot` 会保护两个栈里的会话。
 - **尺寸**：栏内布局宽度读 `paneSize()`，不读 `windowSize().width`；高度比例仍用 `windowSize().height`。没有 Provider 时 `paneSize()` 回退到窗口尺寸。详情栏内 `inDetailPane()` 为真：iOS 和 Android 都使用页内自绘标题栏，不显示 UIKit 导航栏和左滑会话切换器，左侧安全区由左栏承担。
-- **半浮层**：`NativeSheet` 在 Android 宽屏下通过 `wideSheetPopupStyle` 在整个窗口内水平居中，宽度不超过 600pt，两侧至少留 32pt；内容通过 `PaneSizeProvider` 拿到 Sheet 宽度。iOS 沿用系统 `pageSheet` 在 regular 宽度下的居中卡片，未做原生改动。全屏画廊、HTML 全屏和远程桌面保持全屏。
+- **半浮层**：`NativeSheet` 在宽屏下居中并限宽（`wideSheetFrame`：不超过 600pt，两侧至少留 32pt），内容通过 `PaneSizeProvider` 拿到 Sheet 宽度。Android 通过 `wideSheetPopupStyle` 给底部面板加左右边距。iOS 的 regular 宽度 `pageSheet` 会忽略首选宽度，所以宽屏下改用 `formSheet` 居中卡片，`yuri.sheet.presentation` 的 `preferredWidth` 写入 `preferredContentSize.width`；手机仍是 `pageSheet`，`preferredWidth` 为 0。这是原生改动，需要新安装包；旧原生壳会忽略这个属性，显示系统默认宽度。全屏画廊、HTML 全屏和远程桌面保持全屏。
+- **Tab 栏**：iOS 全屏时用 UIKit `TabBar`。左栏内会改用悬浮胶囊（`usesSystemTabBar`），因为 regular 宽度的 UIKit 会把标题横排到图标旁并截断。
 - **快捷键与命令**：宽屏下 `mod+b` 不再打开会话切换器（左栏已常驻），命令面板也不显示“显示会话切换器”。
 - **包体积**：移动端只允许引用零依赖的 `desktop-chat-layout.ts`（列宽上限），禁止引用其他 `desktop-*` 文件。
 

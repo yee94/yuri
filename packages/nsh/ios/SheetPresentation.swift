@@ -80,6 +80,8 @@ final class NativeSheetLifecycleAudit {
     private var dismissible = true, ready = false, opened = false, closing = false, finished = false, requested = false
     private var configured: [CGFloat] = [], configuredInitial = -1
     private var viewportDetents = false, configuredViewportDetents = false
+    /// Width the two-pane layout asks for; 0 leaves UIKit's own sheet width.
+    private var preferredWidth: CGFloat = 0
     private let auditTicket = NativeSheetLifecycleAudit.shared.ticket()
     private var diagnostic: [String: Any] = [:]
     private var lastAttachment: [String: Bool]?
@@ -103,6 +105,9 @@ final class NativeSheetLifecycleAudit {
         case "initialDetent": initial = max(0, value as? Int ?? 0)
         case "viewportDetents": viewportDetents = value as? Bool ?? false
         case "dismissible": dismissible = value as? Bool ?? true
+        case "preferredWidth":
+            let width = CGFloat((value as? NSNumber)?.doubleValue ?? 0)
+            preferredWidth = width.isFinite && width > 0 ? width : 0
         case "diagnostic":
             if auditTicket > 0 {
                 if let projected = NativeSheetLifecycleAudit.project(value) {
@@ -163,6 +168,10 @@ final class NativeSheetLifecycleAudit {
         sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         sheet.prefersEdgeAttachedInCompactHeight = true
         sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = true
+        // Edge-attached sheets follow this width, so a wide window gets a centered, bounded sheet like Android's.
+        if controller.preferredContentSize.width != preferredWidth {
+            controller.preferredContentSize = CGSize(width: preferredWidth, height: controller.preferredContentSize.height)
+        }
         if configured != detents || configuredViewportDetents != viewportDetents || (!ready && configuredInitial != initial) {
             configured = detents
             configuredInitial = initial
