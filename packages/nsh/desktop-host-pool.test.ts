@@ -236,7 +236,7 @@ import {
   useHostRuntime,
 } from './desktop-host-pool';
 import { createScopeLane } from './kit/scope';
-import { app, captureHostOperation, captureHostRequest, createChat, createSession, epoch, refresh } from './state';
+import { app, captureHostOperation, captureHostRequest, createChat, createSession, epoch, loadConnections, refresh } from './state';
 import type { Connection } from './model';
 
 async function flushMicrotasks(rounds = 8) {
@@ -1582,5 +1582,117 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     expect(sshRt.attention.snapshot(key).unseenBySession).toEqual({});
 
     releaseSsh();
+  });
+
+  it('keeps a second SSH window chat editable and live when the first SSH connection rotates port/lease and triggers loadConnections()', async () => {
+    let sshAUrl = 'http://127.0.0.1:51001';
+    let sshALease = 'lease-ssh-a-1';
+    const sshAConn = (): Connection => ({
+      id: 'ssh:alpha',
+      label: 'Alpha SSH',
+      url: sshAUrl,
+      lastUsedAt: 200,
+      transport: 'ssh',
+      sshHostId: 'alpha',
+      authorizationID: 'auth-alpha-stable',
+    });
+    const sshBConn: Connection = {
+      id: 'ssh:beta',
+      label: 'Beta SSH',
+      url: 'http://127.0.0.1:52001',
+      lastUsedAt: 200,
+      transport: 'ssh',
+      sshHostId: 'beta',
+      authorizationID: 'auth-beta-stable',
+    };
+    const buildSnapshot = () => ({
+      connections: [sshAConn(), sshBConn],
+      selected: 'ssh:alpha',
+      runtimeScope: { hostID: 'ssh:alpha', lease: sshALease },
+      leases: {
+        'ssh:alpha': { hostID: 'ssh:alpha', lease: sshALease },
+        'ssh:beta': { hostID: 'ssh:beta', lease: 'lease-ssh-b-1' },
+      },
+    });
+
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'connection.list') return buildSnapshot();
+      if (name === 'connection.activate') {
+        const id = String(body.id ?? '');
+        const snap = buildSnapshot();
+        const conn = snap.connections.find(c => c.id === id) ?? null;
+        const scope = snap.leases[id as keyof typeof snap.leases] ?? null;
+        return { connection: conn, runtimeScope: scope, snapshot: snap };
+      }
+      if (name === 'runtime.stream' || name === 'runtime.stop') return {};
+      if (name === 'runtime.request') {
+        const reqPath = String(body.path ?? '');
+        if (reqPath === '/api/projects') return { status: 200, body: { projects: [] } };
+        if (reqPath.startsWith('/api/yuri/session-index')) return { status: 200, body: { sessions: [], total: 0 } };
+        if (reqPath === '/api/session/active') return { status: 200, body: { sessions: [] } };
+        if (reqPath === '/api/yuri/session-unread') return { status: 200, body: { revision: 1, sessions: {} } };
+        if (reqPath.startsWith('/api/session/')) {
+          if (reqPath.includes('/message')) return { status: 200, body: { messages: [] } };
+          if (reqPath.includes('/inbox')) return { status: 200, body: { items: [] } };
+          if (reqPath.includes('/permission')) return { status: 200, body: { permissions: [] } };
+          if (reqPath.includes('/form')) return { status: 200, body: { forms: [] } };
+          return { status: 200, body: { id: 'ses-1', title: 'Session', directory: '/srv/work' } };
+        }
+        return { status: 200, body: {} };
+      }
+      return {};
+    });
+
+    await loadConnections();
+    desktopHostPool.syncConnections(buildSnapshot());
+
+    const rtA = desktopHostPool.getOrCreate('ssh:alpha');
+    const rtB = desktopHostPool.getOrCreate('ssh:beta');
+    const releaseA = rtA.acquire();
+    const releaseB = rtB.acquire();
+    await flushMicrotasks(24);
+
+    const chatA = runWithHostRuntime(rtA, () =>
+      createChat({ kind: 'session', id: 'ses-a', title: 'Alpha Chat', directory: '/srv/alpha' }),
+    );
+    const chatB = runWithHostRuntime(rtB, () =>
+      createChat({ kind: 'session', id: 'ses-b', title: 'Beta Chat', directory: '/srv/beta' }),
+    );
+    await flushMicrotasks(16);
+
+    expect(chatA.authorityRetired()).toBe(false);
+    expect(chatB.authorityRetired()).toBe(false);
+    expect(chatB.setDraftText('before reconnect')).toBe(true);
+    expect(chatB.draft()).toBe('before reconnect');
+
+    // Simulate ssh:alpha tunnel reconnecting on a new loopback port & rotated lease (same authorizationID),
+    // followed by loadConnections() (as triggered by SSH panel / window switch / lifecycle resume).
+    sshAUrl = 'http://127.0.0.1:51999';
+    sshALease = 'lease-ssh-a-2';
+    await loadConnections();
+    desktopHostPool.syncConnections(buildSnapshot());
+    await flushMicrotasks(24);
+
+    // Window B (ssh:beta) was NOT affected: its chat must NOT be retired by singleton adoptConnections().
+    expect(chatB.authorityRetired()).toBe(false);
+    expect(chatB.setDraftText('still editable after alpha reconnect')).toBe(true);
+    expect(chatB.draft()).toBe('still editable after alpha reconnect');
+
+    // Window A's old chat instance explicitly reports authorityRetired() === true so the shell/banner can remount it,
+    // and a remounted chat on rtA is immediately editable again.
+    expect(chatA.authorityRetired()).toBe(true);
+    const chatARemounted = runWithHostRuntime(rtA, () =>
+      createChat({ kind: 'session', id: 'ses-a', title: 'Alpha Chat', directory: '/srv/alpha' }),
+    );
+    await flushMicrotasks(16);
+    expect(chatARemounted.authorityRetired()).toBe(false);
+    expect(chatARemounted.setDraftText('typed after remount')).toBe(true);
+    expect(chatARemounted.draft()).toBe('typed after remount');
+
+    chatA.dispose();
+    chatARemounted.dispose();
+    chatB.dispose();
+    releaseA();
+    releaseB();
   });
 });

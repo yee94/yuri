@@ -508,6 +508,37 @@ export function buildRemoteSessionChatTarget(
   };
 }
 
+export function reconcileActiveRemoteChatScope(
+  activeChat: ChatTarget | null,
+  meta: RemoteCatalogMeta | null | undefined,
+): ChatTarget | null {
+  if (!activeChat || activeChat.kind !== 'session' || !activeChat.remote) return null;
+  if (!meta?.supported || !meta.hubId || meta.hubId !== activeChat.remote.hubId) return null;
+  const host = meta.hosts.find(item => item.id === activeChat.remote!.hostId);
+  if (!host || host.state !== 'connected' || host.available === false) return null;
+  if (!host.instanceId || host.instanceId !== activeChat.remote.instanceId) return null;
+  const nextScope = typeof host.scopeGeneration === 'string' ? host.scopeGeneration.trim() : '';
+  if (!nextScope || nextScope === activeChat.remote.scopeGeneration) return null;
+  const nextRemote: RemoteRuntimeTarget = {
+    hubId: activeChat.remote.hubId,
+    hostId: activeChat.remote.hostId,
+    instanceId: activeChat.remote.instanceId,
+    scopeGeneration: nextScope,
+  };
+  return {
+    ...activeChat,
+    remote: nextRemote,
+    ...(activeChat.remoteProject
+      ? {
+          remoteProject: {
+            ...activeChat.remoteProject,
+            remote: nextRemote,
+          },
+        }
+      : {}),
+  };
+}
+
 export function isRemoteSessionActive(
   activeChat: ChatTarget | null,
   target: RemoteRuntimeTarget | undefined,
@@ -770,6 +801,18 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         options.onHydrateCollapsed?.(collapsedIds);
       });
     }
+  });
+
+  effect(() => {
+    const meta = catalogMeta();
+    const cur = desktopState.activeChat();
+    const next = reconcileActiveRemoteChatScope(cur, meta);
+    if (!next) return;
+    untracked(() => {
+      if (desktopState.activeChat() === cur) {
+        desktopState.activeChat.set(next);
+      }
+    });
   });
 
   cleanup(() => {

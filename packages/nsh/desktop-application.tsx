@@ -54,6 +54,7 @@ import {
   app,
   captureHostOperation,
   disconnectConnection,
+  epoch,
   loadConnections,
   refresh,
   rootErrorActions,
@@ -66,6 +67,8 @@ import {
   EMPTY_DESKTOP_RETAINED_CHAT_POOL,
   desktopChatMountKey,
   desktopChatSessionKey,
+  desktopHostTransportScopeKey,
+  pruneDesktopRetainedChatsForHostScope,
   reconcileDesktopRetainedChats,
   type DesktopRetainedChatEntry,
   type DesktopRetainedChatPoolState,
@@ -675,11 +678,14 @@ function YuriDesktopShell(props: {
     const chat = desktopState.activeChat();
     return chat ? desktopChatSessionKey(chat) : '';
   });
+  const hostTransportScope = computed(() =>
+    desktopHostTransportScopeKey(app.connection(), app.runtimeScope(), epoch()),
+  );
   const activeChatMountKey = computed(() => {
     const chat = desktopState.activeChat();
     if (!chat) return '';
     const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
-    return desktopChatMountKey(chat, rev);
+    return desktopChatMountKey(chat, rev, hostTransportScope());
   });
 
   // Bounded warm LRU pool of recently visited DesktopChat views (max 3 per window).
@@ -690,8 +696,9 @@ function YuriDesktopShell(props: {
       const chat = desktopState.activeChat();
       if (!chat) return EMPTY_DESKTOP_RETAINED_CHAT_POOL;
       const rev = desktopState.sessionSyncRevision()[chat.id] ?? 0;
+      const hostScope = hostTransportScope();
       return reconcileDesktopRetainedChats(EMPTY_DESKTOP_RETAINED_CHAT_POOL, {
-        mountKey: desktopChatMountKey(chat, rev),
+        mountKey: desktopChatMountKey(chat, rev, hostScope),
         sessionKey: desktopChatSessionKey(chat),
         target: chat,
       });
@@ -729,10 +736,11 @@ function YuriDesktopShell(props: {
 
   effect(() => {
     const chat = desktopState.activeChat();
+    const hostScope = hostTransportScope();
     const rev = chat ? (desktopState.sessionSyncRevision()[chat.id] ?? 0) : 0;
     const nextEntry: DesktopRetainedChatEntry | null = chat
       ? {
-          mountKey: desktopChatMountKey(chat, rev),
+          mountKey: desktopChatMountKey(chat, rev, hostScope),
           sessionKey: desktopChatSessionKey(chat),
           target: chat,
         }
@@ -746,8 +754,9 @@ function YuriDesktopShell(props: {
         }
       }
       const prevPool = retainedChats();
+      const prunedPool = pruneDesktopRetainedChatsForHostScope(prevPool, hostScope);
       const nextPool = reconcileDesktopRetainedChats(
-        prevPool,
+        prunedPool,
         nextEntry,
         DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
       );

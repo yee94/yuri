@@ -66,6 +66,7 @@ import {
   createStore,
   createTimeout,
   type ScopeLane,
+  type ScopeLaneController,
   type ScopeLaneRequest,
 } from './kit';
 import {
@@ -650,6 +651,44 @@ export type DesktopNewSessionWelcomeProps = {
   registerStarPromptBlocker?: (blocked: () => boolean) => () => void;
 };
 
+function createDesktopNewSessionHostLane(): ScopeLaneController {
+  const [st, setSt] = createStore<{ ctrl: ScopeLaneController | null }>({ ctrl: null });
+  const retireListeners = new Set<(prev: ScopeLane | null) => void>();
+  const laneListeners = new Set<(next: ScopeLane | null) => void>();
+  const connKey = computed(() => {
+    const c = app.connection();
+    return c ? `${c.id}\0${c.url}\0${c.authorizationID ?? ''}` : '';
+  });
+
+  effect(() => {
+    if (!connKey()) {
+      setSt('ctrl', null);
+      return;
+    }
+    const next = untracked(() => createScopeLane({ requireLifecycleActive: false }));
+    const u1 = next.onRetire(prev => retireListeners.forEach(fn => fn(prev)));
+    const u2 = next.onLane(l => laneListeners.forEach(fn => fn(l)));
+    setSt('ctrl', next);
+    cleanup(() => { u1(); u2(); });
+  });
+  cleanup(() => { retireListeners.clear(); laneListeners.clear(); });
+
+  return {
+    lane: () => st.ctrl()?.lane() ?? null,
+    current: () => st.ctrl()?.current() ?? false,
+    displayCurrent: () => st.ctrl()?.displayCurrent() ?? false,
+    active: () => st.ctrl()?.active() ?? false,
+    get identityKey() { return untracked(st.ctrl)?.identityKey ?? ''; },
+    capture: () => {
+      const ctrl = untracked(st.ctrl);
+      if (!ctrl) throw new Error('page_operation_stale');
+      return ctrl.capture();
+    },
+    onRetire: fn => { retireListeners.add(fn); return () => retireListeners.delete(fn); },
+    onLane: fn => { laneListeners.add(fn); return () => laneListeners.delete(fn); },
+  };
+}
+
 export function DesktopNewSessionWelcome(props?: DesktopNewSessionWelcomeProps) {
   return (
     <Each of={[desktopConnectionScopeKey()]} key={k => k}>
@@ -697,7 +736,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const entranceMotion = createDesktopSessionEntranceMotion({
     animate: props?.animateEntrance === true,
   });
-  const hostLane = createScopeLane({ requireLifecycleActive: false });
+  const hostLane = createDesktopNewSessionHostLane();
   const alive = createActive(undefined, false);
   const remoteDraft = computed(() => draftState.draftRemoteProject());
   // Host lane whose request is routed through the Hub to the remote machine while a remote project draft is active.

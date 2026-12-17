@@ -23,15 +23,52 @@ export const EMPTY_DESKTOP_RETAINED_CHAT_POOL: DesktopRetainedChatPoolState = Ob
   lruKeys: Object.freeze([]),
 });
 
-export function desktopChatSessionKey(target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>): string {
-  return `${target.kind}:${target.id}:${target.directory}`;
+export function desktopHostTransportScopeKey(
+  conn: { id: string; url: string; authorizationID?: string | null } | null | undefined,
+  scope: { hostID: string; lease: string } | null | undefined,
+  epoch: number,
+): string {
+  if (!conn) return '';
+  const lease = scope && scope.hostID === conn.id ? scope.lease : '';
+  return `${conn.id}\0${conn.url}\0${conn.authorizationID ?? ''}\0${lease}\0${epoch}`;
+}
+
+export function desktopChatSessionKey(
+  target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>,
+): string {
+  if (!target.remote) return `${target.kind}:${target.id}:${target.directory}`;
+  return `${target.kind}:${target.id}:${target.directory}:remote:${target.remote.hubId}:${target.remote.hostId}:${target.remote.instanceId}`;
 }
 
 export function desktopChatMountKey(
-  target: Pick<ChatTarget, 'kind' | 'id' | 'directory'>,
+  target: Pick<ChatTarget, 'kind' | 'id' | 'directory' | 'remote'>,
   syncRevision: number,
+  hostScopeKey = '',
 ): string {
-  return `${desktopChatSessionKey(target)}:${syncRevision}`;
+  const base = `${desktopChatSessionKey(target)}:${syncRevision}`;
+  const remotePart = target.remote ? `:gen:${target.remote.scopeGeneration ?? ''}` : '';
+  const hostPart = hostScopeKey ? `:host:${hostScopeKey}` : '';
+  return `${base}${remotePart}${hostPart}`;
+}
+
+/**
+ * Drops warm retained entries belonging to a previous host transport scope (e.g. after an SSH
+ * tunnel reconnects on a new loopback port or rotates its lease) so stale views are never reused.
+ */
+export function pruneDesktopRetainedChatsForHostScope(
+  current: DesktopRetainedChatPoolState,
+  hostScopeKey: string,
+): DesktopRetainedChatPoolState {
+  if (!hostScopeKey || current.rendered.length === 0) return current;
+  const suffix = `:host:${hostScopeKey}`;
+  if (current.rendered.every(entry => entry.mountKey.endsWith(suffix))) return current;
+  const kept = current.rendered.filter(entry => entry.mountKey.endsWith(suffix));
+  if (kept.length === 0) return EMPTY_DESKTOP_RETAINED_CHAT_POOL;
+  const keptKeys = new Set(kept.map(entry => entry.mountKey));
+  return {
+    rendered: kept,
+    lruKeys: current.lruKeys.filter(key => keptKeys.has(key)),
+  };
 }
 
 /**
@@ -83,7 +120,9 @@ export function reconcileDesktopRetainedChats(
     (entry.target.kind === 'session' &&
       activeEntry.target.kind === 'session' &&
       entry.target.id === activeEntry.target.id &&
-      (entry.target.remote?.hostId ?? null) === (activeEntry.target.remote?.hostId ?? null));
+      (entry.target.remote?.hubId ?? null) === (activeEntry.target.remote?.hubId ?? null) &&
+      (entry.target.remote?.hostId ?? null) === (activeEntry.target.remote?.hostId ?? null) &&
+      (entry.target.remote?.instanceId ?? null) === (activeEntry.target.remote?.instanceId ?? null));
   const replaced = current.rendered.filter(entry => !isSameLogicalSession(entry));
   const removedKeys = new Set(
     current.rendered

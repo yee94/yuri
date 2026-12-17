@@ -10,6 +10,8 @@ import {
   EMPTY_DESKTOP_RETAINED_CHAT_POOL,
   desktopChatMountKey,
   desktopChatSessionKey,
+  desktopHostTransportScopeKey,
+  pruneDesktopRetainedChatsForHostScope,
   reconcileDesktopRetainedChats,
   type DesktopRetainedChatEntry,
 } from './desktop-session-pool';
@@ -104,6 +106,98 @@ describe('reconcileDesktopRetainedChats', () => {
 
     expect(onDraft).toBe(pool);
     expect(onDraft.rendered.map(entry => entry.target.id)).toEqual(['s-a', 's-b']);
+  });
+
+  it('prunes stale retained entries and forces a fresh mountKey when an SSH tunnel rotates url/lease/epoch with unchanged authorizationID', () => {
+    const hostScope1 = desktopHostTransportScopeKey(
+      { id: 'ssh:prod', url: 'http://127.0.0.1:50001', authorizationID: 'auth-same' },
+      { hostID: 'ssh:prod', lease: 'lease-1' },
+      1,
+    );
+    const hostScope2 = desktopHostTransportScopeKey(
+      { id: 'ssh:prod', url: 'http://127.0.0.1:50002', authorizationID: 'auth-same' },
+      { hostID: 'ssh:prod', lease: 'lease-2' },
+      2,
+    );
+    expect(hostScope2).not.toBe(hostScope1);
+
+    const targetA: ChatTarget = { kind: 'session', id: 's-a', directory: '/srv/app' };
+    const targetB: ChatTarget = { kind: 'session', id: 's-b', directory: '/srv/app' };
+    const a1: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(targetA, 0, hostScope1),
+      sessionKey: desktopChatSessionKey(targetA),
+      target: targetA,
+    };
+    const b1: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(targetB, 0, hostScope1),
+      sessionKey: desktopChatSessionKey(targetB),
+      target: targetB,
+    };
+
+    let pool = reconcileDesktopRetainedChats(EMPTY_DESKTOP_RETAINED_CHAT_POOL, a1);
+    pool = reconcileDesktopRetainedChats(pool, b1);
+
+    const pruned = pruneDesktopRetainedChatsForHostScope(pool, hostScope2);
+    expect(pruned).toBe(EMPTY_DESKTOP_RETAINED_CHAT_POOL);
+
+    const b2: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(targetB, 0, hostScope2),
+      sessionKey: desktopChatSessionKey(targetB),
+      target: targetB,
+    };
+    expect(b2.mountKey).not.toBe(b1.mountKey);
+    const remounted = reconcileDesktopRetainedChats(pruned, b2);
+    expect(remounted.rendered).toEqual([b2]);
+    expect(remounted.lruKeys).toEqual([b2.mountKey]);
+  });
+
+  it('distinguishes remote hosts and replaces retired remote entries in place when remote.scopeGeneration rotates', () => {
+    const remoteGen1: ChatTarget = {
+      kind: 'session',
+      id: 's-remote',
+      directory: '/srv/api',
+      remote: { hubId: 'hub-1', hostId: 'ssh-a', instanceId: 'inst-a', scopeGeneration: 'gen-1' },
+    };
+    const remoteGen2: ChatTarget = {
+      kind: 'session',
+      id: 's-remote',
+      directory: '/srv/api',
+      remote: { hubId: 'hub-1', hostId: 'ssh-a', instanceId: 'inst-a', scopeGeneration: 'gen-2' },
+    };
+    const otherHostSamePath: ChatTarget = {
+      kind: 'session',
+      id: 's-remote',
+      directory: '/srv/api',
+      remote: { hubId: 'hub-1', hostId: 'ssh-b', instanceId: 'inst-b', scopeGeneration: 'gen-b1' },
+    };
+
+    expect(desktopChatSessionKey(remoteGen1)).toBe(desktopChatSessionKey(remoteGen2));
+    expect(desktopChatSessionKey(remoteGen1)).not.toBe(desktopChatSessionKey(otherHostSamePath));
+    expect(desktopChatMountKey(remoteGen1, 0)).not.toBe(desktopChatMountKey(remoteGen2, 0));
+
+    const entry1: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(remoteGen1, 0),
+      sessionKey: desktopChatSessionKey(remoteGen1),
+      target: remoteGen1,
+    };
+    const entryOther: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(otherHostSamePath, 0),
+      sessionKey: desktopChatSessionKey(otherHostSamePath),
+      target: otherHostSamePath,
+    };
+    const entry2: DesktopRetainedChatEntry = {
+      mountKey: desktopChatMountKey(remoteGen2, 0),
+      sessionKey: desktopChatSessionKey(remoteGen2),
+      target: remoteGen2,
+    };
+
+    let pool = reconcileDesktopRetainedChats(EMPTY_DESKTOP_RETAINED_CHAT_POOL, entry1);
+    pool = reconcileDesktopRetainedChats(pool, entryOther);
+    pool = reconcileDesktopRetainedChats(pool, entry2);
+
+    expect(pool.rendered.map(entry => entry.mountKey)).toEqual([entry2.mountKey, entryOther.mountKey].sort());
+    expect(pool.rendered.some(entry => entry.target.remote?.scopeGeneration === 'gen-1')).toBe(false);
+    expect(pool.lruKeys).toEqual([entryOther.mountKey, entry2.mountKey]);
   });
 });
 

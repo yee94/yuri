@@ -657,6 +657,7 @@ export function DesktopChat(props: DesktopChatProps) {
     consumeDesktopFirstSendHandoff,
     runInWindow,
     desktopBumpRemoteCatalogSync,
+    desktopBumpSessionSync,
     desktopClearPendingComposerFocus,
     desktopClearPendingFocusMessage,
     desktopClearSidebarEnterRename,
@@ -4262,6 +4263,57 @@ export function DesktopChat(props: DesktopChatProps) {
   }
 
   const showReadOnlySubagentBanner = () => session && !assistantSurface() && readOnlyPrompt();
+  const authorityRecovering = signal(false);
+  const showAuthorityRetiredBanner = () =>
+    mounted() &&
+    viewActive() &&
+    Boolean(app.connection()) &&
+    (chat.authorityRetired() || !current());
+
+  async function handleRecoverRetiredAuthority() {
+    if (authorityRecovering()) return;
+    authorityRecovering.set(true);
+    try {
+      const targetRemote = props.target.remote;
+      if (targetRemote) {
+        const op = captureHostOperation();
+        if (op.current()) {
+          await op.request(`/api/hosts/${encodeURIComponent(targetRemote.hostId)}/connect`, 'POST').catch(() => {});
+          const raw = await op.request('/api/hosts').catch(() => null);
+          const catalog = record(raw);
+          const hosts = Array.isArray(catalog.hosts) ? catalog.hosts.map(item => record(item)) : [];
+          const matched = hosts.find(item => text(item.id) === targetRemote.hostId);
+          const nextScope = text(matched?.scopeGeneration);
+          const hubMatches = text(catalog.hubId) === targetRemote.hubId;
+          const instanceMatches = text(matched?.instanceId) === targetRemote.instanceId;
+          if (hubMatches && instanceMatches && nextScope && nextScope !== targetRemote.scopeGeneration) {
+            const cur = untracked(desktopState.activeChat);
+            if (
+              cur?.kind === 'session' &&
+              cur.id === props.target.id &&
+              cur.directory === props.target.directory &&
+              cur.remote?.hostId === targetRemote.hostId &&
+              cur.remote?.hubId === targetRemote.hubId &&
+              cur.remote?.instanceId === targetRemote.instanceId
+            ) {
+              const nextRemote = { ...cur.remote, scopeGeneration: nextScope };
+              desktopState.activeChat.set({
+                ...cur,
+                remote: nextRemote,
+                ...(cur.remoteProject ? { remoteProject: { ...cur.remoteProject, remote: nextRemote } } : {}),
+              });
+              desktopBumpRemoteCatalogSync();
+              return;
+            }
+          }
+        }
+        desktopBumpRemoteCatalogSync();
+      }
+      desktopBumpSessionSync(props.target.id);
+    } finally {
+      if (mounted()) authorityRecovering.set(false);
+    }
+  }
   const readOnlyExecution = computed(() => {
     const messages = chat.messages();
     const resolved = resolveContextPanelSessionExecution(messages.map(info => ({ info })));
@@ -5381,6 +5433,52 @@ export function DesktopChat(props: DesktopChatProps) {
             when={assistantSurface()}
             else={() => (
               <View style={{ width: '100%', flexDirection: 'column', gap: 0, pointerEvents: 'box-none' }}>
+                <If when={showAuthorityRetiredBanner()}>
+                  <View
+                    testID="desktop-chat-authority-retired-banner"
+                    style={{
+                      width: '100%',
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      marginBottom: 8,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      borderColor: p().border,
+                      backgroundColor: p().dark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.04)',
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 }}>
+                      <Icon name="error-warning" size={14} color={p().mutedForeground} />
+                      <Text style={{ fontSize: 12, lineHeight: 16, color: p().foreground, flex: 1 }}>
+                        {t('sessionAuth.sshExpired.title')}
+                      </Text>
+                    </View>
+                    <Button
+                      testID="desktop-chat-authority-recover-button"
+                      disabled={authorityRecovering()}
+                      onPress={() => {
+                        void handleRecoverRetiredAuthority();
+                      }}
+                      style={{
+                        height: 26,
+                        paddingHorizontal: 10,
+                        borderRadius: 6,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        backgroundColor: p().primary,
+                        opacity: authorityRecovering() ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '500', color: p().primaryForeground }}>
+                        {authorityRecovering() ? t('sessionAuth.sshExpired.reconnecting') : t('sessionAuth.sshExpired.reconnect')}
+                      </Text>
+                    </Button>
+                  </View>
+                </If>
                 <If when={showComposerAbortPrompt()}>
                   <View
                     testID="desktop-composer-abort-prompt"

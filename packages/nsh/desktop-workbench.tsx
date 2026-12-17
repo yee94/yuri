@@ -4539,7 +4539,18 @@ export function DesktopWorkbench() {
           >
             <ResizablePanel visible={showDocPane()} minSize={240}>
               <View style={{ flex: 1, position: 'relative' }}>
-                <Each of={retainedTabEntries()} key={tab => `${connKey()}:${tab.id}`}>
+                <Each
+                  of={retainedTabEntries()}
+                  key={tab => {
+                    const remoteGen =
+                      tab.kind === 'file' || tab.kind === 'diff'
+                        ? (tab.remote?.scopeGeneration ?? '')
+                        : tab.kind === 'chat'
+                          ? (tab.target.remote?.scopeGeneration ?? '')
+                          : '';
+                    return remoteGen ? `${connKey()}:${tab.id}:gen:${remoteGen}` : `${connKey()}:${tab.id}`;
+                  }}
+                >
                   {tabAccessor => {
                     const tab = () => tabAccessor();
                     const selected = () => desktopState.contextPanelOpen() && activeTab()?.id === tab().id;

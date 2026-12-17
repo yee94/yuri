@@ -58,6 +58,10 @@ function extractRemoteHelpers(): {
     target: RemoteProjectSessionTarget,
     entry: RemoteProjectEntry,
   ) => ChatTarget;
+  reconcileActiveRemoteChatScope: (
+    activeChat: ChatTarget | null,
+    meta: RemoteCatalogMeta | null | undefined,
+  ) => ChatTarget | null;
   isRemoteSessionActive: (
     activeChat: ChatTarget | null,
     target: RemoteRuntimeTarget | undefined,
@@ -93,6 +97,7 @@ const {
   groupRemoteProjectsByHost,
   projectRemoteTaskItems,
   buildRemoteSessionChatTarget,
+  reconcileActiveRemoteChatScope,
   isRemoteSessionActive,
 } = extractRemoteHelpers();
 
@@ -486,6 +491,64 @@ describe('desktop-sidebar-remote ChatTarget construction and active matching', (
         '/srv/api/wt-feature',
       ),
     ).toBe(false);
+  });
+
+  it('advances active remote chat scopeGeneration when the same remote host reconnects online, and refuses mismatches or offline hosts', () => {
+    const activeChat: ChatTarget = {
+      kind: 'session',
+      id: 'ses-42',
+      title: 'Investigate latency',
+      directory: '/srv/api',
+      remote: { hubId: 'hub-main', hostId: 'host-a', instanceId: 'inst-host-a', scopeGeneration: 'gen-1' },
+      remoteProject: {
+        remote: { hubId: 'hub-main', hostId: 'host-a', instanceId: 'inst-host-a', scopeGeneration: 'gen-1' },
+        directory: '/srv/api',
+        hostLabel: 'Build Box',
+        hubProjectId: 'proj-api',
+        project: { id: 'remote-proj-api', name: 'API Service', path: '/srv/api' },
+      },
+    };
+
+    const reconnected = reconcileActiveRemoteChatScope(activeChat, {
+      supported: true,
+      hubId: 'hub-main',
+      hosts: [makeHost('host-a', 'connected', { scopeGeneration: 'gen-2' })],
+    });
+    expect(reconnected).not.toBeNull();
+    expect(reconnected?.remote?.scopeGeneration).toBe('gen-2');
+    expect(reconnected?.remoteProject?.remote.scopeGeneration).toBe('gen-2');
+
+    // No-op when scopeGeneration has not changed.
+    expect(
+      reconcileActiveRemoteChatScope(reconnected, {
+        supported: true,
+        hubId: 'hub-main',
+        hosts: [makeHost('host-a', 'connected', { scopeGeneration: 'gen-2' })],
+      }),
+    ).toBeNull();
+
+    // Must not advance when host is offline, instanceId mismatches, or hubId mismatches.
+    expect(
+      reconcileActiveRemoteChatScope(activeChat, {
+        supported: true,
+        hubId: 'hub-main',
+        hosts: [makeHost('host-a', 'offline', { scopeGeneration: 'gen-2' })],
+      }),
+    ).toBeNull();
+    expect(
+      reconcileActiveRemoteChatScope(activeChat, {
+        supported: true,
+        hubId: 'hub-main',
+        hosts: [makeHost('host-a', 'connected', { instanceId: 'inst-different', scopeGeneration: 'gen-2' })],
+      }),
+    ).toBeNull();
+    expect(
+      reconcileActiveRemoteChatScope(activeChat, {
+        supported: true,
+        hubId: 'hub-other',
+        hosts: [makeHost('host-a', 'connected', { scopeGeneration: 'gen-2' })],
+      }),
+    ).toBeNull();
   });
 });
 

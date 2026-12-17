@@ -1283,6 +1283,13 @@ export function createChat(target: ChatTarget, dependencies: {
   // The lane and its retirement flag are plain variables. Subscribe before they can short-circuit, or a
   // view computed while suspended (e.g. the send button) never hears that the lane was rebuilt.
   const current = () => { priv.laneRevision(); return laneCurrent(operationLane); };
+  const authorityRetired = () => {
+    priv.laneRevision();
+    if (!alive) return false;
+    if (retiredAuthority) return !suspendedOperations;
+    if (!chatRuntimeReady() || chatSwitching()) return false;
+    return operationLane.generation !== chatEpoch() || !sameRuntimeScope(operationLane.scope, chatRuntimeScope());
+  };
   const foreground = () => current() && (pub.active() || pub.syncActive()) && runtimeForeground() && isTopChatOwner();
   const laneForeground = (lane: OperationLane) => laneCurrent(lane) && foreground();
   const localRelaySession = () => isSession && !remote && chatConnection()?.transport === 'relay';
@@ -1514,7 +1521,7 @@ export function createChat(target: ChatTarget, dependencies: {
     if (retiredAuthority) {
       if (reason === 'host' && suspendedOperations) {
         suspendedOperations = false; clearHostAuthority(); resetHistoryAuthority();
-        if (remote) clearRemoteTranscript();
+        if (remote) clearRemoteTranscript(); else setInt('laneRevision', v => v + 1);
       }
       return;
     }
@@ -1525,6 +1532,7 @@ export function createChat(target: ChatTarget, dependencies: {
     else { clearHostAuthority(); resetHistoryAuthority(); }
     goalArmCapture = undefined; pub.pendingInboxAdmission.set(null);
     if (remote && !suspendedOperations) clearRemoteTranscript();
+    else setInt('laneRevision', v => v + 1);
   };
   function rebuildOperationLane() {
     if (!alive || !suspendedOperations || !chatRuntimeReady() || chatSwitching() || !runtimeForeground() || chatConnection()?.id !== connectionID) return false;
@@ -1538,7 +1546,7 @@ export function createChat(target: ChatTarget, dependencies: {
     });
     return true;
   }
-  chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane);
+  if (!boundRuntime) { chatAuthorityRetirements.add(retireAuthority); chatOperationResumptions.add(rebuildOperationLane); }
 
   const fail = (failure: unknown) => { if (current()) pub.error.set(errMsg(failure)); };
   const activityFill = createActivityMaterializer({
@@ -3086,7 +3094,7 @@ export function createChat(target: ChatTarget, dependencies: {
   return {
     ...pub, captureOperation, initialHistoryPending, historyDisplayable, historyActionStorageKey, draftRevision: durable.draftRevision,
     compact, prepareHistoryAction, historyActionSnapshot, captureAttachment, removeAttachment: durable.removeAttachment,
-    editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, rebuildOperationLane, goal, tasks,
+    editAttachmentCitations: durable.editAttachmentCitations, canSend, sendAdmission, subagentPromptReadOnly, authorityRetired, rebuildOperationLane, goal, tasks,
     activityMaterialization, observeMessageCommits, observeSessionEvents, get messageScope() { priv.laneRevision(); return messageScope; },
     messagesResolved, streamingMessageIDs, visibleMessages, presentedMessages, queuedAssistantTurn,
     revert, clearStagedEdit, historyBusy, historyBoundaryMissing, refreshHistory,
