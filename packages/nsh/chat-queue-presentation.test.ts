@@ -310,7 +310,7 @@ test('desktop queue renders a tucked Liquid Glass tray behind the composer by de
   expect(overlap.props.style).toMatchObject({ height: 20, pointerEvents: 'none' });
   const lightQueue = loadDesktopQueue('macos', 'light');
   const lightShell = collect(lightQueue.NativeChatQueue({ chat })).find(n => n.props.testID === 'chat-queue-shell')!;
-  expect(lightShell.props.style).toMatchObject({ glassEffect: 'clear', glassTintColor: expect.any(String) });
+  expect(lightShell.props.style).toMatchObject({ glassEffect: 'regular', glassTintColor: expect.any(String) });
   expect((lightShell.props.style as Record<string, unknown>).glassTintColor).not.toBe((shell.props.style as Record<string, unknown>).glassTintColor);
   expect(row.props.style).toMatchObject({ paddingHorizontal: 8, borderRadius: 10, minHeight: 30, alignItems: 'center' });
   expect(editBtn.props.style).toMatchObject({ height: 26, borderRadius: 999 });

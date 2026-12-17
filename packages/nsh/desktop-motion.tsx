@@ -26,6 +26,7 @@ import { t } from './i18n';
 import {
   desktopGlassHoverFill,
   desktopGlassPillStyle,
+  desktopSmallGlassFill,
   desktopModalBackdropStyle,
   desktopPalette,
 } from './desktop-theme';
@@ -262,12 +263,7 @@ export const DESKTOP_SEND_ACTIVE_STYLE: ViewStyle = Object.freeze({
  * `NSGlassEffectView` material with an opaque layer and flatten the pill on hover.
  */
 export function desktopFloatingPillHoverStyle(): ViewStyle {
-  if (hasMacGlass()) {
-    const dark = desktopPalette().dark;
-    return {
-      glassTintColor: dark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.62)',
-    };
-  }
+  if (hasMacGlass()) return { backgroundColor: desktopSmallGlassFill('hover') };
   return {
     backgroundColor: desktopGlassHoverFill(),
   };

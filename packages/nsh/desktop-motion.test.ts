@@ -139,6 +139,7 @@ function loadDesktopMotion(reduced: () => boolean) {
         return {
           desktopGlassHoverFill: () => 'transparent',
           desktopGlassPillStyle: () => ({}),
+          desktopSmallGlassFill: () => 'transparent',
           desktopPalette: () => ({ dark: false, foreground: '#111', mutedForeground: '#666', primary: '#00f', primaryForeground: '#fff', error: '#f00', success: '#0f0', info: '#0af' }),
         };
       }

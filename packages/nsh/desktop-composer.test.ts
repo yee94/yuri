@@ -939,15 +939,15 @@ describe('Desktop Composer Liquid Glass Styling', () => {
     mockRuntime.appearance.os = 'macos';
     mockRuntime.appearance.scheme = 'dark';
     const darkGlass = desktopComposerPopupSurfaceStyle();
-    expect(darkGlass.glassEffect).toBe('clear');
-    expect(darkGlass.backgroundColor).toMatch(/, 0\.68\)$/);
+    expect(darkGlass.glassEffect).toBe('regular');
+    expect(darkGlass.backgroundColor).toMatch(/, 0\.6\)$/);
     expect(darkGlass.borderWidth).toBe(0);
     expect(darkGlass.borderRadius).toBe(14);
 
     mockRuntime.appearance.scheme = 'light';
     const lightGlass = desktopComposerPopupSurfaceStyle();
-    expect(lightGlass.glassEffect).toBe('clear');
-    expect(lightGlass.backgroundColor).toMatch(/, 0\.82\)$/);
+    expect(lightGlass.glassEffect).toBe('regular');
+    expect(lightGlass.backgroundColor).toBe('transparent');
     expect(lightGlass.borderWidth).toBe(0.5);
 
     // Shell mode composer accent style toggles cleanly
