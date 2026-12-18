@@ -2238,43 +2238,62 @@ describe('Yuri NSH Desktop PC client', () => {
     `);
   }, 60_000);
 
-  test('uses a white primary microphone until the desktop composer has a finished draft', () => {
+  test('keeps the desktop microphone beside attachments while the send button follows draft readiness', () => {
     const screenshot = process.env.NSH_DESKTOP_DICTATION_SCREENSHOT;
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor("Desktop smoke session");
       await app.press("Desktop smoke session");
-      const rightMic = "id:desktop-composer-send-dictation", leftMic = "id:desktop-composer-dictation", input = "id:desktop-composer-input";
-      await app.waitFor(rightMic);
-      expect(app.viewStyle(rightMic).backgroundColor).toBe("#ffffffff");
-      expect(app.shows(leftMic)).toBe(false);
-      await app.press(rightMic);
+      const mic = "id:desktop-composer-dictation", send = "id:desktop-composer-send", input = "id:desktop-composer-input";
+      await app.waitFor(mic);
+      await app.waitFor(send);
+      expect(app.enabled(send)).toBe(false);
+      const micX = app.layout(mic).x;
+      expect(micX > app.layout("id:desktop-composer-attach").x).toBe(true);
+      expect(app.layout(send).x > micX).toBe(true);
+      ${screenshot ? `await app.screenshot(${JSON.stringify(screenshot)});` : ''}
+      await app.press(mic);
       await app.waitUntil(() => app.value(input) === "Draft from speech");
       await app.waitFor("id:desktop-dictation-caret");
       expect(app.layout("id:desktop-dictation-caret").width).toBe(2);
       expect(app.shows("id:desktop-dictation-caret-trail")).toBe(false);
       await app.waitUntil(() => app.value(input) === "Draft from speech continues");
-      expect(["#38cd80ff", "#3bcc80ff"].includes(app.viewStyle(rightMic).backgroundColor)).toBe(true);
-      expect(app.viewStyle(rightMic).effectiveOpacity).toBe(1);
-      expect(app.shows(rightMic)).toBe(true);
-      expect(app.shows(leftMic)).toBe(false);
-      await app.press(rightMic);
+      expect(app.layout(mic).x).toBe(micX);
+      expect(app.enabled(send)).toBe(false);
+      await app.press(mic);
       await app.waitUntil(() => app.value(input) === "Finished speech");
-      await app.waitFor(leftMic);
-      expect(app.shows("id:desktop-composer-send")).toBe(true);
-      expect(app.shows(rightMic)).toBe(false);
+      await app.waitUntil(() => app.enabled(send));
+      expect(app.layout(mic).x).toBe(micX);
       await app.keyboard.press("a");
       expect(app.value(input)).toBe("Finished speecha");
       await app.clear(input);
-      await app.waitFor(rightMic);
+      await app.waitUntil(() => !app.enabled(send));
+      expect(app.layout(mic).x).toBe(micX);
       await app.dragAndHold(input, { x: 0, y: 0 }, { hold: 600 });
       await app.waitFor("id:desktop-listening-cursor");
       const cursor = app.layout("id:desktop-listening-cursor");
       expect(cursor.width).toBe(27);
       expect(cursor.height).toBe(21);
-      ${screenshot ? `await app.screenshot(${JSON.stringify(screenshot)});` : ''}
       await app.drop();
       await app.waitFor("id:desktop-listening-cursor", { state: "gone" });
+
+      await app.keyboard.press("mod+n");
+      const newMic = "id:desktop-new-session-dictation", newSend = "id:desktop-new-session-send-button";
+      await app.waitFor(newMic);
+      expect(app.enabled(newSend)).toBe(false);
+      const newMicX = app.layout(newMic).x;
+      await app.type("id:desktop-new-session-input", "New draft");
+      await app.waitUntil(() => app.enabled(newSend));
+      expect(app.layout(newMic).x).toBe(newMicX);
+
+      await app.press("id:desktop-nav-assistants");
+      const assistantMic = "id:desktop-assistant-dictation";
+      await app.waitFor(assistantMic);
+      expect(app.enabled(send)).toBe(false);
+      const assistantMicX = app.layout(assistantMic).x;
+      await app.type(input, "Assistant draft");
+      await app.waitUntil(() => app.enabled(send));
+      expect(app.layout(assistantMic).x).toBe(assistantMicX);
     `, { dictation: true });
   }, 60_000);
 

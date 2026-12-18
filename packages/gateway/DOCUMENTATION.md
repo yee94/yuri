@@ -68,7 +68,9 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
 | `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
 | `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |
-| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` / `local-gui.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+
+For local OpenCode runtimes that omit the GUI feature on active legacy plugins, the Gateway matches the inventory source against global plugin configuration. It exposes `features.gui` for package-contained `./gui-experimental` CJS exports and rechecks active inventory on bundle reads. npm installs must match the reported name and version. The Gateway sends source text and configured options without executing the bundle. OpenCode plugin/config events drive inventory refresh. Directory watches cover local CJS edits and close on removal or host disposal.
 
 ## Domain Modules (`src/domains/`)
 
@@ -159,6 +161,8 @@ Script and assistant documentation lives in the built-in `yuri` skill: `referenc
 Unread snapshots require the global revision to be at least as high as every session revision. Legacy import preserves the source revision, and the unread store raises an inconsistent global revision at startup while preserving existing session rows.
 
 Scheduled session rows include an optional `scheduledTaskKey` encoded as the JSON pair `[projectId, taskId]` or `legacy` for title-only matches. Startup recovers older unread associations from retained task runs. Muting delivery preserves read state.
+
+`POST /auth/session` can issue a revocable device bearer without a fixed expiry for managed SSH. This requires password authentication on a loopback-only `ssh-remote` gateway, a non-Relay request, `clientKind: 'desktop'`, and `issueClientToken`, `trustDevice`, and `managedSsh` all set to true. The flag requests persistence and proves no identity. Cookie lifetimes, other sign-ins and previously issued bearer deadlines are unchanged. Revocation and deduplication still invalidate the old bearer.
 
 `POST /auth/url-token` returns the issuance time in `Date` for both direct HTTP and in-process Relay dispatch. Native clients use it with `expiresAt` to check token validity against monotonic time.
 

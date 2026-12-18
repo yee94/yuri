@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1
   throw new Error('Usage: node build-ota-sdk.mjs ios | android [arm64-v8a] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = 'ccce7ab87a62eb0878ce35135774ce86cb2b927ae209039a5ed546c5caf6729d';
+const archiveHash = 'ccdf29dfb08d502a8759aec6001a0d1f193fd98e6ea76437d490318fc0a60e60';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -341,15 +341,14 @@ if (platform === 'ios') {
     }
 }`);
   // Cap urgent bindings per commit when flinging into unmeasured items so a single frame never stalls binding dozens of estimated rows at once.
-  edit('crates/nsh-core/src/core/list.rs', `        let (start, end) = self.urgent_span(at);
-        let new = binds.len();
+  edit('crates/nsh-core/src/core/list.rs', `        let new = binds.len();
         for slot in 0..self.slots.len() {
             let s = self.slots[slot];
             let Some(i) = s.index else { continue };
             if s.requested == Some(i) {
                 continue;
             }
-            if !self.paced
+            if (!self.paced && !hold)
                 || sticky == Some(i)
                 || before == Some(i)
                 || kept.contains(&i)
@@ -359,8 +358,7 @@ if (platform === 'ios') {
                 self.slots[slot].stale = false;
                 binds.push((slot as u32, i));
             }
-        }`, `        let (start, end) = self.urgent_span(at);
-        let new = binds.len();
+        }`, `        let new = binds.len();
         let mut urgent_ahead: Vec<(f32, usize, u32)> = Vec::new();
         for slot in 0..self.slots.len() {
             let s = self.slots[slot];
@@ -369,7 +367,7 @@ if (platform === 'ios') {
                 continue;
             }
             let in_viewport = self.item_overlaps(i, at, at + self.viewport);
-            if !self.paced
+            if (!self.paced && !hold)
                 || sticky == Some(i)
                 || before == Some(i)
                 || kept.contains(&i)
@@ -378,7 +376,7 @@ if (platform === 'ios') {
                 self.slots[slot].requested = Some(i);
                 self.slots[slot].stale = false;
                 binds.push((slot as u32, i));
-            } else if self.item_overlaps(i, start, end) {
+            } else if !hold && self.item_overlaps(i, start, end) {
                 let top = self.item_at(i);
                 let dist = if top >= at + self.viewport {
                     top - (at + self.viewport)
@@ -907,18 +905,7 @@ impl Detents {
                 } else {
                     canvas.drawPath(shape(b, w / 2, path()), p);
                 }`);
-  // Avoid offscreen saveLayer on translucent plain TextBox and undecorated Box wrappers with disjoint non-overlapping children.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/TextBox.java', `    @Override
-    public boolean hasOverlappingRendering() {
-        return !decor.hasOuterShadows();
-    }`, `    @Override
-    public boolean hasOverlappingRendering() {
-        if (decor.hasOuterShadows()) return false;
-        if (!decor.hasAnyDecoration() && getForeground() == null && selStart < 0 && areaStart < 0 && !colored && !transitioning) {
-            return false;
-        }
-        return true;
-    }`);
+  // Avoid offscreen saveLayer on undecorated Box wrappers with disjoint non-overlapping children.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `    @Override
     public boolean hasOverlappingRendering() {
         if (decor.hasOuterShadows()) return false;

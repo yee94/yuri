@@ -57,7 +57,6 @@ interface DesktopVoiceModule {
     disabled?: boolean;
     testID?: string;
     variant?: 'footer' | 'inline';
-    primarySize?: number;
   }) => MockVNode;
   mergeDictationTranscript: (base: string, transcript: string) => string;
   resolveDesktopDictationError: (cause: unknown) => { message: string; needsConfig: boolean };
@@ -83,7 +82,6 @@ interface DesktopVoiceModule {
     surfaceActive?: () => boolean;
     onBeforeStart?: () => void;
     onSubmit?: () => void | Promise<void>;
-    preferPrimaryAction?: () => boolean;
     onError?: (message: string, meta?: { needsConfig?: boolean }) => void;
     onRecordingChange?: (recording: boolean) => void;
     blurInput?: () => void;
@@ -108,7 +106,6 @@ interface DesktopVoiceModule {
     processing: () => boolean;
     loading: () => boolean;
     active: () => boolean;
-    primaryAction: () => boolean;
     start: (opts?: { held?: boolean }) => Promise<void>;
     finish: (opts?: { restoreFocus?: boolean; autoSend?: boolean }) => Promise<void>;
     cancel: () => void;
@@ -525,12 +522,11 @@ describe('desktop-voice', () => {
   });
 
   describe('createDesktopDictation', () => {
-    it('keeps the microphone in its starting position while partial text updates the draft', async () => {
+    it('tracks the insertion point while partial text updates the draft', async () => {
       const env = loadDesktopVoice();
       let draft = '';
-      const dictation = env.voice.createDesktopDictation({ getText: () => draft, setText: text => { draft = text; }, preferPrimaryAction: () => !draft.trim() });
+      const dictation = env.voice.createDesktopDictation({ getText: () => draft, setText: text => { draft = text; } });
 
-      expect(dictation.primaryAction()).toBe(true);
       await dictation.start();
       env.emitHost('voiceRecognition.partial', { text: 'streaming preview' });
       expect(draft).toBe('streaming preview');
@@ -538,13 +534,9 @@ describe('desktop-voice', () => {
       env.emitHost('voiceRecognition.partial', { text: '转写更新🎙️' });
       expect(draft).toBe('转写更新🎙️');
       expect(dictation.selectedRange()).toEqual({ start: draft.length, end: draft.length });
-      expect(dictation.primaryAction()).toBe(true);
       await dictation.finish();
       expect(draft).toBe('final transcript');
       expect(dictation.selectedRange()).toBeUndefined();
-      expect(dictation.primaryAction()).toBe(false);
-      draft = '';
-      expect(dictation.primaryAction()).toBe(true);
     });
 
     it('merges partial transcripts, finishes with final transcript, and restores base on cancel', async () => {
@@ -1003,15 +995,8 @@ describe('desktop-voice', () => {
       expect(attachInline.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
       expect(dictationInlineBtn.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
 
-      const primary = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
-      expect(findNode(primary, v => v.type === 'Button')?.props.style).toMatchObject({ width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF' });
-      expect(findNode(primary, v => v.type === 'Icon')?.props).toMatchObject({ name: 'mic', color: '#212121' });
-
       // Recording state uses voiceActive fill + primaryForeground inner glyph and suppresses hover wash
       await dictation.start();
-      const primaryRecording = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
-      expect(findNode(primaryRecording, v => v.type === 'Button')?.props.style).toMatchObject({ backgroundColor: '#3BCC80', opacity: 1 });
-      expect(findNode(primaryRecording, v => v.type === 'Icon')?.props.name).toBe('mic-fill');
       const recordingTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
       const recordingBtn = findNode(recordingTree, v => v.type === 'Button')!;
       const recordingIcon = findNode(recordingTree, v => v.type === 'NativeVoiceActivityIcon')!;

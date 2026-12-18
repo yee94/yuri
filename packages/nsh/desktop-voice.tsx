@@ -28,9 +28,7 @@ import {
 import { Button } from 'nsh/base';
 import {
   DESKTOP_ICON_SPRING_ACTIVE_STYLE,
-  DESKTOP_SEND_ACTIVE_STYLE,
   desktopIconSpringHoverStyle,
-  desktopSendButtonHoverStyle,
   desktopSpringTransition,
 } from './desktop-motion';
 import {
@@ -41,7 +39,6 @@ import {
   desktopColorWithAlpha,
   desktopGlassHoverFill,
   desktopPalette,
-  ELECTRON_LIGHT_PALETTE,
 } from './desktop-theme';
 import { Icon } from './Icon';
 import { hasDirectAsrRuntime, prewarmDirectAsr, startDirectAsrSession } from './asr-direct-runner';
@@ -80,7 +77,6 @@ export type DesktopDictationOptions = {
   onBeforeStart?: () => void;
   /** Optional submit callback triggered automatically when a hold-to-talk dictation is released without holding right-click. */
   onSubmit?: () => void | Promise<void>;
-  preferPrimaryAction?: () => boolean;
   onError?: (message: string, meta?: DesktopDictationErrorMeta) => void;
   onRecordingChange?: (recording: boolean) => void;
   blurInput?: () => void;
@@ -420,8 +416,6 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     const end = options.getText().length;
     return { start: end, end };
   });
-  let startedInPrimaryAction = false;
-  const primaryAction = () => active() ? startedInPrimaryAction : (options.preferPrimaryAction?.() ?? false);
   const heldCursorVisible = computed(
     () => heldMode() && (starting() || recording()) && cursorPos() !== null,
   );
@@ -744,7 +738,6 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
 
     options.onBeforeStart?.();
 
-    startedInPrimaryAction = options.preferPrimaryAction?.() ?? false;
     baseText = options.getText();
     expectedText = baseText;
     lastPartial = '';
@@ -1239,7 +1232,6 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     processing,
     loading,
     active,
-    primaryAction,
     start,
     finish,
     cancel,
@@ -1609,18 +1601,15 @@ export function DesktopDictationButton(props: {
   disabled?: boolean;
   testID?: string;
   variant?: DesktopComposerIconVariant;
-  primarySize?: number;
 }) {
   const p = () => desktopPalette();
   const variant = () => props.variant ?? 'footer';
-  const primary = () => props.primarySize !== undefined;
-  const metrics = () => props.primarySize === undefined ? desktopComposerIconMetrics(variant()) : { size: props.primarySize, borderRadius: props.primarySize / 2 };
+  const metrics = () => desktopComposerIconMetrics(variant());
   const status = () => props.dictation.status();
   const isRecording = () => props.dictation.listening();
   const isProcessing = () => status() === 'processing';
   const isLoading = () => (status() === 'starting' && !props.dictation.captureReady()) || isProcessing();
   const isDisabled = () => isProcessing() || (Boolean(props.disabled) && !isRecording());
-  const primaryActive = () => primary() && props.dictation.active();
 
   const label = () =>
     t(
@@ -1637,7 +1626,7 @@ export function DesktopDictationButton(props: {
     const shortcut = combos[0] ? formatDesktopShortcutDisplay(combos[0]) : '';
     return shortcut && !isRecording() && !isProcessing() ? `${label()} (${shortcut})` : label();
   };
-  const iconColor = () => status() === 'error' ? p().error : primary() ? ELECTRON_LIGHT_PALETTE.foreground : p().foreground;
+  const iconColor = () => status() === 'error' ? p().error : p().foreground;
 
   return (
     <View
@@ -1659,20 +1648,20 @@ export function DesktopDictationButton(props: {
           borderRadius: metrics().borderRadius,
           alignItems: 'center',
           justifyContent: 'center',
-          backgroundColor: primaryActive() ? p().voiceActive : primary() ? ELECTRON_LIGHT_PALETTE.background : 'transparent',
-          opacity: isDisabled() && !primaryActive() ? 0.5 : 1,
+          backgroundColor: 'transparent',
+          opacity: isDisabled() ? 0.5 : 1,
           overflow: 'visible',
           ...desktopSpringTransition(),
         }}
-        hoverStyle={isRecording() || isDisabled() ? undefined : primary() ? desktopSendButtonHoverStyle() : desktopComposerIconHover(variant())}
-        activeStyle={isDisabled() ? undefined : primary() ? DESKTOP_SEND_ACTIVE_STYLE : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
+        hoverStyle={isRecording() || isDisabled() ? undefined : desktopComposerIconHover(variant())}
+        activeStyle={isDisabled() ? undefined : DESKTOP_ICON_SPRING_ACTIVE_STYLE}
         onPressDown={props.dictation.onPressDown}
         onPressUp={props.dictation.onPressUp}
         onPress={props.dictation.onPress}
       >
         <If
           when={isLoading()}
-          else={<If when={primary()} else={
+          else={
             <NativeVoiceActivityIcon
               kind="mic"
               active={isRecording()}
@@ -1682,13 +1671,13 @@ export function DesktopDictationButton(props: {
               activeFill={p().voiceActive}
               activeColor={p().primaryForeground}
             />
-          }><Icon name={isRecording() ? 'mic-fill' : 'mic'} size={DESKTOP_COMPOSER_ICON_SIZE} strokeWidth={DESKTOP_COMPOSER_ICON_STROKE_WIDTH} color={iconColor()} /></If>}
+          }
         >
-          <DesktopDictationLoading size={20} color={primaryActive() ? ELECTRON_LIGHT_PALETTE.foreground : undefined} />
+          <DesktopDictationLoading size={20} />
         </If>
       </Button>
 
-      <If when={!primary() && variant() === 'footer' && isRecording() && !isLoading()}>
+      <If when={variant() === 'footer' && isRecording() && !isLoading()}>
         <Text style={{ fontSize: 10.5, lineHeight: 14, numberOfLines: 1, color: p().mutedForeground }}>
           {t(
             props.dictation.heldMode()

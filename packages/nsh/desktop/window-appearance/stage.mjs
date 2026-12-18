@@ -69,12 +69,16 @@ export function stageWindowAppearance(env, args) {
             props.window_dark = self.window_dark;
         }
         props.overlay_anchor = self`],
+  ]);
+  edit('nsh-core/src/core/tree.rs', [
+    ...['new_key', 'child'].map(k => [`        self.update_direction(${k});\n        if self.nodes[parent`, `        self.inherit_window_scheme(${k}, parent);\n        self.update_direction(${k});\n        if self.nodes[parent`]),
+  ]);
+  edit('nsh-core/src/core/props.rs', [
     ['                self.set_classes(key, Some(names), None);', `                match names.as_ref() {
                     "group/yuri-window-dark" => self.set_window_scheme(key, true),
                     "group/yuri-window-light" => self.set_window_scheme(key, false),
                     _ => self.set_classes(key, Some(names), None),
                 }`],
-    ...['new_key', 'child'].map(k => [`        self.update_direction(${k});\n        if self.nodes[parent`, `        self.inherit_window_scheme(${k}, parent);\n        self.update_direction(${k});\n        if self.nodes[parent`]),
   ]);
   edit('nsh-core/src/core/measure.rs', [[`    /// \`bounds\` in view \`id\` moved by where the view is in its root view.
     fn page_bounds(&self, id: NodeId, bounds: Bounds<Points>) -> Bounds<Points> {

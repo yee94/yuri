@@ -26,6 +26,8 @@ import type {
 import { RuntimeSupervisor, type TrackedRuntimeDriver } from '../runtime/supervisor.ts';
 import type { ScriptCaller, ScriptTaskRef } from '../domains/scripts/contract.ts';
 import { validPluginToolSegment } from './tool-name.ts';
+import { isRecord } from '../core/values.ts';
+import { localGuiResolver, localGuiWatches, readLocalGui } from './local-gui.ts';
 import { defaultConfigLocations, type ConfigLocations } from './config-files.ts';
 import {
   CAPABLE_HEADER,
@@ -196,20 +198,20 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           if (oldest !== undefined) observedGuiRevisions.delete(oldest);
         }
         observedGuiRevisions.set(scopeKey, revision);
-        if (previous !== undefined) {
-          const event = {
-            type: 'yuri:plugins-changed' as const,
-            properties: { source: 'gui.revision', pluginId, occurredAt: Date.now() },
-            persist: false,
-          };
-          if (bus.publishSync) {
-            bus.publishSync(event);
-          } else {
-            Effect.runFork(bus.publish(event));
-          }
-        }
+        if (previous !== undefined) notifyGuiChanged(pluginId);
         return response;
       };
+      const notifyGuiChanged = (pluginId: string) => {
+        const event = {
+          type: 'yuri:plugins-changed' as const,
+          properties: { source: 'gui.revision', pluginId, occurredAt: Date.now() },
+          persist: false,
+        };
+        if (bus.publishSync) bus.publishSync(event);
+        else Effect.runFork(bus.publish(event));
+      };
+      const watches = localGuiWatches(notifyGuiChanged);
+      yield* Effect.addFinalizer(() => Effect.sync(watches.close));
       const pluginTools = new Map<string, { enabled: boolean; tools: Map<string, YuriPluginTool> }>();
       let activeTools: readonly YuriPluginTool[] = [];
       const refreshTools = () => {
@@ -294,7 +296,9 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
               data: nativeEntries,
             });
           }
-          if (upstream.status !== 200 || nativeEntries.length === 0) {
+          const local = instance.scope.kind !== 'remote' && instance.capabilities.guiPlugins
+            && (instance.driverKind === 'opencode-builtin' || instance.driverKind === 'opencode-shared-service');
+          if (upstream.status !== 200 || (!local && nativeEntries.length === 0)) {
             return upstream;
           }
           const headers = new Headers(upstream.headers);
@@ -311,7 +315,16 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
           } catch {
             return new Response(rawBytes, { status: upstream.status, statusText: upstream.statusText, headers });
           }
-          const mergeEntries = (rows: ReadonlyArray<unknown>) => {
+          const mergeEntries = async (rows: ReadonlyArray<unknown>) => {
+            const resolve = local && localGuiResolver(store);
+            const files = new Map<string, string>();
+            const inventory = resolve ? await Promise.all(rows.map(async row => {
+              const gui = await resolve(row);
+              if (!gui || !isRecord(row) || typeof row.id !== 'string' || !isRecord(row.features)) return row;
+              if (gui.local) files.set(row.id, gui.file);
+              return { ...row, features: { ...row.features, gui: true } };
+            })) : rows;
+            if (local) watches.sync(files);
             const seen = new Set<string>();
             for (const row of rows) {
               if (row && typeof row === 'object' && !Array.isArray(row)) {
@@ -319,15 +332,15 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
                 if (typeof id === 'string' && id) seen.add(id);
               }
             }
-            return [...rows, ...nativeEntries.filter((entry) => !seen.has(entry.id))];
+            return [...inventory, ...nativeEntries.filter((entry) => !seen.has(entry.id))];
           };
           if (Array.isArray(parsed)) {
-            return Response.json(mergeEntries(parsed), { status: upstream.status, headers });
+            return Response.json(yield* Effect.promise(() => mergeEntries(parsed)), { status: upstream.status, headers });
           }
           if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { data?: unknown }).data)) {
             const envelope = parsed as Record<string, unknown> & { data: unknown[] };
             return Response.json(
-              { ...envelope, data: mergeEntries(envelope.data) },
+              { ...envelope, data: yield* Effect.promise(() => mergeEntries(envelope.data)) },
               { status: upstream.status, headers },
             );
           }
@@ -381,6 +394,28 @@ export const makeYuriPluginHostLive = (options: YuriPluginHostOptions = {}) =>
             return yield* Effect.fail(
               new GatewayHttpError({ status: 503, code: 'GUI_PLUGIN_UNAVAILABLE', message: 'Local GUI service is unavailable' }),
             );
+          }
+          const resolve = localGuiResolver(store);
+          if (resolve) {
+            const inventory = yield* supervisor.handleRuntimeRequest(
+              instance.id, new Request(new URL('/api/plugin', ctx.url), { signal: ctx.request.signal }), '/api/plugin',
+            );
+            const bundle = yield* Effect.promise(async () => {
+              if (inventory.status !== 200) {
+                await inventory.body?.cancel();
+                return;
+              }
+              const result: unknown = await inventory.json().catch(() => null);
+              const rows = isRecord(result) ? result.data : result;
+              if (!Array.isArray(rows)) return;
+              const entry = await resolve(rows.find(row => isRecord(row) && row.id === pluginId));
+              if (entry) return readLocalGui(entry).catch(() => undefined);
+            });
+            if (bundle) {
+              return yield* Effect.promise(() => projectPluginGuiResponse(Response.json({
+                location: { directory: ctx.query.get('location[directory]') ?? '' }, data: bundle,
+              }), prepared.revision));
+            }
           }
           const upstream = yield* supervisor.handleRuntimeRequest(
             instance.id,

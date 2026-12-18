@@ -1197,7 +1197,6 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     setText: next => newSessionDraft.setText(next),
     scope: () => lane.lane()?.scope,
     disabled: () => draft.submitting(),
-    preferPrimaryAction: () => !composer.isShellMode() && !draft.submitting() && !hasComposerContent(),
     hasSelection: () => draftSelectionNonEmpty,
     getInputBoxRef: () => draftInputBoxRef,
     surfaceActive: () =>
@@ -3495,7 +3494,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   const displayedDraftQuotes = () => (launchTransitionActive() && !holdingSubmittedMedia() ? [] : draftQuotes());
   const submittedComposerText = () =>
     previewFlight.composerSnapshot(displayedDraftText(), launchTransitionActive(), submittedDraftHold());
-  const canSend = () => hasComposerContent() && !draft.submitting();
+  const canSend = () => !dictation.active() && hasComposerContent() && !draft.submitting();
   const sendHovered = signal(false);
   const sendWake = createMotion();
   let wasSendReady = false;
@@ -4652,18 +4651,18 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 dimmed={dictation.active()}
                 onPress={() => { void handlePickAttachment(); }}
               />
-              <DesktopComposerShellIndicator
-                testID="desktop-new-session-shell-indicator"
-                controller={composer}
-                dimmed={dictation.active()}
-              />
-              <If when={asrSupported() && !dictation.primaryAction()}>
+              <If when={asrSupported()}>
                 <DesktopDictationButton
                   testID="desktop-new-session-dictation"
                   dictation={dictation}
                   disabled={draft.submitting()}
                 />
               </If>
+              <DesktopComposerShellIndicator
+                testID="desktop-new-session-shell-indicator"
+                controller={composer}
+                dimmed={dictation.active()}
+              />
             </View>
 
             {/* Right rail: Agent selector, Model selector + Circular Send button (matching Electron ChatInput) */}
@@ -4820,7 +4819,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 </View>
               </Popover>
 
-              <If when={asrSupported() && dictation.primaryAction()} else={<View style={{ ...sendWake.style, width: 28, height: 28, flexShrink: 0, opacity: dictation.active() ? 0.4 : 1 }}>
+              <View style={{ ...sendWake.style, width: 28, height: 28, flexShrink: 0, opacity: dictation.active() ? 0.4 : 1 }}>
                 <Button
                   testID="desktop-new-session-send-button"
                   accessibilityLabel={
@@ -4866,9 +4865,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                     <DesktopSpinner size={14} color={p().background} />
                   </If>
                 </Button>
-              </View>}>
-                <DesktopDictationButton testID="desktop-new-session-send-dictation" primarySize={28} dictation={dictation} disabled={draft.submitting()} />
-              </If>
+              </View>
             </View>
           </View>
         </View>

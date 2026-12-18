@@ -29,6 +29,8 @@ Full application quit freezes the open set before teardown. An update or abrupt 
 
 桌面端语音设置按窗口绑定的 Host 和 lease 读取。聊天、文件朗读与设置试听在准备和分段播放时携带同一作用域。Rust 按朗读 owner 保存配置，每段重新验证准备时的 lease，火山票据与 Host 合成都使用该连接。Relay 听写在打开 `/api/dictation/ws` 前通过同一隧道申请短期 URL 令牌；macOS/Windows/iOS/Android 客户端支持宿主插件 provider（`plugin:*`）并在握手 `ready` 时协商二进制压缩分片（macOS/iOS 在活跃插件支持 Opus 直通时使用系统 `AudioToolbox` 20 kbps Opus，其余及 Windows/Android 使用 IMA-ADPCM 4:1 压缩，对旧宿主自动回退 JSON Base64 PCM）。Windows 桌面端通过 `winmm`（`waveIn*`）采集 16 kHz 单声道 PCM16LE。麦克风和音频输出仍在客户端。
 
+桌面普通会话、新会话和助理对话启用听写时，麦克风固定在附件按钮旁。草稿为空或听写尚未完成时，发送按钮保持可见并禁用。普通会话运行期间，右侧仍提供停止操作。
+
 桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
 
 桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框使用 NSH `autoFocus`。macOS 在 ref 挂载时先聚焦，让 AppKit 将键盘焦点随编辑器一起移入弹层。仅凭弹层内的 `onFocus` 无法确认按键已转入搜索框。淡出期间重开时，复用的搜索框在重新激活时调用 `focus()`。关闭后由所属对话恢复输入焦点。
@@ -128,6 +130,7 @@ Windows 安装时对同一文件的临时启动错误最多尝试三次，移入
 | `projects-icon.tsx` | 文件树和任务卡共用项目图片、按原生授权与图标版本隔离的有界内存缓存、读取合并和内置图标回退 |
 | `projects-summary.ts` | 复用共享 session ownership 的项目头会话总数、最大更新时间与目录分页 partial 标记；不拥有数据读取 |
 | `session-catalog.ts` | 根 session-index 的逐目录展示采用、失败/待处理保留、完整性判定，以及跨桌面与移动端共享的零序列化结构共享（`stabilizeSessions` / `sameJsonValue` / `applySessionLiveEvent`）；不拥有 transport 或通知授权 |
+| `desktop/src/ssh.rs` | 桌面 SSH 通过隧道使用托管密码换取设备凭据时请求 `managedSsh`，由仅监听回环地址的 `ssh-remote` 网关签发可撤销、无固定期限的凭据。手输密码沿用原期限。重建隧道时优先复用有效凭据，旧凭据失效后可通过已授权的 SSH 通道重新获取托管密码。 |
 | `assistants*.ts*` | Bot 联系人、真实设置集合、详情、渠道配置与清空历史确认 |
 | `assistants-workspace.tsx` / `assistants-bubble.tsx` / `assistants-presentation.ts` | Bot 目录/对话的静态线稿壁纸、主题面板、头像名称入口、联系人正文和卡片共用的气泡轮廓及正文时间；不拥有传输、排序或滚动 |
 | `desktop-views.tsx` | 桌面助理目录随桌面入口加载，只有打开助理标签页才挂载。联系人正文与普通对话复用同一个按需加载的聊天组件。 |
