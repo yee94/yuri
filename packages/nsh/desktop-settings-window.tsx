@@ -9,7 +9,7 @@ import { NativeConnectionEditor } from './connection-editor';
 import { BotEditor } from './features';
 import { Icon } from './Icon';
 import { t } from './i18n';
-import { createActive, createStore } from './kit';
+import { createActive, createScopeLane, createStore } from './kit';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 import { text, type Row } from './model';
 import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
@@ -25,6 +25,18 @@ import { app, loadConnections, refresh, run } from './state';
 import { DesktopSshPanel } from './desktop-ssh-panel';
 import { DesktopConfigSyncDialog } from './desktop-config-sync';
 import type { ConfigSyncTarget } from './desktop-config-sync-core';
+import {
+  fetchFleetSnapshot,
+  fleetIndexByHostId,
+  fleetNodeForConnection,
+  type FleetHostNode,
+  type FleetSnapshot,
+} from './desktop-host-profile-core';
+import {
+  DesktopHostProfileChips,
+  DesktopHostProfileModal,
+  type DesktopHostProfileTarget,
+} from './desktop-host-profile-modal';
 import { DesktopRemoteDesktopSection } from './desktop-remote-desktop-section';
 import {
   DesktopAddDeviceDialog,
@@ -166,6 +178,8 @@ export function DesktopSettingsWindow() {
     renamingDevice: null as DesktopRenameDeviceTarget | null,
     syncTarget: null as ConfigSyncTarget | null,
     devicesRefreshNonce: 0,
+    fleetRefreshNonce: 0,
+    profileTarget: null as DesktopHostProfileTarget | null,
   });
 
   let suppressSettingsClose = false;
@@ -182,6 +196,7 @@ export function DesktopSettingsWindow() {
       untracked(() => {
         if (shell.renamingDevice() !== null) setShell('renamingDevice', null);
         if (shell.syncTarget() !== null) setShell('syncTarget', null);
+        if (shell.profileTarget() !== null) setShell('profileTarget', null);
         if (desktopState.addDeviceDialogOpen()) desktopState.addDeviceDialogOpen.set(false);
       });
     }
@@ -199,7 +214,8 @@ export function DesktopSettingsWindow() {
             suppressSettingsClose ||
             desktopState.addDeviceDialogOpen() ||
             shell.renamingDevice() !== null ||
-            shell.syncTarget() !== null
+            shell.syncTarget() !== null ||
+            shell.profileTarget() !== null
           ) {
             return;
           }
@@ -218,6 +234,8 @@ export function DesktopSettingsWindow() {
                 onAddDevice={() => desktopState.addDeviceDialogOpen.set(true)}
                 onRenameDevice={target => setShell('renamingDevice', target)}
                 onSyncConfig={target => setShell('syncTarget', target)}
+                fleetRefreshNonce={shell.fleetRefreshNonce}
+                onConfigureAgentProfile={target => setShell('profileTarget', target)}
               />
             )}
           </Each>
@@ -243,6 +261,13 @@ export function DesktopSettingsWindow() {
               target={() => (desktopState.settingsOpen() ? shell.syncTarget() : null)}
               onClose={() => dismissSubModal(() => setShell('syncTarget', null))}
             />
+
+            <DesktopHostProfileModal
+              target={() => (desktopState.settingsOpen() ? shell.profileTarget() : null)}
+              onClose={() => dismissSubModal(() => setShell('profileTarget', null))}
+              onSaved={() => setShell('fleetRefreshNonce', shell.fleetRefreshNonce() + 1)}
+              onProbed={() => setShell('fleetRefreshNonce', shell.fleetRefreshNonce() + 1)}
+            />
           </>
         )}
       </Each>
@@ -257,6 +282,8 @@ function DesktopSettingsWindowBody(props: {
   onAddDevice: () => void;
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
   onSyncConfig: (target: ConfigSyncTarget) => void;
+  fleetRefreshNonce: () => number;
+  onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
 }) {
   const { desktopState } = useDesktopWindowActions();
   const p = () => desktopPalette();
@@ -676,6 +703,8 @@ function DesktopSettingsWindowBody(props: {
                     onAddDevice={props.onAddDevice}
                     onRenameDevice={props.onRenameDevice}
                     onSyncConfig={props.onSyncConfig}
+                    fleetRefreshNonce={props.fleetRefreshNonce}
+                    onConfigureAgentProfile={props.onConfigureAgentProfile}
                     onEdit={id => setUi('editingConnectionId', id)}
                     onAddHost={() => {
                       desktopState.settingsOpen.set(false);
@@ -1892,11 +1921,38 @@ function DesktopHostsSettingsPane(props: {
   onSyncConfig: (target: ConfigSyncTarget) => void;
   onEdit: (id: string) => void;
   onAddHost: () => void;
+  fleetRefreshNonce: () => number;
+  onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
 }) {
   const { desktopShowToast, desktopState, owner } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
-  const [state, setState] = createStore({ busyId: null as string | null });
+  const [state, setState] = createStore({ busyId: null as string | null, fleet: null as FleetSnapshot | null });
+  const scopeLane = createScopeLane({ active: props.active, requireLifecycleActive: false });
+  let fleetFlight = 0;
+
+  async function loadFleet() {
+    const lane = scopeLane.lane();
+    if (!lane) return;
+    const flight = ++fleetFlight;
+    try {
+      const snapshot = await fetchFleetSnapshot(lane.request);
+      if (flight !== fleetFlight || !lane.current() || !alive()) return;
+      setState('fleet', snapshot.supported ? snapshot : null);
+    } catch {
+      // Fleet metadata is optional; failures stay silent so the page keeps loading.
+    }
+  }
+
+  effect(() => {
+    const active = props.active();
+    const lane = scopeLane.lane();
+    void props.fleetRefreshNonce();
+    if (!active || !lane) return;
+    untracked(() => {
+      void loadFleet();
+    });
+  });
 
   // SSH hosts are managed exclusively in DesktopSshPanel below so each SSH server appears once.
   const nonSshInstances = computed(() =>
@@ -1976,6 +2032,35 @@ function DesktopHostsSettingsPane(props: {
                 const isLocal = () => conn().id === 'local';
                 const label = () => (isLocal() ? t('desktopHostSwitcher.instance.local') : conn().label);
                 const isBusy = () => state.busyId() === conn().id;
+                const node = (): FleetHostNode | undefined =>
+                  isLocal()
+                    ? app.connection()?.id === 'local'
+                      ? state.fleet()?.self
+                      : undefined
+                    : fleetNodeForConnection(state.fleet(), { id: conn().id, label: label() });
+                const renderProfileButton = () => (
+                  <If when={Boolean(node())}>
+                    <Button
+                      testID={`desktop-settings-agent-profile-${conn().id}`}
+                      accessibilityLabel={t('settings.remoteInstances.agentProfile.action')}
+                      style={desktopIconButtonStyle('ghost', 'sm')}
+                      hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                      activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                      onPress={() => {
+                        const target = node();
+                        if (!target) return;
+                        props.onConfigureAgentProfile({
+                          hostId: target.id,
+                          label: label(),
+                          source: target.source,
+                          node: target,
+                        });
+                      }}
+                    >
+                      <Icon name="equalizer-2" size={14} color={p().mutedForeground} />
+                    </Button>
+                  </If>
+                );
                 const remoteOverflowItems = (): NativeActionMenuItem[] => [
                   {
                     id: 'open-window',
@@ -2075,6 +2160,10 @@ function DesktopHostsSettingsPane(props: {
                           {conn().url}
                         </Text>
                       </If>
+                      <DesktopHostProfileChips
+                        testID={`desktop-settings-agent-chips-${conn().id}`}
+                        node={node}
+                      />
                     </View>
 
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -2114,6 +2203,7 @@ function DesktopHostsSettingsPane(props: {
                         when={isLocal()}
                         else={() => (
                           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {renderProfileButton()}
                             <Button
                               testID={`desktop-settings-sync-config-${conn().id}`}
                               accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
@@ -2165,19 +2255,22 @@ function DesktopHostsSettingsPane(props: {
                           </View>
                         )}
                       >
-                        <Button
-                          testID={`desktop-settings-open-window-${conn().id}`}
-                          accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
-                          style={desktopIconButtonStyle('ghost', 'sm')}
-                          hoverStyle={desktopIconButtonHoverStyle('ghost')}
-                          activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                          onPress={() => {
-                            desktopState.settingsOpen.set(false);
-                            openNewDesktopWindow({ connectionId: conn().id });
-                          }}
-                        >
-                          <Icon name="window" size={14} color={p().mutedForeground} />
-                        </Button>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          {renderProfileButton()}
+                          <Button
+                            testID={`desktop-settings-open-window-${conn().id}`}
+                            accessibilityLabel={t('desktopHostSwitcher.actions.openInNewWindow')}
+                            style={desktopIconButtonStyle('ghost', 'sm')}
+                            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+                            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                            onPress={() => {
+                              desktopState.settingsOpen.set(false);
+                              openNewDesktopWindow({ connectionId: conn().id });
+                            }}
+                          >
+                            <Icon name="window" size={14} color={p().mutedForeground} />
+                          </Button>
+                        </View>
                       </If>
                     </View>
                   </View>
@@ -2188,6 +2281,17 @@ function DesktopHostsSettingsPane(props: {
         </View>
 
         <DesktopSshPanel
+          fleetByHostId={fleetIndexByHostId(state.fleet())}
+          onConfigureAgentProfile={(hostId, hostLabel) => {
+            const target = fleetIndexByHostId(state.fleet())[hostId];
+            if (!target) return;
+            props.onConfigureAgentProfile({
+              hostId: target.id,
+              label: hostLabel,
+              source: target.source,
+              node: target,
+            });
+          }}
           onConnected={({ connectionId, openInNewWindow }) => {
             void syncHostPoolFromNative().then(() => {
               if (openInNewWindow) {

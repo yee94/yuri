@@ -2435,6 +2435,9 @@ export function executeHarnessContactTurn(
 
     const yuriTools = createYuriContactTools({
       remoteHostGateway: deps.ports.remoteHostGateway,
+      fleet: deps.ports.fleet,
+      model: { providerID: snapshot.providerID, modelID: snapshot.modelID, variant: snapshot.variant ?? undefined },
+      assistantID: req.assistantID,
       registerProject: deps.ports.registerProject
         ? async (input: { path: string; label?: string }, signal?: AbortSignal) => {
             signal?.throwIfAborted();
@@ -2527,6 +2530,11 @@ export function executeHarnessContactTurn(
       ),
     );
 
+    const fleetContextXml = yield* Effect.tryPromise({
+      try: async () => (deps.ports.fleet?.formatFleetContext ? await deps.ports.fleet.formatFleetContext() : null),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+
     const traceEnabled = process.env.YURI_ASSISTANT_TRACE === '1' || Boolean(deps.ports.onContactTurnTrace);
     const runResult = yield* Effect.tryPromise({ catch: (cause) => cause, try: (fiberSignal) =>
       runContactTurn({
@@ -2539,6 +2547,7 @@ export function executeHarnessContactTurn(
         tools: allTools,
         toolGroups,
         projects: registeredProjects,
+        fleetContextXml,
         signal: AbortSignal.any([req.signal, fiberSignal]),
         readOnly: req.readOnly ?? false,
         allowSilent: req.allowSilent ?? false,

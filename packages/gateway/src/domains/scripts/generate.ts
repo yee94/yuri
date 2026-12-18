@@ -240,6 +240,7 @@ function buildSystemPrompt(context: {
     '7. Schedule: Include `schedule` whenever the user mentions timing/frequency (or keep/update the current schedule). Times use 24-hour "HH:mm". `weekdays` uses 0=Sun..6=Sat. `cron` uses standard 5-field cron (minute hour dom month dow). Default timezone is the user timezone below.',
     `8. Match the user’s language (locale hint: ${context.locale}) for task name, prompts, and comments.`,
     '9. For a greeting, reminder or assistant-led check, use a single await yuri.assistants.send(id, instructions); with a configured assistant. For a daily morning greeting without an exact time, use the current morning time or 09:00. Use sessions.create when the user wants a coding session every run. Treat starter code as an example only.',
+    '10. For yuri.fleet.delegate, coding-agent model selection uses explicit model, host default, then parent model. Scheduled tasks have no parent model. If the host has no default, choose an explicit model from (await yuri.fleet.list({ host })).models. Never guess a model. In assistant mode omit model. Delegation waits synchronously unless wait is "async".',
     '',
     `Current date (UTC): ${context.todayIso}`,
     `User timezone: ${context.timezone}`,

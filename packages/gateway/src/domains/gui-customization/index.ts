@@ -12,9 +12,17 @@ import {
   type RemoteConnectionsAdapter,
 } from './remote-connections.ts';
 import {
+  registerFleetSkill,
+  FLEET_SKILL_PATH,
+  type FleetSkillAdapter,
+  type FleetSkillCaller,
+  type RegisterFleetSkillOptions,
+} from './fleet.ts';
+import {
   createCustomizationSkillInstaller,
   registerCustomizationSessionSkill,
   CUSTOMIZATION_SKILL_KEY,
+  FLEET_SKILL_KEY,
   type CustomizationInstallerOptions,
   type CustomizationResolveOptions,
   type CustomizationSkillInstaller,
@@ -40,6 +48,7 @@ export {
   createCustomizationSkillInstaller,
   registerCustomizationSessionSkill,
   CUSTOMIZATION_SKILL_KEY,
+  FLEET_SKILL_KEY,
   type CustomizationInstallerOptions,
   type CustomizationResolveOptions,
   type CustomizationSkillInstaller,
@@ -98,6 +107,14 @@ export {
   type RemoteConnectionsAdapter,
 };
 
+export {
+  registerFleetSkill,
+  FLEET_SKILL_PATH,
+  type FleetSkillAdapter,
+  type FleetSkillCaller,
+  type RegisterFleetSkillOptions,
+};
+
 export interface RegisterGuiCustomizationRoutesOptions
   extends Omit<RegisterProjectsSkillOptions, 'remoteHostGateway' | 'sessionLifecycle'>,
     Pick<RegisterRemoteConnectionsSkillOptions, 'adapter'> {
@@ -105,12 +122,13 @@ export interface RegisterGuiCustomizationRoutesOptions
   readonly sourceDir?: string;
   readonly remoteHostGateway?: RegisterProjectsSkillOptions['remoteHostGateway'];
   readonly sessionLifecycle?: RegisterProjectsSkillOptions['sessionLifecycle'];
+  readonly fleet?: FleetSkillAdapter | null;
 }
 
 /**
- * Convenience composition helper for `server.ts`: registers both
- * `/api/yuri/session-skills/projects` and `/api/yuri/session-skills/remote-connections`
- * and returns a configured `CustomizationSkillInstaller`.
+ * Convenience composition helper for `server.ts`: registers
+ * `/api/yuri/session-skills/projects`, `/api/yuri/session-skills/remote-connections`,
+ * and `/api/yuri/session-skills/fleet`, returning a configured `CustomizationSkillInstaller`.
  */
 export function registerGuiCustomizationRoutes(
   router: GatewayRouter,
@@ -119,6 +137,16 @@ export function registerGuiCustomizationRoutes(
   registerProjectsSkill(router, options);
   registerRemoteConnectionsSkill(router, {
     adapter: options.adapter,
+    createClient: options.createClient,
+    hostOrigin: options.hostOrigin,
+    hasAssistant: options.hasAssistant,
+    getAuthHeaders: options.getAuthHeaders,
+    verifyCallerAuth: options.verifyCallerAuth,
+    getClientIp: options.getClientIp,
+    isEnabled: options.isEnabled,
+  });
+  registerFleetSkill(router, {
+    fleet: options.fleet ?? null,
     createClient: options.createClient,
     hostOrigin: options.hostOrigin,
     hasAssistant: options.hasAssistant,

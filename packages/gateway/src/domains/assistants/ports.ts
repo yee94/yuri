@@ -1,6 +1,7 @@
 import { Context } from 'effect';
 import type { ExecutionTarget } from '../../core/types.ts';
 import type { CustomizationSkill } from '../gui-customization/session-skill.ts';
+import type { FleetSkillAdapter } from '../gui-customization/fleet.ts';
 import type { ScriptRunOutcome, ScriptRunner } from '../scripts/contract.ts';
 import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
 import type { CreateChatCompletionFn } from './harness-types.ts';
@@ -137,6 +138,10 @@ export interface AssistantsPortsData {
   ) => Promise<{ readonly project: { readonly id: string; readonly path: string; readonly label?: string }; readonly created: boolean }>;
   /** Remote host gateway bridge for `list_remote_hosts` / `register_remote_project`. */
   readonly remoteHostGateway?: Record<string, unknown>;
+  /** Fleet discovery, direct host execution, and remote subagent/A2A delegation port. */
+  readonly fleet?: FleetSkillAdapter & {
+    readonly formatFleetContext?: () => Promise<string> | string;
+  };
   /** Remote execution lease acquirer for target-scoped OpenCode tools and worker assignment. */
   readonly acquireExecution?: (target: unknown, options?: { readonly signal?: AbortSignal }) => Promise<unknown>;
   /** Host-owned session archive operation (`archive_session`). */

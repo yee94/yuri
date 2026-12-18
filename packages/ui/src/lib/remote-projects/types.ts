@@ -3,6 +3,33 @@ import type { ProjectEntry } from '@/lib/api/types';
 export type HostConnectionState = 'idle' | 'connecting' | 'connected' | 'degraded' | 'offline' | 'unauthorized' | 'incompatible';
 export type HostPreparationPhase = 'connecting' | 'checking' | 'installing' | 'updating' | 'starting';
 
+export type RemoteHostAgentAccess = 'off' | 'read-only' | 'delegate' | 'full';
+
+export interface RemoteHostMachine {
+  os: string;
+  osVersion?: string;
+  arch: string;
+  hostname?: string;
+  kind?: string;
+  cpuCores?: number;
+  memoryGB?: number;
+  gpus?: Array<{ name: string; memoryGB?: number }>;
+  tools?: string[];
+  selfTags?: string[];
+  selfDescription?: string;
+  probedAt?: number;
+}
+
+export interface RemoteHostAnnotations {
+  alias?: string;
+  tags: string[];
+  description: string;
+  agentAccess: RemoteHostAgentAccess;
+  defaultWorkdir?: string;
+  defaultModel?: string;
+  updatedAt?: number;
+}
+
 export interface RemoteHost {
   id: string;
   instanceId?: string;
@@ -20,6 +47,9 @@ export interface RemoteHost {
   lastError?: { code: string; message: string };
   version?: string;
   capabilities?: { remoteProjects: boolean };
+  /** Optional fleet profile; absent for hosts or hubs that predate fleet metadata. */
+  machine?: RemoteHostMachine;
+  annotations?: RemoteHostAnnotations;
 }
 
 export interface RemoteProject extends ProjectEntry {
@@ -47,6 +77,52 @@ const text = (value: unknown): string => {
   return value;
 };
 const timestamp = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+const stringList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.length > 0).slice(0, 64) : [];
+const ACCESS_LEVELS: readonly unknown[] = ['off', 'read-only', 'delegate', 'full'];
+
+/** Lenient optional parsers: malformed fleet metadata is dropped instead of failing the whole host. */
+const parseMachine = (input: unknown): RemoteHostMachine | undefined => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const value = input as Record<string, unknown>;
+  if (typeof value.os !== 'string' || !value.os) return undefined;
+  const machine: RemoteHostMachine = { os: value.os, arch: typeof value.arch === 'string' ? value.arch : '' };
+  if (typeof value.osVersion === 'string') machine.osVersion = value.osVersion;
+  if (typeof value.hostname === 'string') machine.hostname = value.hostname;
+  if (typeof value.kind === 'string') machine.kind = value.kind;
+  if (typeof value.cpuCores === 'number' && Number.isFinite(value.cpuCores)) machine.cpuCores = value.cpuCores;
+  if (typeof value.memoryGB === 'number' && Number.isFinite(value.memoryGB)) machine.memoryGB = value.memoryGB;
+  if (Array.isArray(value.gpus)) {
+    machine.gpus = value.gpus.flatMap((gpu): Array<{ name: string; memoryGB?: number }> => {
+      if (!gpu || typeof gpu !== 'object') return [];
+      const entry = gpu as Record<string, unknown>;
+      if (typeof entry.name !== 'string' || !entry.name) return [];
+      return [typeof entry.memoryGB === 'number' && Number.isFinite(entry.memoryGB) ? { name: entry.name, memoryGB: entry.memoryGB } : { name: entry.name }];
+    });
+  }
+  const tools = stringList(value.tools);
+  if (tools.length) machine.tools = tools;
+  const selfTags = stringList(value.selfTags);
+  if (selfTags.length) machine.selfTags = selfTags;
+  if (typeof value.selfDescription === 'string') machine.selfDescription = value.selfDescription;
+  if (timestamp(value.probedAt) !== undefined) machine.probedAt = timestamp(value.probedAt);
+  return machine;
+};
+const parseAnnotations = (input: unknown): RemoteHostAnnotations | undefined => {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const value = input as Record<string, unknown>;
+  if (!ACCESS_LEVELS.includes(value.agentAccess)) return undefined;
+  const annotations: RemoteHostAnnotations = {
+    tags: stringList(value.tags),
+    description: typeof value.description === 'string' ? value.description : '',
+    agentAccess: value.agentAccess as RemoteHostAgentAccess,
+  };
+  if (typeof value.alias === 'string' && value.alias) annotations.alias = value.alias;
+  if (typeof value.defaultWorkdir === 'string' && value.defaultWorkdir) annotations.defaultWorkdir = value.defaultWorkdir;
+  if (typeof value.defaultModel === 'string' && value.defaultModel.trim()) annotations.defaultModel = value.defaultModel.trim();
+  if (timestamp(value.updatedAt) !== undefined) annotations.updatedAt = timestamp(value.updatedAt);
+  return annotations;
+};
 const STATES: readonly unknown[] = ['idle', 'connecting', 'connected', 'degraded', 'offline', 'unauthorized', 'incompatible'];
 
 /** Construct safe DTOs instead of retaining unknown credential-bearing response fields. */
@@ -74,6 +150,10 @@ export const parseRemoteHost = (input: unknown): RemoteHost => {
     host.lastError = { code: text(error.code), message: text(error.message) };
   }
   if (value.capabilities) host.capabilities = { remoteProjects: record(value.capabilities).remoteProjects === true };
+  const machine = parseMachine(value.machine);
+  if (machine) host.machine = machine;
+  const annotations = parseAnnotations(value.annotations);
+  if (annotations) host.annotations = annotations;
   return host;
 };
 

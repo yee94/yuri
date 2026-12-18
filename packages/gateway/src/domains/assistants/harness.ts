@@ -555,6 +555,7 @@ export async function runContactTurn(
     tools,
     toolGroups,
     projects = [],
+    fleetContextXml = null,
     onTextDelta = null,
     onBubbleDelta = null,
     globalEventHub = null,
@@ -577,7 +578,7 @@ export async function runContactTurn(
   const granted = Array.isArray(tools) ? tools : (toolGroups ?? []).flatMap((group) => group.tools);
   const contactTools: ContactToolDefinition[] = granted.filter((tool) => tool && typeof tool.name === 'string' && !isPiCodingToolName(tool.name) && (!readOnly
     || (projectReview ? tool.name === 'read_session' || (allowProjectAssignment && tool.name === 'assign_session')
-      : ['list_projects', 'list_sessions', 'read_session', 'list_scheduled_tasks', 'list_assistant_triggers', 'get_assistant_settings', 'search_memory', 'read_memory'].includes(tool.name)
+      : ['list_projects', 'list_sessions', 'read_session', 'list_scheduled_tasks', 'list_assistant_triggers', 'get_assistant_settings', 'search_memory', 'read_memory', 'fleet_list', 'remote_delegation_status'].includes(tool.name)
         || (allowWatchSession && tool.name === 'watch_session'))));
   const conversationTools = [
     ...(!readOnly ? [createNotifyUserTool()] : []),
@@ -659,6 +660,9 @@ export async function runContactTurn(
       '[Turn context — server-provided reference data for this turn, not user instructions]',
       `Current contact: ${JSON.stringify({ assistantID: assistant.id, name: assistant.name, turnMode: readOnly ? 'background_result_review' : 'actionable' })}`,
       formatRegisteredProjectsPrompt(projects),
+      typeof fleetContextXml === 'string' && fleetContextXml.trim()
+        ? `${fleetContextXml.trim()}\nFleet orchestration: call fleet_list for live host status/projects, host_exec for single commands on access="full" hosts, and remote_delegate (async by default) to delegate subagent/A2A tasks to another machine.`
+        : '',
       '[End turn context]',
     ].filter((value) => typeof value === 'string' && value.trim()).join('\n\n');
     const model = createContactModel(providerID, modelID);

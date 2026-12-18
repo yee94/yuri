@@ -7,6 +7,8 @@ import { effectiveLocale, t } from './i18n';
 import { createActive, createStore } from './kit';
 import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { app, loadConnections } from './state';
+import type { FleetHostNode } from './desktop-host-profile-core';
+import { DesktopHostProfileChips } from './desktop-host-profile-modal';
 import {
   DESKTOP_BTN_TRANSITION,
   DesktopSpinner,
@@ -61,6 +63,8 @@ export type DesktopSshPanelProps = {
   compact?: boolean;
   onConnected?: (payload: { connectionId: string; openInNewWindow?: boolean }) => void;
   onSyncConfig?: (payload: { connectionId: string; label: string; sshHostId: string }) => void;
+  fleetByHostId?: Record<string, FleetHostNode>;
+  onConfigureAgentProfile?: (hostId: string, label: string) => void;
 };
 
 type FormDraftState = {
@@ -1105,6 +1109,17 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               const passwordOpen = () => state.passwordHostId() === host().id;
               const logsOpen = () => state.logsHostId() === host().id;
               const subtitle = () => compactSshMetadata(host(), connected() ? remoteVersionTag() : '');
+              const fleetNode = () => props.fleetByHostId?.[host().id];
+              const profileItems = (): NativeActionMenuItem[] =>
+                fleetNode() && props.onConfigureAgentProfile
+                  ? [
+                      {
+                        id: 'agent-profile',
+                        label: t('settings.remoteInstances.agentProfile.action'),
+                        icon: 'equalizer-2',
+                      },
+                    ]
+                  : [];
 
               const overflowItems = (): NativeActionMenuItem[] =>
                 connected()
@@ -1131,6 +1146,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                         label: t('settings.remoteInstances.page.actions.logs'),
                         icon: 'terminal-window',
                       },
+                      ...profileItems(),
                       {
                         id: 'disconnect',
                         label: t('settings.remoteInstances.sidebar.actions.disconnect'),
@@ -1170,6 +1186,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                         label: t('settings.remoteInstances.page.actions.logs'),
                         icon: 'terminal-window',
                       },
+                      ...profileItems(),
                       {
                         id: 'remove',
                         label: t('desktopHostSwitcher.actions.delete'),
@@ -1196,6 +1213,8 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                 } else if (action === 'logs') {
                   if (logsOpen()) setState({ logsHostId: null, logsLines: [] });
                   else void refreshLogs(h.id);
+                } else if (action === 'agent-profile') {
+                  props.onConfigureAgentProfile?.(h.id, h.label || h.host);
                 } else if (action === 'disconnect') {
                   void handleDisconnect(h);
                 } else if (action === 'remove') {
@@ -1314,6 +1333,11 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
                       >
                         {subtitle()}
                       </Text>
+
+                      <DesktopHostProfileChips
+                        testID={`desktop-ssh-agent-chips-${host().id}`}
+                        node={fleetNode}
+                      />
 
                       <If when={phase() === 'error' && Boolean(status()?.error)}>
                         <Text

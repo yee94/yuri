@@ -151,6 +151,18 @@
 
 - `list()` → `{ hosts: [{ name, source?, target }], failed, complete }`，不含任何凭据
 
+### yuri.fleet
+
+`host` 可用机器 ID、别名、准确名称或本机 `self`。Fleet 按主机授权执行，不能用 `target` 代替 `host`。禁用的机器不可见。脚本无法自行指定调用者。
+
+- `list()` 返回可见机器清单。`list({ host })` 按需读取单机详情 `{ host, models, defaultModel? }`，`models` 是 `provider/model` 字符串数组。目录读取失败会抛错。
+- `exec({ host, command, cwd?, timeoutMs?, maxOutputBytes? })` 仅限 `full` 权限。检查 `ok`、`exitCode`、`timedOut` 和 `truncated` 再使用 `stdout`、`stderr`。超时范围 1,000–120,000 毫秒，每路输出限制 1,024–262,144 字节。
+- `delegate({ host, task, mode?, directory?, title?, model?, assistantId?, wait?, delegationId?, launchKey? })` 要求 `delegate` 或 `full` 权限。默认 `mode: 'coding-agent'`、`wait: 'sync'`，返回委派记录。检查 `status`，完成时读 `report.reply`。传 `delegationId` 续派，重试同一次发起可复用 `launchKey`。
+- 编码委派的 `model` 接受 `provider/model` 或 `{ providerID, modelID, variant? }`。服务依次使用显式模型、目标主机默认模型、父会话或助理的模型。定时任务和用户临时脚本没有父模型，可以省略 `model` 使用目标主机的默认模型。三者都缺失时服务抛 `delegation_model_required`，此时用 `list({ host })` 查可用模型并显式指定。`mode: 'assistant'` 使用远端助理自己的配置，省略 `model`。
+- `wait: 'async'` 立即返回，用记录的 `id` 作为 `delegationId`。`status({ delegationId })` 返回 `{ delegation }`，`status({ limit? }?)` 返回 `{ delegations }`。`cancel(delegationId)` 返回 `{ delegation }`。脚本不会因异步委派结束而自动再次运行。
+
+同一项目的同一定时任务可跨次查询、续派或取消自己的委派。不同项目、任务、助理触发器各自隔离。用户临时脚本仅本次运行可访问。带 `delegatedFrom` 的子会话不能通过脚本调用 Fleet，也不能创建、修改、恢复或启动脚本任务，或创建、修改触发器，违反时抛 `delegation_recursion_denied`。Fleet 调用参数和成功结果在调用轨迹里隐藏，仍须避免将敏感信息写入源码、日志、状态和运行结果。
+
 ### yuri.git
 
 - `status({ project | directory, target? })` → 含 `isGitRepository`、`current`、`tracking`、`ahead`、`behind`、`files`、`isClean`
@@ -180,5 +192,5 @@
 ## 不提供的能力
 
 - 主动唤醒用 `yuri.assistants.send`。订阅任务结果的助理也能处理 `return` 的业务结果。见[助理自动化](automation.md)。
-- 没有文件、命令、网络访问。需要改代码或读写文件时用 `yuri.sessions.create` 交给会话。
+- 沙箱没有直接文件、进程或网络访问。用 `yuri.sessions.create` 交给会话，或在获得 `full` 授权的主机上通过 `yuri.fleet.exec` 执行命令。
 - SSH 配置、Relay 配对、配置同步不在脚本里开放，因为它们涉及凭据。

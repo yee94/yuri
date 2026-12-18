@@ -13,6 +13,7 @@ import {
 } from './skill-caller.ts';
 
 export const CUSTOMIZATION_SKILL_KEY = 'yuri.customization';
+export const FLEET_SKILL_KEY = 'yuri.fleet';
 export const YURI_SKILL_ID = 'yuri';
 export const YURI_GUI_SKILL_ID = 'change-yuri';
 export const SCHEDULED_TASK_SKILL_REFERENCE = 'references/scheduled-tasks.md';
@@ -22,6 +23,7 @@ const LEGACY_MANAGED_SKILL_IDS = ['yuri-customization', 'yuri-gui-customization'
 const SCRIPTS: Record<string, string> = {
   'remote-connections.mjs': 'remote-connections-client.mjs',
   'projects.mjs': 'projects-client.mjs',
+  'fleet.mjs': 'fleet-client.mjs',
   'session-skill-command.mjs': 'session-skill-command.mjs',
 };
 
@@ -30,6 +32,7 @@ const OPERATIONS_SKILL_DOCUMENTS = [
   'references/projects.md',
   'references/history-import.md',
   'references/remote-connections.md',
+  'references/fleet.md',
   'references/deep-links.md',
   SCHEDULED_TASK_SKILL_REFERENCE,
   'references/automation.md',
@@ -81,6 +84,7 @@ export interface CustomizationSkill {
   readonly file?: string | null;
   readonly projectsCommand?: string | null;
   readonly remoteCommand?: string | null;
+  readonly fleetCommand?: string | null;
 }
 
 export interface SkillBinding {
@@ -107,11 +111,14 @@ export interface ResolveAssistantSkillOptions {
   readonly authHeaders?: Record<string, string> | null;
   readonly hasRemoteConnections?: boolean;
   readonly hasProjects?: boolean;
+  readonly hasFleet?: boolean;
 }
 
 export interface CustomizationResolveOptions {
   readonly remoteBinding?: SkillBinding | null;
   readonly projectBinding?: SkillBinding | null;
+  readonly fleetBinding?: SkillBinding | null;
+  readonly fleetContextXml?: string | null;
 }
 
 function resolveAssetPath(
@@ -316,8 +323,8 @@ export function createCustomizationSkillInstaller({
 }: CustomizationInstallerOptions): CustomizationSkillInstaller {
   const resources = new Map<string, Promise<string>>();
 
-  const prepare = (withRemote: boolean, withProjects: boolean): Promise<string> => {
-    const key = `${withRemote}:${withProjects}`;
+  const prepare = (withRemote: boolean, withProjects: boolean, withFleet: boolean): Promise<string> => {
+    const key = `${withRemote}:${withProjects}:${withFleet}`;
     if (!resources.has(key)) {
       resources.set(
         key,
@@ -326,7 +333,8 @@ export function createCustomizationSkillInstaller({
             (name) =>
               (name !== 'remote-connections.mjs' || withRemote)
               && (name !== 'projects.mjs' || withProjects)
-              && (name !== 'session-skill-command.mjs' || withRemote || withProjects),
+              && (name !== 'fleet.mjs' || withFleet)
+              && (name !== 'session-skill-command.mjs' || withRemote || withProjects || withFleet),
           );
           const contents = await Promise.all(
             stagedFiles.map((name) => readFile(resolveAssetPath(name, sourceDir), 'utf8')),
@@ -367,9 +375,9 @@ export function createCustomizationSkillInstaller({
   /** Stage the resource set and format the bound helper commands for one caller (`{sessionID}` or `{assistantID}`). */
   const resolve: CustomizationSkillInstaller['resolve'] = async (
     caller,
-    { remoteBinding = null, projectBinding = null } = {},
+    { remoteBinding = null, projectBinding = null, fleetBinding = null } = {},
   ) => {
-    const file = await prepare(Boolean(remoteBinding), Boolean(projectBinding));
+    const file = await prepare(Boolean(remoteBinding), Boolean(projectBinding), Boolean(fleetBinding));
     const encode = (binding: SkillBinding) => Buffer.from(JSON.stringify({ ...binding, ...caller })).toString('base64url');
     return {
       file,
@@ -378,6 +386,9 @@ export function createCustomizationSkillInstaller({
         : null,
       remoteCommand: remoteBinding
         ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'remote-connections.mjs'), encode(remoteBinding), 'describe')
+        : null,
+      fleetCommand: fleetBinding
+        ? formatSessionSkillCommand(executable, path.join(path.dirname(file), 'fleet.mjs'), encode(fleetBinding), 'describe')
         : null,
     };
   };
@@ -404,7 +415,8 @@ export function createCustomizationSkillInstaller({
     }
     const projectBinding = binding && options.hasProjects !== false ? binding : null;
     const remoteBinding = binding && options.hasRemoteConnections === true ? binding : null;
-    return resolve({ assistantID }, { projectBinding, remoteBinding });
+    const fleetBinding = binding && options.hasFleet === true ? binding : null;
+    return resolve({ assistantID }, { projectBinding, remoteBinding, fleetBinding });
   };
 
   const injectSessionInstructions: CustomizationSkillInstaller['injectSessionInstructions'] = async (
@@ -413,7 +425,7 @@ export function createCustomizationSkillInstaller({
     options = {},
   ) => {
     const skill = await resolve({ sessionID }, options);
-    const { projectsCommand, remoteCommand } = skill;
+    const { projectsCommand, remoteCommand, fleetCommand } = skill;
     const projects = projectsCommand
       ? `\nBound project helper: ${projectsCommand}\n`
       : ' No bound project helper is provided.';
@@ -432,6 +444,20 @@ export function createCustomizationSkillInstaller({
       key: CUSTOMIZATION_SKILL_KEY,
       value: `Load the Yuri skill with skill({"id":"${YURI_SKILL_ID}"}) before using these session-bound helpers.${moveHint}${projects}${remote}`,
     });
+    if (fleetCommand) {
+      const fleetLines = [
+        options.fleetContextXml?.trim() || '',
+        'Coding agents inherit the parent model unless the host has a default-model override. On model mismatch, choose an explicit target from details.suggestions and re-delegate with a fresh launchKey. Surface waiting_input to the user.',
+        'Multi-machine orchestration rules: (1) Call fleet-list before acting if you need live online status or remote project paths; (2) Use host-exec for single commands on access="full" hosts; (3) Use delegate (async by default) to drive another machine as a remote subagent/A2A worker—you will be woken with its report on completion.',
+        `For fleet & remote delegation details, load skill({"id":"${YURI_SKILL_ID}"}) and read references/fleet.md.`,
+        `Bound fleet helper: ${fleetCommand}`,
+      ].filter(Boolean).join('\n');
+      await put({
+        sessionID,
+        key: FLEET_SKILL_KEY,
+        value: fleetLines,
+      });
+    }
     return skill;
   };
 

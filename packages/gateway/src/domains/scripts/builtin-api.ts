@@ -66,6 +66,13 @@ export const builtinScriptApi = [
     ['pick(candidates, { target? }?)', 'Select the first available model from exact "provider/model" candidates.', true],
   ]),
   ...builtin('hosts', [['list()', 'List authorized machines.']]),
+  ...builtin('fleet', [
+    ['list({ host? }?)', 'List accessible Fleet machines. Specify host to discover its models.', true],
+    ['exec({ host, command, cwd?, timeoutMs?, maxOutputBytes? })', 'Run a command on a full-access machine.', true],
+    ['delegate({ host, task, mode?, directory?, title?, model?, assistantId?, wait?, delegationId?, launchKey? })', 'Defaults to sync. Coding-agent uses explicit model, host default, then parent model. Assistant mode uses its own model.', true],
+    ['status({ delegationId?, limit? }?)', 'Read one or list recent delegations owned by this script caller.'],
+    ['cancel(delegationId)', 'Cancel a delegation owned by this script caller.', true],
+  ]),
   ...builtin('git', [
     ['status({ project | directory, target? })', 'Read repository status.', true],
     ['diff({ project | directory, path, staged?, context?, target? })', 'Read file diff.', true],
