@@ -1122,6 +1122,12 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor('Desktop reply received');
       expect(app.accessibility('id:user-attachments-bubble >> id:message-reference-image').name).toBe('shot.png');
       expect(app.texts().some(value => value.includes('a'.repeat(64)))).toBe(false);
+      await app.hover('id:user-attachments-bubble >> id:message-reference-image');
+      await app.waitFor('id:message-reference-copy-path');
+      expect(app.texts()).toContain('/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png');
+      await app.press('id:message-reference-copy-path');
+      expect(app.clipboard()).toBe('/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png');
+      await app.hover(input);
       // Pasting the copied raw wire citation back into the composer restores the short image chip + attachment strip.
       await app.paste(input, { text: '[/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png] 再次粘贴测试' });
       await app.waitFor('id:desktop-composer-attachments');
