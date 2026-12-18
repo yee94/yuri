@@ -50,9 +50,10 @@ export async function readBotCreationDefaults(send: (path: string) => Promise<un
     send('/api/yuri/assistants/snapshot'),
   ]);
   const settings = { ...record(settingsVal) }, configEnv = record(configVal), entries = unwrap(configVal), catalog = record(catalogVal), snapshot = record(snapshotVal);
+  const catalogBad = catalog.ok === false || catalog.failed === true || (catalog.partial === true && !list(catalog.providers).some(p => Object.keys(record(p.models)).length > 0));
   if (!settingsVal || typeof settingsVal !== 'object' || Array.isArray(settingsVal) || settings.schemaVersion !== 1 || settings.ok === false || settings.success === false || settings.failed === true
     || bad(configEnv) || !Array.isArray(entries)
-    || catalog.schemaVersion !== 1 || !Array.isArray(catalog.providers) || bad(catalog)
+    || catalog.schemaVersion !== 1 || !Array.isArray(catalog.providers) || catalogBad
     || !Array.isArray(snapshot.assistants) || bad(snapshot) || snapshot.assistants.some(item => !text(record(item).id))) {
     throw new Error('Invalid assistant defaults');
   }

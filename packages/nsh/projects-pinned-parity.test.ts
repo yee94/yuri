@@ -57,19 +57,30 @@ describe('pinned session subtitle and order parity with PC', () => {
     })).toBeNull();
   });
 
-  it('interleaves local and remote pinned sessions under shared __pinned__ manual order', () => {
+  it('interleaves local and remote pinned sessions under shared __pinned__ manual order and activity fallback', () => {
     const merged = mergePinnedHomeEntries(
       [
-        { item: 'local-1', id: 'l1', created: 100, activity: 100 },
-        { item: 'local-2', id: 'l2', created: 300, activity: 300 },
+        { item: 'local-1', id: 'l1', created: 100, activity: 500 },
+        { item: 'local-2', id: 'l2', created: 300, activity: 150 },
       ],
       [
-        { item: 'remote-1', key: 'r1', created: 200, activity: 200 },
+        { item: 'remote-1', key: 'r1', created: 200, activity: 400 },
         { item: 'remote-2', key: 'r2', created: 50, activity: 50 },
       ],
       ['r1', 'l1', 'r2'],
     );
     expect(merged.map(entry => entry.orderId)).toEqual(['r1', 'l1', 'r2', 'l2']);
+
+    const byActivity = mergePinnedHomeEntries(
+      [
+        { item: 'local-1', id: 'l1', created: 100, activity: 500 },
+        { item: 'local-2', id: 'l2', created: 300, activity: 150 },
+      ],
+      [
+        { item: 'remote-1', key: 'r1', created: 200, activity: 400 },
+      ],
+    );
+    expect(byActivity.map(entry => entry.orderId)).toEqual(['l1', 'r1', 'l2']);
   });
 
   it('exposes primary and linked checkout info on remote catalog without extra requests', async () => {

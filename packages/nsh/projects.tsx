@@ -40,7 +40,7 @@ import { buildProjectMenuItems, buildSessionMenuItems, type MobileMenuItem } fro
 import { createWorktreeForm, requestWorktree } from './projects-worktree-form';
 import { createSessionOwnershipIndex } from '../ui/src/components/session/sidebar/sessionOwnership';
 import { isVisibleGlobalSession } from '../ui/src/lib/session-retention-policy';
-import { orderTaskSessions, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
+import { orderPinnedSessions, orderScopedSessions, orderTaskSessions, PINNED_SESSION_ORDER_SCOPE, TASK_SESSION_ORDER_SCOPE } from './session-order';
 import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { formatSessionCheckoutWorktree, formatWorktreeFooterLabel, indexSessionCheckouts, readSessionWorktreeMetadata, type SessionCheckout } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { createSettingsArchiveRestore } from './settings-protocol';
@@ -148,14 +148,9 @@ function orderSnapshot(payload: unknown): OrderSnapshot {
   return v as OrderSnapshot;
 }
 export function orderedProjectSessions(rows: ProjectSession[], scope: string, snapshot: OrderSnapshot | null, pinned: string[], taskActivity: (row: ProjectSession) => number = projectSessionActivity): ProjectSession[] {
-  const saved = snapshot?.sessionOrderByScope[scope], baseAct = snapshot?.sessionOrderActivityByScope[scope], act = (r: ProjectSession) => projectSessionActivity(r), pinSet = new Set(pinned);
   if (scope === TASK_SESSION_ORDER_SCOPE) return orderTaskSessions(rows, snapshot, taskActivity);
-  const natural = [...rows].sort((a, b) => scope === PINNED_SESSION_ORDER_SCOPE ? (b.created ?? 0) - (a.created ?? 0) : Number(pinSet.has(b.id)) - Number(pinSet.has(a.id)) || act(b) - act(a));
-  if (!saved?.length) return natural;
-  const ranks = new Map(saved.map((id, i) => [id, i])), base = [...natural].sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
-  if (scope === PINNED_SESSION_ORDER_SCOPE || !baseAct) return base;
-  const bumped = (r: ProjectSession) => baseAct[r.id] === undefined ? !ranks.has(r.id) : act(r) > baseAct[r.id]!;
-  return [...base.filter(bumped).sort((a, b) => act(b) - act(a)), ...base.filter(r => !bumped(r))];
+  if (scope === PINNED_SESSION_ORDER_SCOPE) return orderPinnedSessions(rows, snapshot, projectSessionActivity);
+  return orderScopedSessions(rows, scope, snapshot, projectSessionActivity, pinned.length > 0 ? { pinnedIds: new Set(pinned) } : undefined);
 }
 const visibleSession = (value: unknown) => {
   const r = record(value);
@@ -376,8 +371,8 @@ export function createProjectsController(active: () => boolean = () => true, tra
         if (from < 0 || to < 0 || from === to) return null;
         ids.splice(from, 1); ids.splice(to, 0, activeID);
         const seen = new Set(ids), hidden: string[] = [];
-        for (const id of snap?.sessionOrderByScope[scopeKey] ?? []) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
         for (const id of rowIds) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
+        for (const id of snap?.sessionOrderByScope[scopeKey] ?? []) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
         const activity = Object.fromEntries(rows.map((r, i) => [rowIds[i]!, scopeKey === TASK_SESSION_ORDER_SCOPE
           ? Math.max(projectSessionActivity(r), taskStartedAt(r) ?? 0) : r.activity ?? sessionActivityAt(r)]));
         return { order: [...ids, ...hidden], activity };
@@ -1269,7 +1264,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const remote = ((props.visible ?? props.active) ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: i.running, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
     if (!remote.length) return local;
     const order = new Map(controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]?.map((id, i) => [id, i]));
-    const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
+    const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.activity - a.activity || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
     if (filter !== 'active') return combined;
     const pinnedPart = combined.filter(i => i.pinned), activePart = combined.filter(i => !i.pinned);
     const rankedActive = orderTaskSessions(activePart.map(i => ({ ...i, updated: i.activity })), controller.order(), i => i.local ? controller.taskActivity(i.local) : i.activity);

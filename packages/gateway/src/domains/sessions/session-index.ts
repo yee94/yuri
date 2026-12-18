@@ -614,6 +614,34 @@ export const createSessionIndex = ({
     }
   };
 
+  const isPinned = (sessionID: string): boolean => Boolean(
+    db.prepare('SELECT 1 FROM session_pin WHERE runtime_key = ? AND session_id = ?').get(runtimeKey(), sessionID),
+  );
+
+  /** Restores pinned sessions absent from session_summary (e.g. outside the newest-20 window or after rebuild). */
+  const hydrateMissingPins = async (key: string): Promise<boolean> => {
+    const missing = db.prepare(
+      `SELECT p.session_id FROM session_pin p
+       WHERE p.runtime_key = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM session_summary s
+           WHERE s.runtime_key = p.runtime_key AND s.session_id = p.session_id
+         )
+       ORDER BY p.pinned_at DESC, p.session_id DESC`,
+    ).all<{ session_id: string }>(key);
+    if (missing.length === 0) return false;
+    let hydrated = false;
+    for (const { session_id: sessionID } of missing) {
+      if (stopped || key !== runtimeKey()) break;
+      try {
+        if (await adopt(sessionID)) hydrated = true;
+      } catch {
+        // Missing or temporarily unreachable pinned sessions must not fail startup backfill.
+      }
+    }
+    return hydrated;
+  };
+
   /** One bounded 30-day pass; each page and its cursor commit together so failures resume. */
   const backfill = async () => {
     const key = runtimeKey();
@@ -671,7 +699,8 @@ export const createSessionIndex = ({
         seenCursors.add(page.next);
         cursor = page.next;
       }
-      if (changedAny && !stopped) {
+      const hydratedPins = await hydrateMissingPins(key);
+      if ((changedAny || hydratedPins) && !stopped) {
         publishChange(true);
         flushTip();
       }
@@ -717,6 +746,7 @@ export const createSessionIndex = ({
         });
       }
     }
+    if (await hydrateMissingPins(key) && !stopped) publishChange(true);
     if (!stopped) flushTip();
   };
 
@@ -752,23 +782,30 @@ export const createSessionIndex = ({
 
   const adopting = new Map<string, Promise<boolean>>();
   /** Brings a session the index does not hold back in (outside the newest-20 window, or resumed from history). */
-  const adopt = (sessionID: string, activityAt = now()): Promise<boolean> => {
+  const adopt = (sessionID: string, activityAt?: number): Promise<boolean> => {
     const running = adopting.get(sessionID);
     if (running) return running;
     const work = (async () => {
-      if (findRow(sessionID)) return touchUserActivity(sessionID, activityAt);
+      const explicitActivity = typeof activityAt === 'number' && Number.isFinite(activityAt) && activityAt > 0
+        ? Math.trunc(activityAt)
+        : undefined;
+      if (findRow(sessionID)) return explicitActivity !== undefined ? touchUserActivity(sessionID, explicitActivity) : false;
       const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
       const response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
       if (response.status === 404) throw Object.assign(new Error('session_not_found'), { status: 404 });
       if (!response.ok) throw new Error(`OpenCode session read failed (${response.status})`);
       const payload = (await response.json()) as Json;
       const session = await projectSession((payload.data ?? payload) as Json);
-      // A row written live meanwhile wins; the user message lifts the retention clock.
+      // A row written live meanwhile wins; only explicit user activity lifts updated/retention clocks.
       let upserted = false;
       if (!findRow(sessionID)) {
-        upserted = upsert({ ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), activityAt) } });
+        upserted = upsert(
+          explicitActivity !== undefined
+            ? { ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), explicitActivity) } }
+            : session,
+        );
       }
-      touchUserActivity(sessionID, activityAt);
+      if (explicitActivity !== undefined) touchUserActivity(sessionID, explicitActivity);
       return upserted || Boolean(findRow(sessionID));
     })().finally(() => adopting.delete(sessionID));
     adopting.set(sessionID, work);
@@ -923,6 +960,7 @@ export const createSessionIndex = ({
     },
     setPinned,
     clearPinned,
+    isPinned,
     setSettled: (sessionID: string, options: { unpin?: boolean } = {}) => writeSettle(sessionID, 'settled', options.unpin),
     clearSettled: (sessionID: string) => writeSettle(sessionID, 'active'),
     touchUserActivity,
@@ -1190,7 +1228,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     if (!sessionID) return json({ error: 'sessionId is required' }, 400);
     let adopted = false;
     try {
-      adopted = await index.adopt(sessionID, timestamp(body.activityAt) || undefined);
+      adopted = await index.adopt(sessionID, timestamp(body.activityAt) || Date.now());
       if (!adopted && !index.findBySessionId(sessionID)) return notFound(sessionID);
     } catch (error) {
       return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
@@ -1199,15 +1237,40 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return noContent();
   }));
   router.get(`${base}/session/:id`, route(async ({ params }) => {
-    const hit = index.findBySessionId(params.id!);
-    if (!hit) return notFound(params.id!);
+    const sessionID = params.id!;
+    let hit = index.findBySessionId(sessionID);
+    if (!hit) {
+      if (index.isPinned(sessionID)) {
+        try {
+          const adopted = await index.adopt(sessionID);
+          if (adopted) index.publishChange();
+        } catch (error) {
+          return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
+        }
+        hit = index.findBySessionId(sessionID);
+        if (!hit) return notFound(sessionID);
+      } else {
+        const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
+        let response: Response;
+        try {
+          response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
+        } catch {
+          return json({ error: 'upstream' }, 502);
+        }
+        if (response.status === 404) return notFound(sessionID);
+        if (!response.ok) return json({ error: 'upstream' }, 502);
+        const payload = (await response.json()) as Json;
+        hit = (payload.data ?? payload) as Json;
+        if (!hit || typeof hit.id !== 'string' || !isVisibleSession(hit)) return notFound(sessionID);
+      }
+    }
     let session: Json;
     try {
       session = await index.projectSession(hit);
     } catch {
       return unavailable();
     }
-    if (session.time?.archived) return notFound(params.id!);
+    if (session.time?.archived) return notFound(sessionID);
     return json({ available: true, session: { ...session, archivedAt: session.time?.archived ?? 0 } });
   }));
 

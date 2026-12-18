@@ -1180,6 +1180,9 @@ public final class SpeechPlaybackBridge {
                         nodeStartBytes[k] = nodeStart;
                     }
                     String originalText = nodes.get(k);
+                    if (!hasSpeakableContent(originalText)) {
+                        continue;
+                    }
                     int consumedChars = 0;
                     boolean nodeCompleted = false;
                     int retryCount = 0;
@@ -1222,7 +1225,7 @@ public final class SpeechPlaybackBridge {
                             return;
                         }
                         String remaining = remainingText(originalText, consumedChars);
-                        if (remaining.isEmpty()) {
+                        if (remaining.isEmpty() || !hasSpeakableContent(remaining)) {
                             nodeCompleted = true;
                             break;
                         }
@@ -1885,6 +1888,16 @@ public final class SpeechPlaybackBridge {
         if (original == null) return "";
         int start = Math.max(0, Math.min(consumedChars, original.length()));
         return original.substring(start).trim();
+    }
+
+    static boolean hasSpeakableContent(String value) {
+        if (value == null || value.isEmpty()) return false;
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            if (Character.isLetterOrDigit(cp)) return true;
+            i += Character.charCount(cp);
+        }
+        return false;
     }
 
     private static int advanceSpokenOffset(String original, int currentOffset, String caption) {

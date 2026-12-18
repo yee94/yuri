@@ -52,6 +52,11 @@ describe('speech media helpers', () => {
     expect(formatMediaTime(65.9)).toBe('1:05');
     expect(formatMediaTime(3661)).toBe('1:01:01');
   });
+
+  test('drops divider lines and punctuation-only paragraphs from semantic media nodes', () => {
+    expect(splitSpeechMediaNodes('第一段。\n\n---\n\n（）\n\n……\n\n第二段。')).toEqual(['第一段。', '第二段。']);
+    expect(splitSpeechMediaNodes('---\n\n===\n\n...')).toEqual([]);
+  });
 });
 
 describe('createSpeechController media mode', () => {
@@ -186,6 +191,36 @@ describe('createSpeechController media mode', () => {
     await x.controller.seek(0.5);
     x.controller.event('speech.state', { owner: 'global-media-test', revision: rev, status: 'playing', position: 0.5, buffered: 4, duration: 4, rate: 1 });
     expect(x.passage()?.start).toBe(0);
+
+    activePlay.resolve();
+    await playPromise;
+  });
+
+  test('strips markdown horizontal rules before dispatching speech.play and preserves subtitle alignment across dividers', async () => {
+    const activePlay = deferred<void>();
+    const x = setup(async (name) => {
+      if (name === 'speech.prepare') return preparedSettings;
+      if (name === 'speech.play') return activePlay.promise;
+      return null;
+    });
+
+    const markdown = '分开说清楚：\n\n---\n\n## 一、委派出去的 Remote Subagent';
+    const playPromise = x.controller.play('msg-divider', markdown);
+    await vi.waitFor(() => expect(x.call).toHaveBeenCalledWith('speech.play', expect.anything()));
+    const playCall = x.call.mock.calls.find(([n]) => n === 'speech.play')![1];
+    expect(playCall.nodes).toEqual(['分开说清楚：', '一、委派出去的 Remote Subagent']);
+    const rev = playCall.revision as number;
+
+    x.controller.event('speech.subtitle', {
+      owner: 'global-media-test',
+      revision: rev,
+      subtitles: [
+        { text: '分开说清楚：', words: [{ word: '分开说清楚', startTime: 0, endTime: 1.5 }] },
+        { text: '一、委派出去的 Remote Subagent', words: [{ word: '一', startTime: 1.5, endTime: 3.5 }] },
+      ],
+    });
+    x.controller.event('speech.state', { owner: 'global-media-test', revision: rev, status: 'playing', position: 2.0, buffered: 3.5, duration: 3.5, rate: 1 });
+    expect(x.passage()).toEqual({ source: markdown, start: 5, end: 25 });
 
     activePlay.resolve();
     await playPromise;

@@ -619,6 +619,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     {
       rowsRef: readonly RemoteSidebarSessionRow[];
       orderSnap: SessionOrderSnapshot | null;
+      pinnedKey: string;
       query: string;
       ordered: RemoteSidebarSessionRow[];
     }
@@ -855,13 +856,21 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     rawRows: readonly RemoteSidebarSessionRow[],
     summaryOrder: SessionOrderSnapshot | null,
     overrideOrder: SessionOrderSnapshot | undefined,
+    pinnedIds: ReadonlySet<string>,
     query: string,
     projectMatches: boolean,
   ): RemoteSidebarSessionRow[] {
     const orderSnap = effectiveRemoteOrder(summaryOrder, overrideOrder);
     const filterKey = projectMatches ? '' : query;
+    const pinnedKey = pinnedIds.size === 0 ? '' : [...pinnedIds].join('\0');
     const hit = orderedRowsCache.get(entry.key);
-    if (hit && hit.rowsRef === rawRows && hit.orderSnap === orderSnap && hit.query === filterKey) {
+    if (
+      hit &&
+      hit.rowsRef === rawRows &&
+      hit.orderSnap === orderSnap &&
+      hit.pinnedKey === pinnedKey &&
+      hit.query === filterKey
+    ) {
       return hit.ordered;
     }
     const unarchived = rawRows.filter(row => !row.archived);
@@ -870,6 +879,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       remoteOrderScopeKey(entry.project),
       orderSnap,
       r => r.activity,
+      pinnedIds.size > 0 ? { pinnedIds } : undefined,
     );
     const filtered = filterKey
       ? ordered.filter(
@@ -879,6 +889,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     orderedRowsCache.set(entry.key, {
       rowsRef: rawRows,
       orderSnap,
+      pinnedKey,
       query: filterKey,
       ordered: filtered,
     });
@@ -942,6 +953,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         hasTitleOverrides ? state.rows.map(r => applyRowTitleOverride(entry, r)) : state.rows,
         state.summary?.order ?? null,
         orderOverrides[entry.key],
+        flags.pinnedSessionIds,
         q,
         projectMatches,
       );

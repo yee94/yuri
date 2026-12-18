@@ -245,7 +245,9 @@ export function createConfigService(deps: ConfigServiceDeps) {
       return target;
     }
     const current = await settings.read();
-    return localProjects(current).find((project) => project.id === current.activeProjectId)?.path ?? null;
+    const activePath = localProjects(current).find((project) => project.id === current.activeProjectId)?.path ?? null;
+    if (!activePath) return null;
+    return (await fsp.stat(activePath).catch(() => null))?.isDirectory() ? activePath : null;
   };
   const roots = async (ctx: RouteContext): Promise<entities.ConfigRoots> => ({ user: userConfigDir, project: await projectDirectory(ctx) });
 
@@ -422,17 +424,28 @@ export function createConfigService(deps: ConfigServiceDeps) {
           models: Object.fromEntries(modelsByProvider.get(typeof provider.id === 'string' ? provider.id : '') ?? []),
         }));
       };
-      let providers = await loadCatalog(query);
+      const hasCatalogModels = (rows: ReadonlyArray<{ models: Record<string, Body> }>) =>
+        rows.some((provider) => Object.keys(provider.models).length > 0);
+      let providers: Array<Body & { models: Record<string, Body> }> = [];
       let partial = false;
-      // Cold directories in OpenCode v2 may return an empty provider list briefly while warming;
+      let scopedError: unknown = null;
+      try {
+        providers = await loadCatalog(query);
+      } catch (error) {
+        if (!directory) throw error;
+        scopedError = error;
+      }
+      // Cold directories in OpenCode v2 may fail briefly or return an empty provider/model list while warming;
       // fall back to the global catalog and flag `partial: true` so clients render models immediately and refresh once warm.
-      if (directory && providers.length === 0) {
+      if (directory && (scopedError !== null || !hasCatalogModels(providers))) {
         const fallback = await loadCatalog('').catch(() => []);
-        if (fallback.length > 0) {
+        if (hasCatalogModels(fallback) || (scopedError === null && providers.length === 0 && fallback.length > 0)) {
           providers = fallback;
           partial = true;
+          scopedError = null;
         }
       }
+      if (scopedError !== null) throw scopedError;
       return json({
         schemaVersion: 1,
         providers,

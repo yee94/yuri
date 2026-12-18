@@ -756,6 +756,49 @@ describe('config', () => {
       providers: [{ id: 'anthropic', name: 'Anthropic', models: { 'claude-sonnet': { id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' } } }],
     });
     expect(seenPaths).not.toContain('/api/provider');
+
+    // Cold directory that returns provider shells with empty models or fails 502 also falls back to global catalog.
+    let mode: 'empty-models' | 'error' = 'empty-models';
+    const fallbackRouter = new GatewayRouter();
+    createConfigService({
+      config: {
+        dataDir,
+        settingsPath: path.join(dataDir, 'settings.json'),
+        runtime: 'test',
+        opencodeWorkspaceDir: runtimeDir,
+      } as never,
+      settings: services.settings,
+      homeDir: home,
+      opencodeConfigDir: path.join(home, '.config', 'opencode'),
+      runtimeRequest: async (reqPath) => {
+        const scoped = reqPath.includes('location%5Bdirectory%5D=');
+        if (scoped && mode === 'error') return new Response('cold', { status: 502 });
+        if (reqPath.startsWith('/api/provider')) {
+          return Response.json({ data: [{ id: 'anthropic', name: 'Anthropic' }] });
+        }
+        if (reqPath.startsWith('/api/model')) {
+          return Response.json({
+            data: scoped && mode === 'empty-models'
+              ? []
+              : [{ id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' }],
+          });
+        }
+        return Response.json({ data: [] });
+      },
+    }).register(fallbackRouter);
+
+    for (const nextMode of ['empty-models', 'error'] as const) {
+      mode = nextMode;
+      const res = await Effect.runPromise(
+        fallbackRouter.handle(new Request(`http://gateway.test/api/config/catalog/providers?directory=${encodeURIComponent(project)}`)),
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        schemaVersion: 1,
+        partial: true,
+        providers: [{ id: 'anthropic', name: 'Anthropic', models: { 'claude-sonnet': { id: 'claude-sonnet', providerID: 'anthropic', name: 'Claude Sonnet' } } }],
+      });
+    }
   });
 
   it('returns per-provider ProviderSources map with origin, files, and safe auth projection', async () => {

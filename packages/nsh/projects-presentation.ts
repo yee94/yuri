@@ -159,6 +159,6 @@ export function mergePinnedHomeEntries<L, R>(
       const diff = (rank.get(a.orderId) ?? fallback) - (rank.get(b.orderId) ?? fallback);
       if (diff !== 0) return diff;
     }
-    return b.created - a.created || b.activity - a.activity;
+    return b.activity - a.activity || b.created - a.created;
   });
 }

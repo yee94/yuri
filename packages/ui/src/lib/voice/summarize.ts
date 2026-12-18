@@ -27,6 +27,10 @@ export function sanitizeForTTS(text: string, preserveParagraphs = false): string
         .replace(/[/／]+/g, ' ')
         // Remove shell-like patterns
         .replace(/^\s*[$#>]\s*/gm, '')
+        // Remove markdown table separator rows and horizontal rule / divider lines
+        .replace(/^[ \t]*\|?(?:[ \t]*:?-{1,}:?[ \t]*\|)+[ \t]*:?-{1,}:?[ \t]*\|?[ \t]*$/gm, '')
+        .replace(/^[ \t]*\|[ \t]*:?-{1,}:?[ \t]*\|[ \t]*$/gm, '')
+        .replace(/^[ \t]*(?:[-=*_\u2014\u2015\u2500\u2501\u2550\u00b7\u2022][ \t]*){3,}$/gm, '')
         // Remove brackets and special chars
         .replace(/[[\]{}()<>|&;]/g, ' ')
         .replace(/\\/g, '')

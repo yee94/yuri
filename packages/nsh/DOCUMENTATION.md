@@ -244,7 +244,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 1. `desktop-sidebar-model.ts`：纯函数模型。`buildUnifiedSidebarRows` 把置顶、任务、本地项目与 Hub 远程项目混排成统一的 `UnifiedSidebarRow[]`，共 6 种 kind：`section-header`、`project-header`、`session-row`、`task-card`、`project-footer`、`empty-state`；`stabilizeUnifiedSidebarRows` 对未变行保持引用稳定。会话行与任务卡带 `dragScope`；`parseUnifiedDragScope` / `resolveUnifiedDragCommit` 把拖拽 key 还原为作用域身份。
    - 拖拽作用域共 5 种：`__projects__`（项目 id）、`__pinned__` / `__tasks__`（`orderId`，远程为 Hub 范围的位置身份）、`project:<id>`（本地裸 sessionId）、`remote-project:<id>`（从 `remote-ses:<projectId>:<dir>\0<sessionId>` 取出裸 `sessionId`）。
-   - 任务视图的键盘重排与拖拽共用 `__tasks__`。本地和远程行的默认排序、保存基线与活动置前都使用同一会话活动时间；仅修改标题等元数据时继续沿用手动顺序。
+   - 任务视图的键盘重排与拖拽共用 `__tasks__`。本地和远程行的默认排序、保存基线与活动置前都使用同一会话活动时间；仅修改标题等元数据时继续沿用手动顺序。置顶区（`__pinned__`）在手动顺序之外按最近活动时间（再按创建时间）降序排列；本地与远程项目列表始终将置顶会话排在未置顶会话之前。可见子集拖排基于当前有效加载序原地替换可见槽位，并将新活跃会话置于陈旧未加载条目之前，避免拖排后低顺位旧会话跳入可见区。
    - 远程任务成员来自目标 Host 的会话索引和置顶集合。Hub 只提供整理信息时，桌面端按 Host 读取索引；已结束并标为 settled 的任务从活跃区移出，项目历史分页仍可在文件树中浏览。部分列表重排只交换可见位置，并保留暂时缺席的会话及其活动基线。
    - `buildMixedProjectOrderSettingsPatch` 优先使用实时 `hubId`，仅在没有实时值时才回落到持久化的 `hubProjectLayout.hubId`，避免陈旧 Hub id 让布局被拒收。
 2. `desktop-sidebar-remote.tsx`：`createDesktopRemoteSidebarController` 持有远程目录快照、可见条数、右键菜单、归档/删除/置顶/未读与布局持久化，并导出纯 helper（`groupRemoteProjectsByHost`、`buildRemoteSessionChatTarget` 等）。

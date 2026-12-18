@@ -303,19 +303,19 @@ export function RemoteProjectCard(props: {
   const scopeKey = () => remoteOrderScopeKey(project());
   const rows = computed(() => {
     if (props.taskRow) return [props.taskRow];
-    const ordered = orderScopedSessions(state().rows, scopeKey(), state().summary?.order, row => row.activity);
-    return pinned().size ? ordered.sort((a, b) => Number(pinned().has(b.id)) - Number(pinned().has(a.id))) : ordered;
+    const pins = pinned();
+    return orderScopedSessions(state().rows, scopeKey(), state().summary?.order, row => row.activity, pins.size > 0 ? { pinnedIds: pins } : undefined);
   });
   type SessionRow = ReturnType<typeof rows>[number];
   const sessionKey = (r: Parameters<RemoteList['open']>[1]) => JSON.stringify([r.directory, r.id]);
   const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return !!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote); };
 
   const byDirectory = computed(() => {
-    const groups = new Map<string, SessionRow[]>(), order = state().summary?.order;
+    const groups = new Map<string, SessionRow[]>(), order = state().summary?.order, pins = pinned();
     for (const r of rows()) (groups.get(r.directory) ?? groups.set(r.directory, []).get(r.directory)!).push(r);
     // Retain older directory-scoped mobile ranks until a project-wide order exists.
     if (!order?.sessionOrderByScope[scopeKey()]) for (const [dir, g] of groups) {
-      if (order?.sessionOrderByScope[dir]) groups.set(dir, orderScopedSessions(g, dir, order, row => row.activity));
+      if (order?.sessionOrderByScope[dir]) groups.set(dir, orderScopedSessions(g, dir, order, row => row.activity, pins.size > 0 ? { pinnedIds: pins } : undefined));
     }
     return groups;
   });

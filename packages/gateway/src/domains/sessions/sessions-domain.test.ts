@@ -8,6 +8,7 @@ import { GatewayConfigLive } from '../../core/config.ts';
 import { CanonicalEventBus, CanonicalEventBusLive } from '../../core/event-bus.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { SqliteManagerLive, openSqliteDb, type SqliteDb } from '../../core/sqlite.ts';
+import { registerSessionIndexRoutes } from './session-index.ts';
 import {
   QUEUE_LIMITS, SessionUpstreamLive, SessionsDomainLive, createContentSearch, createConversations, createMessageQueueService,
   createSessionFolders, createSessionIndex, createSessionMetadata, createSessionTitles, createTranscriptCache, registerSessionRoutes, resolveTranscriptCacheDbPath,
@@ -341,6 +342,93 @@ describe('session index', () => {
     });
     expect(index.findBySessionId('ses_0')?.activityUpdatedAt).toBe(nextMsgAt);
     expect(index.snapshot().directories[0].sessions[0].id).toBe('ses_0');
+    await index.stop();
+  });
+
+  it('hydrates missing pinned sessions during startup backfill and on-demand GET without falsifying timestamps', async () => {
+    const directory = tempDir();
+    const oldCreated = 1_700_000_000_000;
+    const oldUpdated = 1_700_000_500_000;
+    const nowAt = 1_760_000_000_000;
+    const oldPinned: Json = {
+      id: 'ses_old_pin',
+      title: 'Old Pinned',
+      location: { directory },
+      time: { created: oldCreated, updated: oldUpdated },
+    };
+    const onDemandPinned: Json = {
+      id: 'ses_ondemand_pin',
+      title: 'On-Demand Pinned',
+      location: { directory },
+      time: { created: oldCreated - 10_000, updated: oldUpdated - 10_000 },
+    };
+    const onDemandUnpinned: Json = {
+      id: 'ses_ondemand_old',
+      title: 'Unindexed Unpinned',
+      location: { directory },
+      time: { created: oldCreated - 20_000, updated: oldUpdated - 20_000 },
+    };
+    const byId = new Map<string, Json>([
+      [oldPinned.id, oldPinned],
+      [onDemandPinned.id, onDemandPinned],
+      [onDemandUnpinned.id, onDemandUnpinned],
+    ]);
+    let upstreamOutage = false;
+    const upstream = upstreamOf((url) => {
+      if (upstreamOutage) return new Response('down', { status: 503 });
+      if (url.pathname === '/api/session') return Response.json({ data: [], cursor: {} });
+      const id = decodeURIComponent(url.pathname.replace(/^\/api\/session\//, ''));
+      const hit = byId.get(id);
+      return hit ? Response.json({ data: hit }) : new Response('not found', { status: 404 });
+    });
+
+    const db = await memoryDb();
+    const index = createSessionIndex({ db, upstream, now: () => nowAt });
+    // Pin exists in session_pin without any session_summary row (e.g., after schema rebuild or >30d cutoff).
+    index.setPinned(oldPinned.id);
+    expect(index.findBySessionId(oldPinned.id)).toBeNull();
+
+    // Startup backfill must hydrate missing pinned sessions and keep their original timestamps.
+    index.enqueue([], { startup: true });
+    await index.whenIdle();
+    const hydrated = index.findBySessionId(oldPinned.id);
+    expect(hydrated?.title).toBe('Old Pinned');
+    expect(hydrated?.updatedAt).toBe(oldUpdated);
+    expect(hydrated?.activityUpdatedAt).toBe(oldUpdated);
+
+    // Second startup (progress.complete === true incremental catch-up) also hydrates newly missing pins.
+    index.setPinned(onDemandPinned.id);
+    db.prepare('DELETE FROM session_summary WHERE session_id = ?').run(onDemandPinned.id);
+    const router = new GatewayRouter();
+    registerSessionIndexRoutes(router, index, upstream);
+
+    // On-demand GET /api/yuri/session-index/session/:id recovers a missing pinned session and persists it.
+    const pinResp = await Effect.runPromise(
+      router.handle(new Request(`http://gateway/api/yuri/session-index/session/${onDemandPinned.id}`)),
+    );
+    expect(pinResp.status).toBe(200);
+    const pinBody = (await pinResp.json()) as Json;
+    expect(pinBody.session.id).toBe(onDemandPinned.id);
+    expect(index.findBySessionId(onDemandPinned.id)?.updatedAt).toBe(oldUpdated - 10_000);
+
+    // On-demand GET for an unindexed non-pinned session falls back to upstream without polluting session_summary.
+    const unpinnedResp = await Effect.runPromise(
+      router.handle(new Request(`http://gateway/api/yuri/session-index/session/${onDemandUnpinned.id}`)),
+    );
+    expect(unpinnedResp.status).toBe(200);
+    expect(((await unpinnedResp.json()) as Json).session.id).toBe(onDemandUnpinned.id);
+    expect(index.findBySessionId(onDemandUnpinned.id)).toBeNull();
+
+    // Missing upstream returns 404; upstream outage returns 502 instead of masquerading as 404.
+    const missingResp = await Effect.runPromise(
+      router.handle(new Request('http://gateway/api/yuri/session-index/session/ses_missing')),
+    );
+    expect(missingResp.status).toBe(404);
+    upstreamOutage = true;
+    const outageResp = await Effect.runPromise(
+      router.handle(new Request('http://gateway/api/yuri/session-index/session/ses_outage')),
+    );
+    expect(outageResp.status).toBe(502);
     await index.stop();
   });
 

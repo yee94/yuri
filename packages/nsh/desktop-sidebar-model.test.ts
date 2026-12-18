@@ -233,14 +233,14 @@ describe('desktop-sidebar-model projections (Electron unified interleaving parit
     expect(ids(ordered)).toEqual(['remote:rem-2', 'remote:rem-1', 'local:local-2', 'local:local-1']);
   });
 
-  it('interleaves local and remote pinned sessions under __pinned__ manual order', () => {
+  it('interleaves local and remote pinned sessions under __pinned__ manual order and activity fallback', () => {
     const localPin = makeLocalSession('local-pin', 'Local Pin', 300, 200);
     const remotePin = makeRemoteTask(agentEntry, 'rem-pin', 100, { pinned: true, created: 500 });
     const remoteUnpinned = makeRemoteTask(agentEntry, 'rem-idle', 900, { pinned: false });
 
     expect(
       projectUnifiedPinned({ localPinned: [localPin], remoteTasks: [remotePin, remoteUnpinned], sessionOrder: null }).map(i => i.origin.kind),
-    ).toEqual(['remote', 'local']);
+    ).toEqual(['local', 'remote']);
 
     expect(
       projectUnifiedPinned({
@@ -248,11 +248,11 @@ describe('desktop-sidebar-model projections (Electron unified interleaving parit
         remoteTasks: [remotePin, remoteUnpinned],
         sessionOrder: {
           revision: 1,
-          sessionOrderByScope: { [PINNED_SESSION_ORDER_SCOPE]: [localPin.id, remotePin.identity] },
+          sessionOrderByScope: { [PINNED_SESSION_ORDER_SCOPE]: [remotePin.identity, localPin.id] },
           sessionOrderActivityByScope: {},
         },
       }).map(i => i.origin.kind),
-    ).toEqual(['local', 'remote']);
+    ).toEqual(['remote', 'local']);
   });
 
   it('exposes entity keys, compact host names and Hub-scoped identities', () => {
