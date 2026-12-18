@@ -84,7 +84,7 @@ describe('Fleet end-to-end (Hub + Remote Gateway + staged fleet.mjs + anti-loop)
     expect(probeData.hostId).toBe('ssh-remote-box');
     expect(probeData.machine?.os).toBe(process.platform);
     expect(probeData.machine?.arch).toBe(process.arch);
-    expect(probeData.fleetCapabilities).toEqual({ hostExec: true, sessionWait: true });
+    expect(probeData.fleetCapabilities).toEqual({ hostExec: true, hostFiles: true, sessionWait: true });
 
     // 4. Configure tags, alias, description, agentAccess='full' on remote host and self
     const patchRemote = await fetch(`${hubOrigin}/api/hosts/ssh-remote-box/metadata`, {
@@ -147,6 +147,34 @@ describe('Fleet end-to-end (Hub + Remote Gateway + staged fleet.mjs + anti-loop)
     expect(execJson.ok).toBe(true);
     expect(execJson.exitCode).toBe(0);
     expect(execJson.stdout).toBe('hello-from-remote-exec');
+
+    const script = await fetch(`${hubOrigin}/api/yuri/scripts/run?wait=1`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: `
+        const f = yuri.fleet, a = { host: 'gpu-box', path: 'sample dir/demo.txt' };
+        const write = await f.write({ ...a, content: 'one\\n二' });
+        const edit = await f.edit({ ...a, edits: [{ oldText: 'one', newText: 'ONE' }] });
+        const grep = await f.grep({ ...a, path: 'sample dir', pattern: '^one', include: '*.txt', ignoreCase: true });
+        return { write, edit, grep, read: await f.read({ ...a, offset: 2 }) };
+      ` }),
+    });
+    expect(await script.json()).toMatchObject({ run: { status: 'success', result: {
+      write: { bytes: 7 }, edit: { replacements: 1 }, read: { text: '二' },
+      grep: { text: expect.stringContaining('demo.txt:1:ONE'), truncated: false },
+    } } });
+    expect(fs.readFileSync(path.join(remoteDir, 'sample dir/demo.txt'), 'utf8')).toBe('ONE\n二');
+    expect(fs.existsSync(path.join(hubDir, 'sample dir/demo.txt'))).toBe(false);
+    const setRemoteAccess = (agentAccess: string) => fetch(`${remoteOrigin}/api/hosts/self/metadata`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agentAccess }),
+    });
+    expect((await setRemoteAccess('delegate')).ok).toBe(true);
+    const blocked = await fetch(`${remoteOrigin}/api/yuri/host/write`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cwd: remoteDir, path: 'sample dir/demo.txt', content: 'blocked' }),
+    });
+    expect(blocked.status).toBe(403);
+    expect(fs.readFileSync(path.join(remoteDir, 'sample dir/demo.txt'), 'utf8')).toBe('ONE\n二');
+    expect((await setRemoteAccess('full')).ok).toBe(true);
 
     // 7. Verify remote_delegate (sync) creates a session on Remote, runs, and returns a delegation record
     const delRes = await fetch(`${hubOrigin}/api/yuri/delegations`, {

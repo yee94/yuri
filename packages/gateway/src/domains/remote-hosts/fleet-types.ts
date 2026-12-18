@@ -32,6 +32,7 @@ export interface MachineProfile {
 
 export interface HostFleetCapabilities {
   readonly hostExec?: boolean;
+  readonly hostFiles?: boolean;
   readonly sessionWait?: boolean;
 }
 
@@ -271,7 +272,8 @@ export function sanitizeMachineProfile(value: unknown): MachineProfile | undefin
 export function sanitizeFleetCapabilities(value: unknown): HostFleetCapabilities | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
-  const result: { hostExec?: boolean; sessionWait?: boolean } = {};
+  const result: { hostExec?: boolean; hostFiles?: boolean; sessionWait?: boolean } = {};
+  if (typeof raw.hostFiles === 'boolean') result.hostFiles = raw.hostFiles;
   if (typeof raw.hostExec === 'boolean') result.hostExec = raw.hostExec;
   if (typeof raw.sessionWait === 'boolean') result.sessionWait = raw.sessionWait;
   return result;

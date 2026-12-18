@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
+import { runHostFile, validHostFile, type FileTool, type HostFileInput } from '../remote-hosts/host-files.ts';
 import { checkSelection, parseSelection } from './models.ts';
 import { GatewayHttpError } from '../../core/errors.ts';
 import type { GatewayRouter, RouteContext, RouteTier } from '../../core/router.ts';
@@ -743,14 +744,34 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     };
 
     if (isSelfNode(node)) return ports.runLocalExec(payload, signal);
+    return await remoteOperation(node, 'exec', payload, signal) as unknown as HostExecResultLike;
+  };
 
+  const fileOnHost = async (tool: FileTool, input: HostFileInput, caller: DelegationCaller, signal?: AbortSignal) => {
+    await assertCallerAllowed(caller);
+    if (!validHostFile(tool, input)) throw httpError(400, 'validation_error', 'Invalid host file arguments.');
+    const { host, ...payload } = input;
+    const node = await ports.resolveHost(host.trim());
+    assertAccess(node, 'exec');
+    payload.cwd ??= node.annotations.defaultWorkdir ?? undefined;
+    if (isSelfNode(node)) return runHostFile(tool, { ...payload, host: 'self' }, signal);
+    const result = await remoteOperation(node, tool, payload, signal);
+    const valid = tool === 'write' ? result.bytes === Buffer.byteLength(input.content!)
+      : tool === 'edit' ? result.replacements === input.edits!.length
+      : typeof result.text === 'string' && typeof result.truncated === 'boolean'
+        && (tool !== 'read' || !result.truncated || (typeof result.nextOffset === 'number' && result.nextOffset > (input.offset ?? 1)));
+    if (!valid) throw httpError(502, 'remote_response_invalid', `Invalid host_${tool} response.`);
+    return result;
+  };
+
+  const remoteOperation = async (node: FleetHostNodeLike, tool: FileTool | 'exec', payload: Json, signal?: AbortSignal) => {
     const lease = await ports.acquireTask(node.id, {
       ...(node.instanceId ? { instanceId: node.instanceId } : {}),
       ...(signal ? { signal } : {}),
     });
     try {
       const res = await lease.request(
-        '/api/yuri/host/exec',
+        `/api/yuri/host/${tool}`,
         { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(payload), ...(signal ? { signal } : {}) },
         { longRunning: true },
       );
@@ -758,8 +779,8 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
         await discard(res);
         throw httpError(
           501,
-          'remote_exec_unsupported',
-          'Remote host gateway does not support direct host_exec yet; upgrade the remote host or use remote_delegate.',
+          `remote_${tool}_unsupported`,
+          `Remote host gateway does not support direct host_${tool} yet; upgrade the remote host or use remote_delegate.`,
         );
       }
       try {
@@ -767,11 +788,11 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
       } catch (error) {
         const info = errorInfo(error);
         const status = info.status !== undefined && info.status < 500 ? info.status : 502;
-        throw httpError(status, info.code ?? 'remote_exec_failed', info.message);
+        throw httpError(status, info.code ?? `remote_${tool}_failed`, info.message);
       }
       const result = await readJson(res);
-      if (!isRecord(result)) throw httpError(502, 'remote_response_invalid', 'Remote host_exec returned an invalid response.');
-      return result as unknown as HostExecResultLike;
+      if (!isRecord(result)) throw httpError(502, 'remote_response_invalid', `Remote host_${tool} returned an invalid response.`);
+      return result;
     } finally {
       lease.release();
     }
@@ -1552,6 +1573,7 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
   return {
     delegate,
     execOnHost,
+    fileOnHost,
     cancel,
     get: (id) => store.getById(id),
     list: (filter) => store.list(filter),

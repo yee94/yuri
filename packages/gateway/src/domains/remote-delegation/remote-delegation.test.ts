@@ -194,6 +194,7 @@ function createFakeRemote() {
             await sleep(10);
           }
         }
+        if (method === 'POST' && url.pathname === '/api/yuri/host/read') return Response.json({}, { status: 404 });
         if (method === 'POST' && url.pathname === '/api/yuri/host/exec') {
           execBodies.push(body!);
           if (remote.execMode === '404') return Response.json({ error: 'Not Found' }, { status: 404 });
@@ -411,6 +412,18 @@ describe('Record-Before-Launch and launchKey idempotency', () => {
 });
 
 describe('agentAccess boundaries', () => {
+  it.each(['remote-off', 'remote-ro', 'remote-1'])('blocks file access on %s before acquiring a lease', async host => {
+    const h = await harness();
+    await expect(h.service.fileOnHost('read', { host, path: 'a' }, caller)).rejects.toMatchObject({ code: 'host_access_denied' });
+    await expect(h.service.fileOnHost('write', { host, path: 'a', content: '' }, caller)).rejects.toMatchObject({ code: 'host_access_denied' });
+    expect(h.acquireCalls).toEqual([]);
+  });
+
+  it('never reads a local file for a legacy remote', async () => {
+    const h = await harness();
+    await expect(h.service.fileOnHost('read', { host: 'remote-full', path: 'package.json' }, caller)).rejects.toMatchObject({ code: 'remote_read_unsupported' });
+    expect(h.remote.releases).toBe(h.remote.leases);
+  });
   it.each(['remote-off', 'remote-ro'])('%s refuses delegation and host_exec', async (host) => {
     const h = await harness();
     await expect(h.service.delegate({ host, prompt: 'x' }, caller)).rejects.toMatchObject({
@@ -455,6 +468,7 @@ describe('Anti-Loop', () => {
     const h = await harness();
     h.delegated.add('ses_child');
     const child: DelegationCaller = { parentKind: 'session', parentId: 'ses_child' };
+    await expect(h.service.fileOnHost('grep', { host: 'remote-full', path: '.', pattern: 'x' }, child)).rejects.toMatchObject({ code: 'delegation_recursion_denied' });
     await expect(h.service.delegate({ host: 'remote-1', prompt: 'x' }, child)).rejects.toMatchObject({
       status: 403,
       code: 'delegation_recursion_denied',

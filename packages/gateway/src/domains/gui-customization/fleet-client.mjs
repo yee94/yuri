@@ -59,7 +59,7 @@ async function main() {
   try {
     const [encoded, operation] = process.argv.slice(2);
     const binding = JSON.parse(Buffer.from(encoded, 'base64url').toString());
-    const operations = ['fleet-list', 'host-exec', 'delegate', 'delegation-status', 'delegation-cancel'];
+    const operations = ['fleet-list', 'host-exec', 'host-read', 'host-write', 'host-edit', 'host-grep', 'delegate', 'delegation-status', 'delegation-cancel'];
     if (!['describe', ...operations].includes(operation)) throw new Error();
     const origin = new URL(binding.hostOrigin);
     if (
@@ -76,6 +76,7 @@ async function main() {
     let input = {};
     if (operation !== 'describe') {
       const maxBytes = 64 * 1024;
+      process.stdin.setEncoding('utf8');
       let text = '';
       for await (const chunk of process.stdin) {
         text += chunk;

@@ -153,6 +153,13 @@
 
 ### yuri.fleet
 
+在有 `full` 权限的目标机上，可直接调用以下方法。相对路径按 `cwd`、主机配置的默认工作目录、目标机用户主目录的顺序解析。具体限制见 [Fleet](fleet.md)。
+
+- `read({ host, path, cwd?, offset?, limit? })` 返回 `text`，截断时用 `nextOffset` 从下一行继续读。
+- `grep({ host, path, cwd?, pattern, include?, literal?, ignoreCase? })` 返回带文件名和行号的 `text` 和 `truncated`。默认用正则，`include` 是文件名通配符。
+- `write({ host, path, cwd?, content })` 创建或覆盖文件，返回写入的 `bytes`。
+- `edit({ host, path, cwd?, edits: [{ oldText, newText }] })` 一次替换多个唯一且互不重叠的文本块，返回 `replacements`。
+
 `host` 可用机器 ID、别名、准确名称或本机 `self`。Fleet 按主机授权执行，不能用 `target` 代替 `host`。禁用的机器不可见。脚本无法自行指定调用者。
 
 - `list()` 返回可见机器清单。`list({ host })` 按需读取单机详情 `{ host, models, defaultModel? }`，`models` 是 `provider/model` 字符串数组。目录读取失败会抛错。

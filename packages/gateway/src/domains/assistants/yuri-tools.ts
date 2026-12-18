@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { fileTools, validHostFile } from '../remote-hosts/host-files.ts';
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { executionTargetSchema } from './assign.ts';
 import { TOOL_DOMAINS } from './progressive-tools.ts';
@@ -69,6 +70,29 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
       const message = typeof error?.message === 'string' && error.message.trim() ? error.message : 'Fleet operation failed.';
       return result({ error: code, message, details: code.startsWith('delegation_model_') ? error.details : undefined }, true);
     };
+    const schemas = {
+      read: { description: 'Read UTF-8 text by line (offset starts at 1).', required: [], properties: { offset: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1 } } },
+      write: { description: 'Create or overwrite a UTF-8 file, creating missing parent directories.', required: ['content'], properties: { content: { type: 'string' } } },
+      edit: { description: 'Replace unique non-overlapping text blocks in one file.', required: ['edits'], properties: { edits: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false, required: ['oldText', 'newText'], properties: { oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' } } } } } },
+      grep: { description: 'Search a file or directory by regex or literal. Optional include is a filename glob.', required: ['pattern'], properties: { pattern: { type: 'string' }, include: { type: 'string' }, literal: { type: 'boolean' }, ignoreCase: { type: 'boolean' } } },
+    };
+    for (const tool of fileTools) {
+      const schema = schemas[tool];
+      tools.push({
+        name: `host_${tool}`, label: `Host ${tool}`,
+        description: `${schema.description} Requires a full-access host from fleet_list.`,
+        parameters: {
+          type: 'object', additionalProperties: false, required: ['host', 'path', ...schema.required],
+          properties: { host: { type: 'string' }, path: { type: 'string' }, cwd: { type: 'string' }, ...schema.properties },
+        },
+        execute: async (_id, params, signal) => {
+          signal?.throwIfAborted();
+          if (!validHostFile(tool, params)) return result({ error: 'validation_error' }, true);
+          try { return result(await fleet.fileOnHost(tool, params, caller, signal)); }
+          catch (error) { signal?.throwIfAborted(); return formatErr(error); }
+        },
+      });
+    }
     tools.push(
       {
         name: 'fleet_list',

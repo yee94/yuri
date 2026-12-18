@@ -1,5 +1,6 @@
 import { RouteTier, type GatewayRouter, type RouteContext } from '../../core/router.ts';
 import { readBytes, route } from '../assistants/support.ts';
+import { fileTools, validHostFile, type FileTool, type HostFileInput } from '../remote-hosts/host-files.ts';
 import {
   authorizeSkillRequest,
   isBoundSkillCaller,
@@ -23,6 +24,7 @@ export interface FleetSkillCaller {
 }
 
 export interface FleetSkillAdapter {
+  readonly fileOnHost: (tool: FileTool, input: HostFileInput, caller: FleetSkillCaller, signal?: AbortSignal) => Promise<unknown>;
   readonly listFleet: (options?: { readonly host?: string }) => Promise<unknown>;
   readonly execOnHost: (
     input: {
@@ -70,6 +72,7 @@ const ALL_OPERATIONS = new Set([
   'describe',
   'fleet-list',
   'host-exec',
+  ...fileTools.map(tool => `host-${tool}`),
   'delegate',
   'delegation-status',
   'delegation-cancel',
@@ -83,6 +86,8 @@ function validInput(operation: string, input: unknown): boolean {
   const rec = input as Record<string, unknown>;
 
   if (operation === 'describe') return Object.keys(rec).length === 0;
+  const tool = fileTools.find(name => operation === `host-${name}`);
+  if (tool) return validHostFile(tool, input);
 
   if (operation === 'fleet-list') {
     const allowed = ['host'];
@@ -217,6 +222,10 @@ export function registerFleetSkill(
             supported: true,
             inputs: {
               'fleet-list': '{host?: hostId|alias|name} lists visible machines. Specify host to discover its connected models and defaultModel override.',
+              'host-read': '{host,path,cwd?,offset?,limit?} read text, 1-based lines',
+              'host-write': '{host,path,cwd?,content} create or replace a UTF-8 file',
+              'host-edit': '{host,path,cwd?,edits:[{oldText,newText}]} replace unique non-overlapping text',
+              'host-grep': '{host,path,cwd?,pattern,include?,literal?,ignoreCase?} search by regex or literal and return matching lines',
               'host-exec': '{host: hostId|alias|name, command: string, cwd?: absolutePath, timeoutMs?: number} runs a non-interactive shell command on a machine with agentAccess="full"',
               delegate: '{host: hostId|alias|name, task: string, mode?: "coding-agent"|"assistant", directory?: absolutePath, title?: string, model?: string|{providerID,modelID,variant?}, wait?: "async"|"sync", delegationId?: string, launchKey?: string} spawns or continues a remote subagent/A2A task; async returns immediately and wakes this session with the final report',
               'delegation-status': '{delegationId?: string, limit?: number} checks status and report of one delegation or lists recent delegations for this caller',
@@ -234,6 +243,8 @@ export function registerFleetSkill(
           return noStoreJson(data);
         }
 
+        const tool = fileTools.find(name => operation === `host-${name}`);
+        if (tool && validHostFile(tool, input)) return noStoreJson(await fleet.fileOnHost(tool, input, fleetCaller, ctx.request.signal));
         if (operation === 'host-exec') {
           const data = await fleet.execOnHost(
             {

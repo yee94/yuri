@@ -69,6 +69,10 @@ export const builtinScriptApi = [
   ...builtin('fleet', [
     ['list({ host? }?)', 'List accessible Fleet machines. Specify host to discover its models.', true],
     ['exec({ host, command, cwd?, timeoutMs?, maxOutputBytes? })', 'Run a command on a full-access machine.', true],
+    ['read({ host, path, cwd?, offset?, limit? })', 'Read text on a full-access machine. Lines start at 1.', true],
+    ['write({ host, path, cwd?, content })', 'Create or overwrite a UTF-8 file on a full-access machine.', true],
+    ['edit({ host, path, cwd?, edits: [{ oldText, newText }] })', 'Replace unique, non-overlapping text on a full-access machine.', true],
+    ['grep({ host, path, cwd?, pattern, include?, literal?, ignoreCase? })', 'Search a file or directory on a full-access machine. Returns text and truncated.', true],
     ['delegate({ host, task, mode?, directory?, title?, model?, assistantId?, wait?, delegationId?, launchKey? })', 'Defaults to sync. Coding-agent uses explicit model, host default, then parent model. Assistant mode uses its own model.', true],
     ['status({ delegationId?, limit? }?)', 'Read one or list recent delegations owned by this script caller.'],
     ['cancel(delegationId)', 'Cancel a delegation owned by this script caller.', true],

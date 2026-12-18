@@ -6,6 +6,7 @@ import { makeFleetHandlers } from './fleet.ts';
 
 function setup() {
   const fleet = {
+    fileOnHost: vi.fn<FleetSkillAdapter['fileOnHost']>(async () => ({ text: 'ok' })),
     listFleet: vi.fn<FleetSkillAdapter['listFleet']>(async (opts) => opts?.host ? { models: ['p/m'] } : { hosts: [] }),
     delegate: vi.fn<FleetSkillAdapter['delegate']>(async () => ({ id: 'd' })),
     execOnHost: vi.fn<FleetSkillAdapter['execOnHost']>(async () => ({ exitCode: 0 })),

@@ -21,6 +21,7 @@ import {
   type MachineProfile,
 } from './fleet-types.ts';
 import { registerHostExecRoute } from './host-exec.ts';
+import { fileTools, runHostFile } from './host-files.ts';
 import { createMachineProfileProvider, type MachineProfileProvider, type SelfOverlay } from './machine-profile.ts';
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -192,7 +193,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
   const gatewayVersion = deps.version ?? '0.5.0-alpha.1';
   const machineProvider = deps.machineProfile ?? createMachineProfileProvider();
-  const LOCAL_FLEET_CAPABILITIES: HostFleetCapabilities = { hostExec: true, sessionWait: true };
+  const LOCAL_FLEET_CAPABILITIES: HostFleetCapabilities = { hostExec: true, hostFiles: true, sessionWait: true };
   type HostState = FleetHostNode['state'];
 
   const readAnnotations = (hostId: string): HostAnnotations | null => {
@@ -768,13 +769,19 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       requireUi(ctx);
       return json(await probeHost(ctx.params.hostId!));
     }), tier);
-    registerHostExecRoute(router, { authorize: ctx => {
+    const authorizeDirect = (ctx: RouteContext) => {
       if (!isUiAuthorized(ctx)) return false;
       if ((readAnnotations('self') ?? defaultHostAnnotations('self')).agentAccess !== 'full') {
         throw fail(403, 'host_access_denied', 'Local command execution is disabled');
       }
       return true;
-    } }, tier);
+    };
+    registerHostExecRoute(router, { authorize: authorizeDirect }, tier);
+    for (const tool of fileTools) router.post(`/api/yuri/host/${tool}`, route(async ctx => {
+      if (!authorizeDirect(ctx)) throw fail(401, 'unauthorized', 'Unauthorized');
+      const input = await body(ctx, 64 * 1024);
+      return json(await runHostFile(tool, { ...input, host: 'self' }, ctx.request.signal));
+    }), tier);
     router.get('/api/hosts/status-stream', route((ctx) => {
       authorize(ctx);
       const encoder = new TextEncoder();

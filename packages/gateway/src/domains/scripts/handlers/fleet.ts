@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FleetSkillAdapter, FleetSkillCaller } from '../../gui-customization/fleet.ts';
 import { HOST_EXEC_LIMITS } from '../../remote-hosts/host-exec.ts';
+import { validHostFile, type FileTool } from '../../remote-hosts/host-files.ts';
 import { ScriptCallError, type JsonValue, type ScriptCallContext, type ScriptHandlerMap } from '../contract.ts';
 import { parseModelCandidate, type ModelRef } from './models.ts';
 import {
@@ -51,7 +52,17 @@ export function makeFleetHandlers(deps: FleetDeps): ScriptHandlerMap {
       return toJson(await work(fleet, { ...scriptCaller(ctx), ...(model ? { model } : {}) }));
     });
 
+  const fileHandler = (tool: FileTool): ScriptHandlerMap[string] => async (args, ctx) => {
+    requireArgCount(args, 1, 1, `fleet.${tool}({ host, path, ... })`);
+    const input = args[0];
+    if (!validHostFile(tool, input)) throw invalid(`Invalid fleet.${tool} input.`);
+    return invoke(ctx, (fleet, caller) => fleet.fileOnHost(tool, input, caller, ctx.signal));
+  };
   return {
+    'fleet.read': fileHandler('read'),
+    'fleet.write': fileHandler('write'),
+    'fleet.edit': fileHandler('edit'),
+    'fleet.grep': fileHandler('grep'),
     'fleet.list': async (args, ctx) => {
       requireArgCount(args, 0, 1, 'fleet.list({ host? }?)');
       const opts = optionsArg(args[0], ['host'], 'fleet.list');

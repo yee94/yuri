@@ -1,5 +1,6 @@
 import type { GatewayRouter, RouteTier } from '../../core/router.ts';
 import type { SqliteDb } from '../../core/sqlite.ts';
+import type { FileTool, HostFileInput } from '../remote-hosts/host-files.ts';
 
 export type DelegationMode = 'coding-agent' | 'assistant';
 export type DelegationStatus = 'pending' | 'running' | 'waiting_input' | 'completed' | 'failed' | 'cancelled';
@@ -212,6 +213,7 @@ export interface RemoteDelegationPorts {
 export interface RemoteDelegationService {
   delegate(input: DelegateInput, caller: DelegationCaller, signal?: AbortSignal): Promise<RemoteDelegationRecord>;
   execOnHost(input: HostExecRequestInput, caller: DelegationCaller, signal?: AbortSignal): Promise<HostExecResultLike>;
+  fileOnHost(tool: FileTool, input: HostFileInput, caller: DelegationCaller, signal?: AbortSignal): Promise<unknown>;
   cancel(delegationId: string): Promise<RemoteDelegationRecord>;
   get(delegationId: string): RemoteDelegationRecord | undefined;
   list(filter?: DelegationListFilter): ReadonlyArray<RemoteDelegationRecord>;

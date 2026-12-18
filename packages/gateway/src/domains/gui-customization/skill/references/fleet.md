@@ -12,7 +12,16 @@ Access levels:
 - `off`: hidden from agent scheduling.
 - `read-only`: visible in `fleet-list` only; no execution or delegation.
 - `delegate`: supports `remote_delegate` (A2A / subagent tasks), blocks direct `host_exec`.
-- `full`: supports both direct `host_exec` and `remote_delegate`.
+- `full` allows file access, shell commands and delegation.
+
+### Direct files on a full-access machine
+
+Use the bound helper for one operation at a time. Assistant tools use underscores (`host_read`, `host_write`, `host_edit`, `host_grep`). Pass `host` and `path` every time. Relative paths use the target's absolute `cwd` argument, configured default directory or home. `fleetCapabilities.hostFiles` indicates support. Never retry a remote operation on `self`.
+
+- `host-grep` searches text, for example `{"host":"cpp-dev","path":"src","pattern":"class Server","literal":true,"include":"*.cpp"}`. Regex is the default. Set `ignoreCase` if needed. Inspect `text` and `truncated` and narrow the search when cut short. Linux and macOS use grep, Windows requires rg.
+- `host-read` returns UTF-8 `text`. Use 1-based `offset` and `limit` for lines. Continue with `nextOffset` when truncated. Each page is capped at 2,000 lines and 50 KiB.
+- `host-edit` accepts `edits`, for example `[{"oldText":"port = 8080","newText":"port = 8081"}]`. Every block must match once in the original file without overlap. Read again on mismatch.
+- `host-write` creates parent directories and replaces the entire file with `content`. Use `host-edit` for partial changes. Keep the JSON request under 64 KiB. Read and edit accept regular text files up to 8 MiB.
 
 ## 2. Direct single-command execution (`host-exec`)
 
@@ -59,4 +68,4 @@ Key options:
 ## 5. Safety & anti-loop rules
 
 - Remote targets are fail-closed: an offline, incompatible, or denied host never falls back to local execution.
-- A session created via remote delegation (`delegatedFrom`) cannot recursively spawn further remote delegations or `host-exec` calls.
+- A delegated session (`delegatedFrom`) cannot delegate again or call direct Fleet tools.

@@ -68,13 +68,19 @@ export function normalizeHostExecInput(input: unknown): NormalizedExecInput {
   if (command.length > HOST_EXEC_LIMITS.commandMax) throw invalid(`command must be at most ${HOST_EXEC_LIMITS.commandMax} characters`);
   if (command.includes('\0')) throw invalid('command must not contain NUL bytes');
 
-  let cwd = os.homedir();
-  if (source.cwd !== undefined && source.cwd !== null) {
-    if (typeof source.cwd !== 'string' || !source.cwd.trim()) throw invalid('cwd must be a non-empty string');
-    if (source.cwd.includes('\0')) throw invalid('cwd must not contain NUL bytes');
-    if (!path.isAbsolute(source.cwd)) throw invalid('cwd must be an absolute path');
-    cwd = source.cwd;
-  }
+  return {
+    command,
+    cwd: hostCwd(source.cwd),
+    timeoutMs: clampNumber(source.timeoutMs, 'timeoutMs', HOST_EXEC_LIMITS.timeoutMin, HOST_EXEC_LIMITS.timeoutMax, HOST_EXEC_LIMITS.timeoutDefault),
+    maxOutputBytes: clampNumber(source.maxOutputBytes, 'maxOutputBytes', HOST_EXEC_LIMITS.outputMin, HOST_EXEC_LIMITS.outputMax, HOST_EXEC_LIMITS.outputDefault),
+  };
+}
+
+export function hostCwd(value: unknown) {
+  const cwd = value ?? os.homedir();
+  if (typeof cwd !== 'string' || !cwd.trim()) throw invalid('cwd must be a non-empty string');
+  if (cwd.includes('\0')) throw invalid('cwd must not contain NUL bytes');
+  if (!path.isAbsolute(cwd)) throw invalid('cwd must be an absolute path');
   let isDirectory = false;
   try {
     isDirectory = fs.statSync(cwd).isDirectory();
@@ -83,12 +89,7 @@ export function normalizeHostExecInput(input: unknown): NormalizedExecInput {
   }
   if (!isDirectory) throw invalid('cwd is not an existing directory');
 
-  return {
-    command,
-    cwd,
-    timeoutMs: clampNumber(source.timeoutMs, 'timeoutMs', HOST_EXEC_LIMITS.timeoutMin, HOST_EXEC_LIMITS.timeoutMax, HOST_EXEC_LIMITS.timeoutDefault),
-    maxOutputBytes: clampNumber(source.maxOutputBytes, 'maxOutputBytes', HOST_EXEC_LIMITS.outputMin, HOST_EXEC_LIMITS.outputMax, HOST_EXEC_LIMITS.outputDefault),
-  };
+  return cwd;
 }
 
 function shellInvocation(command: string): { file: string; args: string[] } {
@@ -127,11 +128,14 @@ class OutputCollector {
 
 export async function runHostExec(input: HostExecInput, signal?: AbortSignal): Promise<HostExecResult> {
   const normalized = normalizeHostExecInput(input);
+  return runHostProcess(shellInvocation(normalized.command), normalized, signal);
+}
+
+export function runHostProcess(invocation: { file: string; args: string[] }, normalized: Omit<NormalizedExecInput, 'command'>, signal?: AbortSignal): Promise<HostExecResult> {
   if (signal?.aborted) throw fail(499, 'aborted', 'Request aborted');
-  const { command, cwd, timeoutMs, maxOutputBytes } = normalized;
+  const { cwd, timeoutMs, maxOutputBytes } = normalized;
   const startedAt = Date.now();
   const posix = process.platform !== 'win32';
-  const invocation = shellInvocation(command);
 
   return new Promise<HostExecResult>((resolve, reject) => {
     let child: ReturnType<typeof spawn>;

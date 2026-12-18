@@ -448,7 +448,7 @@ export function createCustomizationSkillInstaller({
       const fleetLines = [
         options.fleetContextXml?.trim() || '',
         'Coding agents inherit the parent model unless the host has a default-model override. On model mismatch, choose an explicit target from details.suggestions and re-delegate with a fresh launchKey. Surface waiting_input to the user.',
-        'Multi-machine orchestration rules: (1) Call fleet-list before acting if you need live online status or remote project paths; (2) Use host-exec for single commands on access="full" hosts; (3) Use delegate (async by default) to drive another machine as a remote subagent/A2A worker—you will be woken with its report on completion.',
+        'Call fleet-list for live status or project paths. On access="full" hosts use host-read, host-write, host-edit, host-grep or host-exec (shell) directly. Use delegate for a remote subagent/A2A task. Async wakes you with the report.',
         `For fleet & remote delegation details, load skill({"id":"${YURI_SKILL_ID}"}) and read references/fleet.md.`,
         `Bound fleet helper: ${fleetCommand}`,
       ].filter(Boolean).join('\n');

@@ -661,7 +661,7 @@ export async function runContactTurn(
       `Current contact: ${JSON.stringify({ assistantID: assistant.id, name: assistant.name, turnMode: readOnly ? 'background_result_review' : 'actionable' })}`,
       formatRegisteredProjectsPrompt(projects),
       typeof fleetContextXml === 'string' && fleetContextXml.trim()
-        ? `${fleetContextXml.trim()}\nFleet orchestration: call fleet_list for live host status/projects, host_exec for single commands on access="full" hosts, and remote_delegate (async by default) to delegate subagent/A2A tasks to another machine.`
+        ? `${fleetContextXml.trim()}\nCall fleet_list for live status and projects. On full-access hosts use host_read, host_write, host_edit, host_grep or host_exec (shell) directly. Use remote_delegate for subagent/A2A tasks (async by default).`
         : '',
       '[End turn context]',
     ].filter((value) => typeof value === 'string' && value.trim()).join('\n\n');

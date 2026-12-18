@@ -1468,6 +1468,10 @@ export async function startGatewayServer(
       if (!fleetAdapterRef) throw Object.assign(new Error('Fleet orchestration unavailable'), { code: 'fleet_unsupported', status: 501 });
       return fleetAdapterRef.execOnHost(input, caller, signal);
     },
+    fileOnHost: async (tool, input, caller, signal) => {
+      if (!fleetAdapterRef) throw Object.assign(new Error('Fleet orchestration unavailable'), { code: 'fleet_unsupported', status: 501 });
+      return fleetAdapterRef.fileOnHost(tool, input, caller, signal);
+    },
     delegate: async (input, caller, signal) => {
       if (!fleetAdapterRef) throw Object.assign(new Error('Fleet orchestration unavailable'), { code: 'fleet_unsupported', status: 501 });
       return fleetAdapterRef.delegate(input, caller, signal);
@@ -2416,6 +2420,7 @@ export async function startGatewayServer(
     },
     execOnHost: (input, caller, signal) =>
       remoteDelegation.execOnHost(input, caller, signal),
+    fileOnHost: remoteDelegation.fileOnHost,
     delegate: async (input, caller, signal) => {
       let model = caller.model;
       if (!model && input.model === undefined && !input.delegationId && input.mode !== 'assistant') {
