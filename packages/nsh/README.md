@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.10.0 `138a434`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
+需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.10.1 `b799cb0`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
 
 ```sh
-# 默认先查找 .nsh/toolchain/nightly-138a434/bin/nsh，再查找 PATH；也可以显式指定。
+# 默认先查找 .nsh/toolchain/nightly-b799cb0/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"
@@ -85,7 +85,7 @@ Android SDK 构建和 APK 打包固定使用 `arm64-v8a`。本地只生成 `pack
 
 macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 Gateway 依赖中的 TypeScript 声明文件及其映射、JavaScript Source Map。运行时源码、原生模块、许可证和资源保留。开发包保留依赖中的调试文件。
 
-桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
+桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.1）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
 macOS 桌面构建将 `scripts/macos-app.icns` 打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。源图标缺失时构建失败。宿主启动后还会通过 `desktop/src/app_icon.rs` 把该 `icon.icns` 显式设为 `NSApplication.applicationIconImage`，保证台前调度、应用切换器和 Dock 都能显示图标（非 `.app` 包内运行时跳过）。
 
@@ -100,7 +100,7 @@ Windows 上可在 `packages/nsh` 运行以下检查。
 
 ```sh
 export NSH_BIN="/path/to/nsh/bin/nsh"
-# 如需使用本地 NSH 0.10.0 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
+# 如需使用本地 NSH 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
 # export NSH_SOURCE_DIR="/path/to/nsh"
 
 # 热更新开发（启动 nsh dev server 并拉起本地桌面宿主）
