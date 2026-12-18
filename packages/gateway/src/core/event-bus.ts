@@ -216,7 +216,7 @@ export const CanonicalEventBusLive = Layer.effect(
       currentSeq = Number(row?.maxSeq ?? 0);
     }
 
-    const ring: Array<{ event: CanonicalEvent; bytes: number }> = [];
+    const ring: Array<{ event: CanonicalEvent; bytes: number } | undefined> = [];
     let ringHead = 0;
     let ringBytes = 0;
     const directListeners = new Set<(event: CanonicalEvent) => void>();
@@ -311,13 +311,14 @@ export const CanonicalEventBusLive = Layer.effect(
         }
       }
 
-      if (input.persist !== false || !db) {
+      // SQLite replay flushes pending writes before reading. Only the in-memory fallback needs a ring.
+      if (!db) {
         const bytes = estimateEventBytes(properties);
         ring.push({ event: evt, bytes });
         ringBytes += bytes;
         while (ring.length - ringHead > MAX_MEMORY_RING || (ringBytes > MAX_RING_BYTES && ring.length - ringHead > 1)) {
           ringBytes -= ring[ringHead]!.bytes;
-          ringHead += 1;
+          ring[ringHead++] = undefined;
         }
         if (ringHead >= 256 && ringHead * 2 >= ring.length) {
           ring.splice(0, ringHead);
@@ -385,8 +386,8 @@ export const CanonicalEventBusLive = Layer.effect(
               `SELECT seq, id, type, timestamp, instance_id, directory, session_id, target_host_id, properties_json
                FROM gateway_events WHERE ${clauses.join(' AND ')} ORDER BY seq ASC LIMIT ?`,
             )
-            .all<Record<string, unknown>>(...params);
-          return rows.map((r) => ({
+            .iterate<Record<string, unknown>>(...params);
+          return Array.from(rows, (r) => ({
             seq: Number(r.seq),
             id: String(r.id),
             type: String(r.type),

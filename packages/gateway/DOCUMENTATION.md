@@ -2,7 +2,15 @@
 
 `packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
 
+## Memory bounds
+
+Concurrent session-index GETs share the SQLite snapshot and projection while both runtime and revision match. Completed reads are released.
+
+Usage ingestion streams source rows through the SQLite iterator inside one cache transaction per source window. The unique `ingested_tail` insert gates overlapping turns. Charts and heatmaps consume rows incrementally as well.
+
 ## Event consumers
+
+SQLite-backed replay flushes pending events before reading the log and keeps no duplicate in-memory history. Only the fallback without a database retains a replay ring.
 
 Each domain registers its own `observeCanonicalEvents` subscription in its Effect scope. The bus filters event types, isolates failures and unsubscribes on disposal. Live delivery is the default. To cover asynchronous initialization, capture `bus.latestSeq()` before loading state and supply it as `afterSeq`. The observer replays available logged events in pages before draining buffered live events. The cursor tracks delivery order within the Gateway log. Async work can overlap and each domain owns its idempotency and recovery. This cursor does not acknowledge external side effects or recover events the Gateway never received.
 

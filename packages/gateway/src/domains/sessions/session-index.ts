@@ -939,6 +939,7 @@ export const createSessionIndex = ({
 
   return {
     runtimeKey,
+    currentRevision: () => revision,
     snapshot,
     upsert,
     remove,
@@ -1173,7 +1174,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return { ...snapshot, directories, pinnedSessionIds: pinned };
   };
 
-  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
+  let inFlightGet: { runtime: string; revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
 
   const buildListBody = async (snapshot: Json, status: number, extra: Json = {}): Promise<{ status: number; bodyText: string }> => {
     let projected: Json;
@@ -1195,16 +1196,16 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
   };
 
   router.get(base, route(async (ctx) => {
-    const snapshot = index.snapshot();
-    const rev = typeof snapshot.revision === 'number' ? snapshot.revision : -1;
+    const runtime = index.runtimeKey();
+    const rev = index.currentRevision();
     let flight = inFlightGet;
-    if (!flight || flight.revision !== rev) {
-      const promise = buildListBody(snapshot, 200, { available: true })
+    if (!flight || flight.runtime !== runtime || flight.revision !== rev) {
+      const promise = buildListBody(index.snapshot(), 200, { available: true })
         .then((built) => (built.status === 200 ? { ...built, contentTag: sha256(built.bodyText).slice(0, 32) } : built))
         .finally(() => {
           if (inFlightGet?.promise === promise) inFlightGet = null;
         });
-      flight = { revision: rev, promise };
+      flight = { runtime, revision: rev, promise };
       inFlightGet = flight;
     }
     const built = await flight.promise;

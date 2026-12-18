@@ -1,4 +1,4 @@
-import { clamp, guard } from 'radashi';
+import { clamp } from 'radashi';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -181,7 +181,7 @@ function detectKinds(db: SqliteDb): SchemaKind[] {
   return kinds;
 }
 
-function readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, now: number) {
+function* readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, now: number) {
   const messages = kind === 'v2' ? 'session_message' : 'message';
   const sessions = kind === 'v2' ? 'session_v2' : 'session';
   const typed = kind === 'v2' && db.prepare('PRAGMA table_info(session_message)').all<{ name: string }>().some((c) => c.name === 'type');
@@ -194,24 +194,27 @@ function readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, n
        LEFT JOIN ${sessions} s ON s.id = m.session_id
        WHERE m.time_created >= ? AND m.time_created < ? AND ${filter} ORDER BY m.time_created ASC`,
     )
-    .all<Row>(start, end);
+    .iterate<Row>(start, end);
 
-  return rows.flatMap((row) => {
+  for (const row of rows) {
     let data: Record<string, any>;
-    data = guard(() => JSON.parse(String(row.data)));
-    if (data === undefined) return [];
-    if (!data || typeof data !== 'object') return [];
-    if (kind === 'v2' && data.type && data.type !== 'assistant') return [];
-    if (kind === 'v1' && data.role && data.role !== 'assistant') return [];
+    try {
+      data = JSON.parse(String(row.data));
+    } catch {
+      continue;
+    }
+    if (!data || typeof data !== 'object') continue;
+    if (kind === 'v2' && data.type && data.type !== 'assistant') continue;
+    if (kind === 'v1' && data.role && data.role !== 'assistant') continue;
     const created = timestampMs(row.time_created) ?? timestampMs(data.time?.created);
-    if (!created) return [];
+    if (!created) continue;
     // Unsettled streaming turns are ingested once they complete.
-    if (timestampMs(data.time?.completed) === null && created >= now - IN_FLIGHT_SETTLE_MS) return [];
+    if (timestampMs(data.time?.completed) === null && created >= now - IN_FLIGHT_SETTLE_MS) continue;
     const rawModel = String((kind === 'v2' ? data.model?.id || data.modelID : data.modelID || data.model?.id) || '');
     const rawProvider = String(
       (kind === 'v2' ? data.model?.providerID || data.providerID : data.providerID || data.model?.providerID) || '',
     );
-    return [{
+    yield {
       id: `${kind}:${String(row.id)}`,
       sessionId: String(row.session_id || ''),
       created,
@@ -222,8 +225,8 @@ function readTurns(db: SqliteDb, kind: SchemaKind, start: number, end: number, n
       cost: Math.max(0, num(data.cost)),
       tokens: [int(data.tokens?.input), int(data.tokens?.output), int(data.tokens?.reasoning), int(data.tokens?.cache?.read), int(data.tokens?.cache?.write)],
       errors: data.error || data.finish === 'error' ? 1 : 0,
-    }];
-  });
+    };
+  }
 }
 
 export interface AnalyticsOptions {
@@ -279,11 +282,9 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
   };
 
   function ingest(source: string, src: SqliteDb, kinds: SchemaKind[], start: number, end: number, dedupe: boolean) {
-    const turns = kinds.flatMap((kind) => readTurns(src, kind, start, end, now()));
     let maxCreated = 0;
-    if (!turns.length) return maxCreated;
+    const current = now();
     db.transaction(() => {
-      const seen = db.prepare('SELECT 1 AS hit FROM ingested_tail WHERE source_path = ? AND msg_id = ?');
       const remember = db.prepare('INSERT OR IGNORE INTO ingested_tail (source_path, msg_id, time_created) VALUES (?, ?, ?)');
       const hourly = db.prepare(
         `INSERT INTO usage_hourly (hour_ts, provider_id, model_id, project_dir, agent, cost_usd, ${TOKEN_COLUMNS.join(', ')}, turns, errors)
@@ -292,15 +293,14 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
          ${TOKEN_COLUMNS.map((c) => `${c} = ${c} + excluded.${c}`).join(', ')}, turns = turns + 1, errors = errors + excluded.errors`,
       );
       const session = db.prepare('INSERT OR IGNORE INTO usage_session_hour VALUES (?, ?, ?, ?, ?, ?)');
-      for (const turn of turns) {
-        if (dedupe) {
-          if (seen.get(source, turn.id)) continue;
-          remember.run(source, turn.id, turn.created);
+      for (const kind of kinds) {
+        for (const turn of readTurns(src, kind, start, end, current)) {
+          if (dedupe && remember.run(source, turn.id, turn.created).changes === 0) continue;
+          const hour = floorHour(turn.created);
+          hourly.run(hour, turn.provider, turn.model, turn.project, turn.agent, turn.cost, ...turn.tokens, turn.errors);
+          if (turn.sessionId) session.run(hour, turn.sessionId, turn.provider, turn.model, turn.project, turn.agent);
+          maxCreated = Math.max(maxCreated, turn.created);
         }
-        const hour = floorHour(turn.created);
-        hourly.run(hour, turn.provider, turn.model, turn.project, turn.agent, turn.cost, ...turn.tokens, turn.errors);
-        if (turn.sessionId) session.run(hour, turn.sessionId, turn.provider, turn.model, turn.project, turn.agent);
-        maxCreated = Math.max(maxCreated, turn.created);
       }
     });
     return maxCreated;
@@ -416,8 +416,8 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
 
   function buckets(filter: Required<Pick<Filter, 'startTs' | 'endTs'>> & Filter, granularity: string, groupBy: string, tz: number) {
     const { where, params } = whereClause(filter);
-    const rows = db.prepare(`SELECT *, (${TOKEN_SUM}) AS tokens FROM usage_hourly ${where} ORDER BY hour_ts`).all<Row>(...params);
-    const sessionRows = db.prepare(`SELECT * FROM usage_session_hour ${where}`).all<Row>(...params);
+    const rows = db.prepare(`SELECT *, (${TOKEN_SUM}) AS tokens FROM usage_hourly ${where} ORDER BY hour_ts`).iterate<Row>(...params);
+    const sessionRows = db.prepare(`SELECT * FROM usage_session_hour ${where}`).iterate<Row>(...params);
     const keyOf = (ts: number) => {
       if (granularity === 'hour') return floorHour(ts);
       const day = dayStart(ts, tz);
@@ -535,14 +535,14 @@ export async function createUsageAnalyticsStore(options: UsageAnalyticsStoreOpti
         return [dayKey(ts), { date: dayKey(ts), ts, costUsd: 0, totalTokens: 0, turns: 0, ids: new Set<string>() }] as [string, { date: string; ts: number; costUsd: number; totalTokens: number; turns: number; ids: Set<string> }];
       }),
     );
-    for (const row of db.prepare(`SELECT *, (${TOKEN_SUM}) AS tokens FROM usage_hourly ${where}`).all<Row>(...params)) {
+    for (const row of db.prepare(`SELECT hour_ts, cost_usd, turns, (${TOKEN_SUM}) AS tokens FROM usage_hourly ${where}`).iterate<Row>(...params)) {
       const cell = cells.get(dayKey(num(row.hour_ts)));
       if (!cell) continue;
       cell.costUsd += num(row.cost_usd);
       cell.totalTokens += int(row.tokens);
       cell.turns += int(row.turns);
     }
-    for (const row of db.prepare(`SELECT hour_ts, session_id FROM usage_session_hour ${where}`).all<Row>(...params)) {
+    for (const row of db.prepare(`SELECT hour_ts, session_id FROM usage_session_hour ${where}`).iterate<Row>(...params)) {
       cells.get(dayKey(num(row.hour_ts)))?.ids.add(String(row.session_id));
     }
     const sorted = [...cells.values()].map((c) => c.totalTokens).filter((v) => v > 0).sort((a, b) => a - b);

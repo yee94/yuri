@@ -49,6 +49,30 @@ const codeOf = (action: () => unknown): string | undefined => {
 };
 
 describe('session index', () => {
+  it('shares one catalog read per concurrent runtime and revision, then releases it', async () => {
+    let origin = 'https://first.example';
+    const upstream = { ...upstreamOf(() => Response.json({})), apiBaseUrl: () => origin };
+    const index = createSessionIndex({ db: await memoryDb(), upstream });
+    const snapshot = vi.spyOn(index, 'snapshot');
+    const router = new GatewayRouter();
+    registerSessionIndexRoutes(router, index, upstream);
+    const read = async () => (await Effect.runPromise(router.handle(new Request('http://gateway/api/yuri/session-index')))).json();
+    index.setPinned('ses_first');
+    const first = Array.from({ length: 20 }, read);
+    index.setPinned('ses_second');
+    index.publishChange();
+    const changed = read();
+    origin = 'https://second.example';
+    const switched = read();
+    for (const body of await Promise.all(first)) expect(body.pinnedSessionIds).toEqual(['ses_first']);
+    expect((await changed).pinnedSessionIds).toHaveLength(2);
+    expect((await switched).pinnedSessionIds).toEqual([]);
+    expect(snapshot).toHaveBeenCalledTimes(3);
+    await read();
+    expect(snapshot).toHaveBeenCalledTimes(4);
+    await index.stop();
+  });
+
   it('pins, settles, adopts, and keeps the previous snapshot when a sync fails', async () => {
     const directory = tempDir();
     const session = (id: string): Json => ({
