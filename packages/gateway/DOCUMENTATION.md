@@ -58,7 +58,9 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
 | `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
 | `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |
-| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` / `local-gui.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+
+For local OpenCode runtimes that omit the GUI feature on active legacy plugins, the Gateway matches the inventory source against global plugin configuration. It exposes `features.gui` for package-contained `./gui-experimental` CJS exports and rechecks active inventory on bundle reads. npm installs must match the reported name and version. The Gateway sends source text and configured options without executing the bundle. OpenCode plugin/config events drive inventory refresh. Directory watches cover local CJS edits and close on removal or host disposal.
 
 ## Domain Modules (`src/domains/`)
 
