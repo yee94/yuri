@@ -31,6 +31,7 @@ const placeholder = (value: string) => /^(?:[*•●·…]+|(?:sk-)?[*•●·�
 export function createSettingsVoiceConfirmation(input: {
   send: SettingsRequest; current: () => boolean; active: () => boolean;
   changed: (state: SettingsVoiceConfirmationState) => void; invalidField?: (key: string) => string;
+  onConfirmed?: (raw: Record<string, unknown>) => void;
 }) {
   let state: SettingsVoiceConfirmationState = { data: {}, changes: {}, draftRevision: 0, ready: false };
   let edits: Record<string, number> = {}, pending: Pending | null = null, busy: object | null = null, disposed = false, readSequence = 0, active = false, generation = 0;
@@ -42,7 +43,7 @@ export function createSettingsVoiceConfirmation(input: {
     const raw = settingsObject(await captured.send(path));
     const full = parseSpeechSettings(raw);
     const sttProviders = parseAsrProviders(raw.sttProviders);
-    return current(captured) && seq === readSequence ? { full, sttProviders } : null;
+    return current(captured) && seq === readSequence ? { raw, full, sttProviders } : null;
   };
   const apply = (full: SpeechSettings, confirmed: Pending | null, sttProviders?: readonly AsrProviderInfo[]) => {
     const changes = { ...state.changes }, data: Draft = {};
@@ -108,9 +109,10 @@ export function createSettingsVoiceConfirmation(input: {
         }
         const tx = pending, loaded = await read(captured);
         if (!loaded || turn !== generation) return null;
-        const { full, sttProviders } = loaded;
+        const { raw, full, sttProviders } = loaded;
         if (tx && !matches(full, tx)) fail('voice-save-unconfirmed');
         apply(full, tx, sttProviders); pending = null;
+        input.onConfirmed?.(raw);
         return rev !== state.draftRevision || tx && tx.revision !== state.draftRevision || Object.keys(state.changes).length ? null : { settings: full, draftRevision: state.draftRevision };
       } finally { if (busy === flight) busy = null; }
     },

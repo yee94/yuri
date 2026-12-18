@@ -52,7 +52,11 @@ import type { VoiceTestAsrSession } from './settings-voice-test-core';
 import { app } from './state';
 import { NativeVoiceActivityIcon } from './voice-activity-icon';
 import type { SttProvider } from '../ui/src/lib/voice/speechSettings';
-import { observeNativeVoiceSettings } from './voice-settings';
+import {
+  isVoiceSettingsChangedError,
+  observeNativeVoiceSettings,
+  refreshNativeVoiceSettings,
+} from './voice-settings';
 
 export type DesktopDictationStatus = 'idle' | 'starting' | 'recording' | 'processing' | 'error';
 
@@ -427,6 +431,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   let revision = 0;
   let activeCapture: CaptureRef | null = null;
   let activeDirectSession: VoiceTestAsrSession | null = null;
+  let recoveringProvider = false;
   let pendingFinish = false;
   let restoreFocusOnFinish = false;
   let autoSendOnFinish = false;
@@ -756,13 +761,27 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     const cap = { owner, revision: ++revision };
     activeCapture = cap;
 
-    try {
-      const scope = untracked(scopeAccessor) ?? untracked(voiceSettings)?.scope ?? null;
-      const supported = untracked(asrProvidersSignal);
-      const provider: AsrProvider | undefined =
-        configured ?? (supported.length > 0 ? supported[0] : undefined);
+    const scope = untracked(scopeAccessor) ?? untracked(voiceSettings)?.scope ?? null;
+    const supported = untracked(asrProvidersSignal);
+    const provider: AsrProvider | undefined =
+      configured ?? (supported.length > 0 ? supported[0] : undefined);
 
-      if (provider && isPluginSttProvider(provider)) {
+    const isProviderSupported = (candidate: AsrProvider): boolean => {
+      if (isPluginSttProvider(candidate)) {
+        return (
+          untracked(asrDirectAvailableSignal) ||
+          (untracked(asrAvailableSignal) && untracked(asrPluginWildcardSignal))
+        );
+      }
+      if (!untracked(asrAvailableSignal)) return false;
+      const providers = untracked(asrProvidersSignal);
+      return providers.length === 0 || providers.includes(candidate);
+    };
+
+    const startCaptureWithProvider = async (
+      targetProvider: AsrProvider | undefined,
+    ): Promise<void> => {
+      if (targetProvider && isPluginSttProvider(targetProvider)) {
         if (!scope) {
           failWith('scope_required');
           return;
@@ -770,7 +789,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         const direct = await startDirectAsrSession({
           owner: cap.owner,
           revision: cap.revision,
-          provider,
+          provider: targetProvider,
           expectedHost: scope,
           call: native,
           on: (event, cb) => host.on(event, cb),
@@ -819,7 +838,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
       const res = await native('voiceRecognition.start', shake({
         owner: cap.owner,
         revision: cap.revision,
-        provider: provider || undefined,
+        provider: targetProvider || undefined,
         ...(untracked(asrStreamingSignal) ? { streaming: true } : {}),
         ...(scope ? { expectedHost: scope } : {}),
       }));
@@ -833,6 +852,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           typeof rec?.error === 'string' && rec.error.trim()
             ? rec.error.trim()
             : t('chat.dictation.failed');
+        if (isVoiceSettingsChangedError(msg)) throw new Error(msg);
         failWith(msg);
         return;
       }
@@ -844,8 +864,60 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
         const shouldAutoSend = autoSendOnFinish;
         void finish({ restoreFocus: shouldFocus, autoSend: shouldAutoSend });
       }
+    };
+
+    try {
+      await startCaptureWithProvider(provider);
     } catch (cause) {
       if (!alive() || activeCapture !== cap) return;
+      if (isVoiceSettingsChangedError(cause) && scope) {
+        try {
+          let refreshed: Awaited<ReturnType<typeof refreshNativeVoiceSettings>>;
+          recoveringProvider = true;
+          try {
+            refreshed = await refreshNativeVoiceSettings({
+              scope,
+              current: () => alive() && activeCapture === cap,
+              request: async (path) => {
+                const raw = asRecord(
+                  await native('runtime.request', { path, method: 'GET', expectedHost: scope }),
+                );
+                const statusCode = typeof raw?.status === 'number' ? raw.status : 0;
+                if (statusCode < 200 || statusCode >= 300) {
+                  throw new Error(`voice_settings_http_${statusCode}`);
+                }
+                return typeof raw?.body === 'string' ? JSON.parse(raw.body) : raw?.body;
+              },
+            });
+          } finally {
+            recoveringProvider = false;
+          }
+          if (!alive() || activeCapture !== cap) return;
+          if (refreshed?.dictation === null) {
+            restoreBaseIfUnmodified();
+            resetTo('idle');
+            return;
+          }
+          if (refreshed?.dictationConfigured === false) {
+            restoreBaseIfUnmodified();
+            failWith(t('chat.dictation.error.notConfigured'), true);
+            return;
+          }
+          if (
+            refreshed?.dictation &&
+            refreshed.dictation !== provider &&
+            isProviderSupported(refreshed.dictation)
+          ) {
+            await startCaptureWithProvider(refreshed.dictation);
+            return;
+          }
+        } catch (retryCause) {
+          if (!alive() || activeCapture !== cap) return;
+          restoreBaseIfUnmodified();
+          failWith(retryCause);
+          return;
+        }
+      }
       restoreBaseIfUnmodified();
       failWith(cause);
     }
@@ -1086,7 +1158,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     const next = configuredProvider();
     if (previousProvider !== undefined && next !== previousProvider) {
       untracked(() => {
-        if (untracked(active)) cancel();
+        if (untracked(active) && !(recoveringProvider && next !== null)) cancel();
       });
     }
     previousProvider = next;

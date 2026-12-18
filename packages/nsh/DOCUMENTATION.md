@@ -259,6 +259,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 本地启动和恢复
 
+每个窗口保留最近三个聊天视图。显式刷新会话时，旧版本的后台视图立即退出保留池。当前 Host 确认删除后，只移除对应的非活跃本地会话。删除撤销期、目录暂时缺失、归档和同 ID 的远程会话都不会触发这条清理规则。
+
 Windows 本地连接就绪后直接打开工作区，用户仍可从菜单启动设置向导。重新选择当前 Local 实例会调用 `desktop.localServer.ensure`，在刷新工作区前检查本地 Gateway 并恢复已退出或无响应的子进程。
 
 ## Desktop 工作状态栏
@@ -637,7 +639,7 @@ Chat 直接消费唯一 canonical appearance 的 `messageStreamTransport`，未�
 
 iOS 和 Android 的缓冲 Relay GET 协商 gzip，解压后的单响应上限为 32 MiB，并受原有连接总预算约束。旧 Host 的非压缩响应继续可读，流式读取与 SSE 沿用原分块。
 
-`/api/yuri/session-index` 由 `session-index-read.ts` 做内容摘要校验：Host 在完整响应里带 `contentTag`（投影后正文的摘要），客户端下次带 `?contentTag=` 读取，内容未变时 Host 只回 `{ available, unchanged, contentTag }`，调用方拿到的是上一次完整响应的同一对象，后续采用、live 事件回放与形状校验不变。根目录刷新、桌面 host pool 与项目页 controller 共用 `sessionIndexReader`，按 Host + 授权分别保存最后一份完整副本（最多 8 个归属），每次调用仍各自向 Host 发起读取。摘要不匹配的 `unchanged` 应答从不当作数据，会改为完整读取；不带摘要的旧 Host 始终完整读取。读取失败不清除最后一份完整副本。
+`/api/yuri/session-index` 由 `session-index-read.ts` 做内容摘要校验。每次刷新都向 Host 发起读取。根目录刷新和项目页共用 `sessionIndexReader`，按 Host 和授权分别保存最后一份完整副本（最多 8 个归属）。桌面 `desktop-host-pool.ts` 只保留已采用的目录、置顶状态和摘要。完整目录收到匹配的 `unchanged` 回执时跳过逐行转换和排序。连接代次变化、本地列表或置顶变动、部分成功、需要补读置顶会话时重新读取完整响应。摘要不匹配时回退到完整读取，旧 Host 继续返回完整响应。读取失败时保留已有展示。
 
 首页 Usage 球只显示设备本地当天零点起的总额。可见且在线时每分钟重验 `today`，到零点清除旧金额并重新读取，恢复前台时重新校验。详情页未筛选的最新响应若包含从零点至当前小时的完整数据或今天的日汇总，可直接更新金额。按 Host 生成时间拒绝较旧结果，内存和磁盘缓存均校验统计起点。相同 Host、lease 和日期共享一次在途读取，可见性、lease 与 epoch 稳定 300 毫秒后才发起。项目页把 OpenCode 项目 id 解析为规范根目录时，同一 Host 上已经问过的 id 不再重复读取 `/api/project`。
 

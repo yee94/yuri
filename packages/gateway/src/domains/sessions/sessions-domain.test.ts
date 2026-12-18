@@ -49,6 +49,26 @@ const codeOf = (action: () => unknown): string | undefined => {
 };
 
 describe('session index', () => {
+  it('streams directory heads once with independent activity order, settlement and empty directories', async () => {
+    const db = await memoryDb();
+    const index = createSessionIndex({ db, upstream: upstreamOf(() => Response.json({})), now: () => 100 });
+    const root = tempDir();
+    for (let i = 0; i < 100; i++) {
+      const directory = path.join(root, String(i));
+      for (const id of ['b', 'a']) index.upsert({ id: `${id}${i}`, directory, time: { created: 101, updated: 200 } });
+    }
+    index.setSettled('a1');
+    index.setPinned('b1');
+    db.prepare('DELETE FROM session_summary WHERE directory=?').run(path.join(root, '2'));
+    const prepare = vi.spyOn(db, 'prepare');
+    const { directories } = index.snapshot();
+    expect(prepare.mock.calls.filter(([sql]) => /FROM session_summary\b/.test(sql))).toHaveLength(1);
+    expect(directories).toHaveLength(100);
+    expect(directories[1].sessions).toMatchObject([{ id: 'b1', time: { pinned: 100 } }, { id: 'a1', time: { settled: 100 } }]);
+    expect(directories.find((d: Json) => d.directory === path.join(root, '2')).sessions).toEqual([]);
+    await index.stop();
+  });
+
   it('shares one catalog read per concurrent runtime and revision, then releases it', async () => {
     let origin = 'https://first.example';
     const upstream = { ...upstreamOf(() => Response.json({})), apiBaseUrl: () => origin };
@@ -957,7 +977,7 @@ describe('conversations and folders', () => {
 describe('session titles', () => {
   const DEFAULT_TITLE = 'New session - 2026-01-01T00:00:00.000Z';
 
-  const setup = (initial: Json = {}) => {
+  const setup = async (initial: Json = {}) => {
     const session: Json = {
       id: 'ses_t', title: DEFAULT_TITLE, location: { directory: '/repo' }, time: { created: 1, updated: 1 }, ...initial,
     };
@@ -976,7 +996,7 @@ describe('session titles', () => {
       if (patch.metadata !== undefined) session.metadata = patch.metadata;
       return new Response(null, { status: 204 });
     });
-    const metadata = createSessionMetadata({ dataDir: tempDir(), upstream });
+    const metadata = createSessionMetadata({ dataDir: tempDir(), upstream, db: await memoryDb() });
     const events: Array<{ type: string; properties: Json }> = [];
     const indexed: Json[] = [];
     const titles = createSessionTitles({
@@ -1000,7 +1020,7 @@ describe('session titles', () => {
   };
 
   it('titles a new session from its first admitted message only', async () => {
-    const { session, titles, events, indexed, enqueue, create, refreshState } = setup();
+    const { session, titles, events, indexed, enqueue, create, refreshState } = await setup();
     const generator = vi.fn<TitleGenerator>(async () => '<think>x</think>"Relay fix"\nextra');
     titles.setGenerator(generator);
     create();
@@ -1025,7 +1045,7 @@ describe('session titles', () => {
   });
 
   it('titles from a message.updated admission', async () => {
-    const { session, titles } = setup();
+    const { session, titles } = await setup();
     titles.setGenerator(async () => 'From message');
     titles.arm('ses_t');
     titles.observe({
@@ -1037,13 +1057,13 @@ describe('session titles', () => {
   });
 
   it('recovers an untitled session whose creation event was missed, never a titled one', async () => {
-    const missed = setup();
+    const missed = await setup();
     missed.titles.setGenerator(async () => 'Recovered');
     missed.enqueue();
     await missed.titles.whenIdle();
     expect(missed.session.title).toBe('Recovered');
 
-    const named = setup({ title: 'Kept' });
+    const named = await setup({ title: 'Kept' });
     const generator = vi.fn(async () => 'Nope');
     named.titles.setGenerator(generator);
     named.enqueue();
@@ -1058,7 +1078,7 @@ describe('session titles', () => {
     ['worker', { metadata: { yuri: { worker: { parentSessionID: 'ses_parent' } } } }],
     ['system', { metadata: { yuri: { llm: { purpose: 'gateway' } } } }],
   ])('skips %s sessions', async (_name, initial) => {
-    const { titles, enqueue } = setup(initial);
+    const { titles, enqueue } = await setup(initial);
     const generator = vi.fn(async () => 'Nope');
     titles.setGenerator(generator);
     titles.arm('ses_t');
@@ -1069,7 +1089,7 @@ describe('session titles', () => {
   });
 
   it('refreshes a fork once on its first send', async () => {
-    const { session, titles, enqueue, refreshState } = setup({ title: 'Parent (fork #1)', fork: { sessionID: 'ses_parent' } });
+    const { session, titles, enqueue, refreshState } = await setup({ title: 'Parent (fork #1)', fork: { sessionID: 'ses_parent' } });
     const generator = vi.fn(async () => 'Parent (fork #1)');
     titles.setGenerator(generator);
     enqueue();
@@ -1082,7 +1102,7 @@ describe('session titles', () => {
   });
 
   it('honors the disabled setting for background titles but not manual requests', async () => {
-    const { session, titles, enqueue } = setup();
+    const { session, titles, enqueue } = await setup();
     titles.setGenerator(async () => 'Manual');
     titles.setConfigReader(async () => ({ sessionTitleRefreshEnabled: false }));
     titles.arm('ses_t');
@@ -1095,7 +1115,7 @@ describe('session titles', () => {
   });
 
   it('retries twice with a visible deadline, using the recent transcript', async () => {
-    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const { session, titles, refreshState } = await setup({ title: 'Old' });
     const states: Json[] = [];
     let attempt = 0;
     const generator = vi.fn<TitleGenerator>(async () => {
@@ -1118,7 +1138,7 @@ describe('session titles', () => {
 
   it('clears loading and keeps the title when every attempt times out', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const { session, titles, refreshState } = await setup({ title: 'Old' });
     const generator = vi.fn(() => new Promise<string>(() => {}));
     titles.setGenerator(generator);
     expect(await titles.requestManual('ses_t', 10)).toBe(false);
@@ -1132,7 +1152,7 @@ describe('session titles', () => {
   });
 
   it('never lets a superseded or renamed attempt overwrite the title', async () => {
-    const { session, titles, refreshState } = setup({ title: 'Old' });
+    const { session, titles, refreshState } = await setup({ title: 'Old' });
     const slow = deferred();
     let calls = 0;
     titles.setGenerator(() => ((calls += 1) === 1 ? slow.promise : Promise.resolve('Newer')));
@@ -1243,7 +1263,7 @@ describe('sessions domain composition', () => {
     );
     const readSpy = vi.spyOn(fs.promises, 'readFile');
     try {
-      const metadata = createSessionMetadata({ dataDir, upstream: upstreamOf(() => Response.json({})) });
+      const metadata = createSessionMetadata({ dataDir, upstream: upstreamOf(() => Response.json({})), db: await memoryDb() });
       const sessions = Array.from({ length: 40 }, (_, i) => ({
         id: i === 0 ? 'ses_a' : i === 1 ? 'ses_b' : `ses_${i}`,
         time: { created: 1, updated: 1 },
@@ -1259,6 +1279,52 @@ describe('sessions domain composition', () => {
     } finally {
       readSpy.mockRestore();
     }
+  });
+
+  it('validates metadata boundaries, rolls back a truncated suffix and preserves batch order', async () => {
+    const dataDir = tempDir(), file = path.join(dataDir, 'sessions-metadata.json');
+    const catalog = {
+      ses_a: { note: 'a'.repeat(140_000) },
+      ses_b: { nested: { large: { note: '甲'.repeat(50_000) }, ses_nested: { value: true } } },
+      ses_c: { note: 'quotes " and newline\n' },
+    };
+    const store = createSessionMetadata({ dataDir, db: await memoryDb(), upstream: upstreamOf(() => Response.json({})) });
+    const raw = JSON.stringify(catalog);
+    fs.writeFileSync(file, raw.slice(0, -1));
+    await expect(store.get('ses_a')).rejects.toThrow('could not be read');
+    fs.writeFileSync(file, raw);
+    const ids = ['ses_c', 'ses_a', 'ses_unknown', 'ses_b', 'ses_c'];
+    const result = await store.projectMany(ids.map(id => ({ id })));
+    expect(result.map(row => row.id)).toEqual(ids);
+    expect(result.map(row => row.metadata)).toEqual([catalog.ses_c, catalog.ses_a, undefined, catalog.ses_b, catalog.ses_c]);
+    expect(await store.get('ses_nested')).toBeUndefined();
+  });
+
+  it('keeps metadata readable across rejected writes, restart, unarchive and removal', async () => {
+    const dataDir = tempDir(), file = path.join(dataDir, 'sessions-metadata.json');
+    const peer = { yuri: { note: '引号"\\\n', nested: [true, null, { x: 2 }] } };
+    const original = { yuri: { archive: { archivedAt: 123 }, note: 'before' } };
+    const upstream = upstreamOf((url, init) => init?.method === 'PATCH' ? new Response(null, { status: 204 }) : Response.json({ data: { id: 'ses_a' } }));
+    const store = createSessionMetadata({ dataDir, db: await memoryDb(), upstream });
+    fs.writeFileSync(file, '{bad');
+    await expect(store.get('ses_a')).rejects.toThrow('could not be read');
+    expect(fs.readFileSync(file, 'utf8')).toBe('{bad');
+    fs.writeFileSync(file, JSON.stringify({ ses_a: original, ses_b: peer }));
+    expect(await store.get('ses_a')).toEqual(original);
+    const fail = vi.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      await expect(store.set('ses_a', { yuri: { note: 'lost' } })).rejects.toThrow('disk full');
+      expect(await store.get('ses_a')).toEqual(original);
+    } finally { fail.mockRestore(); }
+    await store.set('ses_a', { yuri: { archive: null, note: 'after' } });
+    expect((await store.project({ id: 'ses_a' })).time.archived).toBe(123);
+    await store.set('ses_a', { yuri: { archive: { archivedAt: 0 } } }, { allowArchive: true });
+    const reopened = createSessionMetadata({ dataDir, db: await memoryDb(), upstream });
+    expect((await reopened.project({ id: 'ses_a', time: { archived: 123 } })).time.archived).toBeUndefined();
+    expect((await reopened.get('ses_a'))?.yuri.note).toBe('after');
+    await reopened.forget('ses_a');
+    expect(await reopened.get('ses_a')).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ ses_b: peer });
   });
 
   it('coalesces high-frequency session-index tips when publishTipCoalesceMs is set', async () => {
@@ -1310,7 +1376,8 @@ describe('sessions domain composition', () => {
     try {
       await project({ directories });
       const firstPassStats = statSpy.mock.calls.length;
-      expect(firstPassStats).toBeGreaterThan(0);
+      expect(firstPassStats).toBeGreaterThanOrEqual(660);
+      expect(statSpy.mock.calls.filter(([file]) => file === path.join(root, '.git'))).toHaveLength(1);
 
       statSpy.mockClear();
       nowMs += 1_000;

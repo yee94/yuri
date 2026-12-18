@@ -6,6 +6,10 @@
 
 Concurrent session-index GETs share the SQLite snapshot and projection while both runtime and revision match. Completed reads are released.
 
+Session summaries stream in directory and activity order with settlement overrides joined by runtime and session. The directory catalog controls display order, including empty directories. Sibling paths share ancestor checkout probes within a single projection.
+
+`sessions-metadata.json` remains the durable Host metadata file. A connection-local SQLite temporary table indexes its serialized values on first use. Batch reads project requested IDs by input ordinal, including duplicates and missing IDs. Serialized writes replace the file atomically before updating the lookup. A failed lookup update forces reimport on the next read.
+
 Usage ingestion streams source rows through the SQLite iterator inside one cache transaction per source window. The unique `ingested_tail` insert gates overlapping turns. Charts and heatmaps consume rows incrementally as well.
 
 ## Event consumers

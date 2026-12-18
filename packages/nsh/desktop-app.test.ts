@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,20 +17,19 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
   if (options?.pasteImage) writeFileSync(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
+  const draftFile = draftDir && path.join(draftDir, 'drafts.json');
+  const draftEntries = draftFile && existsSync(draftFile) ? JSON.parse(readFileSync(draftFile, 'utf8')) : [];
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
   const promptDelayMs = options?.promptDelayMs ?? 0;
   const macTestDir = options?.platform || options?.clock || options?.quoteControls || options?.windowModeControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
-    ${draftDir ? `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-    import { createHash } from 'node:crypto';
-    import { join } from 'node:path';
-    const draftDir = ${JSON.stringify(draftDir)};
-    const draftFilePath = key => join(draftDir, createHash('sha256').update(String(key)).digest('hex') + '.json');` : 'const draftDir = null;'}
-    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(draftDir ? { draftStorage: true } : {}) };
+    const drafts = ${draftFile ? `new Map(${JSON.stringify(draftEntries)})` : 'null'};
+    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(drafts ? { draftStorage: true } : {}) };
     export function createHost(player) {
       let sent = false;
+      let nextPrompt = '';
       const sentSessionUsers = [];
       const goals = new Map();
       function goalResponse(input) {
@@ -153,13 +152,9 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             if (input.action === 'star' && starPrompt === 'cli') return 'browser';
             throw new Error('Unexpected GitHub write');
           }
-          if (draftDir && name === 'draftStorage.read') {
-            const fp = draftFilePath(input?.key ?? '');
-            return existsSync(fp) ? readFileSync(fp, 'utf8') : null;
-          }
-          if (draftDir && name === 'draftStorage.write') {
-            mkdirSync(draftDir, { recursive: true });
-            writeFileSync(draftFilePath(input?.key ?? ''), String(input?.value ?? ''), 'utf8');
+          if (drafts && name === 'draftStorage.read') return drafts.get(input.key) ?? null;
+          if (drafts && name === 'draftStorage.write') {
+            drafts.set(input.key, input.value);
             return true;
           }
           if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
@@ -223,7 +218,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             if (goal) return goal;
             if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
             if (mixedTaskOrder && path === '/api/yuri/session-index') return { status: 200, body: {
-              available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow,
+              available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow, hasMore: true,
                 sessions: [...remoteRows, { ...remoteSession, id: 'settled', time: { updated: fixtureNow, settled: fixtureNow } }] }],
             } };
             if (mixedTaskOrder && path.startsWith('/api/session?')) return { status: 200, body: { data: [
@@ -573,9 +568,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             };
           } else if (p.startsWith('/api/session/ses_desk_1/inbox') || p.includes('/permission') || p.includes('/form')) {
             body = { data: [] };
-          } else if (p === '/api/session/ses_desk_1/generate' && input.method === 'POST' && input.body.prompt.includes('<NONE>')) {
-            body = { data: { text: 'Run the regression tests' } };
+          } else if (p === '/api/yuri/session/ses_desk_1/next-prompt') {
+            body = { text: nextPrompt };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
+            nextPrompt = '';
             sent = true;
             sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text, files: input.body.files });
             const suggest = input.body.text === 'Check the implementation';
@@ -591,6 +587,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 emit('session.execution.succeeded', input.body.id, 'ses_desk_1');
                 emit('session.execution.succeeded', input.body.id + '-background', 'ses_desk_run');
                 emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
+                if (suggest) {
+                  nextPrompt = 'Run the regression tests';
+                  emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
+                }
               }, suggest ? 650 : 120);
             }
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
@@ -964,7 +964,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
     const result = macTestDir
       ? (() => {
           const testFile = path.join(macTestDir, 'smoke.test.ts');
-          const entryPath = options?.quoteControls
+          let entryPath = options?.quoteControls
             ? (() => {
                 const wrapperPath = path.join(macTestDir, 'quote-entry.tsx');
                 writeFileSync(
@@ -1012,6 +1012,27 @@ mount(() => {
                   return wrapperPath;
                 })()
             : path.join(nshRoot, 'desktop-test-app.tsx');
+          if (draftFile) {
+            entryPath = path.join(macTestDir, 'draft-entry.tsx');
+            writeFileSync(entryPath, `import { mount, host, signal, Text, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { NativeStartup } from ${JSON.stringify(path.join(nshRoot, 'native-startup'))};
+import { installNativeDraftStorage } from ${JSON.stringify(path.join(nshRoot, 'draft-storage'))};
+const writes = new Map();
+installNativeDraftStorage(async (name, args) => {
+  const result = await host.call(name, args);
+  if (name === 'draftStorage.write' && result === true) writes.set(args.key, args.value);
+  return result;
+});
+const snapshot = signal('');
+mount(() => <View style={{ flex: 1 }}>
+  <NativeStartup forceDesktop />
+  <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 9999 }}>
+    <Button testID="dump-drafts" style={{ width: 8, height: 8 }} onPress={() => snapshot.set('smoke-drafts:' + encodeURIComponent(JSON.stringify([...writes])))} />
+    <Text>{snapshot()}</Text>
+  </View>
+</View>);`);
+          }
           writeFileSync(
             testFile,
             `import { expect, open, test } from "nsh/test";
@@ -1035,6 +1056,12 @@ test("steps", async () => {
         );
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    // The NSH web host has no Node filesystem. Persist its actual writes between CLI processes here.
+    if (draftFile && !draftEntries.length) {
+      const snapshot = [...(result.stdout + result.stderr).matchAll(/smoke-drafts:(\S+)/g)].at(-1)?.[1];
+      if (!snapshot) throw new Error('Missing draft write trace from the first desktop process');
+      writeFileSync(draftFile, decodeURIComponent(snapshot));
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true });
     if (macTestDir) rmSync(macTestDir, { recursive: true, force: true });
@@ -2085,6 +2112,9 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-palette-item-cmd:open-setup-tour");
       await checkChild("yuri-setup-tour", "desktop-tour-stage-header", "desktop-tour-step-tab-4");
       await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.wait(450);
+      await app.press("id:desktop-session-row-ses_desk_1");
       await app.press("id:desktop-session-row-ses_desk_1");
       await checkChild("mini-chat:desktop-fixture:ses_desk_1", "desktop-mini-chat-header", "desktop-mini-chat-open-main-button");
     `, { platform: 'windows' });
@@ -2427,6 +2457,9 @@ describe('Yuri NSH Desktop PC client', () => {
 
         // Wait past debounce so all writes are flushed before simulated process restart
         await app.wait(450);
+        await app.press('id:dump-drafts');
+        await app.waitUntil(() => app.texts().some(text => text.startsWith('smoke-drafts:')));
+        console.log(app.texts().find(text => text.startsWith('smoke-drafts:')));
       `, { platform: 'macos', draftDir: sharedDraftDir });
 
       // Process 2 (fresh restart): all three drafts must restore from persistent DraftStorage.
@@ -2605,6 +2638,8 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press('id:desktop-sidebar-view-projects');
       const projectRemote = 'id:desktop-remote-session-remote-project-ses_remote';
       const projectHistory = 'id:desktop-remote-session-remote-project-ses_remote_history';
+      await app.waitFor('id:desktop-remote-project-more-remote-project');
+      await app.press('id:desktop-remote-project-more-remote-project');
       await app.waitFor('id:desktop-remote-session-remote-project-outside-index');
       await app.keyboard.press('mod+shift+down');
       await app.waitUntil(() => ordered(projectHistory, projectRemote));

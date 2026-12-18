@@ -2,6 +2,8 @@ import { record } from './model';
 
 const path = '/api/yuri/session-index', maxOwners = 8;
 
+export const sessionIndexPath = (tag?: string) => tag ? `${path}?contentTag=${encodeURIComponent(tag)}` : path;
+
 /**
  * Content-tag revalidation for `/api/yuri/session-index`. The Host digests the exact
  * projected body; when the client presents the digest of its last complete copy and
@@ -22,10 +24,9 @@ export function createSessionIndexReader() {
   return {
     async read(request: (path: string) => Promise<unknown>, owner: string): Promise<unknown> {
       const known = copies.get(owner);
-      if (!known) return adopt(owner, await request(path));
-      const raw = await request(`${path}?contentTag=${encodeURIComponent(known.tag)}`);
+      const raw = await request(sessionIndexPath(known?.tag));
       const body = record(raw);
-      if (body.unchanged !== true) return adopt(owner, raw);
+      if (!known || body.unchanged !== true) return adopt(owner, raw);
       if (body.contentTag === known.tag) return known.raw;
       // A receipt for a copy this client does not hold is never data.
       return adopt(owner, await request(path));

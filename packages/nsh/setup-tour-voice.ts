@@ -12,7 +12,7 @@ export const setupTourASRResources = [
 /** The existing Voice owner remains the sole wire/secret/ACK implementation.
  * Recommendation defaults are draft edits, applied only inside an explicitly
  * opened Doubao form, never PUT by opening or resuming the Tour. */
-export function createSetupTourDoubao(input: { send: SettingsRequest; current: () => boolean; active: () => boolean; changed: (value: SettingsVoiceConfirmationState) => void }) {
+export function createSetupTourDoubao(input: { send: SettingsRequest; current: () => boolean; active: () => boolean; changed: (value: SettingsVoiceConfirmationState) => void; onConfirmed?: (raw: Record<string, unknown>) => void }) {
   let configured = false, laneCurrent = input.current, prepared = false;
   const bind = (lane: { send: SettingsRequest; current: () => boolean }): SettingsRequest => async (...args) => {
     const result = await lane.send(...args);

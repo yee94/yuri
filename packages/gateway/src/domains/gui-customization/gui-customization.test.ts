@@ -250,7 +250,7 @@ describe('gui-customization session-skills', () => {
     }) as typeof fetch;
 
     const upstream = { apiBaseUrl: () => 'http://127.0.0.1:4096', fetch: upstreamFetch };
-    const sessionMetadata = createSessionMetadata({ dataDir: root, upstream });
+    const sessionMetadata = createSessionMetadata({ dataDir: root, upstream, db: sqliteDb });
     const sessionIndex = createSessionIndex({
       db: sqliteDb,
       upstream,

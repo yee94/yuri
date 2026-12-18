@@ -58,11 +58,27 @@ export function desktopChatMountKey(
 export function pruneDesktopRetainedChatsForHostScope(
   current: DesktopRetainedChatPoolState,
   hostScopeKey: string,
+  revisions?: Readonly<Record<string, number>>,
 ): DesktopRetainedChatPoolState {
   if (!hostScopeKey || current.rendered.length === 0) return current;
   const suffix = `:host:${hostScopeKey}`;
-  if (current.rendered.every(entry => entry.mountKey.endsWith(suffix))) return current;
-  const kept = current.rendered.filter(entry => entry.mountKey.endsWith(suffix));
+  return retainMatchingChats(current, entry => revisions
+    ? entry.mountKey === desktopChatMountKey(entry.target, revisions[entry.target.id] ?? 0, hostScopeKey)
+    : entry.mountKey.endsWith(suffix));
+}
+
+export function releaseDeletedDesktopChat(
+  current: DesktopRetainedChatPoolState,
+  sessionID: string,
+  activeMountKey: string,
+): DesktopRetainedChatPoolState {
+  return retainMatchingChats(current, entry => entry.mountKey === activeMountKey || entry.target.kind !== 'session'
+    || !!entry.target.remote || entry.target.id !== sessionID);
+}
+
+function retainMatchingChats(current: DesktopRetainedChatPoolState, keep: (entry: DesktopRetainedChatEntry) => boolean) {
+  if (current.rendered.every(keep)) return current;
+  const kept = current.rendered.filter(keep);
   if (kept.length === 0) return EMPTY_DESKTOP_RETAINED_CHAT_POOL;
   const keptKeys = new Set(kept.map(entry => entry.mountKey));
   return {

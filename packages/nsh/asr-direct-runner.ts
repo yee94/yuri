@@ -235,6 +235,8 @@ function parseDirectTicketResponse(providerId: string, body: unknown): CachedDir
   };
 }
 
+let ticketEpoch = 0;
+
 async function fetchDirectTicket(
   call: DirectAsrBridgeCall,
   expectedHost: RuntimeScope,
@@ -242,6 +244,7 @@ async function fetchDirectTicket(
   forceRefresh: boolean,
 ): Promise<CachedDirectTicket> {
   const key = ticketCacheKey(expectedHost, providerId);
+  const epoch = ticketEpoch;
   if (!forceRefresh) {
     const existing = ticketCache.get(key);
     if (existing && existing.expiresAt - Date.now() > TICKET_REFRESH_MARGIN_MS) {
@@ -261,13 +264,17 @@ async function fetchDirectTicket(
       ...(forceRefresh ? { forceRefresh: true } : {}),
     });
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`asr_direct_ticket_failed:${extractErrorReason(res.status, res.body)}`);
+      const reason = extractErrorReason(res.status, res.body);
+      if (reason === 'speech_settings_changed') invalidateDirectAsrTickets();
+      throw new Error(`asr_direct_ticket_failed:${reason}`);
     }
     const parsed = parseDirectTicketResponse(providerId, res.body);
     if (!parsed) {
       throw new Error('asr_direct_ticket_invalid');
     }
-    setBounded(ticketCache, key, parsed, MAX_CACHED_TICKETS);
+    if (ticketEpoch === epoch) {
+      setBounded(ticketCache, key, parsed, MAX_CACHED_TICKETS);
+    }
     return parsed;
   })();
 
@@ -341,7 +348,9 @@ async function ensureNativeDriverLoaded(
 }
 
 export function invalidateDirectAsrTickets(): void {
+  ticketEpoch += 1;
   ticketCache.clear();
+  inFlightTickets.clear();
 }
 
 export function resetDirectAsrCachesForTest(): void {
@@ -349,6 +358,7 @@ export function resetDirectAsrCachesForTest(): void {
   inFlightNativeDrivers.clear();
   ticketCache.clear();
   inFlightTickets.clear();
+  ticketEpoch = 0;
   cachedCapabilities = null;
   capabilityProbe = null;
   compileCount = 0;

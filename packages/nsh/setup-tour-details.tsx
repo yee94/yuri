@@ -16,6 +16,7 @@ import { SettingsVoiceTests } from './settings-voice-test';
 import type { VoiceTestAsrAdapter, VoiceTestConfirmation } from './settings-voice-test-core';
 import type { SetupTourDetail } from './setup-tour';
 import { createSetupTourDoubao, setupTourASRResources } from './setup-tour-voice';
+import { publishNativeVoiceSettings } from './voice-settings';
 
 /** Main pushes this as a sibling of NativeSetupTourPage, never wraps either in
  * another NavPage. Existing provider and voice settings retain their ownership. */
@@ -40,7 +41,13 @@ export function NativeSetupTourDoubaoPage(props: Pick<SettingsCallbacks, 'onBack
   const scope = createScopeLane({ active: () => props.active });
   const [ui, setUi] = createStore({ state: { data: {}, changes: {}, draftRevision: 0, ready: false } as SettingsVoiceConfirmationState, busy: false, error: '', notice: '', customResource: false, customVoice: false });
   const active = () => props.active && lifecycle() === 'active' && scope.current(), initial = scope.lane();
-  const voice = createSetupTourDoubao({ send: initial?.request ?? (async () => { throw new Error('host_operation_stale'); }), current: scope.current, active, changed: value => setUi('state', value) });
+  const voice = createSetupTourDoubao({
+    send: initial?.request ?? (async () => { throw new Error('host_operation_stale'); }),
+    current: scope.current,
+    active,
+    changed: value => setUi('state', value),
+    onConfirmed: raw => { const op = scope.lane(); if (op?.scope && op.current()) publishNativeVoiceSettings(op.scope, raw); },
+  });
   const ready = computed(() => ui.state().ready), value = (key: string) => (typeof ui.state().data[key] === 'string' ? ui.state().data[key] as string : ''), disabled = () => !active() || ui.busy() || !ready();
 
   async function perform(work: () => Promise<void>) {

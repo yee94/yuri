@@ -454,7 +454,16 @@ describe('production contact attachment pipeline', () => {
 
 describe('root Projects attention observer', () => {
   beforeEach(() => bindGlobalFixture());
-  it('tracks new root sessions through running and unread before the project index catches up', async () => {
+  it.each(['legacy', 'revisioned'])('tracks new root sessions through running and unread before the project index catches up (%s)', async mode => {
+    const originalCall = harness.call.getMockImplementation()!;
+    let completed = false;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name !== 'runtime.request' || input.path !== '/api/yuri/session-unread') return originalCall(name, input);
+      if (mode === 'legacy') return { status: 404, body: {} };
+      return { status: 200, body: { revision: completed ? 1 : 0, sessions: completed ? {
+        new: { directory: '/repo', unreadCount: 1, manual: false, hasError: false, revision: 1 },
+      } : {} } };
+    });
     const state = await import('./state'); await state.loadConnections();
     const { projectsAttention } = await import('./projects-attention');
     state.observeRuntime(vi.fn()); state.runtimeLifecycle(); await flush();
@@ -469,6 +478,12 @@ describe('root Projects attention observer', () => {
     emit('session.execution.succeeded', { sessionID: 'new' }, 'global');
     await vi.advanceTimersByTimeAsync(0);
     expect(state.sessionWork().running.has('new')).toBe(false);
+    if (mode === 'revisioned') {
+      expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({});
+      completed = true;
+      emit('yuri:session-unread-changed', { revision: 1 }, 'global');
+      await flush();
+    }
     expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({ new: 1 });
     projectsAttention.setViewedSession(scope, 'new');
     expect(projectsAttention.snapshot(scope).unseenBySession).toEqual({});

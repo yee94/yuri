@@ -470,15 +470,13 @@ export const createSessionIndex = ({
     const pins = db.prepare('SELECT session_id, pinned_at FROM session_pin WHERE runtime_key = ? ORDER BY pinned_at DESC, session_id DESC')
       .all<{ session_id: string; pinned_at: number }>(key);
     const pinById = new Map(pins.map((pin) => [pin.session_id, pin.pinned_at]));
-    const overrides = new Map(db.prepare('SELECT session_id, override, settled_at FROM session_settle WHERE runtime_key = ?')
-      .all<{ session_id: string; override: string; settled_at: number }>(key).map((row) => [row.session_id, row]));
     const baselineAt = baseline(key);
     const days = getSettleAfterDays();
     const cooldown = (Number.isFinite(days) ? Math.min(90, Math.max(1, Math.trunc(days))) : DEFAULT_SETTLE_AFTER_DAYS) * DAY_MS;
     const observedAt = now();
-    const settledAt = (row: SummaryRow): number => {
-      const override = overrides.get(row.session_id);
-      if (override) return override.override === 'settled' ? override.settled_at : 0;
+    type IndexedRow = SummaryRow & { override: string | null; settled_at: number };
+    const settledAt = (row: IndexedRow): number => {
+      if (row.override !== null) return row.override === 'settled' ? row.settled_at : 0;
       if (row.activity_updated_at < baselineAt) return baselineAt;
       return observedAt - row.activity_updated_at >= cooldown ? row.activity_updated_at + cooldown : 0;
     };
@@ -493,15 +491,24 @@ export const createSessionIndex = ({
       lastSyncedAt: entry.last_synced_at as number,
       lastFullSyncedAt: entry.last_full_synced_at as number,
       lastAccessedAt: entry.last_accessed_at as number,
-      sessions: rowsFor(key, entry.directory).map((row) => {
-        const session = toSession(row);
-        const pinned = pinById.get(row.session_id);
-        const settled = settledAt(row);
-        if (pinned) session.time.pinned = pinned;
-        if (settled) session.time.settled = settled;
-        return session;
-      }).filter(isVisibleSession),
+      sessions: [] as Json[],
     }));
+    // Keep directory order independent of the activity index used to stream each directory's rows.
+    const buckets = new Map(directories.map(entry => [entry.directory, entry.sessions]));
+    const summaries = db.prepare(`SELECT s.*, t.override, t.settled_at FROM session_summary s
+      LEFT JOIN session_settle t ON t.runtime_key = s.runtime_key AND t.session_id = s.session_id
+      WHERE s.runtime_key = ? ORDER BY s.directory, s.activity_updated_at DESC, s.session_id DESC`);
+    for (const row of summaries.iterate<IndexedRow>(key)) {
+      const bucket = buckets.get(row.directory);
+      if (!bucket) continue;
+      const session = toSession(row);
+      if (!isVisibleSession(session)) continue;
+      const pinned = pinById.get(row.session_id);
+      const settled = settledAt(row);
+      if (pinned) session.time.pinned = pinned;
+      if (settled) session.time.settled = settled;
+      bucket.push(session);
+    }
     return {
       revision,
       sync: syncState(),
@@ -1086,11 +1093,17 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
     const info = await fs.stat(file);
     return info.isFile() && info.size < 4096 ? (await fs.readFile(file, 'utf8')).trim() : '';
   };
-  const readCheckout = async (directory: string): Promise<Json | undefined> => {
-    if (!path.isAbsolute(directory)) return undefined;
-    for (let root = directory; ; root = path.dirname(root)) {
+  return async (snapshot: Json): Promise<Json> => {
+    if (!isLocal()) return snapshot;
+    // Sibling directories often share every ancestor. Share probes only within this snapshot,
+    // after checking each child's own marker so nested worktrees still win.
+    const ancestors = new Map<string, Promise<Json | undefined>>();
+    const probe = async (root: string): Promise<Json | undefined> => {
       const marker = path.join(root, '.git');
-      const entry = await fs.stat(marker).catch(() => null);
+      const entry = await fs.stat(marker).catch(error => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') ancestors.delete(root);
+        return null;
+      });
       if (entry) {
         let gitDir = marker;
         let linked = false;
@@ -1104,21 +1117,24 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
         const branch = /^ref: refs\/heads\/([^\s]+)$/.exec(head)?.[1] ?? null;
         return branch || /^[a-f0-9]{40,64}$/i.test(head) ? { path: root.replace(/\\/g, '/'), linked, branch } : undefined;
       }
-      if (root === path.dirname(root)) return undefined;
-    }
-  };
-  return async (snapshot: Json): Promise<Json> => {
-    if (!isLocal()) return snapshot;
+      const parent = path.dirname(root);
+      if (parent === root) return undefined;
+      const known = ancestors.get(parent);
+      if (known) return known;
+      const lookup = probe(parent).catch(error => { ancestors.delete(parent); throw error; });
+      if (ancestors.size < CHECKOUT_CACHE_MAX_ENTRIES) ancestors.set(parent, lookup);
+      return lookup;
+    };
     const directories: Json[] = [...snapshot.directories];
     let next = 0;
     const worker = async () => {
       while (next < directories.length) {
         const index = next++;
         const entry = directories[index]!;
-        if (!entry.sessions.length) continue;
+        if (!entry.sessions.length || !path.isAbsolute(entry.directory)) continue;
         let lookup = cache.get(entry.directory);
         if (!lookup || lookup.until <= now()) {
-          lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: readCheckout(entry.directory).catch(() => undefined) };
+          lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: probe(entry.directory).catch(() => undefined) };
           cache.set(entry.directory, lookup);
           if (cache.size > CHECKOUT_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
         }

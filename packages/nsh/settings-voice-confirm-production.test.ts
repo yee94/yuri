@@ -123,6 +123,7 @@ async function productionFixture(initialActive = true) {
     './state': { epoch: generation, app: { connection, runtimeScope } },
     './i18n': { t: (key: string) => key }, './settings-basics-core': basicCore, './settings-voice-confirm': confirm,
     './settings-voice-recognition': recognition, '../ui/src/lib/voice/speechSettings': speech,
+    './voice-settings': { publishNativeVoiceSettings: () => undefined },
     './settings-search-core': { createSettingsTargetNavigation: () => ({ onScroll() {}, reveal() {} }) },
     './settings-defaults': { SettingsDefaults: 'SettingsDefaults' }, './settings-target': { SettingsTarget: 'SettingsTarget' },
     './settings-sessions': { SettingsSessions: 'SettingsSessions' }, './settings-voice-catalog': { SettingsVoiceCatalog: 'SettingsVoiceCatalog' },

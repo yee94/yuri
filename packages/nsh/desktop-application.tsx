@@ -28,7 +28,7 @@ import {
   type MenuItem,
   type WindowPlacement,
 } from 'nsh/desktop';
-import { projectsFrom, record, unwrap, type Connection, type Session } from './model';
+import { eventSessionID, projectsFrom, record, sessionWorkLifecycleEvent, text, unwrap, type Connection, type Session } from './model';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { nativeAppearance } from './appearance';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
@@ -69,6 +69,7 @@ import {
   desktopChatSessionKey,
   desktopHostTransportScopeKey,
   pruneDesktopRetainedChatsForHostScope,
+  releaseDeletedDesktopChat,
   reconcileDesktopRetainedChats,
   type DesktopRetainedChatEntry,
   type DesktopRetainedChatPoolState,
@@ -705,6 +706,20 @@ function YuriDesktopShell(props: {
     }),
   );
   const retainedChatEntries = computed(() => retainedChats().rendered);
+  effect(() => {
+    const runtime = useHostRuntime();
+    if (!runtime) return;
+    cleanup(runtime.subscribeEvents(event => {
+      if (event.key !== 'global' || (event.type !== 'session.deleted' && event.type !== 'yuri:session-work')) return;
+      const change = sessionWorkLifecycleEvent(event);
+      if (change.type !== 'session.deleted') return;
+      const id = eventSessionID(change) || text(record(change.body.info).id) || text(change.body.id);
+      if (!id) return;
+      const pool = untracked(retainedChats);
+      const next = releaseDeletedDesktopChat(pool, id, untracked(activeChatMountKey));
+      if (next !== pool) retainedChats.set(next);
+    }));
+  });
   const sessionTransitionToken = signal(0);
   let previousSessionStageKey = untracked(() => activeChatMountKey() || 'draft');
 
@@ -737,7 +752,8 @@ function YuriDesktopShell(props: {
   effect(() => {
     const chat = desktopState.activeChat();
     const hostScope = hostTransportScope();
-    const rev = chat ? (desktopState.sessionSyncRevision()[chat.id] ?? 0) : 0;
+    const revisions = desktopState.sessionSyncRevision();
+    const rev = chat ? (revisions[chat.id] ?? 0) : 0;
     const nextEntry: DesktopRetainedChatEntry | null = chat
       ? {
           mountKey: desktopChatMountKey(chat, rev, hostScope),
@@ -754,7 +770,7 @@ function YuriDesktopShell(props: {
         }
       }
       const prevPool = retainedChats();
-      const prunedPool = pruneDesktopRetainedChatsForHostScope(prevPool, hostScope);
+      const prunedPool = pruneDesktopRetainedChatsForHostScope(prevPool, hostScope, revisions);
       const nextPool = reconcileDesktopRetainedChats(
         prunedPool,
         nextEntry,

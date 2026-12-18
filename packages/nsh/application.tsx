@@ -256,6 +256,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     if (event.key === 'global' && event.type === 'yuri:speech-settings-changed') invalidateNativeVoiceSettings();
     notifications.onEvent(event, scope); onQuestionDelegateEvent(event); iosLiveActivity.onEvent(event); diagnostics.onEvent(event, scope);
   });
+  cleanup(host.on('voiceSettings.changed', () => { invalidateNativeVoiceSettings(); }));
 
   effect(() => { if (app.authExpired()) untracked(() => nav.popToRoot()); });
   let attentionScope: string | undefined;
