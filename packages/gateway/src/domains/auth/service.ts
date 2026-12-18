@@ -486,11 +486,20 @@ export function registerAuthRoutes(
     );
   }), tier);
 
-  const issueClientToken = async (body: Record<string, unknown>, authMethod: string, ttlMs: number) => {
+  const issueClientToken = async (request: Request, body: Record<string, unknown>, authMethod: string, ttlMs: number) => {
     if (body.issueClientToken !== true) return {};
+    // managedSsh requests device persistence. Authority comes from password sign-in
+    // on the loopback-only SSH host, never from the client label or flag alone.
+    const managedDesktop = service.config.runtime === 'ssh-remote'
+      && !isNetworkExposedBindHost(service.config.host)
+      && !request.headers.has(RELAY_HEADER)
+      && authMethod === 'password'
+      && body.clientKind === 'desktop'
+      && body.trustDevice === true
+      && body.managedSsh === true;
     const result = await service.clients.createClient({
       label: body.clientLabel,
-      expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+      expiresAt: managedDesktop ? null : new Date(Date.now() + ttlMs).toISOString(),
       clientKind: body.clientKind,
       dedupeKey: body.dedupeKey,
       authMethod,
@@ -505,7 +514,7 @@ export function registerAuthRoutes(
   const signIn = async (request: Request, body: Record<string, unknown>, authMethod: string) => {
     const session = await service.issueSession(request, body.trustDevice === true);
     return Response.json(
-      { authenticated: true, ...(await issueClientToken(body, authMethod, session.ttlMs)) },
+      { authenticated: true, ...(await issueClientToken(request, body, authMethod, session.ttlMs)) },
       { headers: { ...NO_STORE, 'Set-Cookie': session.cookie } },
     );
   };

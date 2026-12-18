@@ -1264,11 +1264,12 @@ fn http_post_json(
     Ok((status, body))
 }
 
-fn exchange_password_for_token(probe_url: &str, pwd: &str) -> Result<String, String> {
+fn exchange_password_for_token(probe_url: &str, pwd: &str, managed_ssh: bool) -> Result<String, String> {
     let login_payload = json!({
         "password": pwd,
         "issueClientToken": true,
         "trustDevice": true,
+        "managedSsh": managed_ssh,
         "clientKind": "desktop",
         "clientLabel": format!("Yuri Native {}", crate::os::platform_name()),
         "devicePlatform": crate::os::platform_name(),
@@ -1336,7 +1337,7 @@ where
         .map(str::to_owned);
 
     if let Some(pwd) = password.filter(|p| !p.is_empty()) {
-        let token = exchange_password_for_token(probe_url, pwd)?;
+        let token = exchange_password_for_token(probe_url, pwd, false)?;
         return match http_get_json(&format!("{probe_url}/api/config/settings"), &token, 8) {
             Ok((200, _)) => Ok((token, remote_version)),
             Ok((401 | 403, _)) => Err("auth_required".to_owned()),
@@ -1370,7 +1371,7 @@ where
 
     if saw_auth_error
         && let Some(managed_pwd) = fetch_managed_password().filter(|p| !p.is_empty())
-        && let Ok(minted) = exchange_password_for_token(probe_url, &managed_pwd)
+        && let Ok(minted) = exchange_password_for_token(probe_url, &managed_pwd, true)
     {
         return match http_get_json(&format!("{probe_url}/api/config/settings"), &minted, 8) {
             Ok((200, _)) => Ok((minted, remote_version)),
@@ -3257,7 +3258,7 @@ impl SshManager {
                 else {
                     return Err("auth_required".to_owned());
                 };
-                let minted = exchange_password_for_token(base, &pwd)?;
+                let minted = exchange_password_for_token(base, &pwd, true)?;
                 match http_get_json(&format!("{base}/api/config/settings"), &minted, 6) {
                     Ok((200, _)) => Ok((minted, true)),
                     Ok((status, _)) => Err(format!("post_upgrade_auth_http_{status}")),
@@ -4540,7 +4541,7 @@ Host devbox
 
     #[test]
     fn probe_and_authenticate_tunnel_mints_token_via_managed_password_when_tokens_are_stale() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
         let port = listener.local_addr().unwrap().port();
@@ -4548,14 +4549,23 @@ Host devbox
         let server = std::thread::spawn(move || {
             for _ in 0..4 {
                 let (mut stream, _) = listener.accept().expect("accept");
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut reader = BufReader::new(&stream);
+                let mut req = String::new();
+                while !req.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut req).unwrap() > 0);
+                }
                 let first_line = req.lines().next().unwrap_or("");
                 let (status, body) = if first_line.starts_with("GET /health") {
                     ("200 OK", r#"{"status":"ok","yuriVersion":"0.4.0-beta.25"}"#)
                 } else if first_line.starts_with("POST /auth/session") {
-                    if req.contains("\"password\":\"managed-secret-32\"") {
+                    let size = req.lines().filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .unwrap().1.trim().parse::<usize>().unwrap();
+                    let mut bytes = vec![0; size];
+                    reader.read_exact(&mut bytes).unwrap();
+                    let login: Value = serde_json::from_slice(&bytes).unwrap();
+                    if login["password"] == "managed-secret-32" && login["managedSsh"] == true
+                    {
                         ("200 OK", r#"{"authenticated":true,"clientToken":"minted-client-token"}"#)
                     } else {
                         ("401 Unauthorized", r#"{"error":"invalid"}"#)

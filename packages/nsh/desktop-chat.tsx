@@ -1837,7 +1837,6 @@ export function DesktopChat(props: DesktopChatProps) {
     setText: next => setComposerText(next),
     scope: () => lane.lane()?.scope,
     disabled: () => readOnlyPrompt(),
-    preferPrimaryAction: () => !composer.isShellMode() && !chat.busy() && !chat.sending() && !hasComposerContent(),
     hasSelection: () => composerSelectionNonEmpty,
     getInputBoxRef: () => composerInputBoxRef,
     // MiniChat is its own window: main-window dialogs never cover it.
@@ -3126,6 +3125,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const canSendNow = computed(
     () =>
       !readOnlyPrompt() &&
+      !dictation.active() &&
       hasComposerContent() &&
       !chat.sending(),
   );
@@ -5829,6 +5829,13 @@ export function DesktopChat(props: DesktopChatProps) {
                         dimmed={dictation.active()}
                         onPress={() => { void handlePickAttachment(); }}
                       />
+                      <If when={asrSupported()}>
+                        <DesktopDictationButton
+                          testID="desktop-composer-dictation"
+                          dictation={dictation}
+                          disabled={readOnlyPrompt()}
+                        />
+                      </If>
                       <DesktopComposerShellIndicator
                         testID="desktop-shell-mode-indicator"
                         controller={composer}
@@ -5839,13 +5846,6 @@ export function DesktopChat(props: DesktopChatProps) {
                           <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
                           <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={displayedDraft().length} />
                         </View>
-                      </If>
-                      <If when={asrSupported() && !dictation.primaryAction()}>
-                        <DesktopDictationButton
-                          testID="desktop-composer-dictation"
-                          dictation={dictation}
-                          disabled={readOnlyPrompt()}
-                        />
                       </If>
                     </View>
 
@@ -5951,20 +5951,20 @@ export function DesktopChat(props: DesktopChatProps) {
                         />
                       </If>
 
-                      <If when={asrSupported() && dictation.primaryAction()} else={<View style={{ opacity: dictation.active() ? 0.4 : 1 }}><If
-                        when={chat.busy()}
-                        else={() => (
-                          <DesktopComposerSendButton
-                            size={28}
-                            label={t('chat.chatInput.actions.sendMessageAria')}
-                            emptyBg={emptySendFill}
-                          />
-                        )}
-                      >
-                        <DesktopComposerStopButton size={28} />
-                      </If></View>}>
-                        <DesktopDictationButton testID="desktop-composer-send-dictation" primarySize={28} dictation={dictation} disabled={readOnlyPrompt()} />
-                      </If>
+                      <View style={{ opacity: dictation.active() ? 0.4 : 1 }}>
+                        <If
+                          when={chat.busy()}
+                          else={() => (
+                            <DesktopComposerSendButton
+                              size={28}
+                              label={t('chat.chatInput.actions.sendMessageAria')}
+                              emptyBg={emptySendFill}
+                            />
+                          )}
+                        >
+                          <DesktopComposerStopButton size={28} />
+                        </If>
+                      </View>
                     </View>
                   </View>
                   <DesktopChromeSlot
@@ -6230,7 +6230,7 @@ export function DesktopChat(props: DesktopChatProps) {
                   dimmed={dictation.active()}
                   onPress={() => { void handlePickAttachment(); }}
                 />
-                <If when={asrSupported() && !dictation.primaryAction()}>
+                <If when={asrSupported()}>
                   <DesktopDictationButton
                     testID="desktop-assistant-dictation"
                     variant="inline"
@@ -6357,15 +6357,13 @@ export function DesktopChat(props: DesktopChatProps) {
                 <DesktopDictationCaret dictation={dictation} paddingLeft={2} paddingTop={5} lineHeight={20} />
               </View>
 
-              <If when={asrSupported() && dictation.primaryAction()} else={<DesktopComposerSendButton
+              <DesktopComposerSendButton
                 size={30}
                 label={t('assistants.contact.send')}
                 emptyBg={() => p().muted}
                 dimWhenDisabled
                 marginBottom={1}
-              />}>
-                <View style={{ marginBottom: 1 }}><DesktopDictationButton testID="desktop-assistant-send-dictation" primarySize={30} dictation={dictation} disabled={readOnlyPrompt()} /></View>
-              </If>
+              />
                 </View>
               </View>
             </View>

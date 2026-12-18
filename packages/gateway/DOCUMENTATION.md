@@ -149,6 +149,8 @@ Unread snapshots require the global revision to be at least as high as every ses
 
 Scheduled session rows include an optional `scheduledTaskKey` encoded as the JSON pair `[projectId, taskId]` or `legacy` for title-only matches. Startup recovers older unread associations from retained task runs. Muting delivery preserves read state.
 
+`POST /auth/session` can issue a revocable device bearer without a fixed expiry for managed SSH. This requires password authentication on a loopback-only `ssh-remote` gateway, a non-Relay request, `clientKind: 'desktop'`, and `issueClientToken`, `trustDevice`, and `managedSsh` all set to true. The flag requests persistence and proves no identity. Cookie lifetimes, other sign-ins and previously issued bearer deadlines are unchanged. Revocation and deduplication still invalidate the old bearer.
+
 `POST /auth/url-token` returns the issuance time in `Date` for both direct HTTP and in-process Relay dispatch. Native clients use it with `expiresAt` to check token validity against monotonic time.
 
 `/api/system/update` uses the same authorized plan and persisted operation for direct and Relay callers. An embedded host can report the version for each update kind and defer restart verification while a signed package is on trial. The Gateway keeps the operation in `restarting` until the target host verifies it.

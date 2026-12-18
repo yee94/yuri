@@ -142,6 +142,29 @@ const upgrade = (url: string, headers: Record<string, string> = {}) =>
   new Request(`${ORIGIN}${url}`, { headers: { upgrade: 'websocket', origin: ORIGIN, ...headers } });
 
 describe('ui auth', () => {
+  it('keeps a managed SSH desktop authorized past day seven until revoked', async () => {
+    const h = await harness({ config: { runtime: 'ssh-remote', uiPassword: 'pw' } });
+    const login = await h.call('/auth/session', {
+      method: 'POST',
+      body: { password: 'pw', issueClientToken: true, trustDevice: true, clientKind: 'desktop', managedSsh: true },
+    });
+    expect(login.headers.get('set-cookie')).toContain('Max-Age=604800');
+    const { clientToken, client } = await login.json() as { clientToken: string; client: { id: string } };
+    const status = async () => (await h.call('/api/sessions/status', {
+      headers: { authorization: `Bearer ${clientToken}` },
+    })).status;
+    expect(await status()).toBe(200);
+    const later = Date.now() + 8 * 86_400_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      expect(await status()).toBe(200);
+      await h.auth.clients.revoke(client.id);
+      expect(await status()).toBe(401);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('signs in with a password and gates /api with a HttpOnly SameSite cookie', async () => {
     const h = await harness({ config: { uiPassword: 'correct horse' } });
     expect((await h.call('/api/sessions/status')).status).toBe(401);
@@ -159,6 +182,25 @@ describe('ui auth', () => {
 
     expect((await h.call('/api/auth/reset', { method: 'POST', headers: { cookie } })).status).toBe(200);
     expect((await h.call('/api/sessions/status', { headers: { cookie } })).status).toBe(401);
+  });
+
+  it.each([
+    ['ordinary desktop', 'ssh-remote', '127.0.0.1', false, 'desktop', true, false],
+    ['web host', 'web', '127.0.0.1', true, 'desktop', true, false],
+    ['LAN listener', 'ssh-remote', '0.0.0.0', true, 'desktop', true, false],
+    ['mobile', 'ssh-remote', '127.0.0.1', true, 'mobile', true, false],
+    ['untrusted', 'ssh-remote', '127.0.0.1', true, 'desktop', false, false],
+    ['relay', 'ssh-remote', '127.0.0.1', true, 'desktop', true, true],
+  ] as const)('keeps the session deadline for %s', async (_, runtime, host, managedSsh, clientKind, trustDevice, relay) => {
+    const h = await harness({ config: { runtime, host, uiPassword: 'pw' } });
+    const login = await h.call('/auth/session', {
+      method: 'POST',
+      headers: relay ? { 'x-yuri-relay-connection': 'test' } : {},
+      body: { password: 'pw', issueClientToken: true, trustDevice, clientKind, managedSsh },
+    });
+    expect(login.status).toBe(200);
+    const { client } = await login.json() as { client: { expiresAt: string; createdAt: string } };
+    expect((Date.parse(client.expiresAt) - Date.parse(client.createdAt)) / 3_600_000).toBeCloseTo(trustDevice ? 168 : 12);
   });
 
   it('does not parse a non-JSON login body', async () => {
