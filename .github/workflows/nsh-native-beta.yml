@@ -184,7 +184,6 @@ jobs:
         run: |
           [[ "$YURI_NSH_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           test "$GITHUB_REF" = "refs/tags/android-beta/v$YURI_NSH_RELEASE_VERSION"
-          echo 'NSH_ANDROID_ARM64_ONLY=1' >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
@@ -239,12 +238,7 @@ jobs:
             exit 0
           fi
           mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$prefix-arm64.apk"
-          if [[ "${NSH_ANDROID_ARM64_ONLY:-}" == 1 ]]; then
-            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$prefix-arm64.apk" | grep -Fx "native-code: 'arm64-v8a'"
-            exit 0
-          fi
-          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-armeabi-v7a.apk" "$prefix-arm32.apk"
-          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-x86_64.apk" "$prefix-x86_64.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$prefix-arm64.apk" | grep -Fx "native-code: 'arm64-v8a'"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: steps.apk.outputs.legacy != 'true'
         with:
@@ -257,7 +251,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"*.apk --clobber
+        run: |
+          suffix=-arm64
+          if [[ '${{ steps.apk.outputs.legacy }}' == true ]]; then suffix=''; fi
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android$suffix.apk" --clobber
       - name: Publish standalone Android prerelease
         if: inputs.android_preview
         env:

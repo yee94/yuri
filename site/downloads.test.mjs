@@ -86,6 +86,19 @@ describe('release selection', () => {
 });
 
 describe('safe platform detection', () => {
+  it('does not offer an ARM64-only release to known ARM32 or x86_64 Android devices', async () => {
+    const name = 'YuriNative-1.0.0-android-arm64.apk';
+    const url = `https://github.com/yee94/yuri/releases/download/v1.0.0/${name}`;
+    for (const platform of ['Linux armv7l', 'Linux x86_64', 'Linux aarch64']) {
+      const doc = page();
+      await initializeDownloads(doc, { userAgent: 'Android', platform }, async () => ({
+        ok: true, json: async () => release('1.0.0', false, [{ name, browser_download_url: url }]),
+      }));
+      const supported = platform === 'Linux aarch64';
+      expect(doc.querySelector('[data-download-primary]').getAttribute('href')).toBe(supported ? url : '#downloads');
+      expect(doc.querySelector('[data-platform="android"]').getAttribute('href')).toBe(supported ? url : null);
+    }
+  });
   it('uses the matching Android APK for both download links independently of asset order', async () => {
     const assets = ['arm32', 'x86_64', 'arm64'].map(abi => {
       const name = `YuriNative-1.0.0-android-${abi}.apk`;

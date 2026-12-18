@@ -9,9 +9,9 @@ import { nshRevision, nshVersion as version } from './nsh-toolchain.mjs';
 const [command, ...args] = process.argv.slice(2);
 const recipeOnly = ['--source-hash', '--verify-source'].includes(command);
 const platform = recipeOnly ? (args[0] ?? 'android') : command;
-const abis = recipeOnly ? [] : args;
-if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : platform === 'ios' && abis.length)) {
-  throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
+if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1
+  : args.length && !(platform === 'android' && args.length === 1 && args[0] === 'arm64-v8a'))) {
+  throw new Error('Usage: node build-ota-sdk.mjs ios | android [arm64-v8a] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
 const archiveHash = 'ccce7ab87a62eb0878ce35135774ce86cb2b927ae209039a5ed546c5caf6729d';
@@ -1600,7 +1600,7 @@ try {
   rmSync(staging, { recursive: true, force: true });
   const args = platform === 'ios'
     ? ['xtask', 'ios-embed', '--no-catalyst', '--no-dev']
-    : ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])];
+    : ['xtask', 'android-embed', '--no-dev', '--abi', 'arm64-v8a'];
   execFileSync('cargo', args, {
     cwd: source,
     env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? '0' },

@@ -708,7 +708,7 @@ Projects/session 全入口、P/C/R 功能和 F01–F27 逐帧场景的持续验�
 | `android/src/.../NewSessionPickerBridge`/`NativeInputMetadata*`/`NativeComposerSpellcheck*`/`ChatHeaderCollapse*`/`SheetPresentation*` | 逐项移植的组件生命周期；Android 无对应物时发 `unsupported` 事件，不伪造成功 |
 | `android/src/.../NotificationBridge.java` + `YuriNotificationService`/`NotificationStreamClient`/`NotificationSseParser`/`NotificationReconnect`/`NotificationStreamConfig`/`NotificationExternalInbox` | 后台持久通知前台服务（`specialUse`，单色状态栏图标 `ic_stat_notify.xml`），订阅 `/api/notifications/native-stream`（直连 LAN 含 `/health` `serverId` 钉扎，自动回退 P-256 E2EE `RelayTunnel`），上报实时 `backgroundPush` 并在后台流连通时抑制重复本地横幅；经 `notification.external.*` 与 `ios-live-activity.ts` 对接会话/Bot/计划任务点击路由 |
 | `android/AndroidManifest.xml` + `res/` | minSdk 28、targetSdk 35、configChanges、`adjustResize`、`enableOnBackInvokedCallback`、前台通知服务、启动页与图标 |
-| `scripts/build-android.mjs` | 复用 `stage-native-application.mjs`，直接用 SDK `aapt2/javac/d8/zipalign/apksigner` 构建并签名 APK |
+| `scripts/build-android.mjs` | 复用 `stage-native-application.mjs`，直接用 SDK `aapt2/javac/d8/zipalign/apksigner` 构建并签名唯一的 `arm64-v8a` APK。Android SDK 预热和发布共用 ARM64 专用缓存。 |
 
 Android 与 iOS 的有意差异：
 

@@ -118,9 +118,15 @@ export async function initializeDownloads(doc, nav, fetchRelease) {
   const originalIcons = primaryButtons.map((button) => button.querySelector('[data-download-icon]')?.getAttribute('href'));
   const updatePrimary = () => {
     const android = platform?.startsWith('android');
-    const href = platform && (current.targets[platform] || (android && current.targets.android));
+    const genericApk = current.targets.android;
+    const universal = genericApk && /(?:-android|\/app-release)\.apk$/.test(genericApk);
+    const href = platform && (current.targets[platform] || (android && universal && genericApk));
     const androidLink = section.querySelector('a[data-platform="android"]');
-    if (androidLink && android && href) androidLink.setAttribute('href', href);
+    if (androidLink && android) {
+      androidLink.hidden = !href;
+      if (href) androidLink.setAttribute('href', href);
+      else androidLink.removeAttribute('href');
+    }
     for (const [index, button] of primaryButtons.entries()) {
       button.setAttribute('href', href || '#downloads');
       const label = button.querySelector('[data-download-label]');
