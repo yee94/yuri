@@ -139,6 +139,7 @@ import {
   desktopConfigureDisclosureLayout,
   desktopIconSpringHoverStyle,
   desktopSpringTransition,
+  resolveDesktopBoundedPanelExtent,
 } from './desktop-motion';
 import {
   DESKTOP_GEOMETRY,
@@ -4268,6 +4269,16 @@ export function DesktopWorkbench() {
   const showDocPane = () => (desktopState.contextPanelOpen() ? activeTab() !== null : lastOpenShowDocPane());
   const showRightRail = () =>
     desktopState.contextPanelOpen() ? desktopState.rightSidebarOpen() : lastOpenShowRightRail();
+  const workbenchBodyWidth = signal(0);
+  const rightRailBounds = computed(() =>
+    resolveDesktopBoundedPanelExtent({
+      desired: desktopState.rightSidebarWidth(),
+      minSize: DESKTOP_GEOMETRY.rightSidebarMinWidth,
+      maxSize: DESKTOP_GEOMETRY.rightSidebarMaxWidth,
+      containerSize: workbenchBodyWidth(),
+      siblingMinSize: 240,
+    }),
+  );
   const filesMounted = signal(untracked(desktopState.rightSidebarTab) === 'files');
   const gitMounted = signal(untracked(desktopState.rightSidebarTab) === 'git');
   effect(() => {
@@ -4530,14 +4541,23 @@ export function DesktopWorkbench() {
           </View>
         </View>
 
-        <View style={{ flex: 1, flexDirection: 'row' }}>
+        <View
+          style={{ flex: 1, flexDirection: 'row', minWidth: 0, overflow: 'hidden' }}
+          onLayout={e => {
+            if (!untracked(desktopState.contextPanelOpen)) return;
+            const nextWidth = Math.round(e.bounds.size.width);
+            if (nextWidth > 0 && nextWidth !== untracked(workbenchBodyWidth)) {
+              workbenchBodyWidth.set(nextWidth);
+            }
+          }}
+        >
           <ResizablePanelGroup
             axis="horizontal"
             style={{ flex: 1 }}
             handleClass={DESKTOP_SPLIT_HANDLE_CLASS}
             handleThumbClass={DESKTOP_SPLIT_THUMB_CLASS}
           >
-            <ResizablePanel visible={showDocPane()} minSize={240}>
+            <ResizablePanel visible={showDocPane()} minSize={showRightRail() ? rightRailBounds().siblingMinSize : 240}>
               <View style={{ flex: 1, position: 'relative' }}>
                 <Each
                   of={retainedTabEntries()}
@@ -4643,9 +4663,9 @@ export function DesktopWorkbench() {
 
             <ResizablePanel
               visible={showRightRail()}
-              size={showDocPane() ? desktopState.rightSidebarWidth() : undefined}
-              minSize={DESKTOP_GEOMETRY.rightSidebarMinWidth}
-              maxSize={showDocPane() ? DESKTOP_GEOMETRY.rightSidebarMaxWidth : undefined}
+              size={showDocPane() ? rightRailBounds().size : undefined}
+              minSize={showDocPane() ? rightRailBounds().minSize : DESKTOP_GEOMETRY.rightSidebarMinWidth}
+              maxSize={showDocPane() ? rightRailBounds().maxSize : undefined}
               fixed={showDocPane()}
               onResize={e => {
                 const next = Math.round(e.size);

@@ -335,6 +335,19 @@ export function stageWindowAppearance(env, args) {
             self.materialize_cell();
         }
         self.compact_leaves();`]]);
+    // Do not auto-reveal focused descendants inside non-scrollable Scroll views (such as the
+    // desktop zoom viewport root), otherwise focus in an overflowing pane scrolls the whole
+    // window off-origin with no manual way for the user to scroll back.
+    edit('nsh-platform-macos/src/scroll.rs', [[`        let (base, p, lims, dims) = {
+            let state = view.state();
+            let Some(s) = &state.scroll else { continue };
+            let base = match s.live.phase {`, `        let (base, p, lims, dims) = {
+            let state = view.state();
+            let Some(s) = &state.scroll else { continue };
+            if !s.behavior.enabled {
+                continue;
+            }
+            let base = match s.live.phase {`]]);
   }
   if (dependency) writeFileSync(stamp, revision);
   return config;

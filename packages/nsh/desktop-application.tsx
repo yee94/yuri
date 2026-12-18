@@ -135,6 +135,7 @@ import {
   DESKTOP_SPLIT_THUMB_HORIZONTAL_CLASS,
   desktopConfigureDisclosureLayout,
   DesktopToastHost,
+  resolveDesktopBoundedPanelExtent,
 } from './desktop-motion';
 import {
   DesktopOnboardingChooser,
@@ -573,6 +574,7 @@ function DesktopZoomViewport(props: {
   testID?: string;
   backgroundColor?: () => string;
   flexDirection?: 'row' | 'column';
+  onViewportChange?: (size: { width: number; height: number }) => void;
   children?: JSX.Element;
 }) {
   const { desktopState } = useDesktopWindowActions();
@@ -581,6 +583,7 @@ function DesktopZoomViewport(props: {
 
   effect(() => {
     desktopState.zoomFactor();
+    viewport();
     scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
   });
 
@@ -593,6 +596,7 @@ function DesktopZoomViewport(props: {
         ? { width: vp.width / z, height: vp.height / z }
         : { flex: 1, width: '100%' as const, height: '100%' as const }),
       position: 'relative' as const,
+      overflow: 'hidden' as const,
       ...(props.flexDirection ? { flexDirection: props.flexDirection } : {}),
       ...(bg ? { backgroundColor: bg } : {}),
     };
@@ -609,7 +613,13 @@ function DesktopZoomViewport(props: {
           const prev = untracked(viewport);
           if (prev.width !== width || prev.height !== height) {
             viewport.set({ width, height });
+            props.onViewportChange?.({ width, height });
           }
+        }
+      }}
+      onScroll={e => {
+        if (Math.abs(e.offset.x) > 0.5 || Math.abs(e.offset.y) > 0.5) {
+          scrollRef?.scrollTo({ x: 0, y: 0, animated: false });
         }
       }}
       minimumZoomScale={DESKTOP_ZOOM_MIN}
@@ -1901,12 +1911,55 @@ function YuriDesktopShell(props: {
     untracked(() => { void ensureLocalServerReady(true); });
   });
 
+  const rawViewport = signal({ width: 0, height: 0 });
+  const logicalViewport = computed(() => {
+    const vp = rawViewport();
+    const z = desktopState.zoomFactor();
+    if (!(vp.width > 0) || !(vp.height > 0) || !(z > 0)) {
+      return { width: 0, height: 0 };
+    }
+    return { width: Math.round(vp.width / z), height: Math.round(vp.height / z) };
+  });
+  const sidebarBounds = computed(() =>
+    resolveDesktopBoundedPanelExtent({
+      desired: desktopState.sidebarWidth(),
+      minSize: DESKTOP_GEOMETRY.sidebarMinWidth,
+      maxSize: DESKTOP_GEOMETRY.sidebarMaxWidth,
+      containerSize: logicalViewport().width,
+      siblingMinSize: DESKTOP_GEOMETRY.primaryChatMinWidth,
+    }),
+  );
+  const availableStageWidth = () => {
+    const totalW = logicalViewport().width;
+    if (!(totalW > 0)) return 0;
+    const usedBySidebar = desktopState.sidebarOpen() ? sidebarBounds().size + 1 : 0;
+    return Math.max(0, totalW - usedBySidebar);
+  };
+  const workbenchBounds = computed(() =>
+    resolveDesktopBoundedPanelExtent({
+      desired: desktopState.contextPanelWidth(),
+      minSize: DESKTOP_GEOMETRY.contextPanelMinWidth,
+      maxSize: DESKTOP_GEOMETRY.contextPanelMaxWidth,
+      containerSize: availableStageWidth(),
+      siblingMinSize: DESKTOP_GEOMETRY.primaryChatMinWidth,
+    }),
+  );
+  const terminalBounds = computed(() =>
+    resolveDesktopBoundedPanelExtent({
+      desired: desktopState.bottomTerminalHeight(),
+      minSize: 80,
+      maxSize: DESKTOP_GEOMETRY.bottomTerminalMaxHeight,
+      containerSize: logicalViewport().height,
+      siblingMinSize: 180,
+    }),
+  );
+
   const sidebarPanel = createDesktopPanelMotion({
     axis: 'horizontal',
     open: () => desktopState.sidebarOpen(),
-    size: () => desktopState.sidebarWidth(),
-    minSize: DESKTOP_GEOMETRY.sidebarMinWidth,
-    maxSize: DESKTOP_GEOMETRY.sidebarMaxWidth,
+    size: () => sidebarBounds().size,
+    minSize: () => sidebarBounds().minSize,
+    maxSize: () => sidebarBounds().maxSize,
     durationMs: 200,
     skipAnimation: isDesktopLayoutHydrating,
   });
@@ -1915,9 +1968,9 @@ function YuriDesktopShell(props: {
     axis: 'vertical',
     open: () => desktopState.bottomTerminalOpen(),
     expanded: () => desktopState.bottomTerminalExpanded(),
-    size: () => desktopState.bottomTerminalHeight(),
-    minSize: 80,
-    maxSize: DESKTOP_GEOMETRY.bottomTerminalMaxHeight,
+    size: () => terminalBounds().size,
+    minSize: () => terminalBounds().minSize,
+    maxSize: () => terminalBounds().maxSize,
     durationMs: 220,
     skipAnimation: isDesktopLayoutHydrating,
   });
@@ -1926,9 +1979,9 @@ function YuriDesktopShell(props: {
     axis: 'horizontal',
     open: () => desktopState.contextPanelOpen(),
     expanded: () => desktopState.contextPanelExpanded(),
-    size: () => desktopState.contextPanelWidth(),
-    minSize: DESKTOP_GEOMETRY.contextPanelMinWidth,
-    maxSize: DESKTOP_GEOMETRY.contextPanelMaxWidth,
+    size: () => workbenchBounds().size,
+    minSize: () => workbenchBounds().minSize,
+    maxSize: () => workbenchBounds().maxSize,
     durationMs: 200,
     skipAnimation: isDesktopLayoutHydrating,
     preserveLayoutWhenClosed: true,
@@ -2034,7 +2087,18 @@ function YuriDesktopShell(props: {
       : desktopStageOpaqueColor();
 
   return (
-    <DesktopZoomViewport testID="desktop-app-root" backgroundColor={rootBackgroundColor}>
+    <DesktopZoomViewport
+      testID="desktop-app-root"
+      backgroundColor={rootBackgroundColor}
+      onViewportChange={size => {
+        const nextWidth = Math.round(size.width);
+        const nextHeight = Math.round(size.height);
+        const prev = untracked(rawViewport);
+        if (prev.width !== nextWidth || prev.height !== nextHeight) {
+          rawViewport.set({ width: nextWidth, height: nextHeight });
+        }
+      }}
+    >
       <DesktopToastHost
         testID="desktop-error-toast"
         message={(() => {
@@ -2126,7 +2190,7 @@ function YuriDesktopShell(props: {
 
       {/* Connected 3-Column + Bottom-Dock Electron Desktop Shell */}
       <If when={boot.phase() === 'ready' && isConnected() && !desktopState.firstRunTourActive()}>
-        <View style={{ flex: 1, flexDirection: 'row', position: 'relative' }}>
+        <View style={{ flex: 1, flexDirection: 'row', position: 'relative', minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
           <DesktopChromeSlot
             slot="window.backdrop"
             containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none', zIndex: 0 }}
@@ -2134,6 +2198,7 @@ function YuriDesktopShell(props: {
           <DesktopGuiPluginCatalogProbe />
           {/* Persistent Top-Left Controls overlaying SidebarTopBar / Header */}
           <DesktopTitlebarLeftControls
+            sidebarWidth={() => sidebarBounds().size}
             onOpenAppMenu={() => {
               if (isDesktopAvailable) {
                 void Menu.popup(
@@ -2185,9 +2250,9 @@ function YuriDesktopShell(props: {
             </ResizablePanel>
 
             {/* Primary Stage (Exclusive views OR ChatWorkspace + ContextPanel) */}
-            <ResizablePanel minSize={DESKTOP_GEOMETRY.primaryChatMinWidth}>
+            <ResizablePanel minSize={sidebarBounds().siblingMinSize}>
               <View
-                style={{ flex: 1, flexDirection: 'column' }}
+                style={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', flexDirection: 'column' }}
                 onTouchStartCapture={() => {
                   desktopClearSidebarEnterRename();
                 }}
@@ -2298,7 +2363,7 @@ function YuriDesktopShell(props: {
                   >
                     <ResizablePanel
                       size={showPrimaryChat() ? undefined : 0}
-                      minSize={showPrimaryChat() ? DESKTOP_GEOMETRY.primaryChatMinWidth : 0}
+                      minSize={showPrimaryChat() ? workbenchBounds().siblingMinSize : 0}
                       maxSize={showPrimaryChat() ? undefined : 0}
                       fixed={!showPrimaryChat()}
                     >
@@ -2306,6 +2371,7 @@ function YuriDesktopShell(props: {
                         accessibilityElementsHidden={!showPrimaryChat()}
                         style={{
                           flex: 1,
+                          minWidth: 0,
                           position: 'relative',
                           flexDirection: 'column',
                           overflow: showPrimaryChat() ? undefined : 'hidden',
@@ -2326,7 +2392,7 @@ function YuriDesktopShell(props: {
                         >
                           <ResizablePanel
                             size={showChatAboveTerminal() ? undefined : 0}
-                            minSize={showChatAboveTerminal() ? 180 : 0}
+                            minSize={showChatAboveTerminal() ? terminalBounds().siblingMinSize : 0}
                             maxSize={showChatAboveTerminal() ? undefined : 0}
                             fixed={!showChatAboveTerminal()}
                           >

@@ -3624,4 +3624,71 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-transcript-find-bar", { state: "gone" });
     `, { platform: 'macos', longHistoryCount: 10 });
   }, 60_000);
+
+  test('bounds wide persisted workbench width in narrow zoomed windows so opening right panel never shifts sidebar off-screen', () => {
+    const entryPath = path.join(nshRoot, 'desktop-test-app.tsx');
+    runDesktopSmoke(`
+      const seededStorage = {
+        ...app.storage(),
+        "yuri.nsh.desktop.layout.v1": JSON.stringify({
+          sidebarOpen: true,
+          sidebarWidth: 260,
+          sidebarView: "projects",
+          contextPanelOpen: false,
+          contextPanelWidth: 1251,
+          rightSidebarOpen: false,
+          rightSidebarTab: "files",
+          zoomFactor: 1.1,
+        }),
+      };
+
+      const narrow = await open(${JSON.stringify(entryPath)}, {
+        platform: "macos",
+        width: 1020,
+        height: 760,
+        network: "live",
+        storage: seededStorage,
+      });
+      await narrow.waitFor("Yuri Workspace");
+      await narrow.press("Desktop smoke session");
+      await narrow.waitFor("Welcome to Yuri Desktop NSH");
+      await narrow.waitFor("id:desktop-composer-editor");
+
+      // Trigger BTW via /btw in a narrow zoomed window where 260 + 350 + 1251 >> viewport,
+      // exercising both workbench sizing and auto-focus on id:desktop-btw-input.
+      await narrow.type("id:desktop-composer-editor", "/btw");
+      await narrow.keyboard.press("enter");
+      await narrow.waitFor("id:desktop-workbench");
+      await narrow.waitFor("id:desktop-btw-panel");
+      await narrow.waitFor("id:desktop-btw-input");
+      await narrow.wait(320);
+
+      const sidebarBox = narrow.layout("id:desktop-sidebar");
+      const wbBox = narrow.layout("id:desktop-workbench");
+      const btwInputBox = narrow.layout("id:desktop-btw-input");
+      expect(sidebarBox).not.toBeNull();
+      expect(wbBox).not.toBeNull();
+      expect(btwInputBox).not.toBeNull();
+      // Left sidebar must remain anchored at the window's left edge (never shifted off-screen).
+      expect(sidebarBox.x).toBeGreaterThanOrEqual(-1);
+      expect(sidebarBox.x).toBeLessThanOrEqual(2);
+      expect(sidebarBox.width).toBeGreaterThanOrEqual(240);
+      // Right workbench and focused BTW input must fit inside the logical viewport without overflowing right.
+      const logicalWidth = 1020 / 1.1;
+      expect(wbBox.x + wbBox.width).toBeLessThanOrEqual(logicalWidth + 4);
+      expect(wbBox.width).toBeLessThan(600);
+      expect(wbBox.width).toBeGreaterThanOrEqual(280);
+      expect(btwInputBox.x + btwInputBox.width).toBeLessThanOrEqual(logicalWidth + 4);
+
+      // Expanding the window back to a wide display restores the wide persisted workbench preference.
+      await narrow.setViewport(1920, 960);
+      await narrow.wait(220);
+      const wideWbBox = narrow.layout("id:desktop-workbench");
+      expect(wideWbBox).not.toBeNull();
+      expect(wideWbBox.width).toBeGreaterThan(1000);
+      const wideSidebarBox = narrow.layout("id:desktop-sidebar");
+      expect(wideSidebarBox.x).toBeGreaterThanOrEqual(-1);
+      expect(wideSidebarBox.x).toBeLessThanOrEqual(2);
+    `, { platform: 'macos' });
+  }, 60_000);
 });
