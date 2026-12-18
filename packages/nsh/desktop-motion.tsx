@@ -616,7 +616,7 @@ export function DesktopSpinner(props: {
   effect(() => {
     if (active()) {
       void motion.play(
-        { keyframes: [{ rotate: 0 }, { rotate: 360 }] },
+        { keyframes: [{ rotate: 0 }, { rotate: props.name === 'restart' ? -360 : 360 }] },
         { duration: props.durationMs ?? 900, easing: 'linear', iterations: 'infinite' },
       );
       return () => motion.stop();

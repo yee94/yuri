@@ -862,4 +862,32 @@ describe('createDesktopPanelMotion', () => {
 
     rt.disposeAll();
   });
+
+  it('spins restart icon counter-clockwise (-360) and other spinner icons clockwise (360)', () => {
+    const { rt, exports, motions } = loadDesktopMotion(() => false);
+    const DesktopSpinner = exports.DesktopSpinner as (props: {
+      name?: string;
+      durationMs?: number;
+    }) => unknown;
+
+    DesktopSpinner({ name: 'restart', durationMs: 1000 });
+    expect(motions.at(-1)?.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ rotate: 0 }, { rotate: -360 }] },
+      { duration: 1000, easing: 'linear', iterations: 'infinite' },
+    );
+
+    DesktopSpinner({ name: 'refresh' });
+    expect(motions.at(-1)?.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ rotate: 0 }, { rotate: 360 }] },
+      { duration: 900, easing: 'linear', iterations: 'infinite' },
+    );
+
+    DesktopSpinner({});
+    expect(motions.at(-1)?.play).toHaveBeenLastCalledWith(
+      { keyframes: [{ rotate: 0 }, { rotate: 360 }] },
+      { duration: 900, easing: 'linear', iterations: 'infinite' },
+    );
+
+    rt.disposeAll();
+  });
 });
