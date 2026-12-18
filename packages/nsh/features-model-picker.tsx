@@ -20,6 +20,11 @@ type Props = {
 
 /** Thin adapter preserving the existing editor/collection prop contract over the shared `ModelPicker`. */
 export function FeaturesModelPicker(props: Props) {
+  const hasModels = () =>
+    props.providers.some(provider => {
+      const models = provider.models;
+      return !!models && typeof models === 'object' && Object.keys(models as Record<string, unknown>).length > 0;
+    });
   return (
     <ModelPicker
       testID="features-model-picker"
@@ -27,8 +32,8 @@ export function FeaturesModelPicker(props: Props) {
       value={props.selected}
       directory={props.directory}
       providers={props.providers}
-      providersReady={!props.loading}
-      loading={props.loading}
+      providersReady={hasModels() || !props.loading}
+      loading={props.loading && !hasModels()}
       error={props.error}
       partial={props.partial}
       current={props.current}

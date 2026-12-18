@@ -383,7 +383,7 @@ tag push 会包含 mobile-release。手动触发时使用 `release_scope=all`。
 
 ### `finalize-release` / `Verify complete release asset inventory` 失败
 
-`finalize-release` 按 `release.yml` 的 `expected` 清单逐项核对 Draft Release。Linux 要有两种架构的完整包、精简包和对应校验文件。构建 NSH Android 时需要三份独立的 `YuriNative-$VERSION-android-{arm64,arm32,x86_64}.apk`。以下旧版资产仅用于排查历史发布重试问题。
+`finalize-release` 按 `release.yml` 的 `expected` 清单逐项核对 Draft Release。Linux 要有两种架构的完整包、精简包和对应校验文件。NSH Android 只发布 `YuriNative-$VERSION-android-arm64.apk`，上传前检查 APK 仅包含 `arm64-v8a`。以下旧版资产仅用于排查历史发布重试问题。
 
 - `Yuri-$VERSION-$RUN_NUMBER-android.aab`
 - `Yuri-$VERSION-$RUN_NUMBER-android.apk`

@@ -1430,7 +1430,8 @@ export function createChat(target: ChatTarget, dependencies: {
   }
 
   function captureOperation() {
-    const lane = operationLane, opCurrent = () => laneForeground(lane) && pub.active();
+    priv.laneRevision();
+    const lane = operationLane, opCurrent = () => { priv.laneRevision(); return laneForeground(lane) && pub.active(); };
     return Object.freeze({ scope: lane.scope, generation: lane.generation, current: opCurrent, request: gatedRequest(opCurrent, 'page_operation_stale', lane.request) });
   }
 

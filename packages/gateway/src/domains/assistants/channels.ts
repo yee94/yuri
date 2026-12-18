@@ -161,6 +161,10 @@ export function makeAssistantChannelsService(options: {
   const mutations = new Map<string, Promise<unknown>>();
   const pendingAccounts = new Set<string>();
   const discoveryLifetime = new AbortController();
+  const typingTurns = new Map<
+    string,
+    { assistantID: string; provider: string; epoch: string; chatId: string; replyToId: string; ended: boolean }
+  >();
   let closed = false;
 
   const laneKey = (assistantID: string, provider: string) => `${assistantID}\u0000${provider}`;
@@ -214,10 +218,25 @@ export function makeAssistantChannelsService(options: {
     return next;
   };
 
+  const clearTypingForLane = (assistantID: string, provider: string) => {
+    for (const [turnID, entry] of typingTurns) {
+      if (entry.assistantID === assistantID && entry.provider === provider) typingTurns.delete(turnID);
+    }
+  };
+
+  const notifyTyping = (row: ChannelRow, input: { chatId: string; replyToId?: string; active: boolean }) => {
+    const adapter = adapters[parseProvider(row.provider).adapter];
+    if (!adapter.setTyping) return;
+    void Effect.runPromise(
+      adapter.setTyping(adapterConfig(row), { ...input, language: row.language }),
+    ).catch(() => {});
+  };
+
   const stopLane = async (assistantID: string, provider: string) => {
     const key = laneKey(assistantID, provider);
     const lane = lanes.get(key);
     lanes.delete(key);
+    clearTypingForLane(assistantID, provider);
     await lane?.disconnect?.().catch(() => {});
     await busy.get(key);
   };
@@ -245,7 +264,8 @@ export function makeAssistantChannelsService(options: {
         ? { notDownloaded: true, resources: message.attachments.map(({ name, mimeType }) => ({ name, mimeType })) }
         : {}),
     }) as Record<string, unknown> | undefined;
-    const target = JSON.stringify({ userID: sender, chatID: message.chatId });
+    const channelTarget = JSON.stringify({ userID: sender, chatID: message.chatId });
+    const inboxTarget = JSON.stringify({ userID: sender, chatID: message.chatId, replyToId: message.deliveryId });
     database.transaction(() => {
       database
         .prepare('INSERT OR IGNORE INTO inbox(id,epoch,text,payload,target) VALUES (?,?,?,?,?)')
@@ -254,9 +274,9 @@ export function makeAssistantChannelsService(options: {
           binding.epoch,
           message.text.slice(0, MAX_TEXT),
           metadata ? `External channel content:\n${encodeTOON(metadata)}` : '',
-          target,
+          inboxTarget,
         );
-      database.prepare('UPDATE channel SET target=? WHERE epoch=?').run(target, binding.epoch);
+      database.prepare('UPDATE channel SET target=? WHERE epoch=?').run(channelTarget, binding.epoch);
     });
     return true;
   };
@@ -269,9 +289,24 @@ export function makeAssistantChannelsService(options: {
     mark(row, 'connecting', null);
     try {
       const handle = await Effect.runPromise(
-        adapters[parseProvider(row.provider).adapter].connect(adapterConfig(row), async (message) => {
-          receive(row, message);
-        }),
+        adapters[parseProvider(row.provider).adapter].connect(
+          adapterConfig(row),
+          async (message) => {
+            receive(row, message);
+          },
+          {
+            onError: (code, fatal) => {
+              if (lanes.get(key) !== lane || !current(row)) return;
+              if (fatal) {
+                lanes.delete(key);
+                clearTypingForLane(row.assistant_id, row.provider);
+                mark(row, 'error', code);
+              } else {
+                mark(row, 'reconnecting', code);
+              }
+            },
+          },
+        ),
       );
       if (lanes.get(key) !== lane || !current(row)) {
         await Effect.runPromise(handle.disconnect());
@@ -345,15 +380,24 @@ export function makeAssistantChannelsService(options: {
     });
   };
 
-  const chatIdOf = (row: ChannelRow, target: string) => {
-    let parsed: { userID?: string } = {};
+  const parseTarget = (target: string): { userID?: string; chatID?: string; replyToId?: string } => {
     try {
-      parsed = JSON.parse(target || '{}');
+      const parsed = JSON.parse(target || '{}');
+      return parsed && typeof parsed === 'object' ? (parsed as { userID?: string; chatID?: string; replyToId?: string }) : {};
     } catch {
-      return '';
+      return {};
     }
+  };
+
+  const chatIdOf = (row: ChannelRow, target: string) => {
+    const parsed = parseTarget(target);
     // A stored target can never move an owner-bound channel to another recipient.
     return row.owner_id || parsed.userID || '';
+  };
+
+  const replyToIdOf = (target: string): string | undefined => {
+    const value = parseTarget(target).replyToId;
+    return typeof value === 'string' && value ? value : undefined;
   };
 
   const deliver = async (row: ChannelRow, delivery: OutboxRow) => {
@@ -365,6 +409,7 @@ export function makeAssistantChannelsService(options: {
       setState('blocked');
       return;
     }
+    const replyToId = replyToIdOf(delivery.target);
     let images: OutboundImage[] | undefined;
     if (delivery.image) {
       try {
@@ -386,8 +431,14 @@ export function makeAssistantChannelsService(options: {
           chatId,
           text: delivery.text,
           images,
+          ...(replyToId ? { replyToId } : {}),
         }),
       );
+      if (replyToId && !delivery.image) {
+        for (const [turnID, entry] of typingTurns) {
+          if (entry.epoch === row.epoch && entry.replyToId === replyToId) typingTurns.delete(turnID);
+        }
+      }
       if (current(row)) database.prepare("UPDATE outbox SET state='sent',text='',target='',image='' WHERE id=?").run(delivery.id);
     } catch (error) {
       if (!current(row)) return;
@@ -431,6 +482,18 @@ export function makeAssistantChannelsService(options: {
       const after = store().prepare('SELECT state FROM outbox WHERE id=?').get<{ state: string }>(next.id);
       // A retryable failure waits for the next tick instead of spinning.
       if (after?.state === 'pending') break;
+    }
+    if (live && current(row)) {
+      const pendingTargets = store()
+        .prepare("SELECT target FROM outbox WHERE epoch=? AND state='pending' AND image=''")
+        .all<{ target: string }>(row.epoch);
+      const pendingReplyIds = new Set(pendingTargets.map((item) => replyToIdOf(item.target)).filter(Boolean));
+      for (const [turnID, entry] of typingTurns) {
+        if (entry.epoch !== latest.epoch || !entry.ended) continue;
+        if (pendingReplyIds.has(entry.replyToId)) continue;
+        typingTurns.delete(turnID);
+        notifyTyping(latest, { chatId: entry.chatId, replyToId: entry.replyToId, active: false });
+      }
     }
   };
 
@@ -476,7 +539,32 @@ export function makeAssistantChannelsService(options: {
   recover();
   const unsubscribeTurns = db
     ? assistants.onTurn(({ turnID, phase }) => {
-        if (phase === 'end' && !closed) db.prepare("UPDATE inbox SET state='done',text='',payload='' WHERE id=?").run(turnID);
+        if (closed) return;
+        if (phase === 'start' && turnID.startsWith('channel:')) {
+          const receipt = db.prepare('SELECT epoch, target FROM inbox WHERE id=?').get<{ epoch: string; target: string }>(turnID);
+          if (!receipt) return;
+          const row = db.prepare('SELECT * FROM channel WHERE epoch=?').get<ChannelRow>(receipt.epoch);
+          if (!row || !current(row)) return;
+          if (lanes.get(laneKey(row.assistant_id, row.provider))?.status() !== 'connected') return;
+          const chatId = chatIdOf(row, receipt.target);
+          const replyToId = replyToIdOf(receipt.target);
+          if (!chatId || !replyToId) return;
+          typingTurns.set(turnID, {
+            assistantID: row.assistant_id,
+            provider: row.provider,
+            epoch: row.epoch,
+            chatId,
+            replyToId,
+            ended: false,
+          });
+          notifyTyping(row, { chatId, replyToId, active: true });
+          return;
+        }
+        if (phase === 'end') {
+          db.prepare("UPDATE inbox SET state='done',text='',payload='' WHERE id=?").run(turnID);
+          const active = typingTurns.get(turnID);
+          if (active) active.ended = true;
+        }
       })
     : () => {};
 
@@ -514,11 +602,30 @@ export function makeAssistantChannelsService(options: {
       error: row.error ?? (unknown ? 'delivery_unknown' : null),
       configured: true,
       clientID: row.client_id,
-      ownerID: row.owner_id,
+      ownerID: chatIdOf(row, row.target),
       hasSecret: Boolean(row.client_secret),
       transport: 'websocket',
       adapter,
     };
+  };
+
+  const summaries = () => {
+    const result = new Map<string, Record<string, { status: string; error: string | null }>>();
+    if (!db || closed) return result;
+    const rows = db
+      .prepare('SELECT assistant_id, provider, epoch, status, error FROM channel')
+      .all<Pick<ChannelRow, 'assistant_id' | 'provider' | 'epoch' | 'status' | 'error'>>();
+    for (const row of rows) {
+      const lane = lanes.get(laneKey(row.assistant_id, row.provider));
+      const unknown = db.prepare("SELECT 1 FROM outbox WHERE epoch=? AND state='unknown' LIMIT 1").get(row.epoch);
+      const map = result.get(row.assistant_id) ?? {};
+      map[row.provider] = {
+        status: row.status === 'paused' ? 'disconnected' : lane ? lane.status() : row.status,
+        error: row.error ?? (unknown ? 'delivery_unknown' : null),
+      };
+      result.set(row.assistant_id, map);
+    }
+    return result;
   };
 
   const field = (value: unknown, name: string) => {
@@ -838,6 +945,7 @@ export function makeAssistantChannelsService(options: {
   return {
     enabled: Boolean(db),
     status: view,
+    summaries,
     save,
     connect,
     disconnect,
@@ -854,6 +962,7 @@ export function makeAssistantChannelsService(options: {
     close: async () => {
       if (closed) return;
       unsubscribeTurns();
+      typingTurns.clear();
       discoveryLifetime.abort();
       const pendingDiscoveries = [...discoveries.values()];
       discoveries.clear();

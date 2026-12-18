@@ -73,6 +73,7 @@ function mountMessageText(os: 'macos' | 'ios', props: Record<string, unknown>, h
       }
       if (id === '../ui/src/stores/composerQuotes') return { splitQuotedConversationMessage: () => null };
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './desktop-theme') return { desktopGlassPopoverStyle: () => ({}) };
       if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
       if (id === './appearance') {
         return { nativeAppearance: { current: () => null }, nativeChatTextStyle: () => ({ fontSize: 14, lineHeight: 22 }) };
@@ -82,6 +83,7 @@ function mountMessageText(os: 'macos' | 'ios', props: Record<string, unknown>, h
         return { decorateNativeMessageDocument: (d: unknown) => d, nativeReferenceLabel: () => '', nativeReferenceNode: 'ref' };
       }
       if (id === './message-mermaid') return { NativeMessageMermaid: 'Mermaid' };
+      if (id === './transcript-search-document') return {};
       if (id === './i18n') return { t: (k: string) => k };
       if (id === './speech-document') return { indexSpeechDocument: () => () => undefined, speechAnchor: 'anchor' };
       if (id === './stream-text-fade') {

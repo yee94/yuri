@@ -435,10 +435,12 @@ describe('native projects authority', () => {
     expect(controller.sessions()[0]?.title).toBe('New authority title'); expect(controller.pins()).toEqual(['head']); expect(controller.order()?.revision).toBe(4);
     expect(request.mock.calls.some(([, method]) => method === 'DELETE')).toBe(false);
   });
-  it('projects authoritative created/changes and pinned creation rank instead of activity rank', () => {
+  it('projects authoritative created/changes, ranks pinned by recent activity, and keeps pinned first in project scopes', () => {
     const page = module.projectsSessionPage({ data: [{ ...row('older'), time: { created: 1, updated: 100 }, summary: { additions: 5, deletions: 3 } }, { ...row('newer'), time: { created: 2, updated: 10 } }], cursor: {} });
     expect(page.sessions[0]?.changes).toBe('+5 −3');
-    expect(module.orderedProjectSessions(page.sessions, '__pinned__', null, ['older', 'newer']).map(row => row.id)).toEqual(['newer', 'older']);
+    expect(module.orderedProjectSessions(page.sessions, '__pinned__', null, ['older', 'newer']).map(row => row.id)).toEqual(['older', 'newer']);
+    const projectOrder = { revision: 1, sessionOrderByScope: { '/repo': ['newer', 'older'] }, sessionOrderActivityByScope: { '/repo': { newer: 10, older: 100 } } };
+    expect(module.orderedProjectSessions(page.sessions, '/repo', projectOrder, ['older']).map(row => row.id)).toEqual(['older', 'newer']);
   });
   it('never ingests attention from a Projects listener, consumes the sole root source, and preserves repeated running membership', async () => {
     const controller = module.createProjectsController(); await controller.refresh(); const initialReads = request.mock.calls.length;

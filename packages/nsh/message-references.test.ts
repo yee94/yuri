@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import { buildSessionMentionInstruction } from '../ui/src/composer/session-mention-instruction';
-import { decorateNativeMessageDocument, nativeAssistantSessionReferenceContext, nativeMessageReferenceContext, nativeReferenceLabel, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
+import { decorateNativeMessageDocument, nativeAssistantSessionReferenceContext, nativeMessageReferenceContext, nativeReferenceLabel, nativeReferencePath, nativeSessionMentionsFromText, stripNativeSessionMentionInstruction } from './message-references';
 import { messageFrom, messagesFrom } from './model';
 import { nativeBodyPlan, nativeBodyRows, nativeMessageEntry } from './transcript-body-model';
 
 describe('native message references', () => {
+  it('keeps path copy independent of the displayed filename', () => {
+    const path = 'C:\\work files\\report 1.zip';
+    const file = { kind: 'file', icon: 'file', path, label: `@${path}`, className: '' } as const;
+    expect(nativeReferenceLabel(file)).toBe('report 1.zip');
+    expect(nativeReferencePath(file)).toBe(path);
+    const image = { kind: 'image', icon: 'file-image', label: 'shot.png', className: '' } as const;
+    expect(nativeReferencePath(image, '[file:///work/my%20shot.png]')).toBe('/work/my shot.png');
+    expect(nativeReferencePath(image, '[shot.png]')).toBeUndefined();
+    const long = `/tmp/${'a'.repeat(64)}.zip`;
+    const attachment = { kind: 'attachment', icon: 'attachment-2', label: long, className: '' } as const;
+    expect(nativeReferenceLabel(attachment)).toBe('aaaaaaaaaaaaaaaa…aaaaaa.zip');
+    expect(nativeReferencePath(attachment, `[${long}]`)).toBe(long);
+  });
   it('shares durable skill/command/citation rules while retaining Markdown and literal code/link sources', () => {
     const context = nativeMessageReferenceContext([{ id: 'f', sessionID: 's', messageID: 'm', type: 'file', filename: 'image-1.png', mime: 'image/png', url: 'file:///work/hash.png' }], '[/work/hash.png]');
     const doc = decorateNativeMessageDocument({ blocks: [{ type: 'paragraph', content: [

@@ -91,6 +91,7 @@ struct VolcengineTTSTicket {
             socket: socket,
             current: current,
             limit: limit,
+            allowEmpty: true,
             onAudio: onAudio,
             onSubtitle: onSubtitle
         )
@@ -116,6 +117,7 @@ enum VolcengineTTS {
 
     @MainActor static func stream(_ text: String, resource: String, voice: String, socket: VolcengineSpeechSocket, current: () -> Bool,
                                   limit: Int = streamAudioLimit,
+                                  allowEmpty: Bool = false,
                                   onAudio: @escaping (Data) async throws -> Void,
                                   onSubtitle: @escaping ([String: Any]) -> Void) async throws {
         defer { socket.close() }
@@ -193,7 +195,7 @@ enum VolcengineTTS {
             case (152, 152):
                 guard let result = try JSONSerialization.jsonObject(with: reply.payload) as? [String: Any],
                       result["status_code"] == nil || [0, 20000000].contains(VolcengineSpeechTicket.number(result["status_code"], range: 0...20000000) ?? -1),
-                      totalBytes > 0, totalBytes.isMultiple(of: 2) else { throw VoiceRecognitionFailure.transport }
+                      allowEmpty || totalBytes > 0, totalBytes.isMultiple(of: 2) else { throw VoiceRecognitionFailure.transport }
                 try? await send(2)
                 try check()
                 return

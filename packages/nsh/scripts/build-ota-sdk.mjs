@@ -9,9 +9,9 @@ import { nshRevision, nshVersion as version } from './nsh-toolchain.mjs';
 const [command, ...args] = process.argv.slice(2);
 const recipeOnly = ['--source-hash', '--verify-source'].includes(command);
 const platform = recipeOnly ? (args[0] ?? 'android') : command;
-const abis = recipeOnly ? [] : args;
-if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1 : platform === 'ios' && abis.length)) {
-  throw new Error('Usage: node build-ota-sdk.mjs ios|android [android ABI ...] | --source-hash [ios|android] | --verify-source [ios|android]');
+if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1
+  : args.length && !(platform === 'android' && args.length === 1 && args[0] === 'arm64-v8a'))) {
+  throw new Error('Usage: node build-ota-sdk.mjs ios | android [arm64-v8a] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
 const archiveHash = 'ccce7ab87a62eb0878ce35135774ce86cb2b927ae209039a5ed546c5caf6729d';
@@ -124,10 +124,85 @@ if (platform === 'ios') {
     '        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());',
     `        int next = WindowFocus.lifecycle(activityLifecycle, AppFocus.FOCUS.has());
         if (next != 0 && lifecycle == 0 && hostPresentation != null && hostPresentation.getAsBoolean()) return;`);
-  // A backdrop re-records everything behind the view and blurs its whole area on every frame, so Android never mounts one.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', 'setBlur(view, glassy ? Glass.blurRadius(fx.glass, density) : fx.backdrop.blur);', 'setBlur(view, 0);');
   // Continuous corners force Box.drawInCorners() multi-pass corner clipping instead of hardware ViewOutlineProvider; disable on Android while keeping ByteBuffer reads intact.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', 'decor.continuous = continuous;', 'decor.continuous = false;');
+  // Keep the record width stable. Carry native glass, interactive and clear flags above continuous corners.
+  const androidJava = 'crates/nsh-platform-android/java/com/longbridge/nsh';
+  for (const source of ['AndroidGlass.java', 'GlassMotion.java', 'GlassSlider.java', 'GlassMenuMorph.java', 'origin-os/VivoMaterial.java', 'origin-os/OriginHeader.java', 'origin-os/OriginSlider.java', 'origin-os/OriginMenuMorph.java', 'hyper-os/XiaomiMaterial.java', 'hyper-os/HyperHeader.java', 'hyper-os/HyperSlider.java', 'hyper-os/HyperMenuMorph.java']) {
+    edit(`${androidJava}/${path.basename(source)}`, null, readFileSync(new URL(`../android-glass/${source}`, import.meta.url), 'utf8'));
+  }
+  edit('crates/nsh-platform-android/src/encode.rs', 'e.bool(radii.continuous);',
+    'e.int(i32::from(radii.continuous) | (i32::from(s.glass_effect != nsh_core::GlassEffect::None) << 1) | (i32::from(s.glass_interactive) << 2) | (i32::from(s.glass_effect == nsh_core::GlassEffect::Clear) << 3) | (i32::from(s.glass_tint_color.is_some_and(|c| (c.0 & 0xff) == 0)) << 4));');
+  edit('crates/nsh-platform-android/src/encode.rs', '    e.bool(p.sheet_scroll_handoff);', `    e.bool(p.sheet_scroll_handoff);
+    match p.overlay_anchor {
+        Some(anchor) => {
+            e.bool(true);
+            e.int(anchor.node.map_or(-1, |n| n as i32));
+            e.float(anchor.bounds.origin.x.0);
+            e.float(anchor.bounds.origin.y.0);
+            e.float(anchor.bounds.size.width.0);
+            e.float(anchor.bounds.size.height.0);
+        }
+        None => e.bool(false),
+    }`);
+  edit(`${androidJava}/Mounter.java`, 'boolean continuous = b.getInt() != 0;', 'int glassFlags = b.getInt(); boolean nativeGlass = (glassFlags & 2) != 0;');
+  // Bypass NSH's generic blur and glass renderer. The provider owns the Android material.
+  edit(`${androidJava}/Mounter.java`, 'decor.setBackdrop(v, fx, density);', `decor.setBlur(v, 0);
+            if (nativeGlass || decor.androidGlass != null) AndroidGlass.update(v, decor, nativeGlass, background, glassFlags);`);
+  edit(`${androidJava}/Mounter.java`, '        boolean sheetScrollHandoff = b.getInt() != 0;', `        boolean sheetScrollHandoff = b.getInt() != 0;
+        boolean hasOverlayAnchor = b.getInt() != 0;
+        int anchorNodeId = hasOverlayAnchor ? b.getInt() : -1;
+        float anchorX = hasOverlayAnchor ? b.getFloat() * density : 0f;
+        float anchorY = hasOverlayAnchor ? b.getFloat() * density : 0f;
+        float anchorW = hasOverlayAnchor ? b.getFloat() * density : 0f;
+        float anchorH = hasOverlayAnchor ? b.getFloat() * density : 0f;`);
+  edit(`${androidJava}/Mounter.java`, '            box.sheetScrollHandoff = sheetScrollHandoff;', `            box.sheetScrollHandoff = sheetScrollHandoff;
+            if (hasOverlayAnchor) box.setAnchor(anchorNodeId >= 0 ? views.get(anchorNodeId) : null, anchorX, anchorY, anchorW, anchorH);
+            else box.clearAnchor();`);
+  edit(`${androidJava}/Box.java`, '    final Decor decor = new Decor();', `    final Decor decor = new Decor();
+    GlassMotion glassMotion;
+    View anchorView;
+    float anchorX, anchorY, anchorW, anchorH;
+    boolean hasAnchor;
+
+    void setAnchor(View view, float x, float y, float w, float h) {
+        boolean becameReady = !hasAnchor && w > 0f && h > 0f;
+        anchorView = view;
+        anchorX = x;
+        anchorY = y;
+        anchorW = w;
+        anchorH = h;
+        hasAnchor = w > 0f && h > 0f;
+        if (becameReady && decor.androidGlass != null) decor.androidGlass.onAnchorReady(this);
+    }
+
+    void clearAnchor() {
+        anchorView = null;
+        hasAnchor = false;
+    }
+
+    static void placeChild(View child, int l, int t, int r, int b) {
+        Frame f = frame(child);
+        f.left = l;
+        f.top = t;
+        f.right = r;
+        f.bottom = b;
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused && glassMotion != null) glassMotion.reset();
+    }`);
+  edit(`${androidJava}/Box.java`, '        boolean handled = dispatchTouch(e);', `        boolean handled = dispatchTouch(e);
+        if (glassMotion != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) glassMotion.touch(e);`);
+  edit(`${androidJava}/Decor.java`, '    Backdrop backdrop;', `    Backdrop backdrop;
+    AndroidGlass androidGlass;`);
+  edit(`${androidJava}/Decor.java`, '        drawGradients(canvas, b);',
+    '        if (androidGlass == null || !androidGlass.hasHeaderBlur()) drawGradients(canvas, b);');
+  edit(`${androidJava}/Decor.java`, '        if (!bordersAbove) drawBorders(canvas);',
+    '        if (!bordersAbove && (androidGlass == null || !androidGlass.suppressesBorder())) drawBorders(canvas);');
+  edit(`${androidJava}/Decor.java`, 'view.setClipToOutline(clip && !byLayer',
+    'view.setClipToOutline((clip || (androidGlass != null && androidGlass.provider.clipOutline && !androidGlass.hasHeaderBlur())) && !byLayer');
   // Drop blurred boxShadow layers (keeping blur <= 0 hard-edge rings such as focus-visible:ring-*) and filter blur/drop-shadow (keeping color matrix) on Android while consuming every ByteBuffer field.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Effects.java', `        int shadows = b.getInt();
         e.shadows = new float[shadows * 5];
@@ -1484,6 +1559,14 @@ const target = path.join(source, 'target');
 const dist = path.join(source, 'dist/nsh');
 const staging = path.join(target, platform === 'ios' ? 'ios-embed' : 'android');
 const marker = '.yuri-ota-sdk-source';
+if (platform === 'android') {
+  const decor = 'crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java';
+  edit(decor, '        drawOuterShadows(canvas, b);', `        drawOuterShadows(canvas, b);
+        // Retain a theme tint for contrast. OriginOS L4 menus use their own optical frosting.
+        int fill = this.fill;
+        if (androidGlass != null && androidGlass.suppressesFill()) fill = 0;
+        else if (androidGlass != null && androidGlass.active) fill = (fill & 0x00ffffff) | ((Color.alpha(fill) / androidGlass.provider.fillDivisor) << 24);`);
+}
 const sourceHash = createHash('sha256').update(JSON.stringify([version, nshRevision, archiveHash, patches])).digest('hex');
 if (command === '--source-hash') {
   console.log(sourceHash);
@@ -1517,7 +1600,7 @@ try {
   rmSync(staging, { recursive: true, force: true });
   const args = platform === 'ios'
     ? ['xtask', 'ios-embed', '--no-catalyst', '--no-dev']
-    : ['xtask', 'android-embed', '--no-dev', ...abis.flatMap(abi => ['--abi', abi])];
+    : ['xtask', 'android-embed', '--no-dev', '--abi', 'arm64-v8a'];
   execFileSync('cargo', args, {
     cwd: source,
     env: { ...process.env, CARGO_TARGET_DIR: target, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? '0' },
@@ -1561,8 +1644,13 @@ function extractPatchedSource(work) {
   execFileSync('tar', ['-xzf', archive], options);
   for (const { file, before, after } of patches) {
     const target = path.join(checkout, file);
+    if (before === null) {
+      writeFileSync(target, after, { flag: 'wx' });
+      continue;
+    }
     const text = readFileSync(target, 'utf8');
-    if (text.split(before).length !== 2) throw new Error(`NSH ${version} source mismatch in ${file}`);
+    const matches = text.split(before).length - 1;
+    if (matches !== 1) throw new Error(`NSH ${version} expected one patch anchor in ${file}, found ${matches}: ${JSON.stringify(before.slice(0, 160))}`);
     writeFileSync(target, text.replace(before, () => after));
   }
   return checkout;

@@ -337,6 +337,7 @@ describe('asr-direct-runner (native driver runtime)', () => {
         provider: 'plugin:mock-asr:demo',
         partial: (text) => partials.push(text),
       });
+      expect(bridge.calls.find((call) => call.name === 'asrDirect.sessionStart')?.input).not.toHaveProperty('maximumSeconds');
       return { adapter, session };
     };
     const count = (bridge: ReturnType<typeof createMockNativeBridge>, name: string) =>
@@ -467,5 +468,73 @@ describe('asr-direct-runner (native driver runtime)', () => {
     expect(await desktopSession.finish()).toEqual({ text: 'desktop-host-result' });
     expect(desktopBridge.calls.filter((c) => c.name === 'voiceRecognition.start')).toHaveLength(1);
     await desktopAdapter.dispose();
+  });
+
+  it('fences in-flight prewarm tickets on invalidation and clears cached tickets on 409 speech_settings_changed', async () => {
+    let resolveFirstTicket!: (value: unknown) => void;
+    const firstTicketPromise = new Promise((resolve) => {
+      resolveFirstTicket = resolve;
+    });
+    let sessionCallCount = 0;
+    const bridge = createMockNativeBridge();
+    const wrappedCall: typeof bridge.call = async (name, input) => {
+      if (name === 'runtime.request' && input.path === '/api/voice/session') {
+        sessionCallCount += 1;
+        if (sessionCallCount === 1) {
+          return firstTicketPromise;
+        }
+        if (sessionCallCount === 2) {
+          return {
+            status: 409,
+            body: JSON.stringify({ error: 'speech_settings_changed' }),
+          };
+        }
+      }
+      return bridge.call(name, input);
+    };
+
+    const prewarmPromise = prewarmDirectAsr({
+      expectedHost: HOST_SCOPE,
+      provider: 'plugin:mock-asr:demo',
+      call: wrappedCall,
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sessionCallCount).toBe(1);
+
+    invalidateDirectAsrTickets();
+
+    resolveFirstTicket({
+      status: 200,
+      body: JSON.stringify({
+        transport: 'plugin-direct',
+        providerId: 'plugin:mock-asr:demo',
+        driverHash: 'hash-v1',
+        audioFormat: 'opus-20ms',
+        expiresAt: Date.now() + 600_000,
+        allowedOrigins: ['wss://asr.example.test'],
+        ticket: { token: 'stale-tok' },
+      }),
+    });
+    await prewarmPromise;
+    expect(getDirectAsrStatsForTest().cachedTicketCount).toBe(0);
+
+    const adapter = await createSettingsVoiceRecognitionAdapter({
+      expectedHost: HOST_SCOPE,
+      call: wrappedCall,
+      on: bridge.on,
+      current: () => true,
+      streaming: true,
+    });
+    await expect(
+      adapter.start({
+        owner: 'chat:stale-provider',
+        revision: 1,
+        provider: 'plugin:mock-asr:demo',
+        partial: () => {},
+      }),
+    ).rejects.toThrow('asr_direct_ticket_failed:speech_settings_changed');
+    expect(getDirectAsrStatsForTest().cachedTicketCount).toBe(0);
+    expect(sessionCallCount).toBe(2);
+    await adapter.dispose();
   });
 });

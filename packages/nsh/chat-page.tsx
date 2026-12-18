@@ -34,6 +34,8 @@ import { NativeComposerSelection } from './chat-composer-selection';
 import { createChatDispatchController, type ChatDispatchController } from './chat-dispatch-controller';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
 import { chatPressFeedback, chatStreamFeedback } from './chat-haptics';
+import { createGlassFusion } from './android-glass/fusion';
+import { androidGlass } from './glass-surface';
 import { chatHeaderContextColor, ChatHeaderActions, ChatHeaderTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
 import { chatHeaderTitleWidth } from './chat-header-layout';
 import { chatHeaderContextRatio } from './chat-header-metadata';
@@ -395,7 +397,7 @@ export function Chat(props: ChatPageProps) {
   const composerDictation = { enabled: voice.voiceEnabled, recording: overlays.tapRecording, onPress: voice.pressDictation };
   const expandedComposerDictation = { ...composerDictation, disabled: () => !editorExpanded() || (!overlays.tapRecording() && (overlays.recording() || !voice.voiceCanStart(false))) };
   const previewDraft = computed(() => editorExpanded() ? '' : dispatch.displayedDraft().trim() || dispatch.submittedText());
-  const compactSurface = () => androidSession ? androidChatComposerSurface() : nativeComposerSurface;
+  const compactSurface = () => androidSession ? androidChatComposerSurface(!overlays.tapRecording()) : nativeComposerSurface;
   const compactVoiceMorph = `compact-voice:${props.target.directory}:${props.target.id}`;
   const compactPress = signal<{ active: boolean; x: number }>({ active: false, x: 50 });
   let compactPillWidth = 0, compactInputLeft = 0, compactTouchId: number | null = null;
@@ -662,7 +664,8 @@ export function Chat(props: ChatPageProps) {
   }) : undefined;
   const contextRatio = () => chatHeaderContextRatio(headerDisplay.metadata());
   const openSessionInfo = () => { if (headerCurrent() && !overlays.voiceOverlayVisible()) { overlays.closeTransientPanels(); overlays.sessionInfo.set('open'); } };
-  const renderHeader = () => <NativeChatHeader target={props.target} title={<ChatHeaderTitle title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
+  const headerFusion = createGlassFusion();
+  const renderHeader = () => <NativeChatHeader target={props.target} fusion={headerFusion} title={<ChatHeaderTitle fusionFill={headerFusion.fill()} title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
   const renderTurnHeader = (row: () => NativeBodyRow) => <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />;
   const renderVoiceTouch = (testID: string) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} /></If>;
   const hidesPostFlightChrome = () => dispatch.sendFlight.hidesPostFlightChrome?.() ?? !!dispatch.sendFlight.pending();
@@ -835,13 +838,13 @@ export function Chat(props: ChatPageProps) {
           <View testID="bot-composer" class="absolute inset-x-0 bottom-0 gap-2 pt-2" style={{ paddingLeft: safeArea().left + 12, paddingRight: safeArea().right + 12, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 8px)' : 'calc(env(safe-area-inset-bottom) + 8px)', opacity: answerOwnsKeyboard() ? 0 : voice.holdToTalk.held() ? .02 : 1, pointerEvents: answerOwnsKeyboard() ? 'none' : 'box-none' }} accessibilityElementsHidden={answerOwnsKeyboard()} onLayout={e => { if (e.bounds.size.height > 0) scroll.composerHeight.set(e.bounds.size.height); }}>
             <If when={dispatch.displayedAttachments().length > 0}>{renderAttachmentStrip(statusCurrent)}</If>
             <NativeInlineVoiceComposer voice={voice.inlineVoice}>
-              <AssistantComposerField value={dispatch.displayedDraft()} submittedText={dispatch.submittedText()} placeholder={voice.composerPlaceholder()} surfaceRef={v => composerAnchor.set(v)} editorRef={n => { editor = n; }} keyboard={dispatch.referenceKeyboard} references={chat.references()} decorate={!dispatch.displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'} attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={!statusCurrent() || overlays.attaching()} onSelect={voice.chooseAttachment} />} readonly={voice.voiceReadonly() || !chat.canSend()} onFocusChange={f => setPageUi('editorFocused', f)} onCompositionChange={c => setPageUi('contactComposing', c)} onChange={dispatch.setComposerText} holdToTalk={renderVoiceTouch('composer-voice-hold')}><NativeComposerSend testIDPrefix="bot-" active={statusCurrent()} dictation={composerDictation} inFlight={chat.sending()} canAbort={false} hasContent={hasComposerContent()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} /></AssistantComposerField>
+              <AssistantComposerField glassVisible={statusCurrent() && !answerOwnsKeyboard() && !voice.holdToTalk.held() && !overlays.tapRecording()} value={dispatch.displayedDraft()} submittedText={dispatch.submittedText()} placeholder={voice.composerPlaceholder()} surfaceRef={v => composerAnchor.set(v)} editorRef={n => { editor = n; }} keyboard={dispatch.referenceKeyboard} references={chat.references()} decorate={!dispatch.displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'} attachment={merged => <NativeComposerAttachmentMenu glass={merged() ? 'grouped' : 'standalone'} testID="composer-attach" disabled={!statusCurrent() || overlays.attaching()} onSelect={voice.chooseAttachment} />} readonly={voice.voiceReadonly() || !chat.canSend()} onFocusChange={f => setPageUi('editorFocused', f)} onCompositionChange={c => setPageUi('contactComposing', c)} onChange={dispatch.setComposerText} holdToTalk={renderVoiceTouch('composer-voice-hold')}><NativeComposerSend testIDPrefix="bot-" active={statusCurrent()} dictation={composerDictation} inFlight={chat.sending()} canAbort={false} hasContent={hasComposerContent()} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} /></AssistantComposerField>
             </NativeInlineVoiceComposer>
           </View>
           <If when={!!dispatch.referenceTrigger() && !!suggestionsAnchor()}>{renderSuggestionOverlay('composer-reference-panel', <NativeReferencePicker sessionOnly localSessions={(_scope, currentID) => localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects), currentID)} scope={chat.referenceScope} keyboard={dispatch.referenceKeyboard} maxHeight={suggestionMaxHeight()} open={!!dispatch.referenceTrigger()} query={dispatch.referenceTrigger()?.query} request={operations.operation()?.request ?? (() => Promise.reject(new Error('page_operation_stale')))} onClose={dispatch.dismissReferences} />)}</If>
         </If>
         <If when={session && !readOnlyPrompt()}>
-          <NativeComposerChrome state={scroll.chromeState()} expanded={editorExpanded()} covered={selection.selectionBar() || answerOwnsKeyboard()} voiceHeld={voice.holdToTalk.held()} voiceInline={overlays.tapRecording()} splitCompact bottomPadding={keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)'} fullscreenTop={overlays.composerDragTop() ?? (overlays.fullscreenComposer() ? mode.headerBottom() : undefined)} onHeight={v => scroll.composerHeight.set(v)}
+          <NativeComposerChrome active={statusCurrent()} state={scroll.chromeState()} expanded={editorExpanded()} covered={selection.selectionBar() || answerOwnsKeyboard()} voiceHeld={voice.holdToTalk.held()} voiceInline={overlays.tapRecording()} splitCompact bottomPadding={keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)'} fullscreenTop={overlays.composerDragTop() ?? (overlays.fullscreenComposer() ? mode.headerBottom() : undefined)} onHeight={v => scroll.composerHeight.set(v)}
             compact={<NativeInlineVoiceComposer voice={voice.inlineVoice} morphKey={compactVoiceMorph}>
               <View
                 testID="compact-preview-surface"
@@ -854,21 +857,21 @@ export function Chat(props: ChatPageProps) {
                   ...nativeDensity().chat.compact,
                   ...(androidSession ? { gap: 8, paddingHorizontal: 10 } : {}),
                   ...(dispatch.inputMode() !== 'shell' ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
-                  ...compactComposerPressStyle(compactPress().active, { shellMode: dispatch.inputMode() === 'shell' }),
+                  ...(androidGlass() ? {} : compactComposerPressStyle(compactPress().active, { shellMode: dispatch.inputMode() === 'shell' })),
                 }}
               >
-                <View testID="compact-press-glow" accessible={false} accessibilityElementsHidden style={compactComposerPressGlowStyle(compactPress().active, compactPress().x, { shellMode: dispatch.inputMode() === 'shell' })} />
+                <If when={!androidGlass()}><View testID="compact-press-glow" accessible={false} accessibilityElementsHidden style={compactComposerPressGlowStyle(compactPress().active, compactPress().x, { shellMode: dispatch.inputMode() === 'shell' })} /></If>
                 <NativeComposerAttachmentMenu testID="compact-attach" compact disabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell'} onSelect={voice.chooseAttachment} />
                 <If when={dispatch.inputMode() === 'shell'}><View testID="compact-shell-badge" class="items-center justify-center rounded-md" style={{ width: 20, height: 20, backgroundColor: colorScheme() === 'dark' ? '#F59E0B' : '#D97706', ...(platform.os === 'android' ? {} : { boxShadow: colorScheme() === 'dark' ? '0 0 8px rgba(245, 158, 11, 0.54), 0 0 2px rgba(251, 191, 36, 0.70)' : '0 0 6px rgba(217, 119, 6, 0.42), 0 0 2px rgba(217, 119, 6, 0.52)' }), flexShrink: 0 }}><Icon name="terminal-box" size={12} strokeWidth={2.1} color={colorScheme() === 'dark' ? '#18181B' : '#FFFFFF'} /></View></If>
                 <View
                   class="flex-1 min-w-0"
                   onLayout={e => { compactInputLeft = e.bounds.origin.x; }}
-                  onTouchStartCapture={beginCompactPress}
-                  onTouchMoveCapture={moveCompactPress}
-                  onTouchEndCapture={endCompactPress}
-                  onTouchCancelCapture={endCompactPress}
+                  onTouchStartCapture={androidGlass() ? undefined : beginCompactPress}
+                  onTouchMoveCapture={androidGlass() ? undefined : moveCompactPress}
+                  onTouchEndCapture={androidGlass() ? undefined : endCompactPress}
+                  onTouchCancelCapture={androidGlass() ? undefined : endCompactPress}
                 >
-                  <Button testID="compact-edit" class="min-h-11 justify-center" accessibilityLabel={voice.sessionComposerPlaceholder()} onPressDown={() => beginCompactPress()} onPressUp={() => endCompactPress()} onPress={() => editCompactDraft()}>
+                  <Button testID="compact-edit" class="min-h-11 justify-center" accessibilityLabel={voice.sessionComposerPlaceholder()} onPressDown={androidGlass() ? undefined : () => beginCompactPress()} onPressUp={androidGlass() ? undefined : () => endCompactPress()} onPress={() => editCompactDraft()}>
                     <View ref={v => { compactEditor = v; }}>
                       <If when={richPreview()} else={<Text class={previewDraft() ? 'text-foreground' : 'text-muted-foreground android:text-foreground/70'} style={{ numberOfLines: 1, fontSize: 14, ...(dispatch.inputMode() === 'shell' ? { fontFamily: 'monospace' } : {}) }}>{previewDraft() || (nextPrompt.text() ? '' : voice.sessionComposerPlaceholder())}</Text>}>
                         <CompactComposerPreview text={dispatch.displayedDraft()} references={chat.references()} attachments={dispatch.displayedAttachments()} quotes={dispatch.displayedQuotes()} />
@@ -908,6 +911,7 @@ export function Chat(props: ChatPageProps) {
               onChange={e => { if (readOnlyPrompt()) return; const val = dispatch.referenceKeyboard.beforeChange(e.value); if (!tryEnterNativeShellMode({ enabled: session, isShellMode: dispatch.inputMode() === 'shell', composing: dispatch.referenceKeyboard.composing(), previousDraft: dispatch.displayedDraft(), nextValue: val, setShellMode: () => dispatch.inputMode.set('shell'), setDraftText: dispatch.setComposerText, input: editor, restoreSelection: pos => dispatch.referenceKeyboard.restoreSelection(pos, false) })) { const pasted = session && dispatch.inputMode() === 'normal' ? applyComposerPasteFromChange({ text: dispatch.displayedDraft(), references: chat.references(), files: dispatch.displayedAttachments() }, val, { sessions: remote ? undefined : app.sessions(), includeIconSlot: true, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) }) : null; if (pasted && chat.applyPastedContent(pasted)) { /* Restored copied chips and attachments. */ } else dispatch.setComposerText(val); } dispatch.referenceKeyboard.refresh(); }}
               suggestion={nextPrompt.text()} onAcceptSuggestion={editSuggestedDraft}
               onAttach={voice.chooseAttachment} attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()} hasContent={hasComposerContent()} secondaryDictation={hasComposerContent() || chat.busy()} dictation={expandedComposerDictation} voiceTouch={renderVoiceTouch('composer-voice-hold')}
+              sharedGlass
               shellMode={dispatch.inputMode() === 'shell'}
               shellExitTestID="composer-normal-mode"
               onExitShellMode={() => dispatch.inputMode.set('normal')}

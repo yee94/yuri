@@ -20,6 +20,7 @@ describe('NSH external deep links', () => {
     expect(deepLinkSettingsPage('notifications')).toBe('notifications');
     expect(deepLinkSettingsPage('voice')).toBe('voice');
     expect(deepLinkSettingsPage('sessions')).toBe('summary-ai');
+    expect(deepLinkSettingsPage('assistants')).toBe('assistants');
     expect(deepLinkSettingsPage('skills')).toBeUndefined();
     expect(parseNativeDeepLink('yuri-nsh://session/ses_1')).toBeNull();
     expect(parseNativeDeepLink('https://example.invalid/session/ses_1')).toBeNull();

@@ -49,6 +49,7 @@ const ENTRY_SPECS: readonly (readonly [SettingsPageID, I18nKey, SettingsGroupID,
   ['summary-ai', 'settings.nsh.page.defaultsSummary.title', 'ai', 'ai-generate-2'],
   ['behavior', 'settings.behavior.page.title', 'ai', 'brain'],
   ['agents', 'settings.page.agents.title', 'ai', 'node-tree'],
+  ['assistants', 'settings.page.assistants.title', 'ai', 'robot-2'],
   ['opencode', 'settings.view.navigation.groups.opencode', 'engine', 'file-code'],
   ['about', 'settings.page.about.title', 'engine', 'information'],
 ];

@@ -538,7 +538,7 @@ describe('application stable display and replaceable operation owners (no engine
       './runtime-scope': { sameRuntimeScope },
       './settings-voice-recognition': { createSettingsVoiceRecognitionAdapter: async () => ({ start: adapterStart, dispose: async () => {} }) },
       './speech': { createNativeSpeech: speechFactory, createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, visible: () => false, onScroll: () => {}, onTouchStart: () => {}, onTouchEnd: () => {} }) },
-      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial },
+      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial, isVoiceSettingsChangedError: () => false, refreshNativeVoiceSettings: async () => undefined },
       './state': { ...h, reportOwnedError: vi.fn(), run: async (work: () => Promise<unknown>) => work() },
     });
     const make = production('chat-page.tsx', 'Chat', {

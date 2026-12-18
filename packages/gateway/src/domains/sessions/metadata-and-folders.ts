@@ -1,16 +1,18 @@
 import { shake } from 'radashi';
 import { errorMessage } from '../../core/values.ts';
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Context, Effect, Layer, Stream } from 'effect';
 import { GatewayConfig } from '../../core/config.ts';
 import { CanonicalEventBus } from '../../core/event-bus.ts';
+import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import type { GatewayRouter } from '../../core/router.ts';
 import { projectSessionMessage, projectSessionMessages, type MessageRecord } from './message-projection.ts';
 import { SessionProjector, type SessionIndexApi } from './session-index.ts';
 import {
   SessionUpstream, bodyRoute, canonical, createSerialQueue, errorStatus, isNotFound, isPlainObject, json,
-  openCodeClient, readJsonFile, route, writeJsonFile, type Json, type SessionUpstreamService,
+  openCodeClient, readJsonFile, route, writeJsonFile, writeJsonText, type Json, type SessionUpstreamService,
 } from './shared.ts';
 
 export type Publish = (type: string, properties: Json) => void;
@@ -43,39 +45,101 @@ export const projectSessionWithMetadata = (session: Json, stored: Json | undefin
   return { ...session, ...(metadata ? { metadata } : {}), time };
 };
 
-export const createSessionMetadata = (options: { dataDir: string; upstream: SessionUpstreamService }) => {
-  const file = path.join(options.dataDir, 'sessions-metadata.json');
-  const serial = createSerialQueue();
-  let entries: Map<string, Json> | null = null;
-  let loading: Promise<Map<string, Json>> | null = null;
-
-  /** A failed or corrupt read is never an empty catalog: the store stays unwritable. */
-  const load = async (): Promise<Map<string, Json>> => {
-    if (entries) return entries;
-    if (loading) return loading;
-    loading = (async () => {
-      let parsed: unknown;
-      try {
-        parsed = await readJsonFile(file);
-        if (parsed !== undefined && !isPlainObject(parsed)) throw new Error('not an object');
-      } catch {
-        throw new Error('session metadata could not be read');
+/** Bound SQLite's JSON parse workspace. Only split at a comma if the entire preceding
+ * object validates independently. Unusual layouts still go through the normal parser. */
+function importMetadata(db: SqliteDb, raw: Buffer) {
+  const valid = db.prepare('SELECT json_valid(CAST(? AS TEXT)) AS valid');
+  const insert = db.prepare(`INSERT OR REPLACE INTO temp.session_metadata_lookup
+    SELECT key, CASE type WHEN 'object' THEN value WHEN 'array' THEN value
+      WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE json_quote(value) END
+    FROM json_each(CAST(? AS TEXT))`);
+  const chunkBytes = 128 * 1024;
+  const open = '{'.charCodeAt(0);
+  if (raw[0] === open && !raw.includes(0)) {
+    while (raw.length > chunkBytes) {
+      const edge = raw.indexOf('},"ses_', chunkBytes);
+      if (edge < 0) break;
+      // The private read buffer owns this separator. Reuse it as both object delimiters.
+      const chunk = raw.subarray(0, edge + 2);
+      raw[edge + 1] = '}'.charCodeAt(0);
+      if (!valid.get<{ valid: number }>(chunk)?.valid) {
+        raw[edge + 1] = ','.charCodeAt(0);
+        break;
       }
-      entries ??= new Map(Object.entries((parsed ?? {}) as Json));
-      return entries;
-    })();
+      insert.run(chunk);
+      raw = raw.subarray(edge + 1);
+      raw[0] = open;
+    }
+    if (valid.get<{ valid: number }>(raw)?.valid) {
+      insert.run(raw);
+      return;
+    }
+  }
+  const catalog: unknown = JSON.parse(raw.toString('utf8'));
+  if (!isPlainObject(catalog)) throw new Error('not an object');
+  const single = db.prepare('INSERT OR REPLACE INTO temp.session_metadata_lookup VALUES (?, ?)');
+  for (const id of Object.keys(catalog)) single.run(id, JSON.stringify(catalog[id]));
+}
+
+export const createSessionMetadata = (options: { dataDir: string; upstream: SessionUpstreamService; db: SqliteDb }) => {
+  const file = path.join(options.dataDir, 'sessions-metadata.json');
+  const { db } = options;
+  const serial = createSerialQueue();
+  let ready = false;
+  let loading: Promise<void> | null = null;
+
+  // The JSON file remains authoritative. Only materialize requested rows in JS after import.
+  /** A failed or corrupt read is never an empty catalog: the store stays unwritable. */
+  const load = async () => {
+    if (ready) return;
+    if (loading) return loading;
+    loading = fs.readFile(file).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    }).then(raw => {
+      db.exec(`CREATE TEMP TABLE IF NOT EXISTS session_metadata_lookup (id TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
+        PRAGMA temp.cache_size = -512`);
+      db.transaction(() => {
+        db.prepare('DELETE FROM temp.session_metadata_lookup').run();
+        if (raw !== undefined) importMetadata(db, raw);
+      });
+      ready = true;
+    }).catch(() => {
+      throw new Error('session metadata could not be read');
+    });
     try {
-      return await loading;
+      await loading;
     } finally {
       loading = null;
     }
   };
 
+  const lookup = (id: string): Json | undefined => {
+    const row = db.prepare('SELECT body FROM temp.session_metadata_lookup WHERE id = ?').get<{ body: string }>(id);
+    return row ? JSON.parse(row.body) : undefined;
+  };
+
+  const commit = async (id: string, value?: Json) => {
+    const body = value && JSON.stringify(value);
+    // Keep the old lookup visible until rename succeeds. Other entries are already serialized.
+    const { raw } = db.prepare(`SELECT CAST('{' || COALESCE(group_concat(json_quote(id) || ':' || body), '') || '}' AS BLOB) AS raw
+      FROM (SELECT id, body FROM temp.session_metadata_lookup WHERE id <> ?
+        UNION ALL SELECT ?, ? WHERE ? IS NOT NULL)`).get<{ raw: Uint8Array }>(id, id, body ?? null, body ?? null)!;
+    await writeJsonText(file, raw);
+    try {
+      if (body) db.prepare('INSERT OR REPLACE INTO temp.session_metadata_lookup VALUES (?, ?)').run(id, body);
+      else db.prepare('DELETE FROM temp.session_metadata_lookup WHERE id = ?').run(id);
+    } catch {
+      // A committed file survives a temporary index failure. Rebuild before the next read.
+      ready = false;
+    }
+  };
+
   const write = (sessionID: string, patch: Json, { allowArchive = false } = {}) => serial(async () => {
-    const current = await load();
+    await load();
     const client = openCodeClient(options.upstream);
     const record = (await client.session.get({ sessionID }, { signal: AbortSignal.timeout(10_000) })) as Json;
-    const base = mergeMetadataPatch(current.get(sessionID), record.metadata);
+    const base = mergeMetadataPatch(lookup(sessionID), record.metadata);
     const merged = mergeMetadataPatch(base, patch);
     if (!allowArchive) {
       // Generic patches cannot set or wipe Host archive, including through null ancestor deletes.
@@ -85,31 +149,32 @@ export const createSessionMetadata = (options: { dataDir: string; upstream: Sess
     }
     // The OpenCode record is the durable copy; publish the side cache only after both writes land.
     await client.session.update({ sessionID, metadata: merged as never }, { signal: AbortSignal.timeout(10_000) });
-    const next = new Map(current);
-    if (Object.keys(merged).length) next.set(sessionID, merged);
-    else next.delete(sessionID);
-    await writeJsonFile(file, Object.fromEntries(next));
-    entries = next;
+    await commit(sessionID, Object.keys(merged).length ? merged : undefined);
     return { metadata: merged, record };
   });
 
   const forget = (sessionID: string) => serial(async () => {
-    const current = await load();
-    if (!current.has(sessionID)) return;
-    const next = new Map(current);
-    next.delete(sessionID);
-    await writeJsonFile(file, Object.fromEntries(next));
-    entries = next;
+    await load();
+    if (lookup(sessionID) === undefined) return;
+    await commit(sessionID);
   });
 
   return {
     record: async (sessionID: string) =>
       (await openCodeClient(options.upstream).session.get({ sessionID }, { signal: AbortSignal.timeout(10_000) })) as Json,
-    get: async (sessionID: string) => (await load()).get(sessionID),
-    project: async (session: Json): Promise<Json> => projectSessionWithMetadata(session, (await load()).get(session.id)),
+    get: async (sessionID: string) => { await load(); return lookup(sessionID); },
+    project: async (session: Json): Promise<Json> => { await load(); return projectSessionWithMetadata(session, lookup(session.id)); },
     projectMany: async (sessions: Json[]): Promise<Json[]> => {
-      const map = await load();
-      return sessions.map((session) => projectSessionWithMetadata(session, map.get(session.id)));
+      await load();
+      if (!sessions.length) return [];
+      const rows = db.prepare(`SELECT requested.key AS ordinal, m.body FROM json_each(?) requested
+        LEFT JOIN temp.session_metadata_lookup m ON m.id = requested.value`)
+        .iterate<{ ordinal: number; body: string | null }>(JSON.stringify(sessions.map(s => s.id)));
+      const projected = new Array<Json>(sessions.length);
+      for (const { ordinal, body } of rows) {
+        projected[ordinal] = projectSessionWithMetadata(sessions[ordinal]!, body === null ? undefined : JSON.parse(body));
+      }
+      return projected;
     },
     set: write,
     forget,
@@ -711,7 +776,8 @@ const MetadataLive = Layer.effect(
       if (bus.publishSync) bus.publishSync(input);
       else Effect.runFork(bus.publish(input));
     };
-    const metadata = createSessionMetadata({ dataDir: config.dataDir, upstream });
+    const sqlite = yield* SqliteManager;
+    const metadata = createSessionMetadata({ dataDir: config.dataDir, upstream, db: yield* sqlite.open(config.sessionIndexDbPath) });
     const titles = createSessionTitles({ upstream, metadata, publish });
     yield* Effect.addFinalizer(() => Effect.sync(titles.stop));
     const onBusEvent = (event: { readonly targetHostId?: string; readonly type: string; readonly sessionId?: string; readonly properties: Record<string, unknown> }) => {

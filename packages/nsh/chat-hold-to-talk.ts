@@ -8,6 +8,26 @@ type Targets = { middle: number; top: number; bottom: number };
 /** `heard` is the furthest recognized text; on failure it is kept as an editable draft instead of being dropped. */
 type Capture = { cleanup?: () => Promise<void>; session?: VoiceTestAsrSession; release?: Completion; heard: string };
 
+/** Keeps the trailing portion of long speech visible, eliding earlier text with a leading ellipsis. */
+export function tailHoldTranscript(text: string, maxUnits: number): string {
+  if (!text || maxUnits <= 2) return text;
+  const chars = Array.from(text);
+  const unitOf = (ch: string) => ((ch.codePointAt(0) ?? 0) > 0x2e7f ? 1 : .56);
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) total += unitOf(chars[i]);
+  if (total <= maxUnits) return text;
+  const budget = maxUnits - 1;
+  let used = 0, cut = chars.length;
+  for (let i = chars.length - 1; i >= 0; i--) {
+    const w = unitOf(chars[i]);
+    if (used + w > budget) break;
+    used += w;
+    cut = i;
+  }
+  while (cut < chars.length && /\s/.test(chars[cut])) cut++;
+  return `…${chars.slice(cut).join('')}`;
+}
+
 export function createChatHoldToTalk(input: {
   canStart: (hold: boolean) => boolean;
   start: (request: { current: () => boolean; onCancel: (cleanup: () => Promise<void>) => void; partial: (text: string) => void; level: (value: number) => void; invalidated: () => void }) => Promise<VoiceTestAsrSession>;

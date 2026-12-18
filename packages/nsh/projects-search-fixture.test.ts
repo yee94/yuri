@@ -42,7 +42,7 @@ function controllerFor(host: Host, focus: () => string | undefined) {
     nsh: { ...scope.native, nativeComponent: () => undefined }, 'nsh/base': {}, './Icon': {}, './i18n': {}, './model': model, './projects-search-core': core,
     './state': scope.state, './page-operations': scope.operations,
     '../ui/src/lib/search/commandPaletteRank': {}, '../ui/src/lib/workspacePaths': {}, '../ui/src/lib/pathNormalization': {}, '../ui/src/lib/worktrees/sessionWorktreeMetadata': { readSessionWorktreeMetadata: () => null }, './appearance': {}, './projects-icon': {}, './projects-presentation': {},
-    './navigation-page': {}, './glass-surface': { androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
+    './navigation-page': {}, './android-glass/fusion': {}, './glass-surface': { androidGlass: () => false, androidFlatSurface: () => ({}) }, './projects-remote-list': {}, './search-recents': {},
   };
   const exports: Record<string, unknown> = {};
   vm.runInNewContext(source, { exports, require: (id: string) => { if (!(id in imports)) throw new Error('Unexpected controller dependency: ' + id); return imports[id]; } });

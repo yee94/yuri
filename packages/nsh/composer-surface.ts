@@ -1,5 +1,5 @@
 import { colorScheme, nativeComponent, platform, reduceMotion, token, type ViewStyle } from 'nsh';
-import { androidFlatSurface } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass } from './glass-surface';
 
 export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready: Record<never, never> }>('yuri.session.composer.glass', { props: [], events: ['ready'] });
 
@@ -7,9 +7,15 @@ export const NativeSessionGlass = nativeComponent<Record<never, never>, { ready:
 export const nativeComposerSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 24, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
 export const nativeAutocompleteSurface: ViewStyle = { glassEffect: 'regular', borderRadius: 16, backgroundColor: 'transparent', backdropFilter: 'blur(20px)' };
 
-/** Matches the opaque material used by the expanded and compact mobile Web composers: flat, with no raised edge. */
-export function androidChatComposerSurface(): ViewStyle {
+/** A separate native plate owns both the material and its opaque Android fallback. */
+export function androidChatComposerSurface(separatePlate = false): ViewStyle {
   const background = token('background'), dark = colorScheme() === 'dark';
+  if (androidGlass()) {
+    return {
+      ...(separatePlate ? { backgroundColor: 'transparent' } : androidFloatingSurface()),
+      borderRadius: nativeComposerSurface.borderRadius,
+    };
+  }
   return { borderRadius: nativeComposerSurface.borderRadius, ...androidFlatSurface(dark ? `color-mix(in srgb, ${background}, ${token('foreground')} 8%)` : background), ...(dark ? { borderColor: 'transparent' } : {}) };
 }
 

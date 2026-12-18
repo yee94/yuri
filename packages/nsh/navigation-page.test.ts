@@ -60,6 +60,7 @@ function load(os = 'ios', installed = true, options?: { safeTop?: number; inShee
     },
     './outer-header': { headerFadeStyle: (total: number, top = 0) => ({ backgroundImage: `fade(${total},${top})` }) },
     './outer-header-core': { HEADER_FADE_LENGTH },
+    './mobile-press-motion': { mobilePressClass: () => '' },
   };
   const exports = {} as typeof import('./navigation-page');
   vm.runInNewContext(source, { exports, If: 'If', require: (id: string) => dependencies[id],

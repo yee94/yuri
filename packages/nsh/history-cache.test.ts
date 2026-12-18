@@ -471,6 +471,19 @@ it('persists the newest part of an oversized window with an unknown cursor while
   expect(restored!.messages.length).toBeLessThan(12);
   expect(restored?.provisional).toEqual(['m-11']);
 });
+it('does not serialize tool payloads older than the durable suffix', async () => {
+  const storage = storageFixture(), limits = { sessions: 12, bytes: 1_000_000, durableSessions: 150, durableBytes: 4000 };
+  const cache = createNativeHistoryCache(storage, limits);
+  const toJSON = vi.fn(() => 'x'.repeat(50_000));
+  const old = messageFrom({ id: 'old', type: 'assistant', time: { created: 1, completed: 2 }, parts: [
+    { type: 'tool', tool: 'read', state: { status: 'completed', output: { toJSON } } },
+  ] })!;
+  const messages = [old, { ...message('large'), text: 'y'.repeat(4000) }, message('latest')];
+  await cache.write('scope', { ...snapshot('latest'), messages }, () => true);
+  expect(toJSON).not.toHaveBeenCalled();
+  expect(cache.peek('scope')?.messages).toHaveLength(3);
+  expect((await createNativeHistoryCache(storage, limits).read('scope'))?.messages.map(m => m.id)).toEqual(['latest']);
+});
 it('stores settled bulky tool output as the Host slim part on disk only, and writes shared contextContent once', async () => {
   const storage = storageFixture(), cache = createNativeHistoryCache(storage);
   const image = { type: 'image', data: 'A'.repeat(40_000) };

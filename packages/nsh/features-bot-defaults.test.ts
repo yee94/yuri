@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createBotCreationContext, readBotCreationDefaults, resolveBotDefaultModel } from './features-bot-defaults';
-import { featureFixture, settle } from './tests/features-fixture';
+import { bot, featureFixture, settle } from './tests/features-fixture';
 
 const providers = [{ id: 'z', models: { second: { id: 'second' }, first: { id: 'first' } } }];
 const current = { providerID: 'selected', modelID: 'actual', variant: 'medium' };
@@ -66,6 +66,14 @@ describe('Bot creation Web defaults', () => {
       return { assistants: [], partial: true };
     })).rejects.toThrow();
     await expect(readBotCreationDefaults(async () => { throw new Error('offline'); })).rejects.toThrow('offline');
+    // Cold-directory fallback returns partial: true with real models; creation defaults should accept it.
+    const populatedPartial = await readBotCreationDefaults(async path => {
+      if (path === '/api/config/settings/bootstrap') return { schemaVersion: 1 };
+      if (path === '/api/config') return [];
+      if (path.includes('catalog')) return { schemaVersion: 1, partial: true, providers: [{ id: 'openai', models: { 'gpt-6': { id: 'gpt-6' } } }] };
+      return { assistants: [{ id: 'existing' }] };
+    });
+    expect(populatedPartial).toEqual({ name: '', model: { providerID: 'openai', modelID: 'gpt-6' } });
   });
   it('production BotEditor saves resolved defaults without touching a Host setting', async () => {
     const f = featureFixture({ request: async call => {
@@ -116,5 +124,40 @@ describe('Bot creation Web defaults', () => {
     const oldRoot = old.element('bot'); await settle(); old.changeHost(); finish({ schemaVersion: 1, defaultModel: 'provider/model' }); await settle();
     (oldRoot.props.headerRight as { props: { onPress: () => void } }).props.onPress(); await settle();
     expect(old.calls.some(call => call.method !== 'GET')).toBe(false);
+  });
+
+  it('falls back to host-global catalog when a bot workspace directory read fails, and deduplicates concurrent loads for the same directory', async () => {
+    let release!: (value: unknown) => void;
+    let managedCalls = 0;
+    let globalCalls = 0;
+    const globalProviders = [{ id: 'openai', name: 'OpenAI', models: { 'gpt-6': { id: 'gpt-6', name: 'GPT-6' } } }];
+    const f = featureFixture({ bot, request: async call => {
+      if (call.path === '/api/config/catalog/providers?directory=%2Fmanaged') {
+        managedCalls++;
+        if (managedCalls === 1) throw Object.assign(new Error('Directory not found'), { status: 400 });
+        return new Promise(resolve => { release = resolve; });
+      }
+      if (call.path === '/api/config/catalog/providers') {
+        globalCalls++;
+        return { schemaVersion: 1, providers: globalProviders };
+      }
+      throw new Error(`Unexpected path: ${call.path}`);
+    } });
+    const root = f.element('bot'); await settle(); const c = f.catalog(root);
+    expect(managedCalls).toBe(1);
+    expect(globalCalls).toBe(1);
+    expect(c.error()).toBe('');
+    expect(c.loading()).toBe(false);
+    expect(c.providers()).toEqual(globalProviders);
+
+    // Concurrent reload for the same directory reuses the in-flight request instead of aborting it.
+    const first = c.load('/managed');
+    const second = c.load('/managed');
+    expect(second).toBe(first);
+    expect(managedCalls).toBe(2);
+    release({ schemaVersion: 1, providers: [{ id: 'scoped', models: { m: { id: 'm' } } }] });
+    await first;
+    expect(c.providers()[0]?.id).toBe('scoped');
+    expect(c.loading()).toBe(false);
   });
 });

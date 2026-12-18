@@ -90,20 +90,43 @@ describe('session-order (Electron parity)', () => {
     ).toThrow();
   });
 
-  it('orders pinned sessions by manual __pinned__ rank and falls back to created desc then activity desc', () => {
+  it('orders pinned sessions by manual __pinned__ rank and falls back to activity desc then created desc', () => {
     const sessions = [
       { id: 'a', updated: 500, created: 100 },
       { id: 'b', updated: 200, created: 300 },
       { id: 'c', updated: 900, created: 200 },
+      { id: 'd', updated: 500, created: 400 },
     ];
-    expect(orderPinnedSessions(sessions, null).map(s => s.id)).toEqual(['b', 'c', 'a']);
+    expect(orderPinnedSessions(sessions, null).map(s => s.id)).toEqual(['c', 'd', 'a', 'b']);
     expect(
       orderPinnedSessions(sessions, {
         revision: 2,
         sessionOrderByScope: { [PINNED_SESSION_ORDER_SCOPE]: ['a', 'c'] },
         sessionOrderActivityByScope: {},
       }).map(s => s.id),
-    ).toEqual(['a', 'c', 'b']);
+    ).toEqual(['a', 'c', 'd', 'b']);
+  });
+
+  it('keeps pinned sessions ahead of unpinned sessions in project scopes even with manual order and activity bumps', () => {
+    const sessions = [
+      { id: 'pin-old', updated: 100 },
+      { id: 'pin-active', updated: 250 },
+      { id: 'u1', updated: 500 },
+      { id: 'u2', updated: 400 },
+      { id: 'u3', updated: 900 },
+    ];
+    const snapshot = {
+      revision: 3,
+      sessionOrderByScope: { '/repo': ['u2', 'u1', 'pin-old', 'pin-active'] },
+      sessionOrderActivityByScope: {
+        '/repo': { u1: 500, u2: 400, 'pin-old': 100, 'pin-active': 250 },
+      },
+    };
+    const ordered = orderScopedSessions(sessions, '/repo', snapshot, undefined, {
+      pinnedIds: new Set(['pin-old', 'pin-active']),
+    });
+    // Pinned sessions stay first (honoring their manual order), while bumped/new u3 only tops unpinned rows.
+    expect(ordered.map(s => s.id)).toEqual(['pin-old', 'pin-active', 'u3', 'u2', 'u1']);
   });
 
   it('keeps manual project session order and promotes only sessions whose activity advanced past baseline', () => {
@@ -198,6 +221,80 @@ describe('session-order (Electron parity)', () => {
     })!;
     expect(mutation.order).toEqual(['local-a', 'remote-b', 'local-b', 'remote-a', 'local-c']);
     expect(mutation.activity).toEqual(activity);
+  });
+
+  it('never pops stale lower-ranked loaded sessions into the visible project slice on reorder', () => {
+    const scopeKey = '/repo';
+    // Reproduces a real stale session-order.json where older unloaded rows and an older loaded row
+    // (`stale-loaded`) sit ahead of newer visible rows (`c`, `d`, `e`), while `a` is unseen and `b` was bumped.
+    const previousSnapshot = {
+      revision: 12,
+      sessionOrderByScope: {
+        [scopeKey]: ['old-unloaded-0', 'b', 'old-unloaded-1', 'c', 'stale-loaded', 'd', 'old-unloaded-2', 'e', 'f'],
+      },
+      sessionOrderActivityByScope: {
+        [scopeKey]: {
+          'old-unloaded-0': 100,
+          b: 200,
+          'old-unloaded-1': 90,
+          c: 500,
+          'stale-loaded': 300,
+          d: 450,
+          'old-unloaded-2': 80,
+          e: 400,
+          f: 350,
+        },
+      },
+    };
+    const loadedSessions = [
+      { id: 'a', updated: 600 },
+      { id: 'b', updated: 550 },
+      { id: 'c', updated: 500 },
+      { id: 'd', updated: 450 },
+      { id: 'e', updated: 400 },
+      { id: 'f', updated: 350 },
+      { id: 'stale-loaded', updated: 300 },
+    ];
+    // Effective order before drag has `a` and `b` promoted ahead of `c, stale-loaded, d, e, f`.
+    const effectiveBefore = orderScopedSessions(loadedSessions, scopeKey, previousSnapshot);
+    expect(effectiveBefore.map(s => s.id)).toEqual(['a', 'b', 'c', 'stale-loaded', 'd', 'e', 'f']);
+
+    // Suppose `a, b, c, d, e` were all newer/visible (with `c, d, e` bumped past baseline too, and `stale-loaded` unbumped).
+    const activeLoaded = [
+      { id: 'a', updated: 600 },
+      { id: 'b', updated: 550 },
+      { id: 'c', updated: 520 },
+      { id: 'd', updated: 510 },
+      { id: 'e', updated: 505 },
+      { id: 'f', updated: 350 },
+      { id: 'stale-loaded', updated: 300 },
+    ];
+    const effectiveActive = orderScopedSessions(activeLoaded, scopeKey, previousSnapshot);
+    expect(effectiveActive.map(s => s.id)).toEqual(['a', 'b', 'c', 'd', 'e', 'stale-loaded', 'f']);
+
+    // Drag `a` below `b` within the top-5 visible slice.
+    const mutation = buildSessionReorderMutation({
+      snapshot: previousSnapshot,
+      scopeKey,
+      visibleIds: ['a', 'b', 'c', 'd', 'e'],
+      allScopeIds: effectiveActive.map(s => s.id),
+      activityById: Object.fromEntries(activeLoaded.map(s => [s.id, s.updated])),
+      activeId: 'a',
+      overId: 'b',
+    })!;
+
+    // Re-running orderScopedSessions with the committed snapshot must show exact `[b, a, c, d, e]` at top —
+    // `stale-loaded` must stay at index 5, never jumping between `c` and `d`!
+    const effectiveAfter = orderScopedSessions(activeLoaded, scopeKey, mutation.optimistic);
+    expect(effectiveAfter.map(s => s.id)).toEqual(['b', 'a', 'c', 'd', 'e', 'stale-loaded', 'f']);
+
+    // Even if `old-unloaded-0` is later loaded via Show More, `[b, a, c, d, e]` stay ahead of it.
+    const afterLoadMore = orderScopedSessions(
+      [...activeLoaded, { id: 'old-unloaded-0', updated: 100 }],
+      scopeKey,
+      mutation.optimistic,
+    );
+    expect(afterLoadMore.slice(0, 5).map(s => s.id)).toEqual(['b', 'a', 'c', 'd', 'e']);
   });
 
   it('persists __tasks__ order while preserving attention-first natural fallback and bumping newer activity', () => {

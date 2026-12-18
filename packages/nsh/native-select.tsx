@@ -8,7 +8,8 @@ import { t } from './i18n';
 import { createSelectKeyboard } from './select-keyboard';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
-import { androidFloatingSurface } from './glass-surface';
+import { androidFloatingSurface, androidGlass } from './glass-surface';
+import { AndroidSettingsMenu } from './android-settings-menu';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -25,7 +26,15 @@ const selectListViewabilityConfig = { itemVisibleThreshold: 0.99 } as const;
 type SelectFocusSource = 'sync' | 'sync-reset' | 'up' | 'down' | 'home' | 'end' | 'pageup' | 'pagedown' | 'type';
 
 /** Mobile choices use the shared sheet; desktop choices stay anchored as native Select / Popover dropdowns. */
-export function NativeSelect(props: NativeSelectProps) {
+export function NativeSelect(props: NativeSelectProps & { settingsMenu?: boolean }) {
+  if (platform.os === 'android' && props.settingsMenu) {
+    return <If when={androidGlass() && !props.searchable && !props.searchResults && !props.listHeader && !!props.items?.length && props.items.length <= 8 && !props.items.some(i => i.group)}
+      else={<StandardSelect {...props} />}><AndroidSettingsMenu {...props} /></If>;
+  }
+  return StandardSelect(props);
+}
+
+function StandardSelect(props: NativeSelectProps) {
   const android = platform.os === 'android';
   const desktop = platform.desktop;
 

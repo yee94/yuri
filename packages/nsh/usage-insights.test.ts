@@ -765,7 +765,7 @@ describe('NSH usage-insights core & Settings entry', () => {
     expect(source).toContain('testID="usage-insights-pager"');
     expect(source).toContain('pagingEnabled');
     expect(source).toContain('scrollValue={pagerScrollX}');
-    expect(source).toContain('testID="usage-insights-tab-thumb"');
+    expect(source).toContain("testID={visible() ? 'usage-insights-tab-thumb' : undefined}");
   });
 
   it('maps horizontal pager offsets, segment targets, and blended header scroll collapse cleanly', () => {

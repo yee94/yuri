@@ -1,0 +1,1628 @@
+import { signal, computed, component } from 'eficy';
+import 'https://cdn.jsdelivr.net/npm/@eficy/shadcn-ui@1.2.0/dist/index.css';
+import {
+  X,
+  Pencil,
+  Mic,
+  Loader2,
+  Sun,
+  Moon,
+  Volume2,
+  Volume1,
+  VolumeX,
+  Sparkles,
+  Hand,
+  Columns3,
+  Smartphone,
+  Copy,
+  RotateCcw,
+  GitBranch,
+  Check,
+  Wifi,
+  Signal,
+  BatteryMedium,
+  ArrowLeft,
+  MoreHorizontal,
+  Layers,
+  MessageCircle,
+  Palette,
+} from 'https://esm.sh/lucide-react@0.468.0?external=react';
+
+type Appearance = 'dark' | 'light';
+type ProposalId = 'plan-a-bubble' | 'keep-bottom-bubble' | 'wechat-classic' | 'current';
+type BubbleMood = 'yuri' | 'wechat';
+type Intent = 'send' | 'cancel' | 'edit';
+type ContentState = 'listening' | 'short' | 'long' | 'processing';
+type Energy = 'quiet' | 'speaking' | 'loud';
+type ViewMode = 'interactive' | 'compare';
+
+const appearance = signal<Appearance>('dark');
+const proposal = signal<ProposalId>('plan-a-bubble');
+const bubbleMood = signal<BubbleMood>('yuri');
+const intent = signal<Intent>('send');
+const contentState = signal<ContentState>('short');
+const energy = signal<Energy>('speaking');
+const viewMode = signal<ViewMode>('interactive');
+const dragging = signal<boolean>(false);
+const dragDx = signal<number>(0);
+const lastActionToast = signal<string>('');
+let dragStartX = 0;
+
+const TEXT_SHORT = '是不是没有接呀？在我们的新版本里应该已经修好了';
+const TEXT_LONG =
+  '是不是没有接呀？在我们的新版本里，按住说话中间加一个像微信一样的语音气泡，既能看清识别的文字，又不会和底层聊天内容打架。';
+const TEXT_CURRENT_CLIPPED = '…是不是没有接呀？在我们的新版本';
+
+const WAVE_24: Record<Energy, readonly number[]> = {
+  quiet: [
+    0.16, 0.14, 0.19, 0.15, 0.14, 0.17, 0.15, 0.14, 0.18, 0.15, 0.16, 0.14,
+    0.17, 0.15, 0.14, 0.18, 0.16, 0.14, 0.17, 0.15, 0.14, 0.16, 0.15, 0.14,
+  ],
+  speaking: [
+    0.18, 0.24, 0.16, 0.34, 0.22, 0.48, 0.32, 0.62, 0.44, 0.78, 0.56, 0.92,
+    0.68, 0.84, 0.52, 0.74, 0.42, 0.64, 0.36, 0.48, 0.28, 0.34, 0.22, 0.18,
+  ],
+  loud: [
+    0.32, 0.54, 0.42, 0.72, 0.56, 0.86, 0.64, 0.92, 0.76, 0.98, 0.82, 0.96,
+    0.88, 0.94, 0.74, 0.88, 0.68, 0.82, 0.58, 0.74, 0.48, 0.62, 0.42, 0.34,
+  ],
+};
+
+const WAVE_16: Record<Energy, readonly number[]> = {
+  quiet: [0.18, 0.16, 0.22, 0.18, 0.24, 0.20, 0.26, 0.28, 0.26, 0.22, 0.20, 0.18, 0.22, 0.18, 0.16, 0.18],
+  speaking: [0.22, 0.34, 0.26, 0.52, 0.42, 0.76, 0.64, 0.94, 0.82, 0.68, 0.48, 0.62, 0.38, 0.44, 0.28, 0.20],
+  loud: [0.42, 0.66, 0.54, 0.84, 0.72, 0.96, 0.88, 1.0, 0.92, 0.86, 0.74, 0.82, 0.62, 0.68, 0.48, 0.38],
+};
+
+const PROPOSALS: ReadonlyArray<{
+  id: ProposalId;
+  name: string;
+  tag: string;
+  summary: string;
+  highlights: readonly string[];
+  nshNote: string;
+}> = [
+  {
+    id: 'plan-a-bubble',
+    name: 'A+ · 极简微信气泡 × 双圆钮',
+    tag: '推荐',
+    summary:
+      '零冗余提示文案：气泡内只保留你说的识别文字与声波（刚开口仅纯声波），底部为纯粹的 × / ✎ 悬浮圆钮与干净深色微弧，全靠色彩、尖角指向与缩放传达状态。',
+    highlights: [
+      '彻底移除「实时转写 / 计时 / 正在聆听 / 松开放弃 / 左滑取消·右滑编辑」等所有废话提示',
+      '刚开口呈现紧凑纯声波气泡，出字后平滑撑开多行文字，去下划线、无截断',
+      '气泡底部小尖角 + 色调 + 底部 × / ✎ 圆钮缩放联动，一眼分辨发送 / 取消 / 编辑',
+      '底弧收敛为深炭灰 + 细顶光 + 静谧麦克风微标，完全不喧宾夺主',
+    ],
+    nshNote:
+      '纯零文案弹层；气泡小尖角用轻量 Path2D 绘制，复用现有 phase / held / intent / caption / level 状态机。',
+  },
+  {
+    id: 'keep-bottom-bubble',
+    name: 'B · 保留现版弧翼 + 极简气泡',
+    tag: '改动最小',
+    summary:
+      '完整保留你现在底部「大弧面 + 左右取消/编辑弧翼」的结构与热区手感（仅收紧暗色材质与选中语义色），把顶部裸字替换为零提示的居中语音气泡。',
+    highlights: [
+      '底部弧翼热区与交互习惯 100% 沿用，底弧保持干净无多余教学文字',
+      '中间气泡同样零提示：无标题栏、无计时器，只有纯净识别文字与声波',
+      '暗色下底部弧面由刺眼亮灰收敛为深炭灰渐变 + 细顶边光，取消翼选中转珊瑚红',
+    ],
+    nshNote:
+      'VoiceTargets 测量坐标与命中逻辑完全不变，只需升级 Canvas 配色并把顶部 Text 替换为居中气泡。',
+  },
+  {
+    id: 'wechat-classic',
+    name: 'C · 微信经典留白比例',
+    tag: '最贴近微信',
+    summary:
+      '对标微信语音输入的纯净视觉节奏：宽裕居中气泡（零提示文案）+ 58px 纯图标双圆钮 + 极简底弧，整屏几乎没有多余文字干扰。',
+    highlights: [
+      '气泡悬浮在视觉黄金中心，四周留白更充裕，阅读识别文字最轻松',
+      '底部双圆钮与底弧全部去文字化（纯 × / ✎ / 声波微标），极度克制耐看',
+      '左滑取消气泡变红微缩、圆钮放大，反馈直觉且不吵闹',
+    ],
+    nshNote:
+      '元素最少、层级最干净；iOS 与 Android 共用同一套布局与语义色 token。',
+  },
+  {
+    id: 'current',
+    name: '现版（截图基线）',
+    tag: '对照',
+    summary:
+      '1:1 还原当前 packages/nsh/chat-hold-to-talk-view.tsx，对比加入纯净居中语音气泡前后的质感差异。',
+    highlights: [
+      '文字直接裸浮在顶部聊天正文上，单行截断且带白色下划线',
+      '缺少居中语音气泡与声波律动，视觉焦点分散在屏幕最顶和最底',
+      '底部大面积浅灰实心弧在暗色界面下对比过强',
+    ],
+    nshNote: '对应源码：packages/nsh/chat-hold-to-talk-view.tsx (L145–L186)',
+  },
+];
+
+const isDark = computed(() => appearance.value === 'dark');
+
+const palette = computed(() => {
+  if (isDark.value) {
+    return {
+      pageBg: '#0c0c0e',
+      panelBg: '#141417',
+      panelBorder: 'rgba(255, 255, 255, 0.08)',
+      phoneBg: '#131315',
+      phoneFrame: '#242429',
+      text: '#f3f1ee',
+      muted: '#9b9792',
+      subtle: '#686561',
+      bubbleChatBg: '#1f1f22',
+      bubbleChatBorder: 'rgba(255, 255, 255, 0.05)',
+      emerald: '#36cf84',
+      emeraldSolid: '#24b36b',
+      emeraldSolidTop: '#2bc477',
+      emeraldSoft: 'rgba(54, 207, 132, 0.16)',
+      emeraldBorder: 'rgba(54, 207, 132, 0.36)',
+      danger: '#e5484d',
+      dangerTop: '#ec565b',
+      dangerText: '#ff7b7f',
+      dangerSoft: 'rgba(229, 72, 77, 0.16)',
+      dangerBorder: 'rgba(248, 113, 113, 0.45)',
+      editFill: '#f4f4f6',
+      editFg: '#141416',
+      editBorder: 'rgba(255, 255, 255, 0.28)',
+      yuriBubbleBg: '#1f1f24',
+      yuriBubbleBorder: 'rgba(255, 255, 255, 0.11)',
+      yuriCancelBg: '#2d191c',
+      btnIdleBg: 'rgba(38, 38, 44, 0.90)',
+      btnIdleBorder: 'rgba(255, 255, 255, 0.11)',
+      btnIdleFg: 'rgba(243, 241, 238, 0.80)',
+      dockBgTop: '#26262c',
+      dockBgBottom: '#17171b',
+      dockRim: 'rgba(255, 255, 255, 0.18)',
+      dockRimMuted: 'rgba(255, 255, 255, 0.07)',
+      wingIdle: '#232329',
+      wingBorder: 'rgba(255, 255, 255, 0.09)',
+      waveIdle: 'rgba(243, 241, 238, 0.26)',
+      waveActive: 'rgba(243, 241, 238, 0.94)',
+    };
+  }
+  return {
+    pageBg: '#f3f3f5',
+    panelBg: '#ffffff',
+    panelBorder: 'rgba(0, 0, 0, 0.08)',
+    phoneBg: '#f6f6f8',
+    phoneFrame: '#d8d8de',
+    text: '#18181b',
+    muted: '#66656c',
+    subtle: '#9997a0',
+    bubbleChatBg: '#e9e9ee',
+    bubbleChatBorder: 'rgba(0, 0, 0, 0.05)',
+    emerald: '#1fa866',
+    emeraldSolid: '#23b56a',
+    emeraldSolidTop: '#2cc475',
+    emeraldSoft: 'rgba(31, 168, 102, 0.13)',
+    emeraldBorder: 'rgba(31, 168, 102, 0.34)',
+    danger: '#e5484d',
+    dangerTop: '#ed565b',
+    dangerText: '#dc2626',
+    dangerSoft: 'rgba(220, 38, 38, 0.10)',
+    dangerBorder: 'rgba(220, 38, 38, 0.38)',
+    editFill: '#18181b',
+    editFg: '#ffffff',
+    editBorder: 'rgba(24, 24, 27, 0.26)',
+    yuriBubbleBg: '#ffffff',
+    yuriBubbleBorder: 'rgba(0, 0, 0, 0.09)',
+    yuriCancelBg: '#fff5f5',
+    btnIdleBg: 'rgba(255, 255, 255, 0.94)',
+    btnIdleBorder: 'rgba(0, 0, 0, 0.09)',
+    btnIdleFg: 'rgba(24, 24, 27, 0.80)',
+    dockBgTop: '#ffffff',
+    dockBgBottom: '#eff0f4',
+    dockRim: 'rgba(0, 0, 0, 0.10)',
+    dockRimMuted: 'rgba(0, 0, 0, 0.05)',
+    wingIdle: 'rgba(255, 255, 255, 0.92)',
+    wingBorder: 'rgba(0, 0, 0, 0.08)',
+    waveIdle: 'rgba(24, 24, 27, 0.18)',
+    waveActive: 'rgba(24, 24, 27, 0.88)',
+  };
+});
+
+/* ---------------- Chat Background (Matches Screenshot) ---------------- */
+
+const ChatBackdrop = component(() => {
+  const p = palette.value;
+  const dark = isDark.value;
+  return (
+    <div
+      className="absolute inset-0 flex flex-col select-none pointer-events-none"
+      style={{ background: p.phoneBg, color: p.text }}
+    >
+      <div className="h-10 px-5 flex items-center justify-between text-[11px] font-medium">
+        <div className="flex items-center gap-1.5">
+          <span>23:06</span>
+          <span
+            className="w-3.5 h-3.5 rounded-[4px] inline-flex items-center justify-center text-[9px] font-bold"
+            style={{ background: dark ? '#2c2c30' : '#e4e4e7', color: p.text }}
+          >
+            Y
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5" style={{ opacity: 0.88 }}>
+          <span
+            className="px-1 py-[1px] rounded text-[8px] font-semibold border"
+            style={{ borderColor: p.muted, color: p.muted }}
+          >
+            VPN
+          </span>
+          <Signal className="w-3 h-3" />
+          <Wifi className="w-3 h-3" />
+          <BatteryMedium className="w-4 h-4" />
+        </div>
+      </div>
+
+      <div className="h-10 px-4 flex items-center justify-between" style={{ opacity: 0.72 }}>
+        <ArrowLeft className="w-4 h-4" />
+        <span className="text-[13px] font-medium truncate max-w-[180px]">
+          Yuri · 企微通道排查
+        </span>
+        <MoreHorizontal className="w-4 h-4" />
+      </div>
+
+      <div className="flex-1 px-4 pt-2 space-y-3.5 overflow-hidden text-[12.5px] leading-[1.65]">
+        <div className="space-y-2" style={{ color: dark ? '#cfcbc6' : '#2d2d32' }}>
+          <p className="opacity-75">
+            • 当前主机端状态已变为 <span className="font-mono text-[11.5px]">connected</span>，error 为空，5 秒后复查依然稳定在线。
+          </p>
+          <p className="font-medium">手机上：</p>
+          <p className="pl-2 opacity-85">
+            • 把助理设置里的企业微信面板关掉重新打开（错误状态页面不会自动轮询刷新），应该就会显示已连接。
+          </p>
+          <p className="pl-2 opacity-85">
+            • 可以直接在企微里给这个 Bot 发条私聊测试一下。如果又出现同样的“已被另一个会话接管”，说明还有旧设备在用同一个 Bot 凭据连着。
+          </p>
+          <div className="flex items-center gap-3 pt-1 text-[11px]" style={{ color: p.subtle }}>
+            <Copy className="w-3.5 h-3.5" />
+            <Volume2 className="w-3.5 h-3.5" />
+            <GitBranch className="w-3.5 h-3.5" />
+            <span>184.3 tok/s</span>
+            <span>5m 29s</span>
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-2">
+          <div
+            className="max-w-[82%] rounded-2xl px-3.5 py-2.5 text-[12.5px]"
+            style={{
+              background: p.bubbleChatBg,
+              border: `1px solid ${p.bubbleChatBorder}`,
+              color: p.text,
+            }}
+          >
+            所以你认为这个问题应该在我们的客户端进行修复吗
+          </div>
+        </div>
+        <div className="flex justify-end items-center gap-2.5 text-[10.5px]" style={{ color: p.subtle }}>
+          <span>23:05</span>
+          <RotateCcw className="w-3 h-3" />
+          <Pencil className="w-3 h-3" />
+          <Copy className="w-3 h-3" />
+        </div>
+
+        <div className="flex items-center gap-2 pt-2 text-[12px]" style={{ color: p.muted }}>
+          <Sparkles className="w-3.5 h-3.5" />
+          <span className="font-medium">Gemini 4 Neon</span>
+          <span
+            className="px-1.5 py-0.5 rounded text-[10px]"
+            style={{ background: dark ? 'rgba(54,207,132,0.14)' : 'rgba(31,168,102,0.12)', color: p.emerald }}
+          >
+            Build
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/* ---------------- Shared Waveform ---------------- */
+
+const WaveformBars = component((props: {
+  count?: 24 | 16;
+  tone: 'emerald' | 'danger' | 'neutral' | 'white';
+  height?: number;
+}) => {
+  const p = palette.value;
+  const state = contentState.value;
+  const curEnergy = energy.value;
+  const isProcessing = state === 'processing';
+  const profile = (props.count ?? 24) === 16 ? WAVE_16[curEnergy] : WAVE_24[curEnergy];
+  const maxH = props.height ?? 20;
+
+  const activeColor =
+    props.tone === 'white'
+      ? 'rgba(255, 255, 255, 0.96)'
+      : props.tone === 'danger'
+        ? p.dangerText
+        : props.tone === 'emerald'
+          ? p.emerald
+          : p.waveActive;
+
+  const idleColor =
+    props.tone === 'white'
+      ? 'rgba(255, 255, 255, 0.42)'
+      : props.tone === 'danger'
+        ? 'rgba(248, 113, 113, 0.30)'
+        : props.tone === 'emerald'
+          ? 'rgba(54, 207, 132, 0.28)'
+          : p.waveIdle;
+
+  return (
+    <div
+      className="flex-1 flex items-center justify-between gap-[3px]"
+      style={{ height: `${maxH}px` }}
+    >
+      {profile.map((val, idx) => {
+        const h = isProcessing ? 3 : Math.max(3.5, Math.round(val * maxH));
+        const active = !isProcessing && val > 0.24;
+        return (
+          <span
+            key={idx}
+            className={isProcessing ? 'rounded-full transition-all duration-300' : 'htt-wave-bar rounded-full transition-all duration-200'}
+            style={{
+              width: (props.count ?? 24) === 16 ? '3px' : '2.5px',
+              height: `${h}px`,
+              background: active ? activeColor : idleColor,
+              animationDelay: `${(idx % 7) * 80}ms`,
+              animationDuration: curEnergy === 'quiet' ? '1.6s' : '0.86s',
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+});
+
+/* ---------------- Pure Minimal WeChat-Inspired Centered Voice Bubble (ZERO Meta Copy) ---------------- */
+
+const VoiceSpeechBubble = component((props: {
+  mood?: BubbleMood;
+  centered?: boolean;
+}) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const sel = intent.value;
+  const state = contentState.value;
+  const mood = props.mood ?? bubbleMood.value;
+  const isCancel = sel === 'cancel';
+  const isEdit = sel === 'edit';
+  const isListening = state === 'listening';
+  const isProcessing = state === 'processing';
+  const isWechatSolid = mood === 'wechat';
+
+  const transcript = state === 'short' ? TEXT_SHORT : TEXT_LONG;
+
+  let bg = p.yuriBubbleBg;
+  let borderColor = p.yuriBubbleBorder;
+  let textColor = p.text;
+  let caretColor = p.emerald;
+  let waveTone: 'emerald' | 'danger' | 'neutral' | 'white' = 'emerald';
+  let shadow = dark
+    ? 'inset 0 1px 0 rgba(255,255,255,0.12), 0 22px 48px -16px rgba(0,0,0,0.78)'
+    : 'inset 0 1px 0 rgba(255,255,255,0.96), 0 18px 40px -16px rgba(15,23,42,0.18)';
+
+  if (isWechatSolid) {
+    if (isCancel) {
+      bg = `linear-gradient(180deg, ${p.dangerTop} 0%, ${p.danger} 100%)`;
+      borderColor = 'rgba(255, 255, 255, 0.20)';
+      textColor = '#ffffff';
+      caretColor = '#ffffff';
+      waveTone = 'white';
+      shadow = 'inset 0 1px 0 rgba(255,255,255,0.24), 0 22px 46px -14px rgba(229, 72, 77, 0.48)';
+    } else if (isEdit) {
+      bg = dark ? '#26262d' : '#ffffff';
+      borderColor = p.editBorder;
+      textColor = p.text;
+      caretColor = p.text;
+      waveTone = 'neutral';
+      shadow = dark
+        ? 'inset 0 1px 0 rgba(255,255,255,0.16), 0 22px 48px -16px rgba(0,0,0,0.78)'
+        : '0 20px 44px -14px rgba(15,23,42,0.18)';
+    } else {
+      bg = `linear-gradient(180deg, ${p.emeraldSolidTop} 0%, ${p.emeraldSolid} 100%)`;
+      borderColor = 'rgba(255, 255, 255, 0.22)';
+      textColor = '#ffffff';
+      caretColor = '#ffffff';
+      waveTone = 'white';
+      shadow = 'inset 0 1px 0 rgba(255,255,255,0.26), 0 22px 46px -14px rgba(36, 179, 107, 0.42)';
+    }
+  } else {
+    if (isCancel) {
+      bg = p.yuriCancelBg;
+      borderColor = p.dangerBorder;
+      textColor = dark ? 'rgba(255, 232, 232, 0.72)' : '#991b1b';
+      caretColor = p.dangerText;
+      waveTone = 'danger';
+      shadow = dark
+        ? 'inset 0 1px 0 rgba(248,113,113,0.16), 0 20px 44px -14px rgba(229, 72, 77, 0.30)'
+        : '0 18px 36px -14px rgba(220, 38, 38, 0.16)';
+    } else if (isEdit) {
+      bg = dark ? '#25252b' : '#ffffff';
+      borderColor = p.editBorder;
+      textColor = p.text;
+      caretColor = p.text;
+      waveTone = 'neutral';
+    } else {
+      bg = p.yuriBubbleBg;
+      borderColor = p.yuriBubbleBorder;
+      textColor = p.text;
+      caretColor = p.emerald;
+      waveTone = 'emerald';
+    }
+  }
+
+  const tailFill = isWechatSolid
+    ? isCancel
+      ? p.danger
+      : isEdit
+        ? dark
+          ? '#26262d'
+          : '#ffffff'
+        : p.emeraldSolid
+    : isCancel
+      ? p.yuriCancelBg
+      : isEdit
+        ? dark
+          ? '#25252b'
+          : '#ffffff'
+        : p.yuriBubbleBg;
+
+  const tailLeft = isCancel ? '24%' : isEdit ? '76%' : '50%';
+  const compactWaveOnly = isListening && !isProcessing;
+
+  return (
+    <div
+      className="relative w-full flex flex-col items-center transition-all duration-200"
+      style={{
+        transform: isCancel
+          ? 'scale(0.95) translateY(6px)'
+          : isEdit
+            ? 'scale(1.015)'
+            : 'scale(1)',
+      }}
+    >
+      <div
+        className="relative transition-all duration-250"
+        style={{
+          width: compactWaveOnly ? '186px' : isProcessing ? '260px' : '100%',
+          maxWidth: '320px',
+        }}
+      >
+        <div
+          className="relative rounded-[24px] transition-all duration-200"
+          style={{
+            background: bg,
+            border: `1px solid ${borderColor}`,
+            boxShadow: shadow,
+            padding: compactWaveOnly
+              ? '22px 22px'
+              : isProcessing
+                ? '16px 18px'
+                : '16px 18px 14px',
+          }}
+        >
+          {isProcessing ? (
+            /* Clean spinner + recognized text (zero filler copy) */
+            <div className="flex items-center gap-3">
+              <Loader2
+                className="w-4 h-4 animate-spin shrink-0"
+                style={{ color: isWechatSolid && !isEdit ? '#ffffff' : p.emerald }}
+              />
+              <p
+                className="text-[14.5px] leading-[1.45] font-medium truncate flex-1"
+                style={{ color: textColor, opacity: 0.82 }}
+              >
+                {TEXT_SHORT}
+              </p>
+            </div>
+          ) : compactWaveOnly ? (
+            /* Pure WeChat-style compact waveform bubble (zero text) */
+            <div className="w-full flex items-center">
+              <WaveformBars count={16} height={28} tone={waveTone} />
+            </div>
+          ) : (
+            /* Pure recognized speech text + quiet waveform (zero status header / timer / hints) */
+            <div>
+              <p
+                className="text-[15.5px] leading-[1.58] font-medium transition-opacity duration-200"
+                style={{
+                  color: textColor,
+                  textAlign: props.centered && state === 'short' ? 'center' : 'left',
+                  opacity: !isWechatSolid && isCancel ? 0.62 : 1,
+                }}
+              >
+                {transcript}
+                <span
+                  className="htt-caret inline-block align-middle ml-1 rounded-full"
+                  style={{
+                    width: '2px',
+                    height: '16px',
+                    background: caretColor,
+                  }}
+                />
+              </p>
+
+              <div
+                className="mt-3 pt-2.5 flex items-center"
+                style={{
+                  borderTop: `1px solid ${
+                    isWechatSolid && !isEdit
+                      ? 'rgba(255, 255, 255, 0.16)'
+                      : dark
+                        ? 'rgba(255, 255, 255, 0.06)'
+                        : 'rgba(0, 0, 0, 0.06)'
+                  }`,
+                }}
+              >
+                <WaveformBars count={24} height={18} tone={waveTone} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Organic Speech Bubble Tail (tracks gesture intent left / center / right) */}
+        {!isProcessing && (
+          <div
+            className="absolute -bottom-[10px] pointer-events-none transition-all duration-200"
+            style={{
+              left: tailLeft,
+              transform: 'translateX(-50%)',
+              width: '24px',
+              height: '12px',
+            }}
+          >
+            <svg viewBox="0 0 24 12" className="w-full h-full overflow-visible">
+              <path
+                d="M 1 0 C 5 0, 8.5 9.5, 12 10.5 C 15.5 9.5, 19 0, 23 0"
+                fill={tailFill}
+                stroke={borderColor}
+                strokeWidth="1.15"
+              />
+              <rect x="0" y="-2" width="24" height="3.2" fill={tailFill} />
+            </svg>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+
+/* ---------------- Proposal A+: Minimal Speech Bubble + Floating Icon Circles + Quiet Micro-Arc ---------------- */
+
+const OverlayPlanABubble = component((props: { uid: string }) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const sel = intent.value;
+  const state = contentState.value;
+  const curEnergy = energy.value;
+  const isCancel = sel === 'cancel';
+  const isEdit = sel === 'edit';
+  const isSend = sel === 'send';
+  const isProcessing = state === 'processing';
+
+  const glowScale = curEnergy === 'loud' ? 1.18 : curEnergy === 'speaking' ? 1.0 : 0.85;
+  const ambientColor = isCancel
+    ? 'rgba(229, 72, 77, 0.22)'
+    : isEdit
+      ? dark
+        ? 'rgba(255, 255, 255, 0.11)'
+        : 'rgba(24, 24, 27, 0.07)'
+      : 'rgba(54, 207, 132, 0.19)';
+
+  const dockGradId = `planABubbleDock-${props.uid}`;
+
+  return (
+    <div className="absolute inset-0 flex flex-col justify-between overflow-hidden">
+      <div
+        className="absolute inset-0"
+        style={{
+          background: dark
+            ? 'linear-gradient(180deg, rgba(10,10,12,0.72) 0%, rgba(10,10,12,0.88) 46%, rgba(10,10,12,0.96) 100%)'
+            : 'linear-gradient(180deg, rgba(242,243,246,0.70) 0%, rgba(242,243,246,0.88) 46%, rgba(242,243,246,0.96) 100%)',
+          backdropFilter: 'blur(6px)',
+        }}
+      />
+
+      <div
+        className="absolute left-1/2 top-[44%] pointer-events-none transition-all duration-300"
+        style={{
+          width: '290px',
+          height: '200px',
+          transform: `translate(-50%, -50%) scale(${isProcessing ? 0.7 : glowScale})`,
+          background: `radial-gradient(ellipse at center, ${ambientColor} 0%, transparent 72%)`,
+        }}
+      />
+
+      {/* Centered Speech Bubble */}
+      <div className="relative z-10 flex-1 flex items-center justify-center px-4 pt-12 pb-2">
+        <VoiceSpeechBubble />
+      </div>
+
+      {/* Bottom Gesture Controls: Pure Icon Circles + Clean Dark/Light Micro-Arc */}
+      <div className="relative z-10 flex flex-col">
+        {!isProcessing && (
+          <div className="px-11 mb-5 flex items-center justify-between">
+            <button
+              type="button"
+              aria-label="取消"
+              onClick={() => { intent.value = 'cancel'; }}
+              className="focus:outline-none"
+            >
+              <div
+                className="w-14 h-14 rounded-full flex items-center justify-center transition-all duration-200"
+                style={{
+                  background: isCancel ? p.danger : p.btnIdleBg,
+                  border: `1px solid ${isCancel ? 'rgba(255,255,255,0.22)' : p.btnIdleBorder}`,
+                  color: isCancel ? '#ffffff' : p.btnIdleFg,
+                  transform: isCancel ? 'scale(1.18)' : 'scale(1)',
+                  boxShadow: isCancel
+                    ? '0 10px 26px -6px rgba(229, 72, 77, 0.55)'
+                    : dark
+                      ? 'inset 0 1px 0 rgba(255,255,255,0.10), 0 8px 20px -8px rgba(0,0,0,0.5)'
+                      : '0 6px 16px -6px rgba(0,0,0,0.12)',
+                }}
+              >
+                <X className="w-[21px] h-[21px]" strokeWidth={2.2} />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-label="编辑"
+              onClick={() => { intent.value = 'edit'; }}
+              className="focus:outline-none"
+            >
+              <div
+                className="w-14 h-14 rounded-full flex items-center justify-center transition-all duration-200"
+                style={{
+                  background: isEdit ? p.editFill : p.btnIdleBg,
+                  border: `1px solid ${isEdit ? p.editBorder : p.btnIdleBorder}`,
+                  color: isEdit ? p.editFg : p.btnIdleFg,
+                  transform: isEdit ? 'scale(1.18)' : 'scale(1)',
+                  boxShadow: isEdit
+                    ? dark
+                      ? '0 10px 26px -6px rgba(255, 255, 255, 0.25)'
+                      : '0 10px 26px -6px rgba(24, 24, 27, 0.28)'
+                    : dark
+                      ? 'inset 0 1px 0 rgba(255,255,255,0.10), 0 8px 20px -8px rgba(0,0,0,0.5)'
+                      : '0 6px 16px -6px rgba(0,0,0,0.12)',
+                }}
+              >
+                <Pencil className="w-[19px] h-[19px]" strokeWidth={2.1} />
+              </div>
+            </button>
+          </div>
+        )}
+
+        <div className="relative h-[96px] w-full flex flex-col items-center justify-center">
+          <svg
+            viewBox="0 0 360 96"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          >
+            <defs>
+              <linearGradient id={dockGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={isSend ? p.dockBgTop : dark ? '#1a1a1f' : '#f4f4f7'} />
+                <stop offset="100%" stopColor={p.dockBgBottom} />
+              </linearGradient>
+            </defs>
+            <path d="M -20 30 Q 180 -14 380 30 L 380 100 L -20 100 Z" fill={`url(#${dockGradId})`} />
+            <path
+              d="M -20 30 Q 180 -14 380 30"
+              fill="none"
+              stroke={isSend ? p.dockRim : p.dockRimMuted}
+              strokeWidth="1.25"
+            />
+          </svg>
+
+          <div
+            className="relative z-10 mt-1 w-9 h-9 rounded-full flex items-center justify-center transition-all duration-200"
+            style={{
+              background: isSend && !isProcessing ? p.emeraldSoft : 'transparent',
+              color: isSend && !isProcessing ? p.emerald : p.subtle,
+              opacity: isSend || isProcessing ? 1 : 0.35,
+            }}
+          >
+            {isProcessing ? (
+              <Loader2 className="w-[18px] h-[18px] animate-spin" style={{ color: p.emerald }} />
+            ) : (
+              <Mic className="w-[18px] h-[18px]" strokeWidth={2.1} />
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/* ---------------- Proposal B: Keep Current Bottom Wings & Arc + Minimal Speech Bubble ---------------- */
+
+const OverlayKeepBottomBubble = component((props: { uid: string }) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const sel = intent.value;
+  const state = contentState.value;
+  const isCancel = sel === 'cancel';
+  const isEdit = sel === 'edit';
+  const isSend = sel === 'send';
+  const isProcessing = state === 'processing';
+  const gradId = `keepBottomGrad-${props.uid}`;
+
+  return (
+    <div className="absolute inset-0 flex flex-col justify-between overflow-hidden">
+      <div
+        className="absolute inset-0"
+        style={{
+          background: dark
+            ? 'linear-gradient(180deg, rgba(10,10,12,0.74) 0%, rgba(10,10,12,0.86) 46%, rgba(10,10,12,0.95) 100%)'
+            : 'linear-gradient(180deg, rgba(242,243,246,0.72) 0%, rgba(242,243,246,0.88) 46%, rgba(242,243,246,0.96) 100%)',
+          backdropFilter: 'blur(5px)',
+        }}
+      />
+
+      <div className="relative z-10 flex-1 flex items-center justify-center px-4 pt-12 pb-2">
+        <VoiceSpeechBubble />
+      </div>
+
+      {!isProcessing && (
+        <div className="relative z-10 w-full h-[228px]">
+          <svg viewBox="0 0 400 252" preserveAspectRatio="none" className="w-full h-full">
+            <defs>
+              <linearGradient id={gradId} x1="0" y1="145" x2="0" y2="252" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor={isSend ? p.dockBgTop : dark ? '#1c1c21' : '#f2f3f6'} />
+                <stop offset="100%" stopColor={p.dockBgBottom} />
+              </linearGradient>
+            </defs>
+
+            <path
+              d="M-50 74.564 A600 600 0 0 1 147.707 22.283 A38 38 0 0 1 154.330 97.994 A524 524 0 0 0 -18.333 143.653 Z"
+              fill={isCancel ? p.danger : p.wingIdle}
+              stroke={isCancel ? 'rgba(255,255,255,0.22)' : p.wingBorder}
+              strokeWidth="1.5"
+              className="cursor-pointer transition-colors duration-150"
+              onClick={() => { intent.value = 'cancel'; }}
+            />
+            <path
+              d="M450 74.564 A600 600 0 0 0 252.293 22.283 A38 38 0 0 0 245.670 97.994 A524 524 0 0 1 418.333 143.653 Z"
+              fill={isEdit ? p.editFill : p.wingIdle}
+              stroke={isEdit ? p.editBorder : p.wingBorder}
+              strokeWidth="1.5"
+              className="cursor-pointer transition-colors duration-150"
+              onClick={() => { intent.value = 'edit'; }}
+            />
+            <path
+              d="M-50 186.987 A500 500 0 0 1 450 186.987 L450 260 H-50 Z"
+              fill={`url(#${gradId})`}
+              stroke={isSend ? p.dockRim : p.dockRimMuted}
+              strokeWidth="1.8"
+            />
+          </svg>
+
+          <div
+            className="absolute pointer-events-none flex items-center justify-center gap-1.5"
+            style={{
+              left: '16px',
+              top: '56px',
+              width: '132px',
+              color: isCancel ? '#ffffff' : p.btnIdleFg,
+              transform: 'rotate(-10deg)',
+            }}
+          >
+            <X className="w-4 h-4" strokeWidth={2.3} />
+            <span className="text-[15px] font-semibold">取消</span>
+          </div>
+
+          <div
+            className="absolute pointer-events-none flex items-center justify-center gap-1.5"
+            style={{
+              right: '16px',
+              top: '56px',
+              width: '132px',
+              color: isEdit ? p.editFg : p.btnIdleFg,
+              transform: 'rotate(10deg)',
+            }}
+          >
+            <Pencil className="w-4 h-4" strokeWidth={2.1} />
+            <span className="text-[15px] font-semibold">编辑</span>
+          </div>
+
+          {/* Quiet mic glyph only — zero bottom prompt text */}
+          <div className="absolute left-0 right-0 bottom-7 pointer-events-none flex justify-center">
+            <Mic
+              className="w-[18px] h-[18px] transition-all duration-200"
+              style={{
+                color: isSend ? p.emerald : p.subtle,
+                opacity: isSend ? 0.9 : 0.35,
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+/* ---------------- Proposal C: WeChat Classic Proportions (Pure Icon Bottom) ---------------- */
+
+const OverlayWechatClassic = component((props: { uid: string }) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const sel = intent.value;
+  const state = contentState.value;
+  const isCancel = sel === 'cancel';
+  const isEdit = sel === 'edit';
+  const isSend = sel === 'send';
+  const isProcessing = state === 'processing';
+  const arcGradId = `wcClassicArc-${props.uid}`;
+
+  return (
+    <div className="absolute inset-0 flex flex-col justify-between overflow-hidden">
+      <div
+        className="absolute inset-0"
+        style={{
+          background: dark
+            ? 'linear-gradient(180deg, rgba(10,10,12,0.82) 0%, rgba(10,10,12,0.90) 50%, rgba(10,10,12,0.97) 100%)'
+            : 'linear-gradient(180deg, rgba(244,244,247,0.80) 0%, rgba(244,244,247,0.90) 50%, rgba(244,244,247,0.98) 100%)',
+          backdropFilter: 'blur(8px)',
+        }}
+      />
+
+      <div className="relative z-10 flex-1 flex items-center justify-center px-5 pt-14 pb-6">
+        <VoiceSpeechBubble centered />
+      </div>
+
+      <div className="relative z-10 flex flex-col">
+        {!isProcessing && (
+          <div className="px-11 mb-6 flex items-center justify-between">
+            <button
+              type="button"
+              aria-label="取消"
+              onClick={() => { intent.value = 'cancel'; }}
+              className="focus:outline-none"
+            >
+              <div
+                className="w-[58px] h-[58px] rounded-full flex items-center justify-center transition-all duration-200"
+                style={{
+                  background: isCancel ? p.danger : p.btnIdleBg,
+                  border: `1px solid ${isCancel ? 'rgba(255,255,255,0.22)' : p.btnIdleBorder}`,
+                  color: isCancel ? '#ffffff' : p.btnIdleFg,
+                  transform: isCancel ? 'scale(1.16)' : 'scale(1)',
+                  boxShadow: isCancel
+                    ? '0 12px 28px -6px rgba(229, 72, 77, 0.52)'
+                    : 'none',
+                }}
+              >
+                <X className="w-[22px] h-[22px]" strokeWidth={2.2} />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              aria-label="编辑"
+              onClick={() => { intent.value = 'edit'; }}
+              className="focus:outline-none"
+            >
+              <div
+                className="w-[58px] h-[58px] rounded-full flex items-center justify-center transition-all duration-200"
+                style={{
+                  background: isEdit ? p.editFill : p.btnIdleBg,
+                  border: `1px solid ${isEdit ? p.editBorder : p.btnIdleBorder}`,
+                  color: isEdit ? p.editFg : p.btnIdleFg,
+                  transform: isEdit ? 'scale(1.16)' : 'scale(1)',
+                  boxShadow: isEdit
+                    ? dark
+                      ? '0 12px 28px -6px rgba(255,255,255,0.24)'
+                      : '0 12px 28px -6px rgba(24,24,27,0.24)'
+                    : 'none',
+                }}
+              >
+                <Pencil className="w-[20px] h-[20px]" strokeWidth={2.1} />
+              </div>
+            </button>
+          </div>
+        )}
+
+        <div className="relative h-[108px] w-full flex flex-col items-center justify-center">
+          <svg
+            viewBox="0 0 360 108"
+            preserveAspectRatio="none"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          >
+            <defs>
+              <linearGradient id={arcGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={isSend ? (dark ? '#2c2c33' : '#ffffff') : dark ? '#1a1a1f' : '#f2f3f6'} />
+                <stop offset="100%" stopColor={p.dockBgBottom} />
+              </linearGradient>
+            </defs>
+            <path d="M -25 36 Q 180 -14 385 36 L 385 112 L -25 112 Z" fill={`url(#${arcGradId})`} />
+            <path
+              d="M -25 36 Q 180 -14 385 36"
+              fill="none"
+              stroke={isSend ? p.dockRim : p.dockRimMuted}
+              strokeWidth="1.4"
+            />
+          </svg>
+
+          <div className="relative z-10 mt-2">
+            {isProcessing ? (
+              <Loader2 className="w-5 h-5 animate-spin" style={{ color: p.emerald }} />
+            ) : (
+              <Mic
+                className="w-5 h-5 transition-all duration-200"
+                style={{
+                  color: isSend ? p.emerald : p.subtle,
+                  opacity: isSend ? 0.95 : 0.35,
+                }}
+              />
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/* ---------------- Current Baseline (Screenshot 1:1) ---------------- */
+
+const OverlayCurrent = component((props: { uid: string }) => {
+  const sel = intent.value;
+  const state = contentState.value;
+  const isCancel = sel === 'cancel';
+  const isEdit = sel === 'edit';
+  const isProcessing = state === 'processing';
+  const curGradId = `curHoldGrad-${props.uid}`;
+
+  return (
+    <div className="absolute inset-0 overflow-hidden">
+      <div
+        className="absolute inset-0"
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(22,22,22,0.94) 0%, rgba(22,22,22,0.82) 30%, rgba(22,22,22,0.48) 50%, rgba(22,22,22,0.82) 70%, rgba(22,22,22,0.94) 100%)',
+        }}
+      />
+      <div
+        className="absolute top-0 left-0 right-0 h-44 pointer-events-none"
+        style={{
+          background: 'radial-gradient(ellipse 60% 45% at 50% 0%, rgba(242,244,248,0.22) 0%, transparent 100%)',
+        }}
+      />
+      <div className="absolute top-[102px] left-7 right-7 flex justify-center">
+        {isProcessing ? (
+          <Loader2 className="w-9 h-9 animate-spin text-white/70" />
+        ) : (
+          <div
+            className="text-center text-[17px] font-semibold truncate max-w-full"
+            style={{
+              color: '#f2f4f8',
+              textDecoration: state === 'listening' ? 'none' : 'underline',
+              textUnderlineOffset: '5px',
+            }}
+          >
+            {state === 'listening' ? '正在聆听...' : TEXT_CURRENT_CLIPPED}
+          </div>
+        )}
+      </div>
+
+      {!isProcessing && (
+        <div className="absolute left-0 right-0 bottom-0 h-[232px]">
+          <svg viewBox="0 0 400 260" preserveAspectRatio="none" className="w-full h-full">
+            <defs>
+              <linearGradient id={curGradId} x1="0" y1="120" x2="0" y2="260" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#94969a" />
+                <stop offset="100%" stopColor="#b8babf" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M-50 74.564 A600 600 0 0 1 147.707 22.283 A38 38 0 0 1 154.330 97.994 A524 524 0 0 0 -18.333 143.653 Z"
+              fill={isCancel ? '#74767a' : '#303134'}
+              className="cursor-pointer"
+              onClick={() => { intent.value = 'cancel'; }}
+            />
+            <path
+              d="M450 74.564 A600 600 0 0 0 252.293 22.283 A38 38 0 0 0 245.670 97.994 A524 524 0 0 1 418.333 143.653 Z"
+              fill={isEdit ? '#74767a' : '#303134'}
+              className="cursor-pointer"
+              onClick={() => { intent.value = 'edit'; }}
+            />
+            <path
+              d="M-50 186.987 A500 500 0 0 1 450 186.987 L450 265 H-50 Z"
+              fill={`url(#${curGradId})`}
+              stroke="#a8aaae"
+              strokeWidth="4"
+            />
+          </svg>
+          <span
+            className="absolute pointer-events-none font-semibold text-[18px]"
+            style={{
+              left: '16px',
+              top: '56px',
+              width: '132px',
+              textAlign: 'center',
+              color: '#f2f4f8',
+              transform: 'rotate(-11deg)',
+            }}
+          >
+            取消
+          </span>
+          <span
+            className="absolute pointer-events-none font-semibold text-[18px]"
+            style={{
+              right: '16px',
+              top: '56px',
+              width: '132px',
+              textAlign: 'center',
+              color: '#f2f4f8',
+              transform: 'rotate(11deg)',
+            }}
+          >
+            编辑
+          </span>
+        </div>
+      )}
+    </div>
+  );
+});
+
+/* ---------------- Phone Frame with Live Drag Gesture ---------------- */
+
+const PhoneStage = component((props: {
+  proposalId: ProposalId;
+  uid: string;
+  interactive?: boolean;
+  scale?: number;
+  label?: string;
+  tag?: string;
+}) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const isDrag = dragging.value && props.interactive;
+  const dx = dragDx.value;
+
+  const handlePointerDown = (e: any) => {
+    if (!props.interactive || contentState.value === 'processing') return;
+    if (e.target?.closest?.('button')) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragStartX = e.clientX;
+    dragging.value = true;
+    dragDx.value = 0;
+    intent.value = 'send';
+  };
+
+  const handlePointerMove = (e: any) => {
+    if (!dragging.value || !props.interactive) return;
+    const delta = e.clientX - dragStartX;
+    dragDx.value = Math.max(-130, Math.min(130, delta));
+    const next: Intent = delta <= -50 ? 'cancel' : delta >= 50 ? 'edit' : 'send';
+    if (intent.value !== next) intent.value = next;
+  };
+
+  const handlePointerUp = () => {
+    if (!dragging.value || !props.interactive) return;
+    const finalIntent = intent.value;
+    dragging.value = false;
+    dragDx.value = 0;
+    lastActionToast.value =
+      finalIntent === 'cancel'
+        ? '已模拟松手 → 取消录音并清理草稿'
+        : finalIntent === 'edit'
+          ? '已模拟松手 → 识别文本填入输入框继续编辑'
+          : '已模拟松手 → 直接发送语音消息';
+  };
+
+  const renderOverlay = () => {
+    switch (props.proposalId) {
+      case 'plan-a-bubble':
+        return <OverlayPlanABubble uid={props.uid} />;
+      case 'keep-bottom-bubble':
+        return <OverlayKeepBottomBubble uid={props.uid} />;
+      case 'wechat-classic':
+        return <OverlayWechatClassic uid={props.uid} />;
+      case 'current':
+        return <OverlayCurrent uid={props.uid} />;
+    }
+  };
+
+  const w = 360;
+  const h = 720;
+  const sc = props.scale ?? 1;
+
+  return (
+    <div className="flex flex-col items-center gap-3">
+      {props.label && (
+        <div className="flex items-center gap-2">
+          <span className="text-[13px] font-semibold" style={{ color: p.text }}>
+            {props.label}
+          </span>
+          {props.tag && (
+            <span
+              className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+              style={{
+                background:
+                  props.proposalId === 'plan-a-bubble'
+                    ? p.emeraldSoft
+                    : dark
+                      ? 'rgba(255,255,255,0.08)'
+                      : 'rgba(0,0,0,0.06)',
+                color: props.proposalId === 'plan-a-bubble' ? p.emerald : p.muted,
+              }}
+            >
+              {props.tag}
+            </span>
+          )}
+        </div>
+      )}
+
+      <div
+        style={{
+          width: `${Math.round(w * sc)}px`,
+          height: `${Math.round(h * sc)}px`,
+          position: 'relative',
+        }}
+      >
+        <div
+          style={{
+            width: `${w}px`,
+            height: `${h}px`,
+            transform: `scale(${sc})`,
+            transformOrigin: 'top left',
+            borderRadius: '44px',
+            border: `7px solid ${p.phoneFrame}`,
+            boxShadow: dark
+              ? '0 28px 70px -20px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255,255,255,0.06)'
+              : '0 26px 60px -20px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(0,0,0,0.06)',
+            overflow: 'hidden',
+            position: 'relative',
+            background: p.phoneBg,
+            touchAction: 'none',
+            cursor: props.interactive ? (isDrag ? 'grabbing' : 'grab') : 'default',
+          }}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+        >
+          <ChatBackdrop />
+          {renderOverlay()}
+
+          {isDrag && (
+            <div
+              className="absolute bottom-14 left-1/2 z-30 pointer-events-none w-10 h-10 rounded-full flex items-center justify-center"
+              style={{
+                transform: `translate(calc(-50% + ${dx}px), 0)`,
+                background: 'rgba(255, 255, 255, 0.16)',
+                border: '1.5px solid rgba(255, 255, 255, 0.45)',
+                boxShadow: '0 0 18px rgba(0, 0, 0, 0.35)',
+              }}
+            >
+              <div className="w-2.5 h-2.5 rounded-full bg-white/90" />
+            </div>
+          )}
+
+          <div
+            className="absolute bottom-2 left-1/2 -translate-x-1/2 w-[116px] h-[4px] rounded-full z-20 pointer-events-none"
+            style={{ background: dark ? 'rgba(255,255,255,0.28)' : 'rgba(0,0,0,0.20)' }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
+/* ---------------- Segment Button ---------------- */
+
+const SegButton = component((props: {
+  active: boolean;
+  onClick: () => void;
+  children: any;
+  accent?: 'emerald' | 'danger' | 'neutral';
+}) => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const bg = props.active
+    ? props.accent === 'danger'
+      ? p.danger
+      : props.accent === 'emerald'
+        ? p.emerald
+        : dark
+          ? '#f3f1ee'
+          : '#18181b'
+    : 'transparent';
+  const fg = props.active
+    ? props.accent === 'danger' || props.accent === 'emerald'
+      ? '#ffffff'
+      : dark
+        ? '#141416'
+        : '#ffffff'
+    : p.muted;
+
+  return (
+    <button
+      type="button"
+      onClick={props.onClick}
+      className="px-2.5 py-1.5 rounded-lg text-[12px] font-medium transition-all duration-150 flex items-center gap-1.5 whitespace-nowrap"
+      style={{ background: bg, color: fg }}
+    >
+      {props.children}
+    </button>
+  );
+});
+
+/* ---------------- Main App ---------------- */
+
+const App = component(() => {
+  const p = palette.value;
+  const dark = isDark.value;
+  const activeMeta = PROPOSALS.find(item => item.id === proposal.value) ?? PROPOSALS[0];
+
+  return (
+    <div
+      className="min-h-screen w-full transition-colors duration-200"
+      style={{
+        background: p.pageBg,
+        color: p.text,
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif',
+      }}
+    >
+      <style>{`
+        @keyframes httWaveBreath {
+          0%, 100% { transform: scaleY(0.76); }
+          50% { transform: scaleY(1.18); }
+        }
+        @keyframes httCaretBlink {
+          0%, 45% { opacity: 1; }
+          55%, 100% { opacity: 0.18; }
+        }
+        .htt-wave-bar {
+          transform-origin: center;
+          animation: httWaveBreath 0.92s ease-in-out infinite;
+        }
+        .htt-caret {
+          animation: httCaretBlink 1s ease-in-out infinite;
+        }
+      `}</style>
+
+      {/* Header */}
+      <header
+        className="sticky top-0 z-40 px-5 py-3.5 border-b flex flex-wrap items-center justify-between gap-3"
+        style={{
+          background: dark ? 'rgba(12, 12, 14, 0.88)' : 'rgba(243, 243, 245, 0.88)',
+          borderColor: p.panelBorder,
+          backdropFilter: 'blur(14px)',
+        }}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+            style={{ background: p.emeraldSoft, color: p.emerald }}
+          >
+            <MessageCircle className="w-4 h-4" />
+          </div>
+          <div className="min-w-0">
+            <h1 className="text-[15px] font-semibold tracking-tight truncate">
+              按住说话 · 纯净微信气泡（v3 · 零冗余提示）
+            </h1>
+            <p className="text-[11.5px] truncate" style={{ color: p.muted }}>
+              去掉所有「实时转写 / 计时 / 松开提示」，气泡只留识别文字与声波
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div
+            className="p-1 rounded-xl flex items-center gap-0.5 border"
+            style={{ background: p.panelBg, borderColor: p.panelBorder }}
+          >
+            <SegButton
+              active={bubbleMood.value === 'yuri'}
+              onClick={() => { bubbleMood.value = 'yuri'; }}
+            >
+              <Palette className="w-3.5 h-3.5" />
+              Yuri 暗玻气泡
+            </SegButton>
+            <SegButton
+              active={bubbleMood.value === 'wechat'}
+              accent="emerald"
+              onClick={() => { bubbleMood.value = 'wechat'; }}
+            >
+              微信绿气泡
+            </SegButton>
+          </div>
+
+          <div
+            className="p-1 rounded-xl flex items-center gap-0.5 border"
+            style={{ background: p.panelBg, borderColor: p.panelBorder }}
+          >
+            <SegButton
+              active={viewMode.value === 'interactive'}
+              onClick={() => { viewMode.value = 'interactive'; }}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              单机体验
+            </SegButton>
+            <SegButton
+              active={viewMode.value === 'compare'}
+              onClick={() => { viewMode.value = 'compare'; }}
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              四方案并排
+            </SegButton>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => { appearance.value = dark ? 'light' : 'dark'; }}
+            className="w-9 h-9 rounded-xl border flex items-center justify-center transition-colors"
+            style={{ background: p.panelBg, borderColor: p.panelBorder, color: p.text }}
+            aria-label="切换深浅色"
+          >
+            {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-[1380px] mx-auto px-5 py-6">
+        {/* Global Control Bar */}
+        <div
+          className="rounded-2xl p-3.5 mb-6 border flex flex-wrap items-center justify-between gap-3"
+          style={{ background: p.panelBg, borderColor: p.panelBorder }}
+        >
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium" style={{ color: p.subtle }}>
+                手势意图
+              </span>
+              <div
+                className="p-0.5 rounded-xl flex items-center gap-0.5 border"
+                style={{ borderColor: p.panelBorder }}
+              >
+                <SegButton
+                  active={intent.value === 'send'}
+                  accent="emerald"
+                  onClick={() => { intent.value = 'send'; }}
+                >
+                  默认发送
+                </SegButton>
+                <SegButton
+                  active={intent.value === 'cancel'}
+                  accent="danger"
+                  onClick={() => { intent.value = 'cancel'; }}
+                >
+                  左滑取消
+                </SegButton>
+                <SegButton
+                  active={intent.value === 'edit'}
+                  onClick={() => { intent.value = 'edit'; }}
+                >
+                  右滑编辑
+                </SegButton>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium" style={{ color: p.subtle }}>
+                气泡内容
+              </span>
+              <div
+                className="p-0.5 rounded-xl flex items-center gap-0.5 border"
+                style={{ borderColor: p.panelBorder }}
+              >
+                <SegButton
+                  active={contentState.value === 'listening'}
+                  onClick={() => { contentState.value = 'listening'; }}
+                >
+                  刚开口
+                </SegButton>
+                <SegButton
+                  active={contentState.value === 'short'}
+                  onClick={() => { contentState.value = 'short'; }}
+                >
+                  短句
+                </SegButton>
+                <SegButton
+                  active={contentState.value === 'long'}
+                  onClick={() => { contentState.value = 'long'; }}
+                >
+                  长句
+                </SegButton>
+                <SegButton
+                  active={contentState.value === 'processing'}
+                  onClick={() => { contentState.value = 'processing'; }}
+                >
+                  转写中
+                </SegButton>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[11.5px] font-medium" style={{ color: p.subtle }}>
+                音量
+              </span>
+              <div
+                className="p-0.5 rounded-xl flex items-center gap-0.5 border"
+                style={{ borderColor: p.panelBorder }}
+              >
+                <SegButton
+                  active={energy.value === 'quiet'}
+                  onClick={() => { energy.value = 'quiet'; }}
+                >
+                  <VolumeX className="w-3.5 h-3.5" />
+                  安静
+                </SegButton>
+                <SegButton
+                  active={energy.value === 'speaking'}
+                  onClick={() => { energy.value = 'speaking'; }}
+                >
+                  <Volume1 className="w-3.5 h-3.5" />
+                  说话
+                </SegButton>
+                <SegButton
+                  active={energy.value === 'loud'}
+                  onClick={() => { energy.value = 'loud'; }}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  大声
+                </SegButton>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-[11.5px]" style={{ color: p.muted }}>
+            <Hand className="w-3.5 h-3.5" style={{ color: p.emerald }} />
+            <span>按住手机画面左右拖动体验纯图形反馈</span>
+          </div>
+        </div>
+
+        {viewMode.value === 'interactive' ? (
+          <div className="grid grid-cols-1 lg:grid-cols-[400px_1fr] gap-6 items-start">
+            <div className="flex flex-col items-center gap-3">
+              <PhoneStage proposalId={proposal.value} uid="main" interactive />
+              {lastActionToast.value && (
+                <div
+                  className="px-3.5 py-2 rounded-xl text-[12px] border flex items-center gap-2"
+                  style={{ background: p.panelBg, borderColor: p.panelBorder, color: p.muted }}
+                >
+                  <Check className="w-3.5 h-3.5 shrink-0" style={{ color: p.emerald }} />
+                  <span>{lastActionToast.value}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {PROPOSALS.map(item => {
+                  const selected = proposal.value === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => { proposal.value = item.id; }}
+                      className="text-left rounded-2xl p-4 border transition-all duration-150 focus:outline-none"
+                      style={{
+                        background: p.panelBg,
+                        borderColor: selected
+                          ? item.id === 'current'
+                            ? p.muted
+                            : p.emerald
+                          : p.panelBorder,
+                        boxShadow: selected
+                          ? item.id === 'current'
+                            ? '0 0 0 1px rgba(155,151,146,0.35)'
+                            : `0 0 0 1px ${p.emeraldBorder}`
+                          : 'none',
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="text-[14px] font-semibold" style={{ color: p.text }}>
+                          {item.name}
+                        </span>
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[10.5px] font-medium"
+                          style={{
+                            background:
+                              item.id === 'plan-a-bubble'
+                                ? p.emeraldSoft
+                                : dark
+                                  ? 'rgba(255,255,255,0.07)'
+                                  : 'rgba(0,0,0,0.05)',
+                            color: item.id === 'plan-a-bubble' ? p.emerald : p.muted,
+                          }}
+                        >
+                          {item.tag}
+                        </span>
+                      </div>
+                      <p className="text-[12.5px] leading-[1.55]" style={{ color: p.muted }}>
+                        {item.summary}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                className="rounded-2xl p-5 border space-y-4"
+                style={{ background: p.panelBg, borderColor: p.panelBorder }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4" style={{ color: p.emerald }} />
+                    <h2 className="text-[14.5px] font-semibold">{activeMeta.name} · 细节说明</h2>
+                  </div>
+                  <span className="text-[11.5px]" style={{ color: p.subtle }}>
+                    当前气泡：{bubbleMood.value === 'yuri' ? 'Yuri 暗玻气泡' : '微信绿气泡'}
+                  </span>
+                </div>
+
+                <ul className="space-y-2">
+                  {activeMeta.highlights.map((point, idx) => (
+                    <li
+                      key={idx}
+                      className="text-[13px] leading-[1.55] flex items-start gap-2.5"
+                      style={{ color: dark ? '#d7d4cf' : '#2f2f35' }}
+                    >
+                      <span
+                        className="w-1.5 h-1.5 rounded-full mt-2 shrink-0"
+                        style={{
+                          background: activeMeta.id === 'current' ? p.dangerText : p.emerald,
+                        }}
+                      />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
+
+                <div
+                  className="rounded-xl px-3.5 py-2.5 text-[12px] leading-[1.55]"
+                  style={{
+                    background: dark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.035)',
+                    color: p.muted,
+                  }}
+                >
+                  <strong style={{ color: p.text }}>NSH 工程落地：</strong>
+                  {activeMeta.nshNote}
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 justify-items-center">
+            {PROPOSALS.map(item => (
+              <div key={item.id} className="flex flex-col items-center gap-2">
+                <PhoneStage
+                  proposalId={item.id}
+                  uid={`cmp-${item.id}`}
+                  scale={0.82}
+                  label={item.name}
+                  tag={item.tag}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    proposal.value = item.id;
+                    viewMode.value = 'interactive';
+                  }}
+                  className="text-[12px] font-medium px-3 py-1 rounded-lg transition-colors"
+                  style={{
+                    color: item.id === 'plan-a-bubble' ? p.emerald : p.muted,
+                    background: dark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
+                  }}
+                >
+                  切到单机拖拽体验 →
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+});
+
+export default App;

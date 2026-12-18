@@ -337,7 +337,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
         expect(p.hidden()).toBe(true);
         expect(p.displayed()?.label).toBe('正在撰写');
       }
-      vi.advanceTimersByTime(450);
+      vi.advanceTimersByTime(900);
       expect(p.hidden()).toBe(false);
       p.heightChanged();
       expect(p.hidden()).toBe(true);
@@ -358,7 +358,7 @@ describe('NativeSessionReplyStatus & NativeTurnHeader desktop parity', () => {
       status.set({ label: '正在思考', generic: false });
       expect(p.hidden()).toBe(true);
       expect(h.motions).toHaveLength(0);
-      vi.advanceTimersByTime(450);
+      vi.advanceTimersByTime(900);
       expect(p.hidden()).toBe(false);
       // Repeated token ticks with the same label do not trigger an animation.
       status.set({ label: '正在思考', generic: false });

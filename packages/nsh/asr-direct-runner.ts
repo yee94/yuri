@@ -7,7 +7,6 @@ export type DirectAsrAudioFormat = 'opus-20ms' | 'pcm16-16k';
 export type DirectAsrCapabilities = {
   audioFormats: readonly DirectAsrAudioFormat[];
   driverRuntime: 'native';
-  maximumSeconds: number;
 };
 
 type CachedDirectTicket = {
@@ -160,14 +159,9 @@ async function probeDirectCapabilities(call: DirectAsrBridgeCall): Promise<Direc
         const formatsRaw = raw.audioFormats;
         const formats = Array.isArray(formatsRaw) ? formatsRaw.filter(isAudioFormat) : [];
         if (formats.length === 0 || raw.driverRuntime !== 'native') return null;
-        const maxSec =
-          typeof raw.maximumSeconds === 'number' && Number.isFinite(raw.maximumSeconds) && raw.maximumSeconds > 0
-            ? Math.min(300, Math.floor(raw.maximumSeconds))
-            : 60;
         const parsed: DirectAsrCapabilities = {
           audioFormats: formats,
           driverRuntime: 'native',
-          maximumSeconds: maxSec,
         };
         cachedCapabilities = parsed;
         return parsed;
@@ -241,6 +235,8 @@ function parseDirectTicketResponse(providerId: string, body: unknown): CachedDir
   };
 }
 
+let ticketEpoch = 0;
+
 async function fetchDirectTicket(
   call: DirectAsrBridgeCall,
   expectedHost: RuntimeScope,
@@ -248,6 +244,7 @@ async function fetchDirectTicket(
   forceRefresh: boolean,
 ): Promise<CachedDirectTicket> {
   const key = ticketCacheKey(expectedHost, providerId);
+  const epoch = ticketEpoch;
   if (!forceRefresh) {
     const existing = ticketCache.get(key);
     if (existing && existing.expiresAt - Date.now() > TICKET_REFRESH_MARGIN_MS) {
@@ -267,13 +264,17 @@ async function fetchDirectTicket(
       ...(forceRefresh ? { forceRefresh: true } : {}),
     });
     if (res.status < 200 || res.status >= 300) {
-      throw new Error(`asr_direct_ticket_failed:${extractErrorReason(res.status, res.body)}`);
+      const reason = extractErrorReason(res.status, res.body);
+      if (reason === 'speech_settings_changed') invalidateDirectAsrTickets();
+      throw new Error(`asr_direct_ticket_failed:${reason}`);
     }
     const parsed = parseDirectTicketResponse(providerId, res.body);
     if (!parsed) {
       throw new Error('asr_direct_ticket_invalid');
     }
-    setBounded(ticketCache, key, parsed, MAX_CACHED_TICKETS);
+    if (ticketEpoch === epoch) {
+      setBounded(ticketCache, key, parsed, MAX_CACHED_TICKETS);
+    }
     return parsed;
   })();
 
@@ -347,7 +348,9 @@ async function ensureNativeDriverLoaded(
 }
 
 export function invalidateDirectAsrTickets(): void {
+  ticketEpoch += 1;
   ticketCache.clear();
+  inFlightTickets.clear();
 }
 
 export function resetDirectAsrCachesForTest(): void {
@@ -355,6 +358,7 @@ export function resetDirectAsrCachesForTest(): void {
   inFlightNativeDrivers.clear();
   ticketCache.clear();
   inFlightTickets.clear();
+  ticketEpoch = 0;
   cachedCapabilities = null;
   capabilityProbe = null;
   compileCount = 0;
@@ -422,7 +426,7 @@ const directFailure = (error: unknown, expired = false): DirectFailure => {
 };
 
 // Native no longer holds the buffered audio (or the session is gone), so a replay cannot help.
-const NON_REPLAYABLE = /asr_direct_(session_missing|cancelled|background|unsupported_audio_format|driver_hash_mismatch|driver_format_mismatch)|voice-recognition-stale/;
+const NON_REPLAYABLE = /asr_direct_(session_missing|replay_unavailable|cancelled|background|unsupported_audio_format|driver_hash_mismatch|driver_format_mismatch)|voice-recognition-stale/;
 
 /**
  * Starts a direct client-to-upstream plugin ASR session strictly through the
@@ -475,7 +479,7 @@ export async function startDirectAsrSession(
         if (!live()) throw failure.error;
         const refreshed = await fetchDirectTicket(call, expectedHost, provider, failure.expired || attempt > 0);
         if (!live()) throw failure.error;
-        if (!caps.audioFormats.includes(refreshed.audioFormat)) {
+        if (refreshed.audioFormat !== activeTicket.audioFormat) {
           throw new Error(`asr_direct_unsupported_audio_format:${refreshed.audioFormat}`);
         }
         await ensureNativeDriverLoaded(call, expectedHost, provider, refreshed.driverHash, refreshed.audioFormat);
@@ -551,7 +555,7 @@ export async function startDirectAsrSession(
       const msg = typeof raw.message === 'string' && raw.message.trim() ? raw.message : 'asr_direct_error';
       const failure = directFailure(new Error(msg), raw.ticketExpired === true);
       terminalError = failure;
-      if (live() && canReplay(failure)) void replay(failure);
+      if (!finishPromise && live() && canReplay(failure)) void replay(failure);
     }),
     on('asrDirect.invalidated', (raw) => {
       if (isRecord(raw) && typeof raw.sessionId === 'string' && raw.sessionId !== sessionId) return;
@@ -567,7 +571,6 @@ export async function startDirectAsrSession(
       sessionId,
       hash: activeTicket.driverHash,
       format: activeTicket.audioFormat,
-      maximumSeconds: caps.maximumSeconds,
       ticket: activeTicket.ticket,
       allowedOrigins: [...activeTicket.allowedOrigins],
     });
@@ -609,7 +612,8 @@ export async function startDirectAsrSession(
               const res = await call('asrDirect.sessionFinish', { sessionId });
               if (!live()) throw new Error('voice-recognition-stale-result');
               const text = isRecord(res) && typeof res.text === 'string' ? res.text : '';
-              return { text: text || lastPartial };
+              if (!text.trim() && lastPartial.trim()) throw new Error('asr_direct_empty_final');
+              return { text };
             } catch (finishErr) {
               if (!live()) throw finishErr;
               terminalError = directFailure(finishErr);

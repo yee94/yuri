@@ -65,6 +65,10 @@ function loadBannerModule(os: 'ios' | 'android') {
         };
       }
       if (id === 'nsh/base') return { Button: 'Button' };
+      if (id === './glass-surface') return { androidGlass: () => false };
+      if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
+      if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot' };
+      if (id === './desktop-theme') return { mobileComposerFrostBorderStyle: () => ({}) };
       if (id === './composer-surface') {
         return {
           nativeComposerSurface: iosSurface,

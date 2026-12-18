@@ -9,6 +9,7 @@ import { AssistantsService, SETTLE_ERROR_TEXT, isChannelTurn, type AssistantsSer
 import { addColumn, createProcessLease, httpError, sha256 } from './support.ts';
 import { encodeTOON } from './toon.ts';
 import { createWeixinApi, weixinOrigin, type WeixinApi } from './weixin-api.ts';
+import { createWeixinTyping } from './weixin-typing.ts';
 
 const BACKLOG_MAX = 100;
 const LOGIN_TTL_MS = 480_000;
@@ -156,12 +157,19 @@ export function makePersonalWeixinService(options: {
     controllers.set(binding.epoch, controller);
     return AbortSignal.any([lifetime.signal, controller.signal]);
   };
+  const typing = createWeixinTyping({
+    api,
+    getBinding: (assistantID) => (db && !closed ? get(assistantID) : undefined),
+    isCurrent: (binding) => current(binding) && get(binding.assistant_id)?.status !== 'expired',
+    canCancel: (binding) => Boolean(db && lease!.owns(clock()) && binding.status !== 'expired'),
+    clock,
+  });
   const retire = async (assistantID: string) => {
     logins.get(assistantID)?.controller.abort();
     logins.delete(assistantID);
     const binding = db ? get(assistantID) : undefined;
     if (binding) controllers.get(binding.epoch)?.abort();
-    await Promise.all([receivers.get(assistantID), senders.get(assistantID), loginWork.get(assistantID)]);
+    await Promise.all([receivers.get(assistantID), senders.get(assistantID), loginWork.get(assistantID), typing.forget(assistantID)]);
     if (binding) controllers.delete(binding.epoch);
   };
   const enqueue = (epoch: string, id: string, text: string, image = '', proactive = false) => {
@@ -582,18 +590,44 @@ export function makePersonalWeixinService(options: {
     await Promise.all(bindings().map((b) => single(senders, b, deliverBinding)));
   };
 
+  const summaries = () => {
+    const result = new Map<string, { status: string; error: string | null }>();
+    if (!db || closed) return result;
+    const owns = lease!.owns(clock());
+    for (const binding of db
+      .prepare('SELECT assistant_id, epoch, status, error FROM binding')
+      .all<Pick<Binding, 'assistant_id' | 'epoch' | 'status' | 'error'>>()) {
+      const unknown = db.prepare("SELECT 1 FROM outbox WHERE epoch=? AND state='unknown' LIMIT 1").get(binding.epoch);
+      result.set(binding.assistant_id, {
+        status: owns ? binding.status : 'reconnecting',
+        error: owns ? (unknown ? 'delivery_unknown' : binding.error) : 'channel_in_use',
+      });
+    }
+    for (const [assistantID, login] of logins) {
+      result.set(assistantID, {
+        status: login.status === 'pairing' ? 'waiting' : login.status,
+        error: login.error,
+      });
+    }
+    return result;
+  };
+
   bindings();
   const unsubscribeTurns = db
-    ? assistants.onTurn(({ turnID, phase }) => {
-        if (phase !== 'end') return;
-        liveTurns.delete(turnID);
-        if (!closed) db.prepare("UPDATE inbox SET state='done',text='',payload='' WHERE id=?").run(turnID);
+    ? assistants.onTurn(({ assistantID, turnID, phase }) => {
+        if (closed) return;
+        if (phase === 'end') {
+          liveTurns.delete(turnID);
+          db.prepare("UPDATE inbox SET state='done',text='',payload='' WHERE id=?").run(turnID);
+        }
+        typing.onTurn({ assistantID, turnID, phase });
       })
     : () => {};
 
   return {
     enabled: Boolean(db),
     status,
+    summaries,
     startLogin,
     cancelLogin,
     verify,
@@ -608,7 +642,7 @@ export function makePersonalWeixinService(options: {
       unsubscribeTurns();
       lifetime.abort();
       for (const login of logins.values()) login.controller.abort();
-      await Promise.all([...receivers.values(), ...senders.values(), ...loginWork.values()]);
+      await Promise.all([...receivers.values(), ...senders.values(), ...loginWork.values(), typing.close()]);
       logins.clear();
       closed = true;
       lease?.release();

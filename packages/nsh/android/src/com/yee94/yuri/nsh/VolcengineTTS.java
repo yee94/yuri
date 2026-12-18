@@ -234,7 +234,7 @@ final class VolcengineTTS {
                     queuedBytes.addAndGet(-frame.length);
                     return frame;
                 }
-            }, () -> !cancelled && current.getAsBoolean(), limit, sink);
+            }, () -> !cancelled && current.getAsBoolean(), limit, true, sink);
         } catch (VoiceRecognitionFailure error) {
             if ("cancelled".equals(error.code) || !current.getAsBoolean() || Thread.currentThread().isInterrupted()) {
                 throw StreamFailure.permanent("cancelled");
@@ -285,6 +285,10 @@ final class VolcengineTTS {
     }
 
     static void synthesizeStream(String text, String voice, String resource, double speed, Socket socket, BooleanSupplier current, int limit, StreamSink sink) throws Exception {
+        synthesizeStream(text, voice, resource, speed, socket, current, limit, false, sink);
+    }
+
+    static void synthesizeStream(String text, String voice, String resource, double speed, Socket socket, BooleanSupplier current, int limit, boolean allowEmpty, StreamSink sink) throws Exception {
         check(current);
         String session = java.util.UUID.randomUUID().toString();
         Map<String, Object> audio = new LinkedHashMap<>(Map.of("format", "pcm", "sample_rate", SAMPLE_RATE,
@@ -343,7 +347,7 @@ final class VolcengineTTS {
                     double status = VolcengineSpeechTicket.number(result.get("status_code"), 0, 20000000);
                     if (status != 0 && status != 20000000) throw VolcengineSpeechTicket.failed();
                 }
-                if (totalBytes == 0 || totalBytes % 2 != 0) throw VolcengineSpeechTicket.failed();
+                if ((!allowEmpty && totalBytes == 0) || totalBytes % 2 != 0) throw VolcengineSpeechTicket.failed();
                 try { socket.send(frame(2, "", Map.of())); } catch (IOException ignored) {
                     // SessionFinished already completed synthesis.
                 }

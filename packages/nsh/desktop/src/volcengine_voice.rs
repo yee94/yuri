@@ -547,13 +547,16 @@ where
                         return Err("volcengine_tts_failed".to_owned());
                     }
                 }
-                if total_bytes == 0 || !total_bytes.is_multiple_of(2) {
-                    return Err("volcengine_tts_empty".to_owned());
+                if !total_bytes.is_multiple_of(2) {
+                    return Err("volcengine_tts_odd_pcm".to_owned());
                 }
                 if let Ok(finish_msg) = send_frame(2, "", &json!({})) {
                     let _ = sink.send(finish_msg).await;
                 }
                 let _ = sink.close().await;
+                if total_bytes == 0 {
+                    return Err("volcengine_tts_empty".to_owned());
+                }
                 return Ok(());
             }
             _ => {

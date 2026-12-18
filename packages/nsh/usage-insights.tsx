@@ -1,4 +1,5 @@
 import { Canvas, cleanup, computed, createAnimatedValue, effect, locale, PanResponder, platform, reduceMotion, Scroll, Text, untracked, View, windowSize, type JSX, type ScrollEvent, type ScrollRef, type TextStyle, type ViewStyle } from 'nsh';
+import { androidGlass, androidGlassFinish, androidGlassSelectionFill, androidHeaderBlur } from './glass-surface';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { language, t } from './i18n';
@@ -458,8 +459,8 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
   const hasIos26Glass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   const segTopPadding = () => (isRootTab() ? Math.max(0, outerHeaderContentTop(props.topInset) - outerHeaderHeight(props.topInset)) : Math.max(8, settingsPageContent().paddingTop));
-  const segBottomPadding = () => (wide() ? 16 : 12), topChromeHeight = () => (isRootTab() ? outerHeaderHeight(props.topInset) : 0) + segTopPadding() + 38 + segBottomPadding();
-  const scrollPadding = () => ({ paddingTop: topChromeHeight(), paddingHorizontal: wide() ? 26 : 14, gap: wide() ? 16 : 12, paddingBottom: isRootTab() ? Math.max(32, (props.bottomInset ?? 0) + 40) : Math.max(32, settingsPageContent().paddingBottom) });
+  const segBottomPadding = () => (wide() ? 16 : 12), topChromeHeight = () => (isRootTab() ? outerHeaderHeight(props.topInset) : 0) + (androidUsage ? 0 : segTopPadding() + 38 + segBottomPadding());
+  const scrollPadding = () => ({ paddingTop: topChromeHeight() + (androidUsage ? segTopPadding() : 0), paddingHorizontal: wide() ? 26 : 14, gap: segBottomPadding(), paddingBottom: isRootTab() ? Math.max(32, (props.bottomInset ?? 0) + 40) : Math.max(32, settingsPageContent().paddingBottom) });
   const entranceStyle = (): ViewStyle => ({ opacity: ui.entranceProgress() >= 1 ? 1 : 0.45, transform: [{ translateY: ui.entranceProgress() >= 1 ? 0 : 14 }], ...(reduceMotion() ? {} : { transitionProperty: 'opacity, transform', transitionTimingFunction: 'spring(320, 26)' }) });
 
   const formatCost = (usd: number) => formatInsightsCurrency(usd, s.currency()), formatAxis = (usd: number) => formatInsightsCompactOrbCurrency(usd, s.currency());
@@ -521,9 +522,25 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
     {headerAction(root, { testID: 'usage-insights-filters', label: t('usageInsights.filters.title'), onPress: () => setUi('filtersOpen', true), icon: <View><Icon name="equalizer-2" size={18} /><If when={Boolean(s.provider() || s.model() || s.project())}><View accessible={false} style={{ position: 'absolute', top: -2, right: -3, width: 7, height: 7, borderRadius: 3.5, backgroundColor: u().accent }} /></If></View> })}
     {headerAction(root, { testID: 'usage-insights-settings', label: t('usageInsights.actions.settings'), onPress: openUsageSettings, icon: <Icon name="settings-3" size={18} /> })}
   </>;
+  const segmentBar = (pane?: UsageInsightsSegment) => {
+    const visible = () => !pane || s.segment() === pane;
+    return <View accessibilityElementsHidden={!visible()} style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: androidUsage ? undefined : [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
+        <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : androidUsage && androidGlass() ? androidGlassSelectionFill(u().bg, u().l1, colorScheme() === 'dark' ? 5 : 6) : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : androidGlassFinish()) }}>
+          <If when={segThumbWidth() > 0}><View testID={visible() ? 'usage-insights-tab-thumb' : undefined} accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
+          <Each of={SEGMENTS} key={seg => seg}>{(seg) => {
+            const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());
+            return <Button testID={visible() ? `usage-insights-tab-${seg()}` : undefined} class="flex-1 flex-row items-center justify-center" style={{ height: 32, borderRadius: 16, gap: 5, backgroundColor: fallback() ? u().segThumb : 'transparent', borderWidth: fallback() ? 0.5 : 0, borderColor: fallback() ? u().segThumbBd : 'transparent', ...iosShadow(fallback() ? u().segThumbShadow : undefined) }} accessibilityState={{ selected: active() }} onPress={() => selectSegment(seg())}>
+              <Text style={txt(14, highlighted() ? u().l1 : u().l2, { fontWeight: highlighted() ? '600' : '500' })}>{t(seg() === 'overview' ? 'usageInsights.tabs.overview' : 'usageInsights.tabs.limits')}</Text>
+              <If when={seg() === 'limits' && s.hasUnreadLowQuota()}><View testID={visible() ? 'usage-insights-unread-quota' : undefined} accessible={false} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: u().warn }} /></If>
+            </Button>;
+          }}</Each>
+        </View>
+    </View>;
+  };
   const tabPane = (tab: UsageInsightsSegment, testID: string, gap: () => number, onScrollY: (y: number) => void, children: JSX.Element) => (
     <View style={{ width: ui.pagerWidth() > 0 ? ui.pagerWidth() : undefined, flex: ui.pagerWidth() > 0 ? undefined : 1, height: '100%' }}>
       <Scroll testID={testID} scrollbar={androidUsage ? false : undefined} scrollbarInset={{ top: topChromeHeight(), bottom: isRootTab() ? (props.bottomInset ?? 0) : 0 }} scrollsToTop={props.active !== false && s.segment() === tab} class="flex-1" onScroll={(e) => { onScrollY(Math.max(0, e.offset.y)); syncHeaderCollapse(); }} scrollEventThrottle={16} contentStyle={scrollPadding()} onScrollDragEnd={isDesktop() ? undefined : pullRefresh.onScrollDragEnd}>
+        {androidUsage ? segmentBar(tab) : null}
         <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', gap: gap(), ...entranceStyle() }}>{children}</View>
       </Scroll>
     </View>
@@ -531,26 +548,15 @@ export function UsageInsightsPage(props: SettingsCallbacks & SettingsRoute & { d
 
   return <View class="flex-1" style={{ backgroundColor: u().bg }}>
     <If when={isRootTab()} else={<SettingsPageActions register={props.registerHeader}><View class="flex-row items-center gap-2">{renderActions(false)}</View></SettingsPageActions>}>
-      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
+      <OuterHeader title={t('usageInsights.title')} titleSize={androidUsage ? 28 : undefined} collapse={headerCollapse} topInset={props.topInset} fadeColor={u().bg} solidSafeTop={androidUsage && !androidHeaderBlur()} scrollTargets={s.segment() === 'overview' ? 'usage-insights-scroll' : 'usage-insights-limits-scroll'} scrollRevision={`${s.segment()}:${Math.round(ui.pagerWidth())}:${ui.pagerSettleSeq()}`} edgeExtraHeight={segTopPadding() + 38}>{renderActions(true)}</OuterHeader>
     </If>
 
     <UsageFilterSheet open={ui.filtersOpen} onClose={() => setUi('filtersOpen', false)} currency={s.currency} onCurrency={setUsageDisplayCurrency} providers={() => s.analytics()?.availableFilters.providers ?? []} provider={s.provider} onProvider={(p) => owner.setProvider(p)} projects={() => s.analytics()?.availableFilters.projects ?? []} project={s.project} onProject={(p) => owner.setProject(p)} />
 
-    <View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
+    <If when={!androidUsage}><View style={{ zIndex: 2, paddingTop: segTopPadding(), paddingBottom: segBottomPadding(), paddingHorizontal: wide() ? 26 : 14, pointerEvents: 'box-none' }}>
       <If when={!(isRootTab() && hasNativeOuterHeaderEdge())}><View accessible={false} style={{ position: 'absolute', top: isRootTab() ? -16 : 0, left: 0, right: 0, bottom: -10, opacity: headerMotion().progress, backgroundImage: `linear-gradient(to bottom, ${u().bg}f0 0%, ${u().bg}d9 68%, ${u().bg}00 100%)`, pointerEvents: 'none' }} /></If>
-      <View style={{ width: '100%', maxWidth: 1180, alignSelf: 'center', transform: [{ translateY: isRootTab() ? -mobileTabHeader.expandedShift * headerMotion().progress : 0 }] }}>
-        <View onLayout={(e) => setUi('segTrackWidth', e.bounds.size.width)} class="flex-row" style={{ position: 'relative', height: 38, borderRadius: 19, padding: 3, backgroundColor: hasIos26Glass ? 'transparent' : u().segBg, ...(hasIos26Glass ? { glassEffect: 'regular' as const } : {}) }}>
-          <If when={segThumbWidth() > 0}><View testID="usage-insights-tab-thumb" accessible={false} style={{ position: 'absolute', left: 3, top: 3, width: segThumbWidth(), height: 32, borderRadius: 16, backgroundColor: u().segThumb, borderWidth: 0.5, borderColor: u().segThumbBd, ...iosShadow(u().segThumbShadow), transform: [{ translateX: thumbTranslateX() }], pointerEvents: 'none' }} /></If>
-          <Each of={SEGMENTS} key={seg => seg}>{(seg) => {
-            const active = computed(() => s.segment() === seg()), highlighted = computed(() => ui.visualSegment() === seg()), fallback = computed(() => segThumbWidth() <= 0 && active());
-            return <Button testID={`usage-insights-tab-${seg()}`} class="flex-1 flex-row items-center justify-center" style={{ height: 32, borderRadius: 16, gap: 5, backgroundColor: fallback() ? u().segThumb : 'transparent', borderWidth: fallback() ? 0.5 : 0, borderColor: fallback() ? u().segThumbBd : 'transparent', ...iosShadow(fallback() ? u().segThumbShadow : undefined) }} accessibilityState={{ selected: active() }} onPress={() => selectSegment(seg())}>
-              <Text style={txt(14, highlighted() ? u().l1 : u().l2, { fontWeight: highlighted() ? '600' : '500' })}>{t(seg() === 'overview' ? 'usageInsights.tabs.overview' : 'usageInsights.tabs.limits')}</Text>
-              <If when={seg() === 'limits' && s.hasUnreadLowQuota()}><View testID="usage-insights-unread-quota" accessible={false} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: u().warn }} /></If>
-            </Button>;
-          }}</Each>
-        </View>
-      </View>
-    </View>
+      {segmentBar()}
+    </View></If>
 
     <Scroll testID="usage-insights-pager" ref={(node) => { pagerScroll = node; }} horizontal pagingEnabled bounces={isRootTab()} scrollbar={false} scrollsToTop={false} contentOffset={{ x: usageSegmentOffsetX(initialSeg, initialWindowWidth), y: 0 }} scrollValue={pagerScrollX} scrollEventThrottle={16} class="flex-1" style={{ marginTop: -topChromeHeight() }}
       onLayout={(e) => { if (e.bounds.size.height > 0) setUi('pagerHeight', e.bounds.size.height); const w = e.bounds.size.width; if (w <= 0 || w === ui.pagerWidth()) return; setUi('pagerWidth', w); const x = usageSegmentOffsetX(s.segment(), w); pagerScroll?.scrollTo({ x, animated: false }); snapPager(x); }}

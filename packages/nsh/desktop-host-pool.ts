@@ -27,7 +27,7 @@ import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { applySessionLiveEvent, applySessionMove, indexSessionDirectoryPagination, isSessionLiveUpdateEvent, mergeDirectoryPagedSessions, sessionCatalogFrom, stabilizeSessions, type SessionCatalogIssues, type SessionIndexDirectoryPagination } from './session-catalog';
-import { sessionIndexOwner, sessionIndexReader } from './session-index-read';
+import { sessionIndexPath } from './session-index-read';
 import { createSessionWork, emptySessionWork } from './session-work';
 import {
   registerActiveHostRuntimeResolver,
@@ -575,6 +575,8 @@ function createDesktopHostPool() {
     let catalogRefreshGeneration = 0;
     let refreshFlight: Promise<void> | undefined;
     let liveEventsDuringSessionsFetch: RuntimeEvent[] | null = null;
+    // The displayed catalog already owns the projection. Never retain its wire copy in the desktop pool.
+    let indexReceipt: { tag: string; pins: readonly string[] } | undefined;
     let activeWork: ReturnType<typeof createSessionWork> | undefined;
     const attention = createProjectsAttention(false);
     let activeAttention: ReturnType<typeof createProjectsAttentionSource> | undefined;
@@ -596,6 +598,7 @@ function createDesktopHostPool() {
 
     const getEpoch = () => epochSig();
     const bumpEpoch = () => {
+      indexReceipt = undefined;
       epochSig.set(untracked(epochSig) + 1);
     };
 
@@ -612,6 +615,8 @@ function createDesktopHostPool() {
 
     const retireCatalog = () => {
       catalogRefreshGeneration++;
+      indexReceipt = undefined;
+      for (const domain of DOMAINS) delete catalogSources[domain];
       liveEventsDuringSessionsFetch = null;
       for (const d of DOMAINS) catalogDomainRevisions[d]++;
       notificationCatalogAuthority.set({
@@ -756,7 +761,20 @@ function createDesktopHostPool() {
           liveEventsDuringSessionsFetch = pendingLiveEvents;
           let raw: unknown;
           try {
-            raw = await sessionIndexReader.read(request, sessionIndexOwner(scope?.hostID, scope?.authorizationID));
+            const receipt = indexReceipt;
+            const reusable = () => receipt !== undefined && receipt === indexReceipt &&
+              receipt.pins === untracked(sessionIndexPinsSig) && catalogSources.sessions === untracked(sessionsSig);
+            const tag = reusable() ? receipt?.tag : undefined;
+            raw = await request(sessionIndexPath(tag));
+            if (!catalogCurrent()) return;
+            const result = record(raw);
+            if (tag && result.unchanged === true) {
+              if (result.available === true && result.contentTag === tag && reusable()) {
+                sessionIssues = undefined;
+                return true;
+              }
+              raw = await request(sessionIndexPath());
+            }
           } finally {
             if (liveEventsDuringSessionsFetch === pendingLiveEvents) {
               liveEventsDuringSessionsFetch = null;
@@ -811,6 +829,7 @@ function createDesktopHostPool() {
           }
           catalogSources.sessions = finalSessions;
           sessionIssues = value.issues;
+          indexReceipt = undefined;
           if (nextPins && nextPins.length > 0) {
             const knownIds = new Set(finalSessions.map(s => s.id));
             const missingPins = nextPins.filter(id => !knownIds.has(id));
@@ -837,7 +856,11 @@ function createDesktopHostPool() {
                   }
                 }
               }
+              return value.complete;
             }
+          }
+          if (value.complete && !pendingLiveEvents.length && typeof indexRecord.contentTag === 'string' && indexRecord.contentTag) {
+            indexReceipt = { tag: indexRecord.contentTag, pins: untracked(sessionIndexPinsSig) };
           }
           return value.complete;
         },
@@ -1252,6 +1275,7 @@ function createDesktopHostPool() {
           const next = applySessionLiveEvent(prev, liveEvent);
           if (next !== prev) {
             const updated = [...next];
+            indexReceipt = undefined;
             sessionsSig.set(updated);
             catalogSources.sessions = updated;
           }

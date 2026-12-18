@@ -1,6 +1,6 @@
 import type { TextViewDocument } from 'nsh/base';
 import { filePathFromUri } from './attachments';
-import { COMPOSER_TRIGGER_ICON_SLOT } from '../ui/src/composer/inline-visual';
+import { COMPOSER_TRIGGER_ICON_SLOT, stripComposerTriggerIconSlot } from '../ui/src/composer/inline-visual';
 import { parseSessionMentionInstruction, stripSessionMentionInstruction } from '../ui/src/composer/session-mention-display';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { buildCitationHintsFromParts } from '../ui/src/lib/messages/references/citations';
@@ -185,7 +185,22 @@ export function decorateNativeMessageDocument(document: TextViewDocument, contex
   return visit(document) as TextViewDocument;
 }
 
+export function nativeReferencePath(decoration: MessageReferenceDecoration, rawText?: string): string | undefined {
+  if (decoration.kind === 'file') return decoration.path;
+  if (decoration.kind !== 'image' && decoration.kind !== 'attachment') return undefined;
+  const value = rawText?.startsWith('[') && rawText.endsWith(']')
+    ? stripComposerTriggerIconSlot(rawText.slice(1, -1)).trim() : decoration.label;
+  return /[\\/]/.test(value) ? filePathFromUri(value) : undefined;
+}
+
 export function nativeReferenceLabel(decoration: MessageReferenceDecoration): string {
+  const path = decoration.kind === 'file' ? decoration.path : undefined;
+  const absoluteFile = path && /^(?:[\\/]|[A-Za-z]:[\\/])/.test(path) && !/[\\/]$/.test(path);
+  if (decoration.kind === 'image' || decoration.kind === 'attachment' || absoluteFile) {
+    const name = (path ?? decoration.label).split(/[\\/]/).pop() || decoration.label;
+    const chars = Array.from(name);
+    return chars.length > 30 ? `${chars.slice(0, 16).join('')}…${chars.slice(-10).join('')}` : name;
+  }
   return decoration.kind === 'skill' || decoration.kind === 'command' || decoration.kind === 'agent' || decoration.kind === 'file'
     ? decoration.label.replace(/^[@/]/, '')
     : decoration.label;

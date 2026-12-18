@@ -1,16 +1,17 @@
-import { cleanup, computed, effect, platform, signal, Text, untracked, View, type ViewRef } from 'nsh';
+import { cleanup, Clipboard, computed, effect, platform, signal, Text, untracked, View, type ViewRef } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
-import { TextView, type MarkdownExtension, type TextViewDocument, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
+import { Button, HoverCard, TextView, type MarkdownExtension, type TextViewDocument, type TextViewProps, type TextViewRef, type TextViewSelectionEvent } from 'nsh/base';
 import { buildMessageReferenceParts } from '../ui/src/lib/messages/references/detect';
 import { getDefaultTheme } from '../ui/src/lib/theme/themes';
 import { splitQuotedConversationMessage } from '../ui/src/stores/composerQuotes';
 import type { MessageReferenceDecoration, MessageReferenceDetectContext } from '../ui/src/lib/messages/references/types';
 import { Icon } from './Icon';
+import { desktopGlassPopoverStyle } from './desktop-theme';
 import { NativeAgentAvatar } from './agent-avatar';
 import * as appearanceModule from './appearance';
 import { nativeAppearance, nativeChatTextStyle } from './appearance';
 import { referenceChipColors } from './composer-inline-chips';
-import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode } from './message-references';
+import { decorateNativeMessageDocument, nativeReferenceLabel, nativeReferenceNode, nativeReferencePath } from './message-references';
 import { NativeMessageMermaid } from './message-mermaid';
 import { t } from './i18n';
 import { indexSpeechDocument, speechAnchor } from './speech-document';
@@ -157,8 +158,8 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
   const iconSize = () => (props.textMetrics?.fontSize ?? nativeChatTextStyle('user').fontSize ?? 14) * .875;
   const label = () => nativeReferenceLabel(props.decoration);
   const agentName = () => props.decoration.kind === 'agent' ? (props.decoration.agentName || label()).replace(/^@/, '').trim() : '';
-  const copyValue = () => props.rawText || `${copyPrefix()}${label()}`;
-  return <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center"
+  const copyValue = () => props.rawText || (props.decoration.kind === 'file' ? props.decoration.label : `${copyPrefix()}${label()}`);
+  const chip = () => <View testID={`message-reference-${props.decoration.kind}`} class="flex-row items-center"
     style={{ gap: 3, maxWidth: '100%', verticalAlign: 'baseline' }}
     copyText={copyValue()}
     role={interactive() ? 'button' : undefined}
@@ -173,6 +174,22 @@ export function NativeMessageReference(props: { decoration: MessageReferenceDeco
     </If>
     <Text style={labelStyle()}>{label()}</Text>
   </View>;
+  const path = () => nativeReferencePath(props.decoration, props.rawText);
+  if (!platform?.desktop || !path()) return chip();
+  const feedback = signal<'sidebarFilesTree.toast.pathCopied' | 'sidebarFilesTree.toast.copyFailed' | null>(null);
+  return <HoverCard placement="top" align="start" offset={7} trigger={chip()} openDelay={350} onClose={() => feedback.set(null)}
+    popupStyle={{ ...desktopGlassPopoverStyle(11), borderWidth: 0, maxWidth: 324 }}>
+    <Button testID="message-reference-copy-path" class="flex-row items-center min-h-0" accessibilityLabel={t(feedback() ?? 'sidebarFilesTree.menu.copyPath')}
+      style={{ gap: 10, paddingHorizontal: 12, paddingVertical: 8 }} onPress={async () => {
+      const value = path();
+      if (!value) return;
+      try { await Clipboard.writeText(value); feedback.set('sidebarFilesTree.toast.pathCopied'); }
+      catch { feedback.set('sidebarFilesTree.toast.copyFailed'); }
+    }}>
+      <Text style={{ flexShrink: 1, fontSize: 11, lineHeight: 15, color: token('foreground') }}>{path()}</Text>
+      <Icon name={feedback() === 'sidebarFilesTree.toast.pathCopied' ? 'check' : feedback() ? 'error-warning-fill' : 'file-copy'} size={14} color={feedback() === 'sidebarFilesTree.toast.copyFailed' ? token('destructive') : token('muted-foreground')} />
+    </Button>
+  </HoverCard>;
 }
 
 function extractStyleColor(style: unknown): string | undefined {

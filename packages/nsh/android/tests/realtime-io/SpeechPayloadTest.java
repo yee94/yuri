@@ -92,6 +92,42 @@ public final class SpeechPayloadTest {
         Check.failure("cancelled", () -> VolcengineTTS.synthesize("fixture text", "fixture_voice", "seed-tts-2.0", 1, cancelled,
             () -> cancelled.events.isEmpty()), "retired operation stops before text");
         Check.equal(List.of(1), cancelled.events, "retired operation sent no text");
+
+        Check.isTrue(!SpeechPlaybackBridge.hasSpeakableContent("---"), "divider has no speakable content");
+        Check.isTrue(!SpeechPlaybackBridge.hasSpeakableContent("  ===  "), "equals divider has no speakable content");
+        Check.isTrue(SpeechPlaybackBridge.hasSpeakableContent("第一段"), "Chinese text is speakable");
+        Check.isTrue(SpeechPlaybackBridge.hasSpeakableContent("123"), "numeric text is speakable");
+
+        class EmptySuccessSocket implements VolcengineTTS.Socket {
+            final ArrayDeque<byte[]> replies = new ArrayDeque<>();
+            String id;
+            @Override public void send(byte[] frame) {
+                ByteBuffer input = ByteBuffer.wrap(frame);
+                int event = input.getInt(4);
+                input.position(8);
+                if (event == 1) replies.add(reply(50, "", false, new byte[0]));
+                if (event == 100) {
+                    byte[] session = new byte[input.getInt()];
+                    input.get(session);
+                    id = new String(session, StandardCharsets.UTF_8);
+                    replies.add(reply(150, id, false, new byte[0]));
+                }
+                if (event == 102) {
+                    replies.add(reply(152, id, false, "{\"status_code\":20000000}".getBytes(StandardCharsets.UTF_8)));
+                }
+            }
+            @Override public byte[] receive() { return replies.remove(); }
+        }
+        VolcengineTTS.synthesizeStream("---", "fixture_voice", "seed-tts-2.0", 1.0, new EmptySuccessSocket(), () -> true,
+            VolcengineTTS.STREAM_AUDIO_LIMIT, true, new VolcengineTTS.StreamSink() {
+                @Override public void onAudio(byte[] chunk) { throw new AssertionError("unexpected audio"); }
+                @Override public void onSubtitle(Map<String, Object> subtitle) { throw new AssertionError("unexpected subtitle"); }
+            });
+        Check.failure("transport", () -> VolcengineTTS.synthesizeStream("---", "fixture_voice", "seed-tts-2.0", 1.0,
+            new EmptySuccessSocket(), () -> true, VolcengineTTS.STREAM_AUDIO_LIMIT, false, new VolcengineTTS.StreamSink() {
+                @Override public void onAudio(byte[] chunk) {}
+                @Override public void onSubtitle(Map<String, Object> subtitle) {}
+            }), "single-shot synthesis still rejects empty audio");
     }
 
     private static byte[] reply(int event, String session, boolean gzip, byte[] payload) {

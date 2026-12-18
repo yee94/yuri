@@ -326,57 +326,76 @@ export function sessionCatalogFrom(payload: unknown, previous: readonly Session[
   const syncIncomplete = raw.complete === false || sync.active === true || unexplainedDeficit;
   const incomplete = raw.partial === true || syncIncomplete;
   const sessionRank = (row: Session) => sessionActivityAt(row);
-  const grouped = new Map<string, Session[]>();
-  for (const row of previous) { const p = normalizePath(row.directory); if (p) (grouped.get(p) ?? grouped.set(p, []).get(p)!).push(row); }
   const seen = new Set<string>();
-  const parsedEntries: Array<{ path: string; entry: ReturnType<typeof record>; rows: Session[] }> = [];
+  const parsedEntries = new Map<string, { known: boolean; hasMore: boolean; rows: Session[] }>();
+  let needsPrior = false;
   // Track the freshest directory claiming each session ID in this payload so moved sessions
   // are evicted from stale `prior` buckets in other directories (partial/hasMore/omitted).
-  const authoritativeDirById = new Map<string, { path: string; rank: number; updated: number }>();
+  const authoritativeDirById = new Map<string, Session>();
   for (const item of raw.directories) {
     const entry = record(item), path = normalizePath(text(entry.directory));
     if (!path || seen.has(path)) throw new Error('Invalid session index directory');
     seen.add(path);
     if (!Array.isArray(entry.sessions) || entry.sessions.some(row => !text(record(row).id))) { failed.add(path); continue; }
     const rows = sessionsFrom({ available: true, directories: [{ ...entry, directory: path }] });
-    parsedEntries.push({ path, entry, rows });
+    const known = !failed.has(path) && !pending.has(path) && entry.partial !== true && (!incomplete || completed.has(path) || (!syncIncomplete && entry.partial === false));
+    const hasMore = entry.hasMore === true;
+    if (!known || hasMore) needsPrior = true;
+    parsedEntries.set(path, { known, hasMore, rows });
     for (const r of rows) {
       const prevOwner = authoritativeDirById.get(r.id);
-      const rank = sessionRank(r);
-      if (!prevOwner || rank > prevOwner.rank || (rank === prevOwner.rank && r.updated >= prevOwner.updated)) {
-        authoritativeDirById.set(r.id, { path, rank, updated: r.updated });
+      if (!prevOwner || sessionRank(r) > sessionRank(prevOwner) || (sessionRank(r) === sessionRank(prevOwner) && r.updated >= prevOwner.updated)) {
+        authoritativeDirById.set(r.id, r);
       }
     }
   }
   const ownedElsewhere = (id: string, path: string) => {
     const owner = authoritativeDirById.get(id);
-    return Boolean(owner && owner.path !== path);
+    return Boolean(owner && owner.directory !== path);
   };
-  const next = new Map<string, Session[]>();
-  for (const { path, entry, rows } of parsedEntries) {
-    const prior = (grouped.get(path) ?? []).filter(r => !ownedElsewhere(r.id, path));
-    const filteredRows = rows.filter(r => !ownedElsewhere(r.id, path));
-    const known = !failed.has(path) && !pending.has(path) && entry.partial !== true && (!incomplete || completed.has(path) || (!syncIncomplete && entry.partial === false));
+  const complete = !incomplete && !failed.size && !pending.size;
+  const grouped = new Map<string, Session[]>();
+  if (!complete || needsPrior) {
+    for (const row of previous) {
+      const path = normalizePath(row.directory);
+      if (!path) continue;
+      const entry = parsedEntries.get(path);
+      if (entry ? entry.known && !entry.hasMore : complete) continue;
+      let prior = grouped.get(path);
+      if (!prior) grouped.set(path, prior = []);
+      if (!ownedElsewhere(row.id, path)) prior.push(row);
+    }
+  }
+  const sessions: Session[] = [];
+  for (const [path, { known, hasMore, rows }] of parsedEntries) {
+    const prior = grouped.get(path);
     if (!known) {
       // Failed/pending index entries may seed a cold display, never erase a prior successful read.
-      const retained = new Map(prior.map(r => [r.id, r]));
-      for (const r of filteredRows) {
+      const retained = new Map<string, Session>();
+      if (prior) for (const r of prior) retained.set(r.id, r);
+      for (const r of rows) {
+        if (ownedElsewhere(r.id, path)) continue;
         const old = retained.get(r.id);
         if (!old || sessionRank(r) > sessionRank(old) || (sessionRank(r) === sessionRank(old) && r.updated >= old.updated)) {
           retained.set(r.id, r);
         }
       }
-      next.set(path, [...retained.values()]);
+      for (const r of retained.values()) sessions.push(r);
     } else {
-      const boundary = filteredRows.length ? Math.min(...filteredRows.map(sessionRank)) : 0, ids = new Set(filteredRows.map(r => r.id));
-      next.set(path, [...filteredRows, ...(entry.hasMore === true ? prior.filter(r => !ids.has(r.id) && (!filteredRows.length || sessionRank(r) <= boundary)) : [])]);
+      let boundary = Infinity;
+      for (const r of rows) {
+        if (ownedElsewhere(r.id, path)) continue;
+        sessions.push(r);
+        if (hasMore && prior) boundary = Math.min(boundary, sessionRank(r));
+      }
+      if (hasMore && prior) for (const r of prior) {
+        if (!authoritativeDirById.has(r.id) && sessionRank(r) <= boundary) sessions.push(r);
+      }
     }
   }
-  const complete = !incomplete && !failed.size && !pending.size;
-  for (const [p, rows] of grouped) {
-    if (!next.has(p) && (!complete || failed.has(p) || pending.has(p))) {
-      next.set(p, rows.filter(r => !ownedElsewhere(r.id, p)));
-    }
+  for (const [path, rows] of grouped) {
+    if (!parsedEntries.has(path)) for (const row of rows) sessions.push(row);
   }
-  return { sessions: [...next.values()].flat().sort((a, b) => sessionRank(b) - sessionRank(a) || b.updated - a.updated), complete, issues: complete ? undefined : { failedDirectories: [...failed], pendingDirectories: [...pending] } as SessionCatalogIssues };
+  sessions.sort((a, b) => sessionRank(b) - sessionRank(a) || b.updated - a.updated);
+  return { sessions, complete, issues: complete ? undefined : { failedDirectories: [...failed], pendingDirectories: [...pending] } as SessionCatalogIssues };
 }

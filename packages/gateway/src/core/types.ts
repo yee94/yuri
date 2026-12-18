@@ -207,16 +207,32 @@ export interface YuriChannelOutboundMessage {
   readonly replyToId?: string;
 }
 
+export interface YuriChannelTypingInput {
+  readonly chatId: string;
+  readonly replyToId?: string;
+  readonly active: boolean;
+  readonly language?: string;
+}
+
+export interface ChannelConnectHooks {
+  readonly onError?: (code: string, fatal: boolean) => void;
+}
+
 export interface ChannelAdapter {
   readonly provider: 'wecom' | 'lark' | 'dingtalk' | 'weixin';
   readonly connect: (
     config: Record<string, unknown>,
     onMessage: (msg: YuriChannelInboundMessage) => Promise<void>,
+    hooks?: ChannelConnectHooks,
   ) => Effect.Effect<{ readonly disconnect: () => Effect.Effect<void, never>; readonly status: () => string }, GatewayError>;
   readonly send: (
     config: Record<string, unknown>,
     message: YuriChannelOutboundMessage,
   ) => Effect.Effect<{ readonly externalMessageId: string }, GatewayError>;
+  readonly setTyping?: (
+    config: Record<string, unknown>,
+    input: YuriChannelTypingInput,
+  ) => Effect.Effect<void, never>;
 }
 
 export interface YuriPluginManifest {
