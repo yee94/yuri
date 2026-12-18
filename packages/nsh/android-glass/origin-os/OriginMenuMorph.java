@@ -5,7 +5,7 @@ package com.longbridge.nsh;
  * verified translucent glass View (409/411). Never mutates NSH's root Box child list.
  */
 final class OriginMenuMorph {
-    private static final long OPEN_MS = 280L;
+    private static final long OPEN_MS = 250L;
 
     private OriginMenuMorph() {}
 
@@ -19,6 +19,6 @@ final class OriginMenuMorph {
 
     static GlassMenuMorph.Session open(Box popup, boolean dark, float targetRadius, Runnable onSettled) {
         if (!supported()) return null;
-        return GlassMenuMorph.openInPlace(popup, OPEN_MS, 0.36f, 0.26f, 0.82f, onSettled);
+        return GlassMenuMorph.openInPlace(popup, OPEN_MS, 0.62f, 0.54f, 0.68f, false, null, onSettled);
     }
 }

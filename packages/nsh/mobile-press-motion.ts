@@ -26,10 +26,15 @@ const presets = {
   icon: pressPreset(0.86, 0.62, 520, 24, 0.6),
 };
 
-// OriginUI VButton's press scale, driven by the existing native style transition.
-const glassButton = pressPreset(1.07, 1, 500, 25, 0.7);
+// OriginUI VLiquidConfig press scales for Android glass controls:
+// circular toolbar/icon buttons swell noticeably (VFabAndSSizeButtonConfig / VToolbarViewCollapsed),
+// while wider pills swell subtly with an elastic release bounce.
+const glassIconButton = pressPreset(1.16, 1, 340, 17, 0.7);
+const glassPillButton = pressPreset(1.06, 1, 360, 19, 0.7);
 function motionFor(preset: MobilePressPreset) {
-  if (preset !== 'row' && preset !== 'card' && platform.os === 'android' && host.params?.glassMotion === true) return glassButton;
+  if (preset !== 'row' && preset !== 'card' && platform.os === 'android' && host.params?.glassMotion === true) {
+    return preset === 'icon' ? glassIconButton : glassPillButton;
+  }
   return presets[preset];
 }
 

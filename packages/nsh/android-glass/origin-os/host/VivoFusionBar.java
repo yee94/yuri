@@ -60,6 +60,10 @@ public final class VivoFusionBar extends View implements NshComponent {
 
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); bind(); }
     @Override protected void onDetachedFromWindow() { release(); super.onDetachedFromWindow(); }
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (active) VivoMaterial.setSuppressed(this, !isVisible);
+    }
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) { bind(); }
     @Override public void destroy() { disposed = true; release(); }
 
@@ -68,6 +72,7 @@ public final class VivoFusionBar extends View implements NshComponent {
         if (failed || disposed || !isAttachedToWindow() || getWidth() <= 0 || getHeight() <= 0) return;
         if (!isHardwareAccelerated() || !VivoMaterial.apply(this, dark, getHeight() / 2f)) { fallback(); return; }
         active = true;
+        if (!isShown()) VivoMaterial.setSuppressed(this, true);
         try {
             if (!Boolean.TRUE.equals(enable.invoke(this, 1, true, true))) { fallback(); return; }
             progress = 0;

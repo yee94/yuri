@@ -67,9 +67,9 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 | 系统能力 | 客户端使用位置与限制 |
 | --- | --- |
-| `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏和搜索使用 409/411 应用内采样；弹出菜单沿用已验证的 409/411 应用内采样并提高模糊（0.10）与折射（135/54），生效时隐藏兜底实底和细边。保持独立实底回退。 |
-| `setMaterialAlpha`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 保留完整的模糊取样。深色悬浮外壳降低边光，弹出菜单深色采用 0.28 内沿细边光（宽 2、饱和度 0.5），按下时的底栏透镜独立控制内沿光和窄高光。 |
-| `setMaterialCustomized`、`setMaterialGradientAdd` | 顶栏使用无色蒙版，模糊半径 0.05、饱和度 0.4，按通讯录 VToolbar 的纵向透明度参数向下减弱。调用失败保留原渐隐。 |
+| `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏和搜索使用 409/411 应用内采样（模糊 0.024、折射 120/32、迭代 3、G2 连续圆角、`setMaterialFPS(60, true)`、`setMaterialForceUpdateBg(false)`）；弹出菜单沿用已验证的 409/411 应用内采样并提高模糊（0.06）与折射（135/48、迭代 3、60 fps），生效时隐藏兜底实底和细边。保持独立实底回退。 |
+| `setMaterialAlpha`、`setMaterialUpdateSuppressed`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 常规玻璃控件保持 `alpha=1`，在被覆盖页/隐藏标签或完全透明时通过 `setMaterialUpdateSuppressed(true)` 暂停底层更新；顶栏按滚动透明度同步 `setMaterialAlpha` 并在 `<= 0.01` 时抑制模糊。深色悬浮外壳采用 0.14 内沿细边光（宽 2、饱和度 0.64），弹出菜单深色采用 0.28 内沿细边光（宽 2、饱和度 0.5），按下时的底栏透镜独立控制内沿光和窄高光。 |
+| `setMaterialCustomized`、`setMaterialGradientAdd` | 顶栏使用无色蒙版，模糊半径 0.05、饱和度 0.4、迭代 3、60 fps，按通讯录 VTargetTopBarBase 曲线（y={0.62,0.86,0.86,1.0}、alpha={1.0,0.45,0.45,0.0}）向下减弱，并随页面滚动平滑同步 `setMaterialAlpha`。调用失败保留原渐隐。 |
 | `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight`、`setMaterialBackgroundScale` | 已定位，未在触摸路径上启用光照或取样缩放。 |
 | `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索按住时融合，松开、取消或切后台分离。弹出菜单由 `GlassMenuMorph` / `OriginMenuMorph` 在菜单自身视图上以单帧时钟执行锚点弹簧展开（叠加 Android 12+ `RenderEffect` 内容去模糊与覆盖角位按钮隐藏/恢复），不向 NSH 根容器插入额外托管外视图。失败时回到独立玻璃。 |
 | `setLiquidFusionScaleX/Y`、`setLiquidFusionLightParams`、`setLiquidFusionShadowParams`、`setLiquidFusionCornerSmoothTransition`、`setLiquidFusionSuperEllipseTransition` | 发现了形状缩放、光影和连续圆角参数。当前没有适配各 ROM 的可靠数组和默认值证据，保留系统预设。 |
@@ -80,19 +80,19 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）检查原生材质接口。`regular interactive` 表示底栏外壳，`clear interactive` 表示输入底板，`clear` 表示顶栏模糊。共享触摸观察器只接收已分派的手势。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。
 
-`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位。`android-glass/origin-os/VivoMaterial.java` 沿用验证工具 1.3 的 D 组顺序，浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.08、折射强度 100、范围 42 和 `chooseMaterialBlurIteration(4)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何和主题变化时同步，失败不会缓存尺寸。顶栏背景单独使用系统渐变模糊，从底边的零强度逐渐过渡到距顶部 38% 处的完整强度。
+`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位，并在 `Box.onVisibilityAggregated` 与 `Box.setAlpha` 中同步 `AndroidGlass` 可见性与透明度。`android-glass/origin-os/VivoMaterial.java` 浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.024、折射强度 120、范围 32、`chooseMaterialBlurIteration(3)`、G2 连续圆角、`setMaterialFPS(60, true)` 与 `setMaterialForceUpdateBg(false)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何、可见性、透明度和主题变化时同步，被覆盖页面或隐藏标签自动通过 `setMaterialUpdateSuppressed(true)` 停止模糊更新，切回前台立即可见。顶栏背景单独使用系统渐变模糊（`y={0.62,0.86,0.86,1.0}`、`alpha={1.0,0.45,0.45,0.0}`、迭代 3、60 fps），并在顶部 `alpha <= 0.01` 时置零并抑制模糊。
 
 `glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。`NativeActionMenuButton` 统一承接任务/项目视图的会话、项目、Worktree、远程列表、计划任务及设置行的 `...` 菜单：真实 iOS 走原生 `<MenuButton>`（iOS 26 液态玻璃原生展开），支持原生玻璃的 Android 走懒挂载锚定 `<Popover>`（复用 `androidMenuSurface` 与 `GlassMenuMorph`），其余 Android 与无头测试保留原半浮层回退。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
-OriginOS 会话顶栏和搜索框的深色控件静止时各自使用原生玻璃，浅色保留常驻融合。按下至原生分离动画结束期间，控件和连接处共用融合层，前景控件不再单独铺底色。分离后恢复各自的静止样式。切页期间使用主题底色和顶栏渐隐，普通滚动不切换材质。
+OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立原生玻璃（按压时圆形图标按钮以 `1.16×`、胶囊以 `1.06×` 弹性膨胀，与 OriginUI `VLiquidConfig` 对齐，不再在按下时挂载融合层替换独立玻璃）；搜索行仍保留按压融合。弹出菜单以清透弹簧（`0.62×0.54 → 1.0`、`250ms`、无模糊糊脸 `RenderEffect`）展开，容器 `p-1.5` 内嵌同心圆角 `rounded-[18px]` 菜单项，按压呈柔和胶囊底色高亮。切页滑动期间保持顶栏渐变模糊常驻（不再在 340 ms 过渡期内回退实底或延迟弹出），仅 `androidMotionInFlight` 继续在切页与滚动期间暂停装饰性动效。
 
 ### OriginOS 底栏滑块
 
-跨项点按从按下时启动横移，使用 OriginUI 的 0.5 秒、零弹跳临界阻尼参数。底板和透镜共用底栏局部坐标，换页布局时抵消位置变化，连点继承当前位置和速度。短点按至少保持 150 毫秒的按压阶段，取消时回到已选项。页面仍在松手时切换。
+对齐通讯录 `VBottomNavigationView` / `SliderAnimatorEngine`：启用 OriginOS 原生滑块时外层底栏壳体保持稳固（不整体缩放或晃动），同时关闭底栏及其父行的 `clipChildren` / `clipToPadding` 让 `1.32×/1.35×` 液态透镜自然溢出边界（解绑时恢复）。跨项点按采用两阶段零弹跳临界阻尼弹簧——按住阶段 0.5 秒追随、松手阶段 0.3 秒利落落位，并将点击横移速度同步给透镜产生液态拉伸形变。横拖从当前按压偏置跟手起步（无起手跳变），松手立即锁定目标槽位并携拖动手势初速度以 0.3 秒临界阻尼无弹跳落位；点按与横拖全程均监听底板与透镜布局变化，在 JS 异步提交新标签位置时无跳变抵消坐标差，连点继承当前位置和速度。短点按至少保持 150 毫秒的按压阶段，取消时回到已选项，页面仍在松手时切换且横拖全程零 JS 回调。
 
 滑块每次改变折射参数后，按 OriginUI 的顺序设置系统内沿光，再更新色散和透镜折射。内沿光峰值 0.79、宽度 4。深色额外叠加系统高光，峰值 0.45、宽度 2。两者跟随材质进入和消退，位置变化不会重设边光。若系统拒绝主边光，保留至少一半的选中底色。附加高光失败时仍保留主边光。
 
-`glassSlider` 仅在 OriginOS 的独立透镜接口可用且启用动效时发布为真。底板在按钮下，透镜在按钮上。按下时在透镜上绑定一次应用内容材质，60 ms 内进入折射和色散，折射强度和范围为 32、38，透镜折射为 48。按压目标为横向 1.32、纵向 1.35，横拖速度按 500 dp/s 归一化。松手 40 ms 内消退折射，80 ms 后开始恢复选中底色，200 ms 后清除透镜材质。回弹期间仅更新视图属性，失焦、解绑和厂商接口失败时清理。`GlassMotion` 只保留一个待执行的帧回调，静止时休眠。JVM 用例覆盖时序和调用次数，实际材质及帧耗时需在同一台 vivo 手机上对照通讯录验证。
+`glassSlider` 仅在 OriginOS 的独立透镜接口可用且启用动效时发布为真。底板在按钮下，透镜在按钮上。透镜材质在首次按下时绑定一次（启用 G2 圆角与 60 fps），60 ms 内进入折射和色散（折射 32/38，透镜折射 48）；按压目标横向 1.32、纵向 1.35，同时支持横拖速度形变（650 dp/s）与点击速度形变（3000 dp/s）。松手 40 ms 内消退折射，80 ms 后开始恢复选中底色，280 ms 归零全部光学参数并通过 `setMaterialAlpha(0)` + `setMaterialUpdateSuppressed(true)` 保留预绑定材质休眠（避免每次点击反复 `setMaterial`/`clearMaterial` 触发 GPU 预热抖动），缩放回弹落定后立即停止帧回调；解绑、尺寸/主题变更或厂商接口失败时完整调用 `clearMaterial()`。`GlassMotion` 只保留一个待执行的帧回调，静止时休眠。JVM 用例覆盖时序和调用次数，实际材质及帧耗时需在同一台 vivo 手机上对照通讯录验证。
 
 ## 布局
 

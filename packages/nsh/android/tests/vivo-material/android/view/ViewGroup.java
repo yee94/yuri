@@ -5,6 +5,12 @@ import java.util.List;
 
 public class ViewGroup extends View {
     public final List<View> children = new ArrayList<>();
+    public boolean clipChildren = true, clipToPadding = true;
+
+    public boolean getClipChildren() { return clipChildren; }
+    public void setClipChildren(boolean clip) { clipChildren = clip; }
+    public boolean getClipToPadding() { return clipToPadding; }
+    public void setClipToPadding(boolean clip) { clipToPadding = clip; }
 
     public int getChildCount() { return children.size(); }
     public View getChildAt(int index) { return children.get(index); }

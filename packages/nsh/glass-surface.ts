@@ -4,15 +4,15 @@ export const androidGlass = signal(platform.os === 'android' && host?.params?.an
 const scrolling = signal(false);
 const navigating = signal(false);
 
-// The ROM can accept a blur request before a sliding page has a usable backdrop.
-export const androidHeaderBlur = () => androidGlass() && host.params?.headerBlur === true && !navigating();
+// OriginOS/HyperOS header blur stays bound across StackBox slides; hidden screens suppress updates natively.
+export const androidHeaderBlur = () => androidGlass() && host.params?.headerBlur === true;
 
 // Keep the fusion layer mounted underneath so that it can sample during entry.
 export function androidFusionFill(joining = false): ViewStyle {
   // Individual fills would stop at each button edge and leave the native bridges untinted.
   if (joining) return { backgroundColor: 'transparent' };
   const card = token('card');
-  return { backgroundColor: navigating() ? card : `color-mix(in srgb, ${card} 60%, transparent)` };
+  return { backgroundColor: `color-mix(in srgb, ${card} 60%, transparent)` };
 }
 
 export const androidMotionInFlight = () => platform.os === 'android' && (scrolling() || navigating());

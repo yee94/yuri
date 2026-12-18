@@ -405,7 +405,7 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
         align={align()}
         offset={props.coverOffset ?? -36}
         margin={16}
-        popupClass="min-w-48 max-w-64 rounded-[24px] py-1.5"
+        popupClass="min-w-52 max-w-64 rounded-[24px] p-1.5"
         popupStyle={androidMenuSurface(origin(), open())}
         popupStartingClass={nativeMorph() ? undefined : androidGlassMotion() ? 'opacity-0 scale-75' : undefined}
         popupEndingClass={androidGlassMotion() ? 'opacity-0 scale-90' : undefined}
@@ -435,19 +435,19 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
           </Button>
         }
       >
-        <Scroll role="menu" style={{ height: Math.max(0, Math.min(Math.max(120, windowSize().height * .52), props.items.length * 48 + Math.max(0, groups().length - 1))) }}>
+        <Scroll role="menu" contentStyle={{ gap: 2 }} style={{ height: Math.max(0, Math.min(Math.max(120, windowSize().height * .52), props.items.length * 50 + Math.max(0, groups().length - 1) * 9)) }}>
           <Each of={groups()} key={g => g[0]?.id ?? ''}>
             {(group, groupIdx) => (
-              <View>
+              <View style={{ gap: 2 }}>
                 <If when={groupIdx() > 0}>
                   <View
                     accessible={false}
                     class="bg-foreground"
-                    style={{ height: 1, opacity: 0.14, pointerEvents: 'none' }}
+                    style={{ height: 0.5, marginVertical: 4, marginHorizontal: 12, opacity: 0.14, pointerEvents: 'none' }}
                   />
                 </If>
                 <Each of={group()} key={i => i.id}>
-                  {(item, idx) => {
+                  {item => {
                     const destructive = () => item().role === 'destructive';
                     const tone = () => token(destructive() ? 'destructive' : 'foreground');
                     return (
@@ -455,9 +455,9 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
                         testID={props.testID ? `${props.testID}-item-${item().id}` : undefined}
                         role="menuitem"
                         disabled={props.disabled || item().disabled === true}
-                        class={`min-h-12 flex-row items-center gap-3 px-4 disabled:opacity-45${idx() === 0 ? '' : ' border-t border-foreground/10'}`}
-                        style={mobilePressTransition('row')}
-                        activeStyle={mobilePressActiveStyle('row')}
+                        class="min-h-12 flex-row items-center gap-3 rounded-[18px] px-3.5 disabled:opacity-45"
+                        style={{ transitionProperty: 'transform, background-color', transitionTimingFunction: 'spring(460, 26)' }}
+                        activeStyle={{ backgroundColor: `color-mix(in srgb, ${token('foreground')} 11%, transparent)`, transform: [{ scale: 0.985 }] }}
                         onPress={() => {
                           if (props.disabled || item().disabled) return;
                           try { Haptics.impact('light'); } catch { /* Haptics unavailable in non-mobile/test env. */ }
@@ -467,11 +467,11 @@ export function NativeActionMenuButton(props: NativeActionMenuButtonProps) {
                         }}
                       >
                         <If when={!!item().icon}>
-                          <Icon name={item().icon!} size={18} color={tone()} />
+                          <Icon name={item().icon!} size={19} color={tone()} />
                         </If>
                         <Text
-                          class={destructive() ? 'flex-1 text-sm text-destructive' : 'flex-1 text-sm text-foreground'}
-                          style={{ numberOfLines: 1 }}
+                          class={destructive() ? 'flex-1 text-destructive' : 'flex-1 text-foreground'}
+                          style={{ numberOfLines: 1, fontSize: 15, lineHeight: 20 }}
                         >
                           {item().label}
                         </Text>

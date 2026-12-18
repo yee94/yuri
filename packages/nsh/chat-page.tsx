@@ -34,7 +34,6 @@ import { NativeComposerSelection } from './chat-composer-selection';
 import { createChatDispatchController, type ChatDispatchController } from './chat-dispatch-controller';
 import { NativeGoalChip, NativeGoalObjectiveCounter, NativeGoalRow } from './chat-goal';
 import { chatPressFeedback, chatStreamFeedback } from './chat-haptics';
-import { createGlassFusion } from './android-glass/fusion';
 import { androidGlass } from './glass-surface';
 import { chatHeaderContextColor, ChatHeaderActions, ChatHeaderTitle, NativeChatHeader, type ChatHeaderOption } from './chat-header';
 import { chatHeaderTitleWidth } from './chat-header-layout';
@@ -664,8 +663,7 @@ export function Chat(props: ChatPageProps) {
   }) : undefined;
   const contextRatio = () => chatHeaderContextRatio(headerDisplay.metadata());
   const openSessionInfo = () => { if (headerCurrent() && !overlays.voiceOverlayVisible()) { overlays.closeTransientPanels(); overlays.sessionInfo.set('open'); } };
-  const headerFusion = createGlassFusion();
-  const renderHeader = () => <NativeChatHeader target={props.target} fusion={headerFusion} title={<ChatHeaderTitle fusionFill={headerFusion.fill()} title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
+  const renderHeader = () => <NativeChatHeader target={props.target} title={<ChatHeaderTitle title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={androidSession ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} onBack={goBack} onOptions={headerOptions} />;
   const renderTurnHeader = (row: () => NativeBodyRow) => <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />;
   const renderVoiceTouch = (testID: string) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} /></If>;
   const hidesPostFlightChrome = () => dispatch.sendFlight.hidesPostFlightChrome?.() ?? !!dispatch.sendFlight.pending();

@@ -13,6 +13,8 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
             void clear(View v) { VivoMaterial.clear(v); }
             boolean suppressesMenuFill(boolean menu, boolean dark) { return menu && dark; }
             boolean suppressesMenuBorder(boolean menu) { return menu; }
+            @Override void setSuppressed(View v, boolean suppressed) { VivoMaterial.setSuppressed(v, suppressed); }
+            @Override void setHeaderAlpha(View v, float alpha) { VivoMaterial.setHeaderAlpha(v, alpha); }
         },
         HYPER_OS(2, true) {
             boolean apply(View v, boolean dark, float r, boolean header, boolean menu) {
@@ -33,6 +35,8 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         abstract void clear(View view);
         abstract boolean suppressesMenuFill(boolean menu, boolean dark);
         abstract boolean suppressesMenuBorder(boolean menu);
+        void setSuppressed(View view, boolean suppressed) {}
+        void setHeaderAlpha(View view, float alpha) {}
     }
 
     public static Provider provider(View view) {
@@ -84,6 +88,10 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
     private boolean morphAttempted;
     private int width, height;
     private float radius;
+    private boolean visible = true;
+    private boolean suppressed;
+    private float viewAlpha = 1f;
+    private float headerAlpha = -1f;
     boolean active;
 
     boolean hasHeaderBlur() { return active && motionFlags == 8; }
@@ -129,12 +137,55 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         if (menu && !morphAttempted && view.isAttachedToWindow()) sync(view);
     }
 
+    void onVisibility(View view, boolean isVisible) {
+        visible = isVisible;
+        if (!isVisible && motion != null) motion.reset();
+        if (active) syncSuppression(view);
+    }
+
+    void onAlpha(View view, float alpha) {
+        float next = clamp01(alpha);
+        if (Math.abs(next - viewAlpha) < 0.002f && (next > 0.01f) == (viewAlpha > 0.01f)) return;
+        viewAlpha = next;
+        if (active) syncSuppression(view);
+    }
+
+    private static float clamp01(float alpha) {
+        return Float.isNaN(alpha) ? 1f : Math.max(0f, Math.min(1f, alpha));
+    }
+
+    private void syncSuppression(View view) {
+        if (hasHeaderBlur()) {
+            if (!visible) {
+                if (!suppressed) {
+                    suppressed = true;
+                    provider.setSuppressed(view, true);
+                }
+            } else {
+                boolean nextSuppressed = viewAlpha <= 0.01f;
+                if (headerAlpha != viewAlpha || suppressed != nextSuppressed) {
+                    headerAlpha = viewAlpha;
+                    suppressed = nextSuppressed;
+                    provider.setHeaderAlpha(view, viewAlpha);
+                }
+            }
+            return;
+        }
+        boolean next = !visible || (viewAlpha <= 0.001f && morph == null);
+        if (next != suppressed) {
+            suppressed = next;
+            provider.setSuppressed(view, next);
+        }
+    }
+
     private void reset(View view, boolean closing) {
         if (motion != null) { motion.detach(); motion = null; }
         GlassMenuMorph.Session session = morph;
         morph = null;
         morphAttempted = false;
         width = height = 0;
+        suppressed = false;
+        headerAlpha = -1f;
         if (active) {
             active = false;
             provider.clear(view);
@@ -155,6 +206,8 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
         float r = Math.min(decor.radii[0], Math.min(w, h) / 2f);
         boolean header = motionFlags == 8;
         if (provider(view) != provider || (!header && provider.clipOutline && !(r > 0))) { reset(view, false); return; }
+        visible = view.isShown();
+        viewAlpha = clamp01(view.getAlpha());
         boolean needMaterial = width != w || height != h || radius != r;
         if (needMaterial) {
             if (motion != null) { motion.detach(); motion = null; }
@@ -163,6 +216,8 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
             width = applied ? w : 0;
             height = applied ? h : 0;
             radius = r;
+            headerAlpha = applied && header ? viewAlpha : -1f;
+            suppressed = applied && header && viewAlpha <= 0.01f;
             if (active != applied) {
                 active = applied;
                 view.invalidate();
@@ -172,6 +227,7 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
             morphAttempted = true;
             morph = GlassMenuMorph.open(provider, box, dark, r, background, null);
         }
+        if (active) syncSuppression(view);
     }
 
     @Override public void onViewAttachedToWindow(View v) { sync(v); }

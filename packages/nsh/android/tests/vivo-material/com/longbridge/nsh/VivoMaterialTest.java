@@ -61,16 +61,17 @@ public final class VivoMaterialTest {
         View light = view(200, 100);
         check(VivoMaterial.apply(light, false, 20f), "light apply succeeds");
         check(light.calls.equals(java.util.List.of("material:409,1", "region:200.0x100.0,r=20.0",
-                "blur:0.08", "glass:100.0,42.0", "iteration:4")), "blur content before rim refraction");
+                "blur:0.024", "glass:120.0,32.0", "iteration:3", "g2:true", "fps:60,true", "forceBg:false")),
+                "apply OriginOS fast-path G2/60fps/iter3 glass: " + light.calls);
 
         View dark = view(200, 100);
         check(VivoMaterial.apply(dark, true, 20f), "dark apply succeeds");
         check(dark.calls.get(0).equals("material:411,1"), "dark style 411");
         check(light.alpha == 1 && light.edge == 1 && light.highlight == 1, "light preset unchanged");
-        check(dark.alpha == 1 && dark.edge == .12f && dark.highlight == 0, "dim edges without blending unfiltered content back into dark glass");
+        check(dark.alpha == 1 && dark.edge == .14f && dark.highlight == 0 && dark.rimWidth == 2, "dim edges without blending unfiltered content back into dark glass");
         View partial = view(200, 100);
         partial.alphaThrows = true;
-        check(VivoMaterial.apply(partial, true, 20f) && partial.edge == .12f && !partial.calls.contains("clear"), "optional alpha failure preserves glass and edge control");
+        check(VivoMaterial.apply(partial, true, 20f) && partial.edge == .14f && !partial.calls.contains("clear"), "optional alpha failure preserves glass and edge control");
 
         View big = view(200, 100);
         VivoMaterial.apply(big, false, 9999f);
@@ -151,17 +152,23 @@ public final class VivoMaterialTest {
         check(!decor.androidGlass.active && bar.calls.isEmpty(), "wait for attachment");
         bar.attached = true;
         bar.attach.onViewAttachedToWindow(bar);
-        check(decor.androidGlass.active && bar.calls.size() == 5, "activate on attach");
+        int bindCalls = bar.calls.size();
+        check(decor.androidGlass.active && bindCalls == 8, "activate on attach: " + bar.calls);
         for (int i = 0; i < 500; i++) {
             AndroidGlass.update(bar, decor, true, -1, 0);
             bar.layout.onLayoutChange(bar, 0, i, 320, i + 48, 0, i - 1, 320, i + 47);
         }
-        check(bar.calls.size() == 5, "scrolling and unchanged styles do not reapply");
+        check(bar.calls.size() == bindCalls, "scrolling and unchanged styles do not reapply");
+        decor.androidGlass.onVisibility(bar, false);
+        check(bar.materialSuppressed, "covered/hidden glass suppresses blur updates");
+        decor.androidGlass.onVisibility(bar, true);
+        check(!bar.materialSuppressed, "visible glass resumes blur updates immediately");
         AndroidGlass.update(bar, decor, true, 0xff000000, 0);
-        check(bar.calls.get(5).equals("material:411,1"), "dark app theme");
+        check(bar.calls.contains("material:411,1"), "dark app theme");
+        int beforeResize = bar.calls.size();
         bar.height = 36;
         bar.layout.onLayoutChange(bar, 0, 0, 320, 36, 0, 0, 320, 48);
-        check(bar.calls.get(11).endsWith("36.0,r=18.0"), "resize refreshes bounds");
+        check(bar.calls.subList(beforeResize, bar.calls.size()).stream().anyMatch(c -> c.endsWith("36.0,r=18.0")), "resize refreshes bounds");
         bar.regionThrows = true;
         decor.radii[0] = 12;
         AndroidGlass.update(bar, decor, true, 0xff000000, 0);
@@ -185,7 +192,16 @@ public final class VivoMaterialTest {
         AndroidGlass.update(header, toolbar, true, 0, 10);
         for (int i = 0; i < 500; i++) AndroidGlass.update(header, toolbar, true, 0, 10);
         check(toolbar.androidGlass.hasHeaderBlur() && header.calls.equals(java.util.List.of("material:0,1",
-                "region:1080.0x288.0,r=0.0", "toolbar:0.05,0.4", "gradient:1.0,0.0")), "toolbar is content-only, untinted and bound once");
+                "region:1080.0x288.0,r=0.0", "toolbar:0.05,0.4", "gradient:1.0,0.0",
+                "iteration:3", "fps:60,true", "suppressed:false")), "toolbar is content-only, untinted, 60fps/iter3 and bound once: " + header.calls);
+        toolbar.androidGlass.onAlpha(header, 0f);
+        check(header.alpha == 0f && header.materialSuppressed, "header at scrollY=0 zeros material alpha and suppresses blur");
+        toolbar.androidGlass.onAlpha(header, 0.6f);
+        check(header.alpha == 0.6f && !header.materialSuppressed, "scrolling header fades material alpha and resumes immediately");
+        toolbar.androidGlass.onVisibility(header, false);
+        check(header.materialSuppressed, "covered screen header suppresses blur");
+        toolbar.androidGlass.onVisibility(header, true);
+        check(header.alpha == 0.6f && !header.materialSuppressed, "uncovered screen header restores immediately");
         header.rejectGradient = true;
         header.width++;
         AndroidGlass.update(header, toolbar, true, 0, 10);
@@ -203,11 +219,12 @@ public final class VivoMaterialTest {
         OriginMenuMorph.resetForTesting();
         check(OriginMenuMorph.supported(), "OriginOS menu morph supported when material is supported");
 
-        // Verified 409/411 menu glass with richer blur (0.10), deeper refraction (135/54), and dark rim (0.28).
+        // Verified 409/411 menu glass with richer blur (0.06), deeper refraction (135/48), iter 3, and dark rim (0.28).
         View menuLight = view(360, 240);
         check(VivoMaterial.applyMenu(menuLight, false, 48f), "light menu apply succeeds");
-        check(menuLight.calls.contains("material:409,1") && menuLight.calls.contains("blur:0.1")
-                && menuLight.calls.contains("glass:135.0,54.0"), "light menu uses 409 with deeper blur and refraction");
+        check(menuLight.calls.contains("material:409,1") && menuLight.calls.contains("blur:0.06")
+                && menuLight.calls.contains("glass:135.0,48.0") && menuLight.calls.contains("fps:60,true"),
+                "light menu uses 409 with deeper blur, refraction, and 60fps");
         check(menuLight.rimWrites == 0 && menuLight.alpha == 1f, "light menu keeps full alpha");
 
         View menuDark = view(360, 240);
@@ -304,7 +321,7 @@ public final class VivoMaterialTest {
         }
         for (int t = 121; t <= 220; t += interval) frames.step(t);
         float mid = plate.left + plate.tx;
-        check(mid > 124 && mid < 330 && plate.tx == lens.tx && lens.lens > 0, "short tap travels through intermediate slots with refraction");
+        check(mid > 124 && mid < 356 && plate.tx == lens.tx && lens.lens > 0, "short tap travels through intermediate slots with refraction");
         motion.touch(new MotionEvent(0, 66, 1, 221));
         frames.step(222);
         check(Math.abs(plate.left + plate.tx - mid) < 32, "retarget in flight without snapping to previous destination");
@@ -316,7 +333,7 @@ public final class VivoMaterialTest {
         motion.touch(new MotionEvent(0, 66, 1, 1700));
         motion.touch(new MotionEvent(1, 66, 1, 1701));
         for (int t = 1700 + interval; t <= 1830; t += interval) frames.step(t);
-        check(plate.tx < -120 && plate.tx > -320 && lens.tx == plate.tx && lens.lens == 48, "tap shorter than a frame still travels with optics");
+        check(plate.tx < -120 && plate.tx > -356 && lens.tx == plate.tx && lens.lens == 48, "tap shorter than a frame still travels with optics");
         for (int t = 1831; t < 3100; t += interval) frames.step(t);
         check(plate.tx == 0 && lens.tx == 0 && frames.pending == null, "uncommitted tap returns to selected tab");
         bar.attach.onViewDetachedFromWindow(bar);
@@ -324,6 +341,8 @@ public final class VivoMaterialTest {
 
     private static void checkSlider(int interval) {
         Box bar = new Box(), plate = bar.first = new Box(), lens = bar.last = new Box();
+        Box row = new Box();
+        bar.parent = row;
         bar.width = 480; bar.height = 96; bar.attached = true;
         for (Box child : new Box[]{plate, lens}) {
             child.parent = bar; child.pointerEvents = 1; child.attached = true;
@@ -333,12 +352,13 @@ public final class VivoMaterialTest {
         AndroidGlass.update(bar, decor, true, -1, 6);
         GlassMotion motion = bar.glassMotion;
         Choreographer frames = Choreographer.getInstance();
+        check(!bar.clipChildren && !bar.clipToPadding && !row.clipChildren && !row.clipToPadding, "tab bar and parent row disable clipping for expanding lens");
         check(lens.calls.isEmpty(), "idle tabs allocate no active lens");
         motion.touch(new MotionEvent(0, 66, 1, 100));
         frames.step(130);
         check(lens.lens == 24 && plate.opacity == .5f && lens.sx > 1 && lens.sy > lens.sx, "independent lens enters above the fading block");
         for (int t = 130 + interval; t < 900; t += interval) frames.step(t);
-        check(Math.abs(lens.sx - 1.32f) < .0001 && Math.abs(lens.sy - 1.35f) < .0001 && plate.opacity == 0 && bar.sx == 1.03f, "slider and shell have independent scales");
+        check(Math.abs(lens.sx - 1.32f) < .0001 && Math.abs(lens.sy - 1.35f) < .0001 && plate.opacity == 0 && bar.sx == 1f, "OriginOS lens scales independently while outer dock stays steady");
         check(lens.lens == 48 && lens.dispersion == 1 && lens.calls.contains("glass:32.0,38.0") && frames.pending == null, "held optics settle and sleep");
         check(lens.edge == .79f && lens.rimWidth == 4 && lens.highlightWidth == 0, "light lens keeps the OriginUI rim after refraction changes");
         int writes = lens.rimWrites;
@@ -361,18 +381,22 @@ public final class VivoMaterialTest {
         frames.step(1590);
         check(plate.opacity == .5f, "80 ms delay and 200 ms restoration");
         frames.step(1690);
-        check(plate.opacity == 1 && lens.calls.get(lens.calls.size()-1).equals("clear"), "retire optics as soon as block is opaque");
+        check(plate.opacity == 1 && lens.alpha == 0f && lens.materialSuppressed && lens.edge == 0f && lens.lens == 0f && lens.dispersion == 0f,
+                "retire optics by zeroing lighting/refraction and suppressing pre-bound lens as soon as block is opaque");
         for (int t = 1690 + interval; t < 2600; t += interval) frames.step(t);
         check(plate.sx == 1 && plate.sy == 1 && lens.tx == 0 && frames.pending == null, "release clamps and sleeps");
+        long materialBinds = lens.calls.stream().filter(c -> c.equals("material:0,1")).count();
         motion.touch(new MotionEvent(0, 298, 1, 2700));
         frames.step(2790);
+        check(lens.calls.stream().filter(c -> c.equals("material:0,1")).count() == materialBinds && !lens.materialSuppressed && lens.alpha == 1f,
+                "subsequent press reuses pre-bound slider material without rebinding");
         motion.reset();
-        check(plate.opacity == 1 && lens.sx == 1 && frames.pending == null, "focus loss restores both layers");
+        check(plate.opacity == 1 && lens.sx == 1 && lens.materialSuppressed && frames.pending == null, "focus loss restores both layers and suppresses lens");
         AndroidGlass.update(bar, decor, true, 0xff000000, 6);
         motion = bar.glassMotion;
         motion.touch(new MotionEvent(0, 298, 1, 2800));
         frames.step(2890);
-        check(lens.edge == .79f && lens.highlight > 0 && lens.highlightWidth < lens.rimWidth && bar.edge == .12f, "narrow dark highlight only on the lens");
+        check(lens.edge == .79f && lens.highlight > 0 && lens.highlightWidth < lens.rimWidth && bar.edge == .14f, "narrow dark highlight only on the lens");
         motion.reset();
         lens.rejectRim = true;
         motion.touch(new MotionEvent(0, 298, 1, 2900));
@@ -387,6 +411,7 @@ public final class VivoMaterialTest {
         check(plate.opacity == 1 && plate.tx == -232 && decor.androidGlass.active && lens.calls.get(lens.calls.size()-1).equals("clear"), "partial lens failure preserves shell and drag");
         check(android.view.VelocityTracker.active == 0, "failure and focus loss recycle trackers");
         bar.attach.onViewDetachedFromWindow(bar);
+        check(bar.clipChildren && bar.clipToPadding && row.clipChildren && row.clipToPadding, "detach restores clip settings");
     }
 
     private static void checkMotion(int interval) {
@@ -405,12 +430,12 @@ public final class VivoMaterialTest {
         for (int i = 0; i < 500; i++) motion.touch(new MotionEvent(2, 12 + i, 1, 101));
         check(bar.sx == 1 && bar.tx == 0, "input updates targets without rendering");
         for (int t = 100 + interval; t < 1000; t += interval) frames.step(t);
-        check(bar.sx == 1.03f && bar.sy == bar.sx && bar.tx == 8, "settle at 4 dp and 1.03");
+        check(bar.sx == 1f && bar.sy == 1f && bar.tx == 0, "OriginOS tab dock stays steady without outer wobble");
         check(plate.tx == 348, "selection follows drag to last slot before release");
         check(frames.pending == null && bar.calls.size() == binds, "held state sleeps without reapplying glass");
         motion.touch(new MotionEvent(2, -300, 1, 1000));
         frames.step(1020);
-        check(bar.tx < 8 && bar.tx > 0, "reverse without jumping");
+        check(plate.tx == 0, "drag back to first slot follows finger");
         motion.touch(new MotionEvent(1, 0, 1, 1021));
         for (int t = 1021 + interval; t < 1900; t += interval) frames.step(t);
         check(frames.pending == null && bar.tx == 0 && bar.sx == 1 && bar.calls.size() == binds, "release settles without material work");
@@ -431,9 +456,28 @@ public final class VivoMaterialTest {
         check(plate.tx > 0 && plate.tx <= 12, "release uses the new slot without adding the drag twice");
         for (int t = 3021 + interval * 2; t < 4000; t += interval) frames.step(t);
         check(plate.tx == 0 && frames.pending == null, "new selection settles at layout position");
-        motion.touch(new MotionEvent(0, 298, 1, 4000));
-        motion.touch(new MotionEvent(2, 66, 1, 4010));
-        frames.step(4020);
+        // Off-center grab starts smoothly without jumping, and delayed layout commit after drag release never pulls backward.
+        plate.left = 8;
+        motion.touch(new MotionEvent(0, 100, 1, 4100));
+        motion.touch(new MotionEvent(2, 118, 1, 4110));
+        frames.step(4120);
+        check(Math.abs(plate.tx - 18f) < .01f, "off-center grab tracks finger delta without teleporting");
+        motion.touch(new MotionEvent(2, 260, 1, 4130));
+        frames.step(4140);
+        motion.touch(new MotionEvent(1, 260, 1, 4150));
+        // Frame before JS commits layout: selection must glide forward toward slot 2 (240), not yank back to slot 0 (8).
+        float atRelease = plate.left + plate.tx;
+        frames.step(4150 + interval);
+        float beforeCommit = plate.left + plate.tx;
+        check(beforeCommit >= atRelease && beforeCommit <= 240.5f, "drag release glides forward before async layout commit");
+        plate.left = 240;
+        plate.layout.onLayoutChange(plate, 240, 8, 356, 88, 8, 8, 124, 88);
+        check(Math.abs(plate.left + plate.tx - beforeCommit) < .01f, "async drag layout commit preserves screen position");
+        for (int t = 4150 + interval * 2; t < 5000; t += interval) frames.step(t);
+        check(plate.tx == 0 && plate.layout == null && frames.pending == null, "delayed drag commit settles cleanly and detaches listener");
+        motion.touch(new MotionEvent(0, 298, 1, 5100));
+        motion.touch(new MotionEvent(2, 66, 1, 5110));
+        frames.step(5120);
         check(plate.tx == -232, "drag back to first slot");
         motion.reset();
         check(plate.tx == 0 && frames.pending == null, "focus loss clears displacement");

@@ -10,4 +10,6 @@ interface GlassSlider {
     void release(long time);
     boolean frame(long now, float x);
     void reset();
+    default void setClickVelocity(float pxPerSec) {}
+    default void detach() { reset(); }
 }

@@ -57,6 +57,7 @@ public class View {
     public float tx, sx = 1, sy = 1;
     public float opacity = 1, lens, dispersion;
     public boolean rejectLens;
+    public float getAlpha() { return opacity; }
     public void setAlpha(float value) { opacity = value; }
     public void setGlassEffectLensRefraction(float value) {
         if (rejectLens) throw new UnsupportedOperationException();
@@ -94,14 +95,32 @@ public class View {
     }
     public void setMaterialGradientAdd(android.os.Bundle gradient) {
         if (rejectGradient) throw new UnsupportedOperationException();
-        if (gradient.getFloat("gradientAddY0") > .5f || gradient.getFloat("gradientAddY1") != gradient.getFloat("gradientAddY2")
-                || gradient.getFloat("gradientAddAlphaY1") != gradient.getFloat("gradientAddAlphaY2")
-                || gradient.getFloat("gradientAddAlphaY2") > .3f) throw new AssertionError("abrupt toolbar fade");
-        calls.add("gradient:" + gradient.getFloat("gradientAddAlphaY0") + "," + gradient.getFloat("gradientAddAlphaY3"));
+        float y0 = gradient.getFloat("gradientAddY0"), y1 = gradient.getFloat("gradientAddY1"),
+                y2 = gradient.getFloat("gradientAddY2"), y3 = gradient.getFloat("gradientAddY3");
+        float a0 = gradient.getFloat("gradientAddAlphaY0"), a1 = gradient.getFloat("gradientAddAlphaY1"),
+                a2 = gradient.getFloat("gradientAddAlphaY2"), a3 = gradient.getFloat("gradientAddAlphaY3");
+        if (y0 <= 0f || y1 < y0 || y1 != y2 || y3 != 1f || a1 != a2 || a0 < a1 || a2 < a3 || a3 != 0f)
+            throw new AssertionError("invalid toolbar gradient stops");
+        calls.add("gradient:" + a0 + "," + a3);
     }
     public float alpha = 1, edge = 1, highlight = 1;
     public int rimWrites, rimWidth, highlightWidth;
     public boolean rejectRim;
+    public int materialFps;
+    public boolean materialFpsForced, forceUpdateBg = true, materialSuppressed;
+    public void setMaterialFPS(int fps, boolean force) {
+        materialFps = fps;
+        materialFpsForced = force;
+        calls.add("fps:" + fps + "," + force);
+    }
+    public void setMaterialForceUpdateBg(boolean force) {
+        forceUpdateBg = force;
+        calls.add("forceBg:" + force);
+    }
+    public void setMaterialUpdateSuppressed(boolean suppressed) {
+        materialSuppressed = suppressed;
+        calls.add("suppressed:" + suppressed);
+    }
     public void setMaterialAlpha(float value) {
         if (alphaThrows) throw new IllegalStateException("alpha");
         alpha = value;

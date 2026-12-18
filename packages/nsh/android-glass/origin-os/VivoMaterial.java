@@ -23,6 +23,7 @@ final class VivoMaterial {
     private static Method setMaterialRegion;
     private static Method blurRadius, refraction, iteration, clearMaterial;
     private static Method materialAlpha, innerLight, highLight;
+    private static Method materialFps, forceUpdateBg, g2Style, updateSuppressed;
     static Method customize;
 
     private VivoMaterial() {}
@@ -40,14 +41,17 @@ final class VivoMaterial {
         try {
             if (Boolean.TRUE.equals(setMaterial.invoke(v, dark ? STYLE_DARK : STYLE_LIGHT, CONTENT_TYPE))
                     && !Boolean.FALSE.equals(setMaterialRegion.invoke(v, new RectF(0f, 0f, width, height), radius))) {
-                // Keep the probe's binding order, but soften text before refracting the rim.
-                blurRadius.invoke(v, .08f);
-                refraction.invoke(v, 100f, 42f);
-                iteration.invoke(v, 4);
+                // Keep the probe's binding order and align GPU cadence/passes with OriginUI native chrome.
+                blurRadius.invoke(v, .024f);
+                refraction.invoke(v, 120f, 32f);
+                iteration.invoke(v, 3);
+                applyOptional(g2Style, v, true);
+                applyOptional(materialFps, v, 60, true);
+                applyOptional(forceUpdateBg, v, false);
                 // CONTENT routes this to setBlurAlpha. Fading it blends the original text with its refracted copy.
                 applyOptional(materialAlpha, v, 1f);
                 if (dark) {
-                    applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.12f, 0f, 1f, 1f, 1, 1f);
+                    applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.14f, 0f, 1f, 1f, 2, 0.64f);
                     applyOptional(highLight, v, 0f, 0f, 1f, 1);
                 }
                 return true;
@@ -73,9 +77,12 @@ final class VivoMaterial {
         try {
             if (Boolean.TRUE.equals(setMaterial.invoke(v, dark ? STYLE_DARK : STYLE_LIGHT, CONTENT_TYPE))
                     && !Boolean.FALSE.equals(setMaterialRegion.invoke(v, new RectF(0f, 0f, width, height), radius))) {
-                blurRadius.invoke(v, .10f);
-                refraction.invoke(v, 135f, 54f);
-                iteration.invoke(v, 4);
+                blurRadius.invoke(v, .06f);
+                refraction.invoke(v, 135f, 48f);
+                iteration.invoke(v, 3);
+                applyOptional(g2Style, v, true);
+                applyOptional(materialFps, v, 60, true);
+                applyOptional(forceUpdateBg, v, false);
                 applyOptional(materialAlpha, v, 1f);
                 if (dark) {
                     applyOptional(innerLight, v, android.graphics.Color.WHITE, 0.28f, 0f, 1f, 1f, 2, 0.5f);
@@ -99,11 +106,40 @@ final class VivoMaterial {
             if (Boolean.TRUE.equals(setMaterial.invoke(view, 0, CONTENT_TYPE))
                     && !Boolean.FALSE.equals(setMaterialRegion.invoke(view, new RectF(0, 0, w, h), Math.min(w, h) * .5f))) {
                 customize.invoke(view, 0f, 0f, 0, 0f, 1, 0, 0f, 1, 0, 0f, 0, 1f, 0);
+                applyOptional(g2Style, view, true);
+                applyOptional(materialFps, view, 60, true);
+                applyOptional(materialAlpha, view, 1f);
+                applyOptional(updateSuppressed, view, false);
                 return true;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError ignored) { /* retain the selection block */ }
         clear(view);
         return false;
+    }
+
+    static void configureHeader(View view, float alpha) {
+        if (view == null || !resolve()) return;
+        applyOptional(iteration, view, 3);
+        applyOptional(materialFps, view, 60, true);
+        setHeaderAlpha(view, alpha);
+    }
+
+    static void setHeaderAlpha(View view, float alpha) {
+        if (view == null || !resolve()) return;
+        float clamped = Math.max(0f, Math.min(1f, alpha));
+        applyOptional(materialAlpha, view, clamped);
+        applyOptional(updateSuppressed, view, clamped <= 0.01f);
+    }
+
+    static void setSliderActive(View view, boolean active) {
+        if (view == null || !resolve()) return;
+        applyOptional(materialAlpha, view, active ? 1f : 0f);
+        applyOptional(updateSuppressed, view, !active);
+    }
+
+    static void setSuppressed(View view, boolean suppressed) {
+        if (view == null || !resolve()) return;
+        applyOptional(updateSuppressed, view, suppressed);
     }
 
     static Method optional(String name, Class<?>... types) {
@@ -167,6 +203,10 @@ final class VivoMaterial {
                 innerLight = optional("setGlassEffectInnerStrokeLight", int.class, float.class, float.class,
                         float.class, float.class, int.class, float.class);
                 highLight = optional("setGlassEffectHighInnerStrokeLight", float.class, float.class, float.class, int.class);
+                materialFps = optional("setMaterialFPS", int.class, boolean.class);
+                forceUpdateBg = optional("setMaterialForceUpdateBg", boolean.class);
+                g2Style = optional("enableMaterialG2Style", boolean.class);
+                updateSuppressed = optional("setMaterialUpdateSuppressed", boolean.class);
                 setMaterial = material;
                 setMaterialRegion = region;
                 return true;

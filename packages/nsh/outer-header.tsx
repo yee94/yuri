@@ -66,10 +66,11 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; cov
   effect(() => { if (!props.menu.active) open.set(false); });
   const moveFocus = (index: number, dir = 1) => { const opts = props.menu.options; for (let step = 0; step < opts.length; step++) { const c = (index + dir * step + opts.length) % opts.length; if (!opts[c]?.disabled) { optionRefs.get(c)?.focus(); return; } } };
   const rowHeight = () => (glassMenu() ? 48 : 44) * nativeControlScale;
-  const rowGap = () => (glassMenu() ? 0 : headerMenuGap);
+  const rowGap = () => (glassMenu() ? 2 : headerMenuGap);
   const fadeCoveredTrigger = () => props.coverTrigger === true && glassMenu() && !nativeMorph() && open();
+  const glassItemActive = () => ({ backgroundColor: `color-mix(in srgb, ${token('foreground')} 11%, transparent)`, transform: [{ scale: 0.985 }] });
   return <Popover open={open() && props.menu.active} placement="bottom" align={props.align ?? 'start'} offset={props.coverTrigger && glassMenu() ? -outerHeaderActionSize : glassMenu() ? 6 : 4} margin={glassMenu() ? 16 : 8} class="self-start max-w-full"
-    popupClass={glassMenu() ? 'min-w-48 rounded-[24px] py-1.5' : platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
+    popupClass={glassMenu() ? 'min-w-52 rounded-[24px] p-1.5' : platform.os === 'android' ? 'min-w-44 gap-1 rounded-xl p-1' : platform.desktop ? 'min-w-44 gap-1 p-1' : 'min-w-44 gap-1 rounded-xl bg-card/50 p-1'}
     popupStyle={{
       ...(platform.os === 'android' ? androidMenuSurface(props.align === 'end' ? 'top right' : 'top left', open()) : platform.desktop ? desktopGlassPopoverStyle(14) : { backdropFilter: 'blur(20px)', boxShadow: `0 0 0 1px ${token('border')}, 0 2px 4px -1px rgb(0 0 0 / ${dark() ? '0.18' : '0.06'}), 0 8px 20px -6px rgb(0 0 0 / ${dark() ? '0.28' : '0.12'}), inset 0 1px 0 ${dark() ? 'rgb(255 255 255 / 0.18)' : 'rgb(255 255 255 / 0.6)'}` }),
       ...(nativeMorph() || androidGlassMotion() ? {} : platform.desktop ? DESKTOP_GLASS_POPOVER_TRANSITION : { transformOrigin: props.align === 'end' ? 'top right' : 'top left', transitionProperty: 'opacity, transform', transitionDuration: motion(), transitionTimingFunction: 'ease-out' }),
@@ -83,14 +84,14 @@ function OuterHeaderMenu(props: { menu: HeaderMenu; align?: 'start' | 'end'; cov
       <Each of={props.menu.options} key={o => o.testID}>{(option, idx) =>
         <View ref={n => { optionRefs.set(idx(), n); }} testID={option().testID} role="menuitem" accessibilityLabel={option().accessibilityLabel} accessibilityState={{ selected: option().selected, disabled: option().disabled }} disabled={option().disabled} focusable={!option().disabled}
           class={glassMenu()
-            ? `flex-row items-center gap-3 px-4 selected:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50${idx() === 0 ? '' : ' border-t border-foreground/10'}`
+            ? 'flex-row items-center gap-3 rounded-[18px] px-3.5 selected:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45'
             : `flex-row items-center gap-2 rounded-lg px-2 py-1 selected:bg-accent focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${platform.desktop ? 'active:bg-accent' : ''}`}
-          style={{ minHeight: rowHeight(), ...(!platform.desktop && mobilePressTransition('row')) }} activeStyle={platform.desktop ? undefined : mobilePressActiveStyle('row')} captureKeys={['down', 'up', 'home', 'end']}
+          style={{ minHeight: rowHeight(), ...(glassMenu() ? { transitionProperty: 'transform, background-color', transitionTimingFunction: 'spring(460, 26)' } : !platform.desktop && mobilePressTransition('row')) }} activeStyle={platform.desktop ? undefined : glassMenu() ? glassItemActive() : mobilePressActiveStyle('row')} captureKeys={['down', 'up', 'home', 'end']}
           onKeyDown={e => { if (e.key === 'ArrowDown') moveFocus(idx() + 1); else if (e.key === 'ArrowUp') moveFocus(idx() - 1, -1); else if (e.key === 'Home') moveFocus(0); else if (e.key === 'End') moveFocus(props.menu.options.length - 1, -1); }}
           onPress={() => { if (props.menu.active && !option().disabled) { open.set(false); option().onSelect(); } }}>
-          <Icon name={option().icon} color={glassMenu() ? token('foreground') : token('muted-foreground')} size={glassMenu() ? 18 : 16} />
-          <Text class={option().selected ? (glassMenu() ? 'flex-1 text-sm font-medium text-foreground' : 'flex-1 text-sm text-accent-foreground') : 'flex-1 text-sm text-card-foreground'} style={{ numberOfLines: 1 }}>{option().label}</Text>
-          <If when={option().selected}><Icon name="check" color={glassMenu() ? token('foreground') : token('muted-foreground')} size={16} /></If>
+          <Icon name={option().icon} color={glassMenu() ? token('foreground') : token('muted-foreground')} size={glassMenu() ? 19 : 16} />
+          <Text class={option().selected ? (glassMenu() ? 'flex-1 font-medium text-foreground' : 'flex-1 text-sm text-accent-foreground') : (glassMenu() ? 'flex-1 text-foreground' : 'flex-1 text-sm text-card-foreground')} style={{ numberOfLines: 1, ...(glassMenu() ? { fontSize: 15, lineHeight: 20 } : {}) }}>{option().label}</Text>
+          <If when={option().selected}><Icon name="check" color={glassMenu() ? token('foreground') : token('muted-foreground')} size={17} /></If>
         </View>}</Each>
     </Scroll>
   </Popover>;

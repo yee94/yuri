@@ -14,8 +14,9 @@ final class OriginHeader {
 
     private static Bundle stops() {
         Bundle values = new Bundle();
-        // Two contiguous OEM segments. Ease in from clear before reaching the title.
-        float[] y = { .38f, .76f, .76f, 1f }, alpha = { 1f, .24f, .24f, 0f };
+        // Two contiguous OEM segments aligned with OriginUI VTargetTopBarBase so content
+        // behind the status bar and header actions blurs smoothly and fades to clear at the edge.
+        float[] y = { .62f, .86f, .86f, 1f }, alpha = { 1f, .45f, .45f, 0f };
         for (int i = 0; i < 4; i++) {
             values.putFloat("gradientAddX" + i, 0f);
             values.putFloat("gradientAddAlphaX" + i, 0f);
@@ -34,6 +35,7 @@ final class OriginHeader {
                     new RectF(0, 0, view.getWidth(), view.getHeight()), 0f))) {
                 VivoMaterial.customize.invoke(view, .05f, .4f, 0, 0f, 0, 0, 0f, 0, 0, 0f, 0, 1f, 0);
                 gradient.invoke(view, stops);
+                VivoMaterial.configureHeader(view, view.getAlpha());
                 return true;
             }
         } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {

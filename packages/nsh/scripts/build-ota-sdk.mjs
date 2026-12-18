@@ -192,6 +192,21 @@ if (platform === 'ios') {
     @Override public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused && glassMotion != null) glassMotion.reset();
+    }
+
+    @Override public void setAlpha(float alpha) {
+        super.setAlpha(alpha);
+        if (decor.androidGlass != null) decor.androidGlass.onAlpha(this, alpha);
+    }`);
+  edit(`${androidJava}/Box.java`, `    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        mounter.keyframeVisibility(id, isVisible);
+    }`, `    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        mounter.keyframeVisibility(id, isVisible);
+        if (decor.androidGlass != null) decor.androidGlass.onVisibility(this, isVisible);
     }`);
   edit(`${androidJava}/Box.java`, '        boolean handled = dispatchTouch(e);', `        boolean handled = dispatchTouch(e);
         if (glassMotion != null && (handled || e.getActionMasked() != MotionEvent.ACTION_DOWN)) glassMotion.touch(e);`);

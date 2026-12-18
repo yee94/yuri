@@ -28,10 +28,11 @@ final class OriginSlider implements GlassSlider {
     }
 
     private boolean rimEnabled = RIM != null, highlightEnabled;
-    private View block, overlay;
+    private View block, overlay, cachedOverlay;
+    private int cachedWidth, cachedHeight;
     private long down, up, lastMove;
     private VelocityTracker tracker;
-    private float density, velocity, stretch, material, refraction, releaseMaterial, releaseX, releaseY, releaseRefraction;
+    private float density, velocity, stretch, clickStretch, material, refraction, releaseMaterial, releaseX, releaseY, releaseRefraction;
     private boolean failed, bound;
 
     OriginSlider(boolean dark) {
@@ -43,15 +44,26 @@ final class OriginSlider implements GlassSlider {
         View last = bar.getChildAt(bar.getChildCount() - 1);
         if (!(last instanceof Box lens) || lens.pointerEvents != 1 || last == selection
                 || last.getWidth() != selection.getWidth() || last.getHeight() != selection.getHeight()) return;
-        if (!VivoMaterial.beginSlider(last)) { failed = true; return; }
+        int w = last.getWidth(), h = last.getHeight();
+        boolean reuse = cachedOverlay == last && cachedWidth == w && cachedHeight == h && last.isAttachedToWindow();
+        if (reuse) {
+            VivoMaterial.setSliderActive(last, true);
+        } else {
+            releaseCachedMaterial();
+            if (!VivoMaterial.beginSlider(last)) { failed = true; return; }
+            cachedOverlay = last;
+            cachedWidth = w;
+            cachedHeight = h;
+        }
         overlay = last;
         bound = true;
         block = selection;
         down = lastMove = e.getEventTime();
-        density = bar.getResources().getDisplayMetrics().density;
+        density = Math.max(1f, bar.getResources().getDisplayMetrics().density);
         tracker = VelocityTracker.obtain();
         tracker.addMovement(e);
         up = -1;
+        clickStretch = 0;
         material = refraction = -1;
         optics(0, 0);
     }
@@ -62,10 +74,20 @@ final class OriginSlider implements GlassSlider {
         if (e.getEventTime() <= lastMove) return;
         tracker.computeCurrentVelocity(1000, 12000f);
         // Horizontal specialization of the velocity projection (cos²=1, sin²=0).
-        velocity += .15f * (tracker.getXVelocity() - velocity);
-        float t = Math.min(1, Math.abs(velocity) / (density * 500f));
-        stretch += .15f * (t * t * (3 - 2 * t) - stretch);
+        velocity += .22f * (tracker.getXVelocity() - velocity);
+        float t = Math.min(1, Math.abs(velocity) / (density * 650f));
+        stretch += .22f * (t * t * (3 - 2 * t) - stretch);
         lastMove = e.getEventTime();
+    }
+
+    @Override public void setClickVelocity(float pxPerSec) {
+        if (overlay == null || density <= 0) return;
+        // OriginUI SliderAnimationParams: velocityClickDeformReferenceSpeed = 3000 dp/s, smoothingAlpha = 0.3.
+        float speedDp = Math.abs(pxPerSec) / density;
+        float t = Math.min(1f, speedDp / 3000f);
+        float target = t * t * (3f - 2f * t);
+        clickStretch += .30f * (target - clickStretch);
+        if (clickStretch < .001f) clickStretch = 0f;
     }
 
     @Override public void release(long time) {
@@ -102,7 +124,7 @@ final class OriginSlider implements GlassSlider {
 
     @Override public boolean frame(long now, float x) {
         if (overlay == null) return false;
-        if (!overlay.isAttachedToWindow() || block.getParent() != overlay.getParent()) { reset(); return false; }
+        if (!overlay.isAttachedToWindow() || block.getParent() != overlay.getParent()) { detach(); return false; }
         long time = now / 1_000_000L;
         float sx, sy;
         boolean moving;
@@ -120,19 +142,30 @@ final class OriginSlider implements GlassSlider {
             else optics(releaseMaterial * Math.min(1, (280 - age) / 200f), releaseRefraction * Math.max(0, 1 - age / 40f));
             sx = X.value(age * .001, releaseX);
             sy = Y.value(age * .001, releaseY);
+            if (age >= 320 && Math.abs(sx) < .002f && Math.abs(sy) < .002f && stretch == 0f && clickStretch == 0f) {
+                reset();
+                return false;
+            }
             moving = true;
         }
         if (overlay == null) return false;
         if (stretch != 0) {
             if (up >= 0 || time - lastMove >= 60) {
                 velocity = 0;
-                stretch *= .78f;
+                stretch *= .72f;
             }
             if (stretch < .001f) stretch = 0;
             moving |= stretch != 0;
         }
-        float scaleX = (1 + sx) * (1 + .22f * stretch);
-        float scaleY = (1 + sy) * (1 - .20f * stretch);
+        if (clickStretch != 0 && up >= 0) {
+            clickStretch *= .78f;
+            if (clickStretch < .001f) clickStretch = 0;
+            moving |= clickStretch != 0;
+        }
+        float deformX = 1f + .28f * stretch + .24f * clickStretch;
+        float deformY = 1f - .22f * stretch - .18f * clickStretch;
+        float scaleX = (1 + sx) * deformX;
+        float scaleY = (1 + sy) * deformY;
         if (bound) {
             overlay.setTranslationX(x - overlay.getLeft());
             overlay.setScaleX(scaleX);
@@ -145,6 +178,8 @@ final class OriginSlider implements GlassSlider {
 
     private void optics(float amount, float lens) {
         if (amount == material && lens == refraction) return;
+        boolean endpoint = amount == 0f || amount == 1f || lens == 0f || lens == 1f;
+        if (!endpoint && Math.abs(amount - material) < .008f && Math.abs(lens - refraction) < .008f) return;
         try {
             GLASS.invokeExact(overlay, 32f * lens, 38f * amount);
             // SliderMaterialStrategy writes the rim after each changed glass profile.
@@ -165,18 +200,28 @@ final class OriginSlider implements GlassSlider {
         } catch (Throwable error) {
             if (error instanceof Error fatal && !(fatal instanceof LinkageError)) throw fatal;
             failed = true;
-            reset();
+            detach();
         }
     }
 
     private void clearOptics() {
         if (!bound) return;
         bound = false;
-        VivoMaterial.clear(overlay);
+        if (!failed && (material != 0f || refraction != 0f)) optics(0f, 0f);
+        if (overlay == null) return;
+        // Keep the OEM material pre-bound and suppress/hide it instead of tearing down on every tap.
+        VivoMaterial.setSliderActive(overlay, false);
         overlay.setTranslationX(0);
         overlay.setScaleX(1);
         overlay.setScaleY(1);
-        block.setAlpha(1);
+        if (block != null) block.setAlpha(1);
+    }
+
+    private void releaseCachedMaterial() {
+        if (cachedOverlay == null) return;
+        VivoMaterial.clear(cachedOverlay);
+        cachedOverlay = null;
+        cachedWidth = cachedHeight = 0;
     }
 
     private void stopTracking() {
@@ -186,12 +231,21 @@ final class OriginSlider implements GlassSlider {
     }
 
     @Override public void reset() {
+        View b = block;
         if (overlay == null) return;
         stopTracking();
         clearOptics();
-        block.setScaleX(1);
-        block.setScaleY(1);
-        stretch = 0;
+        if (b != null) {
+            b.setScaleX(1);
+            b.setScaleY(1);
+            b.setAlpha(1);
+        }
+        stretch = clickStretch = 0;
         overlay = block = null;
+    }
+
+    @Override public void detach() {
+        reset();
+        releaseCachedMaterial();
     }
 }

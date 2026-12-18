@@ -95,11 +95,16 @@ public final class GlassMenuMorph {
     /** Shared in-place spring expansion directly on the popup View (zero extra Views in root). */
     static Session openInPlace(Box popup, long openMs, float startScaleX, float startScaleY,
             float overshootZeta, Runnable onSettled) {
-        return openInPlace(popup, openMs, startScaleX, startScaleY, overshootZeta, null, onSettled);
+        return openInPlace(popup, openMs, startScaleX, startScaleY, overshootZeta, true, null, onSettled);
     }
 
     static Session openInPlace(Box popup, long openMs, float startScaleX, float startScaleY,
             float overshootZeta, OpticalPulse pulse, Runnable onSettled) {
+        return openInPlace(popup, openMs, startScaleX, startScaleY, overshootZeta, true, pulse, onSettled);
+    }
+
+    static Session openInPlace(Box popup, long openMs, float startScaleX, float startScaleY,
+            float overshootZeta, boolean contentBlur, OpticalPulse pulse, Runnable onSettled) {
         if (!(popup.getParent() instanceof ViewGroup root) || !root.isAttachedToWindow()) return null;
         int tw = popup.getWidth(), th = popup.getHeight();
         if (tw <= 0 || th <= 0) return null;
@@ -115,7 +120,7 @@ public final class GlassMenuMorph {
 
         abortActive();
         InPlaceSession session = new InPlaceSession(popup, cover ? popup.anchorView : null,
-                pivotX, pivotY, density, openMs, startScaleX, startScaleY, overshootZeta, pulse, onSettled);
+                pivotX, pivotY, density, openMs, startScaleX, startScaleY, overshootZeta, contentBlur, pulse, onSettled);
         setActive(session);
         session.start();
         return session;
@@ -126,6 +131,7 @@ public final class GlassMenuMorph {
         private final View hiddenAnchor;
         private final float pivotX, pivotY, density, startScaleX, startScaleY, overshootZeta;
         private final long openMs;
+        private final boolean contentBlur;
         private final OpticalPulse pulse;
         private final Runnable onSettled;
         private final Choreographer frames = Choreographer.getInstance();
@@ -135,7 +141,7 @@ public final class GlassMenuMorph {
 
         InPlaceSession(View popup, View hiddenAnchor, float pivotX, float pivotY, float density,
                 long openMs, float startScaleX, float startScaleY, float overshootZeta,
-                OpticalPulse pulse, Runnable onSettled) {
+                boolean contentBlur, OpticalPulse pulse, Runnable onSettled) {
             this.popup = popup;
             this.hiddenAnchor = hiddenAnchor;
             this.pivotX = pivotX;
@@ -145,6 +151,7 @@ public final class GlassMenuMorph {
             this.startScaleX = startScaleX;
             this.startScaleY = startScaleY;
             this.overshootZeta = overshootZeta;
+            this.contentBlur = contentBlur;
             this.pulse = pulse;
             this.onSettled = onSettled;
         }
@@ -221,9 +228,10 @@ public final class GlassMenuMorph {
             float sy = bounceSpring(t, overshootZeta, 15.5f);
             popup.setScaleX(lerp(startScaleX, 1f, sx));
             popup.setScaleY(lerp(startScaleY, 1f, sy));
-            popup.setAlpha(smoothstep(0f, 110f, ms));
-            if (hiddenAnchor != null) hiddenAnchor.setAlpha(1f - smoothstep(0f, 70f, ms));
+            popup.setAlpha(smoothstep(0f, contentBlur ? 110f : 75f, ms));
+            if (hiddenAnchor != null) hiddenAnchor.setAlpha(1f - smoothstep(0f, 65f, ms));
             if (pulse != null) pulse.onEnergy((float) Math.sin(Math.PI * t));
+            if (!contentBlur) return;
             float blurPx = (1f - smoothstep(10f, 130f, ms)) * (8f * density);
             if (blurPx < 0.5f) blurPx = 0f;
             if (Math.abs(blurPx - lastBlur) >= 0.5f || (blurPx == 0f && lastBlur != 0f)) {

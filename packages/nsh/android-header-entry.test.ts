@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { androidFusionFill, androidHeaderBlur, observeAndroidGlassMotion } from './glass-surface';
+import { androidFusionFill, androidHeaderBlur, androidMotionInFlight, observeAndroidGlassMotion } from './glass-surface';
 
 const state = vi.hoisted(() => ({ update: () => {}, scroll: (_value: boolean) => {} }));
 vi.mock('nsh', () => ({
@@ -10,22 +10,28 @@ vi.mock('nsh', () => ({
   token: (key: string) => key,
 }));
 
-test('header keeps its fallback through consecutive route slides but not ordinary scrolling', () => {
+test('header blur and translucent fusion fill stay active through route slides while motion-in-flight pauses idle animations', () => {
   vi.useFakeTimers();
   let route = {};
   const stop = observeAndroidGlassMotion(() => route);
   try {
     expect(androidHeaderBlur()).toBe(true);
+    expect(androidFusionFill().backgroundColor).toContain('transparent');
+    expect(androidMotionInFlight()).toBe(false);
     route = {}; state.update();
-    expect(androidHeaderBlur()).toBe(false);
-    expect(androidFusionFill().backgroundColor).toBe('card');
+    expect(androidHeaderBlur()).toBe(true);
+    expect(androidFusionFill().backgroundColor).toContain('transparent');
+    expect(androidMotionInFlight()).toBe(true);
     vi.advanceTimersByTime(250);
     route = {}; state.update();
     vi.advanceTimersByTime(200);
-    expect(androidHeaderBlur()).toBe(false);
+    expect(androidHeaderBlur()).toBe(true);
+    expect(androidMotionInFlight()).toBe(true);
     vi.advanceTimersByTime(150);
+    expect(androidMotionInFlight()).toBe(false);
     state.scroll(true);
     expect(androidHeaderBlur()).toBe(true);
     expect(androidFusionFill().backgroundColor).toContain('transparent');
+    expect(androidMotionInFlight()).toBe(true);
   } finally { stop(); vi.useRealTimers(); }
 });
