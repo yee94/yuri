@@ -35,6 +35,8 @@ Full application quit freezes the open set before teardown. An update or abrupt 
 
 桌面设置中的 Host 配置由工作区窗口绑定的实例提供，读写均携带该实例的租约。窗口等待租约时，已绑定的请求不会发往应用的默认连接。快捷键配置按 Host 共享，同一 Host 的窗口使用同一份映射，远程 Host 的映射按连接身份隔离。本机快捷键缓存只供本机 Host 启动时使用。保存失败时恢复该 Host 上次显示的映射。
 
+「远程实例」页在本机窗口通过原生连接库管理本机保存的实例和 SSH 主机。远程窗口通过绑定实例的 `/api/hosts/fleet` 显示该 Host 本身及其名下的实例和 SSH 主机，主机资料与已配对设备也使用该窗口的 Host 租约。本机连接库的增删改、导入与连接操作在本机窗口提供。远程当前实例仍可发起与客户端之间的配置同步。
+
 桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框使用 NSH `autoFocus`。macOS 在 ref 挂载时先聚焦，让 AppKit 将键盘焦点随编辑器一起移入弹层。仅凭弹层内的 `onFocus` 无法确认按键已转入搜索框。淡出期间重开时，复用的搜索框在重新激活时调用 `focus()`。关闭后由所属对话恢复输入焦点。
 
 组合键等待第二键时，若聊天或新会话输入框持有焦点且输入法未在组字，提示条临时接收键盘焦点，避免输入法先接管字母。Esc 或超时返回原输入框，执行命令或移开焦点时清除等待状态，由新目标接管焦点。
@@ -267,6 +269,8 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## Desktop 侧栏四层架构与远程新会话草稿
 
+桌面侧栏通过 `projects-remote-catalog.ts` 读取远程项目摘要。仅在同一连接代次内，完整的实时摘要才可携带 `summaryTag` 发起条件读取。Host、Hub 和标签匹配且响应明确为 `unchanged: true`、`stale: false` 时复用已解析的摘要。磁盘恢复、切换连接代次或标签不匹配后，下一次读取请求完整摘要。旧版网关和移动端仍支持完整读取。
+
 桌面侧栏和移动项目首页按服务端 `hubProjectLayout.order` 与 `projectOrderActivity` 渲染混排顺序。新版 Gateway 暴露 `projectOrderActivity.serverManaged: true`，由 Hub 服务端独立事件消费者统一监听本地与远端实时会话发送/完成事件并广播 `yuri:project-order-changed`，客户端跳过被动快照扫描上浮以避免竞态与连接闪动（仍保留对旧版 Host 的兜底扫描以及手动调整会话顺序后的显式提交）。远程会话本身仍由目标 Host 保存。手动排序和最近使用模式下项目随活动上浮，名称、添加时间排序保持原规则。手动拖动项目后按服务端新基线判断后续活动，搜索和历史分页不会重放旧活动。旧 Host 缺少 `projectOrderActivity` 时保留原有顺序。
 
 远程项目跨端共用项目主目录的会话顺序。移动端读取旧的分目录顺序，首次按项目重排时保留未显示的会话。Hub 摘要只包含整理信息时，按目标 Host 补读一次 `/api/session-folders/order`，同一 Host 上的项目共用结果。以版本较新的快照为准，读取失败时保留已确认的顺序。
@@ -454,7 +458,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 本地和远程聊天正文在 `transcript-body.tsx` 开启 `preserveLineBreaks`。回复结束后切换到完整 Markdown 解析，确保最后一行纯数字等可能的列表标记也能显示。
 - `stream-text-fade.ts` 仅淡入实时追加的正文、推理与摘要（桌面与移动端会话列表就绪后也对短首包执行渐入，长行复用保持立即不透明）。普通追加每组两个字素，520ms 缓出（`cubic-bezier(0.38, 0, 0.2, 1)`），组间隔 18ms，最长延迟 220ms。大批追加时加大分组，超出约 180 字活跃窗口时平滑前推较早的组，超限合并相邻组而非直接截断，最多保留 32 组。结束时让末尾词组完成淡入。`sameStreamFadeRuns` 跳过无变化帧，`TextViewDocument` 的 `Inline::TextStyle` 复用原生颜色更新路径。按块数与字符数采用 16/24/32ms 帧间隔，超过 80 块或 16,000 字符直接使用原生增量解析。桌面联系人短纯文本气泡复用同一模型。历史消息、初始已挂载文本、折叠活动区、减少动态效果及后台页面直接显示。
 - `session-reply-motion.tsx` 在行开始跟踪时沿用已测高度。桌面与移动端 `List.onContentSizeChange` 均提供实际内容高度。尚未占满视口时正文留在原地由渐入平滑展开，跨过视口底部需要滚动时由 `List` 管理滚动位置，原生 `translateY` 采用刚度 121、阻尼 22 的临界阻尼弹簧抵消布局位移，连续追加时保留速度。
-- `transcript-body.tsx` 在 live 展开的 Activity 随回合完成自动收起时，由 300ms `easeOutCubic` 过渡将活动区平滑折入摘要标题（同时通过 `SessionReplyMotion.setDirectShrink` 直提交收缩高度、避免反向 `translateY` 拉扯下方最终正文），让桌面与移动端列表高度和滚动条平滑过渡而非单帧跳动；手动点击折叠、切换行键、减少动态效果及 Android 转场仍即时生效。
+- `transcript-body.tsx` 在回合完成时保留已展开的 Activity 节点和虚拟列表，300ms `easeOutCubic` 过渡期间只更新外层裁剪高度和透明度，结束后释放节点。`SessionReplyMotion.setDirectShrink` 直提交收缩高度，避免反向 `translateY` 拉扯最终正文。手动折叠、切换行键、减少动态效果及 Android 转场仍即时生效。重新展开会取消收起。
 - 桌面与移动端普通会话的处理状态均由 `!latestIsReply()` 与 `latestIsReply() && !hasReplyFooter()` 互斥归属在列表 footer 与末条回复内，占位与完成操作栏一致（桌面 `minHeight: 36` + `pt-0.5 pb-2`，移动端 `minHeight: 34` + `pt-0.5 pb-3`），发消息交接与回复结算（含 `STATUS_CLEAR_LINGER_MS` 过渡窗口）均零位移抖动。列表内容高度变化时隐藏状态并保留占位（同时暂停 orb/shimmer），稳定 900ms 后 220ms 淡入；重试、等待授权和中止确认立即可见。回复行不做 `overflow: 'hidden'` 裁剪，避免流式位移时切半行文字。
 - `NativeAttachmentCard` 同时用于 Chat/新会话输入附件、消息 file part 和 Markdown 图片；file URL/同 Host fs-serve URL/相对路径通过原 `resources.read`，contact 始终携带原始 descriptor/generation，不把 opaque ID 变成路径。`messagesFrom` 将 contact 页的已知 generation 补给未携带 generation 的历史文件，不覆盖 descriptor 自带 generation。公开 HTTPS 图片由原生 Image 管线直接读取。NSH 网络能力只授予 HTTPS GET，图片请求不注入 Host 凭据。附件读取共用单并发队列，源/Host/页面退役取消或丢弃旧完成并释放原件 lease；失败显示明确重试，不作为空成功。缩略图与放大原件分工，原件只在原生 lease 组件内解码，完整图片 bytes/本机路径不跨 JS。
 - Attachment 的 native authority key 随 `RuntimeScope` 重建叶子 owner，同 Host 重新授权也不继承旧 lease/flight；文本编辑不改变该 key，不重建图片或触发读取。PC 桌面端采用三层图片缓存与保活：（1）`desktop-chat.tsx` `statusCurrent` 与 `attachment-card.tsx` / `native-media-gallery.tsx` 将 `createActive` 的 `requireLifecycle` 设为 `false`，窗口切换失焦/重新聚焦（`lifecycle` 在 `active`/`inactive` 之间切换）及暖池会话隐藏/切回不清空 `src`、不释放 lease、不重拉图片（仅在隐藏时取消在途读取，在 `RuntimeScope` 或源变更时立即释放）；移动端保持前台 `lifecycle === 'active'` 退役约束。（2）`desktop-image-cache.ts` 提供按 `(hostID, runtimeScope.lease)` 隔离的 JS 内存展示 LRU（128 条 / 64 MiB，单条 16 MiB，可变文件 5 分钟新鲜窗口，超期先同步首帧出图再后台静默校验）及 `NativeContentImage` 已解码 `src`/尺寸 LRU（256 条，超长 `data:` URI 走定长哈希键），虚拟列表回收、超出暖池切回或多窗重挂零 IPC/零占位闪烁；`clearHistoryCache` 与 `retireHistoryAuthorization` 立即清空。（3）`desktop/src/resources.rs` 与 `bridge.rs` 的 `DesktopImageCache` 提供 L1 内存 LRU（64 条 / 64 MiB）+ L2 持久化磁盘缓存（`app_data_dir()/image-cache`，按 `(host_id, authorization_id)` 分区隔离、256 条 / 128 MiB、单条 16 MiB、原子落盘与损坏自愈），可变文件经 `/api/fs/stat` 校验 `(size, mtimeMs, isBinary)` 命中后跳过 `/api/fs/raw`，不可变 prompt 附件与 contact 附件直接命中；移除连接或 `resources.clearCache` 时清理磁盘分区，重启后仍可命中。`attachment-card-owner.test.ts` 覆盖旧源延迟返回的 lease 释放、新源采用、桌面窗口失焦/重聚、暖池保活、重挂零 IPC 缓存命中与移动端退役，真实 `message-media-native.test.ts` 覆盖 skill/file/image 链路、slim 单次补全及 authority 更新后的预览重开。

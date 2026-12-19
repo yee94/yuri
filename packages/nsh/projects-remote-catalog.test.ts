@@ -35,6 +35,60 @@ test('Hub catalog admits only complete matching identities and retains the autho
   expect(() => remoteProjectEntries(catalog, 'other-hub')).toThrow('Hub mismatch');
 });
 
+test('reuses only confirmed live summaries and drops receipts on lease changes and disk hydration', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const tag = 'a'.repeat(32), paths: string[] = [];
+  let scopeGeneration = 'first';
+  const lane = {
+    current: () => true,
+    readCatalog: async () => payload([{ ...host('a'), scopeGeneration }], [project('a', 'solo')]),
+    readPage: async () => [],
+    readSummary: async (_: unknown, path: string) => {
+      paths.push(path);
+      const base = { hubId: 'hub-fixture', hostId: 'a', stale: false, summaryTag: tag };
+      return path.includes('?') ? { ...base, unchanged: true } : { ...base, pinnedSessionIds: [], directories: [
+        { directory: '/repo', lastSyncedAt: 1, sessions: [session('first', '/repo', 10)] },
+      ] };
+    },
+  };
+  catalog.bind(lane);
+  await catalog.refresh();
+  const key = catalog.entries()[0]!.key;
+  const original = catalog.projectState(key).summary;
+  await catalog.refresh();
+  expect(catalog.projectState(key).summary).toBe(original);
+  expect(catalog.projectState(key).rows[0]?.id).toBe('first');
+  scopeGeneration = 'second';
+  await catalog.refresh();
+  const restored = createRemoteProjectCatalog(() => {});
+  restored.bind({ ...lane, seed: { snapshot: catalog.exportSnapshot()!, live: false, fresh: false } });
+  await restored.refresh();
+  expect(paths).toEqual(['/summaries', `/summaries?summaryTag=${tag}`, '/summaries', '/summaries']);
+});
+
+test('rejects mismatched summary receipts and recovers with full reads from a legacy Hub', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const paths: string[] = [], tag = 'b'.repeat(32);
+  catalog.bind({
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readPage: async () => [],
+    readSummary: async (_, path) => {
+      paths.push(path);
+      const base = { hubId: 'hub-fixture', hostId: 'a', stale: false };
+      if (paths.length === 2) return { ...base, unchanged: true, summaryTag: 'c'.repeat(32) };
+      return { ...base, ...(paths.length === 1 ? { summaryTag: tag } : {}), pinnedSessionIds: [], directories: [
+        { directory: '/repo', lastSyncedAt: 1, sessions: [session(`item-${paths.length}`, '/repo', 10)] },
+      ] };
+    },
+  });
+  for (const expected of ['item-1', 'item-1', 'item-3', 'item-4']) {
+    await catalog.refresh();
+    expect(catalog.projectState(catalog.entries()[0]!.key).rows[0]?.id).toBe(expected);
+  }
+  expect(paths).toEqual(['/summaries', `/summaries?summaryTag=${tag}`, '/summaries', '/summaries']);
+});
+
 test('returning to the same Hub keeps the loaded rows and skips a fresh catalog read', async () => {
   const catalog = createRemoteProjectCatalog(() => {});
   const readCatalog = vi.fn(async () => payload([host('a')], [project('a', 'solo')]));

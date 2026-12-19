@@ -759,7 +759,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           readLayout: () => op.request('/api/config/settings'),
           promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
           readPage: (target, path) => bindRemoteRequest(scope, target)(path),
-          readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
+          readSummary: (target, path) => bindRemoteRequest(scope, target)(path),
           readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
           readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
         });

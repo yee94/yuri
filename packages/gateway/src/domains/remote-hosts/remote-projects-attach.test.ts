@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { GatewayConfigData } from '../../core/config.ts';
 import { GatewayRouter } from '../../core/router.ts';
 import { openSqliteDb } from '../../core/sqlite.ts';
@@ -40,7 +40,7 @@ async function call(router: GatewayRouter, method: string, url: string, payload?
 const AUTH = { 'x-test-client': 'client-1' };
 
 describe('remote host catalog discovery and remoteProjectId attachment', () => {
-  async function createHarness() {
+  async function createHarness(read?: (url: URL) => Response | undefined, publishEvent?: Parameters<typeof createRemoteHostsService>[0]['publishEvent']) {
     const db = await openSqliteDb(':memory:');
     const remoteProjects: Array<Record<string, unknown>> = [
       {
@@ -61,6 +61,8 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
       const method = (init?.method ?? 'GET').toUpperCase();
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
       requests.push({ method, pathname: url.pathname, body });
+      const override = read?.(url);
+      if (override) return override;
 
       if (url.pathname === '/api/hosts/capabilities') {
         return new Response(
@@ -99,11 +101,85 @@ describe('remote host catalog discovery and remoteProjectId attachment', () => {
       } as unknown as GatewayConfigData,
       db,
       fetchImpl,
+      publishEvent,
     });
     const router = makeRouter();
     service.register(router);
     return { db, service, router, requests };
   }
+
+  it('keeps a live generation on failed summary reads and revalidates index and organization separately', async () => {
+    const tag = 'a'.repeat(32);
+    let failed = true, unread = 1;
+    const tags: (string | null)[] = [];
+    const { db, service, router, requests } = await createHarness(url => {
+      if (url.pathname === '/api/yuri/session-index') {
+        if (failed) throw new Error('temporary failure');
+        tags.push(url.searchParams.get('contentTag'));
+        return Response.json({ available: true, contentTag: tag, ...(tags.at(-1) === tag ? { unchanged: true } : {
+          directories: [{ directory: '/a', sessions: [{ id: 's' }] }], pinnedSessionIds: ['s'], revision: 2,
+        }) });
+      }
+      if (url.pathname.endsWith('/session-unread')) return Response.json({ sessions: { s: { unreadCount: unread } } });
+      if (url.pathname.endsWith('/order')) return Response.json({ sessionOrderByScope: {}, sessionOrderActivityByScope: {} });
+      if (url.pathname.endsWith('/session-folders')) return Response.json({ foldersMap: {}, collapsedFolderIds: [] });
+    });
+    const summary = async (suffix = '') => (await call(router, 'GET', `/api/hosts/h1/summaries${suffix}`, undefined, AUTH)).data;
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const start = Date.now();
+      const { data } = await call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
+      for (let i = 0; i < 4; i++) expect((await summary()).directories).toBeUndefined();
+      expect((await service.list()).hosts[0]?.generation).toBe(data.host.generation);
+      failed = false;
+      const first = await summary();
+      expect(first.summaryTag).toMatch(/^[a-f0-9]{32}$/);
+      const query = `?summaryTag=${first.summaryTag}`;
+      now.mockReturnValue(start + 3000);
+      expect(await summary(query)).toMatchObject({ unchanged: true, summaryTag: first.summaryTag });
+      now.mockReturnValue(start + 6000);
+      unread++;
+      const updated = await summary(query);
+      expect(updated.directories).toEqual(first.directories);
+      expect(updated.unread.sessions.s.unreadCount).toBe(2);
+      expect(tags).toEqual([null, tag, tag]);
+      expect(requests.filter(r => r.pathname.endsWith('/capabilities'))).toHaveLength(1);
+    } finally { now.mockRestore(); service.close(); db.close(); }
+  });
+
+  it('does not auto-connect again when capabilities succeed but the host event stream rejects authorization', async () => {
+    let rejected = true;
+    const { db, service, router, requests } = await createHarness(url => {
+      if (url.pathname === '/api/yuri/events') return rejected ? new Response(null, { status: 403 }) : new Response('');
+    }, () => {});
+    const connect = () => call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
+    try {
+      await service.registerProject('h1', { remoteProjectId: 'path_L3JlbW90ZS9yZXBv' }, { instanceId: 'inst-remote-1' });
+      await vi.waitFor(async () => expect((await service.list()).hosts[0]?.state).toBe('unauthorized'));
+      for (let i = 0; i < 4; i++) {
+        if ((await service.list()).hosts[0]?.state === 'idle') await connect();
+      }
+      expect(requests.filter(r => r.pathname === '/api/hosts/capabilities')).toHaveLength(1);
+      rejected = false;
+      expect((await connect()).data.host.state).toBe('connected');
+      expect(requests.filter(r => r.pathname === '/api/yuri/events')).toHaveLength(2);
+    } finally { service.close(); db.close(); }
+  });
+
+  it('retires an unauthorized generation even when the failing request is a background read', async () => {
+    const { db, service, router } = await createHarness(url => {
+      if (url.pathname === '/api/yuri/session-index') return new Response(null, { status: 401 });
+    });
+    try {
+      const { data } = await call(router, 'POST', '/api/hosts/h1/connect', undefined, AUTH);
+      expect(data.host.generation).toBeTruthy();
+      const response = await call(router, 'GET', '/api/hosts/h1/summaries', undefined, AUTH);
+      expect(response.data.stale).toBe(true);
+      expect(response.data.directories).toBeUndefined();
+      expect((await service.list()).hosts[0]?.generation).toBeUndefined();
+      expect((await service.list()).hosts[0]?.state).toBe('unauthorized');
+    } finally { service.close(); db.close(); }
+  });
 
   it('lists existing remote host projects and attaches a multi-path workspace by remoteProjectId without POSTing to the remote Host', async () => {
     const { service, router, requests } = await createHarness();

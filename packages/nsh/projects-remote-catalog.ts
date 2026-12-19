@@ -36,7 +36,7 @@ export type RemoteProjectCatalogSeed = Readonly<{
   live: boolean;
   fresh?: boolean;
 }>;
-type CatalogLane = { cacheKey?: string; seed?: RemoteProjectCatalogSeed; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readUnread?: (t: Target) => Promise<unknown>; connectHost?: (hostId: string) => Promise<unknown>; readLayout?: () => Promise<unknown>; promote?: (activity: Record<string, number>) => Promise<unknown>; archived?: boolean };
+type CatalogLane = { cacheKey?: string; seed?: RemoteProjectCatalogSeed; current: () => boolean; readCatalog: () => Promise<unknown>; readPage: (t: Target, path: string) => Promise<unknown>; readSummary?: (t: Target, path: string) => Promise<unknown>; readTaskIndex?: (t: Target) => Promise<unknown>; readUnread?: (t: Target) => Promise<unknown>; connectHost?: (hostId: string) => Promise<unknown>; readLayout?: () => Promise<unknown>; promote?: (activity: Record<string, number>) => Promise<unknown>; archived?: boolean };
 
 const dedupePaths = (paths: readonly string[]) => [...new Map(paths.map(p => [norm(p), p])).values()];
 const roots = (e: RemoteProjectEntry) => dedupePaths(e.project.paths ?? [e.project.path]);
@@ -188,6 +188,8 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   let staleRetries = 0;
   let forceProbeEmptyDirs = false;
   const organizationOnly = new WeakSet<RemoteHostSummaries>();
+  // Compacted disk snapshots must never validate as a complete live projection.
+  const summaryTags = new WeakMap<RemoteHostSummaries, { scope: string; tag: string }>();
   const swr = createReadSWR(() => lane?.cacheKey === undefined ? lane : JSON.stringify([lane.cacheKey, !!lane.archived]));
 
   const tKey = (t: Target) => JSON.stringify([t.hubId, t.hostId, t.instanceId, t.scopeGeneration]);
@@ -333,10 +335,17 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         cap.readSummary
           ? runBatched(hostsToRead, valid, async t => {
               try {
-                const raw = record(await cap.readSummary!(t));
-                if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
-                const organization = raw.directories === undefined;
                 const previous = summaries.get(iKey(t));
+                const receipt = previous && summaryTags.get(previous);
+                const tag = receipt?.scope === tKey(t) ? receipt.tag : undefined;
+                const raw = record(await cap.readSummary!(t, tag ? `/summaries?summaryTag=${tag}` : '/summaries'));
+                if (!valid() || !readable(t) || raw.hostId !== t.hostId || (raw.hubId !== undefined && raw.hubId !== t.hubId)) return;
+                if (raw.unchanged === true) {
+                  if (previous && tag && raw.summaryTag === tag && raw.stale === false) return;
+                  if (previous) summaryTags.delete(previous);
+                  throw new Error('Remote summary receipt mismatch');
+                }
+                const organization = raw.directories === undefined;
                 const needIndex = Boolean(cap.readTaskIndex && !cap.archived && (organization || !Array.isArray(raw.pinnedSessionIds)));
                 const needOrder = Boolean(organization && !cap.archived && raw.order === undefined);
                 const needUnread = Boolean(!cap.archived && cap.readUnread && raw.unread === undefined);
@@ -376,6 +385,9 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
                   payload = { ...payload, unread };
                 }
                 const s = parseRemoteHostSummaries(payload, t.hubId, t.hostId);
+                if (!s.stale && !organization && !needIndex && !needUnread && typeof raw.summaryTag === 'string' && /^[a-f0-9]{32}$/.test(raw.summaryTag)) {
+                  summaryTags.set(s, { scope: tKey(t), tag: raw.summaryTag });
+                }
                 if (order) s.order = order;
                 if (previous?.order && (!s.order || previous.order.revision > s.order.revision)) s.order = previous.order;
                 if (organization && !index) organizationOnly.add(s);

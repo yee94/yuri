@@ -9,6 +9,20 @@ function run(steps: string[], trace = false) {
   expect(result.status, result.stdout + result.stderr).toBe(0);
   return result.stdout + result.stderr;
 }
+it('keeps the live activity text mounted once through auto-collapse and allows reopening', () => {
+  const trace = run([
+    'await app.press("id:toggle-live");',
+    'await app.waitFor("text:FIRST TEXT");',
+    'await app.press("id:toggle-live");',
+    'await app.waitFor("text:FINAL TEXT");',
+    'await app.wait(400);',
+    'await app.waitFor("text:FIRST TEXT", { state: "gone" });',
+    'await app.press("id:body-activity-step");',
+    'await app.waitFor("text:FIRST TEXT");',
+  ], true);
+  const mounts = new Set([...trace.matchAll(/Text \{ id: (\d+), text: "FIRST TEXT"/g)].map(m => m[1]));
+  expect(mounts.size).toBe(2);
+}, 75_000);
 it('production body repeats outer/group/input-output disclosure without losing original text order (headless only)', () => {
   run([
     'expect(app.shows("text:FIRST TEXT")).toBe(false);',

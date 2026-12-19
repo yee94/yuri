@@ -31,6 +31,7 @@ const MAX_CONTENT_LEASES = 8;
 const MAX_MODEL_FAVORITES = 64;
 const MAX_PENDING_WS_FRAMES = 256;
 const MAX_PENDING_WS_BYTES = 1024 * 1024;
+const CATALOG_READ_PATHS = new Set(['/api/git/worktrees', '/api/yuri/session-index', '/api/yuri/session-unread', '/api/session-folders/order', '/api/session']);
 
 /** Connection material returned by the process-local adapter. Never serialized to a client. */
 export interface PreparedHost {
@@ -96,6 +97,7 @@ interface Connection {
   readonly fingerprint: string;
   readonly scopeGeneration: string;
   readonly generation: string;
+  summaryRevision: number;
 }
 
 interface ContentChannel {
@@ -118,11 +120,14 @@ interface HostEventStream {
   retryTimer: ReturnType<typeof setTimeout> | null;
 }
 
-const HOST_EVENT_STREAM_SKIP_TYPES = new Set([
+const REMOTE_STREAM_CONTROL_TYPES = new Set([
+  'ready',
   'server.heartbeat',
   'yuri:heartbeat',
   'yuri:host-status',
   'yuri:host-event',
+]);
+const HOST_EVENT_STREAM_SKIP_TYPES = new Set([
   'message.part.delta',
   'message.part.updated',
   'message.part.removed',
@@ -230,7 +235,17 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     directory: string,
     payload: Record<string, unknown>,
   ) => {
-    dropSummaryCacheForHost(hostId);
+    // Both directory and host streams can carry a peer Hub's own envelopes. Never relay a second hop.
+    if (typeof payload.type !== 'string' || REMOTE_STREAM_CONTROL_TYPES.has(payload.type)) return;
+    if (payload.type === 'yuri:session-work' && isRecord(payload.properties) &&
+      typeof payload.properties.type === 'string' && REMOTE_STREAM_CONTROL_TYPES.has(payload.properties.type)) return;
+    // Retain the last projection only for conditional revalidation on this generation.
+    const live = connections.get(hostId);
+    if (!live || live.generation !== generation) return;
+    live.summaryRevision++;
+    const key = `${hostId}\0${live.scopeGeneration}`;
+    const cached = summaryCache.get(key);
+    if (cached) cached.at = -Infinity;
     deps.publishEvent?.({
       type: 'yuri:host-event',
       targetHostId: hostId,
@@ -255,6 +270,16 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         }
       }).catch(() => {});
     }
+  };
+
+  const retireUnauthorized = (hostId: string, connection: Connection) => {
+    if (closed || connections.get(hostId) !== connection) return;
+    connections.delete(hostId);
+    dropChannelsForHost(hostId);
+    // An idle host is automatically admitted by the catalog. A rejected stream must not trigger another handshake.
+    const code = 'remote_authorization_required';
+    db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, NULL, NULL, ?, ?)').run(hostId, code, code);
+    notify();
   };
 
   const pinned = (hostId: string) =>
@@ -465,9 +490,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         }
         if (!stillActive()) return;
         if (res.status === 401 || res.status === 403) {
-          connections.delete(hostId);
-          dropChannelsForHost(hostId);
-          notify();
+          retireUnauthorized(hostId, connection);
           return;
         }
         if (!res.ok || !res.body) {
@@ -542,6 +565,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             fingerprint,
             scopeGeneration: crypto.randomUUID(),
             generation: crypto.randomUUID(),
+            summaryRevision: 0,
           };
           dropChannelsForHost(hostId);
           connections.set(hostId, connection);
@@ -578,7 +602,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   };
 
   /** Requests are fenced to the admitted connection; there is no local execution path. */
-  const dispatch = async (hostId: string, connection: Connection, requestPath: string, init: RequestInit, timeoutMs: number) => {
+  const dispatch = async (hostId: string, connection: Connection, requestPath: string, init: RequestInit, timeoutMs: number, backgroundRead = false) => {
     let response: Response;
     try {
       response = await send(connection.transport, requestPath, init, timeoutMs);
@@ -587,16 +611,15 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       if (init.signal?.aborted) {
         throw error;
       }
-      connections.delete(hostId);
-      dropChannelsForHost(hostId);
-      notify();
+      if (!backgroundRead && connections.get(hostId) === connection) {
+        connections.delete(hostId);
+        dropChannelsForHost(hostId);
+        notify();
+      }
       throw unavailable();
     }
-    if (response.status === 401) {
-      connections.delete(hostId);
-      dropChannelsForHost(hostId);
-    }
-    if (connections.has(hostId) && connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
+    if (connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
+    if (response.status === 401) retireUnauthorized(hostId, connection);
     return response;
   };
 
@@ -837,9 +860,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     }
     const response = await dispatch(hostId, live, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
     if (response.status === 401 || response.status === 403) {
-      connections.delete(hostId);
-      dropChannelsForHost(hostId);
-      notify();
+      retireUnauthorized(hostId, live);
       throw unavailable('remote_authorization_required', 401);
     }
     const capabilities: unknown = response.ok ? await response.json().catch(() => null) : null;
@@ -924,6 +945,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       isAttachmentUpload
         ? ATTACHMENT_UPLOAD_TIMEOUT_MS
         : read && !/^\/api\/(fs|preview)\//.test(raw) ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS,
+      read && CATALOG_READ_PATHS.has(raw),
     );
     const result = new Headers(upstream.headers);
     for (const name of ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']) result.delete(name);
@@ -1061,9 +1083,10 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       } else {
         let flight = summaryFlights.get(flightKey);
         if (!flight) {
+          const revision = live.summaryRevision;
           const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
             try {
-              const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS);
+              const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS, true);
               if (!res.ok) return null;
               const parsed = await res.json().catch(() => null);
               return isRecord(parsed) ? parsed : null;
@@ -1072,14 +1095,22 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             }
           };
           flight = (async () => {
+            const prior = cachedSummary?.aggregated;
+            const tag = prior?.indexTag;
             const [index, unread, order, folders] = await Promise.all([
-              readRemoteJson('/api/yuri/session-index'),
+              readRemoteJson(tag ? `/api/yuri/session-index?contentTag=${tag}` : '/api/yuri/session-index'),
               readRemoteJson('/api/yuri/session-unread'),
               readRemoteJson('/api/session-folders/order'),
               readRemoteJson('/api/session-folders'),
             ]);
             const next: Record<string, unknown> = {};
-            if (index && index.available === true && Array.isArray(index.directories)) {
+            if (prior && tag && index?.available === true && index.unchanged === true && index.contentTag === tag) {
+              next.directories = prior.directories;
+              next.pinnedSessionIds = prior.pinnedSessionIds;
+              next.revision = prior.revision;
+              next.indexTag = tag;
+            } else if (index && index.available === true && Array.isArray(index.directories)) {
+              if (typeof index.contentTag === 'string' && /^[a-f0-9]{32}$/.test(index.contentTag)) next.indexTag = index.contentTag;
               next.directories = index.directories.filter((entry) => {
                 if (!isRecord(entry)) return false;
                 const sessions = Array.isArray(entry.sessions) ? entry.sessions : [];
@@ -1100,8 +1131,12 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             }
             if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) next.order = order;
             if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) next.folders = folders;
-            if (connections.get(hostId) === live) {
-              summaryCache.set(flightKey, { at: Date.now(), aggregated: next });
+            if (next.indexTag && next.pinnedSessionIds && next.unread && next.order && next.folders) {
+              const projection = [flightKey, next.indexTag, next.unread, next.order, next.folders];
+              next.summaryTag = crypto.createHash('sha256').update(JSON.stringify(projection)).digest('hex').slice(0, 32);
+            }
+            if (!closed && connections.get(hostId) === live && next.directories && next.unread && next.order && next.folders) {
+              summaryCache.set(flightKey, { at: revision === live.summaryRevision ? Date.now() : -Infinity, aggregated: next });
             }
             return next;
           })().finally(() => {
@@ -1111,11 +1146,18 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         }
         aggregated = await flight;
       }
+      if (connections.get(hostId) !== live) {
+        if (!connections.has(hostId)) return json({ hubId, hostId, projects: hostProjects, stale: true, ...organization });
+        throw unavailable('stale_host', 409);
+      }
+      if (aggregated.summaryTag && ctx.query.get('summaryTag') === aggregated.summaryTag) {
+        return json({ hubId, hostId, projects: hostProjects, stale: false, unchanged: true, summaryTag: aggregated.summaryTag });
+      }
       return json({
         hubId,
         hostId,
         projects: hostProjects,
-        stale: !connections.has(hostId),
+        stale: false,
         ...organization,
         ...aggregated,
       });
@@ -1222,6 +1264,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             REQUEST_TIMEOUT_MS,
           );
           if (res.status === 401 || res.status === 403) {
+            if (res.status === 401) retireUnauthorized(hostId, connection);
             throw unavailable('remote_authorization_required', 401);
           }
           if (!res.ok || !res.body) {
@@ -1259,8 +1302,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
               }
               if (!isRecord(parsed)) continue;
               const inner = isRecord(parsed.payload) ? parsed.payload : parsed;
-              const eventType = typeof inner.type === 'string' ? inner.type : '';
-              if (!eventType || eventType === 'server.heartbeat' || eventType === 'yuri:heartbeat') continue;
+              if (!inner.type) continue;
               const frameDirectory = typeof parsed.directory === 'string' && parsed.directory !== 'global'
                 ? parsed.directory
                 : directory;
@@ -1546,7 +1588,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const live = connections.get(hostId);
     if (!live || closed || !requestPath.startsWith('/api/')) return null;
     try {
-      const response = await dispatch(hostId, live, requestPath, { method: 'GET', headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
+      const response = await dispatch(hostId, live, requestPath, { method: 'GET', headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS, true);
       if (!response.ok) return null;
       return await response.json().catch(() => null);
     } catch {
@@ -1568,6 +1610,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       ch.abort.abort();
     }
     subscriptions.clear();
+    summaryCache.clear();
   };
 
   const list = async () => ({

@@ -403,7 +403,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
     expect(findByTestId(mobileTree, 'desktop-startup-splash')).toBeUndefined();
   });
 
-  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
+  test.each(['cold-local', 'first-run-chat', 'remote-failure', 'remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'ssh-restore-failure', 'remote-delayed-activation', 'instances-settings'])('restores desktop workspaces in the real NSH engine (%s)', scenario => {
     const testRoot = path.join(nshRoot, '.nsh', 'test');
     mkdirSync(testRoot, { recursive: true });
     const temp = mkdtempSync(path.join(testRoot, 'desktop-startup-'));
@@ -416,7 +416,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
         const remote = { id: 'remote-box', label: 'Studio Box', url: 'https://studio.example.test', transport: 'relay', lastUsedAt: 1 };
         const local = { id: 'local', label: 'Local', url: 'http://127.0.0.1:55432', transport: 'direct', lastUsedAt: 1 };
         const scenario = ${JSON.stringify(scenario)};
-        const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
+        const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation', 'instances-settings'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
         const verifySettings = scenario === 'local-new-window';
@@ -441,6 +441,9 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             if (name === 'authorization.cache.list') return [];
             if (name === 'authorization.cache.retry') return true;
             if (name === 'connection.list') return snapshot();
+            if (name === 'desktop.ssh.list' && scenario === 'instances-settings') {
+              return { hosts: [{ id: 'local-ssh', label: 'Local SSH Box', host: 'local-ssh.example.test' }] };
+            }
             if (name === 'desktop.ssh.list' && scenario === 'ssh-restore-failure') {
               return { hosts: [{ id: 'devbox', label: 'Dev Box', host: 'devbox.example.test' }] };
             }
@@ -478,6 +481,18 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             const p = input.path;
             const scope = input.expectedHost;
             const settings = hostSettings[scope?.hostID];
+            if (p === '/api/hosts/fleet') {
+              if (!settings || scope.lease !== snapshot().leases[scope.hostID]?.lease) throw new Error('Unscoped Fleet request');
+              const currentRemote = scope.hostID === remote.id;
+              return { status: 200, body: {
+                supported: true, hubId: scope.hostID,
+                self: { id: 'self', name: currentRemote ? 'Studio Host' : 'Local Host' },
+                hosts: currentRemote ? [
+                  { id: 'studio-relay', name: 'Studio Relay Box', source: 'relay' },
+                  { id: 'studio-ssh', name: 'Studio SSH Box', source: 'ssh' },
+                ] : [],
+              } };
+            }
             if (verifySettings && p === '/api/config/global/opencode') {
               if (!settings || scope.lease !== snapshot().leases[scope.hostID]?.lease) throw new Error('Unscoped config request');
               if (input.method === 'PUT') {
@@ -566,7 +581,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.waitFor("id:desktop-startup-switch-local", { timeout: 15000 });
               await app.press("id:desktop-startup-switch-local");
             ` : ''}
-            ${scenario === 'remote-ready' || scenario === 'local-new-window' ? `
+            ${scenario === 'remote-ready' || scenario === 'local-new-window' || scenario === 'instances-settings' ? `
               await app.waitFor("Remote Workspace Repo");
               await app.press("id:desktop-header-host-button");
               await app.waitFor("id:desktop-services-open-window-remote-box");
@@ -574,7 +589,7 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             ` : ''}
             ${scenario === 'remote-ready' ? `
               await app.press("id:desktop-services-popover >> label:Settings");
-              await app.waitFor("id:desktop-settings-open-window-local");
+              await app.waitFor("id:desktop-settings-instance-self");
               await app.press("id:desktop-settings-close");
               await app.press("id:desktop-header-host-button");
               await app.press("id:desktop-services-switch-local");
@@ -583,12 +598,38 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.press("id:desktop-header-host-button");
               await app.press("id:desktop-services-switch-local");
             ` : ''}
-            ${scenario === 'local-new-window' ? `
+            ${scenario === 'local-new-window' || scenario === 'instances-settings' ? `
               await app.press("id:desktop-services-open-window-local");
               await app.waitUntil(() => app.windowIds().includes("main-2"));
               await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
               const remote = 'id:desktop-app-root >> nth=0 >> id:';
               const local = 'id:desktop-app-root >> nth=1 >> id:';
+            ` : ''}
+            ${scenario === 'instances-settings' ? `
+              for (const [window, model] of [[remote, 'remote'], [local, 'local']]) {
+                await app.press(window + 'desktop-footer-settings');
+                await app.waitFor(window + 'desktop-settings-nav-instances');
+                await app.press(window + 'desktop-settings-nav-instances');
+                if (model === 'remote') {
+                  await app.waitFor(window + 'desktop-settings-instance-self >> text:Studio Host');
+                  await app.waitFor(window + 'desktop-settings-instance-studio-relay');
+                  await app.waitFor(window + 'desktop-settings-instance-studio-ssh');
+                  expect(app.count(window + 'desktop-settings-instance-local')).toBe(0);
+                  expect(app.count(window + 'desktop-ssh-host-card-local-ssh')).toBe(0);
+                  expect(app.count(window + 'desktop-settings-add-host')).toBe(0);
+                  expect(app.count(window + 'desktop-settings-host-more-studio-relay')).toBe(0);
+                } else {
+                  await app.waitFor(window + 'desktop-settings-instance-local');
+                  await app.waitFor(window + 'desktop-settings-instance-remote-box');
+                  await app.waitFor(window + 'desktop-ssh-host-card-local-ssh');
+                  expect(app.count(window + 'desktop-settings-instance-studio-relay')).toBe(0);
+                  expect(app.count(window + 'desktop-settings-instance-studio-ssh')).toBe(0);
+                }
+                await app.press(window + 'desktop-settings-close');
+                await app.waitFor(window + 'desktop-settings-window', { state: 'gone' });
+              }
+            ` : ''}
+            ${scenario === 'local-new-window' ? `
               const editor = 'settings-opencode-global-editor';
               for (const [window, model] of [[remote, 'remote'], [local, 'local']]) {
                 await app.press(window + 'desktop-footer-settings');

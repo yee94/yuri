@@ -11,7 +11,8 @@ import { GatewayConfig, GatewayConfigLive, type GatewayConfigData } from '../../
 import { CanonicalEventBus, CanonicalEventBusLive, type PublishEventInput } from '../../core/event-bus.ts';
 import { NativeEngine, NativeEngineLive } from '../../core/native-engine.ts';
 import { GatewayRouter } from '../../core/router.ts';
-import { SqliteManagerLive } from '../../core/sqlite.ts';
+import { openSqliteDb, SqliteManagerLive } from '../../core/sqlite.ts';
+import { createRemoteHostsService } from '../remote-hosts/service.ts';
 import {
   NotificationsService,
   NotificationsServiceLive,
@@ -140,6 +141,49 @@ function sseReader(response: Response) {
 
 const upgrade = (url: string, headers: Record<string, string> = {}) =>
   new Request(`${ORIGIN}${url}`, { headers: { upgrade: 'websocket', origin: ORIGIN, ...headers } });
+
+it.each(['global', '/workspace/repo'])('forwards content once when two gateways subscribe to each other on %s', async directory => {
+  const a = await harness(), b = await harness();
+  const link = async (local: typeof a, peer: typeof a) => {
+    const db = await openSqliteDb(':memory:');
+    const received: string[] = [];
+    const service = createRemoteHostsService({
+      config: { ...local.config, runtime: 'desktop', remoteHostsAdapter: { listHosts: () => [{ id: 'peer', baseUrl: ORIGIN }] } },
+      db, authorize: () => 'fixture',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        const target = new URL(url);
+        if (target.pathname === '/api/event') return peer.realtime.createSseResponse({
+          scope: 'directory', directory: target.searchParams.get('directory')!, includeReasoning: true, targetFilter: () => true,
+        }, init.signal ?? undefined);
+        return peer.call(target.pathname);
+      }) as typeof fetch,
+      publishEvent(event) {
+        if (event.type !== 'yuri:host-event') return;
+        received.push(String((event.properties.payload as Record<string, unknown>).type));
+        // Bound a regression before the nested envelopes exhaust the test process.
+        if (received.length < 12) local.bus.publishSync!(event);
+      },
+    });
+    cleanups.push(() => { service.close(); db.close(); });
+    service.register(local.router);
+    return received;
+  };
+  const atA = await link(a, b), atB = await link(b, a);
+  for (const side of [a, b]) {
+    const response = await side.call('/api/hosts/peer/subscriptions', { method: 'POST', body: { directory } });
+    expect(response.status).toBe(200);
+  }
+  await a.publish({ type: 'yuri:host-status', targetHostId: 'peer', directory, properties: { hostId: 'peer' } });
+  await b.publish({ type: 'yuri:session-work', directory, properties: { type: 'yuri:host-event', properties: {} } });
+  await a.publish({ type: 'message.part.delta', directory, properties: { delta: 'hello' } });
+  await b.publish({ type: 'session.idle', directory, properties: { sessionID: 's' } });
+  await vi.waitFor(() => {
+    expect(atB).toContain('message.part.delta');
+    expect(atA).toContain('session.idle');
+  });
+  expect(atA.filter(type => type !== 'yuri:session-status')).toEqual(['yuri:content-ready', 'session.idle']);
+  expect(atB).toEqual(['yuri:content-ready', 'message.part.delta']);
+});
 
 describe('ui auth', () => {
   it('keeps a managed SSH desktop authorized past day seven until revoked', async () => {

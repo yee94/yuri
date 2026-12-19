@@ -14,12 +14,13 @@ function messages(status = 'completed', suffix = '') {
   ];
 }
 function App() {
-  const source = signal(messages()), rows = computed(() => nativeBodyRows(source()));
+  const live = signal(false), source = signal(messages()), rows = computed(() => nativeBodyRows(live() ? source().slice(0, 1) : source()));
   const collapse = signal(true), bodyHeight = signal(0);
   let list: ListRef | undefined;
   return <View class="flex-1">
     <View class="flex-row flex-wrap">
       <Button testID="replace" onPress={() => source.set(messages('completed', ' UPDATED'))}><Text>Replace</Text></Button>
+      <Button testID="toggle-live" onPress={() => live.set(!live())}><Text>Toggle live</Text></Button>
       <Button testID="pending" onPress={() => source.set(messages('pending'))}><Text>Pending</Text></Button>
       <Button testID="error" onPress={() => source.set(messages('error'))}><Text>Error</Text></Button>
       <Button testID="grow" onPress={() => source.set([...Array.from({ length: 40 }, (_, index) => messageFrom({ id: `filler-${index}`, type: index % 2 ? 'assistant' : 'user', text: `ROW ${index}` })!), ...messages()])}><Text>Grow</Text></Button>
@@ -40,7 +41,7 @@ function App() {
     </View>
     <Text testID="body-measure">{`BODY_HEIGHT:${bodyHeight().toFixed(1)}`}</Text>
     <List class="flex-1" testID="body-list" contentStyle={nativeDensity().chat.transcript} each={rows()} keyExtractor={row => row.key} ref={node => { list = node; }}>
-      {row => <View onLayout={event => bodyHeight.set(event.bounds.size.height)}><NativeTranscriptBody row={row()} collapsibleUserMessages={collapse()} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true} renderCard={card => <Text>{String(card.id)}</Text>} /></View>}
+      {row => <View onLayout={event => bodyHeight.set(event.bounds.size.height)}><NativeTranscriptBody row={row()} live={live()} collapsibleUserMessages={collapse()} target={{ kind: 'session', id: 'fixture', directory: '/workspace/project', title: 'Fixture' }} current={() => true} renderCard={card => <Text>{String(card.id)}</Text>} /></View>}
     </List>
   </View>;
 }
