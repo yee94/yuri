@@ -60,3 +60,4 @@ _Avoid_: 把高耦合第三方 IM SDK 或业务路由强行迁入 Rust
 
 **GUI 插件静默降级**：当客户端或目标 Runtime 不支持 GUI bundle 渲染（例如企业微信 Skill 等 GUI 插件在非 WebView 场景）时，GUI 视图静默降级且不阻断 Skill 自身的工具与助手管线。
 _Avoid_: 因 GUI 视图不可用而报错中断对话或弹出全局错误横幅
+

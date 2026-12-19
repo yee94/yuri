@@ -102,8 +102,16 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
  * streaming floor and later gains its action footer; those changes glide with the footer instead of jumping.
  */
 export function replyMotionTrackStart(rows: readonly { head: { role: string } }[]): number {
-  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.head.role === 'user') return Math.max(0, i - 1);
-  return Math.max(0, rows.length - 2);
+  let lastUser = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i]!.head.role !== 'user') continue;
+    if (lastUser < 0) {
+      lastUser = i;
+      continue;
+    }
+    return i + 1;
+  }
+  return lastUser >= 0 ? lastUser : Math.max(0, rows.length - 2);
 }
 type SessionReplyMotion = ReturnType<typeof createSessionReplyMotion>;
 /** Commits the measured footprint once, with no per-frame height or clipping on the content. */

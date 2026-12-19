@@ -433,6 +433,7 @@ describe('queued prompt landing after a reply', () => {
     // Queued prompt delivered: the reply before it still hands off its status and gains its footer.
     expect(replyMotionTrackStart(rows('user', 'assistant', 'user'))).toBe(1);
     expect(replyMotionTrackStart(rows('user', 'assistant', 'user', 'assistant'))).toBe(1);
+    expect(replyMotionTrackStart(rows('user', 'assistant', 'assistant', 'user'))).toBe(1);
     expect(replyMotionTrackStart(rows('user', 'assistant', 'user', 'assistant', 'user'))).toBe(3);
     expect(replyMotionTrackStart(rows('assistant', 'assistant', 'assistant'))).toBe(1);
   });
