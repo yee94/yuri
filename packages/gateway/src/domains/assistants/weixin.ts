@@ -10,6 +10,7 @@ import { addColumn, createProcessLease, httpError, sha256 } from './support.ts';
 import { encodeTOON } from './toon.ts';
 import { createWeixinApi, weixinOrigin, type WeixinApi } from './weixin-api.ts';
 import { createWeixinTyping } from './weixin-typing.ts';
+import { downloadChannelImage, findMarkdownImages, stripMarkdownImages } from './channel-media.ts';
 
 const BACKLOG_MAX = 100;
 const LOGIN_TTL_MS = 480_000;
@@ -176,6 +177,27 @@ export function makePersonalWeixinService(options: {
     store()
       .prepare('INSERT OR IGNORE INTO outbox(id,epoch,text,image,proactive) VALUES (?,?,?,?,?)')
       .run(id, epoch, text, image, proactive ? 1 : 0);
+  };
+  const materializeMarkdownImages = async (assistantID: string, messageID: string, index: number, value: string) => {
+    const found = findMarkdownImages(value);
+    if (!found.length) return { text: value, images: [] as string[] };
+    const images: string[] = [];
+    const downloaded = [] as typeof found;
+    for (const [imageIndex, image] of found.entries()) {
+      try {
+        const downloadedImage = await downloadChannelImage(image.url);
+        const descriptor = await assistants.putAttachment(assistantID, `channel_md_${sha256(`${messageID}:${index}:${imageIndex}:${image.url}`)}`, {
+          bytes: downloadedImage.bytes,
+          mime: downloadedImage.mimeType,
+          filename: downloadedImage.filename,
+        });
+        images.push(descriptor.attachmentID);
+        downloaded.push(image);
+      } catch {
+        // Keep the original Markdown when a remote image cannot be fetched.
+      }
+    }
+    return { text: downloaded.length ? stripMarkdownImages(value, downloaded) : value, images };
   };
   const unlink = (assistantID: string) => {
     const database = store();
@@ -487,13 +509,22 @@ export function makePersonalWeixinService(options: {
       binding.status === 'connected' &&
       Boolean(binding.context_token) &&
       !database.prepare("SELECT 1 FROM outbox WHERE epoch=? AND state='blocked' LIMIT 1").get(binding.epoch);
+    const expanded = await Promise.all(page.messages.map(async (message) => ({
+      message,
+      parts: await Promise.all(message.parts.map(async (part, index) => {
+        if (part.type !== 'text' || typeof part.text !== 'string') return { part, images: [] as string[] };
+        const result = await materializeMarkdownImages(binding.assistant_id, message.messageID, index, part.text);
+        return { part: { ...part, text: result.text }, images: result.images };
+      })),
+    })));
     database.transaction(() => {
       if (page.generation !== binding.generation) database.prepare('DELETE FROM outbox WHERE epoch=?').run(binding.epoch);
-      for (const message of page.messages) {
+      for (const entry of expanded) {
+        const { message } = entry;
         const reply = isChannelTurn(message.turnID);
         if (reply && !database.prepare('SELECT 1 FROM inbox WHERE id=? AND epoch=?').get(message.turnID, binding.epoch)) continue;
         if (!reply && !live) continue;
-        message.parts.forEach((part, index) => {
+        entry.parts.forEach(({ part, images }, index) => {
           const base = `yuri_${sha256(`${binding.epoch}:${page.generation}:${message.messageID}:${index}`)}`;
           if (part.type === 'text' && typeof part.text === 'string') {
             const body = part.text === SETTLE_ERROR_TEXT ? feedback(binding.language).failed : part.text;
@@ -505,6 +536,9 @@ export function makePersonalWeixinService(options: {
           } else if (part.type === 'file' && String(part.mime ?? '').startsWith('image/')) {
             enqueue(binding.epoch, base, '', JSON.stringify({ attachmentID: part.attachmentID }), !reply);
           }
+          images.forEach((attachmentID, imageIndex) => {
+            enqueue(binding.epoch, `${base}_image_${imageIndex}`, '', JSON.stringify({ attachmentID }), !reply);
+          });
         });
       }
       database.prepare('UPDATE binding SET generation=?, ordinal=? WHERE epoch=?').run(page.generation, page.ordinal, binding.epoch);

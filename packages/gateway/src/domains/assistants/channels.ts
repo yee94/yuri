@@ -9,6 +9,7 @@ import { openPrivateDb } from './private-db.ts';
 import { AssistantsService, SETTLE_ERROR_TEXT, isChannelTurn, type AssistantsServiceShape } from './service.ts';
 import { addColumn, createProcessLease, httpError, invalid, sha256 } from './support.ts';
 import { encodeTOON } from './toon.ts';
+import { downloadChannelImage, findMarkdownImages, stripMarkdownImages } from './channel-media.ts';
 
 export const OUTBOUND_MAX_IMAGES = 8;
 export const OUTBOUND_MAX_IMAGE_BYTES = 50 * 1024 * 1024;
@@ -198,6 +199,27 @@ export function makeAssistantChannelsService(options: {
       .prepare('INSERT OR IGNORE INTO outbox(id,epoch,target,text,image,proactive) VALUES (?,?,?,?,?,?)')
       .run(id, epoch, target, text, image, proactive ? 1 : 0);
   };
+  const materializeMarkdownImages = async (assistantID: string, messageID: string, index: number, value: string) => {
+    const found = findMarkdownImages(value);
+    if (!found.length) return { text: value, images: [] as string[] };
+    const images: string[] = [];
+    const downloaded = [] as typeof found;
+    for (const [imageIndex, image] of found.entries()) {
+      try {
+        const downloadedImage = await downloadChannelImage(image.url);
+        const descriptor = await assistants.putAttachment(assistantID, `channel_md_${sha256(`${messageID}:${index}:${imageIndex}:${image.url}`)}`, {
+          bytes: downloadedImage.bytes,
+          mime: downloadedImage.mimeType,
+          filename: downloadedImage.filename,
+        });
+        images.push(descriptor.attachmentID);
+        downloaded.push(image);
+      } catch {
+        // Keep the original Markdown when a remote image cannot be fetched.
+      }
+    }
+    return { text: downloaded.length ? stripMarkdownImages(value, downloaded) : value, images };
+  };
   const dropQueues = (epoch: string) => {
     store().prepare('DELETE FROM inbox WHERE epoch=?').run(epoch);
     store().prepare('DELETE FROM outbox WHERE epoch=?').run(epoch);
@@ -348,11 +370,20 @@ export function makeAssistantChannelsService(options: {
     }
   };
 
-  const collect = (row: ChannelRow, live: boolean) => {
+  const collect = async (row: ChannelRow, live: boolean) => {
     const page = assistants.channelPage(row.assistant_id, { afterOrdinal: row.ordinal, generation: row.generation });
+    const expanded = await Promise.all(page.messages.map(async (message) => ({
+      message,
+      parts: await Promise.all(message.parts.map(async (part, index) => {
+        if (part.type !== 'text' || typeof part.text !== 'string') return { part, images: [] as string[] };
+        const result = await materializeMarkdownImages(row.assistant_id, message.messageID, index, part.text);
+        return { part: { ...part, text: result.text }, images: result.images };
+      })),
+    })));
     store().transaction(() => {
       if (page.generation !== row.generation) store().prepare('DELETE FROM outbox WHERE epoch=?').run(row.epoch);
-      for (const message of page.messages) {
+      for (const entry of expanded) {
+        const { message } = entry;
         const reply = isChannelTurn(message.turnID);
         let target = get(row.assistant_id, row.provider)?.target ?? '';
         if (reply) {
@@ -364,7 +395,7 @@ export function makeAssistantChannelsService(options: {
         } else if (!live || !target) {
           continue;
         }
-        message.parts.forEach((part, index) => {
+        entry.parts.forEach(({ part, images }, index) => {
           const id = `yuri_${sha256(`${row.epoch}:${page.generation}:${message.messageID}:${index}`)}`;
           if (part.type === 'text' && typeof part.text === 'string') {
             const body = part.text === SETTLE_ERROR_TEXT ? feedback(row.language).failed : part.text;
@@ -372,6 +403,9 @@ export function makeAssistantChannelsService(options: {
           } else if (part.type === 'file' && String(part.mime ?? '').startsWith('image/')) {
             enqueue(row.epoch, id, '', target, JSON.stringify({ attachmentID: part.attachmentID }), !reply);
           }
+          images.forEach((attachmentID, imageIndex) => {
+            enqueue(row.epoch, `${id}_image_${imageIndex}`, '', target, JSON.stringify({ attachmentID }), !reply);
+          });
         });
       }
       store()
@@ -472,7 +506,7 @@ export function makeAssistantChannelsService(options: {
     await admit(row);
     if (!current(row)) return;
     const latest = get(row.assistant_id, row.provider)!;
-    collect(latest, live);
+    await collect(latest, live);
     while (live && current(row)) {
       const next = store()
         .prepare("SELECT * FROM outbox WHERE epoch=? AND state='pending' ORDER BY sequence LIMIT 1")
