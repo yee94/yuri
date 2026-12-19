@@ -142,6 +142,7 @@ export interface RunContactTurnInput {
   readonly tools?: ReadonlyArray<ContactToolDefinition>;
   readonly toolGroups?: ReadonlyArray<ContactToolGroup>;
   readonly projects?: ReadonlyArray<Record<string, unknown>>;
+  readonly fleetContextXml?: string | null;
   readonly onTextDelta?: ((delta: string) => void) | null;
   readonly onBubbleDelta?: ((index: number, text: string, done: boolean) => void) | null;
   readonly globalEventHub?: { emit?: (event: Record<string, unknown>) => void } | null;

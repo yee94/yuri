@@ -14,6 +14,12 @@ const makeRegistry = () => {
 };
 
 describe('Host Runtime Registry production boundary', () => {
+  it('preserves only explicit model annotations in host responses', () => {
+    const read = (defaultModel?: unknown) => parseRemoteHost({ ...host('a'), annotations: { agentAccess: 'delegate', defaultModel } }).annotations;
+    expect(read('provider/org/model')?.defaultModel).toBe('provider/org/model');
+    for (const value of [undefined, null, ' ', 42]) expect(read(value)).not.toHaveProperty('defaultModel');
+  });
+
   it('isolates first authenticated authority from pending unpinned Query work while preserving durable identity', async () => {
     const { registry, fetch } = makeRegistry();
     const row = { ...host('a', 'connecting'), scopeGeneration: 'scope-a', generation: 'wire-a' };

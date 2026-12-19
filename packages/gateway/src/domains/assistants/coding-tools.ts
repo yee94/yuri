@@ -241,7 +241,7 @@ const trimToLastBytes = (text: string, maxBytes: number) => {
   return bytes.subarray(start).toString('utf8');
 };
 
-const truncateHead = (content: string) => {
+export const truncateHead = (content: string) => {
   const lines = countedLines(content);
   if (lines.length <= MAX_LINES && byteLength(content) <= MAX_BYTES) {
     return { content, truncated: false, truncatedBy: null, outputLines: lines.length, firstLineExceedsLimit: false };
@@ -445,19 +445,19 @@ const applyPreservingUnchangedLines = (original: string, base: string, replaceme
 };
 
 /** All edits match the same original content, then apply back to front. */
-const applyEdits = (content: string, edits: ReadonlyArray<{ oldText: string; newText: string }>, file: string) => {
+const applyEdits = (content: string, edits: ReadonlyArray<{ oldText: string; newText: string }>, file: string, exact = false) => {
   const normalized = edits.map((edit) => ({ oldText: normalizeToLF(edit.oldText), newText: normalizeToLF(edit.newText) }));
   const total = normalized.length;
   normalized.forEach((edit, index) => {
     if (edit.oldText) return;
     throw new Error(total === 1 ? `oldText must not be empty in ${file}.` : `edits[${index}].oldText must not be empty in ${file}.`);
   });
-  const fuzzy = normalized.some((edit) => !content.includes(edit.oldText));
+  const fuzzy = !exact && normalized.some((edit) => !content.includes(edit.oldText));
   const base = fuzzy ? normalizeForFuzzyMatch(content) : content;
   const matches = normalized.map((edit, editIndex): Replacement => {
     let start = base.indexOf(edit.oldText);
     let length = edit.oldText.length;
-    if (start === -1) {
+    if (start === -1 && !exact) {
       const needle = normalizeForFuzzyMatch(edit.oldText);
       start = normalizeForFuzzyMatch(base).indexOf(needle);
       length = needle.length;
@@ -466,6 +466,10 @@ const applyEdits = (content: string, edits: ReadonlyArray<{ oldText: string; new
       throw new Error(total === 1
         ? `Could not find the exact text in ${file}. The old text must match exactly including all whitespace and newlines.`
         : `Could not find edits[${editIndex}] in ${file}. The oldText must match exactly including all whitespace and newlines.`);
+    }
+    if (exact) {
+      if (base.indexOf(edit.oldText, start + 1) !== -1) throw new Error(`edits[${editIndex}] must match unique text in ${file}.`);
+      return { editIndex, start, length, newText: edit.newText };
     }
     const occurrences = normalizeForFuzzyMatch(base).split(normalizeForFuzzyMatch(edit.oldText)).length - 1;
     if (occurrences > 1) {
@@ -491,23 +495,29 @@ const applyEdits = (content: string, edits: ReadonlyArray<{ oldText: string; new
   return next;
 };
 
-const editFileTool = async (target: string, requested: string, edits: ReadonlyArray<{ oldText: string; newText: string }>, signal?: AbortSignal) => {
+export const editFileTool = async (target: string, requested: string, edits: ReadonlyArray<{ oldText: string; newText: string }>, signal?: AbortSignal, exact = false) => {
   throwIfAborted(signal);
   const accessError = (error: unknown) => new Error(`Could not edit file: ${requested}. Error code: ${(error as NodeJS.ErrnoException).code === 'ENOENT' ? 'not_found' : (error as NodeJS.ErrnoException).code}.`, { cause: error });
   const info = await lstat(target).catch((error) => { throw accessError(error); });
   if (!info.isFile() && !info.isSymbolicLink()) throw new Error(`Could not edit file: ${requested}. Path is not a file.`);
-  const raw = await readFile(target, { encoding: 'utf8', signal }).catch((error) => { throw accessError(error); });
+  const raw = exact ? await readUtf8Text(target, signal) : await readFile(target, { encoding: 'utf8', signal }).catch((error) => { throw accessError(error); });
   throwIfAborted(signal);
   const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
   const content = raw.slice(bom.length);
   const crlf = content.indexOf('\r\n');
   const ending = crlf !== -1 && crlf < content.indexOf('\n') ? '\r\n' : '\n';
-  const next = applyEdits(normalizeToLF(content), edits, requested);
+  const next = applyEdits(normalizeToLF(content), edits, requested, exact);
   throwIfAborted(signal);
   await writeFile(target, bom + (ending === '\r\n' ? next.replace(/\n/g, '\r\n') : next), { encoding: 'utf8', signal }).catch((error) => { throw accessError(error); });
   throwIfAborted(signal);
   return textResult(`Successfully replaced ${edits.length} block(s) in ${requested}.`);
 };
+
+export async function readUtf8Text(target: string, signal?: AbortSignal) {
+  const bytes = await readFile(target, { signal });
+  if (bytes.includes(0)) throw new Error('Expected a UTF-8 text file.');
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+}
 
 // ---------------------------------------------------------------- bash
 

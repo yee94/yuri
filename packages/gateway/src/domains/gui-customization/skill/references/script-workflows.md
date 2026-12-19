@@ -45,7 +45,7 @@ return { sent: items.length };
 
 ## 3. 委派工作给编码会话
 
-适用：需要读写代码、跑命令，这些脚本自己做不到。脚本负责决定「何时、对哪个项目、交代什么」。
+适用场景包括读写代码、运行测试和分析结果。脚本负责决定何时启动会话、选择哪个项目和交代什么工作。
 
 ```js
 const PROJECT = 'prj_xxx';
@@ -176,7 +176,22 @@ return { results };
 
 ## 9. 远程机器
 
-适用：任务要在另一台已授权的机器上执行。`target` 必须来自 `yuri.hosts.list()`，缺失或格式错误会失败，不会回落到本机。
+### Fleet 委派与命令
+
+先用 `await yuri.fleet.list()` 找到目标。定时任务没有父模型，省略 `model` 时由服务使用目标主机的默认模型。若服务返回 `delegation_model_required`，用 `await yuri.fleet.list({ host })` 查询 `models`，再把选定的条目作为 `model` 传入。
+
+```js
+const host = 'build-box';
+const job = await yuri.fleet.delegate({ host, task: '检查最近一次构建，汇总失败原因。' });
+if (job.status !== 'completed') throw new Error(job.errorMessage || job.status);
+return job.report?.reply;
+```
+
+默认同步等待。需要跨次跟进时传 `wait: 'async'`，把返回的 `id` 保存到 `run.state`，下次运行先用 `await yuri.fleet.status({ delegationId: run.state.id })` 查询。要停止时调用 `await yuri.fleet.cancel(run.state.id)`。若只需单条命令且目标有 `full` 权限，可用 `await yuri.fleet.exec({ host, command: 'uname -s' })`，检查 `ok` 后再取输出。
+
+### 通过 target 调用会话 API
+
+`target` 必须来自 `yuri.hosts.list()`。未找到目标时先跳过任务，省略 `target` 会在本机执行。
 
 ```js
 const { hosts } = await yuri.hosts.list();

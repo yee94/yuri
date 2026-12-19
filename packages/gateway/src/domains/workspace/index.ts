@@ -5,7 +5,7 @@ import { NativeEngine, type NativeEngineService } from '../../core/native-engine
 import { RouteTier, type GatewayRouter } from '../../core/router.ts';
 import { SqliteManager, type SqliteDb } from '../../core/sqlite.ts';
 import { createConfigService, type ConfigServiceDeps } from '../config/service.ts';
-import { createSettingsStore, type SettingsStore } from '../config/settings-store.ts';
+import { createSettingsStore, localProjects, type SettingsStore } from '../config/settings-store.ts';
 import { createOpsService, type OpsServiceDeps } from '../ops/service.ts';
 import { createRemoteHostsService, type RemoteHostsDeps } from '../remote-hosts/service.ts';
 import { createCodeNavigationService, type CodeNavigationServiceDeps } from './code-navigation.ts';
@@ -87,6 +87,14 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     version: options.config?.version,
     authorize: options.authorizeRemoteHosts,
     publishEvent: options.publishRemoteHostEvent,
+    listLocalProjects: async () => {
+      const saved = await settings.read().catch(() => ({}));
+      return localProjects(saved).map((project) => ({
+        id: project.id,
+        path: project.path,
+        ...(typeof project.label === 'string' && project.label.trim() ? { label: project.label.trim() } : {}),
+      }));
+    },
   });
   const configService = createConfigService({
     ...options.config,
@@ -119,7 +127,7 @@ export function registerWorkspaceConfigOpsRoutes(router: GatewayRouter, services
     await Promise.all([ops.close(), codeNavigation.close(), terminal ? terminal.close() : Promise.resolve()]);
   };
 
-  return { settings, fs, codeNavigation, git, projects, terminal, configService, remoteHosts, ops, close };
+  return { settings, fs, codeNavigation, git, projects, terminal, configService, remoteHosts, remoteHostsDb, ops, close };
 }
 
 export type WorkspaceConfigOpsRegistration = ReturnType<typeof registerWorkspaceConfigOpsRoutes>;

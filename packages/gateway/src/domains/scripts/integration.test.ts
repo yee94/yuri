@@ -163,10 +163,85 @@ async function boot() {
     });
     return result.task.id as string;
   };
-  return { call, run, waitForRun, createScriptTask, created, prompts, switchedModels, projectDir, services, ports, importSession };
+  return { call, run, runner, waitForRun, createScriptTask, created, prompts, switchedModels, projectDir, services, ports, importSession };
 }
 
 describe('script runtime wiring', () => {
+  it('leaves model selection to Fleet and scopes saved task calls across runs', async () => {
+    const { ports, call, createScriptTask, waitForRun } = await boot();
+    const fleet = {
+      delegate: vi.fn(async () => ({ id: 'd1', status: 'running' }))
+        .mockRejectedValueOnce(Object.assign(new Error('No host default'), { code: 'delegation_model_required' })),
+      getStatus: vi.fn(async () => ({ delegations: [] })),
+      cancel: vi.fn(async () => ({ delegation: { id: 'd1' } })),
+    };
+    Object.assign(ports, { fleet });
+    const taskId = await createScriptTask(`
+      if (run.state.id) {
+        await yuri.fleet.status({ delegationId: run.state.id });
+        return await yuri.fleet.cancel(run.state.id);
+      }
+      const input = { host: 'worker', task: 'private prompt' };
+      try { await yuri.fleet.delegate(input); } catch (e) { if (e.code !== 'delegation_model_required') throw e; }
+      run.state.id = (await yuri.fleet.delegate({ ...input, model: 'p/m', wait: 'async' })).id;
+      return run.state.id;
+    `);
+    const start = async (id: string) => waitForRun((await call('POST', `/api/yuri/scheduled-tasks/${id}/run`)).body.run.id);
+    const first = await start(taskId);
+    expect(first).toMatchObject({ status: 'success', result: 'd1' });
+    expect(first.trace[0].error.code).toBe('delegation_model_required');
+    expect(first.trace[1]).toMatchObject({ args: '[redacted]', result: '[redacted]' });
+    expect(fleet.delegate).toHaveBeenCalledTimes(2);
+    const owner = { parentKind: 'api', parentId: `script:${JSON.stringify(['task', '', taskId])}` };
+    expect(fleet.delegate).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: undefined, wait: 'sync' }), owner, expect.any(AbortSignal));
+    expect(fleet.delegate).toHaveBeenCalledWith(expect.objectContaining({ model: 'p/m', wait: 'async' }), owner, expect.any(AbortSignal));
+    expect(await start(taskId)).toMatchObject({ status: 'success', result: { delegation: { id: 'd1' } } });
+    expect(fleet.getStatus).toHaveBeenCalledWith({ delegationId: 'd1' }, owner);
+    expect(fleet.cancel).toHaveBeenCalledWith('d1', owner);
+    const other = await createScriptTask('return await yuri.fleet.status();');
+    expect(await start(other)).toMatchObject({ status: 'success' });
+    const parentId = `script:${JSON.stringify(['task', '', other])}`;
+    expect(parentId).not.toBe(owner.parentId);
+    expect(fleet.getStatus).toHaveBeenLastCalledWith({ parentId }, { parentKind: 'api', parentId });
+  });
+
+  it('inherits session and assistant models and blocks delegated sessions before Fleet or scheduled re-entry', async () => {
+    const { runner, ports, services, projectDir } = await boot();
+    const model = { providerID: 'p', modelID: 'm', variant: 'high' };
+    const fleet = { delegate: vi.fn(async () => ({ id: 'd' })), execOnHost: vi.fn() };
+    Object.assign(ports, {
+      fleet,
+      openCodeClient: () => ({ session: { get: async ({ sessionID }: { sessionID: string }) => ({ data: {
+        id: sessionID, directory: projectDir, model: { providerID: 'p', id: 'm', variant: 'high' },
+        metadata: sessionID === 'child' ? { yuri: { delegatedFrom: { delegationId: 'origin' } } } : {},
+      } }) } }),
+    });
+    const script = `return await yuri.fleet.delegate({ host: 'worker', task: 'check' });`;
+    const runSession = async (sessionID: string, source: string) => (await runner.start({
+      trigger: 'adhoc', caller: { kind: 'session', sessionID }, task: null, source,
+    })).done;
+    expect(await runSession('parent', script)).toMatchObject({ status: 'success' });
+    const assistant = services.assistants.createAssistant({ name: 'Worker', ...model });
+    expect((await ports.runScript!({ source: script, assistantID: assistant.id, wait: true })).outcome).toMatchObject({ status: 'success' });
+    for (const index of [1, 2]) {
+      expect(fleet.delegate).toHaveBeenNthCalledWith(index, expect.objectContaining({ wait: 'sync', model: undefined }),
+        expect.objectContaining({ parentKind: 'api', model }), expect.any(AbortSignal));
+    }
+    const blocked = await runSession('child', `
+      const errors = [];
+      for (const invoke of [
+        () => yuri.fleet.delegate({ host: 'worker', task: 'check', model: 'p/m', delegationId: 'd' }),
+        () => yuri.fleet.exec({ host: 'worker', command: 'uname' }),
+        () => yuri.tasks.runNow('other'),
+        () => yuri.triggers.create('a', { source: 'return 1' }),
+      ]) { try { await invoke(); } catch (e) { errors.push(e.code); } }
+      return errors;
+    `);
+    expect(blocked.result).toEqual(Array(4).fill('delegation_recursion_denied'));
+    expect(fleet.delegate).toHaveBeenCalledTimes(2);
+    expect(fleet.execOnHost).not.toHaveBeenCalled();
+  });
+
   it('runs yuri.projects.list against the registered projects', async () => {
     const { run } = await boot();
     const { status, body } = await run('const { projects, complete } = await yuri.projects.list(); return { ids: projects.map((p) => p.id), complete };');
