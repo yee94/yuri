@@ -31,7 +31,12 @@ import {
 
 type Measurement = NonNullable<Awaited<ReturnType<ViewRef['measure']>>>;
 export type NativeSendFlightSource = Promise<Measurement | null>;
-type Flight = { id: string; source: NativeSendFlightSource; reserveRow: boolean; followToEnd: boolean; fromDetached: boolean; previousRows: ReadonlySet<string>; media: boolean; duration: number; customDuration: boolean; initialComposerHeight: number; viewport: { width: number; height: number }; plan: ReturnType<typeof createSendFlightPlan> };
+type Flight = { id: string; source: NativeSendFlightSource; reserveRow: boolean; followToEnd: boolean; fromDetached: boolean; previousRows: ReadonlySet<string>; media: boolean; duration: number; customDuration: boolean; initialComposerHeight: number; viewport: { width: number; height: number }; zoom: number; plan: ReturnType<typeof createSendFlightPlan> };
+// NSH zooms page positions, but bounds, List metrics and animated translations stay in layout points.
+function layoutMeasurement(value: Measurement | null, zoom: number) {
+  if (!value || zoom === 1) return value;
+  return { ...value, pagePosition: { x: value.pagePosition.x / zoom, y: value.pagePosition.y / zoom } };
+}
 type ReplyFootprint = { netDelta: number; scrollDelta: number };
 type FlightPose = { snapshot: boolean; translation?: ViewStyle['transform']; opacity?: AnimatedNode };
 /** Row motion that owns layout changes after the send commits its footprint. */
@@ -39,7 +44,7 @@ export type NativeSendFlightFollow = { observe: (id: string, listener: (delta: n
 const flightLineHeight = (contact: boolean) => { const b = nativeChatTextStyle('user'); return contact ? (platform?.desktop ? Math.round(b.fontSize * 1.5) : b.fontSize * 1.65) : b.lineHeight ?? b.fontSize * 1.4; };
 
 /** Metrics describe the List's measured footprint, including the reserved row and the current composer inset. */
-export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow, metrics?: () => TranscriptViewport | null, headerBottom = () => 0) {
+export function createNativeSendFlight(contact: boolean, composerHeight = () => 0, follow?: NativeSendFlightFollow, metrics?: () => TranscriptViewport | null, headerBottom = () => 0, zoomFactor = () => 1) {
   const [st, setSt] = createStore({
     pending: null as Flight | null, pose: null as FlightPose | null, moving: false, committed: false, revealed: false, retainedDraft: false, statusRevealed: false,
     rowHeight: initialSendRowHeight, capture: null as Flight | null, previousRowOffset: undefined as AnimatedNode | undefined,
@@ -74,7 +79,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
     startComposite(Animated.timing(progress, { toValue: 1, duration, easing: 'linear' }), deadline, onDone, onErr);
   };
   cleanup(cancel);
-  effect(() => { const f = st.pending(); if (!f) return; const { width, height } = windowSize(); if (reduceMotion() || width !== f.viewport.width || height !== f.viewport.height) cancel(); });
+  effect(() => { const f = st.pending(); if (!f) return; const { width, height } = windowSize(); if (reduceMotion() || width !== f.viewport.width || height !== f.viewport.height || zoomFactor() !== f.zoom) cancel(); });
 
   const reserves = (id: string) => is(id) && st.pending()?.reserveRow === true;
   // A text row keeps its natural height once committed; later changes move through the row motion.
@@ -137,8 +142,9 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         if (st.pending() !== flight) return;
         const list = transcript;
         if (flight.followToEnd && st.revealed() && list) {
-          const [row, bounds] = await Promise.all([node.measure(), list.measure()]).catch(() => [null, null]);
+          const [rawRow, rawBounds] = await Promise.all([node.measure(), list.measure()]).catch(() => [null, null]);
           if (st.pending() !== flight) return;
+          const row = layoutMeasurement(rawRow, flight.zoom), bounds = layoutMeasurement(rawBounds, flight.zoom);
           const top = bounds && Math.max(bounds.pagePosition.y, headerBottom()), bottom = bounds && bounds.pagePosition.y + bounds.bounds.size.height - composerHeight();
           if (!row || top === null || bottom === null || row.pagePosition.y < top || row.pagePosition.y > bottom) {
             visibleFrame = false; if (st.revealed() && !anchored && row) { anchored = true; list.scrollToEnd?.({ animated: false }); }
@@ -160,7 +166,7 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
       const initialComposerHeight = composerHeight();
       const desktop = platform?.desktop === true;
       const plan = createSendFlightPlan({ composerHeight: initialComposerHeight, reserveRow, sourceInset, media, capture: media && (platform.os === 'ios' || platform.os === 'android'), requireUpward, alignStartX: desktop, tailOutset: contact ? 8 : undefined, textPadding: media ? { x: 0, y: 0 } : contact ? (desktop ? { x: 12, y: 6 } : { x: 10, y: 5 }) : { x: 12, y: 6 }, lineHeight: media ? undefined : flightLineHeight(contact) });
-      const flight: Flight = { id, source, reserveRow, followToEnd, fromDetached, previousRows, media, duration, customDuration, initialComposerHeight, viewport: windowSize(), plan };
+      const flight: Flight = { id, source, reserveRow, followToEnd, fromDetached, previousRows, media, duration, customDuration, initialComposerHeight, viewport: windowSize(), zoom: zoomFactor(), plan };
       setSt({ pending: flight, retainedDraft: true });
       timer.schedule(() => revealNaturally(flight), fromDetached ? sendFlightDetachedLayoutDeadline : sendFlightLayoutDeadline);
     },
@@ -193,9 +199,12 @@ export function createNativeSendFlight(contact: boolean, composerHeight = () => 
         runAnim(progress, 120, 320, finish);
       };
       const stillActive = () => st.pending() === flight && !st.revealed();
-      const measurePair = () => Promise.all([(destinationView ?? view).measure(), list.measure()]);
+      const measurePair = async () => {
+        const [target, bounds] = await Promise.all([(destinationView ?? view).measure(), list.measure()]);
+        return [layoutMeasurement(target, flight.zoom), layoutMeasurement(bounds, flight.zoom)] as const;
+      };
       const aim = async () => {
-        const source = await flight.source;
+        const source = layoutMeasurement(await flight.source, flight.zoom);
         if (!stillActive()) return;
         if (!source) { revealNaturally(flight); return; }
         const viewport = metrics?.();

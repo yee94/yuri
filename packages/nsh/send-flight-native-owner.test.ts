@@ -348,6 +348,28 @@ describe('desktop send flight', () => {
     native.platform.desktop = false;
   });
 
+  it.each([0.8, 1, 1.2])('keeps the first glyph aligned with the editor at desktop zoom %s', async zoom => {
+    native.platform.os = 'macos';
+    native.platform.desktop = true;
+    const flight = createNativeSendFlight(false, () => 124, undefined, () => ({ contentHeight: 188, viewportHeight: 800 }), () => 0, () => zoom);
+    flight.transcriptRef(view(async () => rect(240, 48, 1040, 752)));
+    const editorX = 240 + 40 * zoom;
+    flight.begin(id, Promise.resolve(rect(editorX, 48 + 680 * zoom, 960, 44)), { reserveRow: true, followToEnd: true });
+    flight.measureRow(id, 62);
+    const targetX = 240 + 728 * zoom;
+    // A right-aligned row near the bottom must still be inside the List at zoom > 1.
+    flight.destination(id, view(async () => rect(targetX, 48 + 580 * zoom, 272, 34)));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(flight.moving()).toBe(true);
+    const transforms = flight.textTranslation(id) as Array<{ translateX?: ReturnType<typeof animated>; translateY?: ReturnType<typeof animated> }>;
+    const dx = transforms.find(item => item.translateX)!.translateX!;
+    const dy = transforms.find(item => item.translateY)!.translateY!;
+    expect(targetX + (dx.value(0) + 12) * zoom).toBeCloseTo(editorX);
+    expect(580 + dy.value(0) + 34).toBeCloseTo(752 - 124 + plan.sendFlightDesktopLaunchTuck);
+    expect(dx.value(1)).toBe(0);
+    expect(dy.value(1)).toBe(0);
+  });
+
   it.each([false, true])('launches wide desktop text bubbles from composer top-left text origin and flies media without mobile snapshot capture (contact=%s)', async (contact) => {
     native.platform.os = 'macos';
     native.platform.desktop = true;

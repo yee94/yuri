@@ -2057,6 +2057,7 @@ export function DesktopChat(props: DesktopChatProps) {
     assistantSurface() ? undefined : { observe: (id, listener) => replyMotion.observe(id, listener) },
     readTranscriptMetrics,
     () => 0,
+    desktopState.zoomFactor,
   );
 
   effect(() => {
@@ -2100,9 +2101,8 @@ export function DesktopChat(props: DesktopChatProps) {
         const visible = queueFlightSources.get(id);
         const [row, viewport] = await Promise.all([visible?.view.measure(), visible?.list()?.measure()]);
         if (!row || !viewport) return null;
-        const top = row.pagePosition.y;
-        const clipTop = viewport.pagePosition.y;
-        return top >= clipTop - 0.5 && top + row.bounds.size.height <= clipTop + viewport.bounds.size.height + 0.5
+        const top = (row.pagePosition.y - viewport.pagePosition.y) / desktopState.zoomFactor();
+        return top >= -0.5 && top + row.bounds.size.height <= viewport.bounds.size.height + 0.5
           ? row
           : null;
       })
