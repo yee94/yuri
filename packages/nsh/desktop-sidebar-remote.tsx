@@ -798,7 +798,6 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       .map(([id]) => id);
     if (collapsedIds.length > 0) {
       untracked(() => {
-        for (const id of collapsedIds) resetVisibleLimit(id);
         options.onHydrateCollapsed?.(collapsedIds);
       });
     }
@@ -1057,11 +1056,6 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     const next = { ...prev };
     delete next[projectId];
     setUi('visibleLimits', next);
-  }
-
-  function resetAllVisibleLimits() {
-    if (Object.keys(untracked(ui.visibleLimits)).length === 0) return;
-    setUi('visibleLimits', {});
   }
 
   function handleShowMore(projectId: string) {
@@ -1582,8 +1576,6 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     },
     visibleLimitFor,
     bumpVisibleLimit,
-    resetVisibleLimit,
-    resetAllVisibleLimits,
     handleShowMore,
     handleShowFewer,
     worktreeBranchFor,

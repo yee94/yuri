@@ -1908,7 +1908,6 @@ export function DesktopSidebar(props: {
       for (const id of ids) {
         if (!next.has(id)) {
           next.add(id);
-          resetLocalProjectVisibleLimit(id);
           changed = true;
         }
       }
@@ -2492,11 +2491,6 @@ export function DesktopSidebar(props: {
     setSidebar('projectVisibleLimits', next);
   }
 
-  function resetAllLocalProjectVisibleLimits() {
-    if (Object.keys(untracked(sidebar.projectVisibleLimits)).length === 0) return;
-    setSidebar('projectVisibleLimits', {});
-  }
-
   const handleShowFewerLocalProject = (project: Project) => {
     resetLocalProjectVisibleLimit(project.id);
   };
@@ -3001,13 +2995,16 @@ export function DesktopSidebar(props: {
           row.kind === 'session-row' || row.kind === 'task-card',
       );
       const own = sessionRows.filter(row => row.item.entityKey === activeKey);
-      const preferPinned = preferredFocusScope?.sessionId === own[0]?.item.orderId &&
-        preferredFocusScope?.focusRevision === focusRev && preferredFocusScope.scope === 'pinned';
+      const preferProject =
+        preferredFocusScope?.sessionId === own[0]?.item.orderId &&
+        preferredFocusScope?.focusRevision === focusRev &&
+        preferredFocusScope.scope === 'project';
       const row =
         view === 'tasks'
           ? own[0]
-          : (preferPinned ? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE) : undefined) ??
-            own.find(r => r.dragScope.startsWith('remote-project:')) ?? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE);
+          : (!preferProject ? own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE) : undefined) ??
+            own.find(r => r.dragScope.startsWith('remote-project:')) ??
+            own.find(r => r.dragScope === PINNED_SESSION_ORDER_SCOPE);
       if (!row) return;
       const scopeRows = unifiedRowsForDragScope(rows, row.dragScope);
       const scope = parseUnifiedDragScope(row.dragScope);
@@ -3167,7 +3164,7 @@ export function DesktopSidebar(props: {
           }
         } else {
           const remotePinKey = `pin:${remoteOrderId}`;
-          if (remoteScope === 'pinned' && entries.some(e => !e.exiting && e.key === remotePinKey)) {
+          if (remoteScope !== 'project' && entries.some(e => !e.exiting && e.key === remotePinKey)) {
             targetKey = remotePinKey;
           }
           if (!targetKey) {
@@ -4097,13 +4094,7 @@ export function DesktopSidebar(props: {
     const willCollapse = !next.has(projectId);
     if (willCollapse) next.add(projectId);
     else next.delete(projectId);
-    batch(() => {
-      if (willCollapse) {
-        resetLocalProjectVisibleLimit(projectId);
-        remoteSidebar.resetVisibleLimit(projectId);
-      }
-      setCollapsedProjects(next);
-    });
+    setCollapsedProjects(next);
     remoteSidebar.saveHubProjectLayoutCollapsed({ [projectId]: willCollapse });
   }
 
@@ -4112,11 +4103,7 @@ export function DesktopSidebar(props: {
       ...app.projects().map(item => item.id),
       ...remoteSidebar.snapshot().projects.map(item => item.entry.project.id),
     ];
-    batch(() => {
-      resetAllLocalProjectVisibleLimits();
-      remoteSidebar.resetAllVisibleLimits();
-      setCollapsedProjects(new Set(allIds));
-    });
+    setCollapsedProjects(new Set(allIds));
     if (allIds.length > 0) {
       remoteSidebar.saveHubProjectLayoutCollapsed(Object.fromEntries(allIds.map(id => [id, true])));
     }
