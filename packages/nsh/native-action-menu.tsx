@@ -224,6 +224,7 @@ export function NativeActionSheetHost() {
     const remaining = untracked(state.hosts).filter(id => id !== hostId);
     state.hosts.set(remaining);
     if (wasTop && remaining.length === 0) {
+      if (scope) sheetScopes.delete(scope);
       const pending = untracked(state.queue);
       if (pending.length) {
         state.queue.set([]);

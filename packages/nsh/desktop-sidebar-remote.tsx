@@ -594,7 +594,7 @@ export type DesktopRemoteSidebarControllerOptions = {
  * narrow interface consumed by DesktopSidebar.
  */
 export function createDesktopRemoteSidebarController(options: DesktopRemoteSidebarControllerOptions) {
-  const { desktopClearSidebarEnterRename, desktopShowToast, desktopState } = useDesktopWindowActions();
+  const { desktopClearSidebarEnterRename, desktopShowToast, desktopState, runInWindow } = useDesktopWindowActions();
   const { hostLane, alive } = options;
   const revision = signal(0);
   const catalogMeta = signal<RemoteCatalogMeta | null>(null);
@@ -1210,14 +1210,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
 
   async function deleteRemoteSession(entry: RemoteProjectEntry, row: RemoteSidebarSessionRow) {
     const title = row.title || t('sessions.switcher.draftTitle');
-    const result = await showNativeConfirm({
+    const result = await runInWindow(() => showNativeConfirm({
       title: t('sessions.sidebar.dialogs.deleteSession.title'),
       description: t('sessions.sidebar.dialogs.deleteSession.single', { sessionTitle: title }),
       actions: [
         { id: 'delete', label: t('sessions.sidebar.bulkActions.delete'), role: 'destructive' },
         { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
       ],
-    });
+    }));
     if (!alive() || result.action !== 'delete') return;
     const op = hostLane.lane();
     const remote = entry.target;
@@ -1254,14 +1254,14 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
 
   async function closeRemoteProject(entry: RemoteProjectEntry) {
     const label = entry.project.label || nameOf(entry.project.path.replace(/\\/g, '/'));
-    const result = await showNativeConfirm({
+    const result = await runInWindow(() => showNativeConfirm({
       title: t('sessions.sidebar.project.actions.closeProject'),
       description: t('mobile.projects.closeConfirmMessage', { title: label }),
       actions: [
         { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' },
         { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
       ],
-    });
+    }));
     if (!alive() || result.action !== 'close') return;
     try {
       const op = hostLane.capture();

@@ -3773,14 +3773,14 @@ export function DesktopSidebar(props: {
   }
 
   async function deleteSession(session: Session) {
-    const result = await showNativeConfirm({
+    const result = await runInWindow(() => showNativeConfirm({
       title: t('sessions.sidebar.dialogs.deleteSession.titleAction'),
       description: session.title || session.id,
       actions: [
         { id: 'delete', label: t('sessions.sidebar.bulkActions.delete'), role: 'destructive' },
         { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
       ],
-    });
+    }));
     if (!alive() || result.action !== 'delete') return;
     const lane = hostLane.lane();
     if (!lane?.current()) return;
@@ -3996,14 +3996,14 @@ export function DesktopSidebar(props: {
   }
 
   async function closeProject(project: Project) {
-    const result = await showNativeConfirm({
+    const result = await runInWindow(() => showNativeConfirm({
       title: t('sessions.sidebar.project.actions.closeProject'),
       description: t('mobile.projects.closeConfirmMessage', { title: project.name }),
       actions: [
         { id: 'close', label: t('mobile.sessions.confirmRemoveProject'), role: 'destructive' },
         { id: 'cancel', label: t('sessions.sidebar.dialogs.cancel'), role: 'cancel' },
       ],
-    });
+    }));
     if (!alive() || result.action !== 'close') return;
     const lane = hostLane.capture();
     try {

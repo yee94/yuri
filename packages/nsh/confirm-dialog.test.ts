@@ -96,6 +96,7 @@ function loadConfirm(options: { os?: string; version?: string; desktop?: boolean
     if (id === 'nsh' || id === './appearance-colors') return nsh;
     if (id === 'nsh/base') return { Button: 'Button' };
     if (id === './desktop-state') return desktopState;
+    if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => desktopState.currentDesktopWindowId() === 'main' };
     if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 75, left: 16, right: 16, maxHeight: 400 }) };
     if (id === './glass-surface') {
       return {
@@ -290,6 +291,24 @@ describe('Liquid Glass confirm dialog', () => {
     expect(nextTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Second');
     (nextTree.find(n => n.props.testID === 'native-confirm-action-cancel')!.props.onPress as () => void)();
     expect(await second).toEqual({ action: 'cancel' });
+  });
+
+  it('leaves Escape with the focused window and cancels pending confirmations on window teardown', async () => {
+    const mod = loadConfirm({ os: 'macos', desktop: true });
+    const options = { actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' as const }] };
+    const local = mod.showNativeConfirm(options);
+    mod.NativeConfirmDialogHost();
+    const escape = mod.keyBindings.get('escape');
+    expect(escape).toBeDefined();
+    const start = mod.cleanups.length;
+    const pending = mod.runInWindow('main-2', () => [mod.showNativeConfirm(options), mod.showNativeConfirm(options)]);
+    mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost());
+    expect(mod.keyBindings.get('escape')).toBe(escape);
+    for (const dispose of mod.cleanups.slice(start)) dispose();
+    expect(await Promise.all(pending)).toEqual([{ action: null }, { action: null }]);
+    expect(mod.hasNativeConfirmation('main')).toBe(true);
+    escape!();
+    await expect(local).resolves.toEqual({ action: null });
   });
 
   it('routes confirm requests to the originating window host with same-window FIFO and scoped status', async () => {
