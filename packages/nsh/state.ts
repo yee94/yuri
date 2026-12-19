@@ -947,16 +947,17 @@ export function prefetchSessionHistory(target: ChatTarget): void {
     rememberPrefetchedSessionRecord(key, session);
     return session;
   });
-  const messagesPromise = hostOp.request(`/api/session/${encodedId}/message?${dirQuery}&limit=20&order=desc`);
+  const initialPageLimit = target.remote ? 40 : 20;
+  const messagesPromise = hostOp.request(`/api/session/${encodedId}/message?${dirQuery}&limit=${initialPageLimit}&order=desc`);
   const flight: PrefetchedSessionFlight = { session: sessionPromise, messages: messagesPromise };
   prefetchedSessionFlights.set(key, flight);
   void Promise.all([sessionPromise, messagesPromise]).then(
     ([session, messagesRaw]) => {
       if (!hostOp.current()) return;
       if (cacheKey && readFence()) {
-        const page = messagesFrom(messagesRaw, false, 20);
+        const page = messagesFrom(messagesRaw, false, initialPageLimit);
         const revert = session.revert ? nativeRevertFrom(session.revert) : null;
-        const idle = !target.remote && record(session.execution).type !== 'running' && !untracked(sessionWork).executing.has(target.id);
+        const idle = record(session.execution).type !== 'running' && (Boolean(target.remote) || !untracked(sessionWork).executing.has(target.id));
         const validation = idle ? { generation: startGen, at: Date.now() } : undefined;
         historyCache.retainMemory(cacheKey, { ...page, revert }, () => hostOp.current() && readFence(), validation);
       }
@@ -1849,6 +1850,7 @@ export function createChat(target: ChatTarget, dependencies: {
    */
   const historyDisplayable = () => pub.historySeedShown() || messagesResolved() && !pub.historyRepairPending() && (!pub.more() || visibleMessages().some(isAuthoredUser));
   const maxInitialFillRequests = () => {
+    if (remote) return 1;
     const transport = chatConnection()?.transport;
     return transport === 'relay' || transport === 'ssh' ? 1 : 3;
   };
@@ -1976,12 +1978,14 @@ export function createChat(target: ChatTarget, dependencies: {
     const messageRead = selected.includes('messages') ? apply(async () => {
       try {
         // A long tool-only tail hides the latest turn: widen the automatic search pages (40, 80, 100)
-        // so the opening fill costs a few round trips instead of one per 20 rows.
-        const pageLimit = isAssistant ? 30 : opening ? [40, 80][opening.requests] ?? 100 : 20;
+        // so the opening fill costs a few round trips instead of one per 20 rows. Remote sessions start
+        // at 40 and step by 100 because compact projection keeps payload small while each Relay RTT is costly.
+        const coldInitialLimit = remote ? 40 : 20;
+        const pageLimit = isAssistant ? 30 : opening ? (remote ? 100 : ([40, 80][opening.requests] ?? 100)) : coldInitialLimit;
         const path = historyPagePath(pageLimit, older ? cursor : null), initialGeneration = pub.historyGeneration();
         // Make metadata and first-page message reads concurrent on cold open, joining any
         // matching in-flight hover prefetch for the same host scope to avoid duplicate HTTP.
-        const pKey = !older && !messagesLoaded && !reuseHistory && pageLimit === 20 ? prefetchScopeKey(lane.scope, target) : null;
+        const pKey = !older && !messagesLoaded && !reuseHistory && pageLimit === coldInitialLimit ? prefetchScopeKey(lane.scope, target) : null;
         const prefetchFlight = pKey ? prefetchedSessionFlights.get(pKey) : undefined;
         const initialPage = !older && !messagesLoaded && !reuseHistory
           ? (prefetchFlight ? prefetchFlight.messages : request(path)).then(v => ({ ok: true as const, value: v }), f => ({ ok: false as const, failure: f }))

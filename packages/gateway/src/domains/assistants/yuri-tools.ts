@@ -1,4 +1,4 @@
-import path from 'node:path';
+import { runRemoteProjectOperation, validRemoteProjectInput } from '../gui-customization/projects-remote.ts';
 import { fileTools, validHostFile } from '../remote-hosts/host-files.ts';
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { executionTargetSchema } from './assign.ts';
@@ -7,49 +7,9 @@ import { TOOL_DOMAINS } from './progressive-tools.ts';
 /** Dynamic payloads (tool arguments, SDK rows, injected ports) are validated at runtime. */
 type Loose = any;
 
-const isObject = (value: Loose) => value && typeof value === 'object' && !Array.isArray(value);
-const boundedText = (value: Loose, limit: Loose = 4096) => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= limit && !/[\x00-\x1f]/.test(value);
-const targetValid = (value: Loose) => isObject(value) && Object.keys(value).length === 3
-  && ['hubId', 'hostId', 'instanceId'].every((key: Loose) => boundedText(value[key], 512));
-const fail = (code: Loose) => { throw Object.assign(new Error(code), { code }); };
-
-function validRemoteProjectInput(operation: Loose, input: Loose) {
-  if (!isObject(input)) return false;
-  if (operation === 'remote-hosts') return Object.keys(input).length === 0;
-  return Object.keys(input).every((key: Loose) => ['target', 'path', 'label'].includes(key))
-    && targetValid(input.target) && boundedText(input.path) && (path.posix.isAbsolute(input.path) || path.win32.isAbsolute(input.path))
-    && (input.label === undefined || boundedText(input.label, 80));
-}
-
-/** Only the admitted Hub's existing connections; no desktop configuration capability. */
-async function runRemoteProjectOperation(gateway: Loose, operation: Loose, input: Loose, signal: Loose) {
-  signal?.throwIfAborted();
-  if (!gateway?.acquireTask) fail('remote_unavailable');
-  const catalog = await gateway.list();
-  signal?.throwIfAborted();
-  if (!catalog.supported) fail('remote_unavailable');
-  if (operation === 'remote-hosts') {
-    const hosts = [], failed = [];
-    for (const host of catalog.hosts) {
-      let lease;
-      try {
-        if (host.available === false) fail('remote_unavailable');
-        lease = await gateway.acquireTask(host.id, { signal });
-        hosts.push({ name: host.name, source: host.source, target: lease.target });
-      } catch { signal?.throwIfAborted(); failed.push({ hostId: host.id, code: 'remote_unavailable' }); }
-      finally { lease?.release(); }
-    }
-    return { hosts, failed, complete: failed.length === 0 };
-  }
-  if (input.target.hubId !== catalog.hubId) fail('remote_target_mismatch');
-  const registered = await gateway.registerProject(input.target.hostId, { path: input.path, ...(input.label ? { label: input.label } : {}) },
-    { instanceId: input.target.instanceId, signal });
-  return { ...registered, target: input.target };
-}
-
 export function createYuriContactToolGroups(tools: ReadonlyArray<ContactToolDefinition>): ContactToolGroup[] {
   return [
-    { id: 'yuri.projects', description: 'Register an existing local workspace or add a directory on an authorized saved Host to this Hub’s Remote Projects sidebar.', names: ['register_project', 'list_remote_hosts', 'register_remote_project'] },
+    { id: 'yuri.projects', description: 'Register an existing local workspace or discover and add a project/multi-path workspace on an authorized saved Host to this Hub’s Remote Projects sidebar.', names: ['register_project', 'list_remote_hosts', 'list_remote_host_projects', 'register_remote_project'] },
     { id: 'yuri.assistants', description: 'Create or delete another Bot.', names: ['create_assistant', 'delete_assistant'] },
     { id: 'yuri.tasks', description: TOOL_DOMAINS['yuri.tasks'], names: ['schedule_task', 'update_scheduled_task', 'run_script', 'list_assistant_triggers', 'create_assistant_trigger', 'update_assistant_trigger', 'delete_assistant_trigger'] },
   ].map(({ id, description, names }: Loose) => ({ id, description, tools: tools.filter((tool: Loose) => names.includes(tool.name)) }))
@@ -291,10 +251,20 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
       signal?.throwIfAborted();
       if (!validRemoteProjectInput(operation, input)) return result({ error: 'validation_error' }, true);
       try {
-        const value = await runRemoteProjectOperation(remoteHostGateway, operation, input, signal);
-        if (operation === 'remote-hosts') return result(value);
+        const value = await runRemoteProjectOperation(remoteHostGateway, operation, input, signal) as Loose;
+        if (operation === 'remote-hosts' || operation === 'remote-host-projects') return result(value);
         const { project, created, target } = value;
-        return result({ project: { id: project.id, path: project.path, ...(project.label ? { label: project.label } : {}) }, created, target });
+        return result({
+          project: {
+            id: project.id,
+            path: project.path,
+            ...(Array.isArray(project.paths) ? { paths: project.paths } : {}),
+            ...(project.remoteProjectId ? { remoteProjectId: project.remoteProjectId } : {}),
+            ...(project.label ? { label: project.label } : {}),
+          },
+          created,
+          target,
+        });
       } catch (error: Loose) {
         signal?.throwIfAborted();
         const code = ['remote_unavailable', 'remote_target_mismatch', 'remote_instance_mismatch', 'host_unavailable', 'project_not_found', 'validation_error'].includes(error?.code)
@@ -308,12 +278,22 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       execute: execute('remote-hosts'),
     }, {
+      name: 'list_remote_host_projects', label: 'List projects on a remote host',
+      description: 'List existing single-directory projects and multi-path workspaces already registered on an authorized remote Host (with remoteProjectId, path, paths, label, alreadyAdded). Always call this before register_remote_project when attaching an existing remote project or workspace.',
+      parameters: { type: 'object', additionalProperties: false, required: ['target'], properties: {
+        target: { ...executionTargetSchema, description: 'Exact hubId, hostId and instanceId from list_remote_hosts.' },
+      } },
+      execute: execute('remote-host-projects'),
+    }, {
       name: 'register_remote_project', label: 'Add remote project to this Hub',
-      description: 'Add the user-requested existing remote directory to this Hub’s Remote Projects sidebar. Use the exact target from list_projects or list_remote_hosts. An entry in the remote Host’s own catalog is not a Hub sidebar reference. Success returns the saved Hub reference; created=false means it already existed. No new connection, file creation, or session.',
-      parameters: { type: 'object', additionalProperties: false, required: ['target', 'path'], properties: {
+      description: 'Add a remote project or multi-path workspace to this Hub’s Remote Projects sidebar. Prefer passing remoteProjectId from list_remote_host_projects to attach an existing remote project/workspace without creating duplicates. Otherwise supply path (single directory) or paths + label (new multi-path workspace). Use the exact target from list_projects or list_remote_hosts. Success returns the saved Hub reference; created=false means it already existed.',
+      parameters: { type: 'object', additionalProperties: false, required: ['target'], properties: {
         target: { ...executionTargetSchema, description: 'Exact hubId, hostId and instanceId from authorized remote discovery.' },
-        path: { type: 'string', minLength: 1, maxLength: 4096, description: 'Existing absolute directory on the selected remote Host.' },
-        label: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional project display name.' },
+        remoteProjectId: { type: 'string', minLength: 1, maxLength: 512, description: 'Existing remote project or ws_* workspace ID from list_remote_host_projects (preferred).' },
+        path: { type: 'string', minLength: 1, maxLength: 4096, description: 'Existing absolute directory on the selected remote Host (for a single-path project).' },
+        paths: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'string', minLength: 1, maxLength: 4096 }, description: '1..24 existing absolute directories on the remote Host to create a multi-path workspace (requires label).' },
+        primaryPath: { type: 'string', minLength: 1, maxLength: 4096, description: 'Optional primary directory from paths.' },
+        label: { type: 'string', minLength: 1, maxLength: 80, description: 'Project or workspace display name (required when paths is provided).' },
       } },
       execute: execute('add-remote'),
     });

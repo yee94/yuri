@@ -31,6 +31,7 @@ const MAX_CONTENT_LEASES = 8;
 const MAX_MODEL_FAVORITES = 64;
 const MAX_PENDING_WS_FRAMES = 256;
 const MAX_PENDING_WS_BYTES = 1024 * 1024;
+const CATALOG_READ_PATHS = new Set(['/api/git/worktrees', '/api/yuri/session-index', '/api/yuri/session-unread', '/api/session-folders/order', '/api/session']);
 
 /** Connection material returned by the process-local adapter. Never serialized to a client. */
 export interface PreparedHost {
@@ -38,6 +39,25 @@ export interface PreparedHost {
   readonly token?: string;
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>;
   readonly dial?: DialUpstreamSocket;
+}
+
+export type RegisterRemoteProjectInput =
+  | { readonly remoteProjectId: string }
+  | { readonly path: string; readonly label?: string }
+  | {
+      readonly paths: ReadonlyArray<string>;
+      readonly label: string;
+      readonly primaryPath?: string;
+      readonly workspaceRequestId?: string;
+    };
+
+export interface RemoteHostCatalogProject {
+  readonly remoteProjectId: string;
+  readonly path: string;
+  readonly paths?: ReadonlyArray<string>;
+  readonly label?: string;
+  readonly alreadyAdded: boolean;
+  readonly hubProjectId?: string;
 }
 
 export interface RemoteHostsDeps {
@@ -77,6 +97,7 @@ interface Connection {
   readonly fingerprint: string;
   readonly scopeGeneration: string;
   readonly generation: string;
+  summaryRevision: number;
 }
 
 interface ContentChannel {
@@ -91,6 +112,33 @@ interface ContentChannel {
   readyGeneration: string | null;
   readyPromise: Promise<string>;
 }
+
+interface HostEventStream {
+  readonly hostId: string;
+  readonly connection: Connection;
+  readonly abort: AbortController;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const REMOTE_STREAM_CONTROL_TYPES = new Set([
+  'ready',
+  'server.heartbeat',
+  'yuri:heartbeat',
+  'yuri:host-status',
+  'yuri:host-event',
+]);
+const HOST_EVENT_STREAM_SKIP_TYPES = new Set([
+  'message.part.delta',
+  'message.part.updated',
+  'message.part.removed',
+  'session.text.delta',
+  'session.reasoning.delta',
+  'session.next.reasoning.delta',
+  'session.tool.input.delta',
+  'session.compaction.delta',
+]);
+const HOST_EVENT_RETRY_BASE_MS = 2_000;
+const HOST_EVENT_RETRY_MAX_MS = 30_000;
 
 const unavailable = (code = 'host_unavailable', status = 503) => fail(status, code, code);
 
@@ -141,13 +189,38 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const connections = new Map<string, Connection>();
   const pending = new Map<string, Promise<Connection>>();
   const summaryFlights = new Map<string, Promise<Record<string, unknown>>>();
+  const summaryCache = new Map<string, { at: number; aggregated: Record<string, unknown> }>();
+  const SUMMARY_CACHE_TTL_MS = 1_500;
+  const lastDisplayByHost = new Map<string, string>();
   const listeners = new Set<() => void>();
   const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string; channelKey: string }>();
   const contentChannels = new Map<string, ContentChannel>();
+  const hostEventStreams = new Map<string, HostEventStream>();
   const activeWsBridges = new Set<() => void>();
   const dialImpl = deps.dialImpl ?? dialUpstreamSocket;
+  let closed = false;
+
+  const dropSummaryCacheForHost = (hostId: string) => {
+    const prefix = `${hostId}\0`;
+    for (const key of summaryCache.keys()) {
+      if (key.startsWith(prefix)) summaryCache.delete(key);
+    }
+  };
+
+  const stopHostEventStream = (hostId: string) => {
+    const existing = hostEventStreams.get(hostId);
+    if (!existing) return;
+    hostEventStreams.delete(hostId);
+    if (existing.retryTimer) {
+      clearTimeout(existing.retryTimer);
+      existing.retryTimer = null;
+    }
+    existing.abort.abort();
+  };
 
   const dropChannelsForHost = (hostId: string) => {
+    dropSummaryCacheForHost(hostId);
+    stopHostEventStream(hostId);
     for (const [key, ch] of contentChannels) {
       if (ch.hostId !== hostId) continue;
       contentChannels.delete(key);
@@ -162,6 +235,17 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     directory: string,
     payload: Record<string, unknown>,
   ) => {
+    // Both directory and host streams can carry a peer Hub's own envelopes. Never relay a second hop.
+    if (typeof payload.type !== 'string' || REMOTE_STREAM_CONTROL_TYPES.has(payload.type)) return;
+    if (payload.type === 'yuri:session-work' && isRecord(payload.properties) &&
+      typeof payload.properties.type === 'string' && REMOTE_STREAM_CONTROL_TYPES.has(payload.properties.type)) return;
+    // Retain the last projection only for conditional revalidation on this generation.
+    const live = connections.get(hostId);
+    if (!live || live.generation !== generation) return;
+    live.summaryRevision++;
+    const key = `${hostId}\0${live.scopeGeneration}`;
+    const cached = summaryCache.get(key);
+    if (cached) cached.at = -Infinity;
     deps.publishEvent?.({
       type: 'yuri:host-event',
       targetHostId: hostId,
@@ -186,6 +270,16 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         }
       }).catch(() => {});
     }
+  };
+
+  const retireUnauthorized = (hostId: string, connection: Connection) => {
+    if (closed || connections.get(hostId) !== connection) return;
+    connections.delete(hostId);
+    dropChannelsForHost(hostId);
+    // An idle host is automatically admitted by the catalog. A rejected stream must not trigger another handshake.
+    const code = 'remote_authorization_required';
+    db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, NULL, NULL, ?, ?)').run(hostId, code, code);
+    notify();
   };
 
   const pinned = (hostId: string) =>
@@ -297,10 +391,17 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const host = hosts.find((entry) => entry.id === hostId);
     if (!adapter || !host) {
       connections.delete(hostId);
+      dropChannelsForHost(hostId);
       throw unavailable('host_unavailable', 404);
     }
-    db.prepare(`INSERT INTO remote_host_display VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, source=excluded.source`)
-      .run(hostId, String(host.name ?? host.label ?? hostId), String(host.source ?? 'direct'));
+    const displayName = String(host.name ?? host.label ?? hostId);
+    const displaySource = String(host.source ?? 'direct');
+    const displaySig = `${displayName}\0${displaySource}`;
+    if (lastDisplayByHost.get(hostId) !== displaySig) {
+      lastDisplayByHost.set(hostId, displaySig);
+      db.prepare(`INSERT INTO remote_host_display VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, source=excluded.source`)
+        .run(hostId, displayName, displaySource);
+    }
     return host;
   };
 
@@ -313,6 +414,124 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
     const target = `${transport.baseUrl.replace(/\/+$/, '')}${requestPath}`;
     return (transport.fetch ?? fetchImpl)(target, { ...init, headers, signal, redirect: 'manual' }).finally(() => clearTimeout(timer));
+  };
+
+  const ensureHostEventStream = (hostId: string, connection: Connection) => {
+    if (closed || !deps.publishEvent) return;
+    const hasProjects = Boolean(db.prepare('SELECT 1 FROM remote_project WHERE host_id = ? LIMIT 1').get(hostId));
+    if (!hasProjects) {
+      stopHostEventStream(hostId);
+      return;
+    }
+    const existing = hostEventStreams.get(hostId);
+    if (existing && existing.connection === connection && !existing.abort.signal.aborted) return;
+    stopHostEventStream(hostId);
+
+    const abort = new AbortController();
+    const stream: HostEventStream = { hostId, connection, abort, retryTimer: null };
+    hostEventStreams.set(hostId, stream);
+
+    const stillActive = () =>
+      !closed &&
+      !abort.signal.aborted &&
+      hostEventStreams.get(hostId) === stream &&
+      connections.get(hostId) === connection;
+
+    const scheduleRetry = (attempt: number) => {
+      if (!stillActive()) return;
+      const delay = Math.min(HOST_EVENT_RETRY_BASE_MS * 2 ** Math.min(attempt, 4), HOST_EVENT_RETRY_MAX_MS);
+      stream.retryTimer = setTimeout(() => {
+        stream.retryTimer = null;
+        if (stillActive()) void run(attempt + 1);
+      }, delay);
+      stream.retryTimer.unref?.();
+    };
+
+    const forwardRemoteEvent = (parsed: Record<string, unknown>) => {
+      const inner = isRecord(parsed.payload) ? parsed.payload : parsed;
+      const outerType = typeof inner.type === 'string' ? inner.type : '';
+      if (!outerType || HOST_EVENT_STREAM_SKIP_TYPES.has(outerType)) return;
+      const outerDir = typeof parsed.directory === 'string' && parsed.directory !== 'global' ? parsed.directory : '';
+      if (outerType === 'yuri:session-work' && isRecord(inner.properties)) {
+        const work = inner.properties;
+        const workType = typeof work.type === 'string' ? work.type : '';
+        if (!workType || HOST_EVENT_STREAM_SKIP_TYPES.has(workType)) return;
+        const workProps = isRecord(work.properties) ? work.properties : {};
+        const workDir = typeof work.directory === 'string' && work.directory !== 'global' ? work.directory : outerDir;
+        const payload: Record<string, unknown> = {
+          type: workType,
+          properties: workProps,
+          ...(typeof work.created === 'number' ? { created: work.created } : {}),
+        };
+        emitHostEvent(hostId, connection.instanceId, connection.generation, workDir, payload);
+        return;
+      }
+      emitHostEvent(hostId, connection.instanceId, connection.generation, outerDir, inner);
+    };
+
+    const run = async (attempt: number) => {
+      if (!stillActive()) return;
+      let sawData = false;
+      try {
+        let res = await send(
+          connection.transport,
+          '/api/yuri/events',
+          { headers: { Accept: 'text/event-stream' }, signal: abort.signal },
+          REQUEST_TIMEOUT_MS,
+        );
+        // Legacy desktop Relay bridges only allow `/api/event*`; fall back transparently with `?scope=yuri`.
+        if (res.status === 400 && stillActive()) {
+          res = await send(
+            connection.transport,
+            '/api/event?scope=yuri&includeReasoning=false',
+            { headers: { Accept: 'text/event-stream' }, signal: abort.signal },
+            REQUEST_TIMEOUT_MS,
+          );
+        }
+        if (!stillActive()) return;
+        if (res.status === 401 || res.status === 403) {
+          retireUnauthorized(hostId, connection);
+          return;
+        }
+        if (!res.ok || !res.body) {
+          scheduleRetry(attempt);
+          return;
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        while (stillActive()) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          sawData = true;
+          buffer += decoder.decode(value, { stream: true });
+          const blocks = buffer.split(/\r?\n\r?\n/);
+          buffer = blocks.pop() ?? '';
+          for (const block of blocks) {
+            const dataLines: string[] = [];
+            for (const line of block.split(/\r?\n/)) {
+              if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+            }
+            if (dataLines.length === 0) continue;
+            const rawData = dataLines.join('\n').trim();
+            if (!rawData) continue;
+            let parsed: unknown;
+            try {
+              parsed = JSON.parse(rawData);
+            } catch {
+              continue;
+            }
+            if (isRecord(parsed)) forwardRemoteEvent(parsed);
+          }
+        }
+        if (stillActive()) scheduleRetry(sawData ? 0 : attempt);
+      } catch {
+        if (stillActive()) scheduleRetry(sawData ? 0 : attempt);
+      }
+    };
+
+    void run(0);
   };
 
   const admit = async (hostId: string, host: Record<string, unknown>): Promise<Connection> => {
@@ -346,11 +565,13 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             fingerprint,
             scopeGeneration: crypto.randomUUID(),
             generation: crypto.randomUUID(),
+            summaryRevision: 0,
           };
           dropChannelsForHost(hostId);
           connections.set(hostId, connection);
           persistRemoteProfile(hostId, capabilities);
           db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, ?, NULL, NULL, NULL)').run(hostId, Date.now());
+          ensureHostEventStream(hostId, connection);
           notify();
           return connection;
         } catch (error) {
@@ -381,17 +602,24 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   };
 
   /** Requests are fenced to the admitted connection; there is no local execution path. */
-  const dispatch = async (hostId: string, connection: Connection, requestPath: string, init: RequestInit, timeoutMs: number) => {
+  const dispatch = async (hostId: string, connection: Connection, requestPath: string, init: RequestInit, timeoutMs: number, backgroundRead = false) => {
     let response: Response;
     try {
       response = await send(connection.transport, requestPath, init, timeoutMs);
-    } catch {
-      connections.delete(hostId);
-      notify();
+    } catch (error) {
+      // Client cancellation (e.g. switching chats quickly) must never evict a healthy shared host connection.
+      if (init.signal?.aborted) {
+        throw error;
+      }
+      if (!backgroundRead && connections.get(hostId) === connection) {
+        connections.delete(hostId);
+        dropChannelsForHost(hostId);
+        notify();
+      }
       throw unavailable();
     }
-    if (response.status === 401) connections.delete(hostId);
-    if (connections.has(hostId) && connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
+    if (connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
+    if (response.status === 401) retireUnauthorized(hostId, connection);
     return response;
   };
 
@@ -454,6 +682,8 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       VALUES (?, ?, ?, ?, ?, 'ok', ?, ?) ON CONFLICT(id) DO UPDATE SET path=excluded.path,
       remote_project_id=excluded.remote_project_id, metadata=excluded.metadata, state='ok', paths=excluded.paths`)
       .run(id, hostId, remotePath, remoteId, JSON.stringify(metadata), prior?.addedAt ?? Date.now(), paths ? JSON.stringify(paths) : null);
+    const live = connections.get(hostId);
+    if (live) ensureHostEventStream(hostId, live);
     notify();
     return projects(hostId).find((entry) => entry.id === id)!;
   };
@@ -630,8 +860,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     }
     const response = await dispatch(hostId, live, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
     if (response.status === 401 || response.status === 403) {
-      connections.delete(hostId);
-      notify();
+      retireUnauthorized(hostId, live);
       throw unavailable('remote_authorization_required', 401);
     }
     const capabilities: unknown = response.ok ? await response.json().catch(() => null) : null;
@@ -716,6 +945,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       isAttachmentUpload
         ? ATTACHMENT_UPLOAD_TIMEOUT_MS
         : read && !/^\/api\/(fs|preview)\//.test(raw) ? REQUEST_TIMEOUT_MS : OPERATION_TIMEOUT_MS,
+      read && CATALOG_READ_PATHS.has(raw),
     );
     const result = new Headers(upstream.headers);
     for (const name of ['set-cookie', 'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']) result.delete(name);
@@ -846,46 +1076,88 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         throw unavailable('remote_instance_mismatch', 409);
       }
       const flightKey = `${hostId}\0${live.scopeGeneration}`;
-      let flight = summaryFlights.get(flightKey);
-      if (!flight) {
-        const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
-          try {
-            const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS);
-            if (!res.ok) return null;
-            const parsed = await res.json().catch(() => null);
-            return isRecord(parsed) ? parsed : null;
-          } catch {
-            return null;
-          }
-        };
-        flight = (async () => {
-          const [index, unread, order, folders] = await Promise.all([
-            readRemoteJson('/api/yuri/session-index'),
-            readRemoteJson('/api/yuri/session-unread'),
-            readRemoteJson('/api/session-folders/order'),
-            readRemoteJson('/api/session-folders'),
-          ]);
-          const aggregated: Record<string, unknown> = {};
-          if (index && index.available === true && Array.isArray(index.directories)) {
-            aggregated.directories = index.directories;
-            aggregated.revision = typeof index.revision === 'number' && Number.isFinite(index.revision) ? index.revision : 0;
-            if (Array.isArray(index.pinnedSessionIds)) aggregated.pinnedSessionIds = index.pinnedSessionIds;
-          }
-          if (unread && isRecord(unread.sessions)) aggregated.unread = unread;
-          if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) aggregated.order = order;
-          if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) aggregated.folders = folders;
-          return aggregated;
-        })().finally(() => {
-          if (summaryFlights.get(flightKey) === flight) summaryFlights.delete(flightKey);
-        });
-        summaryFlights.set(flightKey, flight);
+      const cachedSummary = summaryCache.get(flightKey);
+      let aggregated: Record<string, unknown>;
+      if (cachedSummary && Date.now() - cachedSummary.at < SUMMARY_CACHE_TTL_MS) {
+        aggregated = cachedSummary.aggregated;
+      } else {
+        let flight = summaryFlights.get(flightKey);
+        if (!flight) {
+          const revision = live.summaryRevision;
+          const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
+            try {
+              const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS, true);
+              if (!res.ok) return null;
+              const parsed = await res.json().catch(() => null);
+              return isRecord(parsed) ? parsed : null;
+            } catch {
+              return null;
+            }
+          };
+          flight = (async () => {
+            const prior = cachedSummary?.aggregated;
+            const tag = prior?.indexTag;
+            const [index, unread, order, folders] = await Promise.all([
+              readRemoteJson(tag ? `/api/yuri/session-index?contentTag=${tag}` : '/api/yuri/session-index'),
+              readRemoteJson('/api/yuri/session-unread'),
+              readRemoteJson('/api/session-folders/order'),
+              readRemoteJson('/api/session-folders'),
+            ]);
+            const next: Record<string, unknown> = {};
+            if (prior && tag && index?.available === true && index.unchanged === true && index.contentTag === tag) {
+              next.directories = prior.directories;
+              next.pinnedSessionIds = prior.pinnedSessionIds;
+              next.revision = prior.revision;
+              next.indexTag = tag;
+            } else if (index && index.available === true && Array.isArray(index.directories)) {
+              if (typeof index.contentTag === 'string' && /^[a-f0-9]{32}$/.test(index.contentTag)) next.indexTag = index.contentTag;
+              next.directories = index.directories.filter((entry) => {
+                if (!isRecord(entry)) return false;
+                const sessions = Array.isArray(entry.sessions) ? entry.sessions : [];
+                return sessions.length > 0 || entry.hasMore === true || (typeof entry.lastSyncedAt === 'number' && entry.lastSyncedAt > 0);
+              });
+              next.revision = typeof index.revision === 'number' && Number.isFinite(index.revision) ? index.revision : 0;
+              if (Array.isArray(index.pinnedSessionIds)) next.pinnedSessionIds = index.pinnedSessionIds;
+            }
+            if (unread && isRecord(unread.sessions)) {
+              // Drop zero-unread, non-error entries to keep /summaries lean across Relay links.
+              const compactSessions: Record<string, unknown> = {};
+              for (const [sid, info] of Object.entries(unread.sessions)) {
+                if (!isRecord(info)) continue;
+                const count = typeof info.unreadCount === 'number' && Number.isFinite(info.unreadCount) ? info.unreadCount : 0;
+                if (count > 0 || info.hasError === true) compactSessions[sid] = info;
+              }
+              next.unread = { ...unread, sessions: compactSessions };
+            }
+            if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) next.order = order;
+            if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) next.folders = folders;
+            if (next.indexTag && next.pinnedSessionIds && next.unread && next.order && next.folders) {
+              const projection = [flightKey, next.indexTag, next.unread, next.order, next.folders];
+              next.summaryTag = crypto.createHash('sha256').update(JSON.stringify(projection)).digest('hex').slice(0, 32);
+            }
+            if (!closed && connections.get(hostId) === live && next.directories && next.unread && next.order && next.folders) {
+              summaryCache.set(flightKey, { at: revision === live.summaryRevision ? Date.now() : -Infinity, aggregated: next });
+            }
+            return next;
+          })().finally(() => {
+            if (summaryFlights.get(flightKey) === flight) summaryFlights.delete(flightKey);
+          });
+          summaryFlights.set(flightKey, flight);
+        }
+        aggregated = await flight;
       }
-      const aggregated = await flight;
+      if (connections.get(hostId) !== live) {
+        if (!connections.has(hostId)) return json({ hubId, hostId, projects: hostProjects, stale: true, ...organization });
+        throw unavailable('stale_host', 409);
+      }
+      if (aggregated.summaryTag && ctx.query.get('summaryTag') === aggregated.summaryTag) {
+        return json({ hubId, hostId, projects: hostProjects, stale: false, unchanged: true, summaryTag: aggregated.summaryTag });
+      }
       return json({
         hubId,
         hostId,
         projects: hostProjects,
-        stale: !connections.has(hostId),
+        stale: false,
         ...organization,
         ...aggregated,
       });
@@ -894,13 +1166,28 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       authorize(ctx);
       return json({ projects: projects(ctx.params.hostId) });
     }), tier);
+    router.get('/api/hosts/:hostId/remote-projects', route(async (ctx) => {
+      authorize(ctx);
+      return json(await listRemoteProjects(ctx.params.hostId!, {
+        instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined,
+        signal: ctx.request.signal,
+      }));
+    }), tier);
     router.post('/api/hosts/:hostId/projects', route(async (ctx) => {
       authorize(ctx);
       const input = await body(ctx);
+      const instanceId = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      if (input.remoteProjectId !== undefined) {
+        const remoteProjectId = text(input.remoteProjectId);
+        if (!remoteProjectId || input.path !== undefined || input.paths !== undefined) {
+          throw unavailable('validation_error', 400);
+        }
+        return json(await registerProject(ctx.params.hostId!, { remoteProjectId }, { instanceId, signal: ctx.request.signal }));
+      }
       if (Array.isArray(input.paths) ? !text(input.label) || !input.paths.length || input.paths.some((entry) => !text(entry)) : !text(input.path)) {
         throw unavailable('validation_error', 400);
       }
-      const lease = await acquireTask(ctx.params.hostId!, { instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined });
+      const lease = await acquireTask(ctx.params.hostId!, { instanceId });
       try {
         const result = await lease.json<{ project?: unknown }>('/api/projects', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
@@ -914,6 +1201,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     router.delete('/api/hosts/:hostId/projects/:projectId', route((ctx) => {
       authorize(ctx);
       db.prepare('DELETE FROM remote_project WHERE id = ? AND host_id = ?').run(ctx.params.projectId, ctx.params.hostId);
+      if (!projects(ctx.params.hostId).length) stopHostEventStream(ctx.params.hostId!);
       notify();
       return json({ success: true });
     }), tier);
@@ -976,6 +1264,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
             REQUEST_TIMEOUT_MS,
           );
           if (res.status === 401 || res.status === 403) {
+            if (res.status === 401) retireUnauthorized(hostId, connection);
             throw unavailable('remote_authorization_required', 401);
           }
           if (!res.ok || !res.body) {
@@ -1013,8 +1302,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
               }
               if (!isRecord(parsed)) continue;
               const inner = isRecord(parsed.payload) ? parsed.payload : parsed;
-              const eventType = typeof inner.type === 'string' ? inner.type : '';
-              if (!eventType || eventType === 'server.heartbeat' || eventType === 'yuri:heartbeat') continue;
+              if (!inner.type) continue;
               const frameDirectory = typeof parsed.directory === 'string' && parsed.directory !== 'global'
                 ? parsed.directory
                 : directory;
@@ -1296,7 +1584,23 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     disconnectBridgeClient(clientId);
   };
 
+  const readConnectedJson = async (hostId: string, requestPath: string): Promise<unknown> => {
+    const live = connections.get(hostId);
+    if (!live || closed || !requestPath.startsWith('/api/')) return null;
+    try {
+      const response = await dispatch(hostId, live, requestPath, { method: 'GET', headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS, true);
+      if (!response.ok) return null;
+      return await response.json().catch(() => null);
+    } catch {
+      return null;
+    }
+  };
+
   const close = () => {
+    closed = true;
+    for (const hostId of [...hostEventStreams.keys()]) {
+      stopHostEventStream(hostId);
+    }
     for (const stopBridge of [...activeWsBridges]) {
       stopBridge();
     }
@@ -1306,6 +1610,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       ch.abort.abort();
     }
     subscriptions.clear();
+    summaryCache.clear();
   };
 
   const list = async () => ({
@@ -1315,14 +1620,67 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     projects: projects(),
   });
 
+  const findSavedProject = (hostId: string, remote: Body) => {
+    const hasPaths = Array.isArray(remote.paths);
+    const remoteId = text(remote.id);
+    const remotePath = text(remote.path);
+    return projects(hostId).find((entry) =>
+      hasPaths ? entry.remoteProjectId === remoteId : !entry.paths && entry.path === remotePath,
+    );
+  };
+
+  const fetchRemoteCatalogProjects = async (
+    lease: { readonly json: <T = Record<string, unknown>>(routePath: string, init?: RequestInit) => Promise<T> },
+    signal?: AbortSignal,
+  ): Promise<Body[]> => {
+    const result = await lease.json<{ projects?: unknown }>('/api/projects', signal ? { signal } : {});
+    if (!Array.isArray(result.projects)) throw unavailable('remote_response_invalid', 502);
+    return result.projects.filter((entry): entry is Body => isRecord(entry) && Boolean(text(entry.id)) && Boolean(text(entry.path)));
+  };
+
+  const listRemoteProjects = async (
+    hostId: string,
+    options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
+  ): Promise<{ readonly projects: RemoteHostCatalogProject[]; readonly target: { readonly hubId: string; readonly hostId: string; readonly instanceId: string } }> => {
+    const lease = await acquireTask(hostId, options);
+    try {
+      const remoteCatalog = await fetchRemoteCatalogProjects(lease, options.signal);
+      const catalogProjects: RemoteHostCatalogProject[] = remoteCatalog.map((entry) => {
+        const existing = findSavedProject(lease.hostId, entry);
+        const paths = Array.isArray(entry.paths) ? entry.paths.map(text).filter(Boolean) : undefined;
+        const label = typeof entry.label === 'string' && entry.label ? entry.label : undefined;
+        return {
+          remoteProjectId: text(entry.id),
+          path: text(entry.path),
+          ...(paths !== undefined ? { paths } : {}),
+          ...(label ? { label } : {}),
+          alreadyAdded: Boolean(existing),
+          ...(existing ? { hubProjectId: existing.id } : {}),
+        };
+      });
+      return { projects: catalogProjects, target: lease.target };
+    } finally {
+      lease.release();
+    }
+  };
+
   const registerProject = async (
     hostId: string,
-    input: { readonly path: string; readonly label?: string },
+    input: RegisterRemoteProjectInput,
     options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
   ) => {
     const lease = await acquireTask(hostId, options);
     try {
-      const existing = projects(hostId).find((entry) => !entry.paths && entry.path === input.path);
+      if ('remoteProjectId' in input) {
+        const remoteProjectId = text(input.remoteProjectId);
+        if (!remoteProjectId) throw unavailable('validation_error', 400);
+        const remoteCatalog = await fetchRemoteCatalogProjects(lease, options.signal);
+        const matched = remoteCatalog.find((entry) => text(entry.id) === remoteProjectId);
+        if (!matched) throw unavailable('project_not_found', 404);
+        const existing = findSavedProject(lease.hostId, matched);
+        const saved = saveProject(lease.hostId, matched);
+        return { project: saved, created: !existing };
+      }
       const result = await lease.json<{ project?: unknown }>('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1330,6 +1688,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         ...(options.signal ? { signal: options.signal } : {}),
       });
       if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+      const existing = findSavedProject(lease.hostId, result.project);
       const saved = saveProject(lease.hostId, result.project);
       return { project: saved, created: !existing };
     } finally {
@@ -1342,6 +1701,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     supported: Boolean(adapter),
     store: { hubId },
     list,
+    listRemoteProjects,
     registerProject,
     register,
     acquireTask,
@@ -1349,6 +1709,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     instanceFor: pinned,
     projects,
     saveProject,
+    readConnectedJson,
     disconnectClient,
     close,
     getFleet,

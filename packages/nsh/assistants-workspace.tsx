@@ -1,4 +1,5 @@
-import { computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, View, windowSize, type JSX } from 'nsh';
+import { computed, Image, lifecycle, locale, platform, reduceMotion, safeArea, signal, Text, View, type JSX } from 'nsh';
+import { paneSize } from './wide-layout';
 import { colorScheme, token } from './appearance-colors';
 import pattern from './assets/assistant-wallpaper/telegram-pattern.png';
 import { nativeAgentPaletteTokens } from './appearance';
@@ -19,7 +20,7 @@ export const assistantPanelShadow = () => platform.os === 'android' || colorSche
 
 /** Viewport-only tiles: no scroll listener, network request or animation clock. */
 export function AssistantWallpaper() {
-  const size = signal(windowSize());
+  const size = signal(paneSize());
   const isDesktop = platform?.desktop === true;
   const tiles = computed(() => {
     const w = Math.max(1, size().width), h = Math.max(1, size().height);

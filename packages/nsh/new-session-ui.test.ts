@@ -143,9 +143,13 @@ describe('new-session composer selection notification (no native engine)', () =>
     const draft = vi.fn(() => { throw new Error('Notification must not read draft'); });
     const readSelection = vi.fn(() => selection);
     const untracked = vi.fn((work: () => void) => work());
+    const createMotion = () => ({ opacity: { set: () => {} }, translateY: { set: () => {} }, style: {}, stop: () => {}, play: async () => {} });
     const factory = componentClosures('new-session-page.tsx', 'NewSessionBody', '', {
       ...basePorts, getWorkspacePrimaryPath, isBlankWorkspace, isMultiPathWorkspace, createDraftBranchCatalog: () => ({}), createAttachmentPick, createNativeComposerCommandRouter, native: () => { throw new Error('Notification must not pick attachments'); }, captureHostRequest: () => request, untracked, effect: (work: () => void) => effects.push(work), cleanup: (work: () => void) => cleanups.push(work), createActive: (activeFn: () => boolean = () => true) => { const alive = signal(true); cleanups.push(() => alive.set(false)); return () => alive() && activeFn(); }, createNativeReferenceKeyboard: () => ({}), createNewSessionCatalog: () => ({ providers: () => [], dispose: vi.fn() }),
       createNativeSendFlight: () => ({}), createNativeReplyStatusPresentation: () => ({}), createChatModeAdapter: () => ({}),
+      createMotion, reduceMotion: () => false, platform: { os: 'ios', version: '26' }, token: (name: string) => name,
+      createComposerOutsideTap: () => ({ onTouchStartCapture: () => {}, onTouchMoveCapture: () => {}, onTouchEndCapture: () => {}, onTouchCancelCapture: () => {} }),
+      inDetailPane: () => false, wideLayout: () => false, paneSize: () => ({ width: 390, height: 844 }), detailColumnInset: () => 0, detailHeaderHeight: () => 0,
       createNewSessionVoice: () => ({ cancel: () => {}, touch: null, overlay: null }),
     });
     factory({ ownership: { owner: { directory, current: () => currentHost, selection: readSelection, durable: { draft } } }, active: () => active, switching: () => switching, onSelection: publish });
@@ -460,6 +464,9 @@ describe('production favorite closures (no native engine)', () => {
       {
         ...pickerPorts,
         platform: { os: 'macos', desktop: true },
+        resolveActiveHostRuntime: () => null,
+        useDesktopWindowActions: () => null,
+        desktopWindowAcceptsKeys: () => true,
         keymap: {
           bind: (map: Record<string, () => void> | string, handler?: () => void) => {
             if (typeof map === 'string') {

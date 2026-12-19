@@ -138,6 +138,111 @@ const longestRoot = (roots: readonly string[], target: string): number => roots
   .reduce((best, root) => (within(target, root) && root.length > best ? root.length : best), -1);
 
 /**
+ * Precomputed owner resolver for batch directory/session resolution across a single host snapshot.
+ * Avoids rebuilding topology maps and re-normalizing worktree paths on every session row.
+ */
+export function createRemoteProjectOwnerResolver<T extends RemoteOwnerCandidate>(
+  projects: readonly T[], hubId: string, hostId: string, topology?: RemoteWorktreeTopology,
+): (directory: string, workspaceId?: string | null) => T | undefined {
+  const scoped = projects.filter((project) => project.hostId === hostId && (!project.hubId || project.hubId === hubId));
+  if (scoped.length === 0) return () => undefined;
+  const catalogs = new Map<string, string[]>();
+  if (topology?.projectDirectories) {
+    for (const [path, paths] of Object.entries(topology.projectDirectories)) {
+      const key = normalizeDirectoryKey(path);
+      if (!key) continue;
+      const normalized = paths.map(normalizeDirectoryKey).filter(Boolean);
+      if (normalized.length > 0) catalogs.set(key, normalized);
+    }
+  }
+  const entries = scoped.map((project) => {
+    const roots = ownedRoots(project);
+    const aliases = roots.flatMap((root) => catalogs.get(root) ?? []);
+    return { project, roots, aliases, isWorkspace: Boolean(project.paths) };
+  });
+  const workspaceByRemoteId = new Map<string, typeof entries[number]>();
+  const exactRootOwner = new Map<string, typeof entries[number]>();
+  const exactAliasOwner = new Map<string, { project: T; ambiguous: boolean }>();
+  for (const entry of entries) {
+    if (entry.isWorkspace && entry.project.remoteProjectId && !workspaceByRemoteId.has(entry.project.remoteProjectId)) {
+      workspaceByRemoteId.set(entry.project.remoteProjectId, entry);
+    }
+    for (const root of entry.roots) {
+      const prev = exactRootOwner.get(root);
+      if (!prev || (prev.isWorkspace && !entry.isWorkspace)) {
+        exactRootOwner.set(root, entry);
+      }
+    }
+    for (const alias of entry.aliases) {
+      const prev = exactAliasOwner.get(alias);
+      if (!prev) {
+        exactAliasOwner.set(alias, { project: entry.project, ambiguous: false });
+      } else if (prev.project !== entry.project) {
+        prev.ambiguous = true;
+      }
+    }
+  }
+  const cache = new Map<string, T | undefined>();
+
+  return (directory: string, workspaceId?: string | null): T | undefined => {
+    const cacheKey = workspaceId ? `${directory}\0${workspaceId}` : directory;
+    if (cache.has(cacheKey)) return cache.get(cacheKey);
+    const target = normalizeDirectoryKey(directory);
+    if (!target) {
+      cache.set(cacheKey, undefined);
+      return undefined;
+    }
+    if (workspaceId) {
+      const tagged = workspaceByRemoteId.get(workspaceId);
+      if (tagged && (longestRoot(tagged.roots, target) >= 0 || longestRoot(tagged.aliases, target) >= 0)) {
+        cache.set(cacheKey, tagged.project);
+        return tagged.project;
+      }
+    }
+    // O(1) exact root match fast path before scanning subdirectories.
+    const exactRoot = exactRootOwner.get(target);
+    if (exactRoot) {
+      cache.set(cacheKey, exactRoot.project);
+      return exactRoot.project;
+    }
+    // On equal roots a single-path project keeps its sessions; a workspace claims them via workspaceId.
+    let explicit: typeof entries[number] | undefined;
+    let explicitScore = -1;
+    for (const entry of entries) {
+      const score = longestRoot(entry.roots, target);
+      if (score < 0) continue;
+      if (score > explicitScore || (score === explicitScore && explicit && explicit.isWorkspace && !entry.isWorkspace)) {
+        explicit = entry;
+        explicitScore = score;
+      }
+    }
+    if (explicit) {
+      cache.set(cacheKey, explicit.project);
+      return explicit.project;
+    }
+    const exactAlias = exactAliasOwner.get(target);
+    if (exactAlias) {
+      const resolved = exactAlias.ambiguous ? undefined : exactAlias.project;
+      cache.set(cacheKey, resolved);
+      return resolved;
+    }
+    let owner: T | undefined;
+    let best = -1;
+    let ambiguous = false;
+    for (const entry of entries) {
+      if (entry.aliases.length === 0) continue;
+      const score = longestRoot(entry.aliases, target);
+      if (score < 0) continue;
+      if (score > best) { owner = entry.project; best = score; ambiguous = false; }
+      else if (score === best && owner !== entry.project) ambiguous = true;
+    }
+    const resolved = ambiguous ? undefined : owner;
+    cache.set(cacheKey, resolved);
+    return resolved;
+  };
+}
+
+/**
  * Topology is Host authority, not a common-parent heuristic or filesystem cwd rewrite.
  * `workspaceId` (the session's `metadata.yuri.workspaceId`, a remote project ID) wins over a
  * same-path single project, matching the local workspace ownership rule.
@@ -146,33 +251,7 @@ export function resolveRemoteProjectOwner<T extends RemoteOwnerCandidate>(
   projects: readonly T[], hubId: string, hostId: string, directory: string, topology?: RemoteWorktreeTopology,
   workspaceId?: string | null,
 ): T | undefined {
-  const target = normalizeDirectoryKey(directory);
-  if (!target) return undefined;
-  const scoped = projects.filter((project) => project.hostId === hostId && (!project.hubId || project.hubId === hubId));
-  const catalogs = new Map(Object.entries(topology?.projectDirectories ?? {}).map(([path, paths]) => [normalizeDirectoryKey(path), paths]));
-  const aliases = (roots: string[]) => roots.flatMap((root) => catalogs.get(root)?.map(normalizeDirectoryKey).filter(Boolean) ?? []);
-  if (workspaceId) {
-    const tagged = scoped.find((project) => project.paths && project.remoteProjectId === workspaceId);
-    if (tagged) {
-      const roots = ownedRoots(tagged);
-      if (longestRoot(roots, target) >= 0 || longestRoot(aliases(roots), target) >= 0) return tagged;
-    }
-  }
-  // On equal roots a single-path project keeps its sessions; a workspace claims them via workspaceId.
-  const explicit = scoped.map((project) => ({ project, score: longestRoot(ownedRoots(project), target) }))
-    .filter((entry) => entry.score >= 0)
-    .sort((a, b) => b.score - a.score || Number(Boolean(a.project.paths)) - Number(Boolean(b.project.paths)))[0]?.project;
-  if (explicit) return explicit;
-  let owner: T | undefined;
-  let best = -1;
-  let ambiguous = false;
-  for (const project of scoped) {
-    const score = longestRoot(aliases(ownedRoots(project)), target);
-    if (score < 0) continue;
-    if (score > best) { owner = project; best = score; ambiguous = false; }
-    else if (score === best && owner !== project) ambiguous = true;
-  }
-  return ambiguous ? undefined : owner;
+  return createRemoteProjectOwnerResolver(projects, hubId, hostId, topology)(directory, workspaceId);
 }
 
 export const remoteHostSummariesKey = (transport: string, hubId: string, hostId: string) => [transport, 'remote-projects', 'summaries', hubId, hostId] as const;

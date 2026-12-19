@@ -179,4 +179,17 @@ describe('desktop-new-session-transition geometry & handoff', () => {
     expect(entryStyleIdx).toBeGreaterThan(trayIdx);
     expect(chatSrc).not.toMatch(/composerEntryMotion[\s\S]{0,240}scale/);
   });
+
+  it('shares transition geometry with mobile wide-pane new session without importing desktop-* modules and removes DetailEmptyState', () => {
+    const mobileNewSessionSrc = readFileSync(path.join(nshDir, 'new-session-page.tsx'), 'utf8');
+    const appSrc = readFileSync(path.join(nshDir, 'application.tsx'), 'utf8');
+
+    expect(mobileNewSessionSrc).toContain("from './new-session-transition'");
+    expect(mobileNewSessionSrc).not.toContain('desktop-new-session-transition');
+    expect(mobileNewSessionSrc).toContain('...(state.launchTransition() ? composerGlideMotion.style : {})');
+    expect(mobileNewSessionSrc).not.toContain('...composerGlideMotion.style');
+    expect(mobileNewSessionSrc).not.toMatch(/composerGlideMotion[\s\S]{0,240}scale/);
+    expect(appSrc).not.toContain('DetailEmptyState');
+    expect(appSrc).toContain('defaultDraft');
+  });
 });

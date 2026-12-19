@@ -422,20 +422,41 @@ describe('assign', () => {
 });
 
 describe('progressive groups', () => {
-  it('groups yuri tools and adds a remote project through the exact target', async () => {
+  it('groups yuri tools and discovers/attaches remote projects through the exact target', async () => {
     const remoteHostGateway = {
       supported: true,
       list: async () => ({ supported: true, hubId: 'hub', hosts: [], projects: [] }),
       acquireTask: async () => ({}),
-      registerProject: vi.fn(async () => ({ project: { id: 'p', path: '/srv/app' }, created: true })),
+      listRemoteProjects: vi.fn(async () => ({
+        projects: [{ remoteProjectId: 'ws_1', path: '/srv/app', paths: ['/srv/app', '/srv/lib'], label: 'WS', alreadyAdded: false }],
+      })),
+      registerProject: vi.fn(async (_hostId: string, input: any) => (
+        'remoteProjectId' in input
+          ? { project: { id: 'rp_ws', path: '/srv/app', paths: ['/srv/app', '/srv/lib'], remoteProjectId: input.remoteProjectId, label: 'WS' }, created: true }
+          : { project: { id: 'p', path: input.path }, created: true }
+      )),
     };
     const tools = createYuriContactTools({ registerProject: async () => ({}), remoteHostGateway });
-    expect(createYuriContactToolGroups(tools).map((group) => group.id)).toEqual(['yuri.projects']);
+    const groups = createYuriContactToolGroups(tools);
+    expect(groups.map((group) => group.id)).toEqual(['yuri.projects']);
+    expect(groups[0]!.tools.map((tool) => tool.name)).toContain('list_remote_host_projects');
+
+    const listRemote = tools.find((tool) => tool.name === 'list_remote_host_projects')!;
+    expect((await listRemote.execute('call', { target })).details).toMatchObject({
+      target,
+      projects: [{ remoteProjectId: 'ws_1', paths: ['/srv/app', '/srv/lib'], label: 'WS', alreadyAdded: false }],
+    });
+
     const add = tools.find((tool) => tool.name === 'register_remote_project')!;
+    expect((await add.execute('call', { target, remoteProjectId: 'ws_1' })).details).toMatchObject({
+      created: true,
+      target,
+      project: { id: 'rp_ws', path: '/srv/app', paths: ['/srv/app', '/srv/lib'], remoteProjectId: 'ws_1', label: 'WS' },
+    });
     expect((await add.execute('call', { target, path: '/srv/app' })).details).toMatchObject({ created: true, target });
     expect((await add.execute('call', { target: { ...target, hubId: 'other' }, path: '/srv/app' })).details)
       .toEqual(expect.objectContaining({ error: 'remote_target_mismatch' }));
-    expect(remoteHostGateway.registerProject).toHaveBeenCalledTimes(1);
+    expect(remoteHostGateway.registerProject).toHaveBeenCalledTimes(2);
   });
 
   it('groups opencode tools and reports an auth failure as an error', async () => {

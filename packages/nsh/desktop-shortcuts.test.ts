@@ -117,7 +117,8 @@ interface DesktopShortcutRegistryModule {
     customizable?: boolean;
     context?: 'terminal';
   }>[number][];
-  desktopShortcutOverrides: SignalBox<Record<string, string>>;
+  desktopShortcutOverrides: typeof import('./desktop-shortcut-registry').desktopShortcutOverrides;
+  syncDesktopShortcutOverridesFromHost: typeof import('./desktop-shortcut-registry').syncDesktopShortcutOverridesFromHost;
   normalizeDesktopCombo: (combo: string) => string;
   formatDesktopShortcutDisplay: (combo: string, mac?: boolean) => string;
   shortcutComboToNshKeystroke: (combo: string) => string | null;
@@ -157,9 +158,9 @@ interface DesktopShortcutRegistryModule {
     combo: string,
     index?: number,
     extraActions?: readonly { id: string; defaultCombo: string; label: string; context?: 'terminal' }[],
-  ) => void;
-  resetDesktopShortcutBinding: (actionId: string) => void;
-  resetAllDesktopShortcutBindings: () => void;
+  ) => Promise<boolean>;
+  resetDesktopShortcutBinding: (actionId: string) => Promise<boolean>;
+  resetAllDesktopShortcutBindings: () => Promise<boolean>;
 }
 
 function loadDesktopShortcuts(
@@ -180,6 +181,15 @@ function loadDesktopShortcuts(
 
   const hostListeners = new Map<string, Set<(payload: unknown) => void>>();
   const persistedPuts: Array<{ path: string; method?: string; body?: unknown }> = [];
+  const localOperation = {
+    scope: { hostID: 'local', lease: 'local-lease' }, current: () => true,
+    async request(reqPath: string, method?: string, body?: unknown) {
+      if (method === 'PUT') persistedPuts.push({ path: reqPath, method, body });
+      return {};
+    },
+  };
+  const localRuntime = { connectionId: 'local', captureHostOperation: () => localOperation } as import('./state').ActiveHostRuntime;
+  let activeRuntime = localRuntime;
   const storageMap = new Map<string, string>();
   const registryExports: Record<string, unknown> = {};
   const exports: Record<string, unknown> = {};
@@ -230,10 +240,7 @@ function loadDesktopShortcuts(
       if (id === 'nsh') return nshMock;
       if (id === './state') {
         return {
-          captureHostRequest: () => async (reqPath: string, method?: string, body?: unknown) => {
-            persistedPuts.push({ path: reqPath, method, body });
-            return {};
-          },
+          resolveActiveHostRuntime: () => activeRuntime,
         };
       }
       throw new Error(`Unexpected desktop-shortcut-registry dependency: ${id}`);
@@ -286,9 +293,12 @@ function loadDesktopShortcuts(
     },
   });
 
+  const registry = registryExports as unknown as DesktopShortcutRegistryModule;
   return {
     mod: exports as unknown as DesktopShortcutsModule,
-    registry: registryExports as unknown as DesktopShortcutRegistryModule,
+    registry,
+    selectRuntime: (runtime: typeof activeRuntime) => { activeRuntime = runtime; },
+    syncLocal: () => registry.syncDesktopShortcutOverridesFromHost(localRuntime, localOperation),
     hostListeners,
     persistedPuts,
   };
@@ -728,8 +738,9 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
     ).toEqual([]);
   });
 
-  it('scopes conflict detection by context and strips conflicting peer bindings on apply', () => {
-    const { registry, persistedPuts } = loadDesktopShortcuts('macos');
+  it('scopes conflict detection by context and strips conflicting peer bindings on apply', async () => {
+    const { registry, persistedPuts, syncLocal } = loadDesktopShortcuts('macos');
+    await syncLocal();
     // Terminal-scoped mod+shift+[ does not conflict with global previous_session
     expect(
       registry.findDesktopShortcutConflicts(
@@ -742,7 +753,7 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
 
     // Rebinding open_command_palette to mod+b strips toggle_sidebar
     const paletteAction = registry.DESKTOP_SHORTCUT_ACTIONS.find(a => a.id === 'open_command_palette')!;
-    registry.applyDesktopShortcutBinding(
+    await registry.applyDesktopShortcutBinding(
       { ...paletteAction, label: 'Open command palette' },
       'mod+b',
       0,
@@ -756,8 +767,36 @@ describe('desktop-shortcut-registry parity with Web shortcuts', () => {
       method: 'PUT',
     });
 
-    registry.resetAllDesktopShortcutBindings();
+    await registry.resetAllDesktopShortcutBindings();
     expect(registry.desktopShortcutOverrides()).toEqual({});
+  });
+
+  it('keeps remote shortcut reads and failed writes on their original Host across focus changes', async () => {
+    const { registry, selectRuntime, syncLocal, persistedPuts } = loadDesktopShortcuts('macos');
+    await syncLocal();
+    let releaseRead!: (value: unknown) => void;
+    const read = new Promise(resolve => { releaseRead = resolve; });
+    const operation = {
+      scope: { hostID: 'remote', lease: 'remote-lease' }, current: () => true,
+      request: vi.fn(async (_path: string, method?: string) => {
+        if (method === 'PUT') throw new Error('remote save failed');
+        return read;
+      }),
+    };
+    const remote = {
+      connectionId: 'remote', connection: () => ({ url: 'https://remote.example.test' }), captureHostOperation: () => operation,
+    } as import('./state').ActiveHostRuntime;
+    const loading = registry.syncDesktopShortcutOverridesFromHost(remote, operation);
+    releaseRead({ shortcutOverrides: { toggle_sidebar: 'mod+alt+b' } });
+    await loading;
+    expect(registry.desktopShortcutOverrides()).toEqual({});
+
+    selectRuntime(remote);
+    expect(registry.desktopShortcutOverrides()).toEqual({ toggle_sidebar: 'mod+alt+b' });
+    expect(await registry.resetAllDesktopShortcutBindings()).toBe(false);
+    expect(operation.request).toHaveBeenCalledWith('/api/config/settings', 'PUT', { shortcutOverrides: {} });
+    expect(registry.desktopShortcutOverrides()).toEqual({ toggle_sidebar: 'mod+alt+b' });
+    expect(persistedPuts).toEqual([]);
   });
 
   it('captures NSH key events into canonical Yuri shortcut combos', () => {
@@ -1964,8 +2003,9 @@ describe('desktop zoom shortcuts & state persistence', () => {
     expect(mod.desktopState.bottomTerminalOpen()).toBe(false);
   });
 
-  it('supports dynamic GUI plugin shortcut overrides, conflict stripping, and empty default combos', () => {
-    const { registry } = loadDesktopShortcuts('macos');
+  it('supports dynamic GUI plugin shortcut overrides, conflict stripping, and empty default combos', async () => {
+    const { registry, syncLocal } = loadDesktopShortcuts('macos');
+    await syncLocal();
     const pluginAction = registry.guiPluginShortcutToDesktopAction({
       id: 'gui-plugin:["zmultica","board"]',
       pluginId: 'zmultica',
@@ -1996,16 +2036,16 @@ describe('desktop zoom shortcuts & state persistence', () => {
       pluginAction.id,
     ]);
 
-    registry.applyDesktopShortcutBinding(pluginAction, 'mod+p', 0, extraActions);
+    await registry.applyDesktopShortcutBinding(pluginAction, 'mod+p', 0, extraActions);
     expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual(['mod+p']);
     expect(registry.getEffectiveDesktopShortcutCombos('open_command_palette', registry.desktopShortcutOverrides())).toEqual([]);
 
     // Unassigning and resetting restores default cleanly.
-    registry.applyDesktopShortcutBinding(pluginAction, registry.DESKTOP_UNASSIGNED_SHORTCUT, 0, extraActions);
+    await registry.applyDesktopShortcutBinding(pluginAction, registry.DESKTOP_UNASSIGNED_SHORTCUT, 0, extraActions);
     expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual([]);
-    registry.resetDesktopShortcutBinding(pluginAction.id);
+    await registry.resetDesktopShortcutBinding(pluginAction.id);
     expect(registry.getEffectiveDesktopShortcutCombos(pluginAction, registry.desktopShortcutOverrides())).toEqual(['mod+m']);
-    registry.resetAllDesktopShortcutBindings();
+    await registry.resetAllDesktopShortcutBindings();
   });
 
   it('identifies OS-reserved shortcuts, blocks saving them, and warns once when keymap.bind rejects a combo', () => {

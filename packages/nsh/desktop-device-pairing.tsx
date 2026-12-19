@@ -133,7 +133,7 @@ export function DesktopConnectedDevicesSection(props: {
   active: () => boolean;
   refreshNonce: () => number;
   onAddDevice: () => void;
-  onImportLink: () => void;
+  onImportLink?: () => void;
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
 }) {
   const p = () => desktopPalette();
@@ -277,17 +277,19 @@ export function DesktopConnectedDevicesSection(props: {
               </Text>
             </Button>
           </If>
-          <Button
-            testID="desktop-devices-import-link"
-            style={desktopButtonStyle('secondary', 'sm')}
-            hoverStyle={desktopButtonHoverStyle('secondary')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={props.onImportLink}
-          >
-            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteInstances.direct.import.action')}
-            </Text>
-          </Button>
+          <If when={Boolean(props.onImportLink)}>
+            <Button
+              testID="desktop-devices-import-link"
+              style={desktopButtonStyle('secondary', 'sm')}
+              hoverStyle={desktopButtonHoverStyle('secondary')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={props.onImportLink}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                {t('settings.remoteInstances.direct.import.action')}
+              </Text>
+            </Button>
+          </If>
           <Button
             testID="desktop-devices-add-button"
             style={desktopButtonStyle('solid', 'sm')}

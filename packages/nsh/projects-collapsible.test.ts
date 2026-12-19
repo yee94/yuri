@@ -248,6 +248,9 @@ describe('createRemoteProjectsList optimistic fine-grained collapse', () => {
       './projects-collapsible': { ProjectsCollapsible: () => null, projectChevronStyle: () => ({}) },
       './mobile-press-motion': { mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}) },
       './projects-remote-catalog': catalogMod,
+      './wide-layout': { wideLayout: () => false },
+      './wide-selection': { rowSelected: () => false },
+      './wide-shell': { sessionSelectionKey: () => '' },
       './session-order': await import('./session-order'),
       './runtime': {
         bindRemoteRequest: () => async () => ({ data: [], cursor: {} }),

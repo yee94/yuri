@@ -1092,7 +1092,7 @@ import Network
         if intent.isPage {
             let placeholder = GuiPluginPreviewPlaceholder(loading: labels.loading, close: labels.close)
             placeholder.onClose = { [weak self] in self?.terminate(ticket, result: .success(intent.closedResult), animated: true) }
-            try await presentNavigation(UINavigationController(rootViewController: placeholder), from: controller, current: current)
+            try await presentNavigation(WidePreviewNavigationController(rootViewController: placeholder), from: controller, current: current)
         }
         // Never generate an empty/static placeholder if the real browser entry is missing.
         let entry = try await captured.readAsset(GuiPluginPreviewScope.entry, GuiPluginPreviewScope.limit)
@@ -1141,10 +1141,13 @@ import Network
             try mountInline(ticket, owner: inlineOwner)
             return
         }
-        try await presentNavigation(UINavigationController(rootViewController: surface), from: controller, current: current)
+        try await presentNavigation(WidePreviewNavigationController(rootViewController: surface), from: controller, current: current)
     }
     private func presentNavigation(_ nav: UINavigationController, from controller: UIViewController, current: () -> Bool) async throws {
         guard let host = await awaitPresenter(from: controller, current: current), !Task.isCancelled, current() else { throw GuiPluginPreviewFailure.stale }
+        if let wideNav = nav as? WidePreviewNavigationController {
+            wideNav.configurePresentation(for: host)
+        }
         navigation = nav; presenting = true
         host.present(nav, animated: true) { [self] in
             presenting = false

@@ -11,6 +11,8 @@ export type SelectedQuoteEntry = { source: QuoteTextViewRef; text: string; markd
 export type SelectionBtwBinding = { owner: Pick<BtwOwner, 'isCurrent' | 'addQuote'>; operation: PageOperation; state: () => { open: boolean } };
 export type ChatSelectionControllerDeps = {
   mode: ChatModeAdapter; operation: () => PageOperation | null; operationCurrent: () => boolean; btwOperation: () => PageOperation | null; btw: () => SelectionBtwBinding | null;
+  /** True when BTW is open beside this chat in the wide right side pane, so users can keep quoting into it. */
+  btwSideBySide?: () => boolean;
   statusCurrent: () => boolean; isRouteOnTop: () => boolean; readOnlyPrompt: () => boolean; resizedComposer: () => boolean; recording: () => boolean; editorFocused: () => boolean;
   sending: () => boolean; canSend: () => boolean; inputMode: () => 'normal' | 'shell'; conversationQuotes: Signal<readonly string[]>; runtimeScope?: () => RuntimeScope | null; editCompactDraft: () => void;
 };
@@ -26,7 +28,7 @@ export const SELECTION_BAR_RELEASE_DELAY_MS = 120;
  */
 export function createChatSelectionController(deps: ChatSelectionControllerDeps) {
   const selectedQuote = signal<SelectedQuoteEntry | null>(null);
-  const selectionAllowed = () => deps.mode.isSession && deps.operationCurrent() && deps.statusCurrent() && deps.isRouteOnTop() && !deps.readOnlyPrompt() && !deps.resizedComposer() && !deps.btw()?.state().open && !deps.recording();
+  const selectionAllowed = () => deps.mode.isSession && deps.operationCurrent() && deps.statusCurrent() && deps.isRouteOnTop() && !deps.readOnlyPrompt() && !deps.resizedComposer() && !(deps.btw()?.state().open && !deps.btwSideBySide?.()) && !deps.recording();
   const selectionBar = computed(() => selectionAllowed() && !!selectedQuote());
 
   let selectionClearTimer: ReturnType<typeof setTimeout> | undefined;

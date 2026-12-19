@@ -1,5 +1,5 @@
 import { unique } from 'radashi';
-import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, computed, createMotion, effect, lifecycle, platform, reduceMotion, Scroll, signal, Text, untracked, View, type JSX, type Signal, type ViewRef, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, type TextViewImage, type TextViewRef, type TextViewSelectionEvent, type TextViewStyles } from 'nsh/base';
 import { createKeySet, createTimeout } from './kit';
@@ -42,6 +42,7 @@ import { NativeUserShellCard } from './transcript-shell-card';
 import { readNativeShellAction } from './transcript-shell-model';
 import type { TranscriptPartSearchHighlight, TranscriptRowSearchHighlight } from './transcript-search';
 import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
+import { paneSize } from './wide-layout';
 
 type GroupNode = Extract<NativeBodyNode, { kind: 'process' | 'skill' | 'agents' }>;
 type UserClamp = (key: string, value: boolean) => void;
@@ -76,12 +77,12 @@ export function createNativeRetainedState(limit = 512): NativeRetainedState {
 }
 function bubbleMaxWidth(body: BodyProps): number {
   const measured = body.containerWidth?.();
-  const width = typeof measured === 'number' && measured > 0 ? measured : windowSize().width;
+  const width = typeof measured === 'number' && measured > 0 ? measured : paneSize().width;
   return Math.max(0, width - 24) * .85;
 }
 function markdownImageMaxWidth(body: BodyProps, options?: { bubble?: boolean; contact?: boolean; outgoing?: boolean; inset?: number }): number {
   const measured = body.containerWidth?.();
-  const column = typeof measured === 'number' && measured > 0 ? measured : Math.max(120, windowSize().width - 32);
+  const column = typeof measured === 'number' && measured > 0 ? measured : Math.max(120, paneSize().width - 32);
   if (options?.bubble) return Math.max(120, Math.floor(bubbleMaxWidth(body) - 24));
   if (options?.contact) {
     const desktop = platform?.desktop === true;
@@ -94,7 +95,7 @@ function activityAgentsMaxWidth(body: BodyProps): number {
   const measured = body.containerWidth?.();
   return typeof measured === 'number' && measured > 0
     ? Math.max(0, measured - 24) * .4
-    : windowSize().width * .4;
+    : paneSize().width * .4;
 }
 function DisclosureReveal(props: { class?: string; style?: ViewStyle; children?: JSX.Element }) {
   const motion = createMotion(
@@ -507,15 +508,18 @@ function SessionBody(props: BodyProps) {
   // Smoothly collapse live-expanded Activity when a turn auto-settles so List contentHeight and the scrollbar
   // glide rather than jumping in a single frame. Manual toggles remain immediate.
   const ACTIVITY_COLLAPSE_DURATION_MS = 300, ACTIVITY_HEADER_HEIGHT = 32;
-  const collapseState = signal<{ turnID: string; nodes: NativeBodyNode[]; height: number; opacity: number } | null>(null);
-  let activityMeasuredHeight = 0, lastTrackedTurnID = '', wasLiveExpanded = false, lastExpandedNodes: NativeBodyNode[] = [];
+  // Keep the live keyed subtree mounted through settlement. Only the clip changes per frame.
+  const renderedActivity = signal<NativeBodyNode[]>([]);
+  const collapseState = signal<{ height: number; opacity: number } | null>(null);
+  let activityMeasuredHeight = 0, lastTrackedTurnID = '', wasLiveExpanded = false;
   let collapseFrame: number | undefined, collapseNotified = false;
-  const stopActivityCollapse = () => {
+  const stopActivityCollapse = (keepNodes = false) => {
     if (collapseFrame !== undefined) { cancelAnimationFrame(collapseFrame); collapseFrame = undefined; }
+    if (!keepNodes && untracked(renderedActivity).length) renderedActivity.set([]);
     if (untracked(collapseState) !== null) collapseState.set(null);
     if (collapseNotified) { collapseNotified = false; props.onActivityCollapsingChange?.(false); }
   };
-  cleanup(stopActivityCollapse);
+  cleanup(() => stopActivityCollapse());
   effect(() => {
     const id = turnID(), currentPlan = plan(), isExpanded = expanded(), userChoice = props.activityChoice;
     const canAnimate = props.current() && !reduceMotion() && !androidMotionInFlight();
@@ -525,22 +529,20 @@ function SessionBody(props: BodyProps) {
         lastTrackedTurnID = id;
         activityMeasuredHeight = 0;
         wasLiveExpanded = false;
-        lastExpandedNodes = [];
       }
       if (currentPlan.hasActivity && isExpanded) {
-        if (collapseState() !== null) stopActivityCollapse();
-        lastExpandedNodes = currentPlan.activity;
+        if (collapseState() !== null) stopActivityCollapse(true);
+        renderedActivity.set(currentPlan.activity);
         if (currentPlan.locked || currentPlan.active) wasLiveExpanded = true;
         return;
       }
       if (currentPlan.hasActivity && !isExpanded && wasLiveExpanded && userChoice === undefined && !currentPlan.locked && !currentPlan.active) {
         wasLiveExpanded = false;
         const startHeight = Math.max(0, activityMeasuredHeight - ACTIVITY_HEADER_HEIGHT);
-        if (!canAnimate || startHeight < 4 || lastExpandedNodes.length === 0) { stopActivityCollapse(); return; }
-        const frozenNodes = lastExpandedNodes;
+        if (!canAnimate || startHeight < 4 || !renderedActivity().length) { stopActivityCollapse(); return; }
         const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
         if (!collapseNotified) { collapseNotified = true; props.onActivityCollapsingChange?.(true); }
-        collapseState.set({ turnID: id, nodes: frozenNodes, height: startHeight, opacity: 1 });
+        collapseState.set({ height: startHeight, opacity: 1 });
         const step = () => {
           collapseFrame = undefined;
           if (turnID() !== id || !props.current() || reduceMotion() || androidMotionInFlight()) { stopActivityCollapse(); return; }
@@ -550,13 +552,14 @@ function SessionBody(props: BodyProps) {
           const nextHeight = Math.max(0, Math.round(startHeight * (1 - eased)));
           const nextOpacity = Math.max(0, 1 - Math.min(1, progress * 1.35));
           if (progress >= 1 || nextHeight <= 0) { stopActivityCollapse(); return; }
-          collapseState.set({ turnID: id, nodes: frozenNodes, height: nextHeight, opacity: nextOpacity });
+          collapseState.set({ height: nextHeight, opacity: nextOpacity });
           collapseFrame = requestAnimationFrame(step);
         };
         collapseFrame = requestAnimationFrame(step);
         return;
       }
-      if (!currentPlan.hasActivity || !canAnimate) stopActivityCollapse();
+      wasLiveExpanded = false;
+      if (!currentPlan.hasActivity || !canAnimate || userChoice !== undefined || !collapseNotified) stopActivityCollapse();
     });
   });
   const isMarkdown = (n: NativeBodyNode | undefined) => n?.kind === 'part' && (n.part.source.type === 'text' || n.part.source.type === 'reasoning' && nativeAppearance.current()?.collapsibleThinkingBlocks === false);
@@ -580,8 +583,15 @@ function SessionBody(props: BodyProps) {
         <NativeDiffCounts added={plan().header.diffs.added} removed={plan().header.diffs.removed} style={nativeChatTextStyle('meta')} slashColor={nativeToolPaletteTokens()?.description} gap />
         <If when={!plan().locked && plan().compaction}><NativeToolChevron testID={`body-activity-arrow-${props.row.key}`} expanded={expanded()} size={12} /></If>
       </Button></If>
-      <If when={activityNodes().length > 0}><View onLayout={event => { if (event.bounds.size.height > 0) activityMeasuredHeight = event.bounds.size.height; }}><Nodes nodes={activityNodes()} body={props} inActivity replyNodes={replyNodes()} /></View></If>
-      <If when={activityNodes().length === 0 && collapseState()?.turnID === turnID()}><View testID={`body-activity-collapsing-${props.row.key}`} style={{ height: collapseState()!.height, opacity: collapseState()!.opacity, overflow: 'hidden', pointerEvents: 'none' }} accessibilityElementsHidden><View style={{ flexShrink: 0 }}><Nodes nodes={collapseState()!.nodes} body={props} inActivity replyNodes={replyNodes()} /></View></View></If>
+      <If when={renderedActivity().length > 0}>
+        <View testID={collapseState() ? `body-activity-collapsing-${props.row.key}` : undefined}
+          style={collapseState() ? { ...collapseState()!, overflow: 'hidden', pointerEvents: 'none' } : undefined}
+          accessibilityElementsHidden={!!collapseState()}>
+          <View style={{ flexShrink: 0 }} onLayout={event => { if (event.bounds.size.height > 0) activityMeasuredHeight = event.bounds.size.height; }}>
+            <Nodes nodes={renderedActivity()} body={props} inActivity replyNodes={replyNodes()} />
+          </View>
+        </View>
+      </If>
       <If when={fillVisible()}><View testID={`activity-fill-${props.row.key}`} class="min-h-9 flex-row items-center gap-2"><If when={fill()?.loading} else={<Text style={{ ...nativeChatTextStyle('meta'), color: token('muted-foreground') }}>{t('chat.toolOutputDialog.noOutputProduced')}</Text>}><NativeToolOrb current={props.current} /></If></View></If>
     </If>
     <If when={inlineVisible()}><If when={userAttachments()} else={<Nodes nodes={plan().inline} body={props} filesHidden={filesHidden()} onClamp={setUserClamp} replyNodes={replyNodes()} />}>{g => <><SessionUserAttachmentsBubble body={props} texts={g().texts} files={g().files} filesHidden={filesHidden()} onClamp={setUserClamp} /><Nodes nodes={g().remaining} body={props} replyNodes={replyNodes()} /></>}</If></If>

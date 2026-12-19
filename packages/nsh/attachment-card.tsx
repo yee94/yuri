@@ -1,4 +1,4 @@
-import { cleanup, computed, effect, platform, Text, View, untracked, windowSize } from 'nsh';
+import { cleanup, computed, effect, platform, Text, View, untracked } from 'nsh';
 import { Button } from 'nsh/base';
 import { token } from './appearance-colors';
 import { createActive, createStore } from './kit';
@@ -17,6 +17,7 @@ import { native } from './runtime';
 import { sameRuntimeScope, runtimeScopeFrom } from './runtime-scope';
 import { id, type ChatTarget, type Row } from './model';
 import { t } from './i18n';
+import { paneSize } from './wide-layout';
 
 export const messageThumbnailStyle = () => ({
   borderColor: `color-mix(in srgb, ${token('border')} 40%, transparent)`,
@@ -140,7 +141,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
   const maxFrameWidth = () => {
     const bound = typeof props.maxWidth === 'number' && Number.isFinite(props.maxWidth) && props.maxWidth > 0
       ? props.maxWidth
-      : Math.max(1, windowSize().width - 32);
+      : Math.max(1, paneSize().width - 32);
     return Math.max(1, Math.floor(bound));
   };
   return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>

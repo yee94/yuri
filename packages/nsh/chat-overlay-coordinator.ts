@@ -29,7 +29,9 @@ export type ChatBtwBinding = { owner: BtwOwner; state: Accessor<BtwState>; opera
 export type ChatStatusPopoversController = { opened: Accessor<ChatStatusPopover>; tasks: (open: boolean) => void; changes: (open: boolean) => void; close: () => void };
 export type PageOperationsLike = { operation: Accessor<PageOperation | null>; current: () => boolean };
 export type ChatBtwLifecycleDeps = {
-  route: Extract<Route, { kind: 'chat' }>; pageRoute?: Route; routes: () => readonly Route[]; pushRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
+  route: Extract<Route, { kind: 'chat' }>; pageRoute?: Route; routes: () => readonly Route[];
+  /** Whether a route is the page the user interacts with; defaults to the top of `routes`, two-pane layouts inject their own. */
+  isRouteOnTop?: (route: Route) => boolean; pushRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
   replaceRoute: (previous: Extract<Route, { kind: 'btw' }>, next: Extract<Route, { kind: 'btw' }>) => void; removeRoute: (route: Extract<Route, { kind: 'btw' }>) => void;
   runtimeScope: () => RuntimeScope | null; createPageOperations: (active: () => boolean) => PageOperationsLike;
   changesGenerationContext: () => { preferredProviderID?: string; preferredModelID?: string };
@@ -43,8 +45,12 @@ export type ChatOverlayCoordinatorDeps = {
   keyboardElsewhere?: () => boolean; selectedQuote: () => unknown; chromeDock?: () => number;
   bodyRows: () => readonly NativeBodyRow[]; onRevealSearchHit?: (hit: TranscriptSearchHit | null) => void;
   workspaceDirectories?: () => readonly string[] | undefined; recording?: Signal<boolean>; attaching?: Signal<boolean>; btw?: ChatBtwLifecycleDeps;
+  /** True when BTW renders beside the conversation in the wide right side pane instead of covering it. */
+  btwSideBySide?: () => boolean;
+  /** Allows disabling global mod+f binding for a secondary chat mounted in the right side pane. */
+  allowSearchShortcut?: () => boolean;
 };
-export type ChatHeaderOptionHandlers = { onNewSession?: () => void; onSelection?: () => void; onFiles?: () => void; onRemoteDesktop?: () => void; onRefresh?: () => Promise<unknown> | void; onAutoRead?: () => Promise<unknown> | void };
+export type ChatHeaderOptionHandlers = { onNewSession?: () => void; onBtw?: () => void; onSelection?: () => void; onFiles?: () => void; onRemoteDesktop?: () => void; onRefresh?: () => Promise<unknown> | void; onAutoRead?: () => Promise<unknown> | void };
 
 function createDefaultBtwOwner(scope: BtwScope, current: () => boolean): { owner: BtwOwner; state: Accessor<BtwState> } {
   const revision = signal(0); let serial = 0;
@@ -93,16 +99,19 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const openSearch = () => searchOpen.set(true), closeSearch = () => { searchOpen.set(false); searchQuery.set(''); searchIndex.set(0); };
   const updateSearchQuery = (v: string) => { searchQuery.set(v); searchIndex.set(0); searchNavRev.set(untracked(searchNavRev) + 1); deps.onRevealSearchHit?.(searchMatches()[0] ?? null); };
   const stepSearch = (delta: -1 | 1) => { const hits = searchMatches(); if (!hits.length) return; const next = stepTranscriptSearchIndex(activeSearchIndex(), hits.length, delta); searchIndex.set(next); searchNavRev.set(untracked(searchNavRev) + 1); deps.onRevealSearchHit?.(hits[next] ?? null); };
-  cleanup(keymap.bind('mod+f', () => untracked(() => { if (deps.current() && deps.active() && lifecycle() === 'active') searchOpen.set(true); })));
+  cleanup(keymap.bind('mod+f', () => untracked(() => { if (deps.allowSearchShortcut?.() !== false && deps.current() && deps.active() && lifecycle() === 'active') searchOpen.set(true); })));
   effect(() => { if (searchOpen() && deps.current() && deps.active() && lifecycle() === 'active') return keymap.bind('escape', () => untracked(closeSearch)); });
   effect(() => { if (!deps.current() || !deps.active()) untracked(closeSearch); });
 
   // BTW side-chat owner & route presentation lifecycle
   const btw = signal<ChatBtwBinding | null>(null), btwDeps = deps.btw;
+  const btwSideBySide = () => deps.btwSideBySide?.() === true;
   const btwModel = computed(() => { if (!btwDeps) return undefined; const { preferredProviderID: providerID, preferredModelID: modelID } = btwDeps.changesGenerationContext(); return modelID ? { providerID, modelID, label: btwDeps.turnModelName({ providerID, modelID }) || modelID } : undefined; });
   const btwSourceRoute = () => btwDeps?.pageRoute ?? btwDeps?.route;
-  const btwOnTop = () => { const top = btwDeps?.routes().at(-1); return !!btwDeps && top?.kind === 'btw' && top.source === btwDeps.route; };
-  const btwRouteActive = () => !!btwDeps && (btwDeps.routes().at(-1) === btwSourceRoute() || btwOnTop());
+  const findBtwRoute = () => btwDeps?.routes().find((r): r is Extract<Route, { kind: 'btw' }> => r.kind === 'btw' && r.source === btwDeps.route);
+  const btwOnTop = () => { const found = findBtwRoute(); return !!btwDeps && !!found && (btwDeps.isRouteOnTop ? btwDeps.isRouteOnTop(found) : btwDeps.routes().at(-1) === found); };
+  const btwSourceOnTop = () => { const source = btwSourceRoute(); return !!btwDeps && !!source && (btwDeps.isRouteOnTop ? btwDeps.isRouteOnTop(source) : btwDeps.routes().at(-1) === source); };
+  const btwRouteActive = () => !!btwDeps && (btwSourceOnTop() || btwOnTop());
   const btwOperations = btwDeps ? btwDeps.createPageOperations(btwRouteActive) : null;
   const btwOperation = computed<PageOperation | null>(() => {
     if (!btwDeps || !btwOperations) return null;
@@ -123,7 +132,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
     });
     btwPresentation = createBtwRoutePresentation<Extract<Route, { kind: 'btw' }>>({
       findRoute: () => btwDeps.routes().find((r): r is Extract<Route, { kind: 'btw' }> => r.kind === 'btw' && r.source === btwDeps.route),
-      isSourceOnTop: () => btwDeps.routes().at(-1) === btwSourceRoute(),
+      isSourceOnTop: btwSourceOnTop,
       createRoute: owner => { const b = btw(); return { kind: 'btw', source: btwDeps.route, owner, state: b?.owner === owner ? b.state : () => owner.snapshot(), target: deps.target, operation: btwOperations.operation, model: btwModel, onOpenLink: btwDeps.onOpenLink, active: () => btw()?.owner === owner && btw()?.operation === btwOperations.operation() && btwOperations.current() && lifecycle() === 'active' }; },
       pushRoute: btwDeps.pushRoute, replaceRoute: btwDeps.replaceRoute, removeRoute: btwDeps.removeRoute,
     });
@@ -144,14 +153,15 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   /** Authoritative gate for the horizontal session-switcher swipe gesture. */
   const sheetSwipeAllowed = (extra?: boolean | (() => boolean)) => (extra === undefined ? true : typeof extra === 'function' ? extra() : extra) && deps.active() && lifecycle() === 'active' && !searchOpen() && !deps.selectedQuote() && !resizedComposer() && !deps.editorFocused() && !keyboardFrame().height && !attaching() && !recording() && !tapRecording() && !voiceOverlayVisible() && !mcpPanel() && !goalPanel() && !modelPicker() && !timelineOpen() && sessionInfo() === 'closed' && !changesSource() && !sessionResource() && !statusPopovers.opened() && !btw()?.state().open;
   /** Suppress live stream haptics while a modal obscures the transcript. */
-  const liveContentBlocked = () => !!modelPicker() || timelineOpen() || sessionInfo() !== 'closed' || btw()?.state().open === true || !!sessionResource() || mcpPanel() || !!changesSource();
-  const closeTransientPanels = () => batch(() => { modelPicker.set(null); goalPanel.set(false); mcpPanel.set(false); timelineOpen.set(false); closeSessionInfo(); changesSource.set(null); statusPopovers.close(); if (btw()?.state().open) btw()?.owner.close(); });
+  const liveContentBlocked = () => !!modelPicker() || timelineOpen() || sessionInfo() !== 'closed' || (btw()?.state().open === true && !btwSideBySide()) || !!sessionResource() || mcpPanel() || !!changesSource();
+  const closeTransientPanels = () => batch(() => { modelPicker.set(null); goalPanel.set(false); mcpPanel.set(false); timelineOpen.set(false); closeSessionInfo(); changesSource.set(null); statusPopovers.close(); if (btw()?.state().open && !btwSideBySide()) btw()?.owner.close(); });
 
   async function openHeaderOption(action: ChatHeaderOption, handlers: ChatHeaderOptionHandlers = {}) {
     if (!deps.current() || !deps.active()) return;
     if (deps.mode.isRemote && !['refresh', 'new-session', 'selection', 'files', 'changes', 'search'].includes(action)) return;
     if (action === 'mcp') { statusPopovers.close(); modelPicker.set(null); changesSource.set(null); mcpPanel.set(true); return; }
     if (action === 'new-session') { handlers.onNewSession?.(); return; }
+    if (action === 'btw') { handlers.onBtw?.(); return; }
     if (action === 'selection') { handlers.onSelection?.(); return; }
     if (action === 'files') { handlers.onFiles?.(); return; }
     if (action === 'remote-desktop') { handlers.onRemoteDesktop?.(); return; }

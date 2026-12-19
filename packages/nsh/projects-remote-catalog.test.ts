@@ -35,6 +35,60 @@ test('Hub catalog admits only complete matching identities and retains the autho
   expect(() => remoteProjectEntries(catalog, 'other-hub')).toThrow('Hub mismatch');
 });
 
+test('reuses only confirmed live summaries and drops receipts on lease changes and disk hydration', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const tag = 'a'.repeat(32), paths: string[] = [];
+  let scopeGeneration = 'first';
+  const lane = {
+    current: () => true,
+    readCatalog: async () => payload([{ ...host('a'), scopeGeneration }], [project('a', 'solo')]),
+    readPage: async () => [],
+    readSummary: async (_: unknown, path: string) => {
+      paths.push(path);
+      const base = { hubId: 'hub-fixture', hostId: 'a', stale: false, summaryTag: tag };
+      return path.includes('?') ? { ...base, unchanged: true } : { ...base, pinnedSessionIds: [], directories: [
+        { directory: '/repo', lastSyncedAt: 1, sessions: [session('first', '/repo', 10)] },
+      ] };
+    },
+  };
+  catalog.bind(lane);
+  await catalog.refresh();
+  const key = catalog.entries()[0]!.key;
+  const original = catalog.projectState(key).summary;
+  await catalog.refresh();
+  expect(catalog.projectState(key).summary).toBe(original);
+  expect(catalog.projectState(key).rows[0]?.id).toBe('first');
+  scopeGeneration = 'second';
+  await catalog.refresh();
+  const restored = createRemoteProjectCatalog(() => {});
+  restored.bind({ ...lane, seed: { snapshot: catalog.exportSnapshot()!, live: false, fresh: false } });
+  await restored.refresh();
+  expect(paths).toEqual(['/summaries', `/summaries?summaryTag=${tag}`, '/summaries', '/summaries']);
+});
+
+test('rejects mismatched summary receipts and recovers with full reads from a legacy Hub', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  const paths: string[] = [], tag = 'b'.repeat(32);
+  catalog.bind({
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readPage: async () => [],
+    readSummary: async (_, path) => {
+      paths.push(path);
+      const base = { hubId: 'hub-fixture', hostId: 'a', stale: false };
+      if (paths.length === 2) return { ...base, unchanged: true, summaryTag: 'c'.repeat(32) };
+      return { ...base, ...(paths.length === 1 ? { summaryTag: tag } : {}), pinnedSessionIds: [], directories: [
+        { directory: '/repo', lastSyncedAt: 1, sessions: [session(`item-${paths.length}`, '/repo', 10)] },
+      ] };
+    },
+  });
+  for (const expected of ['item-1', 'item-1', 'item-3', 'item-4']) {
+    await catalog.refresh();
+    expect(catalog.projectState(catalog.entries()[0]!.key).rows[0]?.id).toBe(expected);
+  }
+  expect(paths).toEqual(['/summaries', `/summaries?summaryTag=${tag}`, '/summaries', '/summaries']);
+});
+
 test('returning to the same Hub keeps the loaded rows and skips a fresh catalog read', async () => {
   const catalog = createRemoteProjectCatalog(() => {});
   const readCatalog = vi.fn(async () => payload([host('a')], [project('a', 'solo')]));
@@ -566,4 +620,118 @@ test('prewarmRemoteProjectsCatalog + catalog cache seeds same-lease views immedi
   await coldCache.retireAuthorization('hub-conn', 'auth-1', storage);
   expect(coldCache.peek(scopeKey)).toBeUndefined();
   expect(store.size).toBe(0);
+});
+
+test('suspends without emitting changes, skips confirmed empty worktrees on non-force refresh, and compacts persisted summaries', async () => {
+  let changeCount = 0;
+  const catalog = createRemoteProjectCatalog(() => { changeCount++; });
+  const readPage = vi.fn(async (_t: unknown, p: string) => {
+    if (p.startsWith('/api/git/worktrees')) {
+      return [
+        { path: '/repo', branch: 'main' },
+        { path: '/repo-empty-wt', branch: 'feat/empty' },
+      ];
+    }
+    return page([]);
+  });
+  const readSummary = vi.fn(async () => ({
+    hubId: 'hub-fixture',
+    hostId: 'a',
+    stale: false,
+    revision: 1,
+    pinnedSessionIds: [],
+    directories: [
+      { directory: '/repo', lastSyncedAt: 10, hasMore: false, cursor: null, sessions: [session('s-1', '/repo', 100)] },
+      { directory: '/unrelated/other', lastSyncedAt: 10, hasMore: false, cursor: null, sessions: [session('other-1', '/unrelated/other', 90)] },
+    ],
+    unread: {
+      revision: 2,
+      sessions: {
+        's-1': { directory: '/repo', unreadCount: 2, hasError: false, manual: false, revision: 2 },
+        'zero-1': { directory: '/repo', unreadCount: 0, hasError: false, manual: false, revision: 1 },
+      },
+    },
+  }));
+
+  catalog.bind({
+    cacheKey: 'stable-lease',
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo', '/repo')]),
+    readSummary,
+    readPage,
+  });
+  await vi.waitFor(() => expect(catalog.entries()).toHaveLength(1));
+  await catalog.refresh(false);
+  const emptyDirCallsAfterFirst = readPage.mock.calls.filter(([, p]) => String(p).includes('repo-empty-wt')).length;
+  expect(emptyDirCallsAfterFirst).toBe(1);
+
+  // Non-force refresh skips the already-confirmed empty worktree directory.
+  catalog.invalidate();
+  await catalog.refresh(false);
+  expect(readPage.mock.calls.filter(([, p]) => String(p).includes('repo-empty-wt')).length).toBe(1);
+
+  // Explicit force refresh re-probes empty worktrees.
+  await catalog.refresh(true);
+  expect(readPage.mock.calls.filter(([, p]) => String(p).includes('repo-empty-wt')).length).toBe(2);
+
+  // suspend() keeps in-memory entries warm without emitting a catalog change notification.
+  const beforeSuspendChanges = changeCount;
+  catalog.suspend();
+  expect(changeCount).toBe(beforeSuspendChanges);
+  expect(catalog.entries()).toHaveLength(1);
+
+  // Persisted storage compacts away unrelated directories and zero-unread entries.
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: vi.fn(async (k: string) => store.get(k) ?? null),
+    setItem: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+    removeItem: vi.fn(async (k: string) => { store.delete(k); }),
+  };
+  const cache = createRemoteProjectCatalogCache();
+  cache.write('scope-compact', catalog.exportSnapshot()!, { lease: 'lease-1', storage });
+  await vi.waitFor(() => expect(storage.setItem).toHaveBeenCalled());
+  const savedRaw = [...store.values()][0]!;
+  const saved = JSON.parse(savedRaw);
+  const savedSummary = saved.summaries[0][1];
+  expect(savedSummary.directories.map((d: { directory: string }) => d.directory)).toEqual(['/repo']);
+  expect(Object.keys(savedSummary.unread.sessions)).toEqual(['s-1']);
+});
+
+test('tracks projectOrderActivity.serverManaged across live reads, snapshot export, and cold storage hydration', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  catalog.bind({
+    cacheKey: 'server-managed-scope',
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readLayout: async () => ({
+      hubProjectLayout: { hubId: 'hub-fixture', order: ['solo', 'local'], collapsed: {} },
+      projectOrderActivity: { since: 100, byId: { solo: 200 }, serverManaged: true },
+    }),
+    readPage: async () => page([]),
+  });
+  await vi.waitFor(() => expect(catalog.ready()).toBe(true));
+  expect(catalog.serverManagedOrder()).toBe(true);
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: vi.fn(async (k: string) => store.get(k) ?? null),
+    setItem: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+    removeItem: vi.fn(async (k: string) => { store.delete(k); }),
+  };
+  const cache = createRemoteProjectCatalogCache();
+  cache.write('scope-managed', catalog.exportSnapshot()!, { lease: 'lease-1', storage });
+  await vi.waitFor(() => expect(storage.setItem).toHaveBeenCalled());
+  const coldCache = createRemoteProjectCatalogCache();
+  const hydrated = await coldCache.hydrateFromStorage('scope-managed', storage);
+  expect(hydrated?.snapshot.serverManaged).toBe(true);
+
+  const coldView = createRemoteProjectCatalog(() => {});
+  coldView.bind({
+    cacheKey: 'server-managed-cold',
+    seed: { snapshot: hydrated!.snapshot, live: false },
+    current: () => true,
+    readCatalog: () => new Promise(() => {}),
+    readPage: async () => page([]),
+  });
+  expect(coldView.serverManagedOrder()).toBe(true);
 });

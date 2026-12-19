@@ -20,12 +20,13 @@ export { AssistantDetails } from './assistants-details';
 export { AssistantSettings } from './assistants-settings';
 export { AssistantAvatar } from './assistants-avatar-live';
 export const assistantChatTarget = (bot: Row): ChatTarget => ({ kind: 'assistant', id: text(bot.id), title: text(bot.name), directory: text(bot.effectiveWorkspacePath) });
-export type AssistantHomeProps = { onOpenChat: (target: ChatTarget) => void; onCreate: () => void; onEdit: (bot: Row) => void; onOpenSettings?: () => void; active?: boolean; topInset?: number; bottomInset?: number; wallpaper?: boolean };
+export type AssistantHomeProps = { onOpenChat: (target: ChatTarget) => void; onCreate: () => void; onEdit: (bot: Row) => void; onOpenSettings?: () => void; active?: boolean; standalone?: boolean; topInset?: number; bottomInset?: number; wallpaper?: boolean };
 
 const homeEvents = ['assistants-changed', 'yuri:assistants-changed', 'contact-turn-start', 'contact-turn-end', 'yuri:contact-turn-start', 'yuri:contact-turn-end', 'event-stream-ready', 'yuri:event-stream-ready', 'reconnected'] as const;
 
 export function AssistantHome(props: AssistantHomeProps) {
-  const lane = createScopeLane({ active: () => props.active !== false && app.tab() === 1 }), swr = createReadSWR(epoch);
+  const onSurface = () => props.standalone === true || app.tab() === 1;
+  const lane = createScopeLane({ active: () => props.active !== false && onSurface() }), swr = createReadSWR(epoch);
   let alive = true, revision = -1;
   cleanup(() => { alive = false; swr.suspend(); });
   const capture = (): AssistantFence => { const op = lane.capture(); return { current: () => alive && op.current(), request: op.request }; };
@@ -33,7 +34,7 @@ export function AssistantHome(props: AssistantHomeProps) {
   lane.onRetire(() => { swr.suspend(); loading.set(false); busy.set(false); pullRefreshing.set(false); revealed.set(null); });
   const catalog = computed(() => assistantContacts(app.bots()));
   const entries = computed(() => capability()?.supported !== true || capability()?.enabled !== true || enabled() !== true ? [] : [...(catalog().pinned ? [{ bot: catalog().pinned!, pinned: true }] : []), ...catalog().others.map(bot => ({ bot, pinned: false }))]);
-  const foreground = () => alive && lane.current() && props.active !== false && app.tab() === 1 && lifecycle() === 'active';
+  const foreground = () => alive && lane.current() && props.active !== false && onSurface() && lifecycle() === 'active';
   function load(refreshCapability = true, force = true): Promise<void> {
     if (!lane.current()) return Promise.resolve();
     const fence = capture();

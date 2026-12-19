@@ -726,6 +726,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         catalogMeta.set(null);
       }
       if (!op || !scope) {
+        if (hostLane.displayCurrent() && boundHostID !== null) {
+          catalog.suspend();
+          return;
+        }
         activeCacheScope = null;
         activeCacheLease = null;
         catalog.bind(undefined);
@@ -740,7 +744,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       hydrating = true;
       try {
         catalog.bind({
-          cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+          cacheKey: JSON.stringify([scope.hostID, scope.lease]),
           ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
           current: op.current,
           readCatalog: async () => {
@@ -755,7 +759,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
           readLayout: () => op.request('/api/config/settings'),
           promote: activity => op.request('/api/config/settings', 'PUT', { promoteProjects: { activity } }),
           readPage: (target, path) => bindRemoteRequest(scope, target)(path),
-          readSummary: target => bindRemoteRequest(scope, target)('/summaries'),
+          readSummary: (target, path) => bindRemoteRequest(scope, target)(path),
           readTaskIndex: target => bindRemoteRequest(scope, target)('/api/yuri/session-index'),
           readUnread: target => bindRemoteRequest(scope, target)('/api/yuri/session-unread'),
         });
@@ -1607,6 +1611,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     resolveHoverDetails,
     promote: catalog.promote,
     activityAt: catalog.activityAt,
+    serverManagedOrder: () => {
+      revision();
+      return catalog.serverManagedOrder();
+    },
     acceptLayout: (value: unknown, hubId: string, activity?: unknown) => {
       try {
         catalog.acceptLayout(value, hubId, activity);

@@ -10,6 +10,7 @@ import { navigationIconActionClass } from './navigation-actions';
 import { ResourceHTMLView } from './resource-html-native';
 import { native, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
+import { wideLayout } from './wide-layout';
 
 export type MobileLoopbackPreviewTarget = {
   url: string;
@@ -105,7 +106,9 @@ export function MobileLoopbackPreviewSheet(props: MobileLoopbackPreviewSheetProp
       testID="mobile-loopback-preview-sheet"
       open={open()}
       detents={[0.85, 0.98]}
+      initialDetent={wideLayout() ? 1 : 0}
       viewportDetents
+      wideSize="expanded"
       closeOnSwipe
       popupClass="bg-background rounded-t-3xl overflow-hidden"
       backdropClass="bg-background/50"

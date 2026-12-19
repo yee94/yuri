@@ -130,6 +130,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     private var remoteGuiNetworkTarget: RemoteTarget?
     private var speechTasks: [UUID: Task<SpeechResourceResponse, Error>] = [:]
     private var voiceSettingsFlight: (id: UUID, task: Task<SpeechResourceResponse, Error>)?
+    private static let remoteCatalogCacheTTL: TimeInterval = 10
+    private var remoteCatalogCache: (generation: Int, hostID: String, at: TimeInterval, body: Any)?
+    private var remoteCatalogFlight: (generation: Int, hostID: String, id: UUID, task: Task<(Int, Any), Error>)?
     private var mediaSessionGeneration = 0
     private var mediaSpeechResources: [UUID: () -> Void] = [:]
     var onVoiceSettingsChanged: (() -> Void)?
@@ -361,6 +364,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         resourceTasks.values.forEach { $0.cancel() }; resourceTasks.removeAll()
         speechTasks.values.forEach { $0.cancel() }; speechTasks.removeAll()
         voiceSettingsFlight = nil
+        remoteCatalogCache = nil
+        remoteCatalogFlight?.task.cancel()
+        remoteCatalogFlight = nil
         desktopRequests.values.forEach { $0.cancel() }; desktopRequests.removeAll()
         let previousDesktop = Array(desktopSockets.values); desktopSockets.removeAll()
         previousDesktop.forEach { $0() }
@@ -644,6 +650,63 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             throw error
         }
     }
+    private func invalidateRemoteCatalogCache() {
+        remoteCatalogCache = nil
+        remoteCatalogFlight = nil
+    }
+
+    private func fetchRemoteCatalog(connection: SavedConnection, scope: Int, expectedHost: RuntimeHostScope?, forceRefresh: Bool = false) async throws -> (Int, Any) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !forceRefresh, let cached = remoteCatalogCache,
+           cached.generation == scope, cached.hostID == connection.id,
+           now - cached.at < Self.remoteCatalogCacheTTL {
+            return (200, cached.body)
+        }
+        if !forceRefresh, let flight = remoteCatalogFlight,
+           flight.generation == scope, flight.hostID == connection.id {
+            let result = try await flight.task.value
+            try checkHost(connection, generation: scope, expected: expectedHost)
+            return result
+        }
+        let id = UUID()
+        let request = try makeRequest("/api/hosts", connection: connection)
+        let task = Task { () async throws -> (Int, Any) in
+            try await self.scopedJSON(request, connection: connection, scope: scope, expectedHost: expectedHost)
+        }
+        remoteCatalogFlight = (scope, connection.id, id, task)
+        defer {
+            if remoteCatalogFlight?.id == id { remoteCatalogFlight = nil }
+        }
+        let result = try await task.value
+        try checkHost(connection, generation: scope, expected: expectedHost)
+        if result.0 == 200 {
+            remoteCatalogCache = (scope, connection.id, ProcessInfo.processInfo.systemUptime, result.1)
+        } else {
+            remoteCatalogCache = nil
+        }
+        return result
+    }
+
+    private func confirmRemoteTarget(_ target: RemoteTarget, connection: SavedConnection, scope: Int, expectedHost: RuntimeHostScope?) async throws -> (status: Int, body: Any)? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = remoteCatalogCache,
+           cached.generation == scope, cached.hostID == connection.id,
+           now - cached.at < Self.remoteCatalogCacheTTL {
+            if (try? target.confirm(cached.body)) != nil {
+                return nil
+            }
+            // Mismatch against cached catalog: re-verify once against fresh /api/hosts before rejecting.
+            let (status, fresh) = try await fetchRemoteCatalog(connection: connection, scope: scope, expectedHost: expectedHost, forceRefresh: true)
+            if status != 200 { return (status, fresh) }
+            try target.confirm(fresh)
+            return nil
+        }
+        let (status, catalog) = try await fetchRemoteCatalog(connection: connection, scope: scope, expectedHost: expectedHost, forceRefresh: false)
+        if status != 200 { return (status, catalog) }
+        try target.confirm(catalog)
+        return nil
+    }
+
     private func request(_ input: Any?, remote: Bool = false) async throws -> Any {
         let path = try string(input, "path")
         let args = input as? [String: Any] ?? [:]
@@ -659,10 +722,13 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
             }
             let target = try RemoteTarget(args["remoteTarget"])
             let wire = try remoteWire(target, path: path, method: method, connection: connection, body: args["body"])
-            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
-            if status != 200 { return ["status": status, "body": catalog] }
-            try target.confirm(catalog)
+            if let failed = try await confirmRemoteTarget(target, connection: connection, scope: admission.generation, expectedHost: admission.expectedHost) {
+                return ["status": failed.status, "body": failed.body]
+            }
             let (result, value) = try await scopedJSON(wire, connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+            if result == 401 || result == 403 || result == 409 {
+                invalidateRemoteCatalogCache()
+            }
             return ["status": result, "body": value]
         }
         if let route = URLComponents(string: path)?.path.lowercased(), route.hasPrefix("/api/hosts/"),
@@ -693,6 +759,11 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         if writesVoiceSettings { voiceSettingsFlight = nil }
         defer { if writesVoiceSettings { voiceSettingsFlight = nil } }
         let (status, value) = try await scopedJSON(makeRequest(path, connection: connection, method: method, body: args["body"]), connection: connection, scope: admission.generation, expectedHost: admission.expectedHost)
+        if method == "GET", path == "/api/hosts", status == 200 {
+            remoteCatalogCache = (admission.generation, connection.id, ProcessInfo.processInfo.systemUptime, value)
+        } else if method != "GET", path.hasPrefix("/api/hosts/") {
+            invalidateRemoteCatalogCache()
+        }
         if writesVoiceSettings, !rateOnlyVoiceSettingsWrite, (200..<300).contains(status) {
             onVoiceSettingsChanged?()
         }
@@ -1387,10 +1458,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let open: (RuntimeHostScope, GuiPluginPreviewRequest) async throws -> GuiPluginPreviewByteStream = { [weak self] expected, request in
             guard let self, expected == admission.expectedHost else { throw CancellationError() }
             if let target {
-                let (status, catalog) = try await self.scopedJSON(self.makeRequest("/api/hosts", connection: admission.connection), connection: admission.connection,
-                    scope: admission.generation, expectedHost: expected)
-                guard status == 200 else { throw GuiPluginPreviewFailure.stale }
-                try target.confirm(catalog)
+                if try await self.confirmRemoteTarget(target, connection: admission.connection, scope: admission.generation, expectedHost: expected) != nil {
+                    throw GuiPluginPreviewFailure.stale
+                }
             }
             return try await self.openGuiPlugin(request, admission: admission, target: target, directory: directory)
         }
@@ -1454,10 +1524,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         let remoteScope: [String: String]?
         if let target {
             guard let generation = target.scopeGeneration, !connection.token.isEmpty else { throw GuiPluginPreviewFailure.invalid }
-            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
-                scope: admission.generation, expectedHost: expectedHost)
-            guard status == 200 else { throw GuiPluginPreviewFailure.stale }
-            try target.confirm(catalog)
+            if try await confirmRemoteTarget(target, connection: connection, scope: admission.generation, expectedHost: expectedHost) != nil {
+                throw GuiPluginPreviewFailure.stale
+            }
             try checkHost(connection, generation: admission.generation, expected: expectedHost)
             if let previewLeases { leases = previewLeases }
             else {
@@ -1629,10 +1698,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func remoteResourceWebPreviewTransport(expectedHost: RuntimeHostScope, input: [String: Any]) async throws -> ResourceWebPreviewTransport {
         let admission = try admit(expectedHost, required: true), connection = admission.connection
         let target = try RemoteTarget(input)
-        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
-            scope: admission.generation, expectedHost: expectedHost)
-        guard status == 200, target.scopeGeneration != nil else { throw RuntimeHostScopeFailure.invalid }
-        try target.confirm(catalog)
+        guard target.scopeGeneration != nil else { throw RuntimeHostScopeFailure.invalid }
+        if try await confirmRemoteTarget(target, connection: connection, scope: admission.generation, expectedHost: expectedHost) != nil {
+            throw RuntimeHostScopeFailure.invalid
+        }
         return try resourceWebPreviewTransport(expectedHost: expectedHost, target: target)
     }
     func resourceWebPreviewTransport(expectedHost: RuntimeHostScope? = nil) throws -> ResourceWebPreviewTransport {
@@ -1880,10 +1949,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         -> (ResourceTransport, @MainActor (String, Int64, Int64) async throws -> (status: Int, mime: String, range: String?, etag: String?, data: Data)) {
         let admission = try admit(expectedHost, required: true), connection = admission.connection
         let target = try RemoteTarget(input)
-        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
-            scope: admission.generation, expectedHost: expectedHost)
-        guard status == 200, let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
-        try target.confirm(catalog)
+        guard let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
+        if try await confirmRemoteTarget(target, connection: connection, scope: admission.generation, expectedHost: expectedHost) != nil {
+            throw RuntimeHostScopeFailure.invalid
+        }
         let transport = ResourceTransport(read: { [weak self] path, limit in
             guard let self, var stat = URLComponents(string: path), ["/api/fs/stat", "/api/fs/raw"].contains(stat.path),
                   stat.queryItems?.count == 1, stat.queryItems?.first?.name == "path",
@@ -1904,10 +1973,10 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func readRemoteProjectIcon(expectedHost: RuntimeHostScope, input: [String: Any], path: String, limit: Int) async throws -> (Int, String, Data) {
         let admission = try admit(expectedHost, required: true), connection = admission.connection
         let target = try RemoteTarget(input)
-        let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection), connection: connection,
-            scope: admission.generation, expectedHost: expectedHost)
-        guard status == 200, let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
-        try target.confirm(catalog)
+        guard let scope = target.scopeGeneration else { throw RuntimeHostScopeFailure.invalid }
+        if try await confirmRemoteTarget(target, connection: connection, scope: admission.generation, expectedHost: expectedHost) != nil {
+            throw RuntimeHostScopeFailure.invalid
+        }
         var wire = try remoteWire(target, path: path, method: "GET", connection: connection)
         wire.setValue("image/*", forHTTPHeaderField: "Accept")
         let reply = try await resourceMediaBytes(wire, connection: connection, limit: limit, status: 200, scope: scope)
@@ -2034,9 +2103,9 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate {
         var request: URLRequest
         if let target {
             request = try remoteWire(target, path: path, method: "PUT", connection: connection)
-            let (status, catalog) = try await scopedJSON(makeRequest("/api/hosts", connection: connection, method: "GET"), connection: connection, scope: scope, expectedHost: admission.expectedHost)
-            guard status == 200 else { throw NativeFailure.message("remote_unavailable") }
-            try target.confirm(catalog)
+            if try await confirmRemoteTarget(target, connection: connection, scope: scope, expectedHost: admission.expectedHost) != nil {
+                throw NativeFailure.message("remote_unavailable")
+            }
         } else { request = try makeRequest(path, connection: connection, method: "PUT") }
         request.httpBody = data
         request.timeoutInterval = 120

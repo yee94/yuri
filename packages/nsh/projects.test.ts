@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as model from './model';
 import * as deletion from './projects-delete';
 import * as attention from './projects-attention';
+import * as wideShell from './wide-shell';
 import * as blocking from './projects-attention-blocking';
 import * as indicator from '../ui/src/mobile/projects/mobileSessionIndicator';
 import * as summary from '../ui/src/lib/sessionChangeSummary';
@@ -113,6 +114,7 @@ beforeEach(() => {
      './projects-delete': deletion, './projects-attention': { ...attention, projectsAttention: attentionStore }, '../ui/src/lib/sessionChangeSummary': summary,
      './projects-attention-blocking': blocking, './projects-attention-indicator': {}, '../ui/src/mobile/projects/mobileSessionIndicator': indicator,
      './desktop-chrome-slot': { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false },
+      './wide-layout': { wideLayout: () => false, paneSize: () => ({ width: 402, height: 874 }) }, './wide-selection': { rowSelected: () => false }, './wide-shell': wideShell,
   };
   const operationExports = {};
   const operationSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'page-operations.ts'), 'utf8');

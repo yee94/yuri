@@ -9,6 +9,9 @@ import { nativeAppearance, nativeDensity } from './appearance';
 import { androidFlatSurface } from './glass-surface';
 import { t } from './i18n';
 import { id, nameOf, record, text } from './model';
+import { wideLayout } from './wide-layout';
+import { rowSelected } from './wide-selection';
+import { sessionSelectionKey } from './wide-shell';
 import { configuredProjectIcon, projectHomeControl, projectHomeDensityGeometry, projectHomeDivider, projectHomeGeometry, projectHomeSurface, resolvePinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
@@ -53,8 +56,9 @@ const confirmAction = (title: string, description: string, id: string, label: st
 
 export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
   const lane = createScopeLane({ active, ...(options?.requireLifecycleActive !== undefined ? { requireLifecycleActive: options.requireLifecycleActive } : {}) }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
-  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
+  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedScopeKey = '', observedHub: string | undefined;
   let activeCacheScope: string | null = null, activeCacheLease: string | null = null, hydrating = false;
+  let pendingBackgroundInvalidation = false;
   const currentConnection = () => (typeof app.connection === 'function' ? app.connection() : null);
   const storageApi = typeof Storage?.getItem === 'function' ? Storage : undefined;
   const projectStates = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
@@ -98,10 +102,14 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   };
   const orderedEntries = computed(() => orderProjects(entries().map(e => ({ ...e.project, entry: e }))).map(i => i.entry));
   const scheduleRefresh = createDebouncedCallback(() => { if (lane.current()) void catalog.refresh(false); }, 150);
-  const invalidate = () => { catalog.invalidate(); if (lane.current()) scheduleRefresh.run(); };
+  const invalidate = () => {
+    catalog.invalidate();
+    if (lane.current()) scheduleRefresh.run();
+    else pendingBackgroundInvalidation = true;
+  };
 
   createRuntimeEvent({ events: ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'], active: lane.displayCurrent }, invalidate);
-  if (typeof subscribeRemoteSessionActivity === 'function') cleanup(subscribeRemoteSessionActivity(() => { if (lane.current()) invalidate(); }));
+  if (typeof subscribeRemoteSessionActivity === 'function') cleanup(subscribeRemoteSessionActivity(() => { invalidate(); }));
   effect(() => {
     const op = lane.lane(), scope = op?.scope, archive = archived();
     untracked(() => {
@@ -115,11 +123,13 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
         activeCacheLease = scope.lease;
         const cached = persistScope ? remoteProjectCatalogCache.peek(persistScope) : undefined;
         const seedLive = Boolean(cached && cached.lease !== null && cached.lease === scope.lease);
-        const seedFresh = Boolean(seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
+        const needRefresh = pendingBackgroundInvalidation;
+        pendingBackgroundInvalidation = false;
+        const seedFresh = Boolean(!needRefresh && seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
         hydrating = true;
         try {
           catalog.bind({
-            cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+            cacheKey: JSON.stringify([scope.hostID, scope.lease]),
             ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
             archived: archive,
             current: op.current,
@@ -147,18 +157,44 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
             void remoteProjectCatalogCache.hydrateFromStorage(persistScope, storageApi);
           }
         }
+        syncCollapsedSignals();
+      } else if (lane.displayCurrent()) {
+        // Tab switch or temporary hide on the same connection: keep in-memory catalog warm
+        // without notifying hidden views or tearing down the catalog state.
+        catalog.suspend();
       } else {
         activeCacheScope = null;
         activeCacheLease = null;
+        pendingBackgroundInvalidation = false;
         catalog.bind(undefined);
+        syncCollapsedSignals();
       }
-      syncCollapsedSignals();
     });
   });
   const observationHub = computed(() => { revision(); return catalog.observationHub(); });
   effect(() => {
-    const op = lane.lane(), hubId = observationHub();
-    untracked(() => { if (op !== observedLane || hubId !== observedHub) { observedLane = op; observedHub = hubId; stopCatalog?.(); stopCatalog = hubId && op?.scope && op.current() ? observeRemoteCatalog(op.scope, hubId, invalidate) : undefined; } });
+    const displayed = lane.displayCurrent();
+    const op = lane.lane();
+    const liveScope = op?.scope ?? (displayed && typeof app.runtimeScope === 'function' ? app.runtimeScope() : null);
+    const hubId = displayed ? (observationHub() ?? observedHub) : undefined;
+    untracked(() => {
+      const nextScopeKey = liveScope ? `${liveScope.hostID}\0${liveScope.lease}` : '';
+      if (!displayed || !liveScope || !hubId) {
+        if (observedScopeKey || observedHub) {
+          observedScopeKey = '';
+          observedHub = undefined;
+          stopCatalog?.();
+          stopCatalog = undefined;
+        }
+        return;
+      }
+      if (nextScopeKey !== observedScopeKey || hubId !== observedHub) {
+        observedScopeKey = nextScopeKey;
+        observedHub = hubId;
+        stopCatalog?.();
+        stopCatalog = observeRemoteCatalog(liveScope, hubId, invalidate);
+      }
+    });
   });
   cleanup(() => { stopCacheSub?.(); stopCatalog?.(); catalog.bind(undefined); });
 
@@ -248,6 +284,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   };
   return {
     entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: promoteWithRemoteBaseline,
+    serverManagedOrder: () => { revision(); return catalog.serverManagedOrder(); },
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
@@ -274,7 +311,7 @@ export type RemoteProjectNavigation = { onOpenRemoteSession: (target: RemoteProj
 type WorktreeRemoval = { tree: NonNullable<ReturnType<RemoteList['worktree']>>; target: RemoteRuntimeTarget };
 
 export function RemoteProjectCard(props: {
-  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean; first?: boolean; divider?: boolean;
+  entry: RemoteProjectEntry; list: RemoteList; taskRow?: Parameters<RemoteList['open']>[1]; compact?: boolean; sidebar?: boolean; first?: boolean; divider?: boolean;
   selected?: (target: RemoteProjectSessionTarget) => boolean; activeSession?: { id: string; directory: string; remote: RemoteRuntimeTarget };
   revealed?: string | null; onReveal?: (id: string | null) => void; projectMove?: { up: boolean; down: boolean; move: (delta: -1 | 1) => void };
   scroll?: { drag: ProjectsOrderScroll; register: (stop: () => void) => () => void };
@@ -308,7 +345,8 @@ export function RemoteProjectCard(props: {
   });
   type SessionRow = ReturnType<typeof rows>[number];
   const sessionKey = (r: Parameters<RemoteList['open']>[1]) => JSON.stringify([r.directory, r.id]);
-  const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return !!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote); };
+  const wideSelected = (r: { id: string; directory: string }) => { const remote = props.entry.target; return !!remote && rowSelected(sessionSelectionKey({ kind: 'session', id: r.id, directory: r.directory, title: '', remote })); };
+  const isCurrentSession = (r: SessionRow) => { const a = props.activeSession; return (!!a && a.id === r.id && a.directory === r.directory && sameTarget(props.entry.target, a.remote)) || wideSelected(r); };
 
   const byDirectory = computed(() => {
     const groups = new Map<string, SessionRow[]>(), order = state().summary?.order, pins = pinned();
@@ -589,22 +627,43 @@ export function RemoteProjectCard(props: {
   }
   const toggle = () => { if (props.list.current() && !ui.selection()) batch(() => { Haptics.impact('light'); toggleSeq.set(toggleSeq() + 1); props.list.setCollapsed(project().id, expanded()); }); };
   const android = platform.os === 'android';
+  const sidebarMode = () => props.sidebar === true;
 
-  return <View testID={props.taskRow ? `projects-remote-task-${project().id}-${props.taskRow.id}` : `projects-remote-card-${project().id}`} style={props.taskRow ? undefined : android ? { ...androidFlatSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
+  return <View testID={props.taskRow ? `projects-remote-task-${project().id}-${props.taskRow.id}` : `projects-remote-card-${project().id}`} style={props.taskRow || sidebarMode() ? undefined : android ? { ...androidFlatSurface(), borderRadius: projectHomeGeometry.radius } : projectHomeSurface(token('card'), dark())}>
     <If when={!!props.taskRow} else={<>
-      <View class="flex-row items-center">
-        <View accessible role="button" testID={`projects-remote-toggle-${project().id}`} class="min-w-0 flex-1 flex-row items-center" accessibilityLabel={`${label()}, ${footer()}`} accessibilityState={{ expanded: expanded() || !!ui.selection() }}
-          onTouchStart={() => { suppressToggle = false; }} onLongPress={() => { suppressToggle = true; void openProjectMenu(); }} onPress={() => { if (suppressToggle) { suppressToggle = false; return; } toggle(); }}
-          accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate') toggle(); }} activeStyle={mobilePressActiveStyle('header')} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius, ...mobilePressTransition('header') }}>
-          <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), ...(iconBg() ? { backgroundColor: iconBg() } : {}), width: dimensions().icon, height: dimensions().icon }}><NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={24} fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={taskProjectIconColor(project().color ?? undefined)} />} /></View>
-          <View class="min-w-0 flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{label()}</Text><View class="min-w-0 flex-row items-center gap-1"><Icon name="computer" size={12} color={muted()} /><Text class="min-w-0 shrink text-muted-foreground" style={{ ...projectHomeGeometry.meta, numberOfLines: 1 }}>{footer()}</Text></View></View>
-          <View style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
+      <If when={sidebarMode()} else={
+        <View class="flex-row items-center">
+          <View accessible role="button" testID={`projects-remote-toggle-${project().id}`} class="min-w-0 flex-1 flex-row items-center" accessibilityLabel={`${label()}, ${footer()}`} accessibilityState={{ expanded: expanded() || !!ui.selection() }}
+            onTouchStart={() => { suppressToggle = false; }} onLongPress={() => { suppressToggle = true; void openProjectMenu(); }} onPress={() => { if (suppressToggle) { suppressToggle = false; return; } toggle(); }}
+            accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate') toggle(); }} activeStyle={mobilePressActiveStyle('header')} style={{ minHeight: dimensions().headerHeight, padding: dimensions().headerInset, gap: dimensions().headerGap, borderRadius: projectHomeGeometry.radius, ...mobilePressTransition('header') }}>
+            <View class="rounded-full shrink-0 items-center justify-center" style={{ ...(android ? androidFlatSurface(token('secondary')) : projectHomeControl(dark())), ...(iconBg() ? { backgroundColor: iconBg() } : {}), width: dimensions().icon, height: dimensions().icon }}><NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={24} fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={dimensions().glyph} color={taskProjectIconColor(project().color ?? undefined)} />} /></View>
+            <View class="min-w-0 flex-1 gap-1"><Text class="font-semibold text-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{label()}</Text><View class="min-w-0 flex-row items-center gap-1"><Icon name="computer" size={12} color={muted()} /><Text class="min-w-0 shrink text-muted-foreground" style={{ ...projectHomeGeometry.meta, numberOfLines: 1 }}>{footer()}</Text></View></View>
+            <View style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={projectHomeGeometry.chevron} color={muted()} /></View>
+          </View>
+          <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={16} color={muted()} /></Button></If>
+          <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={16} color={muted()} /></Button>}>
+            <NativeActionMenuButton testID={`projects-remote-menu-${project().id}`} title={label()} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} coverOffset={-dimensions().action} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={buildProjectMenuItemsList()} onSelect={action => { void runProjectMenuAction(action); }}><Icon name="more-2" size={16} color={muted()} /></NativeActionMenuButton>
+          </If>
         </View>
-        <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={16} color={muted()} /></Button></If>
-        <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={16} color={muted()} /></Button>}>
-          <NativeActionMenuButton testID={`projects-remote-menu-${project().id}`} title={label()} class="shrink-0 rounded-full items-center justify-center" style={{ width: dimensions().action, height: dimensions().action, marginRight: dimensions().headerInset }} coverOffset={-dimensions().action} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={buildProjectMenuItemsList()} onSelect={action => { void runProjectMenuAction(action); }}><Icon name="more-2" size={16} color={muted()} /></NativeActionMenuButton>
-        </If>
-      </View>
+      }>
+        <View class="flex-row items-center" style={{ height: 30, marginTop: 2, borderRadius: 8, paddingLeft: 4, paddingRight: 2, gap: 2 }}>
+          <View accessible role="button" testID={`projects-remote-toggle-${project().id}`} class="min-w-0 flex-1 flex-row items-center" accessibilityLabel={`${label()}, ${footer()}`} accessibilityState={{ expanded: expanded() || !!ui.selection() }}
+            onTouchStart={() => { suppressToggle = false; }} onLongPress={() => { suppressToggle = true; void openProjectMenu(); }} onPress={() => { if (suppressToggle) { suppressToggle = false; return; } toggle(); }}
+            accessibilityActions={[{ name: 'activate' }]} onAccessibilityAction={e => { if (e.actionName === 'activate') toggle(); }} activeStyle={mobilePressActiveStyle('row')} style={{ height: 30, borderRadius: 7, paddingHorizontal: 4, gap: 6, ...mobilePressTransition('row') }}>
+            <View class="shrink-0" style={projectChevronStyle(expanded() || !!ui.selection(), toggleSeq() > 0)}><Icon name="arrow-down-s" size={14} color={muted()} /></View>
+            <View class="shrink-0"><NativeProjectIcon project={mark()} active={state().online && props.list.current()} size={15} fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={15} color={taskProjectIconColor(project().color ?? undefined)} />} /></View>
+            <Text class={state().online ? 'font-medium text-foreground' : 'font-medium text-muted-foreground'} style={{ flexShrink: 1, maxWidth: '60%', fontSize: 13, lineHeight: 17, numberOfLines: 1 }}>{label()}</Text>
+            <View class="flex-row items-center min-w-0" style={{ gap: 2, flexShrink: 1 }}>
+              <Icon name="computer" size={11} color={muted()} style={{ flexShrink: 0 }} />
+              <Text class="text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, numberOfLines: 1, flexShrink: 1 }}>{hostLabel()}</Text>
+            </View>
+          </View>
+          <If when={!!props.onNewRemoteSession}><Button testID={`projects-remote-new-${project().id}`} class="shrink-0 rounded-md items-center justify-center" style={{ width: 24, height: 24, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online} accessibilityLabel={t('mobile.sessions.newSessionAria')} onPress={() => { const d = props.list.draft(props.entry.key); if (d) { Haptics.impact('light'); void newSessionInWorkspace(d); } }}><Icon name="add" size={14} color={muted()} /></Button></If>
+          <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-menu-${project().id}`} class="shrink-0 rounded-md items-center justify-center" style={{ width: 24, height: 24, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} onPress={() => { void openProjectMenu(); }}><Icon name="more-2" size={13} color={muted()} /></Button>}>
+            <NativeActionMenuButton testID={`projects-remote-menu-${project().id}`} title={label()} class="shrink-0 rounded-md items-center justify-center" style={{ width: 24, height: 24 }} coverOffset={-24} disabled={ui.pending()} accessibilityLabel={t('sessions.sidebar.project.actions.projectMenu')} items={buildProjectMenuItemsList()} onSelect={action => { void runProjectMenuAction(action); }}><Icon name="more-2" size={13} color={muted()} /></NativeActionMenuButton>
+          </If>
+        </View>
+      </If>
       <If when={!!ui.selection()}><View class="flex-row flex-wrap items-center gap-2 px-3">
         <Text class="text-muted-foreground">{t('sessions.sidebar.bulkActions.selectedCount', { count: selectedRows().length })}</Text>
         <Button class="min-h-9 px-2" disabled={ui.pending() || !state().online || !selectedRows().length} onPress={() => { void bulkAction('archive'); }}><Text class="text-foreground">{t('sessions.sidebar.bulkActions.archive')}</Text></Button>
@@ -612,49 +671,50 @@ export function RemoteProjectCard(props: {
         <Button class="min-h-9 px-2" disabled={ui.pending() || !state().online || !selectedRows().length} onPress={() => { void bulkAction('delete'); }}><Text class="text-destructive">{t('sessions.sidebar.bulkActions.delete')}</Text></Button>
         <Button class="min-h-9 px-2" disabled={ui.pending()} onPress={() => setUi('selection', null)}><Text class="text-muted-foreground">{t('gitView.common.done')}</Text></Button>
       </View></If>
-      <ProjectsCollapsible expanded={() => (expanded() || !!ui.selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))} animateToken={toggleSeq} radius={projectHomeGeometry.radius} style={() => ({ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom })}>
-        {() => <View style={{ borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
+      <ProjectsCollapsible expanded={() => (expanded() || !!ui.selection()) && (treeRows().length > 0 || (state().online && (state().complete || state().hasMore)))} animateToken={toggleSeq} radius={sidebarMode() ? 8 : projectHomeGeometry.radius} style={() => sidebarMode() ? { paddingTop: 1, paddingBottom: 2 } : ({ paddingHorizontal: dimensions().groupsInset, paddingTop: dimensions().groupsTop, paddingBottom: dimensions().groupsBottom })}>
+        {() => <View style={sidebarMode() ? undefined : { borderWidth: 1, borderColor: projectHomeDivider(token('foreground'), dark()), borderRadius: dimensions().groupRadius, overflow: 'hidden' }}>
             <Each of={treeMotion.entries()} key={e => e.key}>{(animated, idx) => {
               const node = () => animated().item;
               const row = () => node().row!, title = () => row().title.trim() || t('mobile.sessions.untitled'), folder = () => node().folder!;
               const titleGenerating = createSessionTitleGeneratingSignal(() => node().row?.metadata);
               const branch = computed(() => { state(); const w = props.list.worktree(props.entry.key, node().directory); return w ? formatWorktreeFooterLabel({ ...w, label: '' }) : null; });
-              const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => dimensions().headerInset + 12 * Math.min(6, node().depth);
+              const collapsed = () => state().summary?.folders?.collapsedFolderIds.includes(folder().id) === true, inset = () => (sidebarMode() ? 22 : dimensions().headerInset) + 12 * Math.min(6, node().depth);
+              const rowActive = () => !ui.selection() && (wideSelected(row()) || isCurrentSession(row()));
               return <SessionListAnimatedRow controller={treeMotion} itemKey={() => animated().key} exiting={() => animated().exiting}>
               <If when={!!node().folder} else={<View>
-                <View ref={ref => geometry.set(node().key, ref)} class="flex-row items-center" style={{ opacity: ui.draggedKey() === node().key ? .3 : 1, transform: [{ translateY: ui.shifts()?.get(node().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: ui.draggedKey() ? 200 : android ? 1 : 0 }}>
+                <View ref={ref => geometry.set(node().key, ref)} class={`flex-row items-center ${sidebarMode() ? `rounded-lg ${rowActive() ? 'bg-accent' : ''}` : ''}`} style={{ ...(sidebarMode() ? { marginVertical: 1 } : {}), opacity: ui.draggedKey() === node().key ? .3 : 1, transform: [{ translateY: ui.shifts()?.get(node().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: ui.draggedKey() ? 200 : android ? 1 : 0 }}>
                   <View class="min-w-0 flex-1" {...sessionDragHandlers(drag, node().key, () => { dragTarget = props.entry.target; })}>
-                    <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : isCurrentSession(row()) }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!drag?.claimed(node().key) && !ui.selection() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
+                    <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : rowActive() }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!drag?.claimed(node().key) && !ui.selection() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={sidebarMode() ? { minHeight: branch() ? 42 : 32, paddingLeft: 22 + 12 * Math.min(6, node().depth), paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : { minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
                       <If when={ui.selection()?.has(sessionKey(row()))} else={<ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                       <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
-                        <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, color: token('foreground') }} current={props.list.current} />
+                        <NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount || rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...(sidebarMode() ? { fontSize: 13, lineHeight: 17 } : projectHomeGeometry.sessionTitle), numberOfLines: 1, color: token('foreground') }} current={props.list.current} />
                         <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text></View></If>
                       </View>
-                      <If when={pinned().has(row().id)}><Icon name="pushpin" size={13} color={muted()} /></If>
-                      <If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>
+                      <If when={pinned().has(row().id)}><Icon name="pushpin" size={12} color={muted()} /></If>
+                      <If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={sidebarMode() ? { fontSize: 11, lineHeight: 14 } : projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>
                     </Button>
                   </View>
                   <If when={!ui.selection()}>
-                    <If when={supportsAnchoredActionMenu()} else={<Button class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button>}>
-                      <NativeActionMenuButton title={title()} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={-36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={14} color={muted()} /></NativeActionMenuButton>
+                    <If when={supportsAnchoredActionMenu()} else={<Button class={sidebarMode() ? 'shrink-0 rounded-md items-center justify-center' : 'shrink-0 rounded-full items-center justify-center'} style={sidebarMode() ? { width: 24, height: 24, marginRight: 2, ...mobilePressTransition('icon') } : { width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={sidebarMode() ? 13 : 14} color={muted()} /></Button>}>
+                      <NativeActionMenuButton title={title()} class={sidebarMode() ? 'shrink-0 rounded-md items-center justify-center' : 'shrink-0 rounded-full items-center justify-center'} style={sidebarMode() ? { width: 24, height: 24, marginRight: 2 } : { width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={sidebarMode() ? -24 : -36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={sidebarMode() ? 13 : 14} color={muted()} /></NativeActionMenuButton>
                     </If>
                   </If>
                 </View>
-                <If when={!ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} menuItems={buildSessionMenuItemsList} onMenuSelect={runSessionMenuAction} /></If>
-                <If when={idx() < treeMotion.entries().length - 1 || showFewer() || showMore()}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
+                <If when={!sidebarMode() && !wideLayout() && !ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} menuItems={buildSessionMenuItemsList} onMenuSelect={runSessionMenuAction} /></If>
+                <If when={!sidebarMode() && (idx() < treeMotion.entries().length - 1 || showFewer() || showMore())}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
               </View>}>
-                <View class="flex-row items-center" style={{ minHeight: dimensions().rowHeight, paddingLeft: inset(), paddingRight: dimensions().headerInset }}>
-                  <Button class="flex-1 flex-row items-center gap-2" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || ui.pending()} onPress={() => { const d = props.list.draft(props.entry.key, node().directory), fid = folder().id; if (!d) return; Haptics.impact('light'); void changeFolders(d.remote, p => { p.collapsedFolderIds = p.collapsedFolderIds.includes(fid) ? p.collapsedFolderIds.filter(i => i !== fid) : [...p.collapsedFolderIds, fid]; }); }}><View style={projectChevronStyle(!collapsed())}><Icon name="arrow-down-s" size={15} color={muted()} /></View><Text class="text-foreground" style={{ numberOfLines: 1 }}>{folder().name}</Text></Button>
-                  <If when={!!props.onNewRemoteSession}><Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.folderItem.newSessionAria', { folderName: folder().name })} onPress={() => { const d = props.list.draft(props.entry.key, node().directory); if (!d) return; Haptics.impact('light'); props.onNewRemoteSession?.({ ...d, folderId: folder().id }); }}><Icon name="add" size={15} color={muted()} /></Button></If>
-                  <If when={supportsAnchoredActionMenu()} else={<Button class="size-8 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} onPress={() => { void openFolderMenu(node().directory, folder()); }}><Icon name="more-2" size={15} color={muted()} /></Button>}>
-                    <NativeActionMenuButton title={folder().name} class="size-8 items-center justify-center rounded-full" coverOffset={-32} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} items={folderMenuItems} onSelect={action => runFolderMenuAction(node().directory, folder(), action)}><Icon name="more-2" size={15} color={muted()} /></NativeActionMenuButton>
+                <View class="flex-row items-center" style={{ minHeight: sidebarMode() ? 30 : dimensions().rowHeight, paddingLeft: inset(), paddingRight: sidebarMode() ? 2 : dimensions().headerInset }}>
+                  <Button class="flex-1 flex-row items-center gap-2" style={mobilePressTransition('row')} activeStyle={mobilePressActiveStyle('row')} accessibilityState={{ expanded: !collapsed() }} disabled={!state().online || ui.pending()} onPress={() => { const d = props.list.draft(props.entry.key, node().directory), fid = folder().id; if (!d) return; Haptics.impact('light'); void changeFolders(d.remote, p => { p.collapsedFolderIds = p.collapsedFolderIds.includes(fid) ? p.collapsedFolderIds.filter(i => i !== fid) : [...p.collapsedFolderIds, fid]; }); }}><View style={projectChevronStyle(!collapsed())}><Icon name="arrow-down-s" size={sidebarMode() ? 14 : 15} color={muted()} /></View><Text class="text-foreground" style={{ fontSize: sidebarMode() ? 13 : undefined, numberOfLines: 1 }}>{folder().name}</Text></Button>
+                  <If when={!!props.onNewRemoteSession}><Button class={sidebarMode() ? 'size-7 items-center justify-center rounded-md' : 'size-8 items-center justify-center rounded-full'} style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.folderItem.newSessionAria', { folderName: folder().name })} onPress={() => { const d = props.list.draft(props.entry.key, node().directory); if (!d) return; Haptics.impact('light'); props.onNewRemoteSession?.({ ...d, folderId: folder().id }); }}><Icon name="add" size={sidebarMode() ? 14 : 15} color={muted()} /></Button></If>
+                  <If when={supportsAnchoredActionMenu()} else={<Button class={sidebarMode() ? 'size-7 items-center justify-center rounded-md' : 'size-8 items-center justify-center rounded-full'} style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} onPress={() => { void openFolderMenu(node().directory, folder()); }}><Icon name="more-2" size={sidebarMode() ? 13 : 15} color={muted()} /></Button>}>
+                    <NativeActionMenuButton title={folder().name} class={sidebarMode() ? 'size-7 items-center justify-center rounded-md' : 'size-8 items-center justify-center rounded-full'} coverOffset={sidebarMode() ? -28 : -32} disabled={!state().online || ui.pending()} accessibilityLabel={folder().name} items={folderMenuItems} onSelect={action => runFolderMenuAction(node().directory, folder(), action)}><Icon name="more-2" size={sidebarMode() ? 13 : 15} color={muted()} /></NativeActionMenuButton>
                   </If>
                 </View>
               </If>
               </SessionListAnimatedRow>;
             }}</Each>
-            <ProjectsPagination showFewer={state().online && showFewer()} showMore={state().online && showMore()} fewerTestID={`projects-remote-fewer-${project().id}`} moreTestID={`projects-remote-more-${project().id}`} onFewer={() => setUi('visibleLimit', defaultVisible)} onMore={showNextPage} style={dimensions().pagination} loading={state().loading} />
-            <If when={state().online && state().complete && treeRows().length === 0}><Text class="px-3 py-3 text-muted-foreground" style={projectHomeGeometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text></If>
+            <ProjectsPagination showFewer={state().online && showFewer()} showMore={state().online && showMore()} fewerTestID={`projects-remote-fewer-${project().id}`} moreTestID={`projects-remote-more-${project().id}`} onFewer={() => setUi('visibleLimit', defaultVisible)} onMore={showNextPage} style={sidebarMode() ? { minHeight: 28, paddingLeft: 22, paddingRight: 8, paddingVertical: 4, gap: 6 } : dimensions().pagination} loading={state().loading} />
+            <If when={state().online && state().complete && treeRows().length === 0}><Text class="px-3 py-2 text-muted-foreground" style={projectHomeGeometry.meta}>{t('mobile.sessions.empty.noSessionsTitle')}</Text></If>
           </View>}
       </ProjectsCollapsible>
       <If when={ui.overlay() !== null}><Overlay onCancel={() => drag?.cancel()} style={{ position: 'absolute', top: ui.overlay()?.y ?? 0, left: ui.overlay()?.x ?? 0, width: ui.overlay()?.width ?? 0, height: ui.overlay()?.height ?? 0, pointerEvents: 'none' }}><View class="flex-1 flex-row items-center gap-2 rounded-lg border border-border bg-card px-3"><Icon name="chat-thread" size={16} /><Text class="flex-1 text-sm text-foreground" style={{ numberOfLines: 1 }}>{draggedTitle()}</Text></View></Overlay></If>
@@ -680,28 +740,29 @@ export function RemoteProjectCard(props: {
           { id: 'settle', icon: 'archive', label: 'sessions.sidebar.bulkActions.archive', disabled: ui.pending(), destructive: true, fullSwipe: true },
         ]);
         const rowCorners = () => { const c = projectHomeGeometry.groupRadius - 1; return { borderTopLeftRadius: props.first ? c : 0, borderTopRightRadius: props.first ? c : 0, borderBottomLeftRadius: props.divider ? 0 : c, borderBottomRightRadius: props.divider ? 0 : c }; };
-        if (props.compact) return <View class="overflow-hidden" style={rowCorners()}>
-          <View class="flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight }}>
+        const pinnedActive = () => wideSelected(row());
+        if (props.compact) return <View class={sidebarMode() ? 'overflow-hidden rounded-lg' : 'overflow-hidden'} style={sidebarMode() ? { marginVertical: 1 } : rowCorners()}>
+          <View class={`flex-row items-center ${sidebarMode() && pinnedActive() ? 'bg-accent' : 'bg-transparent'}`} style={{ minHeight: sidebarMode() ? 42 : dimensions().rowHeight }}>
             <View class="min-w-0 flex-1" onLongPress={() => { if (state().online && !ui.pending()) void openSessionMenu(row()); }}>
-              <Button testID={`projects-remote-pinned-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center bg-transparent" style={{ minHeight: dimensions().rowHeight, ...dimensions().sessionMain, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={!state().online} accessibilityState={{ disabled: !state().online }} onPressDown={() => { if (state().online) prefetchRemoteRow(row()); }} onPress={() => openSession(row())}>
+              <Button testID={`projects-remote-pinned-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center bg-transparent" style={sidebarMode() ? { minHeight: 42, paddingLeft: 8, paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : { minHeight: dimensions().rowHeight, ...dimensions().sessionMain, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={!state().online} accessibilityState={{ disabled: !state().online }} onPressDown={() => { if (state().online) prefetchRemoteRow(row()); }} onPress={() => openSession(row())}>
                 <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} />
                 <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
                   <View class="flex-row items-center" style={{ gap: 4 * nativeDensity().scale }}>
                     <Icon name="computer" size={11 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} />
-                    <NativeShimmerText active={titleGenerating()} text={row().title.trim() || t('mobile.sessions.untitled')} class={`text-foreground ${hasUnread() ? 'font-semibold' : 'font-medium'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...projectHomeGeometry.sessionTitle }} current={() => state().online} />
+                    <NativeShimmerText active={titleGenerating()} text={row().title.trim() || t('mobile.sessions.untitled')} class={`text-foreground ${hasUnread() || pinnedActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ numberOfLines: 1, flexShrink: 1, color: token('foreground'), ...(sidebarMode() ? { fontSize: 13, lineHeight: 17 } : projectHomeGeometry.sessionTitle) }} current={() => state().online} />
                   </View>
                   <ProjectsPinnedSubtitle sessionID={row().id} projectLabel={label()} checkout={pinnedCheckout()} />
                 </View>
-                <If when={(row().activity || row().updated) > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().activity || row().updated)}</Text></If>
+                <If when={(row().activity || row().updated) > 0}><Text class="shrink-0 text-muted-foreground" style={sidebarMode() ? { fontSize: 11, lineHeight: 14 } : projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().activity || row().updated)}</Text></If>
               </Button>
             </View>
-            <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={14} color={muted()} /></Button>}>
-              <NativeActionMenuButton testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} title={row().title} class="shrink-0 rounded-full items-center justify-center" style={{ width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={-36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={14} color={muted()} /></NativeActionMenuButton>
+            <If when={supportsAnchoredActionMenu()} else={<Button testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} class={sidebarMode() ? 'shrink-0 rounded-md items-center justify-center' : 'shrink-0 rounded-full items-center justify-center'} style={sidebarMode() ? { width: 24, height: 24, marginRight: 2, ...mobilePressTransition('icon') } : { width: 36, height: 36, marginRight: 4 * nativeDensity().scale, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPress={() => { void openSessionMenu(row()); }}><Icon name="more-2" size={sidebarMode() ? 13 : 14} color={muted()} /></Button>}>
+              <NativeActionMenuButton testID={`projects-remote-pinned-menu-${project().id}-${row().id}`} title={row().title} class={sidebarMode() ? 'shrink-0 rounded-md items-center justify-center' : 'shrink-0 rounded-full items-center justify-center'} style={sidebarMode() ? { width: 24, height: 24, marginRight: 2 } : { width: 36, height: 36, marginRight: 4 * nativeDensity().scale }} coverOffset={sidebarMode() ? -24 : -36} disabled={!state().online || ui.pending()} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={buildSessionMenuItemsList(row())} onSelect={action => { void runSessionMenuAction(row(), action); }}><Icon name="more-2" size={sidebarMode() ? 13 : 14} color={muted()} /></NativeActionMenuButton>
             </If>
           </View>
-          <If when={!!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
+          <If when={!sidebarMode() && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
         </View>;
-        return <ProjectsTaskCard id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!!props.selected && !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} remoteHostName={hostLabel()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

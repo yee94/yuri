@@ -45,6 +45,7 @@ import {
   type DesktopRenameDeviceTarget,
 } from './desktop-device-pairing';
 import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { useHostRuntime } from './desktop-host-pool';
 import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -80,6 +81,7 @@ import {
   applyDesktopShortcutBinding,
   desktopShortcutCombosConflict,
   desktopShortcutOverrides,
+  desktopShortcutSettingsWritable,
   findDesktopShortcutConflicts,
   formatDesktopShortcutDisplay,
   getCustomizableDesktopShortcutActions,
@@ -297,6 +299,10 @@ function DesktopSettingsWindowBody(props: {
   });
 
   const activeRoute = () => desktopState.settingsRoute();
+  const instancesScope = computed(() => {
+    const connection = app.connection();
+    return connection ? JSON.stringify([connection.id, connection.url, connection.authorizationID]) : '';
+  });
 
   effect(() => {
     if (!desktopState.settingsOpen()) {
@@ -326,6 +332,7 @@ function DesktopSettingsWindowBody(props: {
     const local = app.connection()?.id === 'local';
     return searchSettingsFields(q, t, DESKTOP_PAGE_TITLE, { desktop: true })
       .filter(item => !local || item.id !== 'about.host-update')
+      .filter(item => local || item.id !== 'instances.add')
       .slice(0, 16);
   });
 
@@ -697,20 +704,24 @@ function DesktopSettingsWindowBody(props: {
                   <DesktopShortcutsSettingsPane />
                 </If>
                 <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}>
-                  <DesktopHostsSettingsPane
-                    active={() => desktopState.settingsOpen() && !isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}
-                    devicesRefreshNonce={props.devicesRefreshNonce}
-                    onAddDevice={props.onAddDevice}
-                    onRenameDevice={props.onRenameDevice}
-                    onSyncConfig={props.onSyncConfig}
-                    fleetRefreshNonce={props.fleetRefreshNonce}
-                    onConfigureAgentProfile={props.onConfigureAgentProfile}
-                    onEdit={id => setUi('editingConnectionId', id)}
-                    onAddHost={() => {
-                      desktopState.settingsOpen.set(false);
-                      desktopState.addConnectionDialogOpen.set(true);
-                    }}
-                  />
+                  <Each of={[instancesScope()]} key={scope => scope}>
+                    {() => (
+                      <DesktopHostsSettingsPane
+                        active={() => desktopState.settingsOpen() && !isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'instances'}
+                        devicesRefreshNonce={props.devicesRefreshNonce}
+                        onAddDevice={props.onAddDevice}
+                        onRenameDevice={props.onRenameDevice}
+                        onSyncConfig={props.onSyncConfig}
+                        fleetRefreshNonce={props.fleetRefreshNonce}
+                        onConfigureAgentProfile={props.onConfigureAgentProfile}
+                        onEdit={id => setUi('editingConnectionId', id)}
+                        onAddHost={() => {
+                          desktopState.settingsOpen.set(false);
+                          desktopState.addConnectionDialogOpen.set(true);
+                        }}
+                      />
+                    )}
+                  </Each>
                 </If>
                 <If when={!isSubOverlayOpen() && !ui.shortcutsActive() && activeRoute().page === 'assistants'}>
                   <DesktopAssistantsSettingsPane directory={activeRoute().directory} route={activeRoute} />
@@ -1017,7 +1028,10 @@ function parseQueryAsCombo(query: string): DesktopShortcutCombo | null {
 }
 
 function DesktopShortcutsSettingsPane() {
-  const { desktopState, owner } = useDesktopWindowActions();
+  const { desktopState, desktopShowToast, owner } = useDesktopWindowActions();
+  const runtime = useHostRuntime();
+  const alive = createActive(undefined, false);
+  const writable = () => desktopShortcutSettingsWritable(runtime);
   const { desktopShortcutCaptureActive } = desktopShortcutsForWindow(owner);
   const p = () => desktopPalette();
   const [state, setState] = createStore({
@@ -1063,7 +1077,7 @@ function DesktopShortcutsSettingsPane() {
   };
 
   const rows = computed<ShortcutRowModel[]>(() => {
-    const overrides = desktopShortcutOverrides();
+    const overrides = desktopShortcutOverrides(runtime);
     const extraActions = pluginActions();
     return actions().map(action => {
       const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
@@ -1103,7 +1117,7 @@ function DesktopShortcutsSettingsPane() {
     });
   });
 
-  const hasOverrides = computed(() => Object.keys(desktopShortcutOverrides()).length > 0);
+  const canResetAll = computed(() => writable() && Object.keys(desktopShortcutOverrides(runtime)).length > 0);
   const searchActive = computed(() => state.query().length > 0 || state.recorded() !== null);
 
   function stopRecording() {
@@ -1114,13 +1128,19 @@ function DesktopShortcutsSettingsPane() {
     setState({ query: '', recorded: null, recording: false });
   }
 
+  async function finishSave(result: Promise<boolean>, editing = state.editing()) {
+    const saved = await result;
+    if (!alive()) return;
+    if (!saved) desktopShowToast(t('settings.yuri.desktopNetwork.error.saveFailed'), 'error');
+    else if (state.editing() === editing) setState('editing', null);
+  }
+
   function saveEditing() {
     const cur = state.editing();
-    if (!cur?.draft) return;
+    if (!cur?.draft || !writable()) return;
     const target = actions().find(a => a.id === cur.id);
     if (!target) return;
-    applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions());
-    setState('editing', null);
+    void finishSave(applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions(), runtime), cur);
   }
 
   return (
@@ -1150,18 +1170,15 @@ function DesktopShortcutsSettingsPane() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <Button
             testID="desktop-shortcuts-reset-all"
-            disabled={!hasOverrides()}
+            disabled={!canResetAll()}
             style={{
               ...desktopButtonStyle('secondary', 'sm'),
-              opacity: hasOverrides() ? 1 : 0.45,
+              opacity: canResetAll() ? 1 : 0.45,
               flexShrink: 0,
             }}
-            hoverStyle={hasOverrides() ? desktopButtonHoverStyle('secondary') : undefined}
-            activeStyle={hasOverrides() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
-            onPress={() => {
-              resetAllDesktopShortcutBindings();
-              setState('editing', null);
-            }}
+            hoverStyle={canResetAll() ? desktopButtonHoverStyle('secondary') : undefined}
+            activeStyle={canResetAll() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
+            onPress={() => { if (canResetAll()) void finishSave(resetAllDesktopShortcutBindings(runtime)); }}
           >
             <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
               {t('settings.yuri.keyboardShortcuts.actions.resetAll')}
@@ -1307,14 +1324,14 @@ function DesktopShortcutsSettingsPane() {
                 return findDesktopShortcutConflicts(
                   row().action,
                   d,
-                  desktopShortcutOverrides(),
+                  desktopShortcutOverrides(runtime),
                   undefined,
                   pluginActions(),
                 ).map(labelOf);
               };
               const canSave = () => {
                 const cur = state.editing();
-                if (!cur || cur.id !== row().action.id || !cur.draft) return false;
+                if (!writable() || !cur || cur.id !== row().action.id || !cur.draft) return false;
                 if (isDesktopReservedShortcutCombo(cur.draft)) return false;
                 return normalizeDesktopCombo(cur.draft) !== normalizeDesktopCombo(row().combos[cur.index] ?? '');
               };
@@ -1373,7 +1390,8 @@ function DesktopShortcutsSettingsPane() {
                               style={desktopIconButtonStyle('ghost', 'sm')}
                               hoverStyle={desktopIconButtonHoverStyle('ghost')}
                               activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => resetDesktopShortcutBinding(row().action.id)}
+                              disabled={!writable()}
+                              onPress={() => { if (writable()) void finishSave(resetDesktopShortcutBinding(row().action.id, runtime)); }}
                             >
                               <Icon name="arrow-go-back" size={13} color={p().mutedForeground} />
                             </Button>
@@ -1540,18 +1558,20 @@ function DesktopShortcutsSettingsPane() {
                         <Button
                           testID={`desktop-shortcut-unassign-${row().action.id}`}
                           accessibilityLabel={t('settings.yuri.keyboardShortcuts.actions.unassign')}
+                          disabled={!writable()}
                           style={desktopIconButtonStyle('ghost', 'sm')}
                           hoverStyle={desktopIconButtonHoverStyle('ghost')}
                           activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => {
+                            if (!writable()) return;
                             const idxNow = state.editing()?.index ?? 0;
-                            applyDesktopShortcutBinding(
+                            void finishSave(applyDesktopShortcutBinding(
                               row().action,
                               DESKTOP_UNASSIGNED_SHORTCUT,
                               idxNow,
                               pluginActions(),
-                            );
-                            setState('editing', null);
+                              runtime,
+                            ));
                           }}
                         >
                           <Icon name="delete-bin" size={13} color={p().mutedForeground} />
@@ -1925,6 +1945,8 @@ function DesktopHostsSettingsPane(props: {
   onConfigureAgentProfile: (target: DesktopHostProfileTarget) => void;
 }) {
   const { desktopShowToast, desktopState, owner } = useDesktopWindowActions();
+  const runtime = useHostRuntime();
+  const isLocalWindow = () => runtime?.connectionId === 'local';
   const p = () => desktopPalette();
   const alive = createActive(undefined, false);
   const [state, setState] = createStore({ busyId: null as string | null, fleet: null as FleetSnapshot | null });
@@ -1938,7 +1960,7 @@ function DesktopHostsSettingsPane(props: {
     try {
       const snapshot = await fetchFleetSnapshot(lane.request);
       if (flight !== fleetFlight || !lane.current() || !alive()) return;
-      setState('fleet', snapshot.supported ? snapshot : null);
+      setState('fleet', snapshot);
     } catch {
       // Fleet metadata is optional; failures stay silent so the page keeps loading.
     }
@@ -1960,6 +1982,83 @@ function DesktopHostsSettingsPane(props: {
       conn => conn.id === 'local' || (conn.transport !== 'ssh' && !resolveSshHostId(conn)),
     ),
   );
+
+  const scopedFleet = () => scopeLane.displayCurrent() ? state.fleet() : null;
+  const remoteInstances = computed(() => scopedFleet()?.hosts.filter(host => host.source !== 'ssh') ?? []);
+  const remoteSshHosts = computed(() => scopedFleet()?.hosts.filter(host => host.source === 'ssh') ?? []);
+
+  function renderRemoteHosts(title: I18nKey, hosts: () => readonly FleetHostNode[], includeCurrent = false) {
+    return (
+      <View style={{ gap: 8 }}>
+        <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>{t(title)}</Text>
+        <View style={{ borderRadius: 12, borderWidth: 0.5, borderColor: desktopGlassDividerColor(), backgroundColor: desktopGlassInsetFill(), overflow: 'hidden' }}>
+          <If when={includeCurrent && Boolean(runtime?.connection())}>
+            {renderRemoteHost(() => scopedFleet()?.self, true, () => false)}
+          </If>
+          <Each of={hosts()} key={node => node.id}>
+            {(node, index) => renderRemoteHost(node, false, () => includeCurrent || index() > 0)}
+          </Each>
+        </View>
+      </View>
+    );
+  }
+
+  function renderRemoteHost(node: () => FleetHostNode | undefined, current: boolean, divider: () => boolean) {
+    const label = () => node()?.name || (current ? runtime?.connection()?.label : '') || '';
+    return (
+      <View
+        testID={`desktop-settings-instance-${current ? 'self' : node()?.id}`}
+        style={{ paddingHorizontal: 14, paddingVertical: 11, borderTopWidth: divider() ? 0.5 : 0, borderTopColor: desktopGlassDividerColor(), flexDirection: 'row', alignItems: 'center', gap: 11 }}
+      >
+        <View style={{ width: 30, height: 30, borderRadius: 8, backgroundColor: current ? desktopGlassActiveFill() : desktopGlassInsetFill(), alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+          <Icon name={current ? 'computer' : node()?.source === 'relay' ? 'cloud' : 'server'} size={15} color={current ? p().foreground : p().mutedForeground} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>{label()}</Text>
+            <If when={current}>
+              <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, backgroundColor: desktopGlassActiveFill() }}>
+                <Text style={{ fontSize: 10, fontWeight: '500', color: p().foreground }}>{t('desktopHostSwitcher.header.current')}</Text>
+              </View>
+            </If>
+          </View>
+          <DesktopHostProfileChips node={node} />
+        </View>
+        <If when={Boolean(node())}>
+          <Button
+            testID={`desktop-settings-agent-profile-${node()?.id}`}
+            accessibilityLabel={t('settings.remoteInstances.agentProfile.action')}
+            style={desktopIconButtonStyle('ghost', 'sm')}
+            hoverStyle={desktopIconButtonHoverStyle('ghost')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={() => {
+              const target = node();
+              if (target) props.onConfigureAgentProfile({ hostId: target.id, label: label(), source: target.source, node: target });
+            }}
+          >
+            <Icon name="equalizer-2" size={14} color={p().mutedForeground} />
+          </Button>
+        </If>
+        <If when={current && Boolean(runtime?.connection())}>
+          <Button
+            testID={`desktop-settings-sync-config-${runtime?.connectionId}`}
+            accessibilityLabel={t('settings.remoteInstances.sidebar.actions.syncConfig')}
+            style={desktopButtonStyle('secondary', 'sm')}
+            hoverStyle={desktopButtonHoverStyle('secondary')}
+            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+            onPress={() => {
+              const connection = runtime?.connection();
+              if (!connection) return;
+              props.onSyncConfig({ connectionId: connection.id, label: label(), transport: connection.transport, sshHostId: resolveSshHostId(connection) ?? undefined });
+            }}
+          >
+            <Icon name="arrow-left-right" size={12} color={p().mutedForeground} />
+            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>{t('settings.remoteInstances.sidebar.actions.syncConfig')}</Text>
+          </Button>
+        </If>
+      </View>
+    );
+  }
 
   return (
     <View style={{ flex: 1, minHeight: 0, flexDirection: 'column', backgroundColor: 'transparent' }}>
@@ -1983,21 +2082,20 @@ function DesktopHostsSettingsPane(props: {
           {t('settings.page.remoteInstances.title')}
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <Button
-            testID="desktop-settings-add-host"
-            style={{
-              ...desktopButtonStyle('solid', 'sm'),
-              flexShrink: 0,
-            }}
-            hoverStyle={desktopButtonHoverStyle('solid')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={props.onAddHost}
-          >
-            <Icon name="add" size={14} color={p().foreground} />
-            <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-              {t('desktopHostSwitcher.actions.addInstance')}
-            </Text>
-          </Button>
+          <If when={isLocalWindow()}>
+            <Button
+              testID="desktop-settings-add-host"
+              style={{ ...desktopButtonStyle('solid', 'sm'), flexShrink: 0 }}
+              hoverStyle={desktopButtonHoverStyle('solid')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={props.onAddHost}
+            >
+              <Icon name="add" size={14} color={p().foreground} />
+              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                {t('desktopHostSwitcher.actions.addInstance')}
+              </Text>
+            </Button>
+          </If>
           <View
             accessible={false}
             style={{ width: 0.5, height: 16, backgroundColor: desktopGlassDividerColor(), marginHorizontal: 2 }}
@@ -2011,6 +2109,14 @@ function DesktopHostsSettingsPane(props: {
         contentStyle={{ paddingHorizontal: 24, paddingTop: 18, paddingBottom: 32, gap: 18, width: '100%' }}
       >
         {/* Domain 1: Servers this computer connects to (Local + Direct/Relay + Remote SSH) */}
+        <If when={isLocalWindow()} else={() => (
+          <>
+            {renderRemoteHosts('desktopHostSwitcher.title', remoteInstances, true)}
+            <If when={remoteSshHosts().length > 0}>
+              {renderRemoteHosts('desktopHostSwitcher.actions.remoteSsh', remoteSshHosts)}
+            </If>
+          </>
+        )}>
         <View style={{ gap: 8 }}>
           <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
             {t('desktopHostSwitcher.title')}
@@ -2281,7 +2387,7 @@ function DesktopHostsSettingsPane(props: {
         </View>
 
         <DesktopSshPanel
-          fleetByHostId={fleetIndexByHostId(state.fleet())}
+          fleetByHostId={fleetIndexByHostId(scopedFleet())}
           onConfigureAgentProfile={(hostId, hostLabel) => {
             const target = fleetIndexByHostId(state.fleet())[hostId];
             if (!target) return;
@@ -2311,6 +2417,7 @@ function DesktopHostsSettingsPane(props: {
             });
           }}
         />
+        </If>
 
         {/* Structural separation between Remote Servers and This Computer Sharing */}
         <View
@@ -2328,7 +2435,7 @@ function DesktopHostsSettingsPane(props: {
             active={props.active}
             refreshNonce={props.devicesRefreshNonce}
             onAddDevice={props.onAddDevice}
-            onImportLink={props.onAddHost}
+            onImportLink={isLocalWindow() ? props.onAddHost : undefined}
             onRenameDevice={props.onRenameDevice}
           />
 

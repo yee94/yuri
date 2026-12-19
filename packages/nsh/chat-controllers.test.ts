@@ -653,8 +653,140 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   });
 });
 
+describe('chat-overlay-coordinator BTW in the two-pane detail column', () => {
+  it('activates BTW from a route that lives in the detail stack and pushes its page onto the main stack', () => {
+    const home: Route = { kind: 'root' };
+    const chatRoute: Extract<Route, { kind: 'chat' }> = { kind: 'chat', target: sessionTarget };
+    const routes = mockNsh.signal<readonly Route[]>([home]);
+    const op = makeOperation();
+    const btwOpen = mockNsh.signal(false);
+    const retire = vi.fn();
+    const fakeOwner = {
+      snapshot: () => ({ open: btwOpen(), draft: '', quotes: [], turns: [], revision: btwOpen() ? 1 : 0, presentationGeneration: 1 }),
+      capturePresentation: () => ({ owner: {}, generation: 1 }),
+      closePresentation: vi.fn(),
+      close: () => btwOpen.set(false),
+      retire,
+      isCurrent: () => true,
+      addQuote: () => true,
+    };
+    // The chat is in the detail stack, so it is on top only while the main stack shows Home alone.
+    const routeOnTop = (route: Route) => routes().length <= 1 ? route === home || route === chatRoute : routes().at(-1) === route;
+
+    const coordinator = createChatOverlayCoordinator({
+      target: sessionTarget,
+      mode: createChatModeAdapter(sessionTarget),
+      current: () => true,
+      active: () => true,
+      readOnlyPrompt: () => false,
+      goalEnabled: () => false,
+      editorFocused: () => false,
+      selectedQuote: () => null,
+      bodyRows: () => [],
+      btw: {
+        route: chatRoute,
+        routes,
+        isRouteOnTop: routeOnTop,
+        pushRoute: route => routes.set([...routes(), route]),
+        replaceRoute: (prev, next) => routes.set(routes().map(r => (r === prev ? next : r))),
+        removeRoute: route => routes.set(routes().filter(r => r !== route)),
+        runtimeScope: mockNsh.signal<RuntimeScope | null>(op.scope),
+        createPageOperations: active => ({
+          operation: mockNsh.computed<PageOperation | null>(() => (active() ? op : null)),
+          current: () => active(),
+        }),
+        changesGenerationContext: () => ({}),
+        turnModelName: () => '',
+        createOwner: () => ({ owner: fakeOwner as unknown as never, state: mockNsh.computed(() => fakeOwner.snapshot()) }),
+      },
+    });
+
+    expect(coordinator.btwRouteActive()).toBe(true);
+    expect(coordinator.btwOperation()).toBe(op);
+
+    btwOpen.set(true);
+    expect(routes().at(-1)).toMatchObject({ kind: 'btw', source: chatRoute });
+    expect(coordinator.btwOnTop()).toBe(true);
+    expect(coordinator.btwRouteActive()).toBe(true);
+
+    routes.set([home, { kind: 'preview', title: 'Other', content: '' }]);
+    expect(coordinator.btwRouteActive()).toBe(false);
+  });
+
+  it('keeps main chat unblocked and BTW alive side-by-side when BTW opens in the right side pane', async () => {
+    const home: Route = { kind: 'root' };
+    const chatRoute: Extract<Route, { kind: 'chat' }> = { kind: 'chat', target: sessionTarget };
+    const mainRoutes = mockNsh.signal<readonly Route[]>([home]);
+    const sideRoutes = mockNsh.signal<readonly Route[]>([]);
+    const allRoutes = mockNsh.computed<readonly Route[]>(() => [...mainRoutes(), ...sideRoutes()]);
+    const op = makeOperation();
+    const btwOpen = mockNsh.signal(false);
+    const fakeOwner = {
+      snapshot: () => ({ open: btwOpen(), draft: '', quotes: [], turns: [], revision: btwOpen() ? 1 : 0, presentationGeneration: 1 }),
+      capturePresentation: () => ({ owner: {}, generation: 1 }),
+      closePresentation: vi.fn(),
+      close: () => btwOpen.set(false),
+      retire: vi.fn(),
+      isCurrent: () => true,
+      addQuote: () => true,
+    };
+    const routeOnTop = (route: Route) => {
+      if (mainRoutes().length > 1) return mainRoutes().at(-1) === route;
+      const sideTop = sideRoutes().at(-1);
+      return route === chatRoute || (sideTop !== undefined && route === sideTop) || (sideTop === undefined && route === home);
+    };
+
+    const coordinator = createChatOverlayCoordinator({
+      target: sessionTarget,
+      mode: createChatModeAdapter(sessionTarget),
+      current: () => true,
+      active: () => true,
+      readOnlyPrompt: () => false,
+      goalEnabled: () => false,
+      editorFocused: () => false,
+      selectedQuote: () => null,
+      bodyRows: () => [],
+      btwSideBySide: () => true,
+      btw: {
+        route: chatRoute,
+        routes: allRoutes,
+        isRouteOnTop: routeOnTop,
+        pushRoute: route => sideRoutes.set([route]),
+        replaceRoute: (prev, next) => sideRoutes.set(sideRoutes().map(r => (r === prev ? next : r))),
+        removeRoute: route => sideRoutes.set(sideRoutes().filter(r => r !== route)),
+        runtimeScope: mockNsh.signal<RuntimeScope | null>(op.scope),
+        createPageOperations: active => ({
+          operation: mockNsh.computed<PageOperation | null>(() => (active() ? op : null)),
+          current: () => active(),
+        }),
+        changesGenerationContext: () => ({}),
+        turnModelName: () => '',
+        createOwner: () => ({ owner: fakeOwner as unknown as never, state: mockNsh.computed(() => fakeOwner.snapshot()) }),
+      },
+    });
+
+    const onBtw = vi.fn();
+    await coordinator.openHeaderOption('btw', { onBtw });
+    expect(onBtw).toHaveBeenCalledTimes(1);
+
+    btwOpen.set(true);
+    expect(sideRoutes()).toHaveLength(1);
+    expect(coordinator.btwOnTop()).toBe(true);
+    expect(coordinator.liveContentBlocked()).toBe(false);
+
+    // Transient panel cleanup (e.g. opening session info sheet) keeps the side-by-side BTW open.
+    coordinator.closeTransientPanels();
+    expect(btwOpen()).toBe(true);
+
+    // A covering full-screen page suspends BTW on top.
+    mainRoutes.set([home, { kind: 'preview', title: 'Cover', content: '' }]);
+    expect(coordinator.btwOnTop()).toBe(false);
+    expect(coordinator.btwRouteActive()).toBe(false);
+  });
+});
+
 describe('chat-selection-controller (createChatSelectionController)', () => {
-  function setupSelection(overrides?: { isRemote?: boolean }) {
+  function setupSelection(overrides?: { isRemote?: boolean; btwSideBySide?: () => boolean }) {
     const mode = createChatModeAdapter(sessionTarget, { isRemote: overrides?.isRemote });
     const op = makeOperation();
     const btwQuotes: string[] = [];
@@ -682,6 +814,7 @@ describe('chat-selection-controller (createChatSelectionController)', () => {
         },
         state: () => ({ open: btwOpen() }),
       }),
+      btwSideBySide: overrides?.btwSideBySide,
       statusCurrent: () => true,
       isRouteOnTop: () => true,
       readOnlyPrompt: () => false,
@@ -695,7 +828,7 @@ describe('chat-selection-controller (createChatSelectionController)', () => {
       editCompactDraft,
     });
 
-    return { controller, tv, clearSelection, selectedText, conversationQuotes, btwQuotes, editCompactDraft, editorFocused };
+    return { controller, tv, clearSelection, selectedText, conversationQuotes, btwQuotes, editCompactDraft, editorFocused, btwOpen };
   }
 
   it('preserves selection across press-clear race and appends quote + focuses composer', async () => {
@@ -770,6 +903,20 @@ describe('chat-selection-controller (createChatSelectionController)', () => {
     await controller.askBtwWithSelection();
     expect(btwQuotes).toEqual([]);
     expect(controller.selectionBar()).toBe(true);
+  });
+
+  it('keeps text selection enabled for quoting into an already-open side-by-side BTW pane', async () => {
+    const phone = setupSelection();
+    phone.btwOpen.set(true);
+    expect(phone.controller.selectionAllowed()).toBe(false);
+
+    const wide = setupSelection({ btwSideBySide: () => true });
+    wide.btwOpen.set(true);
+    expect(wide.controller.selectionAllowed()).toBe(true);
+    wide.controller.onQuoteSelection(wide.tv, 'Quoted while BTW open');
+    await Promise.resolve();
+    await wide.controller.askBtwWithSelection();
+    expect(wide.btwQuotes).toEqual(['**Quoted markdown**']);
   });
 });
 

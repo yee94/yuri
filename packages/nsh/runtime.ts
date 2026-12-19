@@ -38,6 +38,10 @@ const COALESCEABLE_READ_PREFIXES = [
   '/api/git/status',
   '/api/yuri/assistants/snapshot',
   '/api/hosts',
+  '/summaries',
+  '/api/yuri/session-index',
+  '/api/yuri/session-unread',
+  '/api/session-folders/order',
 ];
 const inFlightSafeReads = new Map<string, Promise<RawNativeResponse>>();
 
@@ -77,9 +81,23 @@ export const bindRequest = (scope: RuntimeScope | null) => unwrapRaw(bindRawRequ
 export function bindRemoteRawRequest(scope: RuntimeScope | null, target: RemoteRuntimeTarget) {
   const expectedHost = runtimeScopeFrom(scope), { hubId, hostId, instanceId, scopeGeneration } = target;
   const remoteTarget = Object.freeze({ hubId, hostId, instanceId, ...(scopeGeneration === undefined ? {} : { scopeGeneration }) });
+  const remotePrefix = expectedHost
+    ? `remote\0${expectedHost.hostID}\0${expectedHost.lease}\0${hubId}\0${hostId}\0${instanceId}\0${scopeGeneration ?? ''}\0`
+    : '';
   return async (path: string, method = 'GET', body?: unknown): Promise<RawNativeResponse> => {
     if (!expectedHost) throw new Error('scope_required');
-    return callRaw('runtime.remoteRequest', { expectedHost, remoteTarget, path, method: method.toUpperCase(), ...(body === undefined ? {} : { body }) });
+    const verb = method.toUpperCase();
+    if (verb === 'GET' && body === undefined && isCoalesceableReadPath(path)) {
+      const key = `${remotePrefix}${path}`;
+      const existing = inFlightSafeReads.get(key);
+      if (existing) return existing;
+      const flight = callRaw('runtime.remoteRequest', { expectedHost, remoteTarget, path, method: verb });
+      const clear = () => { if (inFlightSafeReads.get(key) === flight) inFlightSafeReads.delete(key); };
+      void flight.then(clear, clear);
+      inFlightSafeReads.set(key, flight);
+      return flight;
+    }
+    return callRaw('runtime.remoteRequest', { expectedHost, remoteTarget, path, method: verb, ...(body === undefined ? {} : { body }) });
   };
 }
 export const bindRemoteRequest = (scope: RuntimeScope | null, target: RemoteRuntimeTarget) => unwrapRaw(bindRemoteRawRequest(scope, target));

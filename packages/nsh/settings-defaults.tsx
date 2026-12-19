@@ -6,7 +6,7 @@ import type { SettingsRoute } from './settings';
 import { type ModelRef, type PickerModel } from './chat-models-helpers';
 import { ModelPicker } from './model-picker';
 import { rankSettingsAgentSelectItems, settingsCatalogModels, settingsDefaultModelPatch, settingsSummaryDefaults, settingsSummaryPrompts, settingsVisibleAgents } from './settings-defaults-core';
-import { createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, settingsPageLifetime, settingsPalette, settingsType, type SettingsOperation } from './settings-controls';
+import { createStore, SettingsActionButton, SettingsCodeEditor, SettingsConfirmButton, SettingsFeedback, SettingsGroup, SettingsRow, SettingsSelect, settingsPageLifetime, settingsPalette, settingsType, settingsWideSurface, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, settingsObject } from './settings-protocol';
 import { SettingsTarget } from './settings-target';
 
@@ -99,7 +99,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
       </SettingsRow></SettingsTarget>
     </SettingsGroup></If>
     <If when={state.ready() && showSummary}>
-      <SettingsGroup label={t('settings.page.summaryAI.title')}><SettingsTarget id="summary-ai.configuration" target={props.target} onReveal={props.onReveal}><SettingsRow label={t('settings.yuri.defaults.summary.providerModel')} layout={isDesktop() ? 'inline' : 'stacked'}><View class="flex-row flex-wrap items-center justify-end gap-2">
+      <SettingsGroup label={t('settings.page.summaryAI.title')}><SettingsTarget id="summary-ai.configuration" target={props.target} onReveal={props.onReveal}><SettingsRow label={t('settings.yuri.defaults.summary.providerModel')} layout={isDesktop() || settingsWideSurface() ? 'inline' : 'stacked'}><View class="flex-row flex-wrap items-center justify-end gap-2">
         {renderModelPicker(true)}
         <SettingsTarget id="summary-ai.test-connection" target={props.target} onReveal={props.onReveal}><SettingsActionButton compact disabled={busy()} label={t(state.busy() ? 'settings.yuri.defaults.summary.testingConnection' : 'settings.yuri.defaults.summary.testConnection')} onPress={testConnection} /></SettingsTarget>
       </View></SettingsRow></SettingsTarget></SettingsGroup>

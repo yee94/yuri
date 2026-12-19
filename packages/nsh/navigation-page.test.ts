@@ -236,3 +236,34 @@ test('Desktop NavPage renders symmetric 44px header with titleOverride, trailing
   const suppressed = exports.NavPage({ title: 'Hidden', headerRight: saveAction }) as unknown as Node;
   expect((suppressed.children[1] as Node).props.when).toBe(false);
 });
+
+test('Embedded NavPage renders an inline header with topInset on iOS and resets Android overlay inset', () => {
+  for (const os of ['ios', 'android'] as const) {
+    const { exports } = load(os, true, { safeTop: 24, desktop: false });
+    const providerNode = exports.DesktopNavPageProvider({
+      embedded: true,
+      topInset: 24,
+      dividerColor: 'rgba(0,0,0,0.08)',
+      showTitle: true,
+      headerHeight: 44,
+      onPop: vi.fn(),
+    }) as unknown as Node;
+    (providerNode.type as (p: Record<string, unknown>) => unknown)(providerNode.props);
+    const view = exports.NavPage({ title: 'General' }) as unknown as Node;
+    expect(view.type).toBe('View');
+    const headerCond = view.children[1] as Node;
+    expect(headerCond.props.when).toBe(true);
+    const headerBar = headerCond.children[0] as Node;
+    expect(headerBar.props.testID).toBe('desktop-nav-page-header');
+    expect(headerBar.props.style).toMatchObject({
+      height: 68,
+      paddingTop: 24,
+      borderBottomWidth: 0.5,
+      borderBottomColor: 'rgba(0,0,0,0.08)',
+    });
+    if (os === 'android') {
+      const insetReset = view.children[2] as Node;
+      expect((insetReset.props.value as () => number)()).toBe(0);
+    }
+  }
+});

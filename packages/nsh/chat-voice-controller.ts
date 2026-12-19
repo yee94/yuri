@@ -1,7 +1,8 @@
 import { batch, cleanup, effect, host, keyboardFrame, lifecycle, platform, signal, untracked, type Accessor, type ListRef, type Signal } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
-import { displayedRoute, nav, retainedChatRoute, type Route } from './app-navigation';
+import { isDisplayedRouteOnTop, retainedChatRoute, revealChatRoute, topDisplayedRoute, wideNavigation, type Route } from './app-navigation';
+import { inSidePane } from './wide-layout';
 import { prewarmDirectAsr } from './asr-direct-runner';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
@@ -60,15 +61,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
 
   const speechScopeKey = () => JSON.stringify([app.connection()?.id, target.kind, target.directory, target.id]);
   const revealPlayingMessage = (id: string) => {
-    const top = displayedRoute(nav.routes().at(-1));
-    if (top !== deps.route) {
-      const idx = nav.routes().findIndex(r => displayedRoute(r) === deps.route);
-      if (idx >= 0) {
-        while (nav.routes().length - 1 > idx) nav.pop();
-      } else {
-        nav.push({ kind: 'chat', target: deps.target, messageID: id });
-      }
-    }
+    if (topDisplayedRoute() !== deps.route && !revealChatRoute(deps.route)) wideNavigation.pushDetail({ kind: 'chat', target: deps.target, messageID: id });
     const row = deps.coldOpeningRows().find(e => e.messages.some(m => m.id === id));
     const index = row ? deps.indexOfRow(row.key) : undefined;
     if (index !== undefined) {
@@ -87,7 +80,8 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     onError: deps.showChatError,
   });
   const autoReadScope = () => JSON.stringify([app.connection()?.id, epoch(), target.kind, target.directory, target.id, chat.historyGeneration()]);
-  const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: !remote && isSession && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
+  const sidePane = inSidePane();
+  const autoRead = createNativeAutoRead({ speech: messageSpeech, onError: deps.showChatError, snapshot: () => ({ scope: autoReadScope(), sessionID: target.id, active: !remote && isSession && !sidePane && current() && chat.active(), resolved: chat.messagesResolved() && !chat.historyRepairPending(), recognizing: deps.recording(), messages: chat.visibleMessages() }) });
   const autoReadHeader = () => !remote && isSession ? { preferred: autoRead.state().preferred, available: autoRead.state().available, onToggle: () => { void autoRead.toggle(); } } : undefined;
 
   const speechFollow = createNativeSpeechFollow({
@@ -166,7 +160,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       if (next && settings?.scope) void prewarmDirectAsr({ expectedHost: settings.scope, provider: next, call: native });
     });
   });
-  effect(() => { const top = displayedRoute(nav.routes().at(-1)); batch(() => { chat.syncActive.set(top !== deps.route && retainedChatRoute() === deps.route && current()); chat.active.set(top === deps.route); }); });
+  effect(() => { const active = isDisplayedRouteOnTop(deps.route); batch(() => { chat.syncActive.set(!active && retainedChatRoute() === deps.route && current()); chat.active.set(active); }); });
   effect(() => { voiceProvider(); if (!deps.statusCurrent() || deps.readOnlyPrompt() || !voiceEnabled()) untracked(holdToTalk.cancel); });
   cleanup(holdToTalk.cancel);
 

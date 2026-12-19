@@ -313,10 +313,58 @@ describe('gui-customization session-skills', () => {
         json: remoteLeaseJson,
         release: remoteLeaseRelease,
       })),
-      registerProject: vi.fn(async (_hostId, input) => ({
-        project: { id: 'rp_new', path: input.path, label: input.label },
-        created: true,
+      listRemoteProjects: vi.fn(async () => ({
+        projects: [
+          {
+            remoteProjectId: 'ws_remote_multi',
+            path: '/remote/app',
+            paths: ['/remote/app', '/remote/lib'],
+            label: 'Remote Multi',
+            alreadyAdded: false,
+          },
+          {
+            remoteProjectId: 'path_L3JlbW90ZS9yZXBv',
+            path: '/remote/repo',
+            label: 'Remote Repo',
+            alreadyAdded: true,
+            hubProjectId: 'rp_1',
+          },
+        ],
+        target: remoteTarget,
       })),
+      registerProject: vi.fn(async (_hostId, input) => {
+        if ('remoteProjectId' in input) {
+          if (input.remoteProjectId === 'ws_missing') {
+            throw Object.assign(new Error('project_not_found'), { code: 'project_not_found', status: 404 });
+          }
+          return {
+            project: {
+              id: 'rp_multi',
+              path: '/remote/app',
+              paths: ['/remote/app', '/remote/lib'],
+              remoteProjectId: input.remoteProjectId,
+              label: 'Remote Multi',
+            },
+            created: true,
+          };
+        }
+        if ('paths' in input) {
+          return {
+            project: {
+              id: 'rp_new_ws',
+              path: input.primaryPath ?? input.paths[0],
+              paths: [...input.paths],
+              remoteProjectId: 'ws_created_1',
+              label: input.label,
+            },
+            created: true,
+          };
+        }
+        return {
+          project: { id: 'rp_new', path: input.path, label: input.label },
+          created: true,
+        };
+      }),
       summaries: vi.fn(() => ({
         stale: false,
         pinnedSessionIds: [],
@@ -630,6 +678,43 @@ describe('gui-customization session-skills', () => {
     const remoteProjects = await runCommand(cmds['remote-projects']!);
     expect(remoteProjects.code).toBe(0);
     expect(remoteProjects.value.projects).toHaveLength(1);
+
+    const remoteHostProjects = await runCommand(cmds['remote-host-projects']!, { target });
+    expect(remoteHostProjects.code).toBe(0);
+    expect(remoteHostProjects.value.projects).toHaveLength(2);
+    expect(remoteHostProjects.value.projects[0]).toMatchObject({
+      remoteProjectId: 'ws_remote_multi',
+      paths: ['/remote/app', '/remote/lib'],
+      label: 'Remote Multi',
+      alreadyAdded: false,
+    });
+
+    const attachedRemoteWs = await runCommand(cmds['add-remote']!, { target, remoteProjectId: 'ws_remote_multi' });
+    expect(attachedRemoteWs.code).toBe(0);
+    expect(attachedRemoteWs.value.created).toBe(true);
+    expect(attachedRemoteWs.value.project).toMatchObject({
+      id: 'rp_multi',
+      remoteProjectId: 'ws_remote_multi',
+      paths: ['/remote/app', '/remote/lib'],
+      label: 'Remote Multi',
+    });
+
+    const missingRemoteWs = await runCommand(cmds['add-remote']!, { target, remoteProjectId: 'ws_missing' });
+    expect(missingRemoteWs.code).toBe(1);
+    expect(missingRemoteWs.value.code).toBe('project_not_found');
+
+    const addedRemoteWs = await runCommand(cmds['add-remote']!, {
+      target,
+      paths: ['/remote/a', '/remote/b'],
+      primaryPath: '/remote/b',
+      label: 'Created Remote WS',
+    });
+    expect(addedRemoteWs.code).toBe(0);
+    expect(addedRemoteWs.value.project).toMatchObject({
+      path: '/remote/b',
+      paths: ['/remote/a', '/remote/b'],
+      label: 'Created Remote WS',
+    });
 
     const addedRemote = await runCommand(cmds['add-remote']!, { target, path: '/remote/new', label: 'New Remote' });
     expect(addedRemote.code).toBe(0);

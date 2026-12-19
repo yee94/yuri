@@ -36,6 +36,20 @@ it('preserves remote errors and never falls back to a Hub request', async () => 
   expect(h.call.mock.calls.map(([name]) => name)).toEqual(['runtime.remoteRequest', 'runtime.remoteRequest']);
 });
 
+it('coalesces concurrent safe remote GET reads on the same host scope and target', async () => {
+  let resolveFlight!: (v: unknown) => void;
+  h.call.mockImplementationOnce(() => new Promise(resolve => { resolveFlight = resolve; }));
+  const send = bindRemoteRequest(scope, target);
+  const a = send('/summaries');
+  const b = send('/summaries');
+  expect(h.call).toHaveBeenCalledTimes(1);
+  resolveFlight({ status: 200, body: { hostId: 'host', stale: false } });
+  expect(await Promise.all([a, b])).toEqual([
+    { hostId: 'host', stale: false },
+    { hostId: 'host', stale: false },
+  ]);
+});
+
 it('shares an authorized Hub feed and drops unrelated, stale-lease and disconnected events', async () => {
   const onEvent = vi.fn(), onConnected = vi.fn(), onDisconnected = vi.fn(), other = vi.fn();
   h.call.mockImplementation(async (command: string) => command === 'runtime.request' ? { status: 200, body: {

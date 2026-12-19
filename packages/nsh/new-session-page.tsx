@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { batch, cleanup, computed, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type ViewRef } from 'nsh';
+import { batch, cleanup, computed, createMotion, effect, Keyboard, keyboardFrame, lifecycle, Overlay, platform, reduceMotion, safeArea, signal, Scroll, Text, token, untracked, View, windowSize, type InputRef, type JSX, type ViewRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { NativeInlineVoiceComposer } from './chat-hold-to-talk-view';
 import { getAgentDisplayName, getCycledPrimaryAgentName } from '../ui/src/components/chat/mobileControlsUtils';
@@ -13,6 +13,7 @@ import { createAttachmentPick } from './attachment-pick';
 import { pickedAttachmentsFrom } from './attachments';
 import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { NativeComposerSelectionControls } from './chat-composer-selection';
+import { createComposerOutsideTap } from './chat-chrome';
 import { chatHeaderLayout } from './chat-header-layout';
 import { createChatModeAdapter } from './chat-mode';
 import { ChatModels } from './chat-models';
@@ -34,6 +35,9 @@ import { ModelPickerFooter } from './model-picker-footer';
 import { NativeModelPickerHandle, type ModelPickerSheet } from './model-picker-presentation';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
+import { detailColumnInset, detailHeaderHeight } from './detail-chat-column';
+import { DetailPaneHeader } from './detail-pane-page';
+import { inDetailPane, paneSize, wideLayout } from './wide-layout';
 import { createNativeNewSessionOwnership, pendingNativeNewSession, type NativeNewSessionPageHandoff } from './new-session';
 import { deliverDetachedNewSession } from './new-session-admission';
 import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
@@ -41,6 +45,22 @@ import { newSessionText } from './new-session-copy';
 import { NativeNewSessionModal } from './new-session-modal';
 import { NativeNewSessionInputAX } from './new-session-native-owners';
 import { createNewSessionCatalog } from './new-session-selection';
+import {
+  DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS,
+  DESKTOP_NEW_SESSION_FLIGHT_SYNC_FALLBACK_MS,
+  DESKTOP_NEW_SESSION_GLIDE_DURATION_MS,
+  DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+  DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS,
+  DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS,
+  DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS,
+  DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS,
+  DESKTOP_NEW_SESSION_TRANSITION_EASING,
+  DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS,
+  measurementToTransitionRect,
+  planNewSessionComposerGlide,
+  planShellPreviewGlide,
+  type DesktopTransitionRect,
+} from './new-session-transition';
 import { agentDraftSelection, closestStarter, defaultDraftSelection, findDraftAgent, getBuiltInStarter, globalStarterRefs, moveStarter, projectStarterConfig, projectStarterLocation, resolveStarters, sanitizeStarterRefs, STARTER_TRASH, starterKey, starterShifts, type DraftStarterRef, type StarterGroup, type StarterItem, type StarterRect } from './new-session-ui-helpers';
 import { createNewSessionVoice } from './new-session-voice';
 import { ProjectDirectorySheet } from './project-directory-sheet';
@@ -70,6 +90,8 @@ export interface NativeNewSessionPageProps {
   onSelection?: (directory: string, selection?: { providerID: string; modelID: string; variant?: string }, agent?: string) => void;
   onOpenChat: (target: ChatTarget, handoff: NativeNewSessionPageHandoff, presentation?: NativeFirstSendPresentation) => void;
   onOpenProviders?: (directory: string) => void; page?: typeof NavPage;
+  /** Optional leading action rendered inside DetailPaneHeader when mounted in the wide detail column. */
+  headerLeading?: JSX.Element;
   /** Notification only: native NavStack has already popped. Do not pop again. */
   onBack?: () => void;
 }
@@ -90,9 +112,41 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
       if (!remote) void next.owner.ready.then(() => next.owner.phase() === 'installed' && !next.transferred() ? next.owner.discardStale() : false).catch(() => {});
     } catch { setState('notice', { kind: 'error', title: t('common.unavailable') }); }
   }
+  let userPickedProject = false;
+  const explicitTarget = Boolean(props.project || props.directory || props.remote);
+  const resolveDefaultProject = () => {
+    const projects = props.projects ?? app.projects();
+    if (!projects.length) return undefined;
+    const activeId = app.activeProjectId?.();
+    return (activeId ? projects.find(p => p.id === activeId) : undefined) ?? projects[0];
+  };
   // Same default as the WebView draft: active project, then the first one. Only when the caller picked nothing.
-  const defaultProject = !props.project && !props.directory && !props.remote ? app.projects().find(p => p.id === app.activeProjectId()) ?? app.projects()[0] : undefined;
+  const defaultProject = !explicitTarget ? resolveDefaultProject() : undefined;
   open(props.remote?.project ?? props.project ?? defaultProject, props.remote?.directory ?? props.directory, props.remote);
+
+  let pendingMigratedDraft: string | undefined;
+  if (!explicitTarget) {
+    effect(() => {
+      const entry = state.ownership();
+      if (!alive() || userPickedProject || state.switching() || !entry || entry.owner.directory || entry.transferred() || entry.owner.phase() !== 'draft' || entry.owner.submitting()) return;
+      const nextProject = resolveDefaultProject();
+      if (!nextProject || !getWorkspacePrimaryPath(nextProject)) return;
+      untracked(() => {
+        const carriedText = entry.owner.durable.draft();
+        if (carriedText) pendingMigratedDraft = carriedText;
+        void entry.disposePage().catch(() => {});
+        if (alive()) open(nextProject, undefined, undefined);
+      });
+    });
+    effect(() => {
+      const owner = state.ownership()?.owner;
+      if (!pendingMigratedDraft || !current() || !owner || !owner.directory || owner.status() !== 'ready' || owner.durable.status() !== 'ready'
+        || owner.phase() !== 'draft' || !owner.operation()?.current()) return;
+      const carried = pendingMigratedDraft;
+      pendingMigratedDraft = undefined;
+      untracked(() => { if (!owner.durable.draftRevision() && !owner.durable.draft() && !owner.durable.pendingSend()) owner.setDraftText(carried); });
+    });
+  }
 
   let initialPrompt = props.initialPrompt;
   if (initialPrompt) effect(() => {
@@ -107,6 +161,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   async function changeProject(project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) {
     const previous = state.ownership();
     if (!current() || state.switching() || !previous || previous.owner.phase() !== 'draft' || previous.owner.submitting()) return;
+    userPickedProject = true;
     const operation = previous.owner.operation()!;
     setState({ switching: true, notice: null });
     try {
@@ -123,6 +178,7 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   cleanup(() => { void state.ownership()?.disposePage().catch(() => {}); });
 
   return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" headerTransparent headerShadowVisible={false} headerClass="text-foreground tint-foreground" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !state.starterGesture()} onDismiss={() => { setState('starterGesture', false); void state.ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
+    <If when={inDetailPane()}><DetailPaneHeader title="" leading={props.headerLeading} /></If>
     <NativeToast testID="new-session-branch-complete" message={state.branchNotice()} active={current()} /><NativeToast testID="new-session-open-notice" message={state.notice()} active={current()} />
     <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;
@@ -131,14 +187,24 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
 function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
   const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
-  const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null, resume: false });
+  const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null, resume: false, launchTransition: false });
   let addProjectRequested = false, openProvidersRequested = false, editor: InputRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
+  let rootView: ViewRef | null = null, composerCardRef: ViewRef | null = null, shellPreviewRowRef: ViewRef | null = null;
+  let launchSeq = 0, glideMeasureFrame: number | undefined, shellMeasureFrame: number | undefined, onFlightTakeoff: (() => void) | null = null;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
   const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
   const previewMode = createChatModeAdapter(previewTarget, { transcriptDensity: () => nativeDensity().chat.transcript });
-  const headerInset = () => props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
+  const embedded = inDetailPane(), columnInset = () => embedded ? detailColumnInset(paneSize().width, false) : 0;
+  const headerInset = () => embedded ? detailHeaderHeight(platform.os, safeArea().top) : props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
   const previewFlight = createNativeSendFlight(false), showError = (title: string) => setState('notice', { kind: 'error', title });
+  const welcomeTopChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const welcomeBottomChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const composerGlideMotion = createMotion({ initial: { translateY: 0 } });
+  const composerScrimMotion = createMotion({ initial: { opacity: 0 } });
+  const previewStatusMotion = createMotion({ initial: { opacity: 0, translateY: 6 } });
+  const shellPreviewMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
+  const statusRevealTimer = createTimeout(), flightSyncTimer = createTimeout(), transitionDeadlineTimer = createTimeout();
   const submittedText = () => { const msg = state.preview()?.head; return msg ? previewFlight.composerSnapshot('', true, msg) : ''; };
   const showDraftAttachments = () => { const row = state.preview(); return !row || previewFlight.awaitsReveal(row.head.id); };
   // Chat derives the same establishing label and turn clock for this input ID, so the handoff repaints nothing.
@@ -160,7 +226,51 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     if (signature === publishedSelection) return;
     publishedSelection = signature; untracked(() => props.onSelection?.(owner.directory, selection, draftSelection.agent));
   });
+  effect(() => {
+    const moving = previewFlight.moving?.() ?? false;
+    const pending = previewFlight.pending?.() ?? null;
+    const revealed = pending ? (previewFlight.naturalRevealed?.(pending.id) ?? false) : false;
+    if (!onFlightTakeoff) return;
+    if (moving || revealed || !pending) {
+      const cb = onFlightTakeoff;
+      onFlightTakeoff = null;
+      flightSyncTimer.clear();
+      untracked(cb);
+    }
+  });
   effect(() => { catalogHydrationRevision(); untracked(() => catalog.syncFromCache?.()); });
+  function cancelTransitionFrames() {
+    if (glideMeasureFrame !== undefined) { cancelAnimationFrame(glideMeasureFrame); glideMeasureFrame = undefined; }
+    if (shellMeasureFrame !== undefined) { cancelAnimationFrame(shellMeasureFrame); shellMeasureFrame = undefined; }
+  }
+  function stopLaunchMotions() {
+    onFlightTakeoff = null;
+    cancelTransitionFrames();
+    flightSyncTimer.clear();
+    statusRevealTimer.clear();
+    transitionDeadlineTimer.clear();
+    welcomeTopChromeMotion.stop();
+    welcomeBottomChromeMotion.stop();
+    composerGlideMotion.stop();
+    composerScrimMotion.stop();
+    previewStatusMotion.stop();
+    shellPreviewMotion.stop();
+  }
+  function resetLaunchTransition() {
+    launchSeq += 1;
+    stopLaunchMotions();
+    welcomeTopChromeMotion.opacity.set(1);
+    welcomeTopChromeMotion.translateY.set(0);
+    welcomeBottomChromeMotion.opacity.set(1);
+    welcomeBottomChromeMotion.translateY.set(0);
+    composerGlideMotion.translateY.set(0);
+    composerScrimMotion.opacity.set(0);
+    previewStatusMotion.opacity.set(0);
+    previewStatusMotion.translateY.set(6);
+    shellPreviewMotion.opacity.set(1);
+    shellPreviewMotion.translateY.set(0);
+    setState('launchTransition', false);
+  }
   const commandContext = { hasSession: false, hasMessages: false, hasNewDraft: true };
   const commandRouter = createNativeComposerCommandRouter({
     read: () => { const op = owner.operation(); return !current() || !op?.current() || owner.phase() !== 'draft' || owner.submitting() || ownership.transferred() || owner.durable.status() !== 'ready' || owner.durable.pendingSend() || owner.durable.queueEdit() ? null : { owner: op, revision: owner.durable.revision(), document: owner.durable.document(), context: commandContext, inputMode: state.mode() }; },
@@ -186,7 +296,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   });
   const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
   effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
-  cleanup(() => { attachmentPicker.dispose(); catalog.dispose(); });
+  cleanup(() => { launchSeq += 1; stopLaunchMotions(); attachmentPicker.dispose(); catalog.dispose(); });
   effect(() => { const op = owner.operation(); if (storageFailed() && current() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => current() && owner.operation() === op && op.current(), retry: owner.retryStorage })); });
 
   async function perform(work: () => Promise<unknown>) {
@@ -204,32 +314,167 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       showError(t('chat.btw.plainTextRequired'));
       return;
     }
-    const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments(), pressedSource = pressedFiles.length ? attachmentStrip : starter ?? editor;
-    const pressedViewport = windowSize(), pressedMeasurement = !isShell ? pressedSource?.measure().catch(() => null) : undefined, operation = captureHostOperation(remote);
+    const pressedFiles = owner.durable.pendingSend()?.files ?? owner.durable.attachments(), pressedSource = isShell ? (composerCardRef ?? editor) : pressedFiles.length ? attachmentStrip : starter ?? editor;
+    const pressedViewport = windowSize(), pressedMeasurement = (!isShell || embedded) ? pressedSource?.measure().catch(() => null) : undefined, operation = captureHostOperation(remote);
+    const animateEmbedded = embedded && !untracked(reduceMotion);
+    const beforeRootPromise = embedded ? rootView?.measure().catch(() => null) : undefined;
+    const beforeComposerPromise = embedded ? composerCardRef?.measure().catch(() => null) : undefined;
+    const draftSnapshot = owner.durable.draft();
+    const needsPostClearMeasure = pressedFiles.length > 0 || draftSnapshot.includes('\n') || draftSnapshot.length > 48;
+    const dockBottomInset = keyboardFrame().height > 0 ? keyboardFrame().height + 12 : safeArea().bottom + 16;
     const keepForeground = async (receipt: Parameters<typeof ownership.transfer>[0]) => { if (current()) return true; await deliverDetachedNewSession(ownership.transfer(receipt, operation), operation, props.deviceChatPreferences); return false; };
     await batch(() => ownership.submit(() => perform(async () => {
+      const [beforeRootM, beforeComposerM] = embedded ? await Promise.all([beforeRootPromise ?? null, beforeComposerPromise ?? null]) : [null, null];
+      if (!current()) return;
+      const beforeRootRect = measurementToTransitionRect(beforeRootM);
+      const beforeComposerRect = measurementToTransitionRect(beforeComposerM);
+      let launchTransitionPromise: Promise<void> = Promise.resolve();
+      let launchStarted = false;
+      const startEmbeddedLaunch = (options: { hasPreview: boolean; useBubbleFlight: boolean; useShellGlide: boolean }) => {
+        if (!embedded || launchStarted) return;
+        launchStarted = true;
+        const currentLaunchSeq = ++launchSeq;
+        const launchStillActive = () => alive() && launchSeq === currentLaunchSeq;
+        setState('launchTransition', true);
+        if (!animateEmbedded) {
+          welcomeTopChromeMotion.opacity.set(0);
+          welcomeBottomChromeMotion.opacity.set(0);
+          composerScrimMotion.opacity.set(1);
+          previewStatusMotion.opacity.set(1);
+          previewStatusMotion.translateY.set(0);
+          if (beforeRootRect && beforeComposerRect) {
+            const instantPlan = planNewSessionComposerGlide({ root: beforeRootRect, before: beforeComposerRect, bottomInset: dockBottomInset });
+            if (instantPlan) composerGlideMotion.translateY.set(instantPlan.endY);
+          }
+          return;
+        }
+        previewStatusMotion.opacity.set(0);
+        previewStatusMotion.translateY.set(6);
+        const runComposerGlide = (afterRect?: DesktopTransitionRect | null): Promise<unknown> => {
+          if (!launchStillActive()) return Promise.resolve();
+          const plan = planNewSessionComposerGlide({ root: beforeRootRect, before: beforeComposerRect, after: afterRect, bottomInset: dockBottomInset });
+          if (!plan) return Promise.resolve();
+          composerGlideMotion.translateY.set(plan.startY);
+          return composerGlideMotion.play(
+            { keyframes: [{ translateY: plan.startY }, { translateY: plan.endY }] },
+            { duration: DESKTOP_NEW_SESSION_GLIDE_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          ).catch(() => {});
+        };
+        const startDockMotions = (): Promise<unknown> => {
+          if (!launchStillActive()) return Promise.resolve();
+          const chromeTopDone = welcomeTopChromeMotion.play(
+            { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: -14 }] },
+            { duration: DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          ).catch(() => {});
+          const chromeBottomDone = welcomeBottomChromeMotion.play(
+            { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: 10 }] },
+            { duration: DESKTOP_NEW_SESSION_STARTERS_EXIT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+          ).catch(() => {});
+          const scrimDone = composerScrimMotion.play(
+            { keyframes: [{ opacity: 0 }, { opacity: 1 }] },
+            { duration: DESKTOP_NEW_SESSION_SCRIM_ENTER_DURATION_MS, easing: 'easeOut' },
+          ).catch(() => {});
+          const composerGlideDone: Promise<unknown> = beforeRootRect && beforeComposerRect
+            ? needsPostClearMeasure && typeof requestAnimationFrame === 'function'
+              ? new Promise<void>(resolve => {
+                  glideMeasureFrame = requestAnimationFrame(() => {
+                    glideMeasureFrame = undefined;
+                    if (!launchStillActive()) { resolve(); return; }
+                    void (composerCardRef?.measure().catch(() => null) ?? Promise.resolve(null))
+                      .then(afterM => runComposerGlide(measurementToTransitionRect(afterM)))
+                      .then(() => resolve(), () => resolve());
+                  });
+                })
+              : runComposerGlide(beforeComposerRect)
+            : Promise.resolve();
+          return Promise.all([chromeTopDone, chromeBottomDone, scrimDone, composerGlideDone]);
+        };
+        const flightPending = previewFlight.pending?.() ?? null;
+        const flightMoving = previewFlight.moving?.() ?? false;
+        const dockDone: Promise<unknown> = options.useBubbleFlight && flightPending && !flightMoving
+          ? new Promise<void>(resolve => {
+              let fired = false;
+              const trigger = () => {
+                if (fired) return;
+                fired = true;
+                onFlightTakeoff = null;
+                flightSyncTimer.clear();
+                void startDockMotions().then(() => resolve(), () => resolve());
+              };
+              onFlightTakeoff = trigger;
+              flightSyncTimer.schedule(trigger, DESKTOP_NEW_SESSION_FLIGHT_SYNC_FALLBACK_MS);
+            })
+          : startDockMotions();
+        const shellGlideDone: Promise<unknown> = options.useShellGlide && pressedMeasurement && typeof requestAnimationFrame === 'function'
+          ? new Promise<void>(resolve => {
+              shellPreviewMotion.opacity.set(0);
+              shellMeasureFrame = requestAnimationFrame(() => {
+                shellMeasureFrame = undefined;
+                if (!launchStillActive()) { resolve(); return; }
+                void Promise.all([pressedMeasurement, shellPreviewRowRef?.measure().catch(() => null) ?? Promise.resolve(null)])
+                  .then(([srcM, dstM]) => {
+                    if (!launchStillActive()) return;
+                    const dy = planShellPreviewGlide({ source: measurementToTransitionRect(srcM), target: measurementToTransitionRect(dstM) });
+                    if (dy <= 0) { shellPreviewMotion.opacity.set(1); shellPreviewMotion.translateY.set(0); return; }
+                    shellPreviewMotion.translateY.set(dy);
+                    shellPreviewMotion.opacity.set(1);
+                    return shellPreviewMotion.play(
+                      { keyframes: [{ opacity: 0.9, translateY: dy }, { opacity: 1, translateY: 0 }] },
+                      { duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+                    ).catch(() => {});
+                  })
+                  .then(() => resolve(), () => resolve());
+              });
+            })
+          : Promise.resolve();
+        const statusRevealDone: Promise<void> = options.hasPreview
+          ? new Promise<void>(resolve => {
+              statusRevealTimer.schedule(() => {
+                if (!launchStillActive()) { resolve(); return; }
+                void previewStatusMotion.play(
+                  { keyframes: [{ opacity: 0, translateY: 6 }, { opacity: 1, translateY: 0 }] },
+                  { duration: DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS, easing: DESKTOP_NEW_SESSION_TRANSITION_EASING },
+                ).then(() => resolve(), () => resolve());
+              }, DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS);
+            })
+          : Promise.resolve();
+        const flightDone = previewFlight.whenSettled() ?? Promise.resolve();
+        const allSettled = Promise.all([dockDone, shellGlideDone, statusRevealDone, flightDone]).then(() => undefined);
+        launchTransitionPromise = new Promise<void>(resolve => {
+          let done = false;
+          const finish = () => { if (done) return; done = true; transitionDeadlineTimer.clear(); resolve(); };
+          transitionDeadlineTimer.schedule(finish, DESKTOP_NEW_SESSION_TRANSITION_TIMEOUT_MS);
+          void allSettled.then(finish, finish);
+        });
+      };
       const receipt = await owner.submit({ inputMode: state.mode(), ...(presetText !== undefined ? { presetText } : {}), onPreview: input => {
         if (!current()) return;
         if (isShell) {
           const msg = messageFrom({ id: input.id, type: 'shell', command: input.text, status: 'running', time: { created: Date.now() } });
           const row = msg && nativeBodyRows([msg])[0];
-          if (row) setState('preview', row);
+          if (row) batch(() => { setState('preview', row); startEmbeddedLaunch({ hasPreview: true, useBubbleFlight: false, useShellGlide: true }); });
           return;
         }
         const sel = owner.selection(), media = input.files.length > 0;
         const msg = messageFrom({ id: input.id, role: 'user', parts: [...(input.text.trim() ? [{ type: 'text', text: input.text }] : []), ...input.files.map(file => ({ ...file, type: 'file', filename: file.name }))], model: sel.model, agent: sel.agent, time: { created: Date.now() } });
         const row = msg && nativeBodyRows([msg])[0];
-        if (row) batch(() => { if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: media || starter ? 0 : 10, requireUpward: false, media }); setState('preview', row); });
+        if (row) batch(() => {
+          if (pressedMeasurement) previewFlight.begin(input.id, pressedMeasurement, { sourceInset: media || starter ? 0 : 10, requireUpward: false, media, ...(embedded ? { followToEnd: false, duration: DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS } : {}) });
+          setState('preview', row);
+          startEmbeddedLaunch({ hasPreview: true, useBubbleFlight: Boolean(animateEmbedded && pressedMeasurement), useShellGlide: false });
+        });
       } }, operation);
       if (!receipt || !(await keepForeground(receipt))) return;
+      if (embedded && !launchStarted) startEmbeddedLaunch({ hasPreview: false, useBubbleFlight: false, useShellGlide: false });
+      if (embedded) await launchTransitionPromise;
       const flight = previewFlight.whenSettled(); if (flight) await flight;
       if (!(await keepForeground(receipt))) return;
       const pending = owner.durable.pendingSend(), useStarter = !pending?.files.length && !!starter, source = pending?.files.length ? attachmentStrip : starter ?? editor;
       const viewport = source === pressedSource ? pressedViewport : windowSize(), previewMessage = state.preview()?.head;
       const measurement = previewMessage ? null : await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
       if (!(await keepForeground(receipt))) return;
-      const mobile = platform.os === 'ios' || platform.os === 'android', focus = editorFocused && (!mobile || keyboardFrame().height > 0);
-      const keyboardHandoff = mobile && focus ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
+      const mobile = platform.os === 'ios' || platform.os === 'android', hasSoftKeyboard = keyboardFrame().height > 0, focus = editorFocused && (!mobile || hasSoftKeyboard || embedded);
+      const keyboardHandoff = mobile && editorFocused && hasSoftKeyboard ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
       const cancelKeyboardHandoff = () => { if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {}); };
       if (!current()) { cancelKeyboardHandoff(); await keepForeground(receipt); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0, viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, preview: previewMessage };
@@ -238,7 +483,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       try { handoff = ownership.transfer(receipt); props.onOpenChat(receipt.target, handoff, presentation); }
       catch (failure) { if (handoff) ownership.reclaim(handoff); if (keyboardHandoff != null && current()) keyboard.focus(); cancelKeyboardHandoff(); throw failure; }
     })));
-    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); setState({ preview: null, ...(!current() && owner.phase() !== 'draft' ? { resume: true } : {}) }); });
+    if (!ownership.transferred()) batch(() => { previewFlight.cancel(); resetLaunchTransition(); setState({ preview: null, ...(!current() && owner.phase() !== 'draft' ? { resume: true } : {}) }); });
   }
   // Backgrounding retires the page operation mid-submit; the durable receipt continues once it returns.
   effect(() => { if (current() && state.resume()) untracked(() => { setState('resume', false); void submit(); }); });
@@ -258,9 +503,59 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const loadCommands = async () => { if (!current() || !owner.directory) return; const cap = owner.captureOperation(), result = rowsFrom(await cap.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`)); if (current() && cap.current()) setState('commands', result); };
   const welcomeTitle = () => owner.project.name ? t('chat.emptyState.draftTitleWithProject', { project: owner.project.name }) : t('chat.emptyState.draftTitle');
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
-  const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: windowSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
+  const outsideTap = createComposerOutsideTap(
+    () => current() && (editorFocused || (wideLayout() && keyboardFrame().height > 0)),
+    () => { if (editorFocused) editor?.blur(); Keyboard.dismiss(); },
+  );
+  const outsideTouch = !platform.desktop ? outsideTap : undefined;
+  const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: Math.max(240, paneSize().width - 2 * (embedded ? nativeDensity().chat.composerOuter.paddingHorizontal + columnInset() : 12)) }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
+  const liquidGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+  const composerScrimBackground = () => {
+    const rgb = String(token('background')).slice(0, 7);
+    if (liquidGlass) return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}52 65%, ${rgb}e6 100%)`;
+    return `linear-gradient(to bottom, ${rgb}00 0%, ${rgb}99 20%, ${rgb}e6 55%, ${rgb}e6 100%)`;
+  };
+  const onStarterSubmit = (item: StarterItem, source?: ViewRef | null) => {
+    if (!selectionEnabled() || state.pending() || state.recording() || state.attaching()) return;
+    const draft = owner.durable.draft(); setState('mode', 'normal');
+    if (item.ref.type === 'skill') owner.insertReference({ kind: 'skill', value: item.ref.name, label: item.ref.name, scope: owner.durable.scope }, 0, 0);
+    else owner.setDraftText(`${item.submitText}${draft.trim() ? `\n${draft}` : ''}`);
+    void submit(undefined, source);
+  };
+  const renderTargetChips = () => <View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
+    <Button testID="new-session-project" class={pickerChip()} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>
+      <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
+      <Text class="text-foreground" style={pickerLabelStyle}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text>
+    </Button>
+    <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
+    <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}><Button testID="new-session-branch" class={pickerChip()} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => openPanel('branch')}><Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text></Button></If>
+  </View>;
+  const renderComposer = () => <>
+    <NativeInlineVoiceComposer voice={voice.inlineVoice}>
+    <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" surfaceRef={node => setState('anchor', node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !state.panel()} decorate={current()}
+      value={state.preview() || state.launchTransition() ? '' : owner.durable.draft()} decorationText={state.preview() || state.launchTransition() ? '' : owner.durable.draft()} references={state.preview() || state.launchTransition() ? [] : owner.durable.references()}
+      showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
+      label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview() || state.launchTransition()}
+      onChange={event => { if (state.preview() || state.launchTransition()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
+      onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} dictation={voice.dictation} voiceTouch={voice.touch}
+      shellMode={state.mode() === 'shell'}
+      shellExitTestID="new-session-normal-mode"
+      onExitShellMode={() => setState('mode', 'normal')}
+      accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
+      <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
+      <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
+    </NativeSessionComposer>
+    </NativeInlineVoiceComposer>
+    <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
+    <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker localSessions={remote ? undefined : () => localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects))} scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
+  </>;
+  const renderSendPreview = (row: () => ReturnType<typeof nativeBodyRows>[number], animatedStatus: boolean) => <View testID="new-session-send-preview" style={{ ...(animatedStatus ? { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 5, pointerEvents: 'none', overflow: 'hidden' } : {}), paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal + columnInset(), paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
+    {/* Same row geometry as Chat: bubble, its provisional footer once landed (server actions disabled, copy enabled), then the 28pt user-row gap before the reply. */}
+    <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View ref={node => { shellPreviewRowRef = node; }} style={{ flexShrink: 0, ...(animatedStatus && state.mode() === 'shell' ? shellPreviewMotion.style : {}) }}><NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} /><NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} /></View>} />
+    <View style={{ marginTop: 28, ...(animatedStatus ? previewStatusMotion.style : {}) }}><NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(p => p.id === row().head.providerID), row().head.modelID)} /><NativeSessionReplyStatus presentation={previewStatus} current={current} /></View>
+  </View>;
 
-  return <View class="flex-1" style={{ position: 'relative' }}>
+  return <View ref={node => { rootView = node; if (embedded) previewFlight.transcriptRef(node); }} class="flex-1" style={{ position: 'relative' }}>
     <DesktopChromeSlot
       slot="window.backdrop"
       active={current}
@@ -275,55 +570,42 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
     />
     <NativeToast testID="new-session-action-notice" message={state.notice()} active={current()} />
-    <If when={ownership.transferred() && !state.preview()} else={<>
-      <View class="flex-1" ref={previewFlight.transcriptRef}>
-        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
+    <If when={ownership.transferred() && !state.preview()} else={embedded ? <>
+      <If when={state.launchTransition()}><View testID="new-session-composer-scrim" accessible={false} accessibilityElementsHidden style={{ position: 'absolute', left: 0, right: 0, bottom: keyboardFrame().height, height: 140, pointerEvents: 'none', zIndex: 0, backgroundImage: platform.os === 'android' ? undefined : composerScrimBackground(), ...composerScrimMotion.style }} /></If>
+      <View testID="new-session-wide-welcome" class="flex-1 justify-center" onTouchStartCapture={outsideTouch?.onTouchStartCapture} onTouchMoveCapture={outsideTouch?.onTouchMoveCapture} onTouchEndCapture={outsideTouch?.onTouchEndCapture} onTouchCancelCapture={outsideTouch?.onTouchCancelCapture} style={{ position: 'relative', zIndex: 1, paddingHorizontal: nativeDensity().chat.composerOuter.paddingHorizontal + columnInset(), paddingTop: headerInset(), paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 48 }}>
+        <View accessibilityElementsHidden={state.launchTransition()} style={{ ...(state.launchTransition() ? welcomeTopChromeMotion.style : {}), pointerEvents: state.launchTransition() ? 'none' : 'auto' }}>
+          <View class="items-center" style={{ marginBottom: 20 }}>
+            <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
+              <WelcomeHeroArtwork active={() => current() && !state.launchTransition() && keyboardFrame().height === 0} lazy />
+            </View>
+            <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
+          </View>
+          {renderTargetChips()}
+        </View>
+        <View ref={node => { composerCardRef = node; }} testID="new-session-wide-composer" onTouchStartCapture={outsideTouch?.onTouchCancelCapture} style={{ position: 'relative', width: '100%', ...(state.launchTransition() ? composerGlideMotion.style : {}) }}>
+          {renderComposer()}
+        </View>
+        <View accessibilityElementsHidden={state.launchTransition()} style={{ ...(state.launchTransition() ? welcomeBottomChromeMotion.style : {}), pointerEvents: state.launchTransition() ? 'none' : 'auto' }}>
+          <If when={!remote}><NativeNewSessionStarters belowComposer owner={owner} active={() => selectionEnabled() && !state.panel() && !state.launchTransition()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={onStarterSubmit} /></If>
+        </View>
+      </View>
+      <If when={state.preview()}>{row => renderSendPreview(row, true)}</If>
+    </> : <>
+      <View class="flex-1" ref={previewFlight.transcriptRef} onTouchStartCapture={outsideTouch?.onTouchStartCapture} onTouchMoveCapture={outsideTouch?.onTouchMoveCapture} onTouchEndCapture={outsideTouch?.onTouchEndCapture} onTouchCancelCapture={outsideTouch?.onTouchCancelCapture}>
+        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" keyboardDismissMode="interactive" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
             <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
               <WelcomeHeroArtwork active={() => current() && keyboardFrame().height === 0} lazy />
             </View>
             <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
-            <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={(item, source) => {
-              if (!selectionEnabled() || state.pending() || state.recording() || state.attaching()) return;
-              const draft = owner.durable.draft(); setState('mode', 'normal');
-              if (item.ref.type === 'skill') owner.insertReference({ kind: 'skill', value: item.ref.name, label: item.ref.name, scope: owner.durable.scope }, 0, 0);
-              else owner.setDraftText(`${item.submitText}${draft.trim() ? `\n${draft}` : ''}`);
-              void submit(undefined, source);
-            }} /></If>
+            <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={onStarterSubmit} /></If>
           </View>
-        </Scroll>}>{row => <View testID="new-session-send-preview" style={{ paddingHorizontal: nativeDensity().chat.transcript.paddingHorizontal, paddingTop: (props.transparentHeader ? previewMode.headerPaddingTop() : headerInset()) + nativeDensity().chat.transcript.paddingTop + 8 }}>
-          {/* Same row geometry as Chat: bubble, its provisional footer once landed (server actions disabled, copy enabled), then the 28pt user-row gap before the reply. */}
-          <NativeSendFlightRow flight={previewFlight} id={row().head.id} hasAttachments={row().head.files.length > 0} render={() => <View style={{ flexShrink: 0 }}><NativeTranscriptBody row={row()} stagedAttachmentPreview sendFlight={previewFlight} target={previewTarget} current={current} renderCard={() => null} /><NativeProvisionalUserActions message={() => row().head} concealed={previewFlight.hidden(row().head.id)} /></View>} />
-          <View style={{ marginTop: 28 }}><NativeTurnHeader message={row().head} modelName={getProviderModelDisplayName(catalog.providers().find(p => p.id === row().head.providerID), row().head.modelID)} /><NativeSessionReplyStatus presentation={previewStatus} current={current} /></View>
-        </View>}</If>
+        </Scroll>}>{row => renderSendPreview(row, false)}</If>
       </View>
       <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
         {/* Chat has no target bar; it leaves on send so the flying bubble is never covered and the handoff keeps the composer still. */}
-        <If when={!state.preview() && !owner.submitting()}><View class="mb-1.5 px-0.5 flex-row items-center gap-1.5">
-          <Button testID="new-session-project" class={pickerChip()} style={{ maxWidth: '46%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={`${owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}${owner.directory ? ` ${owner.directory}` : ''}`} onPress={() => openPanel('project')}>
-            <If when={!!remote} else={<NativeProjectIcon project={owner.project} active={current()} size={14} fallback={<Icon name="folder" size={14} />} />}><Icon name="computer" size={14} /></If>
-            <Text class="text-foreground" style={pickerLabelStyle}>{owner.project.name || t('sessions.scheduledTasks.dialog.error.chooseProjectFirst')}</Text>
-          </Button>
-          <If when={!!remote}><Text testID="new-session-remote-host" class="min-w-0 shrink text-muted-foreground" style={pickerLabelStyle}>{owner.remoteProject?.hostLabel}</Text></If>
-          <If when={!!branchRoot && (!!branches.branch() || branches.chipError())}><Button testID="new-session-branch" class={pickerChip()} style={{ maxWidth: '50%' }} hitSlop={{ top: 8, bottom: 4 }} disabled={!selectionEnabled()} accessibilityLabel={branches.branch() || t('chat.chatInput.branch')} onPress={() => openPanel('branch')}><Icon name="git-branch" size={14} /><Text class="text-foreground" style={pickerLabelStyle}>{branches.branch() || t('chat.chatInput.branch')}</Text></Button></If>
-        </View></If>
-        <NativeInlineVoiceComposer voice={voice.inlineVoice}>
-        <NativeSessionComposer inputID="new-session-composer" attachID="new-session-attach" surfaceRef={node => setState('anchor', node)} editorRef={node => { editor = node; }} onFocus={() => { editorFocused = true; }} onBlur={() => { editorFocused = false; }} keyboard={keyboard} active={current() && !state.panel()} decorate={current()}
-          value={state.preview() ? '' : owner.durable.draft()} decorationText={state.preview() ? '' : owner.durable.draft()} references={state.preview() ? [] : owner.durable.references()}
-          showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
-          label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview()}
-          onChange={event => { if (state.preview()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
-          onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} dictation={voice.dictation} voiceTouch={voice.touch}
-          shellMode={state.mode() === 'shell'}
-          shellExitTestID="new-session-normal-mode"
-          onExitShellMode={() => setState('mode', 'normal')}
-          accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
-          <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
-          <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} dictationID="send-dictation" optimistic={!!state.preview()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
-        </NativeSessionComposer>
-        </NativeInlineVoiceComposer>
-        <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>
-        <If when={!!keyboard.trigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-reference-panel" {...overlayProps()}><NativeReferencePicker localSessions={remote ? undefined : () => localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects))} scope={owner.durable.scope} keyboard={keyboard} open query={keyboard.trigger()?.query} request={request} onClose={keyboard.dismiss} /></Overlay></If>
+        <If when={!state.preview() && !owner.submitting()}>{renderTargetChips()}</If>
+        {renderComposer()}
       </View>
     </>}><View testID="new-session-transferred" class="p-5 gap-3"><Text class="text-sm text-muted-foreground">{newSessionText('handedOff')}</Text></View></If>
     {voice.overlay}
@@ -360,11 +642,17 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
     try { await props.owner.select({ ...(agent ? { agent } : {}), ...(model ? { model } : {}) }); } catch { /* A concurrent explicit pick wins; the next load retries. */ }
   }
   async function load(force = false) {
-    const jobs = [...(force || !catalog.agentsReady() ? [catalog.load('agent')] : []), ...(force || !catalog.providersReady() ? [catalog.load('model')] : [])];
+    const jobs = [
+      ...(force || !catalog.agentsReady() ? [catalog.load('agent')] : []),
+      ...(force || !catalog.providersReady() ? [catalog.load('model')] : !catalog.preferencesReady() ? [catalog.load('preferences')] : []),
+      ...(props.owner.ready ? [props.owner.ready] : []),
+    ];
     if (jobs.length) await Promise.allSettled(jobs);
     if (!current()) return;
     const s = props.owner.selection();
-    if (!s.agent || !s.model) { if (force || (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel)) await catalog.loadOpencode(); if (current()) await applyDefaults(); }
+    const stored = s.agent ? findDraftAgent(catalog.agents(), s.agent) : undefined;
+    const needsCanonicalAgent = !!stored && text(stored.name) !== s.agent;
+    if (!s.agent || !s.model || needsCanonicalAgent) { if (force || (!catalog.opencode().defaultAgent && !catalog.opencode().defaultModel)) await catalog.loadOpencode(); if (current()) await applyDefaults(); }
   }
   async function cycle() {
     if (!current() || state.pending()) return;
@@ -382,7 +670,14 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   }
   effect(() => {
     if (!current()) { wasActive = false; setState('labelVisible', false); labelTimer.clear(); }
-    else if (!wasActive) { wasActive = true; untracked(() => { catalog.syncFromCache?.(); const s = props.owner.selection(); if (!catalog.agentsReady() || !catalog.providersReady() || !s.agent || !s.model) void load(false); }); }
+    else if (!wasActive) { wasActive = true; untracked(() => { catalog.syncFromCache?.(); const s = props.owner.selection(); if (!catalog.agentsReady() || !catalog.providersReady() || !catalog.preferencesReady() || !s.agent || !s.model) void load(false); }); }
+  });
+  effect(() => {
+    catalogHydrationRevision();
+    if (!current()) return;
+    if (!catalog.agentsReady() && !catalog.providersReady()) return;
+    const s = props.owner.selection();
+    if (!s.agent || !s.model) untracked(() => { void Promise.resolve(props.owner.ready).catch(() => {}).then(() => { if (current()) return applyDefaults(); }); });
   });
   const agent = () => props.owner.selection().agent ?? '', agentLabel = () => agent() ? getAgentDisplayName(primaryAgents(), agent()) : t('chat.modelControls.selectAgent');
   const model = computed(() => { const s = props.owner.selection().model; return { providerID: s?.providerID ?? '', modelID: s?.id ?? '', variant: s?.variant }; });
@@ -390,7 +685,7 @@ function NativeNewSessionSelection(props: { owner: Ownership['owner']; catalog: 
   return <NativeComposerSelectionControls agentID="new-session-agent" modelID="new-session-model" agent={agent()} agentLabel={agentLabel()} agentAccessibilityLabel={agentLabel()} agentLabelVisible={state.labelVisible()} agentDisabled={!current() || state.pending()} model={model()} modelLabel={modelLabel()} modelLoading={false} modelUnavailable={false} modelDisabled={!current()} active={current()} onCycle={() => { void cycle(); }} onOpen={value => { if (current()) props.onOpen(value); }} />;
 }
 
-function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
+function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: () => boolean; visible: () => boolean; belowComposer?: boolean; onSubmit: (item: StarterItem, source?: ViewRef | null) => void; onGestureActiveChange?: (active: boolean) => void }) {
   const [state, setState] = createStore({
     global: [] as DraftStarterRef[], project: [] as DraftStarterRef[], commands: [] as Row[], skills: [] as Row[],
     globalReady: false, projectReady: false, loading: false, catalogBusy: false, saving: false, notice: null as ToastMessage | null, expanded: false, overflow: false,
@@ -488,7 +783,7 @@ function NativeNewSessionStarters(props: { owner: Ownership['owner']; active: ()
   effect(() => { const active = props.active(), enabled = chipsActive(); untracked(() => { if (!active) wasActive = false; else if (!wasActive) { wasActive = true; void load(); } if (!enabled) abortDrag(); }); });
   cleanup(() => { abortDrag(); refs.clear(); });
   return <>
-    <If when={props.visible()}><View class="mt-8 w-full gap-2" style={{ maxWidth: 448 }}><View class="flex-row items-start gap-0.5">
+    <If when={props.visible()}><View class={props.belowComposer ? 'mt-2.5 w-full gap-2' : 'mt-8 w-full gap-2'} style={props.belowComposer ? undefined : { maxWidth: 448 }}><View class="flex-row items-start gap-0.5">
       <View class="flex-1" style={{ maxHeight: state.expanded() ? undefined : 28, overflow: state.expanded() || !!state.drag() ? 'visible' : 'hidden' }}><View class="flex-row flex-wrap items-center justify-center gap-0.5" onLayout={e => layoutChips(e.bounds.size)}><Each of={items()}>{item => <View ref={ref => refs.set(item().id, ref)} onLayout={e => layoutChip(item().id, e.bounds)} accessibilityElementsHidden={!chipVisible(item().id)} style={{ zIndex: state.drag()?.id === item().id ? 10 : 0, opacity: !chipVisible(item().id) ? 0 : state.drag()?.id === item().id ? 0.6 : 1, pointerEvents: !chipVisible(item().id) ? 'none' : 'auto', transform: [{ translateX: translation(item().id).x }, { translateY: translation(item().id).y }], transitionProperty: 'transform', transitionDuration: state.drag()?.id === item().id ? 0 : 200, transitionTimingFunction: 'ease' }} onTouchStartCapture={e => { if (e.touches.length > 1) { touchActive = true; pressedID = undefined; abortDrag(); } else startDrag(item(), e.pageX, e.pageY); }} onTouchMoveCapture={e => moveDrag(e.pageX, e.pageY, e.touches.length)} onTouchEndCapture={finishDrag} onTouchCancel={() => { touchActive = false; abortDrag(); }} onMoveShouldSetResponderCapture={() => !!state.drag()} onResponderGrant={() => true} onResponderMove={e => moveDrag(e.pageX, e.pageY, e.touches.length)} onResponderRelease={finishDrag} onResponderTerminate={() => { touchActive = false; abortDrag(); }} onResponderTerminationRequest={() => !state.drag()} onBlur={abortDrag}>
         <Button testID={`new-session-preset-${item().submitText.startsWith('/') ? item().submitText.slice(1) : `skill-${item().ref.name}`}`} class={`h-[28px] px-2 flex-row items-center gap-1 rounded-md disabled:opacity-40 ${mobilePressClass('control')}`} disabled={!chipsActive() || !chipVisible(item().id) || state.saving()} onPressDown={() => { if (!touchActive && chipsActive() && chipVisible(item().id) && !state.saving()) { pressedID = item().id; suppressed = false; } }} onPress={() => pressStarter(item())}><View style={{ opacity: 0.6 }}><Icon name={item().icon} size={12} color={token('muted-foreground')} /></View><Text class="text-xs text-muted-foreground">{item().label}</Text></Button>
       </View>}</Each></View></View>

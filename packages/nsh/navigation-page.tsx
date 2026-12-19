@@ -13,6 +13,12 @@ import { HEADER_FADE_LENGTH } from './outer-header-core';
 import { DESKTOP_BUTTON_ACTIVE_STYLE, desktopGlassDividerColor, desktopGlassHoverFill, desktopPalette } from './desktop-theme';
 
 type DesktopNavPageContextValue = {
+  /** Render an inline embedded header bar on any OS (e.g. iPad/tablet split-view Settings) instead of a system NavPage. */
+  embedded?: boolean;
+  /** Extra top inset above the embedded header bar (e.g. iPad status bar safeArea().top). */
+  topInset?: number;
+  /** Optional hairline divider color override for embedded headers on non-desktop hosts. */
+  dividerColor?: string;
   suppressBack?: boolean;
   /** Hide NavPage's own desktop header bar completely when a host drawer owns the header. */
   suppressHeader?: boolean;
@@ -30,13 +36,16 @@ type DesktopNavPageContextValue = {
 
 const desktopNavPageContext = typeof context === 'function' ? context<DesktopNavPageContextValue | null>(null) : null;
 
-/** Desktop-only NavPage back-button coordination (suppress in master-detail or supply pop handler). */
+/** Desktop and embedded wide-pane NavPage header coordination (suppress in master-detail or supply pop handler). */
 export function DesktopNavPageProvider(props: DesktopNavPageContextValue & { children?: JSX.Element }): JSX.Element {
   if (!desktopNavPageContext) return (props.children ?? null) as JSX.Element;
   const Provider = desktopNavPageContext.Provider;
   return (
     <Provider
       value={{
+        get embedded() { return props.embedded; },
+        get topInset() { return props.topInset; },
+        get dividerColor() { return props.dividerColor; },
         get suppressBack() { return props.suppressBack; },
         get suppressHeader() { return props.suppressHeader; },
         get showTitle() { return props.showTitle; },
@@ -78,7 +87,14 @@ function AndroidDetailHeader(props: { title?: string; headerTitle?: NavPageProps
 /** UIKit owns the page and swipe. Its visible back button lives outside the moving page. */
 export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayContent?: boolean; fadeColor?: string }) {
   const [, baseProps] = split(props, ['fixedBack', 'overlayContent', 'fadeColor']);
-  if (hasAndroidOverlayHeader()) {
+  const navCtx = desktopNavPageContext?.() ?? null;
+  const isDesktopHost =
+    host.params.desktop === true ||
+    platform.os === 'macos' ||
+    platform.os === 'windows' ||
+    platform.os === 'linux';
+  const useEmbeddedChrome = isDesktopHost || navCtx?.embedded === true;
+  if (!useEmbeddedChrome && hasAndroidOverlayHeader()) {
     const inSheet = androidNavigationInSheet(), visible = () => props.headerVisible !== false, headerHeight = () => visible() ? androidNavigationHeaderHeight(safeArea().top, inSheet) : 0, overlayContent = () => visible() && props.overlayContent === true;
     const back = () => {
       if (props.fixedBack) { if (!props.fixedBack.disabled) { chatPressFeedback(); props.fixedBack.onPress(); } return; }
@@ -91,20 +107,14 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       <If when={visible()}><AndroidDetailHeader title={props.title} headerTitle={props.headerTitle} headerLeft={props.fixedBack ? undefined : props.headerLeft} headerRight={props.headerRight} headerBackVisible={props.headerBackVisible} fixedBack={props.fixedBack} inSheet={inSheet} fadeColor={props.fadeColor} onBack={back} /></If>
     </BaseNavPage>;
   }
-  const isDesktopHost =
-    host.params.desktop === true ||
-    platform.os === 'macos' ||
-    platform.os === 'windows' ||
-    platform.os === 'linux';
-  if (isDesktopHost) {
+  if (useEmbeddedChrome) {
     const isRealDesktop = host.params.desktop === true || platform.desktop === true;
-    const navCtx = desktopNavPageContext?.() ?? null;
     const resolvedTitle = () => navCtx?.titleOverride?.() ?? props.title;
     const showDesktopBack = () =>
       !navCtx?.suppressBack &&
       props.headerBackVisible !== false &&
       !props.headerLeft &&
-      Boolean(props.onBackPress);
+      Boolean(props.onBackPress || navCtx?.onPop);
     const showDesktopTitle = () =>
       Boolean(navCtx?.showTitle && resolvedTitle()) && !props.headerLeft && !showDesktopBack();
     const showDesktopBar = () =>
@@ -112,7 +122,9 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       props.headerVisible !== false &&
       !props.header &&
       Boolean(props.headerRight || props.headerLeft || showDesktopBack() || showDesktopTitle() || navCtx?.trailingAction);
-    const headerHeight = () => navCtx?.headerHeight ?? (isRealDesktop ? 44 : 36);
+    const headerHeight = () => navCtx?.headerHeight ?? (isRealDesktop || navCtx?.embedded ? 44 : 36);
+    const topInset = () => navCtx?.topInset ?? 0;
+    const dividerColor = () => navCtx?.dividerColor ?? (isRealDesktop ? desktopGlassDividerColor() : token('border'));
     const handleDesktopBack = () => {
       if (props.popOnBack === false) {
         props.onBackPress?.();
@@ -122,6 +134,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
       navCtx?.onPop?.();
     };
     const p = () => desktopPalette();
+    const body = <View class="flex-1 min-h-0">{props.children}</View>;
     return (
       <View
         testID={props.testID}
@@ -134,11 +147,12 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
             testID="desktop-nav-page-header"
             class="shrink-0 flex-row items-center justify-between"
             style={{
-              height: headerHeight(),
+              height: headerHeight() + topInset(),
+              paddingTop: topInset(),
               paddingLeft: 18,
               paddingRight: navCtx?.trailingAction ? 10 : 18,
               borderBottomWidth: showDesktopBack() || showDesktopTitle() || Boolean(props.headerLeft || props.headerRight) ? 0.5 : 0,
-              borderBottomColor: desktopGlassDividerColor(),
+              borderBottomColor: dividerColor(),
               gap: 12,
             }}
           >
@@ -149,7 +163,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
                   testID={navCtx?.backTestID ?? 'desktop-nav-back'}
                   accessibilityLabel={t('header.actions.backAria')}
                   style={{
-                    height: 28,
+                    height: isRealDesktop ? 28 : 30,
                     paddingHorizontal: 8,
                     borderRadius: 8,
                     flexDirection: 'row',
@@ -159,7 +173,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
                     transitionDuration: '150ms',
                     transitionTimingFunction: 'ease-out',
                   }}
-                  hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+                  hoverStyle={isRealDesktop ? { backgroundColor: desktopGlassHoverFill() } : undefined}
                   activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                   onPress={handleDesktopBack}
                 >
@@ -214,7 +228,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
                     style={{
                       width: 0.5,
                       height: 16,
-                      backgroundColor: desktopGlassDividerColor(),
+                      backgroundColor: dividerColor(),
                       marginHorizontal: 2,
                     }}
                   />
@@ -224,7 +238,7 @@ export function NavPage(props: NavPageProps & { fixedBack?: FixedBack; overlayCo
             </If>
           </View>
         </If>
-        <View class="flex-1 min-h-0">{props.children}</View>
+        {platform.os === 'android' ? <AndroidNavigationHeaderInsetProvider value={() => 0}>{body}</AndroidNavigationHeaderInsetProvider> : body}
       </View>
     );
   }

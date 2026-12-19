@@ -45,7 +45,7 @@ function SessionResourceSheetModal(props: SessionResourceSheetProps) {
   Keyboard.dismiss();
   const back = () => { if (!retired) void exit.back().catch(() => { if (dismissed && !finished) { dismissed = false; retryOnly.set(true); open.set(true); } }); };
   effect(() => { if (props.active === false) untracked(back); });
-  return <NativeSheet testID="session-resource-sheet" open={open()} detents={[0.98]} viewportDetents closeOnSwipe popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50"
+  return <NativeSheet testID="session-resource-sheet" open={open()} detents={[0.98]} viewportDetents wideSize="expanded" closeOnSwipe popupClass="bg-background rounded-t-3xl" backdropClass="bg-background/50"
     onOpenChange={e => { if (!e.open) back(); }} onClose={() => { dismissed = true; open.set(false); back(); finish(); }}>
     <If when={!retryOnly()}>{props.media
       ? <LinkedMediaPreview media={props.media} expectedHost={props.expectedHost} resumableHost={props.resumableHost} active={props.active} sheetClose={back} retirementOwner={exit.attach} />

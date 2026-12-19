@@ -540,6 +540,7 @@ fn extract_relay_request_headers(input: &Value) -> HashMap<String, String> {
             "x-yuri-content-length",
             "x-yuri-sha256",
             "x-yuri-filename",
+            "x-yuri-message-projection",
         ] {
             if let Some(value) = extra.get(key).and_then(Value::as_str)
                 && !value.is_empty()
@@ -552,6 +553,11 @@ fn extract_relay_request_headers(input: &Value) -> HashMap<String, String> {
     headers
 }
 
+fn is_relay_sse_path(path: &str) -> bool {
+    let pathname = path.split('?').next().unwrap_or(path);
+    pathname == "/api/event" || pathname == "/api/yuri/events"
+}
+
 pub(crate) async fn relay_host_request(
     connection: &SavedConnection,
     tunnel: RelayTunnel,
@@ -560,7 +566,7 @@ pub(crate) async fn relay_host_request(
     let invalid = || ("invalid_relay_request".to_owned(), 400);
     let path = input["path"].as_str().ok_or_else(invalid)?;
     let verb = input["verb"].as_str().ok_or_else(invalid)?;
-    if !path.starts_with("/api/") || path.starts_with("/api/event")
+    if !path.starts_with("/api/") || is_relay_sse_path(path)
         || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
     {
         return Err(invalid());
@@ -572,6 +578,40 @@ pub(crate) async fn relay_host_request(
         connection, Some(tunnel), path, verb, body, headers, timeout,
     ).await.map_err(|_| ("relay_unavailable".to_owned(), 503))?;
     Ok(json!({ "status": status, "contentType": content_type, "body": STANDARD.encode(bytes) }))
+}
+
+pub(crate) async fn relay_host_stream_open(
+    connection: &SavedConnection,
+    tunnel: RelayTunnel,
+    input: &Value,
+) -> Result<crate::local_server::RelayStreamOpenResult, (String, u16)> {
+    let invalid = || ("invalid_relay_request".to_owned(), 400);
+    let path = input["path"].as_str().ok_or_else(invalid)?;
+    let verb = input["verb"].as_str().unwrap_or("GET");
+    if !is_relay_sse_path(path)
+        || path.starts_with("//")
+        || !verb.eq_ignore_ascii_case("GET")
+    {
+        return Err(invalid());
+    }
+    let mut headers = HashMap::new();
+    headers.insert("accept".into(), "text/event-stream".into());
+    headers.insert("cache-control".into(), "no-cache".into());
+    if !connection.token.is_empty() {
+        headers.insert(
+            "authorization".into(),
+            format!("Bearer {}", connection.token),
+        );
+    }
+    let (head_rx, chunk_rx, done_rx, lease) = tunnel
+        .open_sse(path, headers)
+        .await
+        .map_err(|_| ("relay_unavailable".to_owned(), 503))?;
+    let status = tokio::time::timeout(Duration::from_secs(15), head_rx)
+        .await
+        .map_err(|_| ("relay_timeout".to_owned(), 504))?
+        .map_err(|_| ("relay_unavailable".to_owned(), 503))?;
+    Ok((status, chunk_rx, done_rx, lease))
 }
 
 /// Streaming prompt attachment upload cap for Direct / SSH / Local Hub connections (2 GiB).
@@ -1486,6 +1526,32 @@ pub fn register(
         let ssh = Arc::clone(&ssh_manager);
         let st = Arc::clone(&state);
         let rt_clone = rt.clone();
+        let st_stream = Arc::clone(&state);
+        local_server.set_relay_stream_handler(
+            rt.clone(),
+            Arc::new(move |id: String, input: Value| {
+                let st = Arc::clone(&st_stream);
+                Box::pin(async move {
+                    let (conn, tunnel) = {
+                        let mut guard = st.lock().unwrap_or_else(|e| e.into_inner());
+                        let conn = guard.store.get(&id).cloned()
+                            .ok_or_else(|| ("host_unavailable".to_owned(), 404))?;
+                        let relay = conn.relay.as_ref().filter(|r| {
+                            conn.ssh_host_id.is_none() && !r.server_id.is_empty()
+                                && input["serverId"] == r.server_id
+                                && input["authorizationId"] == json!(conn.authorization_id)
+                                && input["transportId"] == json!(conn.transport_id)
+                        }).ok_or_else(|| ("stale_host".to_owned(), 409))?;
+                        if conn.token.is_empty() {
+                            return Err(("remote_authorization_required".to_owned(), 401));
+                        }
+                        let tunnel = guard.tunnel_for(relay);
+                        (conn, tunnel)
+                    };
+                    relay_host_stream_open(&conn, tunnel, &input).await
+                })
+            }),
+        );
         local_server.set_host_rpc_handler(
             rt.clone(),
             Arc::new(move |id: String, input: Value| {

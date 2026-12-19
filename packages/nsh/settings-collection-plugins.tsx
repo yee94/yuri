@@ -5,7 +5,7 @@ import { t } from './i18n';
 import { nativeDensity } from './appearance';
 import { Icon } from './Icon';
 import { text, type Row } from './model';
-import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsPluginIcon, SettingsRow, settingsPageLifetime, settingsPalette, settingsType, type SettingsOperation } from './settings-controls';
+import { createStore, SettingsActionButton, SettingsFeedback, SettingsGroup, SettingsPluginIcon, SettingsRow, settingsPageLifetime, settingsPalette, settingsRowColumnsGeometry, settingsRowGeometry, settingsType, settingsWideSurface, type SettingsOperation } from './settings-controls';
 import { createCollectionPluginUpdates } from './settings-collection-plugins-core';
 import { pluginItemInfo, readNativePluginInventory, readNativePluginRegistries, type PluginRuntimeInfo } from './settings-plugin-runtime-core';
 import { notifyGuiPluginsChanged } from './gui-live-refresh';
@@ -80,14 +80,15 @@ export function SettingsCollectionPlugins(props: { rows: Row[]; ready: boolean; 
       actions={<If when={updatableCount() > 0 || s.updatingAll()}><SettingsActionButton testID="plugins-update-all" compact label={t('settings.plugins.sidebar.actions.updateAll')} spinning={s.updatingAll()} active={props.current()} disabled={state.busy() || !props.ready} onPress={runUpdateAll} /></If>}>
       <Each of={orderedRows()} key={i => text(i.id) || text(i.spec) || text(i.fileName) || text(i.filename)}>{(item, i) => {
         const meta = () => itemMeta(item());
-        const selected = () => isDesktop() && !!props.selectedEntity && props.selectedEntity === (text(item().id) || text(item().name));
-        return <SettingsRow separated={i() > 0} dividerInset={isDesktop() ? 0 : nativeDensity().settings.navigationDividerInset} layout="flush">
+        const wide = () => settingsWideSurface();
+        const selected = () => (isDesktop() || wide()) && !!props.selectedEntity && props.selectedEntity === (text(item().id) || text(item().name));
+        return <SettingsRow separated={i() > 0} dividerInset={isDesktop() || wide() ? 0 : nativeDensity().settings.navigationDividerInset} layout="flush">
           <Button class="w-full active:opacity-70" accessibilityLabel={meta().name}
-            style={selected() ? { backgroundColor: settingsPalette().rowHover } : undefined}
+            style={selected() ? { backgroundColor: wide() ? token('accent') : settingsPalette().rowHover } : undefined}
             hoverStyle={isDesktop() ? { backgroundColor: settingsPalette().rowHover } : undefined}
             onPress={() => props.onOpen(item())}>
-            <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
-              <SettingsPluginIcon icon={meta().icon} imageSource={meta().imageSource} size={isDesktop() ? 20 : 28} statusDotColor={meta().dotColor} />
+            <View class="flex-row items-center min-w-0" style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}>
+              <SettingsPluginIcon icon={meta().icon} imageSource={meta().imageSource} size={isDesktop() ? 20 : wide() ? 22 : 28} statusDotColor={meta().dotColor} />
               <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
                 <Text style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1 }}>{meta().name}</Text>
                 <If when={!!meta().subtitle}><Text style={{ ...settingsType('helper'), color: meta().subColor, numberOfLines: 1 }}>{meta().subtitle}</Text></If>

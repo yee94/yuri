@@ -1,6 +1,6 @@
 import { keymap, platform, signal, Storage, untracked, type KeyBindingOptions, type KeyEvent } from 'nsh';
 import type { GuiPluginCommandShortcut } from './gui-plugin-preview';
-import { captureHostRequest } from './state';
+import { resolveActiveHostRuntime, type ActiveHostRuntime, type CapturedHostOperation } from './state';
 
 export type DesktopShortcutModifier = 'mod' | 'shift' | 'alt' | 'option' | 'ctrl';
 export type DesktopShortcutCombo = string;
@@ -871,46 +871,93 @@ export function sanitizeDesktopShortcutOverrides(
   return cleaned;
 }
 
-/** Reactive map of user-customized shortcuts synced with `/api/config/settings` (`shortcutOverrides`). */
-export const desktopShortcutOverrides = signal<Record<string, DesktopShortcutCombo>>({});
+function createShortcutSettings() {
+  return {
+    overrides: signal<Record<string, DesktopShortcutCombo>>({}),
+    operation: signal<Pick<CapturedHostOperation, 'scope' | 'current' | 'request'> | null>(null),
+    saving: signal(false),
+    revision: 0,
+  };
+}
+
+const localShortcutSettings = createShortcutSettings();
+const remoteShortcutSettings = new WeakMap<ActiveHostRuntime, {
+  url?: string;
+  authorizationID?: string;
+  settings: ReturnType<typeof createShortcutSettings>;
+}>();
+
+function shortcutSettings(runtime: ActiveHostRuntime | null) {
+  if (!runtime || runtime.connectionId === 'local') return localShortcutSettings;
+  const connection = runtime.connection();
+  const previous = remoteShortcutSettings.get(runtime);
+  if (previous && previous.url === connection?.url && previous.authorizationID === connection?.authorizationID) return previous.settings;
+  const settings = createShortcutSettings();
+  remoteShortcutSettings.set(runtime, { url: connection?.url, authorizationID: connection?.authorizationID, settings });
+  return settings;
+}
+
+/** Reactive shortcut overrides for the rendering window's Host. */
+export function desktopShortcutOverrides(runtime = resolveActiveHostRuntime()) {
+  return shortcutSettings(runtime).overrides();
+}
+
+export function desktopShortcutSettingsWritable(runtime: ActiveHostRuntime | null) {
+  const settings = shortcutSettings(runtime);
+  return !settings.saving() && settings.operation()?.current() === true;
+}
 
 export async function hydrateDesktopShortcutOverridesLocal(): Promise<void> {
   try {
     const raw = await Storage.getItem(SHORTCUT_OVERRIDES_STORAGE_KEY);
     if (!raw) return;
     const parsed = sanitizeDesktopShortcutOverrides(JSON.parse(raw));
-    desktopShortcutOverrides.set(parsed);
+    if (!localShortcutSettings.operation()) localShortcutSettings.overrides.set(parsed);
   } catch {
     // Ignore malformed local shortcut override cache.
   }
 }
 
-export async function syncDesktopShortcutOverridesFromHost(): Promise<void> {
+export async function syncDesktopShortcutOverridesFromHost(runtime: ActiveHostRuntime | null, operation: Pick<CapturedHostOperation, 'scope' | 'current' | 'request'>): Promise<void> {
+  if (!runtime || !operation.current()) return;
+  const settings = shortcutSettings(runtime);
+  const revision = settings.revision;
   try {
-    const req = captureHostRequest();
-    const res = await req('/api/config/settings');
-    if (!res || typeof res !== 'object') return;
-    const raw = (res as Record<string, unknown>).shortcutOverrides;
-    if (raw === undefined) return;
-    const cleaned = sanitizeDesktopShortcutOverrides(raw);
-    desktopShortcutOverrides.set(cleaned);
-    void Storage.setItem(SHORTCUT_OVERRIDES_STORAGE_KEY, JSON.stringify(cleaned)).catch(() => {});
+    const res = await operation.request('/api/config/settings');
+    if (!operation.current() || !res || typeof res !== 'object' || Array.isArray(res)) return;
+    if (revision === settings.revision && !settings.saving()) {
+      const cleaned = sanitizeDesktopShortcutOverrides((res as Record<string, unknown>).shortcutOverrides);
+      settings.overrides.set(cleaned);
+      if (settings === localShortcutSettings) void Storage.setItem(SHORTCUT_OVERRIDES_STORAGE_KEY, JSON.stringify(cleaned)).catch(() => {});
+    }
+    settings.operation.set(operation);
   } catch {
     // Non-blocking sync; local defaults/cache remain active.
   }
 }
 
-export function persistDesktopShortcutOverrides(
+async function persistDesktopShortcutOverrides(
   next: Record<string, DesktopShortcutCombo>,
-): void {
+  runtime: ActiveHostRuntime | null,
+): Promise<boolean> {
+  const settings = shortcutSettings(runtime);
+  const operation = runtime?.captureHostOperation();
+  if (!operation?.current() || !desktopShortcutSettingsWritable(runtime)) return false;
   const cleaned = sanitizeDesktopShortcutOverrides(next);
-  desktopShortcutOverrides.set(cleaned);
-  void Storage.setItem(SHORTCUT_OVERRIDES_STORAGE_KEY, JSON.stringify(cleaned)).catch(() => {});
+  const previous = settings.overrides();
+  settings.revision++;
+  settings.saving.set(true);
+  settings.overrides.set(cleaned);
   try {
-    const req = captureHostRequest();
-    void req('/api/config/settings', 'PUT', { shortcutOverrides: cleaned }).catch(() => {});
+    await operation.request('/api/config/settings', 'PUT', { shortcutOverrides: cleaned });
+    if (settings === localShortcutSettings) void Storage.setItem(SHORTCUT_OVERRIDES_STORAGE_KEY, JSON.stringify(cleaned)).catch(() => {});
+    return true;
   } catch {
-    // Offline or disconnected host; local cache already updated.
+    settings.overrides.set(previous);
+    return false;
+  } finally {
+    settings.revision++;
+    settings.saving.set(false);
   }
 }
 
@@ -940,11 +987,12 @@ export function applyDesktopShortcutBinding(
   combo: DesktopShortcutCombo,
   index = 0,
   extraActions: readonly DesktopShortcutAction[] = [],
-): void {
-  const prev = untracked(desktopShortcutOverrides);
+  runtime = resolveActiveHostRuntime(),
+): Promise<boolean> {
+  const prev = untracked(() => desktopShortcutOverrides(runtime));
   const normalized = normalizeDesktopCombo(combo);
   const remove = isDesktopUnassignedShortcut(normalized);
-  if (!remove && isDesktopReservedShortcutCombo(normalized)) return;
+  if (!remove && isDesktopReservedShortcutCombo(normalized)) return Promise.resolve(false);
   const conflicts = remove
     ? []
     : findDesktopShortcutConflicts(action, normalized, prev, isDesktopMac(), extraActions);
@@ -973,18 +1021,18 @@ export function applyDesktopShortcutBinding(
     }
   }
 
-  persistDesktopShortcutOverrides(nextOverrides);
+  return persistDesktopShortcutOverrides(nextOverrides, runtime);
 }
 
-export function resetDesktopShortcutBinding(actionId: string): void {
-  const nextOverrides = { ...untracked(desktopShortcutOverrides) };
+export function resetDesktopShortcutBinding(actionId: string, runtime = resolveActiveHostRuntime()): Promise<boolean> {
+  const nextOverrides = { ...untracked(() => desktopShortcutOverrides(runtime)) };
   delete nextOverrides[actionId];
   for (const legacyId of getDesktopLegacyShortcutIds(actionId)) {
     delete nextOverrides[legacyId];
   }
-  persistDesktopShortcutOverrides(nextOverrides);
+  return persistDesktopShortcutOverrides(nextOverrides, runtime);
 }
 
-export function resetAllDesktopShortcutBindings(): void {
-  persistDesktopShortcutOverrides({});
+export function resetAllDesktopShortcutBindings(runtime = resolveActiveHostRuntime()): Promise<boolean> {
+  return persistDesktopShortcutOverrides({}, runtime);
 }

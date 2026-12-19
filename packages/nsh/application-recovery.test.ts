@@ -38,7 +38,7 @@ describe('resource navigation retains only the explicit owning session', () => {
   function openFrom(source: unknown, directory = '/project', file = 'report.eficy') {
     const pushed: unknown[] = [];
     // displayedRoute only substitutes draft chats for `new-session` routes, which these sources never are.
-    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, displayedRoute: (route: unknown) => route, resourcePath, resourceWithin, t: (key: string) => key });
+    const open = production('app-navigation.ts', 'openResourceFile', { nav: { routes: () => [source], push: (route: unknown) => pushed.push(route) }, displayedRoute: (route: unknown) => route, topDisplayedRoute: () => source, resourcePath, resourceWithin, t: (key: string) => key });
     open(file, directory, 12);
     return pushed[0];
   }
@@ -523,7 +523,7 @@ describe('application stable display and replaceable operation owners (no engine
     const voiceModule = loadModule('chat-voice-controller.ts', {
       nsh: nshMock,
       'nsh/mobile': { Haptics: { impact: () => {} } },
-      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route },
+      './app-navigation': { nav, displayedRoute: (next: unknown) => next, retainedChatRoute: () => route, topDisplayedRoute: () => nav.routes().at(-1), revealChatRoute: () => true, wideNavigation: { pushDetail: nav.push } },
       './attachment-pick': { createAttachmentPick },
       './chat-hold-to-talk': {
         createChatHoldToTalk: (options: { start: typeof holdStart }) => {
@@ -560,6 +560,9 @@ describe('application stable display and replaceable operation owners (no engine
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null,
       platform: { os: 'ios' },
       language: () => 'en', windowSize: () => ({ width: 402, height: 874 }),
+      inDetailPane: () => false, inSidePane: () => false, paneSize: () => ({ width: 402, height: 874 }),
+      routeOnTop: (next: unknown) => nav.routes().at(-1) === next, isDisplayedRouteOnTop: (next: unknown) => nav.routes().at(-1) === next, detailNav: { routes: () => [] }, sideNav: { routes: () => [] }, leftSidebarHidden: () => false, toggleWideSidebar: () => {}, openChildChat: () => {}, wideNavigation: { popDetail: () => {}, closeSide: () => {} }, wideLayout: () => false,
+      detailBackVisible: () => false, detailColumnInset: () => 0, detailColumnFrame: () => ({}),
       createNativeTranscriptHistory: historyFactory,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),
       createNativeHistoryList: () => ({ keys: () => [], indexOf: () => undefined, observe: () => () => undefined }),

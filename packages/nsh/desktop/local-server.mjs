@@ -185,6 +185,7 @@ function isSelfLoopbackUrl(rawUrl, selfPort) {
 function createHostRpcChannel() {
   let seq = 0;
   const pending = new Map();
+  const activeStreams = new Map();
   const hostChangeListeners = new Set();
   const remoteDesktopStateListeners = new Set();
   let remoteDesktopState = {
@@ -218,6 +219,25 @@ function createHostRpcChannel() {
       }
       return;
     }
+    if (msg.type === 'relayStreamChunk' && typeof msg.id === 'string') {
+      const stream = activeStreams.get(msg.id);
+      if (stream && typeof msg.chunk === 'string' && msg.chunk.length > 0) {
+        try {
+          stream.onChunk(Buffer.from(msg.chunk, 'base64'));
+        } catch {
+          // Ignore enqueue after close.
+        }
+      }
+      return;
+    }
+    if (msg.type === 'relayStreamEnd' && typeof msg.id === 'string') {
+      const stream = activeStreams.get(msg.id);
+      if (stream) {
+        activeStreams.delete(msg.id);
+        stream.onEnd();
+      }
+      return;
+    }
     if (msg.type === 'rpcProgress' && typeof msg.id === 'string') {
       pending.get(msg.id)?.onProgress?.(msg.progress);
       return;
@@ -248,6 +268,112 @@ function createHostRpcChannel() {
       emitEvent({ type: 'rpc', id, method, ...payload });
     });
 
+  const openStream = async (method, payload, signal, timeoutMs = 15_000) => {
+    const id = `rstream-${++seq}-${Date.now()}`;
+    let closed = false;
+    let streamController = null;
+    const buffered = [];
+    let ended = false;
+
+    const closeRemote = () => {
+      if (closed) return;
+      closed = true;
+      activeStreams.delete(id);
+      emitEvent({ type: 'rpc', id, streamId: id, method: 'relayStreamClose' });
+    };
+
+    const onAbort = () => {
+      closeRemote();
+      if (streamController) {
+        try {
+          streamController.close();
+        } catch {
+          // Ignore already closed controller.
+        }
+        streamController = null;
+      }
+    };
+
+    activeStreams.set(id, {
+      onChunk(bytes) {
+        if (closed) return;
+        if (streamController) {
+          streamController.enqueue(new Uint8Array(bytes));
+        } else {
+          buffered.push(new Uint8Array(bytes));
+        }
+      },
+      onEnd() {
+        ended = true;
+        if (streamController) {
+          try {
+            streamController.close();
+          } catch {
+            // Ignore already closed controller.
+          }
+          streamController = null;
+        }
+      },
+    });
+
+    if (signal?.aborted) {
+      closeRemote();
+      signal.throwIfAborted();
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const result = await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
+        }, timeoutMs);
+        pending.set(id, { resolve, reject, timer });
+        emitEvent({ type: 'rpc', id, method, ...payload });
+      });
+
+      const status = typeof result.status === 'number' ? result.status : 503;
+      const contentType = typeof result.contentType === 'string' && result.contentType ? result.contentType : 'text/event-stream';
+      if (status < 200 || status >= 300) {
+        closeRemote();
+        signal?.removeEventListener('abort', onAbort);
+        return new Response(null, { status, headers: { 'content-type': contentType } });
+      }
+
+      const body = new ReadableStream({
+        start(controller) {
+          streamController = controller;
+          for (const chunk of buffered.splice(0)) {
+            controller.enqueue(chunk);
+          }
+          if (ended || closed) {
+            try {
+              controller.close();
+            } catch {
+              // Ignore already closed controller.
+            }
+            streamController = null;
+          }
+        },
+        cancel() {
+          signal?.removeEventListener('abort', onAbort);
+          closeRemote();
+        },
+      });
+      return new Response(body, {
+        status,
+        headers: {
+          'content-type': contentType,
+          'cache-control': 'no-store',
+        },
+      });
+    } catch (err) {
+      signal?.removeEventListener('abort', onAbort);
+      closeRemote();
+      throw err;
+    }
+  };
+
   const subscribeHostsChanged = (listener) => {
     if (typeof listener !== 'function') return () => {};
     hostChangeListeners.add(listener);
@@ -272,11 +398,16 @@ function createHostRpcChannel() {
       clearTimeout(entry.timer);
       entry.reject(Object.assign(new Error('host_unavailable'), { code: 'host_unavailable', status: 503 }));
     }
+    for (const [id, stream] of activeStreams) {
+      activeStreams.delete(id);
+      stream.onEnd();
+    }
   };
 
   return {
     handleMessage,
     call,
+    openStream,
     subscribeHostsChanged,
     getRemoteDesktopState,
     subscribeRemoteDesktopState,
@@ -465,14 +596,31 @@ function createNshDesktopRemoteDesktopAdapter({ rpc }) {
 export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rpc }) {
   const sshHostsPath = path.join(appDataDir, 'ssh-hosts.json');
   const connectionsPath = path.join(appDataDir, 'connections.json');
+  const jsonFileCache = new Map();
+
+  const readJsonCached = (filePath) => {
+    try {
+      const stat = fs.statSync(filePath);
+      const cached = jsonFileCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        return cached.data;
+      }
+      const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      jsonFileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, data });
+      return data;
+    } catch {
+      jsonFileCache.delete(filePath);
+      return null;
+    }
+  };
 
   const readSshHosts = () => {
-    const data = readJsonSafe(sshHostsPath);
+    const data = readJsonCached(sshHostsPath);
     return Array.isArray(data?.hosts) ? data.hosts.filter((h) => h && typeof h === 'object' && typeof h.id === 'string' && h.id.trim()) : [];
   };
 
   const readConnections = () => {
-    const data = readJsonSafe(connectionsPath);
+    const data = readJsonCached(connectionsPath);
     const list = Array.isArray(data?.connections) ? data.connections : [];
     const selfPort = getSelfPort();
     return list.filter((conn) => {
@@ -550,9 +698,14 @@ export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rp
           const request = new Request(target, init);
           const url = new URL(request.url);
           if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
+          if (request.method === 'GET' && (url.pathname === '/api/event' || url.pathname === '/api/yuri/events') && typeof rpc.openStream === 'function') {
+            return rpc.openStream('relayStreamOpen', {
+              hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search, verb: 'GET',
+            }, request.signal, 15_000);
+          }
           const body = request.body ? Buffer.from(await request.arrayBuffer()).toString('base64') : null;
           const headers = {};
-          for (const name of ['x-yuri-mime', 'x-yuri-content-length', 'x-yuri-sha256', 'x-yuri-filename']) {
+          for (const name of ['x-yuri-mime', 'x-yuri-content-length', 'x-yuri-sha256', 'x-yuri-filename', 'x-yuri-message-projection']) {
             const value = request.headers.get(name);
             if (value) headers[name] = value;
           }

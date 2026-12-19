@@ -4,6 +4,7 @@ import type { TaskRow } from './projects-lifecycle.ts';
 
 export const remoteProjectOperations = [
   'remote-hosts',
+  'remote-host-projects',
   'add-remote',
   'remote-projects',
   'sessions',
@@ -34,6 +35,7 @@ export interface RemoteProjectEntry {
   readonly hostId: string;
   readonly path: string;
   readonly paths?: ReadonlyArray<string>;
+  readonly remoteProjectId?: string;
   readonly label?: string;
 }
 
@@ -43,6 +45,20 @@ export interface RemoteHostEntry {
   readonly source?: string;
   readonly available?: boolean;
 }
+
+export interface RemoteHostCatalogProjectLike {
+  readonly remoteProjectId: string;
+  readonly path: string;
+  readonly paths?: ReadonlyArray<string>;
+  readonly label?: string;
+  readonly alreadyAdded: boolean;
+  readonly hubProjectId?: string;
+}
+
+export type RemoteRegisterProjectInput =
+  | { readonly remoteProjectId: string }
+  | { readonly path: string; readonly label?: string }
+  | { readonly paths: ReadonlyArray<string>; readonly label: string; readonly primaryPath?: string };
 
 export interface RemoteHostGatewayLike {
   readonly supported: boolean;
@@ -59,9 +75,13 @@ export interface RemoteHostGatewayLike {
     hostId: string,
     options?: { readonly instanceId?: string; readonly signal?: AbortSignal },
   ) => Promise<RemoteTaskLeaseLike>;
+  readonly listRemoteProjects?: (
+    hostId: string,
+    options?: { readonly instanceId?: string; readonly signal?: AbortSignal },
+  ) => Promise<{ readonly projects: ReadonlyArray<RemoteHostCatalogProjectLike>; readonly target?: RemoteTarget }>;
   readonly registerProject?: (
     hostId: string,
-    input: { readonly path: string; readonly label?: string },
+    input: RemoteRegisterProjectInput,
     options?: { readonly instanceId?: string; readonly signal?: AbortSignal },
   ) => Promise<{ readonly project: unknown; readonly created: boolean }>;
   readonly projectDirectories?: (hostId: string, root: string) => ReadonlyArray<string>;
@@ -176,10 +196,26 @@ export function makeRemoteTaskOpenCodeClient(lease: RemoteTaskLeaseLike) {
 export function validRemoteProjectInput(operation: string, input: unknown): boolean {
   if (!isObject(input)) return false;
   if (operation === 'remote-projects' || operation === 'remote-hosts') return Object.keys(input).length === 0;
+  if (operation === 'remote-host-projects') {
+    return Object.keys(input).every((key) => key === 'target') && targetValid(input.target);
+  }
   if (operation === 'add-remote') {
+    if (!targetValid(input.target)) return false;
+    const keys = Object.keys(input);
+    if (input.remoteProjectId !== undefined) {
+      return keys.every((key) => ['target', 'remoteProjectId'].includes(key))
+        && isSafeText(input.remoteProjectId, 512);
+    }
+    if (input.paths !== undefined) {
+      if (!keys.every((key) => ['target', 'paths', 'primaryPath', 'label'].includes(key))) return false;
+      if (!Array.isArray(input.paths) || input.paths.length === 0 || input.paths.length > 24) return false;
+      if (!input.paths.every((entry) => isSafeText(entry) && (path.posix.isAbsolute(entry) || path.win32.isAbsolute(entry)))) return false;
+      if (!isSafeText(input.label, 80)) return false;
+      if (input.primaryPath !== undefined && (!isSafeText(input.primaryPath) || !input.paths.includes(input.primaryPath))) return false;
+      return true;
+    }
     return (
-      Object.keys(input).every((key) => ['target', 'path', 'label'].includes(key))
-      && targetValid(input.target)
+      keys.every((key) => ['target', 'path', 'label'].includes(key))
       && isSafeText(input.path)
       && (path.posix.isAbsolute(input.path) || path.win32.isAbsolute(input.path))
       && (input.label === undefined || isSafeText(input.label, 80))
@@ -333,11 +369,61 @@ export async function runRemoteProjectOperation(
   const target = input.target as RemoteTarget;
   if (target.hubId !== catalog.hubId) fail('remote_target_mismatch');
 
+  if (operation === 'remote-host-projects') {
+    if (typeof gateway!.listRemoteProjects === 'function') {
+      const listed = await gateway!.listRemoteProjects(target.hostId, { instanceId: target.instanceId, signal });
+      return { projects: listed.projects, target };
+    }
+    const lease = await gateway!.acquireTask!(target.hostId, { instanceId: target.instanceId, signal });
+    try {
+      if ((['hubId', 'hostId', 'instanceId'] as const).some((key) => lease.target[key] !== target[key])) {
+        fail('remote_target_mismatch');
+      }
+      const response = await lease.json<{ projects?: unknown }>('/api/projects', { signal });
+      if (!Array.isArray(response?.projects)) fail('remote_response_invalid');
+      const hostProjects = catalog.projects.filter((entry) => entry.hostId === target.hostId);
+      const remoteProjects = response.projects
+        .filter((entry): entry is Record<string, unknown> => isObject(entry) && isSafeText(entry.id, 512) && isSafeText(entry.path))
+        .map((entry) => {
+          const hasPaths = Array.isArray(entry.paths);
+          const paths = hasPaths
+            ? (entry.paths as unknown[]).filter((item): item is string => isSafeText(item))
+            : undefined;
+          const existing = hostProjects.find((saved) =>
+            hasPaths ? saved.remoteProjectId === entry.id : !saved.paths && saved.path === entry.path,
+          );
+          return {
+            remoteProjectId: entry.id as string,
+            path: entry.path as string,
+            ...(paths !== undefined ? { paths } : {}),
+            ...(typeof entry.label === 'string' && entry.label ? { label: entry.label } : {}),
+            alreadyAdded: Boolean(existing),
+            ...(existing ? { hubProjectId: existing.id } : {}),
+          };
+        });
+      return { projects: remoteProjects, target };
+    } finally {
+      lease.release();
+    }
+  }
+
   if (operation === 'add-remote') {
     if (!gateway!.registerProject) fail('remote_unavailable');
+    const payload: RemoteRegisterProjectInput = typeof input.remoteProjectId === 'string'
+      ? { remoteProjectId: input.remoteProjectId }
+      : Array.isArray(input.paths)
+        ? {
+            paths: input.paths as string[],
+            label: input.label as string,
+            ...(typeof input.primaryPath === 'string' ? { primaryPath: input.primaryPath } : {}),
+          }
+        : {
+            path: input.path as string,
+            ...(typeof input.label === 'string' ? { label: input.label } : {}),
+          };
     const result = await gateway!.registerProject!(
       target.hostId,
-      { path: input.path as string, ...(typeof input.label === 'string' ? { label: input.label } : {}) },
+      payload,
       { instanceId: target.instanceId, signal },
     );
     return { ...result, target };

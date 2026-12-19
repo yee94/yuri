@@ -143,7 +143,7 @@ export function createOutboundProjector(options: OutboundOptions, partTypes?: Pa
 const SESSION_WORK_EVENTS = new Set([
   'session.created', 'session.updated', 'session.moved', 'session.status', 'session.idle', 'session.error',
   'session.execution.started', 'session.execution.succeeded', 'session.execution.failed', 'session.execution.interrupted',
-  'session.step.started', 'session.retry.scheduled', 'session.inbox.delivered',
+  'session.step.started', 'session.retry.scheduled', 'session.inbox.enqueued', 'session.inbox.delivered', 'turn.completed',
   'shell.created', 'shell.exited', 'shell.deleted', 'location.shutdown', 'server.instance.disposed',
 ]);
 
@@ -186,6 +186,12 @@ export function projectSessionWork(rawType: string, data: Bag, eventDirectory?: 
       sessionID: data.sessionID ?? data.sessionId ?? info?.sessionID ?? info?.id,
       ...(directory ? { location: { directory } } : {}),
       ...(typeof data.projectID === 'string' && data.projectID ? { projectID: data.projectID } : {}),
+    };
+  } else if (type === 'session.inbox.enqueued') {
+    const item = isObject(data.item) ? data.item : null;
+    if (item && item.type !== undefined && item.type !== 'user' && item.role !== 'user') return null;
+    properties = {
+      sessionID: data.sessionID ?? data.sessionId ?? info?.sessionID,
     };
   } else if (type === 'shell.created') {
     const metadata = isObject(info?.metadata) ? info.metadata : null;

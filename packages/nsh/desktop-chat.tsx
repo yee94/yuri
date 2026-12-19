@@ -824,7 +824,10 @@ export function DesktopChat(props: DesktopChatProps) {
 
   const hostScope = computed(() => {
     const conn = app.connection();
-    return conn ? `${conn.id}:${conn.authorizationID ?? ''}` : '';
+    if (!conn) return '';
+    const base = `${conn.id}:${conn.authorizationID ?? ''}`;
+    if (!props.target.remote) return base;
+    return `${base}:remote:${props.target.remote.hubId}:${props.target.remote.hostId}:${props.target.remote.instanceId}`;
   });
 
   const [ui, setUi] = createStore({
@@ -844,7 +847,7 @@ export function DesktopChat(props: DesktopChatProps) {
     activityChoices: {} as Record<string, boolean>,
   });
   const initialCatalogModels = (cachedCatalogFor(untracked(hostScope), props.target.directory) ?? []) as DesktopCatalogModel[];
-  const initialPrefetchedSession = session && !remote ? peekPrefetchedSessionRecord(props.target) : null;
+  const initialPrefetchedSession = session ? peekPrefetchedSessionRecord(props.target) : null;
   const initialModelInfo: DesktopModelInfo = (() => {
     if (!initialPrefetchedSession) return { modelLabel: '', agentLabel: 'build' };
     const model = record(initialPrefetchedSession.model);

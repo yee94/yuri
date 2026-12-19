@@ -85,7 +85,15 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows
     cleanup: () => {},
     colorScheme: () => (dark ? 'dark' : 'light'),
     computed: (fn: () => unknown) => fn,
-    context: () => null,
+    context: <T,>(initial: T) => {
+      let current = initial;
+      return Object.assign(() => current, {
+        Provider(props: { value: T; children?: unknown }) {
+          current = props.value;
+          return { type: 'ContextProvider', props, children: props.children ? [props.children] : [] };
+        },
+      });
+    },
     effect: () => {},
     Image: 'Image',
     lifecycle: () => 'active',
@@ -118,6 +126,7 @@ function loadSettingsControls(opts: { os: 'macos' | 'ios' | 'android' | 'windows
     './state': { app: {}, captureHostOperation: () => null, captureHostRequest: () => null, epoch: () => 1 },
     './settings-protocol': { createSettingsTransaction: () => {} },
     './Icon': { Icon: 'Icon' },
+    './chrome-decorations-catalog': { desktopChromeTokenColor: () => undefined },
     './error-notice': { NativeToast: 'NativeToast' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => opts.androidHeaderInset ?? 0 },
   };
@@ -214,11 +223,11 @@ describe('SettingsPluginIcon and SettingsHeaderIconButton', () => {
       height: 28,
       borderRadius: 999,
       borderWidth: 0,
-      backgroundColor: 'transparent',
-      glassEffect: 'regular',
+      backgroundColor: 'rgba(136, 136, 136, 0.8)',
+      glassEffect: 'clear',
     });
     expect(macBtn.props.hoverStyle).toMatchObject({
-      glassTintColor: 'rgba(255, 255, 255, 0.12)',
+      backgroundColor: 'rgba(143, 143, 143, 0.8)',
     });
 
     const ios = loadSettingsControls({ os: 'ios', desktop: false, version: '26' });
@@ -251,5 +260,40 @@ describe('SettingsPluginIcon and SettingsHeaderIconButton', () => {
       paddingTop: 12,
       paddingBottom: 58,
     });
+  });
+
+  test('SettingsWideSurfaceProvider enables compact PC-density geometry and centered padding on iPad', () => {
+    const ios = loadSettingsControls({ os: 'ios', desktop: false, dark: true, safeBottom: 20 });
+    expect(ios.settingsWideSurface()).toBe(false);
+    expect(ios.settingsCardStyle().borderRadius).toBe(12);
+
+    const wideNode = ios.SettingsWideSurfaceProvider({
+      active: true,
+      contentPaddingHorizontal: () => 96,
+    }) as unknown as Node;
+    (wideNode.type as (p: Record<string, unknown>) => unknown)(wideNode.props);
+    expect(ios.settingsWideSurface()).toBe(true);
+    expect(ios.settingsCardStyle().borderRadius).toBe(14);
+    expect(ios.settingsPageContent()).toMatchObject({
+      paddingHorizontal: 96,
+      paddingTop: 14,
+      paddingBottom: 48,
+      gap: 13,
+    });
+
+    ios.SettingsCompactPaneProvider({ value: true });
+    expect(ios.settingsPageContent()).toMatchObject({
+      paddingHorizontal: 10,
+      paddingTop: 10,
+      gap: 8,
+    });
+
+    const headerBtn = ios.SettingsHeaderIconButton({
+      testID: 'wide-add',
+      accessibilityLabel: 'Add',
+      onPress: () => {},
+      children: { type: 'Icon', props: { name: 'add' }, children: [] } as never,
+    }) as unknown as Node;
+    expect(headerBtn.props.style).toMatchObject({ width: 30, height: 30, borderRadius: 8 });
   });
 });

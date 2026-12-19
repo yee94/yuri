@@ -12,6 +12,7 @@ import { nativeChatTextStyle } from './appearance';
 import { NativeFilePreviewUnavailable } from './file-preview-unavailable';
 import { record } from './model';
 import { native } from './runtime';
+import { wideLayout } from './wide-layout';
 
 type IconName = keyof typeof iconSpriteData;
 // Mirrors guiPluginIcon; its shared Web module uses an alias the native bundle cannot resolve.
@@ -77,7 +78,7 @@ export function AndroidGuiPreviewSheet() {
   }));
   return <Each of={state.ticket() ? [state.ticket()!] : []}>{entry => {
     const id = entry(), close = () => { if (state.ticket() === id) setState('open', false); };
-    return <NativeSheet testID="gui-preview-sheet" open={state.open()} detents={[0.85]} popupClass="bg-background overflow-hidden" accessibilityLabel={t('guiPlugins.title')} grabberAccessibilityLabel={t('guiPlugins.resize')}
+    return <NativeSheet testID="gui-preview-sheet" open={state.open()} detents={wideLayout() ? [0.94] : [0.85]} viewportDetents={wideLayout()} wideSize="expanded" popupClass="bg-background overflow-hidden" accessibilityLabel={t('guiPlugins.title')} grabberAccessibilityLabel={t('guiPlugins.resize')}
       onOpenChange={e => { if (!e.open) close(); }} onClose={() => { if (state.ticket() === id) setState({ open: false, ticket: null }); void native('plugins.preview.sheetClosed', { ticket: id }).catch(() => {}); }}>
       <View class="flex-1">
         <If when={!state.file()}><View class="flex-row justify-end px-3"><Button testID="gui-preview-close" class={`min-h-11 min-w-11 items-center justify-center ${mobilePressClass('icon')}`} accessibilityLabel={t('guiPlugins.close')} onPress={close}><Icon name="close" size={18} /></Button></View></If>

@@ -40,7 +40,7 @@ const noop = () => {};
 const openChat = noop, GuiAppsButton = noop;
 const projectsNavigation = { onOpenChat: noop, onOpenProject: noop, onOpenFiles: noop, onOpenChanges: noop, onAddProject: noop, onEditProject: noop };
 const nav = { routes: () => [{}], push: noop };
-const props = { bottomInset: 0 }, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
+const props = { bottomInset: 0 }, visible = () => true, wideLayout = () => false, shown = (tab: number) => app.tab() === tab, active = (tab: number) => shown(tab) && nav.routes().length === 1;
 const platform = { os: 'android' }, androidGlass = () => true, safeArea = () => ({ top: ${inset}, left: 0, right: 0 });
 const visited = () => 1;
 ${setup.map(s => s.getText(ast)).join('\n')}
