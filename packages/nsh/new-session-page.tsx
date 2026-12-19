@@ -294,7 +294,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,
     setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), blur: () => editor?.blur(), failed: () => showError(t('chat.dictation.failed')),
   });
-  const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.dictation.inputPlaceholder');
+  const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : voice.live() ? 'chat.dictation.listening' : wideLayout() ? 'chat.chatInput.placeholder.chat' : 'chat.dictation.inputPlaceholder');
   effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
   cleanup(() => { launchSeq += 1; stopLaunchMotions(); attachmentPicker.dispose(); catalog.dispose(); });
   effect(() => { const op = owner.operation(); if (storageFailed() && current() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => current() && owner.operation() === op && op.current(), retry: owner.retryStorage })); });
@@ -537,13 +537,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
       label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview() || state.launchTransition()}
       onChange={event => { if (state.preview() || state.launchTransition()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
-      onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} dictation={voice.dictation} voiceTouch={voice.touch}
+      onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} secondaryDictation={wideLayout() || hasContent()} dictation={voice.dictation} dictating={voice.live()} voiceTouch={voice.touch}
       shellMode={state.mode() === 'shell'}
       shellExitTestID="new-session-normal-mode"
       onExitShellMode={() => setState('mode', 'normal')}
       accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
       <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
-      <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
+      <NativeComposerSend filledWhenDisabled active={current()} dictation={wideLayout() ? undefined : voice.dictation} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
     </NativeSessionComposer>
     </NativeInlineVoiceComposer>
     <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>

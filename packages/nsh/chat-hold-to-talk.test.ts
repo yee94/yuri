@@ -21,7 +21,7 @@ function setup() {
     await ready.promise;
     return session;
   });
-  const input = { start, canStart: vi.fn(() => true), active: vi.fn(), haptic: vi.fn(), focus: vi.fn(), complete: vi.fn(), failed: vi.fn() };
+  const input = { start, canStart: vi.fn(() => true), active: vi.fn(), haptic: vi.fn(), focus: vi.fn(), complete: vi.fn(), failed: vi.fn(), partial: vi.fn() };
   const owner = createChatHoldToTalk(input);
   return { owner, ready, result, session, ...input };
 }
@@ -92,6 +92,7 @@ it('keeps inline partials and levels separate from the full result and finishes 
   h.owner.finishInline('edit');
   capture.partial('迟到的预览');
   expect(h.owner.caption()).toBe('流式预览');
+  expect(h.partial.mock.calls).toEqual([['流式预览']]);
   expect(h.complete).not.toHaveBeenCalled();
   h.ready.resolve(); h.result.resolve({ text: '需要完整发送的识别结果。' });
   await vi.advanceTimersByTimeAsync(0);

@@ -113,7 +113,7 @@ export function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: (
             </View>
             <View class="min-h-10 flex-row items-center gap-2" style={nativeDensity().chat.actions}>
               <View class="flex-1 min-w-0"><If when={props.model}>{m => <View class="flex-row items-center gap-1.5"><NativeModelLogo providerID={m().providerID} modelID={m().modelID} size={16} /><Text style={{ color: token('foreground'), ...nativeChatTextStyle('meta'), numberOfLines: 1, flexShrink: 1 }}>{m().label}</Text></View>}</If></View>
-              <If when={hasContent() && voice.dictation.enabled()}>
+              <If when={(wideLayout() || hasContent()) && voice.dictation.enabled()}>
                 <Button
                   testID="chat-btw-dictation"
                   class="w-9 h-10 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
@@ -125,7 +125,7 @@ export function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: (
                   <NativeVoiceActivityIcon kind="mic" active={voice.dictation.recording()} visible={props.active} size={18} />
                 </Button>
               </If>
-              <NativeComposerSend testIDPrefix="chat-btw-" active={props.active} canAbort={props.active && pending()} hasContent={hasContent()} dictation={voice.dictation} disabled={!props.active || pending() || !hasContent()} inFlight={false} onStop={bound(a => owner.cancel(a))} onPress={bound(a => owner.submit(a))} />
+              <NativeComposerSend testIDPrefix="chat-btw-" active={props.active} canAbort={props.active && pending()} hasContent={hasContent()} dictation={wideLayout() ? undefined : voice.dictation} disabled={!props.active || pending() || recording() || !hasContent()} inFlight={false} onStop={bound(a => owner.cancel(a))} onPress={bound(a => owner.submit(a))} />
             </View>
           </View>
         </View>

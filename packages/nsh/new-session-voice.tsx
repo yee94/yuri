@@ -1,9 +1,10 @@
-import { batch, cleanup, effect, host, platform, untracked } from 'nsh';
+import { batch, cleanup, effect, host, keymap, platform, untracked } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import { prewarmDirectAsr } from './asr-direct-runner';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { NativeHoldToTalkOverlay, NativeHoldToTalkTouch } from './chat-hold-to-talk-view';
 import { createStore } from './kit/store';
+import { createLiveDraftDictation, draftWithTranscript } from './live-draft-dictation';
 import { native } from './runtime';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
 import { app, captureHostOperation } from './state';
@@ -13,6 +14,7 @@ import {
   observeNativeVoiceSettings,
   refreshNativeVoiceSettings,
 } from './voice-settings';
+import { wideLayout } from './wide-layout';
 
 export type NewSessionVoiceDeps = {
   /** Page and Host-generation fence. */
@@ -23,21 +25,23 @@ export type NewSessionVoiceDeps = {
   send: () => void; focus: () => void; blur: () => void; failed: () => void;
 };
 
-const draftWithTranscript = (draft: string, transcript: string) => transcript ? `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}${transcript}` : draft;
-
 /** Dictation for the unsent new-session draft uses the same Host ASR pipeline and gestures as Chat. */
 export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
   const settings = observeNativeVoiceSettings(() => deps.current() && (platform.os === 'ios' || platform.os === 'android') ? app.runtimeScope() : null);
-  const provider = () => settings()?.dictation ?? null, [state, setState] = createStore({ holding: false, tapRecording: false });
+  const provider = () => settings()?.dictation ?? null, [state, setState] = createStore({ holding: false, tapRecording: false, live: false });
   const available = () => deps.current() && provider() !== null && deps.canStart(), canStart = (hold: boolean) => available() && !deps.recording() && (!hold || deps.canHold());
   let speechDraftRevision = 0, speechAttachments: unknown, recoveringProvider = false;
+  const live = createLiveDraftDictation({ read: () => deps.draft(), write: text => deps.setDraft(text) });
 
   const holdToTalk = createChatHoldToTalk({
     canStart, haptic: style => Haptics.impact(style), focus: deps.focus, failed: () => { if (deps.current()) deps.failed(); },
     active: (active, held) => {
+      const streaming = active && !held && wideLayout();
+      if (streaming) live.begin(); else if (!active) live.end();
       if (active) { speechDraftRevision = deps.draftRevision(); speechAttachments = deps.attachments(); }
-      batch(() => { setState({ holding: active && held, tapRecording: active && !held }); deps.setRecording(active); });
+      batch(() => { setState({ holding: active && held, tapRecording: active && !held && !streaming, live: streaming }); deps.setRecording(active); });
     },
+    partial: text => { if (state.live()) live.partial(text); },
     async start(capture) {
       const lane = captureHostOperation();
       let selected = provider();
@@ -85,18 +89,27 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     }
   });
   cleanup(holdToTalk.cancel);
+  // Rotation or split view must not carry a capture into a different composer presentation.
+  effect(() => { wideLayout(); untracked(holdToTalk.cancel); });
+  effect(() => {
+    if (!state.live() || typeof keymap?.bind !== 'function') return;
+    cleanup(keymap.bind('escape', () => { untracked(holdToTalk.cancel); }, { when: 'always', overFocused: true }));
+    cleanup(keymap.bind('enter', () => { untracked(() => holdToTalk.finishInline('edit')); }, { when: 'always', overFocused: true }));
+  });
 
   return {
     cancel: holdToTalk.cancel,
     inlineVoice: { owner: holdToTalk, visible: state.tapRecording },
     dictation: {
       enabled: () => provider() !== null && (deps.enabled ? deps.enabled() : available()),
-      disabled: () => !state.tapRecording() && !canStart(false),
-      recording: state.tapRecording,
-      onPress: () => { if (holdToTalk.startInline()) deps.blur(); },
+      disabled: () => !state.tapRecording() && !state.live() && !canStart(false),
+      recording: () => state.tapRecording() || state.live(),
+      onPress: () => { if (state.live()) holdToTalk.finishInline('edit'); else if (holdToTalk.startInline()) deps.blur(); },
     },
-    readonly: () => state.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
-    touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
+    /** True while wide-layout dictation streams into the draft instead of the inline voice bar. */
+    live: state.live,
+    readonly: () => state.tapRecording() || state.live() || (deps.recording() && holdToTalk.phase() !== 'processing'),
+    touch: <If when={!wideLayout() && (holdToTalk.held() || canStart(true))}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
     overlay: <If when={state.holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,
   };
 }

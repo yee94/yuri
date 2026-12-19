@@ -1,7 +1,8 @@
-import { colorScheme, computed, effect, Image, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type InputRef } from 'nsh';
+import { colorScheme, computed, effect, Image, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type InputRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
+import type { MobileSessionIndicator } from '../ui/src/mobile/projects/mobileSessionIndicator';
 import { tasksAllDoneArtwork as artwork } from '../ui/src/lib/tasksAllDoneArtwork';
 import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
@@ -11,6 +12,9 @@ import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-mo
 import { projectHomeGeometry, type PinnedSessionCheckout } from './projects-presentation';
 import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
 import { SettingsConfirmButton, SettingsEditorSheetHeader, SettingsSpinner, settingsCanvasStyle, settingsPalette } from './settings-controls';
+import { DesktopBusyRing } from './desktop-motion';
+import { desktopPalette } from './desktop-theme';
+import { ProjectsSessionIndicator } from './projects-attention-indicator';
 
 export function ProjectsPinnedSubtitle(props: {
   sessionID: string;
@@ -37,15 +41,72 @@ export function ProjectsPinnedSubtitle(props: {
 
 export function ProjectsPagination(props: {
   showFewer: boolean; showMore: boolean; fewerTestID: string; moreTestID: string; onFewer: () => void; onMore: () => void;
-  style?: Record<string, unknown>; activeStyle?: Record<string, unknown>; loading?: boolean; showBusyDots?: boolean;
+  style?: Record<string, unknown>; activeStyle?: Record<string, unknown>; loading?: boolean; showBusyDots?: boolean; sidebar?: boolean;
 }) {
   const muted = () => String(token('muted-foreground'));
   const btnStyle = () => ({ ...mobilePressTransition('row'), ...props.style });
   const btnActive = () => props.activeStyle ?? mobilePressActiveStyle('row');
-  return <>
+  // iPad sidebar mirrors PC `DesktopUnifiedProjectFooterRow`: plain 28pt text rows aligned with session titles, no chevron.
+  const sidebarRow = (testID: string, label: string, onPress: () => void, disabled?: boolean) => <Button testID={testID} class="flex-row items-center rounded-lg" style={{ width: '100%', height: 28, flexShrink: 0, paddingLeft: projectsSidebarRowInset, paddingRight: 8, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={disabled} onPress={() => { Haptics.impact('light'); onPress(); }}><Text class="text-muted-foreground" style={{ fontSize: 12, numberOfLines: 1 }}>{label}</Text></Button>;
+  return <If when={props.sidebar} else={() => <>
     <If when={props.showFewer}><Button testID={props.fewerTestID} class="flex-row items-center" style={btnStyle()} activeStyle={btnActive()} onPress={() => { Haptics.impact('light'); props.onFewer(); }}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showFewer')}</Text><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
     <If when={props.showMore}><Button testID={props.moreTestID} class="flex-row items-center" style={btnStyle()} activeStyle={btnActive()} disabled={props.loading} accessibilityHint={props.showBusyDots && props.loading ? t('common.loading') : undefined} onPress={() => { Haptics.impact('light'); props.onMore(); }}><Text class="flex-1 font-medium text-muted-foreground" style={{ ...projectHomeGeometry.title, numberOfLines: 1 }}>{t('sessions.sidebar.group.showMore')}</Text><If when={props.showBusyDots && props.loading}><Text class="text-muted-foreground" accessible={false}>…</Text></If><Icon name="arrow-right-s" size={projectHomeGeometry.chevron} color={muted()} /></Button></If>
-  </>;
+  </>}>
+    <If when={props.showFewer}>{sidebarRow(props.fewerTestID, t('sessions.sidebar.group.showFewer'), props.onFewer)}</If>
+    <If when={props.showMore}>{sidebarRow(props.moreTestID, t('sessions.sidebar.group.showMore'), props.onMore, props.loading)}</If>
+  </If>;
+}
+
+/** Left inset of iPad sidebar session titles and pagination, same as PC tree rows (depth 1). */
+export const projectsSidebarRowInset = 28;
+
+/** iPad sidebar unread dot before the title, matching PC `DesktopUnifiedSessionRow`. */
+export function ProjectsSidebarUnreadDot(props: { sessionID: string }) {
+  return <View testID={`projects-sidebar-unread-dot-${props.sessionID}`} accessibilityLabel={t('sessions.sidebar.session.status.unread')} style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: desktopPalette().sessionUnread, flexShrink: 0 }} />;
+}
+
+/** iPad sidebar trailing slot, matching PC: busy ring replaces the time; blocking question/permission keeps its status glyph. */
+export function ProjectsSidebarTrailingStatus(props: { indicator: MobileSessionIndicator; sessionID: string; time: string; active?: boolean }) {
+  const blocked = () => props.indicator === 'question' || props.indicator === 'permission';
+  return <If when={props.indicator === 'running'} else={() => <If when={blocked()} else={() => <If when={!!props.time}><Text class="shrink-0 text-muted-foreground" style={{ fontSize: 11, lineHeight: 14, fontVariant: ['tabular-nums'] }}>{props.time}</Text></If>}><ProjectsSessionIndicator indicator={props.indicator} sessionID={props.sessionID} active={props.active} /></If>}>
+    <View testID={`projects-sidebar-busy-${props.sessionID}`} accessibilityLabel={t('sessions.sidebar.session.status.active')} class="shrink-0 items-center justify-center">
+      <DesktopBusyRing size={14} color={desktopPalette().primary} active={props.active !== false && lifecycle() === 'active'} />
+    </View>
+  </If>;
+}
+
+/** iPad sidebar inline rename, matching PC `DesktopInlineRenameInput`: commits on submit/blur, smart title beside the field. */
+export function ProjectsSidebarRenameInput(props: { testID: string; value: string; pending: boolean; inset: number; minHeight: number; onChange: (value: string) => void; onCommit: () => void; onSmartTitle: () => void }) {
+  let smartPressing = false;
+  return <View class="flex-1 flex-row items-center" style={{ minHeight: props.minHeight, paddingLeft: props.inset, paddingRight: 4, gap: 4 }}>
+    <Input
+      testID={`${props.testID}-input`}
+      class="flex-1 min-w-0"
+      value={props.value}
+      disabled={props.pending}
+      autoFocus
+      returnKeyType="done"
+      submitBehavior="submit"
+      accessibilityLabel={t('sessions.sidebar.session.menu.rename')}
+      onFocus={() => { smartPressing = false; }}
+      onChange={e => props.onChange(e.value)}
+      onSubmit={props.onCommit}
+      onBlur={() => { if (!smartPressing) props.onCommit(); }}
+      style={{ height: 26, fontSize: 13, paddingHorizontal: 6, paddingVertical: 0, borderRadius: 5, borderWidth: 1, borderColor: desktopPalette().primary, backgroundColor: token('background'), color: token('foreground') }}
+    />
+    <Button
+      testID={`${props.testID}-smart-title`}
+      class="shrink-0 rounded-md items-center justify-center"
+      style={{ width: 26, height: 26, ...mobilePressTransition('icon') }}
+      activeStyle={mobilePressActiveStyle('icon')}
+      disabled={props.pending}
+      accessibilityLabel={t('sessions.sidebar.session.rename.smartTitle')}
+      onPressDown={() => { smartPressing = true; }}
+      onPress={() => { smartPressing = false; Haptics.impact('light'); props.onSmartTitle(); }}
+    >
+      <If when={props.pending} else={<Icon name="pencil-ai" size={16} />}><SettingsSpinner active size={14} color={String(token('muted-foreground'))} /></If>
+    </Button>
+  </View>;
 }
 
 function allDoneArtworkSource() {

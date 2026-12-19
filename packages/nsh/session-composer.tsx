@@ -9,7 +9,7 @@ import type { NativeComposerDictation } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
 import { AndroidComposerGlass } from './android-composer-glass';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
-import { mobileComposerFrostBorderStyle } from './desktop-theme';
+import { desktopColorWithAlpha, mobileComposerFrostBorderStyle } from './desktop-theme';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { chipColors, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -82,6 +82,8 @@ export function NativeSessionComposer(props: {
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
   dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean; secondaryDictation?: boolean;
+  /** Wide-layout dictation streaming into this editor; tints the rim like the desktop composer. */
+  dictating?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
   accessories?: JSX.Element; hasResizeHandle?: boolean; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
 }) {
@@ -96,6 +98,7 @@ export function NativeSessionComposer(props: {
       ...spacing,
       paddingTop: spacing.paddingTop + (props.hasResizeHandle ? 4 : 0),
       ...(!props.shellMode ? mobileComposerFrostBorderStyle(Number(nativeComposerSurface.borderRadius ?? 24)) : {}),
+      ...(props.dictating && !props.shellMode ? { borderRadius: Number(nativeComposerSurface.borderRadius ?? 24), borderWidth: 1, borderColor: desktopColorWithAlpha(String(token('voice-active-fill')), 0.55) } : {}),
       ...(props.shellMode ? { borderRadius: nativeComposerSurface.borderRadius, borderWidth: 1, borderColor: mobileShellBorder() } : {}),
     };
   };

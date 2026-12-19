@@ -1,11 +1,12 @@
-import { batch, cleanup, effect, host, keyboardFrame, lifecycle, platform, signal, untracked, type Accessor, type ListRef, type Signal } from 'nsh';
+import { batch, cleanup, effect, host, keyboardFrame, keymap, lifecycle, platform, signal, untracked, type Accessor, type ListRef, type Signal } from 'nsh';
 import { Haptics } from 'nsh/mobile';
 import type { SpeechSettings } from '../ui/src/lib/voice/speechSettings';
 import { isDisplayedRouteOnTop, retainedChatRoute, revealChatRoute, topDisplayedRoute, wideNavigation, type Route } from './app-navigation';
-import { inSidePane } from './wide-layout';
+import { inSidePane, wideLayout } from './wide-layout';
 import { prewarmDirectAsr } from './asr-direct-runner';
 import { createAttachmentPick } from './attachment-pick';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
+import { createLiveDraftDictation, draftWithTranscript } from './live-draft-dictation';
 import { t } from './i18n';
 import type { ChatTarget } from './model';
 import { createNativeAutoRead } from './native-auto-read';
@@ -41,7 +42,6 @@ export type ChatVoiceDeps = {
   onReadOnlyPrompt?: () => void;
 };
 
-const draftWithTranscript = (draft: string, transcript: string) => transcript ? `${draft}${draft && !/\s$/.test(draft) ? ' ' : ''}${transcript}` : draft;
 const attachmentErrors: ReadonlyArray<[RegExp, ChatErrorKey]> = [
   [/attachment_original_authorization_unavailable/, 'chat.attachments.originalAuthorizationUnavailable'],
   [/attachment_upload_pending_capacity/, 'chat.attachments.pendingCapacity'],
@@ -97,11 +97,14 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (chat.draft() === '' && keyboardFrame().height === 0));
 
   let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>, recoveringProvider = false;
+  const liveDictating = signal(false), live = createLiveDraftDictation({ read: () => chat.draft(), write: text => chat.setDraftText(text) });
   const holdToTalk = createChatHoldToTalk({
     canStart: voiceCanStart, haptic: style => Haptics.impact(style), focus: deps.editCompactDraft,
     active: (active, held) => {
+      const streaming = active && !held && wideLayout();
+      if (streaming) live.begin(); else if (!active) live.end();
       if (active) { speechDraftRev = chat.draftRevision(); speechAttachments = chat.attachments(); }
-      batch(() => { deps.recording.set(active); deps.tapRecording.set(active && !held); });
+      batch(() => { deps.recording.set(active); deps.tapRecording.set(active && !held && !streaming); liveDictating.set(streaming); });
       if (!active) autoRead.endRecognition();
     },
     async start(capture) {
@@ -146,6 +149,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       if (intent === 'send' && sameDraft && !deps.sendDisabled()) deps.sendDraft(); else if (intent === 'edit') deps.editCompactDraft();
     },
     failed: () => { if (deps.statusCurrent()) deps.showChatError('chat.dictation.failed'); },
+    partial: text => { if (liveDictating()) live.partial(text); },
   });
 
   effect(() => {
@@ -163,6 +167,13 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   effect(() => { const active = isDisplayedRouteOnTop(deps.route); batch(() => { chat.syncActive.set(!active && retainedChatRoute() === deps.route && current()); chat.active.set(active); }); });
   effect(() => { voiceProvider(); if (!deps.statusCurrent() || deps.readOnlyPrompt() || !voiceEnabled()) untracked(holdToTalk.cancel); });
   cleanup(holdToTalk.cancel);
+  // Rotation or split view must not carry a capture into a different composer presentation.
+  effect(() => { wideLayout(); untracked(holdToTalk.cancel); });
+  effect(() => {
+    if (!liveDictating() || typeof keymap?.bind !== 'function') return;
+    cleanup(keymap.bind('escape', () => { untracked(holdToTalk.cancel); }, { when: 'always', overFocused: true }));
+    cleanup(keymap.bind('enter', () => { untracked(() => holdToTalk.finishInline('edit')); }, { when: 'always', overFocused: true }));
+  });
 
   const attachmentPicker = createAttachmentPick({
     target, current: () => !deps.readOnlyPrompt() && current() && chat.active() && lifecycle() === 'active', call: native,
@@ -185,13 +196,15 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
 
   return {
     messageSpeech, speechFollow, autoReadScope, autoRead, autoReadHeader, voiceProvider, voiceEnabled, voiceCanStart, holdToTalk,
-    voiceTouchVisible: () => holdToTalk.held() || (!deps.recording() && voiceCanStart(true)),
-    voiceOverlayVisible: () => deps.recording() && !deps.tapRecording(),
+    // Wide layouts follow the desktop composer: no hold-to-talk, tap dictation streams into the draft.
+    voiceTouchVisible: () => !wideLayout() && (holdToTalk.held() || (!deps.recording() && voiceCanStart(true))),
+    voiceOverlayVisible: () => deps.recording() && !deps.tapRecording() && !liveDictating(),
     inlineVoice: { owner: holdToTalk, visible: deps.tapRecording },
-    voiceReadonly: () => deps.tapRecording() || (deps.recording() && holdToTalk.phase() !== 'processing'),
-    composerPlaceholder: () => t('chat.dictation.inputPlaceholder'),
-    sessionComposerPlaceholder: () => deps.inputMode() === 'shell' ? t('chat.chatInput.placeholder.shell') : t('chat.dictation.inputPlaceholder'),
-    pressDictation: () => { if (holdToTalk.startInline()) deps.blurComposer(); },
+    dictationRecording: () => deps.tapRecording() || liveDictating(),
+    voiceReadonly: () => deps.tapRecording() || liveDictating() || (deps.recording() && holdToTalk.phase() !== 'processing'),
+    composerPlaceholder: () => liveDictating() ? t('chat.dictation.listening') : t(wideLayout() ? 'chat.chatInput.placeholder.chatCompact' : 'chat.dictation.inputPlaceholder'),
+    sessionComposerPlaceholder: () => deps.inputMode() === 'shell' ? t('chat.chatInput.placeholder.shell') : liveDictating() ? t('chat.dictation.listening') : t(wideLayout() ? 'chat.chatInput.placeholder.chat' : 'chat.dictation.inputPlaceholder'),
+    pressDictation: () => { if (liveDictating()) holdToTalk.finishInline('edit'); else if (holdToTalk.startInline()) deps.blurComposer(); },
     attachmentPicker, chooseAttachment: (kind: 'images' | 'files') => { void run(() => attach(kind)); }, attach, stopReply,
   };
 }

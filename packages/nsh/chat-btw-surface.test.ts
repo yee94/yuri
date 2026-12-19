@@ -347,10 +347,11 @@ describe('createBtwRoutePresentation NavStack ownership', () => {
 
     const sideSend = sideNodes.find(n => n.type === 'NativeComposerSend')!;
     expect(sideSend.props.hasContent).toBe(false);
-    expect(sideSend.props.dictation?.enabled()).toBe(true);
-    expect(sideNodes.find(n => n.props.testID === 'chat-btw-dictation')).toBeUndefined();
+    // Wide layouts follow the desktop composer: the mic stays beside the actions and the send slot never swaps to dictation.
+    expect(sideSend.props.dictation).toBeUndefined();
+    expect(sideNodes.find(n => n.props.testID === 'chat-btw-dictation')).toBeDefined();
 
-    // Editing draft exposes both send and the secondary dictation button.
+    // Editing draft keeps both send and the secondary dictation button.
     side.owner().edit('follow up question'); side.tick();
     const withTextNodes = side.nodes();
     expect(withTextNodes.find(n => n.type === 'NativeComposerSend')!.props.hasContent).toBe(true);

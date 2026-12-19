@@ -96,6 +96,15 @@ export function createSessionReplyMotion(enabled: () => boolean, indexOf: (key: 
     isDirectShrink: (key: string) => directShrinkRows.has(key),
   };
 }
+/**
+ * First transcript index whose footprint changes the reply motion compensates: the latest turn and the row
+ * before it. A queued prompt can land while the previous reply still hands its status to the footer, drops its
+ * streaming floor and later gains its action footer; those changes glide with the footer instead of jumping.
+ */
+export function replyMotionTrackStart(rows: readonly { head: { role: string } }[]): number {
+  for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.head.role === 'user') return Math.max(0, i - 1);
+  return Math.max(0, rows.length - 2);
+}
 type SessionReplyMotion = ReturnType<typeof createSessionReplyMotion>;
 /** Commits the measured footprint once, with no per-frame height or clipping on the content. */
 type MotionBoxProps = { motion: SessionReplyMotion; rowKey: string; track: boolean; entering: boolean; gap: number; translationPaused?: boolean; children?: JSX.Element; testID?: string };

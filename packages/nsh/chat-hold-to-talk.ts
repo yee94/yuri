@@ -32,6 +32,8 @@ export function createChatHoldToTalk(input: {
   canStart: (hold: boolean) => boolean;
   start: (request: { current: () => boolean; onCancel: (cleanup: () => Promise<void>) => void; partial: (text: string) => void; level: (value: number) => void; invalidated: () => void }) => Promise<VoiceTestAsrSession>;
   active: (active: boolean, held: boolean) => void; haptic: (style: 'light' | 'medium') => void; focus: () => void; complete: (intent: Completion, text: string) => void; failed: () => void;
+  /** Live caption before release; retries after release re-recognize from the start and are not forwarded. */
+  partial?: (text: string) => void;
 }) {
   const phase = signal<'idle' | 'starting' | 'recording' | 'processing'>('idle'), held = signal(false), intent = signal<Intent>('send'), caption = signal(''), level = signal(0);
   let gesture: (Point & { lastX: number; lastY: number }) | undefined, timer: ReturnType<typeof setTimeout> | undefined, capture: Capture | undefined, targets: Targets | undefined, retiring: Promise<void> | undefined;
@@ -70,7 +72,7 @@ export function createChatHoldToTalk(input: {
         if (!current()) return;
         // After release, partials come from automatic retries re-recognizing the same audio from the start.
         if (!value.release || t.length >= value.heard.length) value.heard = t;
-        if (!value.release && caption() !== t) caption.set(t);
+        if (!value.release && caption() !== t) { caption.set(t); input.partial?.(t); }
       },
       level: n => { if (current() && !value.release && level() !== n) level.set(n); },
       invalidated: () => fail(value),

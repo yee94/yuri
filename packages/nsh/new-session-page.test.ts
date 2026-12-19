@@ -127,7 +127,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './project-directory-sheet': { ProjectDirectorySheet: 'ProjectDirectorySheet' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
     './chat-hold-to-talk-view': { NativeInlineVoiceComposer: (p: { children?: unknown }) => p.children },
-    './new-session-voice': { createNewSessionVoice: ({ draft }: { draft: () => string }) => ({ cancel: () => {}, text: draft, readonly: () => false, touch: null, overlay: null, inlineVoice: null }) },
+    './new-session-voice': { createNewSessionVoice: ({ draft }: { draft: () => string }) => ({ cancel: () => {}, text: draft, readonly: () => false, live: () => false, touch: null, overlay: null, inlineVoice: null }) },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },

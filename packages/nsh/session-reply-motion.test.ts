@@ -36,7 +36,7 @@ const exports: typeof import('./session-reply-motion') = new Function('require',
     throw new Error(`Unexpected import ${id}`);
   }, {},
 );
-const { createSessionReplyMotion, REPLY_MOTION_SPRING } = exports;
+const { createSessionReplyMotion, REPLY_MOTION_SPRING, replyMotionTrackStart } = exports;
 
 const tail = '\u0000session-reply-tail';
 const positions = new Map([['old', 0], ['reply', 1], ['later', 2]]);
@@ -178,7 +178,7 @@ describe('reply motion in reading order', () => {
 type Element = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 
 /** Renders the real motion box with tracked signals; NSH JSX is lowered to plain element records. */
-function reactiveMotionBox(options: { contentHeight?: number; track?: boolean } = {}) {
+function reactiveMotionBox(options: { contentHeight?: number; track?: boolean; entering?: boolean } = {}) {
   let listener: (() => void) | undefined;
   const created: Array<() => unknown> = [];
   const signal = <T,>(initial: T) => {
@@ -215,7 +215,7 @@ function reactiveMotionBox(options: { contentHeight?: number; track?: boolean } 
     () => following(), key => positions.get(key), () => ({ contentHeight, viewportHeight }),
   );
   const track = signal(options.track ?? true);
-  const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: false, gap: 0 }) as unknown as Element;
+  const row = exports.SessionReplyMotionRow!({ motion, rowKey: 'reply', track: true, entering: options.entering ?? false, gap: 0 }) as unknown as Element;
   const first = created.length;
   const box = (row.type as (props: Record<string, unknown>) => Element)({ ...row.props, get track() { return track(); } });
   const height = created[first] as () => number | undefined;
@@ -421,5 +421,55 @@ describe('reply footprint automatic settlement on collapse', () => {
     expect(mobileChat).toContain('current={() => statusCurrent() && !hidesPostFlightChrome() && !replyStatusPresentation?.hidden()}');
     expect(mobileChat).toContain('streamFadeInitial={transcriptListReady() && !chat.initialHistoryPending()}');
     expect(mobileChat).toContain('onActivityCollapsingChange={collapsing => replyMotion.setDirectShrink(rowID(), collapsing)}');
+  });
+});
+
+describe('queued prompt landing after a reply', () => {
+  const rows = (...roles: string[]) => roles.map(role => ({ head: { role } }));
+
+  it('keeps tracking the previous reply once a queued prompt becomes the tail', () => {
+    expect(replyMotionTrackStart(rows())).toBe(0);
+    expect(replyMotionTrackStart(rows('user', 'assistant'))).toBe(0);
+    // Queued prompt delivered: the reply before it still hands off its status and gains its footer.
+    expect(replyMotionTrackStart(rows('user', 'assistant', 'user'))).toBe(1);
+    expect(replyMotionTrackStart(rows('user', 'assistant', 'user', 'assistant'))).toBe(1);
+    expect(replyMotionTrackStart(rows('user', 'assistant', 'user', 'assistant', 'user'))).toBe(3);
+    expect(replyMotionTrackStart(rows('assistant', 'assistant', 'assistant'))).toBe(1);
+  });
+
+  it('moves the status from the reply into the footer without shifting earlier rows', async () => {
+    const { motion, offsets } = setup(900);
+    const commits = [vi.fn(), vi.fn()];
+    // The reply drops its trailing status while the footer shows it under the queued prompt.
+    motion.schedule('reply', -38, commits[0]!);
+    motion.schedule(tail, 38, commits[1]!);
+    tick();
+    commits.forEach(commit => expect(commit).toHaveBeenCalledOnce());
+    // Only the queued prompt and the footer glide into the freed space; the conversation above stays put.
+    expect(await offsets()).toEqual([0, 0, 38, 38]);
+  });
+
+  it('grows a delivered prompt in with compensation, and leaves a flight-reserved prompt to the flight', async () => {
+    const delivered = reactiveMotionBox({ entering: true });
+    expect(delivered.height()).toBe(1);
+    delivered.layout(80);
+    expect(delivered.height()).toBe(1);
+    tick();
+    expect(delivered.height()).toBe(80);
+    expect(await delivered.motion.displacement('reply')).toBe(79);
+
+    const reserved = reactiveMotionBox({ entering: true, track: false });
+    expect(reserved.height()).toBeUndefined();
+  });
+
+  it('wires desktop and mobile row tracking through the shared window', () => {
+    for (const file of ['./desktop-chat.tsx', './chat-page.tsx']) {
+      const page = readFileSync(new URL(file, import.meta.url), 'utf8');
+      expect(page).toContain('replyTrackStart = computed(() => replyMotionTrackStart(coldOpeningRows()))');
+      expect(page).toContain('(historyList.indexOf(id) ?? -1) >= replyTrackStart()');
+      expect(page).not.toContain('historyList.indexOf(id) === count - 2');
+      // A delivered prompt without a send flight grows in through the reply motion instead of popping in.
+      expect(page).toMatch(/nextEntering =\s+tail &&\s+\(tail\.head\.role === 'user' \|\|/);
+    }
   });
 });

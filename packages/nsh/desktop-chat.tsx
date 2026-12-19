@@ -284,6 +284,7 @@ import { assistantPath, native, query, sessionPath } from './runtime';
 import type { TranscriptViewport } from './send-flight-plan';
 import {
   createSessionReplyMotion,
+  replyMotionTrackStart,
   SessionReplyMotionRow,
   SessionReplyMotionTail,
 } from './session-reply-motion';
@@ -1412,8 +1413,8 @@ export function DesktopChat(props: DesktopChatProps) {
       }
     } else if (tail?.key !== priorSessionTail) {
       const nextEntering =
-        tail?.head.role === 'assistant' &&
-        !isEmptyInitialAssistantRow(tail) &&
+        tail &&
+        (tail.head.role === 'user' || (tail.head.role === 'assistant' && !isEmptyInitialAssistantRow(tail))) &&
         rows.length >= 2 &&
         rows.at(-2)?.key === priorSessionTail
           ? tail.key
@@ -1450,6 +1451,7 @@ export function DesktopChat(props: DesktopChatProps) {
   const historyList = createNativeHistoryList(coldOpeningRows);
   const latestRowKey = computed(() => coldOpeningRows().at(-1)?.key);
   const latestIsReply = computed(() => coldOpeningRows().at(-1)?.head.role === 'assistant');
+  const replyTrackStart = computed(() => replyMotionTrackStart(coldOpeningRows()));
 
   const promptNavigatorViewabilityConfig = Object.freeze({ itemVisibleThreshold: 0.01 });
   const visibleRowKeys = signal<ReadonlySet<string>>(new Set());
@@ -4757,10 +4759,7 @@ export function DesktopChat(props: DesktopChatProps) {
                             if (!ui.historyPrimed() || !ui.listRevealed()) return false;
                             const id = rowID();
                             if (!session) return entering() || (row().head.role === 'assistant' && latestRowKey() === id);
-                            const count = historyList.keys().length;
-                            const isTracked =
-                              latestRowKey() === id ||
-                              (latestIsReply() && count >= 2 && historyList.indexOf(id) === count - 2);
+                            const isTracked = (historyList.indexOf(id) ?? -1) >= replyTrackStart();
                             return isTracked && !chat.initialHistoryPending() && !sendFlight.locksRow(id);
                           };
                           const sender = () => {
