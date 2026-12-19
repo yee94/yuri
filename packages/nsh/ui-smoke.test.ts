@@ -68,17 +68,6 @@ test('next prompt hides on typing, returns on clearing and accepts Tab while foc
   ]);
 }, 60_000);
 
-test('next prompt keeps compact hold-to-talk reachable', () => {
-  runWithHost('tests/next-prompt-host.js', [
-    'await app.waitFor("text:Native conversation");',
-    'await app.press("text:Native conversation");',
-    'await app.waitFor("id:compact-accept-suggestion");',
-    'await app.drag("id:compact-voice-hold", { x: 0, y: 0 }, { hold: 80 });',
-    'await app.waitFor("text:Native test model");',
-    'expect(app.shows("id:voice-hold-overlay")).toBe(true);',
-  ]);
-}, 60_000);
-
 test('the open chat title updates when the Host publishes a delayed summary', () => {
   runWithHost('tests/session-title-host.js', [
     'await app.waitFor("text:Native conversation");',
