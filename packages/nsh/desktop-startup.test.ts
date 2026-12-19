@@ -419,6 +419,11 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
         const remoteReady = ['remote-ready', 'local-new-window', 'default-new-window', 'remote-with-local-window', 'remote-delayed-activation'].includes(scenario);
         const remoteScope = { hostID: remote.id, lease: 'remote-lease' };
         const localScope = { hostID: local.id, lease: 'local-lease' };
+        const verifySettings = scenario === 'local-new-window';
+        const hostSettings = {
+          [local.id]: { shortcutOverrides: { leader_key: 'mod+alt+l' }, config: '{"model":"host/local"}' },
+          [remote.id]: { shortcutOverrides: { toggle_sidebar: 'mod+alt+r' }, config: '{"model":"host/remote"}' },
+        };
         const cold = scenario === 'cold-local' || scenario === 'first-run-chat';
         let selected = cold ? null : remote.id;
         let registered = false;
@@ -471,13 +476,27 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
             if (name !== 'runtime.request') return null;
 
             const p = input.path;
+            const scope = input.expectedHost;
+            const settings = hostSettings[scope?.hostID];
+            if (verifySettings && p === '/api/config/global/opencode') {
+              if (!settings || scope.lease !== snapshot().leases[scope.hostID]?.lease) throw new Error('Unscoped config request');
+              if (input.method === 'PUT') {
+                if (scope.hostID !== remote.id || Object.keys(settings.shortcutOverrides).length !== 0) throw new Error('Expected the remote shortcut reset before saving OpenCode configuration');
+                settings.config = input.body.content;
+              }
+              return { status: 200, body: { fileName: 'opencode.json', content: settings.config } };
+            }
+            if (verifySettings && p === '/api/config/settings' && input.method === 'PUT' && input.body?.shortcutOverrides) {
+              if (scope?.hostID !== remote.id || scope.lease !== remoteScope.lease) throw new Error('Shortcut write sent to the wrong Host');
+              settings.shortcutOverrides = input.body.shortcutOverrides;
+            }
             if (input.expectedHost?.hostID === remote.id && remoteReady) {
-              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_remote', name: 'Remote Workspace Repo', path: '/workspace/remote' }] } };
+              if (p === '/api/config/settings') return { status: 200, body: { shortcutOverrides: settings.shortcutOverrides, projects: [{ id: 'proj_remote', name: 'Remote Workspace Repo', path: '/workspace/remote' }] } };
               if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/remote', sessions: [] }] } };
             } else if (input.expectedHost?.hostID === local.id && registered) {
               if (scenario === 'first-run-chat' && p === '/api/config/settings') return { status: 200, body: { projects: [] } };
               if (scenario === 'first-run-chat' && p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [] } };
-              if (p === '/api/config/settings') return { status: 200, body: { projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
+              if (p === '/api/config/settings') return { status: 200, body: { shortcutOverrides: settings.shortcutOverrides, projects: [{ id: 'proj_local', name: 'Local Workspace Repo', path: '/workspace/local' }] } };
               if (p === '/api/yuri/session-index') return { status: 200, body: { available: true, directories: [{ directory: '/workspace/local', sessions: [] }] } };
             } else {
               throw new Error('network_unreachable');
@@ -568,6 +587,39 @@ describe('DesktopStartupSplash (Electron-aligned startup loading)', () => {
               await app.press("id:desktop-services-open-window-local");
               await app.waitUntil(() => app.windowIds().includes("main-2"));
               await app.waitFor("id:desktop-app-root >> nth=1 >> text:Local Workspace Repo");
+              const remote = 'id:desktop-app-root >> nth=0 >> id:';
+              const local = 'id:desktop-app-root >> nth=1 >> id:';
+              const editor = 'settings-opencode-global-editor';
+              for (const [window, model] of [[remote, 'remote'], [local, 'local']]) {
+                await app.press(window + 'desktop-footer-settings');
+                await app.press(window + 'desktop-settings-nav-opencode');
+                await app.waitUntil(() => app.value(window + editor) === '{"model":"host/' + model + '"}');
+                await app.press(window + 'desktop-settings-nav-shortcuts');
+                await app.waitFor(window + (model === 'remote' ? 'desktop-shortcut-reset-toggle_sidebar' : 'desktop-shortcut-reset-leader_key'));
+                expect(app.count(window + (model === 'remote' ? 'desktop-shortcut-reset-leader_key' : 'desktop-shortcut-reset-toggle_sidebar'))).toBe(0);
+                await app.press(window + 'desktop-settings-close');
+                await app.waitFor(window + 'desktop-settings-window', { state: 'gone' });
+              }
+              await app.press(remote + 'desktop-footer-settings');
+              await app.press(remote + 'desktop-settings-nav-shortcuts');
+              await app.press(remote + 'desktop-shortcuts-reset-all');
+              await app.waitFor(remote + 'desktop-shortcut-reset-toggle_sidebar', { state: 'gone' });
+              await app.press(remote + 'desktop-settings-nav-opencode');
+              await app.waitUntil(() => app.value(remote + editor) === '{"model":"host/remote"}');
+              await app.clear(remote + editor);
+              await app.type(remote + editor, '{"model":"host/updated"}');
+              await app.press(remote + 'settings-opencode-global-save');
+              await app.waitFor('text:Configuration saved.');
+              await app.press(remote + 'desktop-settings-nav-shortcuts');
+              await app.press(remote + 'desktop-settings-nav-opencode');
+              await app.waitUntil(() => app.value(remote + editor) === '{"model":"host/updated"}');
+              await app.press(remote + 'desktop-settings-close');
+              await app.waitFor(remote + 'desktop-settings-window', { state: 'gone' });
+              await app.press(local + 'desktop-footer-settings');
+              await app.press(local + 'desktop-settings-nav-opencode');
+              await app.waitUntil(() => app.value(local + editor) === '{"model":"host/local"}');
+              await app.press(local + 'desktop-settings-nav-shortcuts');
+              await app.waitFor(local + 'desktop-shortcut-reset-leader_key');
               await app.window("main-2").pressClose();
               await app.waitFor("Remote Workspace Repo");
             ` : ''}

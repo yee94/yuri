@@ -251,7 +251,7 @@ export function useHostRuntime(): HostRuntimeInstance | null {
     try {
       const value = HostRuntimeContext();
       const resolved = typeof value === 'function' ? (value() ?? null) : (value ?? null);
-      if (resolved) return resolved;
+      if (typeof value === 'function' || resolved) return resolved;
     } catch {
       // Ignore context lookup outside a component tree.
     }
@@ -655,7 +655,11 @@ function createDesktopHostPool() {
       return { ...receipt, domains: status, complete: false };
     };
 
-    const captureHostRequest = () => bindRequest(untracked(runtimeScopeSig));
+    const captureHostRequest = () => {
+      const scope = untracked(runtimeScopeSig);
+      if (scope) return bindRequest(scope);
+      return async () => { throw new Error('scope_required'); };
+    };
 
     const captureHostOperation = (remote?: RemoteRuntimeTarget): CapturedHostOperation => {
       const scope = runtimeScopeFrom(untracked(runtimeScopeSig));

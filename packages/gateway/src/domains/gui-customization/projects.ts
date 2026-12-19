@@ -257,7 +257,10 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
               'move-session':
                 '{projectId: exact local project/workspace ID from list, sessionID?: defaults to current bound session, directory?: optional absolute directory inside the target project} moves the session to the target Yuri project or multi-directory workspace (updates OpenCode directory when needed, binds metadata.yuri.workspaceId, and syncs workspace instructions)',
               'remote-hosts': '{}',
-              'add-remote': '{target: {hubId,hostId,instanceId} from remote-hosts, path: existing absolute remote directory, label?}',
+              'remote-host-projects':
+                '{target: {hubId,hostId,instanceId} from remote-hosts} lists existing projects and multi-path workspaces already registered on that remote Host (returns remoteProjectId, path, paths?, label?, alreadyAdded, hubProjectId?)',
+              'add-remote':
+                '{target: {hubId,hostId,instanceId} from remote-hosts, remoteProjectId?: existing remote project/workspace ID from remote-host-projects (preferred when attaching an existing remote project or multi-path workspace), path?: existing absolute remote directory, paths?: 1..24 absolute remote directories (requires label), primaryPath?: absolute directory from paths, label?}',
               'remote-projects': '{}',
               sessions: '{target, directory, cursor?}',
               'read-session': '{target, directory, sessionID, cursor?}',
@@ -268,7 +271,7 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
               'unarchive-remote-session': '{target, directory, sessionID} restores it',
             },
             completion:
-              'add and add-remote return the persisted project and created=true/false. add-remote registers on the target Host, then saves the Hub reference. Registration does not clone/create files, open a session or change an existing active selection. Retry the same target and path safely after an interrupted response.',
+              'add and add-remote return the persisted project and created=true/false. add-remote with remoteProjectId attaches an existing project or multi-path workspace from remote-host-projects without creating anything on the remote Host; with path or paths+label it registers on the target Host, then saves the Hub reference. Registration does not clone/create files, open a session or change an existing active selection. Retry safely after an interrupted response.',
           });
         }
 
@@ -416,6 +419,7 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
         }
         const code = [
           'validation_error',
+          'project_not_found',
           'project_unavailable',
           'remote_unavailable',
           'remote_target_mismatch',
@@ -428,7 +432,7 @@ export function registerProjectsSkill(router: GatewayRouter, options: RegisterPr
             code,
             error: 'Project operation was not confirmed; inspect the same target before retrying. Never retry against the local Host.',
           },
-          code === 'validation_error' ? 400 : 503,
+          code === 'validation_error' ? 400 : code === 'project_not_found' ? 404 : 503,
         );
       }
     }),

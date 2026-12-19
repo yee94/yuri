@@ -40,6 +40,25 @@ export interface PreparedHost {
   readonly dial?: DialUpstreamSocket;
 }
 
+export type RegisterRemoteProjectInput =
+  | { readonly remoteProjectId: string }
+  | { readonly path: string; readonly label?: string }
+  | {
+      readonly paths: ReadonlyArray<string>;
+      readonly label: string;
+      readonly primaryPath?: string;
+      readonly workspaceRequestId?: string;
+    };
+
+export interface RemoteHostCatalogProject {
+  readonly remoteProjectId: string;
+  readonly path: string;
+  readonly paths?: ReadonlyArray<string>;
+  readonly label?: string;
+  readonly alreadyAdded: boolean;
+  readonly hubProjectId?: string;
+}
+
 export interface RemoteHostsDeps {
   readonly config: GatewayConfigData;
   readonly db: SqliteDb;
@@ -1105,13 +1124,28 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       authorize(ctx);
       return json({ projects: projects(ctx.params.hostId) });
     }), tier);
+    router.get('/api/hosts/:hostId/remote-projects', route(async (ctx) => {
+      authorize(ctx);
+      return json(await listRemoteProjects(ctx.params.hostId!, {
+        instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined,
+        signal: ctx.request.signal,
+      }));
+    }), tier);
     router.post('/api/hosts/:hostId/projects', route(async (ctx) => {
       authorize(ctx);
       const input = await body(ctx);
+      const instanceId = ctx.headers.get('x-yuri-target-instance') ?? undefined;
+      if (input.remoteProjectId !== undefined) {
+        const remoteProjectId = text(input.remoteProjectId);
+        if (!remoteProjectId || input.path !== undefined || input.paths !== undefined) {
+          throw unavailable('validation_error', 400);
+        }
+        return json(await registerProject(ctx.params.hostId!, { remoteProjectId }, { instanceId, signal: ctx.request.signal }));
+      }
       if (Array.isArray(input.paths) ? !text(input.label) || !input.paths.length || input.paths.some((entry) => !text(entry)) : !text(input.path)) {
         throw unavailable('validation_error', 400);
       }
-      const lease = await acquireTask(ctx.params.hostId!, { instanceId: ctx.headers.get('x-yuri-target-instance') ?? undefined });
+      const lease = await acquireTask(ctx.params.hostId!, { instanceId });
       try {
         const result = await lease.json<{ project?: unknown }>('/api/projects', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
@@ -1543,14 +1577,67 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     projects: projects(),
   });
 
+  const findSavedProject = (hostId: string, remote: Body) => {
+    const hasPaths = Array.isArray(remote.paths);
+    const remoteId = text(remote.id);
+    const remotePath = text(remote.path);
+    return projects(hostId).find((entry) =>
+      hasPaths ? entry.remoteProjectId === remoteId : !entry.paths && entry.path === remotePath,
+    );
+  };
+
+  const fetchRemoteCatalogProjects = async (
+    lease: { readonly json: <T = Record<string, unknown>>(routePath: string, init?: RequestInit) => Promise<T> },
+    signal?: AbortSignal,
+  ): Promise<Body[]> => {
+    const result = await lease.json<{ projects?: unknown }>('/api/projects', signal ? { signal } : {});
+    if (!Array.isArray(result.projects)) throw unavailable('remote_response_invalid', 502);
+    return result.projects.filter((entry): entry is Body => isRecord(entry) && Boolean(text(entry.id)) && Boolean(text(entry.path)));
+  };
+
+  const listRemoteProjects = async (
+    hostId: string,
+    options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
+  ): Promise<{ readonly projects: RemoteHostCatalogProject[]; readonly target: { readonly hubId: string; readonly hostId: string; readonly instanceId: string } }> => {
+    const lease = await acquireTask(hostId, options);
+    try {
+      const remoteCatalog = await fetchRemoteCatalogProjects(lease, options.signal);
+      const catalogProjects: RemoteHostCatalogProject[] = remoteCatalog.map((entry) => {
+        const existing = findSavedProject(lease.hostId, entry);
+        const paths = Array.isArray(entry.paths) ? entry.paths.map(text).filter(Boolean) : undefined;
+        const label = typeof entry.label === 'string' && entry.label ? entry.label : undefined;
+        return {
+          remoteProjectId: text(entry.id),
+          path: text(entry.path),
+          ...(paths !== undefined ? { paths } : {}),
+          ...(label ? { label } : {}),
+          alreadyAdded: Boolean(existing),
+          ...(existing ? { hubProjectId: existing.id } : {}),
+        };
+      });
+      return { projects: catalogProjects, target: lease.target };
+    } finally {
+      lease.release();
+    }
+  };
+
   const registerProject = async (
     hostId: string,
-    input: { readonly path: string; readonly label?: string },
+    input: RegisterRemoteProjectInput,
     options: { readonly instanceId?: string; readonly signal?: AbortSignal } = {},
   ) => {
     const lease = await acquireTask(hostId, options);
     try {
-      const existing = projects(hostId).find((entry) => !entry.paths && entry.path === input.path);
+      if ('remoteProjectId' in input) {
+        const remoteProjectId = text(input.remoteProjectId);
+        if (!remoteProjectId) throw unavailable('validation_error', 400);
+        const remoteCatalog = await fetchRemoteCatalogProjects(lease, options.signal);
+        const matched = remoteCatalog.find((entry) => text(entry.id) === remoteProjectId);
+        if (!matched) throw unavailable('project_not_found', 404);
+        const existing = findSavedProject(lease.hostId, matched);
+        const saved = saveProject(lease.hostId, matched);
+        return { project: saved, created: !existing };
+      }
       const result = await lease.json<{ project?: unknown }>('/api/projects', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1558,6 +1645,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         ...(options.signal ? { signal: options.signal } : {}),
       });
       if (!isRecord(result.project)) throw unavailable('remote_request_failed', 502);
+      const existing = findSavedProject(lease.hostId, result.project);
       const saved = saveProject(lease.hostId, result.project);
       return { project: saved, created: !existing };
     } finally {
@@ -1570,6 +1658,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     supported: Boolean(adapter),
     store: { hubId },
     list,
+    listRemoteProjects,
     registerProject,
     register,
     acquireTask,

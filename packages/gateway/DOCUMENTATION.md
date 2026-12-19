@@ -59,7 +59,7 @@ Managed desktop callers can supply `fallbackPorts` for a loopback listener. Only
 
 ## Multi-Runtime & Plugins
 
-Desktop `remote-hosts` probes up to four saved connections concurrently and preserves catalog order. A paired Relay uses the same capability check, instance pinning and registered project scope as SSH and direct task leases. Its HTTP transport stays in the desktop host. Unavailable Relay entries appear in `failed` with `hostId`, `name`, `source` and a sanitized `code`. Only entries in `hosts` provide an actionable `target`.
+Desktop `remote-hosts` probes up to four saved connections concurrently and preserves catalog order. A paired Relay uses the same capability check, instance pinning and registered project scope as SSH and direct task leases. Its HTTP transport stays in the desktop host. Unavailable Relay entries appear in `failed` with `hostId`, `name`, `source` and a sanitized `code`. Only entries in `hosts` provide an actionable `target`. `GET /api/hosts/:hostId/remote-projects` (and Skill `remote-host-projects` / Assistant `list_remote_host_projects`) reads the remote Host's existing single-path projects and multi-path workspaces, and `POST /api/hosts/:hostId/projects` (and `add-remote` / `register_remote_project`) accepts `{ remoteProjectId }` to attach an existing remote project or `ws_*` workspace without creating duplicates on the remote Host.
 
 | Path | Ownership |
 | --- | --- |

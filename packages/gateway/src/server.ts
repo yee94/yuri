@@ -63,6 +63,7 @@ import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
 import { localProjects } from './domains/config/settings-store.ts';
+import type { RegisterRemoteProjectInput } from './domains/remote-hosts/service.ts';
 import { registerProjectOrderConsumer, type SessionMetaSummary } from './domains/workspace/project-order-consumer.ts';
 import {
   createProjectSessionLifecycle,
@@ -1448,9 +1449,13 @@ export async function startGatewayServer(
       if (!workspaceRegRef?.remoteHosts) throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');
       return workspaceRegRef.remoteHosts.acquireTask(hostId, opts);
     },
+    listRemoteProjects: async (hostId: string, opts?: { instanceId?: string; signal?: AbortSignal }) => {
+      if (!workspaceRegRef?.remoteHosts) throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');
+      return workspaceRegRef.remoteHosts.listRemoteProjects(hostId, opts);
+    },
     registerProject: async (
       hostId: string,
-      input: { path: string; label?: string },
+      input: RegisterRemoteProjectInput,
       opts?: { instanceId?: string; signal?: AbortSignal },
     ) => {
       if (!workspaceRegRef?.remoteHosts) throw new AssignError(ASSIGN_CODES.UPSTREAM, 'Remote execution is unavailable.');

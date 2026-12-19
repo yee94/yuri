@@ -33,6 +33,8 @@ Full application quit freezes the open set before teardown. An update or abrupt 
 
 桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
 
+桌面设置中的 Host 配置由工作区窗口绑定的实例提供，读写均携带该实例的租约。窗口等待租约时，已绑定的请求不会发往应用的默认连接。快捷键配置按 Host 共享，同一 Host 的窗口使用同一份映射，远程 Host 的映射按连接身份隔离。本机快捷键缓存只供本机 Host 启动时使用。保存失败时恢复该 Host 上次显示的映射。
+
 桌面快捷键命令必须携带目标窗口 ID。组合键、录制状态、侧栏会话序号按窗口隔离，待删除会话按 Host 隔离。隐式主窗口的局部 `keymap.bind` 在 effect 内通过 `desktopWindowAcceptsKeys()` 限制作用范围。模型与 Agent 搜索框使用 NSH `autoFocus`。macOS 在 ref 挂载时先聚焦，让 AppKit 将键盘焦点随编辑器一起移入弹层。仅凭弹层内的 `onFocus` 无法确认按键已转入搜索框。淡出期间重开时，复用的搜索框在重新激活时调用 `focus()`。关闭后由所属对话恢复输入焦点。
 
 组合键等待第二键时，若聊天或新会话输入框持有焦点且输入法未在组字，提示条临时接收键盘焦点，避免输入法先接管字母。Esc 或超时返回原输入框，执行命令或移开焦点时清除等待状态，由新目标接管焦点。

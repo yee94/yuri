@@ -45,6 +45,7 @@ import {
   type DesktopRenameDeviceTarget,
 } from './desktop-device-pairing';
 import { desktopInstanceChoices, openNewDesktopWindow, switchDesktopWindowConnection, syncHostPoolFromNative } from './desktop-window-manager';
+import { useHostRuntime } from './desktop-host-pool';
 import { extractSshErrorCode, formatSshErrorMessage, resolveSshHostId } from './desktop-ssh-core';
 import {
   DESKTOP_BTN_TRANSITION,
@@ -80,6 +81,7 @@ import {
   applyDesktopShortcutBinding,
   desktopShortcutCombosConflict,
   desktopShortcutOverrides,
+  desktopShortcutSettingsWritable,
   findDesktopShortcutConflicts,
   formatDesktopShortcutDisplay,
   getCustomizableDesktopShortcutActions,
@@ -1017,7 +1019,10 @@ function parseQueryAsCombo(query: string): DesktopShortcutCombo | null {
 }
 
 function DesktopShortcutsSettingsPane() {
-  const { desktopState, owner } = useDesktopWindowActions();
+  const { desktopState, desktopShowToast, owner } = useDesktopWindowActions();
+  const runtime = useHostRuntime();
+  const alive = createActive(undefined, false);
+  const writable = () => desktopShortcutSettingsWritable(runtime);
   const { desktopShortcutCaptureActive } = desktopShortcutsForWindow(owner);
   const p = () => desktopPalette();
   const [state, setState] = createStore({
@@ -1063,7 +1068,7 @@ function DesktopShortcutsSettingsPane() {
   };
 
   const rows = computed<ShortcutRowModel[]>(() => {
-    const overrides = desktopShortcutOverrides();
+    const overrides = desktopShortcutOverrides(runtime);
     const extraActions = pluginActions();
     return actions().map(action => {
       const combos = [...getEffectiveDesktopShortcutCombos(action, overrides)].filter(Boolean);
@@ -1103,7 +1108,7 @@ function DesktopShortcutsSettingsPane() {
     });
   });
 
-  const hasOverrides = computed(() => Object.keys(desktopShortcutOverrides()).length > 0);
+  const canResetAll = computed(() => writable() && Object.keys(desktopShortcutOverrides(runtime)).length > 0);
   const searchActive = computed(() => state.query().length > 0 || state.recorded() !== null);
 
   function stopRecording() {
@@ -1114,13 +1119,19 @@ function DesktopShortcutsSettingsPane() {
     setState({ query: '', recorded: null, recording: false });
   }
 
+  async function finishSave(result: Promise<boolean>, editing = state.editing()) {
+    const saved = await result;
+    if (!alive()) return;
+    if (!saved) desktopShowToast(t('settings.yuri.desktopNetwork.error.saveFailed'), 'error');
+    else if (state.editing() === editing) setState('editing', null);
+  }
+
   function saveEditing() {
     const cur = state.editing();
-    if (!cur?.draft) return;
+    if (!cur?.draft || !writable()) return;
     const target = actions().find(a => a.id === cur.id);
     if (!target) return;
-    applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions());
-    setState('editing', null);
+    void finishSave(applyDesktopShortcutBinding(target, cur.draft, cur.index, pluginActions(), runtime), cur);
   }
 
   return (
@@ -1150,18 +1161,15 @@ function DesktopShortcutsSettingsPane() {
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <Button
             testID="desktop-shortcuts-reset-all"
-            disabled={!hasOverrides()}
+            disabled={!canResetAll()}
             style={{
               ...desktopButtonStyle('secondary', 'sm'),
-              opacity: hasOverrides() ? 1 : 0.45,
+              opacity: canResetAll() ? 1 : 0.45,
               flexShrink: 0,
             }}
-            hoverStyle={hasOverrides() ? desktopButtonHoverStyle('secondary') : undefined}
-            activeStyle={hasOverrides() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
-            onPress={() => {
-              resetAllDesktopShortcutBindings();
-              setState('editing', null);
-            }}
+            hoverStyle={canResetAll() ? desktopButtonHoverStyle('secondary') : undefined}
+            activeStyle={canResetAll() ? DESKTOP_BUTTON_ACTIVE_STYLE : undefined}
+            onPress={() => { if (canResetAll()) void finishSave(resetAllDesktopShortcutBindings(runtime)); }}
           >
             <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
               {t('settings.yuri.keyboardShortcuts.actions.resetAll')}
@@ -1307,14 +1315,14 @@ function DesktopShortcutsSettingsPane() {
                 return findDesktopShortcutConflicts(
                   row().action,
                   d,
-                  desktopShortcutOverrides(),
+                  desktopShortcutOverrides(runtime),
                   undefined,
                   pluginActions(),
                 ).map(labelOf);
               };
               const canSave = () => {
                 const cur = state.editing();
-                if (!cur || cur.id !== row().action.id || !cur.draft) return false;
+                if (!writable() || !cur || cur.id !== row().action.id || !cur.draft) return false;
                 if (isDesktopReservedShortcutCombo(cur.draft)) return false;
                 return normalizeDesktopCombo(cur.draft) !== normalizeDesktopCombo(row().combos[cur.index] ?? '');
               };
@@ -1373,7 +1381,8 @@ function DesktopShortcutsSettingsPane() {
                               style={desktopIconButtonStyle('ghost', 'sm')}
                               hoverStyle={desktopIconButtonHoverStyle('ghost')}
                               activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-                              onPress={() => resetDesktopShortcutBinding(row().action.id)}
+                              disabled={!writable()}
+                              onPress={() => { if (writable()) void finishSave(resetDesktopShortcutBinding(row().action.id, runtime)); }}
                             >
                               <Icon name="arrow-go-back" size={13} color={p().mutedForeground} />
                             </Button>
@@ -1540,18 +1549,20 @@ function DesktopShortcutsSettingsPane() {
                         <Button
                           testID={`desktop-shortcut-unassign-${row().action.id}`}
                           accessibilityLabel={t('settings.yuri.keyboardShortcuts.actions.unassign')}
+                          disabled={!writable()}
                           style={desktopIconButtonStyle('ghost', 'sm')}
                           hoverStyle={desktopIconButtonHoverStyle('ghost')}
                           activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                           onPress={() => {
+                            if (!writable()) return;
                             const idxNow = state.editing()?.index ?? 0;
-                            applyDesktopShortcutBinding(
+                            void finishSave(applyDesktopShortcutBinding(
                               row().action,
                               DESKTOP_UNASSIGNED_SHORTCUT,
                               idxNow,
                               pluginActions(),
-                            );
-                            setState('editing', null);
+                              runtime,
+                            ));
                           }}
                         >
                           <Icon name="delete-bin" size={13} color={p().mutedForeground} />

@@ -176,18 +176,29 @@ Use this branch to add a remote project on an authorized machine or discover, re
 
 1. Run the exact bound project `describe` command. Continue only when `remoteSupported:true`; use its returned commands unchanged. No bound helper or a terminal auth error means stop this branch.
 2. Choose the target from authenticated discovery:
-   - Existing projects: `commands.remote-projects` returns each project with `target:{hubId,hostId,instanceId}` and its raw `path`, plus `directories`: that path and its known git worktree directories. Remote sessions live under the exact directory they were created in, so list sessions for every entry of `directories`, not only `path`.
-   - A new remote project: `commands.remote-hosts` returns authorized machines as `{name,source,target}`, including machines with no project yet. Match the user's machine to this result; ask when ambiguous. `failed` and `complete:false` mean discovery is partial, not an empty catalog. Recover a failed connection rather than guessing another target.
+   - Existing Hub-attached projects: `commands.remote-projects` returns each project already attached to this Hub with `target:{hubId,hostId,instanceId}` and its raw `path`, optional `paths`, plus `directories`: all roots and their known git worktree directories. Remote sessions live under the exact directory they were created in, so list sessions for every entry of `directories`, not only `path`.
+   - Authorized remote machines: `commands.remote-hosts` returns authorized machines as `{name,source,target}`, including machines with no project yet. Match the user's machine to this result; ask when ambiguous. `failed` and `complete:false` mean discovery is partial, not an empty catalog. Recover a failed connection rather than guessing another target.
+   - Projects already on a remote machine: before registering a remote project by path, run `commands["remote-host-projects"]` with `{"target":{"hubId":"…","hostId":"…","instanceId":"…"}}` on stdin. It returns the remote Host's own registered single-path projects and multi-path workspaces (`remoteProjectId`, `path`, `paths?`, `label?`, `alreadyAdded`, `hubProjectId?`). Never guess a single directory when the user's project on that machine is a multi-path workspace (`ws_*`); if multiple candidates match (for example both a single-path project and a workspace containing it), ask the user to pick.
    - Keep all three target identities with the path and session ID; identical paths/IDs on different Hosts are separate resources. Use returned identities unchanged, not a hostname or SSH address as an ID.
-3. To register an existing remote directory, run `commands.add-remote` with JSON on stdin:
+3. To attach an existing remote project/workspace or register a new remote directory, run `commands.add-remote` with JSON on stdin:
 
-   ```json
-   {"target":{"hubId":"<returned hubId>","hostId":"<returned hostId>","instanceId":"<returned instanceId>"},"path":"/workspace/my-project","label":"My remote project"}
-   ```
+   - **Attach an existing remote project or multi-path workspace (preferred when found in `remote-host-projects`)**:
+     ```json
+     {"target":{"hubId":"<returned hubId>","hostId":"<returned hostId>","instanceId":"<returned instanceId>"},"remoteProjectId":"ws_xxxxxxxx"}
+     ```
+     This binds the remote Host's exact existing project or `ws_*` multi-path workspace (preserving its `paths`, `label`, and session ownership) to this Hub without creating anything on the remote Host.
+   - **Register a single existing remote directory**:
+     ```json
+     {"target":{"hubId":"<returned hubId>","hostId":"<returned hostId>","instanceId":"<returned instanceId>"},"path":"/workspace/my-project","label":"My remote project"}
+     ```
+   - **Register a new remote multi-path workspace (`paths` with 1..24 directories, `label` required, optional `primaryPath`)**:
+     ```json
+     {"target":{"hubId":"<returned hubId>","hostId":"<returned hostId>","instanceId":"<returned instanceId>"},"paths":["/workspace/app","/workspace/lib"],"primaryPath":"/workspace/app","label":"My remote workspace"}
+     ```
 
-   - Input: `path` is a literal absolute path on that machine (POSIX or Windows); `label` is optional, at most 80 characters. The remote Host validates/canonicalizes and registers it, then the Hub saves its sidebar reference and notifies connected clients.
-   - Completion: success returns `{project,created,target}`; `created:false` means the Hub reference already existed. Use the returned canonical `project.path` for session operations. Registration preserves the active project and does not open a session.
-   - Recovery: if interrupted or Hub persistence fails, retry the same target/path. The remote project is retained and registration deduplicates it. No local directory check, clone or filesystem creation is part of this operation.
+   - Input: `path` / `paths` are literal absolute paths on that machine (POSIX or Windows); `label` is at most 80 characters (required when `paths` is supplied). With `path` or `paths`, the remote Host validates/canonicalizes and registers it, then the Hub saves its sidebar reference and notifies connected clients.
+   - Completion: success returns `{project,created,target}`; `created:false` means the Hub reference already existed. Use the returned canonical `project.path` (and `project.paths` for workspaces) for session operations. Registration preserves the active project and does not open a session.
+   - Recovery: if interrupted or Hub persistence fails, re-check `remote-projects` / `remote-host-projects` and retry safely (`remoteProjectId` and single-path `path` deduplicate cleanly). No local directory check, clone or filesystem creation is part of this operation.
 4. Supply JSON on stdin to the session operation requested by the user:
    - `sessions`: `{target,directory,cursor?}` returns up to 20 metadata rows and `nextCursor`.
    - `read-session`: `{target,directory,sessionID,cursor?}` returns session metadata plus a bounded, transient message page. Follow its continuation receipt to read more; do not copy raw tool output into Hub history, files or caches.

@@ -272,8 +272,8 @@ function runInFocusedDesktopWindow(work: () => void) {
   const winState = getDesktopWindowState(targetId);
   if (!winState) return;
   const connId =
-    untracked(winState.boundConnectionId) ??
-    untracked(app.connection)?.id ??
+    winState.boundConnectionId() ??
+    runWithHostRuntime(null, app.connection)?.id ??
     null;
   const hostRuntime = connId ? desktopHostPool.getOrCreate(connId) : null;
   runWithDesktopWindowState(winState, () => runWithHostRuntime(hostRuntime, work));
@@ -495,6 +495,7 @@ function DesktopHostScopeBridge(props: {
   onDetach: (lane: ScopeLaneController) => void;
 }) {
   const { desktopHasOpenModal, desktopState } = useDesktopWindowActions();
+  const runtime = useHostRuntime();
   const hostWin = isDesktopAvailable ? currentWindow() : null;
   const scopeLane = createScopeLane({ requireLifecycleActive: false });
   props.onAttach(scopeLane);
@@ -507,7 +508,7 @@ function DesktopHostScopeBridge(props: {
     if (!lane || lane.generation === lastShortcutSyncGeneration) return;
     lastShortcutSyncGeneration = lane.generation;
     untracked(() => {
-      void syncDesktopShortcutOverridesFromHost();
+      if (runtime) void syncDesktopShortcutOverridesFromHost(runtime, runtime.captureHostOperation());
     });
   });
 
@@ -2672,7 +2673,7 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
   const boundConnectionId = computed(() => {
     const explicit = winState.boundConnectionId();
     if (explicit) return explicit;
-    return app.connection()?.id ?? null;
+    return runWithHostRuntime(null, app.connection)?.id ?? null;
   });
 
   const hostRuntime = computed(() => {
@@ -2873,9 +2874,8 @@ export function YuriDesktopApp() {
     effect(() => {
       // Re-sync native application menu whenever language or custom shortcut overrides change.
       language();
-      desktopShortcutOverrides();
       const mac = platform.os === 'macos';
-      Menu.setApplicationMenu([
+      runInFocusedDesktopWindow(() => Menu.setApplicationMenu([
         ...(mac
           ? [
               {
@@ -2909,7 +2909,7 @@ export function YuriDesktopApp() {
             ]
           : []),
         ...buildDesktopMenus(deferMenuCommand),
-      ]);
+      ]));
       if (mac) {
         void native('desktop.dockMenu.set', {
           items: [

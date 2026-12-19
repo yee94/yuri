@@ -440,6 +440,15 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     vi.useRealTimers();
   });
 
+  it('does not dispatch settings reads from a window waiting for a Host lease', async () => {
+    const dispatch = vi.fn(async () => ({ status: 200, body: {} }));
+    hoisted.setCallHandler(dispatch);
+    const waiting = desktopHostPool.getOrCreate('ssh:pending');
+    const request = runWithHostRuntime(waiting, captureHostRequest);
+    await expect(request('/api/config/settings')).rejects.toThrow('scope_required');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
   it('shares desktop Relay chats, isolates directories and repairs a silent running session', async () => {
     const mock = createMultiHostMock();
     mock.conns.set('local', { ...mock.conns.get('local')!, transport: 'relay' });
