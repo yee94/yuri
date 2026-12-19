@@ -1,0 +1,29 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.6-beta.3",
+  "platforms": {
+    "macos-aarch64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.3/Yuri-0.4.6-beta.3-mac-arm64.tar.gz",
+      "sha256": "8870c6ba6975556b33da1097f346f75d74dea293030a87564329f0cbd0c12690",
+      "size": 73654910
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.3/Yuri-0.4.6-beta.3-win-x64.zip",
+      "sha256": "f3ccadcdcfa7de9b1b7b2fd4af6dcd96ca453fe2b0aa829f7b83b3901ce26055",
+      "size": 97603914
+    }
+  },
+  "package": {
+    "version": "0.4.6-beta.3",
+    "build": 1260,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/73/bundles/yuri-nsh-desktop-beta-1260.nshpkg",
+    "sha256": "6c497483b4c4523d6aca19e72bb821315d14764434875efeeef134ef74289925",
+    "size": 23219627,
+    "minRuntime": "0.10.1",
+    "parts": [
+      "diff",
+      "editor",
+      "term"
+    ]
+  }
+}
