@@ -19,6 +19,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
   let height = initial.height;
   const effects: Array<() => void> = [];
   const cleanups: Array<() => void> = [];
+  const showCopyMenu = vi.fn<(src: string, at: { x: number; y: number }, current: () => boolean) => void>();
 
   const lazy: ts.TransformerFactory<ts.SourceFile> = context => file => {
     const visit: ts.Visitor = node => {
@@ -105,6 +106,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
       NativeMediaSaveButton: 'NativeMediaSaveButton',
     },
     './desktop-image-cache': desktopImageCache,
+    './native-image-copy': { showNativeImageCopyMenu: showCopyMenu },
     './native-image-preview-model': previewModel,
     '../ui/src/components/chat/message/imageViewerTransform': imageViewerTransform,
   };
@@ -162,6 +164,7 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
     sync: () => effects.forEach(fn => fn()),
     dispose: () => cleanups.forEach(fn => fn()),
     root: () => tree,
+    showCopyMenu,
     image: () => nodes(tree).find(node => node.type === 'Image'),
     placeholder: () => nodes(tree).find(node => node.type === 'LoadingPlaceholder'),
     setSrc(next: string) { src = next; },
@@ -170,6 +173,22 @@ function mountContentImage(initial: { src?: string; showLoadingPlaceholder?: boo
     setMeta(nextWidth?: number, nextHeight?: number) { width = nextWidth; height = nextHeight; },
   };
 }
+
+it('targets the clicked desktop image and retires its menu action when the source changes', () => {
+  const source = 'data:image/png;base64,AAA=';
+  const view = mountContentImage({ src: source, desktop: true });
+  const at = { x: 24, y: 30 };
+  const openMenu = view.root().props.onContextMenu as (event: { pagePosition: typeof at }) => void;
+  openMenu({ pagePosition: at });
+  const [menuSource, menuPosition, current] = view.showCopyMenu.mock.calls[0]!;
+  expect(menuSource).toBe(source);
+  expect(menuPosition).toEqual(at);
+  expect(current()).toBe(true);
+
+  view.setSrc('data:image/png;base64,BBB=');
+  expect(current()).toBe(false);
+  expect(mountContentImage({ src: source, desktop: false }).root().props.onContextMenu).toBeUndefined();
+});
 
 describe('NativeContentImage loading placeholder lifecycle', () => {
   it('hides loading placeholder after onLoad even when the same src effect re-runs', () => {

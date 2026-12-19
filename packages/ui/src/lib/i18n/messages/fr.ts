@@ -2218,6 +2218,7 @@ export const dict = {
   'chat.toolOutputDialog.image.resetZoomAria': 'Réinitialiser le zoom',
   'chat.image.actions.sheetTitle': 'Image',
   'chat.image.actions.saveImage': 'Enregistrer l\'image',
+  'chat.image.actions.copyImage': 'Copier l\'image',
   'chat.image.actions.saveToPhotos': 'Enregistrer dans Photos',
   'chat.image.actions.saving': 'Enregistrement…',
   'chat.image.actions.saveSuccess': 'Image enregistrée',

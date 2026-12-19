@@ -2477,6 +2477,7 @@ export const dict: Record<I18nKey, string> = {
   "chat.toolOutputDialog.image.resetZoomAria": "Redefinir zoom",
   "chat.image.actions.sheetTitle": "Imagem",
   "chat.image.actions.saveImage": "Salvar imagem",
+  "chat.image.actions.copyImage": "Copiar imagem",
   "chat.image.actions.saveToPhotos": "Salvar nas Fotos",
   "chat.image.actions.saving": "Salvando…",
   "chat.image.actions.saveSuccess": "Imagem salva",

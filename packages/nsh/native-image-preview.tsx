@@ -38,6 +38,7 @@ import {
 } from './desktop-image-cache';
 import { Icon } from './Icon';
 import { t } from './i18n';
+import { showNativeImageCopyMenu } from './native-image-copy';
 import { NativeImageLoadingPlaceholder } from './image-loading-placeholder';
 import {
   MOBILE_MEDIA_CIRCLE_BG,
@@ -1226,6 +1227,10 @@ export function NativeImagePreview(props: NativeImagePreviewProps) {
                     testID={isCurrent() ? 'image-preview-image' : undefined}
                     accessibilityLabel={isCurrent() ? (item().label || t('filesView.editor.imageAltFallback')) : undefined}
                     role={media() ? 'region' : 'image'}
+                    onContextMenu={desktop() && isCurrent() && !media() && !!src() ? e => {
+                      const source = src(), identity = currentSaveKey();
+                      showNativeImageCopyMenu(source, e.pagePosition, () => alive() && stillCurrent() && state.phase() === 'open' && isCurrent() && currentSaveKey() === identity && src() === source && !state.failed()[source]);
+                    } : undefined}
                     style={{
                       width: frameOf(item()).size.width,
                       height: frameOf(item()).size.height,
@@ -2348,6 +2353,10 @@ export function NativeContentImage(props: NativeContentImageProps) {
     role="imagebutton"
     accessibilityLabel={props.label || t('filesView.editor.imageAltFallback')}
     onPress={openViewer}
+    onContextMenu={isDesktop && !!props.src ? e => {
+      const source = props.fullSrc || props.src, identity = sourceIdentity();
+      showNativeImageCopyMenu(source, e.pagePosition, () => alive() && stillActive() && sourceIdentity() === identity && !state.failed());
+    } : undefined}
     activeStyle={{ opacity: 0.88 }}
     class={`overflow-hidden ${props.frameClass ?? (fittedSize() ? '' : 'bg-secondary')}`}
     style={{ width: displayW(), height: frameH(), maxWidth: '100%', borderRadius: props.radius ?? (compact() ? 8 : 16), ...props.frameStyle }}

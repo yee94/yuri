@@ -45,6 +45,7 @@ import {
   type SessionMediaEntry,
 } from './native-media-gallery-core';
 import type { NativeImagePreviewRect, NativeImagePreviewSize } from './native-image-preview-model';
+import { showNativeImageCopyMenu } from './native-image-copy';
 import { ResourceRasterPresentation } from './resource-raster-presentation';
 import { ResourceSVGImage } from './resource-svg';
 import type { ResourceContent } from './resources-model';
@@ -193,7 +194,12 @@ function SessionLazyImageSlide(props: {
   const directSrc = () => props.entry.directSrc || (props.entry.source.kind === 'direct' ? props.entry.source.src : '');
 
   return (
-    <View style={{ ...FILL, alignItems: 'center', justifyContent: 'center' }}>
+    <View style={{ ...FILL, alignItems: 'center', justifyContent: 'center' }}
+      onContextMenu={platform.desktop && props.fullscreen && !!st.content()?.thumbnail ? e => {
+        const content = st.content();
+        if (!content?.thumbnail) return;
+        showNativeImageCopyMenu(content.thumbnail, e.pagePosition, () => props.fullscreen && alive() && st.content() === content);
+      } : undefined}>
       <If
         when={!!directSrc()}
         else={

@@ -2483,6 +2483,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolOutputDialog.image.resetZoomAria': '重置缩放',
   'chat.image.actions.sheetTitle': '图片',
   'chat.image.actions.saveImage': '保存图片',
+  'chat.image.actions.copyImage': '复制图片',
   'chat.image.actions.saveToPhotos': '保存到相册',
   'chat.image.actions.saving': '正在保存…',
   'chat.image.actions.saveSuccess': '图片已保存',

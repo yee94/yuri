@@ -2517,6 +2517,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolOutputDialog.image.resetZoomAria': '확대/축소 재설정',
   'chat.image.actions.sheetTitle': '이미지',
   'chat.image.actions.saveImage': '이미지 저장',
+  'chat.image.actions.copyImage': '이미지 복사',
   'chat.image.actions.saveToPhotos': '사진에 저장',
   'chat.image.actions.saving': '저장 중…',
   'chat.image.actions.saveSuccess': '이미지를 저장했습니다',

@@ -2516,6 +2516,7 @@ export const dict: Record<I18nKey, string> = {
   'chat.toolOutputDialog.image.resetZoomAria': 'ズームをリセット',
   'chat.image.actions.sheetTitle': '画像',
   'chat.image.actions.saveImage': '画像を保存',
+  'chat.image.actions.copyImage': '画像をコピー',
   'chat.image.actions.saveToPhotos': '写真に保存',
   'chat.image.actions.saving': '保存中…',
   'chat.image.actions.saveSuccess': '画像を保存しました',
