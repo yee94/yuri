@@ -540,6 +540,7 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - NSH 桌面的 Host 更新由本机 Gateway 管理计划与持久任务，经桌面私有消息通道调用 `desktop-host-update.ts`。更新器与桌面本地更新共用签名源、下载和重启机制。完整桌面安装以原生壳版本核验，OTA 以运行包的版本、构建号和试运行结果核验。手机和其他已授权客户端继续使用 `/api/system/update`。
 - 远程更新弹窗在确认后按任务版本和渠道读取更新日志，OTA 兼查专用发布标签。当前页面保留已确认计划的日志作为后备。仅同一 Host、同一任务的连续下载快照保留已知最高百分比，首次收到有效进度前显示不确定进度。
 - Windows 完整更新通过 `installOnQuit` 验证并暂存安装包。应用退出时先停止内置 Gateway，再由 NSH 替换文件并重启。OTA 沿用 `restartToPackage`。发出重启请求后 15 秒仍未退出时恢复重试入口。
+- 桌面主操作使用 `desktopButtonStyle('solid')`，常态和悬停分别使用当前窗口主题提供的不透明 `buttonSolid` 和 `buttonSolidHover` 填充。关于页的「检查更新」使用这套样式。
 - Windows 上，插件目录探测和页面挂载通过 `plugins.gui.network` 按 Host 和租约共用回环 SOCKS5 监听器。本机直连，远程连接复用 `browser_proxy` 的 `gui-network` 协议，由目标 Host 解析域名并连接。插件 WebView2 单独配置代理，仅绕过本地 GUI 资源服务。最后一个使用者释放或 Host 断开时一并关闭监听器和连接。
 - About 与移动 WebView 共用分组顺序。客户端检查与 Feedback 同排。桌面端连接内置本机服务时隐藏 Yuri Service 行并跳过独立的 Host 更新检查。其余连接可从该版本行检查 Host 更新。桌面端手动检查发现客户端更新时直接打开侧栏下载入口共用的弹窗。设备 Beta 偏好选取两条独立更新链路的检查渠道。Host 更新重新读取精确 plan 并显式确认，未知 POST 只通过 GET 核验。客户端使用安装包配置的签名更新源，下载后在下次启动应用。诊断默认关闭，开关为设备偏好。唯一根 runtime sink 保存有界匿名结构事件，JS 与原生宿主校验白名单。用户可通过系统分享导出日志，Host 失效取消并清理分享租约。具体合同见 `tests/settings-about-contract.md`。
 - Sessions 清理设置复用 Web 的候选策略，并由唯一 Host-generation 根持有偏好、候选扫描与恢复记录。当前上游删除会中断运行并递归处理 child，未提供覆盖全部 OpenCode 客户端的原子资格检查或持久操作回执，因此核心阻止自动、手动和失败重试清理，scheduler 不启动 timer；偏好保存、扫描和已确认结果的只读核验仍可用。此安全门不是清理完成，不能以用户确认、Host capability 声称或本地锁解锁。

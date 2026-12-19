@@ -1007,7 +1007,7 @@ const DESKTOP_CONTROL_TRANSITION: ViewStyle = Object.freeze({
 
 /**
  * Unified native macOS 26 / NSH desktop button style grammar.
- * Primary actions follow Yuri's neutral solid standard with crisp hairline rim and specular top highlight.
+ * Primary actions use Yuri's opaque neutral button fills.
  */
 export function desktopButtonStyle(
   variant: DesktopButtonVariant = 'secondary',
@@ -1038,16 +1038,8 @@ export function desktopButtonStyle(
   if (variant === 'solid') {
     return {
       ...base,
-      borderWidth: 0.5,
-      borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.11)',
-      backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
-      ...(platform.os === 'android'
-        ? {}
-        : {
-            boxShadow: dark
-              ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.18), 0 1px 2px rgba(0, 0, 0, 0.22)'
-              : 'inset 0 0.5px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(15, 23, 42, 0.05)',
-          }),
+      borderWidth: 0,
+      backgroundColor: p.buttonSolid,
     };
   }
   if (variant === 'destructive') {
@@ -1078,10 +1070,7 @@ export function desktopButtonHoverStyle(variant: DesktopButtonVariant = 'seconda
   const p = desktopPalette();
   const dark = p.dark;
   if (variant === 'solid') {
-    return {
-      backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)',
-      borderColor: dark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.15)',
-    };
+    return { backgroundColor: p.buttonSolidHover };
   }
   if (variant === 'destructive') {
     return {
@@ -1176,9 +1165,8 @@ export function desktopIconButtonStyle(
   if (variant === 'solid') {
     return {
       ...base,
-      borderWidth: 0.5,
-      borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 23, 42, 0.11)',
-      backgroundColor: dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+      borderWidth: 0,
+      backgroundColor: p.buttonSolid,
     };
   }
   if (variant === 'secondary') {
@@ -1201,7 +1189,6 @@ export function desktopIconButtonHoverStyle(
   variant: 'ghost' | 'secondary' | 'solid' | 'glass' = 'ghost',
   options?: { active?: boolean },
 ): ViewStyle {
-  const dark = desktopScheme() === 'dark';
   const active = options?.active === true;
   if (variant === 'glass') {
     if (platform.os === 'windows') return { backgroundColor: windowsGlassFill('toolbar', active ? 'active' : 'hover') };
@@ -1211,9 +1198,7 @@ export function desktopIconButtonHoverStyle(
     };
   }
   if (variant === 'solid') {
-    return {
-      backgroundColor: dark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(15, 23, 42, 0.13)',
-    };
+    return { backgroundColor: desktopPalette().buttonSolidHover };
   }
   return {
     backgroundColor: desktopGlassHoverFill(),

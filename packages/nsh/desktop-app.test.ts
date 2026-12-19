@@ -1125,9 +1125,17 @@ describe('Yuri NSH Desktop PC client', () => {
         await app.waitFor('id:about-feedback');
         const ink = mode === 'light' ? '#212121ff' : '#dededeff';
         expect(app.spanStyle('id:about-brand-name >> text:Yuri').color).toBe(ink);
-        for (const action of ['about-feedback', 'about-client-check', 'about-clear-cache']) {
+        for (const action of ['about-feedback', 'about-clear-cache']) {
           expect(app.viewStyle('id:' + action)?.backgroundColor).toBe(mode === 'light' ? '#0000000b' : '#ffffff11');
         }
+        const updateAction = 'id:about-client-check';
+        const solidFill = mode === 'light' ? '#f4f4f4ff' : '#2e2e2eff';
+        expect(app.viewStyle(updateAction)?.backgroundColor).toBe(solidFill);
+        await app.hover(updateAction);
+        await app.waitUntil(() => {
+          const fill = app.viewStyle(updateAction)?.backgroundColor;
+          return fill?.endsWith('ff') && fill !== solidFill;
+        });
         await app.press('id:desktop-settings-close');
         await app.waitFor('id:desktop-settings-window', { state: 'gone' });
       }
