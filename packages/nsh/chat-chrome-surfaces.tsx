@@ -168,7 +168,12 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
             bottom: 0,
             zIndex: 2,
             opacity: !editorVisible() && !props.voiceInline ? 1 : 0,
-            pointerEvents: !editorVisible() && !props.voiceInline ? 'box-none' : 'none',
+            // Composer chrome is decorative on mobile. A theme may add an onPress
+            // layer for desktop feedback, but it must never take the input's touch
+            // responder or block hold-to-talk on iOS and Android.
+            pointerEvents: platform.os === 'ios' || platform.os === 'android'
+              ? 'none'
+              : !editorVisible() && !props.voiceInline ? 'box-none' : 'none',
           }}
         />
       </View>

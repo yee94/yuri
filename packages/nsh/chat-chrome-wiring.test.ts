@@ -20,10 +20,11 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
     const [plate, editor, preview, frameSlot] = slot.children;
     expect(plate.props.visible).toBe(!voiceInline);
     const frameProps = frameSlot.props as { active?: () => boolean; containerStyle?: Record<string, unknown> };
-    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden, frameActive: frameProps.active?.(), frameOpacity: frameProps.containerStyle?.opacity };
+    return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden, frameActive: frameProps.active?.(), frameOpacity: frameProps.containerStyle?.opacity, framePointerEvents: frameProps.containerStyle?.pointerEvents };
   }
   const compact = render(0, false), docked = render(1, false), expanded = render(1, true), recording = render(0, false, true);
   expect(compact).toMatchObject({ scrim: { opacity: 1 }, accessories: { opacity: 1, pointerEvents: 'box-none' }, editor: { opacity: 0, pointerEvents: 'none' }, previewHidden: false, frameActive: true, frameOpacity: 1 });
+  expect(compact.framePointerEvents).toBe('none');
   expect(docked).toMatchObject({ scrim: { opacity: 0 }, accessories: { opacity: 0, pointerEvents: 'none' }, previewHidden: false, frameActive: true, frameOpacity: 1 });
   expect(expanded).toMatchObject({ scrim: { opacity: 0 }, accessories: { pointerEvents: 'none' }, editor: { opacity: 1, pointerEvents: 'box-none' }, preview: { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' }, previewHidden: true, frameActive: false, frameOpacity: 0 });
   expect(recording).toMatchObject({ frameActive: false, frameOpacity: 0 });

@@ -208,7 +208,11 @@ export function NativeSessionComposer(props: {
         bottom: 0,
         zIndex: 2,
         opacity: props.resized || props.shellMode ? 0 : 1,
-        pointerEvents: props.resized || props.shellMode ? 'none' : 'box-none',
+        // Mobile composer decorations are visual only. Interactive plugin layers
+        // must not sit above the editor or its hold-to-talk responder.
+        pointerEvents: platform.os === 'ios' || platform.os === 'android'
+          ? 'none'
+          : props.resized || props.shellMode ? 'none' : 'box-none',
       }}
     />
   </View>;
