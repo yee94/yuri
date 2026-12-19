@@ -61,7 +61,9 @@ import {
   rootErrorFeedback,
   run,
   runtimeLifecycle,
+  type SessionWorkSnapshot,
 } from './state';
+import { emptySessionWork } from './session-work';
 import {
   DESKTOP_RETAINED_CHAT_MAX_ENTRIES,
   EMPTY_DESKTOP_RETAINED_CHAT_POOL,
@@ -648,6 +650,7 @@ function DesktopZoomViewport(props: {
 function YuriDesktopShell(props: {
   windowId: string;
   isPrimaryWindow: boolean;
+  sessionWork: () => SessionWorkSnapshot;
 }) {
   const {
     desktopClearNavPreviewChat,
@@ -2235,6 +2238,7 @@ function YuriDesktopShell(props: {
               >
                 <View style={sidebarPanel.contentStyle()}>
                   <DesktopSidebar
+                    sessionWork={props.sessionWork}
                     onOpenFiles={dir => {
                       desktopState.draftDirectory.set(dir);
                       desktopOpenRightSidebar('files', { toggle: false });
@@ -2701,6 +2705,7 @@ function DesktopWindowRoot(props: { windowId: string; isPrimaryWindow: boolean }
         <YuriDesktopShell
           windowId={props.windowId}
           isPrimaryWindow={props.isPrimaryWindow}
+          sessionWork={() => hostRuntime()?.sessionWork() ?? emptySessionWork}
         />
       </HostRuntimeProvider>
     </DesktopWindowStateProvider>

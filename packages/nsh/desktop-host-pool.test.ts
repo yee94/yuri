@@ -775,6 +775,51 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     release();
   });
 
+  it('tracks Relay window work across bootstrap, single and batched root events with local focused', async () => {
+    const mock = createMultiHostMock();
+    const id = 'relay-1';
+    const expectedHost = { hostID: id, lease: 'relay-lease' };
+    mock.conns.set(id, { ...localConn, id, transport: 'relay', url: 'https://relay.invalid' });
+    mock.leases.set(id, expectedHost);
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && (body.expectedHost as { hostID: string }).hostID === id && body.path === '/api/session/active') {
+        return { status: 200, body: { existing: { type: 'running' } } };
+      }
+      return mock.handler(name, body);
+    });
+    const local = desktopHostPool.getOrCreate('local');
+    const relay = desktopHostPool.getOrCreate(id);
+    const releaseLocal = local.acquire(), releaseRelay = relay.acquire();
+    const unregister = registerDesktopHostRuntimeFallback(() => local);
+    try {
+      const bound = hoisted.rt.signal(relay);
+      const running = hoisted.rt.computed(() => bound().sessionWork().running);
+      await flushMicrotasks(30);
+      expect(relay.ready()).toBe(true);
+      expect([...running()]).toEqual(['existing']);
+      const envelope = { key: `global:${id}`, expectedHost };
+      const frame = (sessionID: string, type: string) => JSON.stringify({
+        payload: { type: 'yuri:session-work', properties: { type, properties: { sessionID } } },
+      });
+      hoisted.rt.host.emit('runtime.event', { ...envelope, data: frame('next', 'session.execution.started') });
+      await flushMicrotasks();
+      expect([...running()]).toEqual(['existing', 'next']);
+      bound.set(local);
+      expect(running().size).toBe(0);
+      bound.set(relay);
+      hoisted.rt.host.emit('runtime.event', { ...envelope, expectedHost: { hostID: id, lease: 'old' }, data: frame('next', 'session.execution.succeeded') });
+      await flushMicrotasks();
+      expect(running().has('next')).toBe(true);
+      hoisted.rt.host.emit('runtime.events', { ...envelope, items: ['existing', 'next'].map(s => frame(s, 'session.execution.succeeded')) });
+      await flushMicrotasks();
+      expect(running().size).toBe(0);
+    } finally {
+      unregister();
+      releaseRelay();
+      releaseLocal();
+    }
+  });
+
   it('observeHostRuntime delivers only events matching its bound host', async () => {
     const mock = createMultiHostMock();
     hoisted.setCallHandler(mock.handler);
