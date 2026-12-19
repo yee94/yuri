@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.7",
+  "notes": "## [0.4.6-beta.9] - 2026-12-19\n\n- 🖼️ 桌面端可右键复制聊天图片和大图预览中的图片，直接粘贴到其他应用。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.7/Yuri-0.4.6-beta.7-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.7",
-    "build": 1264,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1264.nshpkg",
-    "sha256": "f9aa1259d2da9e6ebfce807a371f172e0971c8c3ca609e223de681bea922f817",
-    "size": 23234763,
+    "version": "0.4.6-beta.9",
+    "build": 1266,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1266.nshpkg",
+    "sha256": "0225ca4947b1f090f7cce4ec6f310b987c26403064c6cf24ea669b590dcb6917",
+    "size": 23240258,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
