@@ -1125,9 +1125,17 @@ describe('Yuri NSH Desktop PC client', () => {
         await app.waitFor('id:about-feedback');
         const ink = mode === 'light' ? '#212121ff' : '#dededeff';
         expect(app.spanStyle('id:about-brand-name >> text:Yuri').color).toBe(ink);
-        for (const action of ['about-feedback', 'about-client-check', 'about-clear-cache']) {
+        for (const action of ['about-feedback', 'about-clear-cache']) {
           expect(app.viewStyle('id:' + action)?.backgroundColor).toBe(mode === 'light' ? '#0000000b' : '#ffffff11');
         }
+        const updateAction = 'id:about-client-check';
+        const solidFill = mode === 'light' ? '#f4f4f4ff' : '#2e2e2eff';
+        expect(app.viewStyle(updateAction)?.backgroundColor).toBe(solidFill);
+        await app.hover(updateAction);
+        await app.waitUntil(() => {
+          const fill = app.viewStyle(updateAction)?.backgroundColor;
+          return fill?.endsWith('ff') && fill !== solidFill;
+        });
         await app.press('id:desktop-settings-close');
         await app.waitFor('id:desktop-settings-window', { state: 'gone' });
       }
@@ -3262,7 +3270,7 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', extraSessionCount: 18 });
   }, 60_000);
 
-  test('supports sidebar show-more/show-fewer and resets expanded project slice after collapse and reopen', () => {
+  test('supports sidebar show-more/show-fewer and preserves expanded project slice after collapse and reopen', () => {
     runDesktopSmoke(`
       await app.setViewport(1280, 900);
       await app.waitFor("Yuri Workspace");
@@ -3300,18 +3308,64 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor("id:desktop-project-show-more-proj_1", { state: "gone" });
       await app.waitFor("id:desktop-project-show-fewer-proj_1");
 
-      // 4. Collapse project and expand again: restores default 5 sessions (not the expanded 20).
+      // 4. Collapse project and expand again: preserves the expanded 20-session slice instead of resetting to 5.
       await app.press("id:desktop-project-row-proj_1");
       await app.waitFor("id:desktop-session-row-ses_desk_1", { state: "gone" });
       await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
 
       await app.press("id:desktop-project-row-proj_1");
       await app.waitFor("id:desktop-session-row-ses_desk_1");
-      await app.waitFor("id:desktop-session-row-ses_scroll_3");
-      await app.waitFor("id:desktop-session-row-ses_scroll_4", { state: "gone" });
-      await app.waitFor("id:desktop-project-show-more-proj_1");
-      await app.waitFor("id:desktop-project-show-fewer-proj_1", { state: "gone" });
+      await app.waitFor("id:desktop-session-row-ses_scroll_18");
+      await app.waitFor("id:desktop-project-show-fewer-proj_1");
+      await app.waitFor("id:desktop-project-show-more-proj_1", { state: "gone" });
     `, { platform: 'macos', extraSessionCount: 18 });
+  }, 60_000);
+
+  test('Mod+1/2 shortcut focus stays anchored in the top pinned section without jumping to project rows or expanding collapsed projects', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 620);
+      await app.waitFor("id:desktop-sidebar-list");
+      await app.waitFor("id:desktop-pinned-session-project-ses_pin_yuri");
+      await app.waitFor("id:desktop-pinned-session-project-ses_pin_tools");
+
+      const listBox = app.layout("id:desktop-sidebar-list");
+      const pinYuriBefore = app.layout("id:desktop-pinned-session-project-ses_pin_yuri");
+      const pinToolsBefore = app.layout("id:desktop-pinned-session-project-ses_pin_tools");
+      expect(pinYuriBefore.y).toBeGreaterThanOrEqual(listBox.y);
+      expect(pinToolsBefore.y).toBeLessThan(listBox.y + listBox.height);
+
+      // Collapse proj_1 and press Mod+1 (ses_pin_yuri, owned by proj_1):
+      // focus targets the top pinned row and must NOT expand collapsed proj_1.
+      await app.press("id:desktop-project-row-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_desk_1", { state: "gone" });
+      await app.keyboard.press("mod+1");
+      await new Promise(resolve => setTimeout(resolve, 220));
+      expect(app.shows("id:desktop-session-row-ses_desk_1")).toBe(false);
+
+      // Re-expand proj_1 and load all 20 sessions so proj_2 sits well below the initial viewport.
+      await app.press("id:desktop-project-row-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_desk_1");
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_10");
+      await app.press("id:desktop-project-show-more-proj_1");
+      await app.waitFor("id:desktop-session-row-ses_scroll_18");
+
+      // Switch between pinned slot 2 (proj_2) and slot 1 (proj_1) via Mod+2 / Mod+1:
+      // sidebar stays anchored at the top pinned section with zero scroll jumping across projects.
+      await app.keyboard.press("mod+2");
+      await new Promise(resolve => setTimeout(resolve, 220));
+      const pinYuriAfter2 = app.layout("id:desktop-pinned-session-project-ses_pin_yuri");
+      const pinToolsAfter2 = app.layout("id:desktop-pinned-session-project-ses_pin_tools");
+      expect(Math.abs(pinYuriAfter2.y - pinYuriBefore.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(pinToolsAfter2.y - pinToolsBefore.y)).toBeLessThanOrEqual(1);
+
+      await app.keyboard.press("mod+1");
+      await new Promise(resolve => setTimeout(resolve, 220));
+      const pinYuriAfter1 = app.layout("id:desktop-pinned-session-project-ses_pin_yuri");
+      const pinToolsAfter1 = app.layout("id:desktop-pinned-session-project-ses_pin_tools");
+      expect(Math.abs(pinYuriAfter1.y - pinYuriBefore.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(pinToolsAfter1.y - pinToolsBefore.y)).toBeLessThanOrEqual(1);
+    `, { platform: 'macos', pinnedSessions: true, extraSessionCount: 18 });
   }, 60_000);
 
   test('opens Config Sync dialog from Remote Instances settings, switches direction, and applies selected items', () => {

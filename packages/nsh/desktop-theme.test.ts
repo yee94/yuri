@@ -313,7 +313,7 @@ describe('desktop-theme Electron theme projection', () => {
       height: 30,
       borderRadius: 8,
       borderCurve: 'continuous',
-      borderWidth: 0.5,
+      borderWidth: 0,
     });
     expect(macDark.desktopButtonStyle('secondary', 'sm')).toMatchObject({
       height: 28,
@@ -334,6 +334,15 @@ describe('desktop-theme Electron theme projection', () => {
       height: 26,
       borderRadius: 8,
     });
+    for (const api of [macDark, winLight]) {
+      const { buttonSolid, buttonSolidHover } = api.desktopPalette();
+      expect(buttonSolid).toMatch(/^#[\da-f]{6}$/i);
+      expect(buttonSolidHover).toMatch(/^#[\da-f]{6}$/i);
+      expect(api.desktopButtonStyle('solid')).toMatchObject({ backgroundColor: buttonSolid, borderWidth: 0 });
+      expect(api.desktopIconButtonStyle('solid')).toMatchObject({ backgroundColor: buttonSolid, borderWidth: 0 });
+      expect(api.desktopButtonHoverStyle('solid')).toEqual({ backgroundColor: buttonSolidHover });
+      expect(api.desktopIconButtonHoverStyle('solid')).toEqual({ backgroundColor: buttonSolidHover });
+    }
     expect(macDark.desktopIconButtonStyle('ghost', 'md')).toMatchObject({
       width: 28,
       height: 28,

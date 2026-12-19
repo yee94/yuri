@@ -180,7 +180,7 @@ export function resolveDesktopSidebarSessionReorderTarget(input: {
     return { scopeKind: 'tasks', rowKey: taskKey, ...step };
   }
 
-  if (preferredScope === 'pinned' && hasPinnedRow) {
+  if (preferredScope !== 'project' && hasPinnedRow) {
     return buildPinnedTarget();
   }
 
@@ -349,7 +349,7 @@ export function resolveDesktopSidebarFocusPlan(input: {
       return { kind: 'none' };
     }
 
-    if (input.preferredScope === 'pinned') {
+    if (input.preferredScope !== 'project') {
       const pinIdx = findActiveEntryIndex(input.entries, pinKey);
       if (pinIdx >= 0) return { kind: 'scroll-main', key: pinKey, index: pinIdx };
     }

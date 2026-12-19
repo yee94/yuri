@@ -107,10 +107,10 @@ export function SettingsSpinner(props: { active?: boolean; size?: number; color?
   </View>;
 }
 
-export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
+export function SettingsActionButton(props: { label: string; onPress: () => void; disabled?: boolean; compact?: boolean; desktopPrimary?: boolean; destructive?: boolean; icon?: IconName; spinning?: boolean; active?: boolean; testID?: string; accessibilityLabel?: string }) {
   if (isDesktop()) {
     const p = () => desktopPalette();
-    const variant = (): DesktopButtonVariant => (props.destructive ? 'destructive' : 'secondary');
+    const variant = (): DesktopButtonVariant => props.destructive ? 'destructive' : props.desktopPrimary ? 'solid' : 'secondary';
     const size = (): DesktopButtonSize => (props.compact ? 'sm' : 'md');
     const fg = () => (props.destructive ? p().error : p().foreground);
     return (
@@ -185,6 +185,7 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
           ...(isSaved()
             ? {
                 backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.18 : 0.13),
+                borderWidth: 0.5,
                 borderColor: desktopColorWithAlpha(p().success, p().dark ? 0.36 : 0.28),
               }
             : {}),

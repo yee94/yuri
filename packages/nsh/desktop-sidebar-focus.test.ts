@@ -165,7 +165,37 @@ describe('resolveDesktopSidebarFocusPlan', () => {
     expect(plan).toEqual({ kind: 'expand-project', projectId: 'p1', requiredVisibleCount: 7 });
   });
 
-  it('honors explicit pinned scope without expanding collapsed projects, and falls back to pinned when no project row exists', () => {
+  it('prefers the top pinned row by default without expanding collapsed projects, and honors explicit project scope', () => {
+    // Default / shortcut navigation (e.g. Mod+1..9, Mod+Up/Down) without preferredScope targets the pinned row
+    // even when the session also exists in an expanded or collapsed project below.
+    const defaultPinnedOverExpandedProject = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's1',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [{ key: 'hdr:pinned' }, { key: 'pin:s1' }, { key: 'proj:p1' }, { key: 'ses:s1' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(),
+      projectVisibleLimits: {},
+    });
+    expect(defaultPinnedOverExpandedProject).toEqual({ kind: 'scroll-main', key: 'pin:s1', index: 1 });
+
+    const defaultPinnedOverCollapsedProject = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's1',
+      draftProjectId: null,
+      allowAncestorExpand: true,
+      entries: [{ key: 'hdr:pinned' }, { key: 'pin:s1' }, { key: 'proj:p1' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(['p1']),
+      projectVisibleLimits: {},
+    });
+    expect(defaultPinnedOverCollapsedProject).toEqual({ kind: 'scroll-main', key: 'pin:s1', index: 1 });
+
     const pinnedExplicit = resolveDesktopSidebarFocusPlan({
       view: 'projects',
       activeSessionId: 's1',
@@ -181,10 +211,27 @@ describe('resolveDesktopSidebarFocusPlan', () => {
     });
     expect(pinnedExplicit).toEqual({ kind: 'scroll-main', key: 'pin:s1', index: 1 });
 
+    // Explicit click on the project tree copy stays anchored to the project row instead of jumping to pinned.
+    const projectExplicit = resolveDesktopSidebarFocusPlan({
+      view: 'projects',
+      activeSessionId: 's1',
+      draftProjectId: null,
+      preferredScope: 'project',
+      allowAncestorExpand: true,
+      entries: [{ key: 'hdr:pinned' }, { key: 'pin:s1' }, { key: 'proj:p1' }, { key: 'ses:s1' }],
+      settledShelfOpen: false,
+      settledEntries: [],
+      projectGroups,
+      collapsedProjects: new Set(),
+      projectVisibleLimits: {},
+    });
+    expect(projectExplicit).toEqual({ kind: 'scroll-main', key: 'ses:s1', index: 3 });
+
     const pinnedFallback = resolveDesktopSidebarFocusPlan({
       view: 'projects',
       activeSessionId: 's_orphan',
       draftProjectId: null,
+      preferredScope: 'project',
       allowAncestorExpand: true,
       entries: [{ key: 'hdr:pinned' }, { key: 'pin:s_orphan' }, { key: 'proj:p1' }],
       settledShelfOpen: false,
@@ -773,6 +820,22 @@ describe('resolveDesktopSidebarSessionReorderTarget', () => {
       { kind: 'project-session', key: 'ses:s2', sessionId: 's2', dragScope: 'project:p1' },
       { kind: 'project-session', key: 'ses:s3', sessionId: 's3', dragScope: 'project:p1' },
     ];
+
+    // Shortcut / default navigation (no preferredScope) matches focus plan precedence -> moves in pinned scope
+    expect(
+      resolveDesktopSidebarSessionReorderTarget({
+        view: 'projects',
+        activeSessionId: 's2',
+        items,
+        delta: 1,
+      }),
+    ).toEqual({
+      scopeKind: 'pinned',
+      rowKey: 'pin:s2',
+      visibleIds: ['s2', 's3'],
+      activeId: 's2',
+      overId: 's3',
+    });
 
     // Clicked pinned row -> moves down in pinned scope
     expect(
