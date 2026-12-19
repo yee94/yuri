@@ -3499,7 +3499,7 @@ export function DesktopSidebar(props: {
       setupTourOpen: desktopState.setupTourOpen(),
       leaderPending: desktopLeaderKey.pending(),
       shortcutCaptureActive: Boolean(desktopShortcutCaptureActive()),
-      hasNativeConfirmation: hasNativeConfirmation(),
+      hasNativeConfirmation: hasNativeConfirmation(desktopWindow.windowId),
       hasEscapeBlocker: hasDesktopEscapeBlocker(desktopWindow.windowId),
       terminalFocused: isDesktopTerminalFocused(desktopWindow.windowId),
       sessionVisible,

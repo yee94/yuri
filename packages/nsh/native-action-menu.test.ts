@@ -27,6 +27,16 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
   const platform = { os: options.os ?? (options.desktop ? 'macos' : 'ios'), desktop: options.desktop ?? false, version: options.version ?? '0.0' };
   const scheme = options.scheme ?? 'dark';
   const cleanups: Array<() => void> = [];
+  const windowStack: string[] = [];
+  const runInWindow = <T,>(id: string, fn: () => T): T => {
+    windowStack.push(id);
+    try {
+      return fn();
+    } finally {
+      windowStack.pop();
+    }
+  };
+  const desktopState = { currentDesktopWindowId: () => windowStack.at(-1) ?? 'main' };
   const haptics = vi.fn();
   const jsx = (type: unknown, props: Node['props'] | null, ...children: unknown[]): Node => ({
     type,
@@ -85,6 +95,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
       if (id === 'nsh/mobile') return nshMobile;
       if (id === './Icon') return { Icon: 'Icon' };
       if (id === './i18n') return { t: (key: string) => key };
+      if (id === './desktop-state') return desktopState;
       if (id === './native-sheet') return { androidSheetGrabberHeight: 24, NativeSheet: 'NativeSheet' };
       if (id === './glass-surface') return {
         androidGlass: () => options.androidGlass === true,
@@ -121,6 +132,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
     }),
     cleanups,
     haptics,
+    runInWindow,
   };
 }
 
@@ -386,6 +398,93 @@ describe('native-action-menu', () => {
     });
     for (const fn of mod.cleanups) fn();
     await expect(second).resolves.toEqual({ action: null });
+  });
+
+  it('routes desktop action sheets to the originating window host with same-window FIFO and scoped status', async () => {
+    const mod = loadActionMenu({ os: 'macos', desktop: true });
+    const local = mod.runInWindow('main', () => mod.showNativeActionSheet({
+      title: 'Local actions',
+      testID: 'local-sheet',
+      items: [{ id: 'local-edit', label: 'Edit' }],
+    }));
+    const relayFirst = mod.runInWindow('main-2', () => mod.showNativeActionSheet({
+      title: 'Relay first',
+      testID: 'relay-first-sheet',
+      items: [{ id: 'relay-first-edit', label: 'Edit' }],
+    }));
+    const relaySecond = mod.runInWindow('main-2', () => mod.showNativeActionSheet({
+      title: 'Relay second',
+      testID: 'relay-second-sheet',
+      items: [{ id: 'relay-second-edit', label: 'Edit' }],
+    }));
+
+    expect(mod.runInWindow('main', () => mod.hasNativeActionSheet())).toBe(true);
+    expect(mod.runInWindow('main-2', () => mod.hasNativeActionSheet())).toBe(true);
+    expect(mod.runInWindow('main-3', () => mod.hasNativeActionSheet())).toBe(false);
+    expect(mod.hasNativeActionSheet('main-2')).toBe(true);
+    expect(mod.hasNativeActionSheet('main-3')).toBe(false);
+
+    const localHost = mod.runInWindow('main', () => mod.NativeActionSheetHost());
+    const relayHost = mod.runInWindow('main-2', () => mod.NativeActionSheetHost());
+    const localOpen = renderTree(localHost);
+    const relayOpen = renderTree(relayHost);
+    expect(findNodes(localOpen, n => n.props.testID === 'local-sheet-option-local-edit')).toHaveLength(1);
+    expect(findNodes(localOpen, n => n.props.testID === 'relay-first-sheet-option-relay-first-edit')).toHaveLength(0);
+    expect(findNodes(relayOpen, n => n.props.testID === 'relay-first-sheet-option-relay-first-edit')).toHaveLength(1);
+    expect(findNodes(relayOpen, n => n.props.testID === 'local-sheet-option-local-edit')).toHaveLength(0);
+
+    let localResolved = false;
+    void local.then(() => { localResolved = true; });
+    const localSheet = findNodes(localOpen, n => n.type === 'NativeSheet')[0];
+    (localSheet.props.onCancel as () => void)();
+    const localClosing = findNodes(renderTree(localHost), n => n.type === 'NativeSheet')[0];
+    expect(localClosing.props.open).toBe(false);
+    (localClosing.props.onClose as () => void)();
+    await expect(local).resolves.toEqual({ action: null });
+    await Promise.resolve();
+    expect(mod.hasNativeActionSheet('main')).toBe(false);
+    expect(mod.hasNativeActionSheet('main-2')).toBe(true);
+
+    const relaySheet = findNodes(relayOpen, n => n.type === 'NativeSheet')[0];
+    const relayFirstOption = findNodes(relayOpen, n => n.props.testID === 'relay-first-sheet-option-relay-first-edit')[0];
+    (relayFirstOption.props.onPress as () => void)();
+    (relaySheet.props.onClose as () => void)();
+    await expect(relayFirst).resolves.toEqual({ action: 'relay-first-edit' });
+    expect(localResolved).toBe(true);
+
+    const relayNext = renderTree(mod.runInWindow('main-2', () => mod.NativeActionSheetHost()));
+    const relaySecondSheet = findNodes(relayNext, n => n.type === 'NativeSheet')[0];
+    expect(findNodes(relayNext, n => n.props.testID === 'relay-second-sheet-option-relay-second-edit')).toHaveLength(1);
+    const relaySecondOption = findNodes(relayNext, n => n.props.testID === 'relay-second-sheet-option-relay-second-edit')[0];
+    (relaySecondOption.props.onPress as () => void)();
+    (relaySecondSheet.props.onClose as () => void)();
+    await expect(relaySecond).resolves.toEqual({ action: 'relay-second-edit' });
+    expect(mod.hasNativeActionSheet('main-2')).toBe(false);
+  });
+
+  it('resolves pending sheets only for the window whose last host unmounts', async () => {
+    const mod = loadActionMenu({ os: 'macos', desktop: true });
+    const local = mod.runInWindow('main', () => mod.showNativeActionSheet({
+      title: 'Local pending',
+      items: [{ id: 'edit', label: 'Edit' }],
+    }));
+    const relay = mod.runInWindow('main-2', () => mod.showNativeActionSheet({
+      title: 'Relay pending',
+      items: [{ id: 'edit', label: 'Edit' }],
+    }));
+    mod.runInWindow('main', () => mod.NativeActionSheetHost());
+    const beforeRelay = mod.cleanups.length;
+    mod.runInWindow('main-2', () => mod.NativeActionSheetHost());
+    const relayCleanups = mod.cleanups.slice(beforeRelay);
+
+    let localResolved = false;
+    void local.then(() => { localResolved = true; });
+    for (const fn of relayCleanups) fn();
+    await expect(relay).resolves.toEqual({ action: null });
+    await Promise.resolve();
+    expect(localResolved).toBe(false);
+    expect(mod.hasNativeActionSheet('main')).toBe(true);
+    expect(mod.hasNativeActionSheet('main-2')).toBe(false);
   });
 
   it('bans OS AlertDialog actionSheet presentation across all production NSH sources', () => {

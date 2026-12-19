@@ -1,7 +1,8 @@
-import { cleanup, computed, effect, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type JSX, type ViewStyle } from 'nsh';
+import { cleanup, computed, effect, platform, safeArea, Scroll, signal, Text, untracked, View, windowSize, type JSX, type Signal, type ViewStyle } from 'nsh';
 import { colorScheme, token } from './appearance-colors';
 import { Button, Menu, MenuButton, MenuItem, Popover } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
+import { currentDesktopWindowId } from './desktop-state';
 import type { IconName } from '../ui/src/components/icon/icons';
 import { Icon } from './Icon';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
@@ -131,15 +132,33 @@ export const supportsAnchoredActionMenu = () =>
 
 type ActionSheetRequest = {
   id: number;
+  scope: string;
   options: NativeActionSheetOptions;
   resolve: (result: NativeActionSheetResult) => void;
 };
 
+type ActionSheetScopeState = { hosts: Signal<symbol[]>; queue: Signal<ActionSheetRequest[]> };
+
 const rowHeight = 56, sectionGap = 20, inset = 12, headerHeight = 36, grabberSpace = 16, headerGap = 4;
-const activeHosts = signal<symbol[]>([]), sheetQueue = signal<ActionSheetRequest[]>([]);
+const GLOBAL_SCOPE = '';
+const sheetScopes = new Map<string, ActionSheetScopeState>();
 let nextSheetId = 0;
 
-export const hasNativeActionSheet = () => sheetQueue().length > 0;
+function actionSheetScope(windowId?: string): string {
+  if (windowId) return windowId;
+  return platform.desktop === true ? currentDesktopWindowId() : GLOBAL_SCOPE;
+}
+
+function actionSheetScopeState(scope: string): ActionSheetScopeState {
+  let state = sheetScopes.get(scope);
+  if (!state) {
+    state = { hosts: signal<symbol[]>([]), queue: signal<ActionSheetRequest[]>([]) };
+    sheetScopes.set(scope, state);
+  }
+  return state;
+}
+
+export const hasNativeActionSheet = (windowId?: string) => actionSheetScopeState(actionSheetScope(windowId)).queue().length > 0;
 
 export function groupActionMenuItems(items: readonly NativeActionMenuItem[]): NativeActionMenuItem[][] {
   const groups: NativeActionMenuItem[][] = [];
@@ -171,14 +190,17 @@ export function actionSheetContentHeight(items: readonly NativeActionMenuItem[])
 export function showNativeActionSheet(options: NativeActionSheetOptions): Promise<NativeActionSheetResult> {
   if (!options.items.length) return Promise.resolve({ action: null });
   return new Promise(resolve => {
-    sheetQueue.set([...sheetQueue(), { id: ++nextSheetId, options, resolve }]);
+    const scope = actionSheetScope(), state = actionSheetScopeState(scope);
+    state.queue.set([...untracked(state.queue), { id: ++nextSheetId, scope, options, resolve }]);
   });
 }
 
 function settleSheet(entry: ActionSheetRequest, action: string | null) {
-  const cur = sheetQueue();
+  const state = sheetScopes.get(entry.scope);
+  if (!state) return;
+  const cur = untracked(state.queue);
   if (cur.includes(entry)) {
-    sheetQueue.set(cur.filter(i => i !== entry));
+    state.queue.set(cur.filter(i => i !== entry));
     entry.resolve({ action });
   }
 }
@@ -189,22 +211,22 @@ function settleSheet(entry: ActionSheetRequest, action: string | null) {
  * the active surface.
  */
 export function NativeActionSheetHost() {
-  const hostId = Symbol('native-action-sheet-host');
-  activeHosts.set([...untracked(activeHosts), hostId]);
+  const scope = actionSheetScope(), state = actionSheetScopeState(scope), hostId = Symbol('native-action-sheet-host');
+  state.hosts.set([...untracked(state.hosts), hostId]);
   const closing = signal(false);
   let activeId = 0;
   let picked: string | null = null;
 
-  const active = () => (activeHosts().at(-1) === hostId ? sheetQueue()[0] ?? null : null);
+  const active = () => (state.hosts().at(-1) === hostId ? state.queue()[0] ?? null : null);
 
   cleanup(() => {
-    const wasTop = untracked(activeHosts).at(-1) === hostId;
-    const remaining = untracked(activeHosts).filter(id => id !== hostId);
-    activeHosts.set(remaining);
+    const wasTop = untracked(state.hosts).at(-1) === hostId;
+    const remaining = untracked(state.hosts).filter(id => id !== hostId);
+    state.hosts.set(remaining);
     if (wasTop && remaining.length === 0) {
-      const pending = untracked(sheetQueue);
+      const pending = untracked(state.queue);
       if (pending.length) {
-        sheetQueue.set([]);
+        state.queue.set([]);
         for (const req of pending) req.resolve({ action: null });
       }
     }

@@ -2001,7 +2001,7 @@ function YuriDesktopShell(props: {
     starPromptBlockers.set(key, blocked);
     return () => { if (starPromptBlockers.get(key) === blocked) starPromptBlockers.delete(key); };
   } : undefined;
-  const starPromptAvailable = () => boot.phase() === 'ready' && !desktopState.firstRunTourActive() && !desktopHasOpenModal() && !hasNativeConfirmation() &&
+  const starPromptAvailable = () => boot.phase() === 'ready' && !desktopState.firstRunTourActive() && !desktopHasOpenModal() && !hasNativeConfirmation(props.windowId) &&
     !desktopState.setupTourOpen() && !desktopState.sessionSwitcherOpen() && !desktopState.servicesMenuOpen() && !desktopState.workStatusOverlayOpen();
   const primaryConversationVisible = () => !isExclusive() && showPrimaryChat() && showChatAboveTerminal();
 

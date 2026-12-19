@@ -3205,7 +3205,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (
       transcriptFind.open() ||
       desktopShortcutCaptureActive() ||
-      hasNativeConfirmation() ||
+      hasNativeConfirmation(effectiveWindowId) ||
       hasDesktopEscapeBlocker(effectiveWindowId)
     ) {
       return true;

@@ -1145,6 +1145,11 @@ export function getFocusedDesktopWindowId(): string | null {
   return focusedDesktopWindowId;
 }
 
+/** Window id for the currently executing desktop window scope (stack > context > focused > main). */
+export function currentDesktopWindowId(): string {
+  return resolveDesktopWindowState().windowId;
+}
+
 export function DesktopWindowStateProvider(props: {
   value: DesktopWindowState | null;
   children?: JSX.Element;

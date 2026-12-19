@@ -88,6 +88,7 @@ vi.mock('./desktop-motion', () => ({
 
 import {
   createDesktopWindowState,
+  currentDesktopWindowId,
   DESKTOP_WINDOW_SESSION_STORAGE_KEY,
   desktopCollapsedProjectKeys,
   desktopOpenCommandPalette,
@@ -247,6 +248,7 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
 
     // 4. Default falls back to 'main'
     expect(useDesktopWindowState().windowId).toBe('main');
+    expect(currentDesktopWindowId()).toBe('main');
     desktopOpenSession({ id: 'ses-main', title: 'Main', directory: '/main', updated: 1 });
     expect(winMain.state.activeChat()?.id).toBe('ses-main');
 
@@ -254,6 +256,7 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
     setFocusedDesktopWindowId('main-2');
     expect(getFocusedDesktopWindowId()).toBe('main-2');
     expect(useDesktopWindowState().windowId).toBe('main-2');
+    expect(currentDesktopWindowId()).toBe('main-2');
     desktopOpenSession({ id: 'ses-focus-2', title: 'Focused 2', directory: '/w2', updated: 2 });
     expect(win2.state.activeChat()?.id).toBe('ses-focus-2');
     expect(winMain.state.activeChat()?.id).toBe('ses-main');
@@ -264,17 +267,19 @@ describe('Desktop multi-window state isolation and transparent routing', () => {
       value: win3,
       children: () => {
         const viaContext = useDesktopWindowState().windowId;
+        const viaContextId = currentDesktopWindowId();
         desktopToggleProjectCollapsed('proj-ctx-3');
         // 1. Explicit runWithDesktopWindowState overrides NSH Context Provider
         const viaStack = runWithDesktopWindowState('main', () => {
           desktopToggleProjectCollapsed('proj-main-stack');
           return useDesktopWindowState().windowId;
         });
-        return { viaContext, viaStack } as any;
+        const viaStackId = runWithDesktopWindowState('main', () => currentDesktopWindowId());
+        return { viaContext, viaContextId, viaStack, viaStackId } as any;
       },
-    }) as unknown as { viaContext: string; viaStack: string };
+    }) as unknown as { viaContext: string; viaContextId: string; viaStack: string; viaStackId: string };
 
-    expect(observed).toEqual({ viaContext: 'main-3', viaStack: 'main' });
+    expect(observed).toEqual({ viaContext: 'main-3', viaContextId: 'main-3', viaStack: 'main', viaStackId: 'main' });
     expect(win3.collapsedProjectKeys.has('proj-ctx-3')).toBe(true);
     expect(win2.collapsedProjectKeys.has('proj-ctx-3')).toBe(false);
     expect(winMain.collapsedProjectKeys.has('proj-main-stack')).toBe(true);
