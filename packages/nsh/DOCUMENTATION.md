@@ -31,6 +31,8 @@ Full application quit freezes the open set before teardown. An update or abrupt 
 
 桌面普通会话、新会话和助理对话启用听写时，麦克风固定在附件按钮旁。草稿为空或听写尚未完成时，发送按钮保持可见并禁用。普通会话运行期间，右侧仍提供停止操作。
 
+桌面听写控制器在挂载时记录所在原生窗口，Mini Chat 使用自己的窗口。只有聚焦窗口响应输入框长按。失焦时清除长按计时并收尾录音，识别结果返回时若原窗口或输入区已不活跃，保留草稿，跳过自动发送和焦点恢复。
+
 桌面组件在创建时用 `useDesktopWindowActions()` 取得本窗口的状态与操作。点击、定时器和异步完成回调使用已捕获的操作。需要调用其他模块的同步操作时用 `runInWindow`，异步请求仍由发起时捕获的 Host 和 lease 校验。全局菜单才按焦点解析目标，Mini Chat 与设置向导回到所属主窗口。
 
 桌面侧栏的运行标记与计时共用 `DesktopWindowRoot` 绑定的 Host 的 `sessionWork`，随窗口切换连接更新。经 Relay 直接打开的实例也走这条路径。嵌入当前实例的远程项目继续使用对应 Host 的项目摘要。
