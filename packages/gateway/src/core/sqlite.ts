@@ -6,6 +6,7 @@ export interface SqliteStatement {
   run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
   get<T = Record<string, unknown>>(...params: unknown[]): T | undefined;
   all<T = Record<string, unknown>>(...params: unknown[]): T[];
+  iterate<T = Record<string, unknown>>(...params: unknown[]): Iterable<T>;
 }
 
 export interface SqliteDb {
@@ -93,6 +94,9 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
       },
       all<T = Record<string, unknown>>(...params: unknown[]): T[] {
         return (stmt.all as (...p: unknown[]) => T[])(...params) ?? [];
+      },
+      iterate<T = Record<string, unknown>>(...params: unknown[]): Iterable<T> {
+        return (stmt.iterate as (...p: unknown[]) => Iterable<T>)(...params);
       },
     };
     if (stmtCache.size >= MAX_PREPARED_STATEMENTS) {

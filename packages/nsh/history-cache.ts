@@ -63,7 +63,12 @@ function deferredToolPart(part: Row): Row {
   if (part.type !== 'tool' || part.slim === true || !deferredOutputTools.has(String(part.name ?? part.tool))) return part;
   const state = record(part.state); if (state.status !== 'completed') return part;
   const { output, content, ...rest } = state;
-  return (JSON.stringify(output) ?? '').length + (JSON.stringify(content) ?? '').length < largeToolOutput ? part : { ...part, slim: true, state: rest };
+  // JSON string escaping can only increase the length. Skip copying already large outputs.
+  if (!(typeof output === 'string' && output.length >= largeToolOutput)) {
+    const size = (JSON.stringify(output) ?? '').length;
+    if (size < largeToolOutput && size + (JSON.stringify(content) ?? '').length < largeToolOutput) return part;
+  }
+  return { ...part, slim: true, state: rest };
 }
 const durableSnapshotFilesLimit = 50;
 function slimSnapshotRecord(value: unknown): Row | undefined {
@@ -76,9 +81,19 @@ function durableMessage(message: Message): Message {
   const raw = isRec(message.contextRaw) ? message.contextRaw : undefined;
   const slimRawSnap = slimSnapshotRecord(raw?.snapshot);
   const slimRawInfoSnap = isRec(raw?.info) ? slimSnapshotRecord(raw.info.snapshot) : undefined;
-  const deferTools = message.role === 'assistant' && Number(message.time?.completed) > 0 && Boolean(message.content?.some(p => deferredToolPart(p) !== p));
+  let deferred: Map<Row, Row> | undefined;
+  let deferTools = false;
+  if (message.role === 'assistant' && Number(message.time?.completed) > 0 && message.content) {
+    for (const part of message.content) {
+      if (part.type !== 'tool') continue;
+      const slim = deferredToolPart(part);
+      (deferred ??= new Map()).set(part, slim);
+      if (slim !== part) deferTools = true;
+    }
+  }
   if (!deferTools && !slimProjSnap && !slimRawSnap && !slimRawInfoSnap) return message;
-  const deferred = new Map<Row, Row>(), parts = <T,>(items: T): T => deferTools && Array.isArray(items) ? items.map(item => item && typeof item === 'object' ? (deferred.get(item as Row) ?? deferred.set(item as Row, deferredToolPart(item as Row)).get(item as Row)!) : item) as T : items;
+  const parts = <T,>(items: T): T => deferTools && Array.isArray(items)
+    ? items.map(item => isRec(item) && item.type === 'tool' ? (deferred?.get(item) ?? deferredToolPart(item)) : item) as T : items;
   const content = parts(message.content);
   const nextRaw = raw ? {
     ...raw,
@@ -204,13 +219,19 @@ export function createNativeHistoryCache(storage: Storage, limits: { sessions: n
   const turnChangesOf = (key: string): TurnChanges => { const e = touch(turnChanges, key, turnChanges.get(key) ?? new Map<string, readonly HistoricalChange[]>()); trimMap(turnChanges, limits.sessions * 2, old => { if (old !== key) dropTurnChanges(old); }); return e; };
   /** The durable record within its per-session share; an oversized window keeps its newest messages. */
   function durableRecord(data: Snapshot, serializeRecord: (value: Snapshot) => string): { raw: string; bytes: number } | undefined {
-    const slotBytes = 64, rows = data.messages.map(durableRow);
+    const slotBytes = 64, rows: Message[] = [];
     // Measure from the newest row and serialize only what is kept; the whole window is never serialized to be cut.
-    let budget = durableEntryBytes - slotBytes - 64 - utf8Bytes(serializeRecord({ ...data, messages: [], provisional: undefined })) - utf8Bytes(JSON.stringify(data.provisional ?? [])), start = rows.length;
-    while (start > 0) { const size = durableRowSize(rows[start - 1]); if (size > budget) break; budget -= size; start--; }
-    if (start === rows.length) return;
+    let budget = durableEntryBytes - slotBytes - 64 - utf8Bytes(serializeRecord({ ...data, messages: [], provisional: undefined })) - utf8Bytes(JSON.stringify(data.provisional ?? []));
+    for (let i = data.messages.length - 1; i >= 0 && budget > 0; i--) {
+      const row = durableRow(data.messages[i]), size = durableRowSize(row);
+      if (size > budget) break;
+      budget -= size;
+      rows.push(row);
+    }
+    if (!rows.length) return;
+    rows.reverse();
     // A suffix has no known older cursor; the next newest Host page supplies one.
-    const raw = serializeRecord(start === 0 ? { ...data, messages: rows } : sliceTail(data, rows.slice(start)));
+    const raw = serializeRecord(rows.length === data.messages.length ? { ...data, messages: rows } : sliceTail(data, rows));
     return { raw, bytes: utf8Bytes(raw) + slotBytes };
   }
   const api = {

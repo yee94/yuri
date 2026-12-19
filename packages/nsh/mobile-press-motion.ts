@@ -1,4 +1,4 @@
-import { platform, reduceMotion, type ViewStyle } from 'nsh';
+import { host, platform, reduceMotion, type ViewStyle } from 'nsh';
 
 export type MobilePressPreset = 'header' | 'row' | 'card' | 'control' | 'icon';
 
@@ -26,10 +26,22 @@ const presets = {
   icon: pressPreset(0.86, 0.62, 520, 24, 0.6),
 };
 
+// OriginUI VLiquidConfig press scales for Android glass controls:
+// circular toolbar/icon buttons swell noticeably (VFabAndSSizeButtonConfig / VToolbarViewCollapsed),
+// while wider pills swell subtly with an elastic release bounce.
+const glassIconButton = pressPreset(1.16, 1, 340, 17, 0.7);
+const glassPillButton = pressPreset(1.06, 1, 360, 19, 0.7);
+function motionFor(preset: MobilePressPreset) {
+  if (preset !== 'row' && preset !== 'card' && platform.os === 'android' && host.params?.glassMotion === true) {
+    return preset === 'icon' ? glassIconButton : glassPillButton;
+  }
+  return presets[preset];
+}
+
 /** For shared controls whose callers supply a class string only. */
 export function mobilePressClass(preset: MobilePressPreset): string {
   if (platform.desktop) return 'active:bg-accent';
-  return reduceMotion() ? presets[preset].reducedClasses : presets[preset].classes;
+  return reduceMotion() ? presets[preset].reducedClasses : motionFor(preset).classes;
 }
 
 /**
@@ -37,7 +49,7 @@ export function mobilePressClass(preset: MobilePressPreset): string {
  * Runs entirely on the native UI thread with zero JS signals, zero layout passes, and pre-frozen styles.
  */
 export function mobilePressTransition(preset: MobilePressPreset = 'row'): ViewStyle {
-  return reduceMotion() ? REDUCED_TRANSITION : presets[preset].transition;
+  return reduceMotion() ? REDUCED_TRANSITION : motionFor(preset).transition;
 }
 
 /**
@@ -45,7 +57,7 @@ export function mobilePressTransition(preset: MobilePressPreset = 'row'): ViewSt
  * Preserves relative dimming when a resting element already has `baseOpacity < 1`.
  */
 export function mobilePressActiveStyle(preset: MobilePressPreset = 'row', baseOpacity?: number): ViewStyle {
-  const base = reduceMotion() ? presets[preset].reduced : presets[preset].active;
+  const base = reduceMotion() ? presets[preset].reduced : motionFor(preset).active;
   if (baseOpacity === undefined || baseOpacity >= 1) return base;
   const activeOpacity = typeof base.opacity === 'number'
     ? Math.max(0.25, Number((baseOpacity * base.opacity).toFixed(3)))

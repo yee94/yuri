@@ -4,12 +4,13 @@ import { fixtureRequest } from './new-session-request.js';
 export function createHost() {
   const scope = settingsEngineFixtureScope('fixture-settings');
   const bot = { id: 'bot/a', name: 'Configuration Bot', revision: 2, defaultPrompt: 'Fixture prompt', providerID: 'fixture', modelID: 'native-model', workspacePath: null, effectiveWorkspacePath: '/workspace/project', managedWorkspacePath: '/workspace/project', pinnedAt: null };
-  const other = { ...bot, id: 'bot/b', name: 'Another bot with a long display name that exceeds the width of the settings row' };
+  const other = { ...bot, id: 'bot/b', name: 'Another bot with a long display name that exceeds the width of the settings row', channels: { wecom: { status: 'error', error: 'connection_replaced' } } };
   const task = { id: 'daily', name: 'Linked native schedule', enabled: true, schedule: { kind: 'daily', times: ['09:00'], timezone: 'UTC' }, execution: { prompt: 'Fixture linked schedule prompt', providerID: 'fixture', modelID: 'native-model' }, state: {} };
   let snapshotAttempts = 0, channelAttempts = 0, clearAttempts = 0, requests = 0, transfers = 0, channelWrites = 0, auditReads = 0, contactReads = 0;
   let resetScenario = 'ack', contactGeneration = 1, contactRevision = 3;
   let weixin = { status: 'disconnected' };
   let channel = { provider: 'feishu', status: 'disconnected', configured: false, hasSecret: false, clientID: '', ownerID: '', error: null, transferSources: [{ assistantID: 'other', name: 'Previous bot', revision: 'r1', clientID: 'imported-client' }] };
+  let botBWecom = { provider: 'wecom', status: 'error', configured: true, hasSecret: true, clientID: 'aib-bot-b', ownerID: 'owner-b', error: 'connection_replaced', transport: 'websocket' };
   return { call(name, input) {
     if (name === 'connection.list') {
       const snapshot = scope.connection(input);
@@ -33,6 +34,12 @@ export function createHost() {
     if (path === '/api/yuri/assistants/capability') { route.expect('GET'); return ok({ supported: true, enabled: true }); }
     if (path === '/api/yuri/assistants/snapshot') { route.expect('GET'); return ++snapshotAttempts === 1 ? { status: 503, body: { message: 'fixture_catalog_offline' } } : ok({ enabled: true, revision: 3, assistants: [bot, other] }); }
     if (path === '/api/yuri/assistants/bot%2Fa/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [{ projectID: 'project', taskID: task.id, task }, { projectID: 'project', taskID: 'unresolved', task: null }], complete: false }); }
+    if (path === '/api/yuri/assistants/bot%2Fb/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [], complete: true }); }
+    if (path === '/api/yuri/assistants/bot%2Fb/channels/wecom' && method === 'GET') return ok(botBWecom);
+    if (path === '/api/yuri/assistants/bot%2Fb/channels/wecom/connect' && method === 'POST') {
+      botBWecom = { ...botBWecom, status: 'connected', error: null };
+      return ok(botBWecom);
+    }
     if (path === '/api/yuri/scheduled-tasks') { route.expect('GET'); return ok({ tasks: [{ projectId: 'project', task }], failedProjectIds: [] }); }
     if (path === '/api/yuri/scheduled-task-runs?limit=20&projectId=project&taskId=daily') { route.expect('GET', ['limit', 'projectId', 'taskId']); return ok({ runs: [], complete: true, nextCursor: null }); }
     if (path === '/api/config/catalog/providers' || path === '/api/config/catalog/providers?directory=%2Fworkspace%2Fproject') { route.expect('GET', ['directory']); return ok({ schemaVersion: 1, providers: [{ id: 'fixture', name: 'Fixture', models: { 'native-model': { id: 'native-model', name: 'Native model' } } }] }); }

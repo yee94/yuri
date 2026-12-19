@@ -538,7 +538,7 @@ describe('application stable display and replaceable operation owners (no engine
       './runtime-scope': { sameRuntimeScope },
       './settings-voice-recognition': { createSettingsVoiceRecognitionAdapter: async () => ({ start: adapterStart, dispose: async () => {} }) },
       './speech': { createNativeSpeech: speechFactory, createNativeSpeechFollow: () => ({ pause: () => {}, resume: () => {}, visible: () => false, onScroll: () => {}, onTouchStart: () => {}, onTouchEnd: () => {} }) },
-      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial },
+      './voice-settings': { observeNativeVoiceSettings: (scope: () => unknown) => () => scope() ? { dictation: 'local' } : undefined, nextVoiceRecognitionOwner: () => ++voiceOwnerSerial, isVoiceSettingsChangedError: () => false, refreshNativeVoiceSettings: async () => undefined },
       './state': { ...h, reportOwnedError: vi.fn(), run: async (work: () => Promise<unknown>) => work() },
     });
     const make = production('chat-page.tsx', 'Chat', {
@@ -560,8 +560,8 @@ describe('application stable display and replaceable operation owners (no engine
       nativeAppearance: { current: () => null }, deviceChatPreferences: () => null,
       platform: { os: 'ios' },
       language: () => 'en', windowSize: () => ({ width: 402, height: 874 }),
-      inDetailPane: () => false, paneSize: () => ({ width: 402, height: 874 }),
-      routeOnTop: (next: unknown) => nav.routes().at(-1) === next, detailNav: { routes: () => [] }, wideNavigation: { popDetail: () => {} },
+      inDetailPane: () => false, inSidePane: () => false, paneSize: () => ({ width: 402, height: 874 }),
+      routeOnTop: (next: unknown) => nav.routes().at(-1) === next, isDisplayedRouteOnTop: (next: unknown) => nav.routes().at(-1) === next, detailNav: { routes: () => [] }, sideNav: { routes: () => [] }, leftSidebarHidden: () => false, toggleWideSidebar: () => {}, openChildChat: () => {}, wideNavigation: { popDetail: () => {}, closeSide: () => {} }, wideLayout: () => false,
       detailBackVisible: () => false, detailColumnInset: () => 0, detailColumnFrame: () => ({}),
       createNativeTranscriptHistory: historyFactory,
       createNativeHistoryRows: () => () => rows, createNativeHistoryFocus: () => ({ cancel: () => {}, focus: () => {} }),

@@ -366,7 +366,7 @@ impl TtsStreamProvider for VolcengineTtsProvider {
         mut on_chunk: Box<dyn FnMut(TtsStreamChunk) -> Result<(), String> + Send + 'a>,
     ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            stream_volcengine_tts(ticket, text, &cancelled, |ev| match ev {
+            match stream_volcengine_tts(ticket, text, &cancelled, |ev| match ev {
                 VolcengineTtsEvent::Audio(pcm) => on_chunk(TtsStreamChunk::Audio(pcm)),
                 VolcengineTtsEvent::Subtitle(val) => {
                     if let Some(sub) = StreamSubtitle::from_value(&val) {
@@ -376,6 +376,11 @@ impl TtsStreamProvider for VolcengineTtsProvider {
                 }
             })
             .await
+            {
+                Ok(()) => Ok(()),
+                Err(err) if err == "volcengine_tts_empty" => Ok(()),
+                Err(err) => Err(err),
+            }
         })
     }
 }
@@ -817,6 +822,10 @@ async fn sleep_cancellable(ms: u64, cancelled: &Arc<AtomicBool>) -> bool {
     !cancelled.load(Ordering::SeqCst)
 }
 
+fn has_speakable_chars(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
 /// Streams a single node into `tx` with mid-node resume, exponential backoff, and ticket renewal.
 async fn fetch_single_node_with_retry<P: TtsStreamProvider>(
     provider: Arc<P>,
@@ -838,7 +847,7 @@ async fn fetch_single_node_with_retry<P: TtsStreamProvider>(
         }
 
         let remaining_text = node_text[spoken_byte_offset..].trim_start();
-        if remaining_text.is_empty() {
+        if remaining_text.is_empty() || !has_speakable_chars(remaining_text) {
             let _ = tx.send(PrefetchItem::Retrying(false));
             let _ = tx.send(PrefetchItem::Done);
             return;
@@ -3832,5 +3841,55 @@ mod tests {
         assert!(res.is_ok());
         assert_eq!(buffer.total_bytes(), PCM_BYTES_PER_SEC * 48);
         assert!(recorded_calls.lock().unwrap().iter().any(|(_, t)| t == "n2"));
+    }
+
+    #[tokio::test]
+    async fn scheduler_skips_divider_and_punctuation_only_nodes_without_failing() {
+        let now = Arc::new(Mutex::new(1_000_000.0_f64));
+        let recorded_calls = Arc::new(Mutex::new(Vec::new()));
+        let provider = Arc::new(MockProvider {
+            now,
+            ticket_ttl_ms: 120_000.0,
+            ticket_requests: Arc::new(AtomicUsize::new(0)),
+            recorded_calls: Arc::clone(&recorded_calls),
+            call_counts: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            behavior: Arc::new(|_ticket, _text, _count, emit| {
+                emit(TtsStreamChunk::Audio(vec![1u8; PCM_BYTES_PER_SEC]))
+            }),
+        });
+        let nodes = vec![
+            "第一段。".to_owned(),
+            "---".to_owned(),
+            "===".to_owned(),
+            "第二段。".to_owned(),
+        ];
+        let buffer = SharedPcmBuffer::new("owner-divider".into(), 1, nodes.len(), 1.0, MAX_PCM_BUFFER_BYTES);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
+
+        let res = run_node_scheduler(
+            provider,
+            nodes,
+            buffer.clone(),
+            cancelled,
+            SchedulerConfig {
+                retry_backoffs_ms: [1, 1, 1, 1, 1],
+                ticket_renew_lead_ms: TICKET_RENEW_LEAD_MS,
+                ignore_prefetch_window: true,
+            },
+            ev_tx,
+        )
+        .await;
+        assert!(res.is_ok());
+        assert_eq!(buffer.total_bytes(), PCM_BYTES_PER_SEC * 2);
+        let snap = buffer.snapshot(None);
+        assert_eq!(snap.failed_nodes, 0);
+        let called_texts: Vec<String> = recorded_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect();
+        assert_eq!(called_texts, vec!["第一段。".to_owned(), "第二段。".to_owned()]);
     }
 }

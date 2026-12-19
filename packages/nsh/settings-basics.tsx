@@ -29,6 +29,7 @@ import type { RetentionController } from './settings-retention-controller';
 import { SettingsVoiceTests } from './settings-voice-test';
 import { createSettingsVoiceConfirmation } from './settings-voice-confirm';
 import { createSettingsVoiceRecognitionAdapter } from './settings-voice-recognition';
+import { publishNativeVoiceSettings } from './voice-settings';
 import type { VoiceTestAsrAdapter, VoiceTestConfirmation, VoiceTestKind } from './settings-voice-test-core';
 import { SettingsSessions } from './settings-sessions';
 import { SettingsVoiceCatalog } from './settings-voice-catalog';
@@ -149,6 +150,7 @@ export function SettingsBasics(props: SettingsCallbacks & SettingsRoute & { dire
   const voice = props.page === 'voice' ? createSettingsVoiceConfirmation({
     send: initialOp?.request ?? (async () => { throw new Error('settings_operation_stale'); }), current: initialOp?.current ?? (() => false), active: voiceCurrent,
     changed: v => { setS({ data: v.data, changes: v.changes, voiceRevision: v.draftRevision, ...(v.sttProviders ? { sttProviders: v.sttProviders } : {}) }); state.ready.set(v.ready); },
+    onConfirmed: raw => { const op = state.operation(); if (op?.scope && op.current()) publishNativeVoiceSettings(op.scope, raw); },
     invalidField: key => { const f = pageFields.find(item => item.key === key)!; return `${t(f.title)}: ${f.min ?? 0}–${f.max ?? '∞'}`; },
   }) : null;
 

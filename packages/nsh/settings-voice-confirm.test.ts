@@ -138,3 +138,36 @@ test('late public authority that contradicts the acknowledged snapshot cannot ce
   h.read(null); expect(await h.owner.confirm('tts')).not.toBeNull();
   expect(h.calls.map(call => call.method)).toEqual(['GET', 'PUT', 'GET', 'GET']);
 });
+
+test('onConfirmed receives the authoritative raw payload after confirm succeeds', async () => {
+  const confirmed: Array<Record<string, unknown>> = [];
+  const settings = {
+    ...speechDefaults,
+    dictationEnabled: true,
+    sttProvider: 'plugin:yuri-plugin-free-asr:wetype',
+    sttProviders: [
+      { id: 'plugin:yuri-plugin-free-asr:wetype', available: true, configured: true },
+      { id: 'plugin:yuri-plugin-free-asr:doubao', available: true, configured: true },
+    ],
+  };
+  const send = async (_path: string, method = 'GET', body?: unknown) => {
+    if (method === 'PUT' && body && typeof body === 'object') Object.assign(settings, body);
+    return { ...settings };
+  };
+  const owner = createSettingsVoiceConfirmation({
+    send,
+    current: () => true,
+    active: () => true,
+    changed() {},
+    onConfirmed: raw => confirmed.push(raw),
+  });
+  owner.activate(true);
+  await owner.load();
+  expect(confirmed).toHaveLength(0);
+  owner.update('sttProvider', 'plugin:yuri-plugin-free-asr:doubao');
+  const receipt = await owner.confirm('tts');
+  expect(receipt?.settings.sttProvider).toBe('plugin:yuri-plugin-free-asr:doubao');
+  expect(confirmed).toHaveLength(1);
+  expect(confirmed[0]?.sttProvider).toBe('plugin:yuri-plugin-free-asr:doubao');
+  expect(Array.isArray(confirmed[0]?.sttProviders)).toBe(true);
+});

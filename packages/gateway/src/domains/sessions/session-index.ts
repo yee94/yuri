@@ -470,15 +470,13 @@ export const createSessionIndex = ({
     const pins = db.prepare('SELECT session_id, pinned_at FROM session_pin WHERE runtime_key = ? ORDER BY pinned_at DESC, session_id DESC')
       .all<{ session_id: string; pinned_at: number }>(key);
     const pinById = new Map(pins.map((pin) => [pin.session_id, pin.pinned_at]));
-    const overrides = new Map(db.prepare('SELECT session_id, override, settled_at FROM session_settle WHERE runtime_key = ?')
-      .all<{ session_id: string; override: string; settled_at: number }>(key).map((row) => [row.session_id, row]));
     const baselineAt = baseline(key);
     const days = getSettleAfterDays();
     const cooldown = (Number.isFinite(days) ? Math.min(90, Math.max(1, Math.trunc(days))) : DEFAULT_SETTLE_AFTER_DAYS) * DAY_MS;
     const observedAt = now();
-    const settledAt = (row: SummaryRow): number => {
-      const override = overrides.get(row.session_id);
-      if (override) return override.override === 'settled' ? override.settled_at : 0;
+    type IndexedRow = SummaryRow & { override: string | null; settled_at: number };
+    const settledAt = (row: IndexedRow): number => {
+      if (row.override !== null) return row.override === 'settled' ? row.settled_at : 0;
       if (row.activity_updated_at < baselineAt) return baselineAt;
       return observedAt - row.activity_updated_at >= cooldown ? row.activity_updated_at + cooldown : 0;
     };
@@ -493,15 +491,24 @@ export const createSessionIndex = ({
       lastSyncedAt: entry.last_synced_at as number,
       lastFullSyncedAt: entry.last_full_synced_at as number,
       lastAccessedAt: entry.last_accessed_at as number,
-      sessions: rowsFor(key, entry.directory).map((row) => {
-        const session = toSession(row);
-        const pinned = pinById.get(row.session_id);
-        const settled = settledAt(row);
-        if (pinned) session.time.pinned = pinned;
-        if (settled) session.time.settled = settled;
-        return session;
-      }).filter(isVisibleSession),
+      sessions: [] as Json[],
     }));
+    // Keep directory order independent of the activity index used to stream each directory's rows.
+    const buckets = new Map(directories.map(entry => [entry.directory, entry.sessions]));
+    const summaries = db.prepare(`SELECT s.*, t.override, t.settled_at FROM session_summary s
+      LEFT JOIN session_settle t ON t.runtime_key = s.runtime_key AND t.session_id = s.session_id
+      WHERE s.runtime_key = ? ORDER BY s.directory, s.activity_updated_at DESC, s.session_id DESC`);
+    for (const row of summaries.iterate<IndexedRow>(key)) {
+      const bucket = buckets.get(row.directory);
+      if (!bucket) continue;
+      const session = toSession(row);
+      if (!isVisibleSession(session)) continue;
+      const pinned = pinById.get(row.session_id);
+      const settled = settledAt(row);
+      if (pinned) session.time.pinned = pinned;
+      if (settled) session.time.settled = settled;
+      bucket.push(session);
+    }
     return {
       revision,
       sync: syncState(),
@@ -614,6 +621,34 @@ export const createSessionIndex = ({
     }
   };
 
+  const isPinned = (sessionID: string): boolean => Boolean(
+    db.prepare('SELECT 1 FROM session_pin WHERE runtime_key = ? AND session_id = ?').get(runtimeKey(), sessionID),
+  );
+
+  /** Restores pinned sessions absent from session_summary (e.g. outside the newest-20 window or after rebuild). */
+  const hydrateMissingPins = async (key: string): Promise<boolean> => {
+    const missing = db.prepare(
+      `SELECT p.session_id FROM session_pin p
+       WHERE p.runtime_key = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM session_summary s
+           WHERE s.runtime_key = p.runtime_key AND s.session_id = p.session_id
+         )
+       ORDER BY p.pinned_at DESC, p.session_id DESC`,
+    ).all<{ session_id: string }>(key);
+    if (missing.length === 0) return false;
+    let hydrated = false;
+    for (const { session_id: sessionID } of missing) {
+      if (stopped || key !== runtimeKey()) break;
+      try {
+        if (await adopt(sessionID)) hydrated = true;
+      } catch {
+        // Missing or temporarily unreachable pinned sessions must not fail startup backfill.
+      }
+    }
+    return hydrated;
+  };
+
   /** One bounded 30-day pass; each page and its cursor commit together so failures resume. */
   const backfill = async () => {
     const key = runtimeKey();
@@ -671,7 +706,8 @@ export const createSessionIndex = ({
         seenCursors.add(page.next);
         cursor = page.next;
       }
-      if (changedAny && !stopped) {
+      const hydratedPins = await hydrateMissingPins(key);
+      if ((changedAny || hydratedPins) && !stopped) {
         publishChange(true);
         flushTip();
       }
@@ -717,6 +753,7 @@ export const createSessionIndex = ({
         });
       }
     }
+    if (await hydrateMissingPins(key) && !stopped) publishChange(true);
     if (!stopped) flushTip();
   };
 
@@ -752,23 +789,30 @@ export const createSessionIndex = ({
 
   const adopting = new Map<string, Promise<boolean>>();
   /** Brings a session the index does not hold back in (outside the newest-20 window, or resumed from history). */
-  const adopt = (sessionID: string, activityAt = now()): Promise<boolean> => {
+  const adopt = (sessionID: string, activityAt?: number): Promise<boolean> => {
     const running = adopting.get(sessionID);
     if (running) return running;
     const work = (async () => {
-      if (findRow(sessionID)) return touchUserActivity(sessionID, activityAt);
+      const explicitActivity = typeof activityAt === 'number' && Number.isFinite(activityAt) && activityAt > 0
+        ? Math.trunc(activityAt)
+        : undefined;
+      if (findRow(sessionID)) return explicitActivity !== undefined ? touchUserActivity(sessionID, explicitActivity) : false;
       const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
       const response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
       if (response.status === 404) throw Object.assign(new Error('session_not_found'), { status: 404 });
       if (!response.ok) throw new Error(`OpenCode session read failed (${response.status})`);
       const payload = (await response.json()) as Json;
       const session = await projectSession((payload.data ?? payload) as Json);
-      // A row written live meanwhile wins; the user message lifts the retention clock.
+      // A row written live meanwhile wins; only explicit user activity lifts updated/retention clocks.
       let upserted = false;
       if (!findRow(sessionID)) {
-        upserted = upsert({ ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), activityAt) } });
+        upserted = upsert(
+          explicitActivity !== undefined
+            ? { ...session, time: { ...session.time, updated: Math.max(timestamp(session.time?.updated), explicitActivity) } }
+            : session,
+        );
       }
-      touchUserActivity(sessionID, activityAt);
+      if (explicitActivity !== undefined) touchUserActivity(sessionID, explicitActivity);
       return upserted || Boolean(findRow(sessionID));
     })().finally(() => adopting.delete(sessionID));
     adopting.set(sessionID, work);
@@ -902,6 +946,7 @@ export const createSessionIndex = ({
 
   return {
     runtimeKey,
+    currentRevision: () => revision,
     snapshot,
     upsert,
     remove,
@@ -923,6 +968,7 @@ export const createSessionIndex = ({
     },
     setPinned,
     clearPinned,
+    isPinned,
     setSettled: (sessionID: string, options: { unpin?: boolean } = {}) => writeSettle(sessionID, 'settled', options.unpin),
     clearSettled: (sessionID: string) => writeSettle(sessionID, 'active'),
     touchUserActivity,
@@ -1047,11 +1093,17 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
     const info = await fs.stat(file);
     return info.isFile() && info.size < 4096 ? (await fs.readFile(file, 'utf8')).trim() : '';
   };
-  const readCheckout = async (directory: string): Promise<Json | undefined> => {
-    if (!path.isAbsolute(directory)) return undefined;
-    for (let root = directory; ; root = path.dirname(root)) {
+  return async (snapshot: Json): Promise<Json> => {
+    if (!isLocal()) return snapshot;
+    // Sibling directories often share every ancestor. Share probes only within this snapshot,
+    // after checking each child's own marker so nested worktrees still win.
+    const ancestors = new Map<string, Promise<Json | undefined>>();
+    const probe = async (root: string): Promise<Json | undefined> => {
       const marker = path.join(root, '.git');
-      const entry = await fs.stat(marker).catch(() => null);
+      const entry = await fs.stat(marker).catch(error => {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') ancestors.delete(root);
+        return null;
+      });
       if (entry) {
         let gitDir = marker;
         let linked = false;
@@ -1065,21 +1117,24 @@ export const createCheckoutProjector = (isLocal: () => boolean, now = Date.now) 
         const branch = /^ref: refs\/heads\/([^\s]+)$/.exec(head)?.[1] ?? null;
         return branch || /^[a-f0-9]{40,64}$/i.test(head) ? { path: root.replace(/\\/g, '/'), linked, branch } : undefined;
       }
-      if (root === path.dirname(root)) return undefined;
-    }
-  };
-  return async (snapshot: Json): Promise<Json> => {
-    if (!isLocal()) return snapshot;
+      const parent = path.dirname(root);
+      if (parent === root) return undefined;
+      const known = ancestors.get(parent);
+      if (known) return known;
+      const lookup = probe(parent).catch(error => { ancestors.delete(parent); throw error; });
+      if (ancestors.size < CHECKOUT_CACHE_MAX_ENTRIES) ancestors.set(parent, lookup);
+      return lookup;
+    };
     const directories: Json[] = [...snapshot.directories];
     let next = 0;
     const worker = async () => {
       while (next < directories.length) {
         const index = next++;
         const entry = directories[index]!;
-        if (!entry.sessions.length) continue;
+        if (!entry.sessions.length || !path.isAbsolute(entry.directory)) continue;
         let lookup = cache.get(entry.directory);
         if (!lookup || lookup.until <= now()) {
-          lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: readCheckout(entry.directory).catch(() => undefined) };
+          lookup = { until: now() + CHECKOUT_CACHE_TTL_MS, value: probe(entry.directory).catch(() => undefined) };
           cache.set(entry.directory, lookup);
           if (cache.size > CHECKOUT_CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!);
         }
@@ -1135,7 +1190,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return { ...snapshot, directories, pinnedSessionIds: pinned };
   };
 
-  let inFlightGet: { revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
+  let inFlightGet: { runtime: string; revision: number; promise: Promise<{ status: number; bodyText: string; contentTag?: string }> } | null = null;
 
   const buildListBody = async (snapshot: Json, status: number, extra: Json = {}): Promise<{ status: number; bodyText: string }> => {
     let projected: Json;
@@ -1157,16 +1212,16 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
   };
 
   router.get(base, route(async (ctx) => {
-    const snapshot = index.snapshot();
-    const rev = typeof snapshot.revision === 'number' ? snapshot.revision : -1;
+    const runtime = index.runtimeKey();
+    const rev = index.currentRevision();
     let flight = inFlightGet;
-    if (!flight || flight.revision !== rev) {
-      const promise = buildListBody(snapshot, 200, { available: true })
+    if (!flight || flight.runtime !== runtime || flight.revision !== rev) {
+      const promise = buildListBody(index.snapshot(), 200, { available: true })
         .then((built) => (built.status === 200 ? { ...built, contentTag: sha256(built.bodyText).slice(0, 32) } : built))
         .finally(() => {
           if (inFlightGet?.promise === promise) inFlightGet = null;
         });
-      flight = { revision: rev, promise };
+      flight = { runtime, revision: rev, promise };
       inFlightGet = flight;
     }
     const built = await flight.promise;
@@ -1190,7 +1245,7 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     if (!sessionID) return json({ error: 'sessionId is required' }, 400);
     let adopted = false;
     try {
-      adopted = await index.adopt(sessionID, timestamp(body.activityAt) || undefined);
+      adopted = await index.adopt(sessionID, timestamp(body.activityAt) || Date.now());
       if (!adopted && !index.findBySessionId(sessionID)) return notFound(sessionID);
     } catch (error) {
       return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
@@ -1199,15 +1254,40 @@ export const registerSessionIndexRoutes = (router: GatewayRouter, index: Session
     return noContent();
   }));
   router.get(`${base}/session/:id`, route(async ({ params }) => {
-    const hit = index.findBySessionId(params.id!);
-    if (!hit) return notFound(params.id!);
+    const sessionID = params.id!;
+    let hit = index.findBySessionId(sessionID);
+    if (!hit) {
+      if (index.isPinned(sessionID)) {
+        try {
+          const adopted = await index.adopt(sessionID);
+          if (adopted) index.publishChange();
+        } catch (error) {
+          return isNotFound(error) ? notFound(sessionID) : json({ error: 'upstream' }, 502);
+        }
+        hit = index.findBySessionId(sessionID);
+        if (!hit) return notFound(sessionID);
+      } else {
+        const url = new URL(`/api/session/${encodeURIComponent(sessionID)}`, upstream.apiBaseUrl() ?? 'http://opencode.internal');
+        let response: Response;
+        try {
+          response = await upstream.fetch(url, { signal: AbortSignal.timeout(6_000) });
+        } catch {
+          return json({ error: 'upstream' }, 502);
+        }
+        if (response.status === 404) return notFound(sessionID);
+        if (!response.ok) return json({ error: 'upstream' }, 502);
+        const payload = (await response.json()) as Json;
+        hit = (payload.data ?? payload) as Json;
+        if (!hit || typeof hit.id !== 'string' || !isVisibleSession(hit)) return notFound(sessionID);
+      }
+    }
     let session: Json;
     try {
       session = await index.projectSession(hit);
     } catch {
       return unavailable();
     }
-    if (session.time?.archived) return notFound(params.id!);
+    if (session.time?.archived) return notFound(sessionID);
     return json({ available: true, session: { ...session, archivedAt: session.time?.archived ?? 0 } });
   }));
 

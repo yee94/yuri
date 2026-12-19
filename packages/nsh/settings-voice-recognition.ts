@@ -1,5 +1,5 @@
 import { isPluginSttProvider } from '../ui/src/lib/voice/speechSettings';
-import { hasDirectAsrRuntime, startDirectAsrSession } from './asr-direct-runner';
+import { ASR_RETRY_DELAYS_MS, hasDirectAsrRuntime, startDirectAsrSession, waitAsrRetry } from './asr-direct-runner';
 import type { VoiceTestAsrAdapter, VoiceTestAsrSession } from './settings-voice-test-core';
 import { runtimeScopeFrom, type RuntimeScope } from './runtime-scope';
 
@@ -122,10 +122,19 @@ export async function createSettingsVoiceRecognitionAdapter(input: Input): Promi
           if (!current(active)) return Promise.reject(new Error('voice-recognition-stale-session'));
           if (active.finishing) return active.finishing;
           const pending = (async () => {
-            const res = object(await input.call('voiceRecognition.finish', { owner, revision }));
-            if (!current(active)) throw new Error('voice-recognition-stale-result');
-            if (typeof res?.text !== 'string' || res.text.length > 65536) throw new Error('voice-recognition-invalid-transcript');
-            return { text: res.text };
+            for (let attempt = 0; ; attempt += 1) {
+              try {
+                const res = object(await input.call('voiceRecognition.finish', { owner, revision }));
+                if (!current(active)) throw new Error('voice-recognition-stale-result');
+                if (typeof res?.text !== 'string' || res.text.length > 65536) throw new Error('voice-recognition-invalid-transcript');
+                return { text: res.text };
+              } catch (error) {
+                if (!current(active)) throw new Error('voice-recognition-stale-result');
+                if (attempt >= ASR_RETRY_DELAYS_MS.length) throw error;
+              }
+              await waitAsrRetry(attempt);
+              if (!current(active)) throw new Error('voice-recognition-stale-result');
+            }
           })();
           active.finishing = pending;
           // A retry calls native finish on the same audio lease. No hidden capture.

@@ -389,13 +389,78 @@ function createPresenceMotion(options: {
   return mounted;
 }
 
+export type DesktopBoundedPanelExtent = Readonly<{
+  size: number;
+  minSize: number;
+  maxSize: number;
+  siblingMinSize: number;
+}>;
+
+/**
+ * Bounds a fixed desktop `ResizablePanel` against the container's current logical extent so
+ * persisted wide sizes (e.g. a 1250px workbench dragged on a large display) shrink to fit
+ * narrower or zoomed windows without overflowing the root viewport or overwriting the saved
+ * user preference.
+ */
+export function resolveDesktopBoundedPanelExtent(input: {
+  desired: number;
+  minSize: number;
+  maxSize: number;
+  containerSize: number;
+  siblingMinSize: number;
+  handleSize?: number;
+}): DesktopBoundedPanelExtent {
+  const min = Math.max(0, Number.isFinite(input.minSize) ? input.minSize : 0);
+  const max = Math.max(min, Number.isFinite(input.maxSize) ? input.maxSize : min);
+  const siblingMin = Math.max(0, Number.isFinite(input.siblingMinSize) ? input.siblingMinSize : 0);
+  const desired = Number.isFinite(input.desired) ? input.desired : min;
+  const clamp = (value: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, value));
+
+  if (!Number.isFinite(input.containerSize) || input.containerSize <= 0) {
+    return {
+      size: clamp(desired, min, max),
+      minSize: min,
+      maxSize: max,
+      siblingMinSize: siblingMin,
+    };
+  }
+
+  const handle = Math.max(0, Number.isFinite(input.handleSize) ? (input.handleSize as number) : 1);
+  const usable = Math.max(0, Math.floor(input.containerSize - handle));
+  const available = usable - siblingMin;
+
+  if (available >= min) {
+    const effectiveMax = Math.min(max, available);
+    const effectiveMin = Math.min(min, effectiveMax);
+    return {
+      size: clamp(desired, effectiveMin, effectiveMax),
+      minSize: effectiveMin,
+      maxSize: effectiveMax,
+      siblingMinSize: siblingMin,
+    };
+  }
+
+  const totalMin = min + siblingMin;
+  const proportionalMax =
+    totalMin > 0 ? Math.floor((usable * min) / totalMin) : Math.floor(usable / 2);
+  const effectiveMax = Math.min(max, Math.max(0, proportionalMax));
+  const effectiveMin = Math.min(min, effectiveMax);
+  const effectiveSiblingMin = Math.min(siblingMin, Math.max(0, usable - effectiveMax));
+  return {
+    size: clamp(desired, effectiveMin, effectiveMax),
+    minSize: effectiveMin,
+    maxSize: effectiveMax,
+    siblingMinSize: effectiveSiblingMin,
+  };
+}
+
 export type DesktopPanelMotionOptions = {
   axis: 'horizontal' | 'vertical';
   open: () => boolean;
   expanded?: () => boolean;
   size: () => number;
-  minSize: number;
-  maxSize: number;
+  minSize: number | (() => number);
+  maxSize: number | (() => number);
   durationMs?: number;
   skipAnimation?: () => boolean;
   /**
@@ -451,6 +516,13 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
   let lastOpen = initialOpen;
   let lastExpanded = initialExpanded;
 
+  const resolveMinSize = () => (typeof options.minSize === 'function' ? options.minSize() : options.minSize);
+  const resolveMaxSize = () => (typeof options.maxSize === 'function' ? options.maxSize() : options.maxSize);
+  const clampMeasured = (raw: number) => {
+    const max = resolveMaxSize();
+    return Number.isFinite(max) && max > 0 ? Math.min(raw, max) : raw;
+  };
+
   effect(() => {
     const nextOpen = options.open();
     const nextExpanded = options.expanded?.() ?? false;
@@ -482,7 +554,9 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
         if (!nextOpen) {
           lockSize = measuredSize > 0 ? measuredSize : options.size();
         } else if (!nextExpanded) {
-          lockSize = options.preserveLayoutWhenClosed && measuredSize > 0 ? measuredSize : options.size();
+          lockSize = options.preserveLayoutWhenClosed && measuredSize > 0
+            ? clampMeasured(measuredSize)
+            : options.size();
         }
       }
 
@@ -526,10 +600,10 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
       if (!panelOpen()) return 0;
       return panelExpanded() ? undefined : options.size();
     },
-    minSize: () => (panelOpen() ? options.minSize : 0),
+    minSize: () => (panelOpen() ? resolveMinSize() : 0),
     maxSize: () => {
       if (!panelOpen()) return 0;
-      return panelExpanded() ? undefined : options.maxSize;
+      return panelExpanded() ? undefined : resolveMaxSize();
     },
     fixed: () => (!panelOpen() ? true : !panelExpanded()),
     setSlotRef: ref => {
@@ -553,7 +627,7 @@ export function createDesktopPanelMotion(options: DesktopPanelMotionOptions): De
     contentStyle: () => {
       if (settledClosed()) {
         if (options.preserveLayoutWhenClosed) {
-          const preserved = measuredSize > 0 ? measuredSize : options.size();
+          const preserved = measuredSize > 0 ? clampMeasured(measuredSize) : options.size();
           return options.axis === 'horizontal'
             ? {
                 position: 'absolute',

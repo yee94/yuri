@@ -13,8 +13,8 @@ type Node = { type: unknown; props: Record<string, unknown>; children: unknown[]
 const signal = <T>(initial: T) => { let value = initial; return Object.assign(() => value, { set(next: T) { value = next; } }); };
 type Touch = { identifier: number; pageX: number; pageY: number; touches: { identifier: number }[] };
 const event = (y: number, fingers = 1): Touch => ({ identifier: 1, pageX: 30, pageY: y, touches: Array.from({ length: fingers }, (_, i) => ({ identifier: i + 1 })) });
-function mount(scope: string) {
-  let generation = 1, current = true;
+function mount(scope: string, options: { anchoredMenu?: boolean; initialCurrent?: boolean } = {}) {
+  let generation = 1, current = options.initialCurrent ?? true;
   const nodes: Node[] = [], effects: Array<() => void> = [], cleanups: Array<() => void> = [], refs: Array<{ measure: ReturnType<typeof vi.fn> }> = [], leaves: Array<() => unknown> = [];
   const declarations = ['createProjectsScroll', 'ProjectsSessionGroup', 'SessionRow'].map(name => parsed.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name)!.getText(parsed).replace(/^export /, '')).join('\n');
   const code = ts.transpileModule(`${declarations}\nresult = { createProjectsScroll, ProjectsSessionGroup };`, { compilerOptions: { jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
@@ -28,9 +28,9 @@ function mount(scope: string) {
       return node;
     } },
     Each: (props: { of: unknown[]; children: (row: () => unknown) => unknown }) => props.of.map(row => props.children(() => row)),
-    If: (props: { when: unknown; children: unknown }) => props.when ? props.children : null,
+    If: (props: { when: unknown; else?: unknown; children: unknown }) => props.when ? props.children : (props.else ?? null),
     View: 'View', Text: 'Text', Button: 'Button', Input: 'Input', Sheet: 'Sheet', Overlay: 'Overlay', Icon: 'Icon', ProjectsSessionIndicator: 'Indicator', NativeShimmerText: 'NativeShimmerText',
-    token: () => '#ffffff', createSessionTitleGeneratingSignal: () => () => false,
+    token: () => '#ffffff', colorScheme: () => 'light', projectHomeDivider: () => 'transparent', createSessionTitleGeneratingSignal: () => () => false,
     mobilePressTransition: () => ({}), mobilePressActiveStyle: () => ({}), Haptics: { impact: vi.fn() },
     PanResponder: { create: (handlers: unknown) => ({ panHandlers: handlers }) },
     t: (key: string) => key, quiet: '', action: '', field: '', relative: () => '', resolveMobileSessionIndicator: () => 'idle', readProjectsBlocking: () => ({}),
@@ -47,6 +47,10 @@ function mount(scope: string) {
       context.React.createElement('View', { ref: props.slotRef, style: props.style?.() }, props.children),
     AlertDialog: { show: vi.fn(async () => ({ action: 'cancel' })) },
     showNativeActionSheet: vi.fn(async () => ({ action: null })),
+    supportsAnchoredActionMenu: () => options.anchoredMenu === true,
+    NativeActionMenuButton: 'NativeActionMenuButton', ProjectsRenameSheet: 'ProjectsRenameSheet', ProjectsPinnedSubtitle: 'ProjectsPinnedSubtitle',
+    buildSessionMenuItems: (opts: { onTogglePin?: () => void }) => [{ id: 'pin', labelKey: 'pin', icon: 'pushpin', onClick: opts.onTogglePin ?? (() => {}) }],
+    toActionMenuItems: (items: Array<{ id: string; labelKey: string; icon?: string }>) => items.map(i => ({ id: i.id, label: i.labelKey, icon: i.icon })),
     nativeDensity: () => nativeLayoutDensity(),
     setTimeout, clearTimeout, Promise,
   });
@@ -55,15 +59,19 @@ function mount(scope: string) {
   const scroll = module.createProjectsScroll(), scrollTo = vi.fn();
   scroll.ref({ measure: async () => ({ pagePosition: { y: 0 }, bounds: { size: { height: 600 } } }), scrollTo });
   scroll.contentRef({ measure: async () => ({ bounds: { size: { height: 1400 } } }) });
-  const reorder = vi.fn(), open = vi.fn(), viewed = vi.fn();
+  const reorder = vi.fn(), open = vi.fn(), viewed = vi.fn(), mutate = vi.fn();
+  const captureWorktreeOperation = vi.fn(() => {
+    if (!current) throw new Error('page_operation_stale');
+    return { current: () => current };
+  });
   const rows = ['a', 'b', 'c'].map((id, i) => ({ id, title: id, directory: '/repo', updated: 3 - i }));
-  const controller = { current: () => current, captureWorktreeOperation: () => ({ current: () => current }), pending: () => [], pins: () => [], running: () => [], attention: () => ({ blockingByDirectory: {}, unseenBySession: {} }), error: () => '', reorder, markViewed: viewed };
+  const controller = { current: () => current, captureWorktreeOperation, pending: () => [], pins: () => [], running: () => [], attention: () => ({ blockingByDirectory: {}, unseenBySession: {} }), error: () => '', reorder, markViewed: viewed, mutate };
   const groupProps = { controller, scope, scroll, rows: () => rows, onOpen: open };
   module.ProjectsSessionGroup(groupProps);
   const body = nodes.find(node => node.props.testID === `project-session-touch-${scope}-a`)!;
   const button = nodes.find(node => node.props.testID === 'project-session-a')!;
-  const menu = nodes.find(node => node.props.testID === 'project-session-menu-a')!;
-  return { nodes, body, button, menu, reorder, open, viewed, refs, scroll, scrollTo, effects, leaves, changeScope: () => { groupProps.scope = '/different'; effects.forEach(work => work()); }, retire: () => { generation++; effects.forEach(work => work()); }, hide: () => { current = false; effects.forEach(work => work()); }, dispose: () => cleanups.forEach(stop => stop()) };
+  const menu = nodes.find(node => node.type === (options.anchoredMenu ? 'NativeActionMenuButton' : 'Button') && node.props.testID === 'project-session-menu-a')!;
+  return { nodes, body, button, menu, reorder, open, viewed, mutate, captureWorktreeOperation, refs, scroll, scrollTo, effects, leaves, changeScope: () => { groupProps.scope = '/different'; effects.forEach(work => work()); }, retire: () => { generation++; effects.forEach(work => work()); }, hide: () => { current = false; effects.forEach(work => work()); }, show: () => { current = true; effects.forEach(work => work()); }, dispose: () => cleanups.forEach(stop => stop()) };
 }
 const invoke = (node: Node, name: string, arg?: unknown) => (node.props[name] as (value?: unknown) => unknown)(arg);
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
@@ -129,6 +137,20 @@ describe('production group → SessionRow → touch owner → captured scope', (
     invoke(swipe, 'onPanResponderRelease', null);
     expect(f.leaves.some(leaf => leaf() === -112)).toBe(true);
     expect(invoke(swipe, 'onPanResponderTerminationRequest')).toBe(true);
+    f.dispose();
+  });
+  it('builds anchored menu items without capturing an operation when ProjectsHome is inactive', () => {
+    const f = mount('/repo', { anchoredMenu: true, initialCurrent: false });
+    expect(f.menu.type).toBe('NativeActionMenuButton');
+    expect(f.menu.props.items).toEqual([{ id: 'pin', label: 'pin', icon: 'pushpin' }]);
+    expect(f.captureWorktreeOperation).not.toHaveBeenCalled();
+    expect(() => invoke(f.menu, 'onSelect', 'pin')).not.toThrow();
+    expect(f.captureWorktreeOperation).not.toHaveBeenCalled();
+    expect(f.mutate).not.toHaveBeenCalled();
+    f.show();
+    invoke(f.menu, 'onSelect', 'pin');
+    expect(f.captureWorktreeOperation).toHaveBeenCalledOnce();
+    expect(f.mutate).toHaveBeenCalledOnce();
     f.dispose();
   });
 });

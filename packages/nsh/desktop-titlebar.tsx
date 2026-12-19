@@ -393,7 +393,10 @@ export function desktopLeftControlsClearance(): number {
   return titleBarLeftInset() + (isWindows() ? 104 : 80);
 }
 
-export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void }) {
+export function DesktopTitlebarLeftControls(props: {
+  onOpenAppMenu?: () => void;
+  sidebarWidth?: () => number;
+}) {
   const { desktopOpenCommandPalette, desktopState, desktopToggleSidebar } = useDesktopWindowActions();
   const p = () => desktopPalette();
   const iconBtnStyle = () => ({
@@ -407,6 +410,7 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
   const controlsWidth = () => (isWindows() ? 108 : 74);
   const dockedRight = () => desktopState.sidebarOpen();
   const collapsedLeft = () => Math.max(8, titleBarLeftInset() + (isMac() ? 2 : -4));
+  const effectiveSidebarWidth = () => props.sidebarWidth?.() ?? desktopState.sidebarWidth();
   return (
     <View
       testID="desktop-titlebar-left-controls"
@@ -414,7 +418,7 @@ export function DesktopTitlebarLeftControls(props: { onOpenAppMenu?: () => void 
       style={{
         position: 'absolute',
         left: dockedRight()
-          ? Math.max(collapsedLeft(), desktopState.sidebarWidth() - controlsWidth() - (isMac() ? 4 : 0))
+          ? Math.max(collapsedLeft(), effectiveSidebarWidth() - controlsWidth() - (isMac() ? 4 : 0))
           : collapsedLeft(),
         top: isMac() ? 7 : 0,
         zIndex: 30,

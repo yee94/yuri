@@ -12,6 +12,7 @@ type SearchPage =
   | 'summary-ai'
   | 'behavior'
   | 'agents'
+  | 'assistants'
   | 'opencode'
   | 'about'
   | 'mcp'
@@ -102,6 +103,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['summary-ai', 'summary-ai.title-prompt', 'settings.yuri.defaults.summary.sessionTitlePrompt', 'session title prompt 标题 提示词'],
     ['behavior', 'behavior.system-prompt', 'settings.behavior.page.section.systemPrompt', 'AGENTS.md global instructions system prompt 全局 提示词 行为'],
     ['behavior', 'behavior.responseStylePreset', 'settings.behavior.page.section.responseStyle', 'response style tone concise 回复 风格 行为'],
+    ['assistants', 'assistants.manage', 'settings.page.assistants.title', 'assistants bots 助理 助手 机器人'],
 
     // OpenCode engine-specific
     ['opencode', 'opencode.global-config', 'settings.globalConfig.title', 'opencode.json opencode.jsonc global config json 全局配置 配置文件', 'settings.globalConfig.description'],

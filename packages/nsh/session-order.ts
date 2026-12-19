@@ -72,11 +72,12 @@ export function parseSessionOrderSnapshot(payload: unknown): SessionOrderSnapsho
 
 /**
  * Ranks pinned sessions by saved `__pinned__` manual order, falling back to
- * creation time (then activity) descending — matching Electron `derivePinnedSessions`.
+ * activity time (then creation time) descending.
  */
 export function orderPinnedSessions<T extends OrderableSession>(
   sessions: readonly T[],
   snapshot: SessionOrderSnapshot | null | undefined,
+  getActivity: (item: T) => number = sessionActivityAt,
 ): T[] {
   const manualOrder = snapshot?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE];
   const rank = manualOrder && manualOrder.length > 0 ? new Map(manualOrder.map((id, i) => [id, i])) : null;
@@ -86,9 +87,9 @@ export function orderPinnedSessions<T extends OrderableSession>(
       const diff = (rank.get(a.id) ?? fallbackRank) - (rank.get(b.id) ?? fallbackRank);
       if (diff !== 0) return diff;
     }
-    const createdDiff = (b.created ?? 0) - (a.created ?? 0);
-    if (createdDiff !== 0) return createdDiff;
-    return sessionActivityAt(b) - sessionActivityAt(a);
+    const activityDiff = getActivity(b) - getActivity(a);
+    if (activityDiff !== 0) return activityDiff;
+    return (b.created ?? 0) - (a.created ?? 0);
   });
 }
 
@@ -101,8 +102,25 @@ export function orderScopedSessions<T extends OrderableSession>(
   scopeKey: string,
   snapshot: SessionOrderSnapshot | null | undefined,
   getActivity: (item: T) => number = sessionActivityAt,
-  options?: { preserveNaturalOrder?: boolean },
+  options?: { preserveNaturalOrder?: boolean; pinnedIds?: ReadonlySet<string> },
 ): T[] {
+  const pinnedIds = options?.pinnedIds;
+  if (pinnedIds && pinnedIds.size > 0 && sessions.length > 1) {
+    const pinned: T[] = [];
+    const unpinned: T[] = [];
+    for (let i = 0; i < sessions.length; i++) {
+      const item = sessions[i]!;
+      if (pinnedIds.has(item.id)) pinned.push(item);
+      else unpinned.push(item);
+    }
+    if (pinned.length > 0 && unpinned.length > 0) {
+      const partitionOptions = options?.preserveNaturalOrder ? { preserveNaturalOrder: true } : undefined;
+      const orderedPinned =
+        pinned.length > 1 ? orderScopedSessions(pinned, scopeKey, snapshot, getActivity, partitionOptions) : pinned;
+      const orderedUnpinned = orderScopedSessions(unpinned, scopeKey, snapshot, getActivity, partitionOptions);
+      return [...orderedPinned, ...orderedUnpinned];
+    }
+  }
   let natural: T[];
   if (options?.preserveNaturalOrder || sessions.length <= 1) {
     natural = [...sessions];
@@ -273,26 +291,78 @@ export function buildSessionReorderMutation(input: {
   nextVisible.splice(to, 0, activeId);
 
   const previousOrder = snapshot?.sessionOrderByScope[scopeKey] ?? [];
-  const savedIds = new Set(previousOrder.length ? previousOrder : allScopeIds);
+  const previousActivity = snapshot?.sessionOrderActivityByScope[scopeKey] ?? {};
   const visibleSet = new Set(visible);
-  const order: string[] = [];
-  let slot = 0;
-  // Fill only visible slots. Newly loaded rows occupy their current visual positions
-  // alongside the ranked rows, even if another host has not finished loading.
-  for (const id of savedIds) {
-    if (!visibleSet.has(id)) {
+  const loadedBase: string[] = [];
+  const loadedSet = new Set<string>();
+  for (const id of allScopeIds) {
+    if (!loadedSet.has(id)) {
+      loadedSet.add(id);
+      loadedBase.push(id);
+    }
+  }
+  for (const id of visible) {
+    if (!loadedSet.has(id)) {
+      loadedSet.add(id);
+      loadedBase.push(id);
+    }
+  }
+  // Rebuild loaded scope order by replacing only the visible slots with `nextVisible`,
+  // keeping collapsed/off-screen loaded sessions in their exact current effective positions.
+  const nextLoaded: string[] = [];
+  let visibleSlot = 0;
+  for (const id of loadedBase) {
+    if (visibleSet.has(id)) {
+      nextLoaded.push(nextVisible[visibleSlot++]!);
+    } else {
+      nextLoaded.push(id);
+    }
+  }
+  while (visibleSlot < nextVisible.length) {
+    nextLoaded.push(nextVisible[visibleSlot++]!);
+  }
+
+  // Newly active/bumped loaded items belong ahead of stale unloaded entries in `previousOrder`,
+  // while still preserving unloaded slots (e.g. another host not loaded yet) among stable items.
+  let promotedPrefixEnd = 0;
+  if (scopeKey !== PINNED_SESSION_ORDER_SCOPE && previousOrder.length > 0) {
+    const previousSet = new Set(previousOrder);
+    let maxPreviousBaseline = 0;
+    for (const ts of Object.values(previousActivity)) {
+      if (ts > maxPreviousBaseline) maxPreviousBaseline = ts;
+    }
+    for (let i = 0; i < nextLoaded.length; i++) {
+      const id = nextLoaded[i]!;
+      const prevBase = previousActivity[id];
+      const curAct = activityById[id] ?? 0;
+      const promoted =
+        prevBase !== undefined
+          ? curAct > prevBase
+          : !previousSet.has(id) && (maxPreviousBaseline === 0 || curAct > maxPreviousBaseline);
+      if (promoted) promotedPrefixEnd = i + 1;
+    }
+  }
+
+  const promotedLoaded = nextLoaded.slice(0, promotedPrefixEnd);
+  const restLoaded = nextLoaded.slice(promotedPrefixEnd);
+  const restLoadedSet = new Set(restLoaded);
+
+  const order: string[] = [...promotedLoaded];
+  const seenPrev = new Set<string>();
+  let restSlot = 0;
+  for (const id of previousOrder) {
+    if (seenPrev.has(id)) continue;
+    seenPrev.add(id);
+    if (!loadedSet.has(id)) {
       order.push(id);
       continue;
     }
-    while (slot < visible.length && !savedIds.has(visible[slot]!)) order.push(nextVisible[slot++]!);
-    order.push(nextVisible[slot++]!);
-  }
-  while (slot < nextVisible.length) order.push(nextVisible[slot++]!);
-  for (const id of allScopeIds) {
-    if (!savedIds.has(id) && !visibleSet.has(id)) {
-      savedIds.add(id);
-      order.push(id);
+    if (restLoadedSet.has(id) && restSlot < restLoaded.length) {
+      order.push(restLoaded[restSlot++]!);
     }
+  }
+  while (restSlot < restLoaded.length) {
+    order.push(restLoaded[restSlot++]!);
   }
   const activity = scopeKey === PINNED_SESSION_ORDER_SCOPE ? {} : {
     ...snapshot?.sessionOrderActivityByScope[scopeKey], ...activityById,

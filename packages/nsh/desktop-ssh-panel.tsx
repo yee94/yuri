@@ -33,6 +33,7 @@ import {
   discoverSshConfig,
   draftFromDiscoveryEntry,
   extractSshErrorCode,
+  formatSshCommandFromDraft,
   formatSshErrorMessage,
   formatSshTargetSummary,
   formatSshUpdateSummary,
@@ -43,6 +44,8 @@ import {
   isSshPhaseBusy,
   isSshPhaseConnected,
   listSshHosts,
+  looksLikeSshCommand,
+  parseSshCommand,
   removeSshHost,
   retrySshHostUpdate,
   saveSshHost,
@@ -50,6 +53,8 @@ import {
   subscribeSshStatus,
   upgradeSshHost,
   validateSshHostInput,
+  type ParsedSshCommand,
+  type SshCommandParseErrorCode,
   type SshConfigDiscoveryEntry,
   type SshConnectionPhase,
   type SshHostConfig,
@@ -65,6 +70,7 @@ export type DesktopSshPanelProps = {
 
 type FormDraftState = {
   id: string;
+  sshCommand: string;
   label: string;
   host: string;
   user: string;
@@ -79,6 +85,7 @@ type FormDraftState = {
 function emptyFormDraft(): FormDraftState {
   return {
     id: '',
+    sshCommand: '',
     label: '',
     host: '',
     user: '',
@@ -94,6 +101,7 @@ function emptyFormDraft(): FormDraftState {
 function formDraftFromHost(host: SshHostConfig): FormDraftState {
   return {
     id: host.id,
+    sshCommand: formatSshCommandFromDraft(host),
     label: host.label,
     host: host.host,
     user: host.user ?? '',
@@ -114,9 +122,21 @@ function isZh(): boolean {
   }
 }
 
-function validationMessage(code: SshValidationErrorCode): string {
+function validationMessage(code: SshValidationErrorCode | SshCommandParseErrorCode): string {
   const zh = isZh();
   switch (code) {
+    case 'command_required':
+      return t('settings.remoteInstances.page.toast.sshCommandRequired');
+    case 'command_invalid':
+      return zh ? '请输入单行 SSH 命令，不能包含换行或控制字符。' : 'Enter a single-line SSH command without newlines or control characters.';
+    case 'command_unterminated_quote':
+      return zh ? 'SSH 命令中存在未闭合的引号。' : 'SSH command contains an unterminated quote.';
+    case 'command_missing_option_value':
+      return zh ? 'SSH 命令中有参数缺少对应的值（例如 -p 36000）。' : 'An SSH option is missing its value (for example, -p 36000).';
+    case 'command_unsupported_option':
+      return zh ? '当前不支持该 SSH 选项，请仅保留主机、端口（-p）、密钥（-i）或跳板机（-J）参数。' : 'Unsupported SSH option. Keep only host, port (-p), identity file (-i), or ProxyJump (-J).';
+    case 'command_extra_arguments':
+      return zh ? '不支持附带远端执行命令，请仅输入 SSH 连接目标和参数。' : 'Remote command arguments are not supported; enter only the SSH destination and options.';
     case 'host_required':
       return zh ? '请输入主机地址或 SSH 配置别名。' : 'Host or SSH config alias is required.';
     case 'host_option_injection':
@@ -142,6 +162,18 @@ function validationMessage(code: SshValidationErrorCode): string {
     default:
       return t('desktopHostSwitcher.error.failedToSave');
   }
+}
+
+function formatParsedCommandPreview(parsed: ParsedSshCommand): string {
+  const hostValue = parsed.host.trim();
+  const formattedHost =
+    hostValue.includes(':') && !hostValue.startsWith('[') ? `[${hostValue}]` : hostValue;
+  const userPrefix = parsed.user ? `${parsed.user}@` : '';
+  const portSuffix = parsed.port && parsed.port !== DEFAULT_SSH_PORT ? `:${parsed.port}` : '';
+  const parts = [`${userPrefix}${formattedHost}${portSuffix}`];
+  if (parsed.identityFile) parts.push(`-i ${parsed.identityFile}`);
+  if (parsed.proxyJump) parts.push(`-J ${parsed.proxyJump}`);
+  return parts.join(' · ');
 }
 
 function phaseDotColor(phase: SshConnectionPhase): string {
@@ -203,6 +235,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     formOpen: false,
     formSaving: false,
     formError: '',
+    advancedOpen: false,
     draft: emptyFormDraft(),
 
     // ~/.ssh/config discovery state
@@ -296,10 +329,15 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
 
   function openCreateForm(initial?: Partial<FormDraftState>) {
     clearOneTimePassword();
+    const merged: FormDraftState = { ...emptyFormDraft(), ...initial };
+    if (!merged.sshCommand && merged.host) {
+      merged.sshCommand = formatSshCommandFromDraft(merged);
+    }
     setState({
       formOpen: true,
       formError: '',
-      draft: { ...emptyFormDraft(), ...initial },
+      advancedOpen: false,
+      draft: merged,
     });
   }
 
@@ -308,13 +346,14 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
     setState({
       formOpen: true,
       formError: '',
+      advancedOpen: false,
       draft: formDraftFromHost(host),
     });
   }
 
   function applyDiscoveryEntry(entry: SshConfigDiscoveryEntry) {
     const prefilled = draftFromDiscoveryEntry(entry);
-    openCreateForm({
+    const nextDraft: Partial<FormDraftState> = {
       id: '',
       label: prefilled.label ?? entry.alias,
       host: prefilled.host,
@@ -325,6 +364,10 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
       proxyJump: prefilled.proxyJump ?? '',
       sshConfigAlias: prefilled.sshConfigAlias ?? entry.alias,
       autoUpgrade: true,
+    };
+    openCreateForm({
+      ...nextDraft,
+      sshCommand: formatSshCommandFromDraft(prefilled),
     });
     setState('discoverOpen', false);
   }
@@ -332,19 +375,46 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
   async function handleSaveForm() {
     if (state.formSaving()) return;
     const d = state.draft();
+    let host = d.host;
+    let user = d.user;
+    let port: string | number = d.port;
+    let identityFile = d.identityFile;
+    let proxyJump = d.proxyJump;
+    let sshConfigAlias = d.sshConfigAlias || undefined;
+
+    if (d.sshCommand.trim().length > 0) {
+      const parsed = parseSshCommand(d.sshCommand);
+      if (!parsed.ok) {
+        setState('formError', validationMessage(parsed.code));
+        return;
+      }
+      host = parsed.value.host;
+      user = parsed.value.user ?? '';
+      port = parsed.value.port ?? DEFAULT_SSH_PORT;
+      identityFile = parsed.value.identityFile ?? '';
+      proxyJump = parsed.value.proxyJump ?? '';
+      sshConfigAlias = d.sshConfigAlias && d.sshConfigAlias === parsed.value.host ? d.sshConfigAlias : undefined;
+    } else if (!host.trim()) {
+      setState('formError', validationMessage('command_required'));
+      return;
+    }
+
     const validation = validateSshHostInput({
       id: d.id || undefined,
       label: d.label,
-      host: d.host,
-      user: d.user,
-      port: d.port,
+      host,
+      user,
+      port,
       remotePort: d.remotePort,
-      identityFile: d.identityFile,
-      proxyJump: d.proxyJump,
-      sshConfigAlias: d.sshConfigAlias || undefined,
+      identityFile,
+      proxyJump,
+      sshConfigAlias,
       autoUpgrade: d.autoUpgrade,
     });
     if (!validation.ok) {
+      if (validation.field === 'remotePort') {
+        setState('advancedOpen', true);
+      }
       setState('formError', validationMessage(validation.code));
       return;
     }
@@ -358,6 +428,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
         formOpen: false,
         formSaving: false,
         formError: '',
+        advancedOpen: false,
         draft: emptyFormDraft(),
       });
       setNotice(t('settings.remoteInstances.page.toast.instanceSaved'), 'success');
@@ -463,7 +534,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
         clearOneTimePassword();
       }
       if (state.formOpen() && state.draft().id === host.id) {
-        setState({ formOpen: false, draft: emptyFormDraft() });
+        setState({ formOpen: false, advancedOpen: false, draft: emptyFormDraft() });
       }
       void loadConnections().catch(() => {});
     } catch {
@@ -558,6 +629,108 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
       formError: '',
       draft: { ...state.draft(), [key]: value },
     });
+  };
+
+  const handleCommandChange = (value: string) => {
+    const prev = state.draft();
+    if (!value.trim()) {
+      setState({
+        formError: '',
+        draft: {
+          ...prev,
+          sshCommand: value,
+          host: '',
+          user: '',
+          port: String(DEFAULT_SSH_PORT),
+          identityFile: '',
+          proxyJump: '',
+          sshConfigAlias: '',
+        },
+      });
+      return;
+    }
+    const parsed = parseSshCommand(value);
+    if (parsed.ok) {
+      setState({
+        formError: '',
+        draft: {
+          ...prev,
+          sshCommand: value,
+          host: parsed.value.host,
+          user: parsed.value.user ?? '',
+          port: String(parsed.value.port ?? DEFAULT_SSH_PORT),
+          identityFile: parsed.value.identityFile ?? '',
+          proxyJump: parsed.value.proxyJump ?? '',
+          sshConfigAlias: prev.sshConfigAlias === parsed.value.host ? prev.sshConfigAlias : '',
+        },
+      });
+    } else {
+      setState({
+        formError: '',
+        draft: {
+          ...prev,
+          sshCommand: value,
+        },
+      });
+    }
+  };
+
+  const updateStructuredField = (
+    key: 'host' | 'user' | 'port' | 'identityFile' | 'proxyJump',
+    value: string,
+  ) => {
+    const prev = state.draft();
+    if (key === 'host' && looksLikeSshCommand(value)) {
+      const parsed = parseSshCommand(value);
+      if (parsed.ok) {
+        const nextDraft: FormDraftState = {
+          ...prev,
+          host: parsed.value.host,
+          user: parsed.value.user ?? prev.user,
+          port: parsed.value.port !== undefined ? String(parsed.value.port) : prev.port,
+          identityFile: parsed.value.identityFile ?? prev.identityFile,
+          proxyJump: parsed.value.proxyJump ?? prev.proxyJump,
+          sshConfigAlias: prev.sshConfigAlias === parsed.value.host ? prev.sshConfigAlias : '',
+          sshCommand: '',
+        };
+        nextDraft.sshCommand = formatSshCommandFromDraft(nextDraft);
+        setState({ formError: '', draft: nextDraft });
+        return;
+      }
+    }
+    const nextDraft: FormDraftState = {
+      ...prev,
+      [key]: value,
+      sshConfigAlias:
+        key === 'host' && prev.sshConfigAlias !== value.trim() ? '' : prev.sshConfigAlias,
+    };
+    nextDraft.sshCommand = formatSshCommandFromDraft(nextDraft);
+    setState({ formError: '', draft: nextDraft });
+  };
+
+  const parsedCommandPreview = (): ParsedSshCommand | null => {
+    const raw = state.draft().sshCommand;
+    if (!raw.trim()) return null;
+    const parsed = parseSshCommand(raw);
+    return parsed.ok ? parsed.value : null;
+  };
+
+  const parsedCommandPreviewText = (): string => {
+    const preview = parsedCommandPreview();
+    return preview ? formatParsedCommandPreview(preview) : '';
+  };
+
+  const collapsedAdvancedSummary = (): string => {
+    const d = state.draft();
+    const parts: string[] = [];
+    const remotePortTrimmed = d.remotePort.trim();
+    if (remotePortTrimmed && remotePortTrimmed !== String(DEFAULT_SSH_REMOTE_PORT)) {
+      parts.push(`:${remotePortTrimmed}`);
+    }
+    if (!d.autoUpgrade) {
+      parts.push(isZh() ? '已关闭自动升级' : 'Auto-upgrade off');
+    }
+    return parts.join(' · ');
   };
 
   const inputBoxStyle = () => ({
@@ -818,187 +991,286 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               style={desktopIconButtonStyle('ghost', 'sm')}
               hoverStyle={desktopIconButtonHoverStyle('ghost')}
               activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={() => setState({ formOpen: false, formError: '' })}
+              onPress={() => setState({ formOpen: false, formError: '', advancedOpen: false })}
             >
               <Icon name="close" size={13} color={p().mutedForeground} />
             </Button>
           </View>
 
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                {t('desktopHostSwitcher.field.labelOptionalPlaceholder')}
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-label"
-                  value={state.draft().label}
-                  onChange={e => updateDraftField('label', e.value)}
-                  placeholder="prod-server"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, color: p().foreground }}
-                />
-              </View>
+          <View style={{ gap: 4 }}>
+            <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+              {t('settings.remoteInstances.page.field.sshCommand')} *
+            </Text>
+            <View style={inputBoxStyle()}>
+              <Input
+                testID="desktop-ssh-input-command"
+                value={state.draft().sshCommand}
+                onChange={e => handleCommandChange(e.value)}
+                onSubmit={() => { void handleSaveForm(); }}
+                placeholder="ssh user@host -p 2222"
+                accessibilityLabel={t('settings.remoteInstances.page.field.sshCommand')}
+                autoFocus
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+              />
             </View>
-
-            <View style={{ flex: 1.4, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                Host *
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-host"
-                  value={state.draft().host}
-                  onChange={e => updateDraftField('host', e.value)}
-                  placeholder="10.0.0.12 or ~/.ssh/config alias"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1.2, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                User
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-user"
-                  value={state.draft().user}
-                  onChange={e => updateDraftField('user', e.value)}
-                  placeholder="ubuntu"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-
-            <View style={{ flex: 0.7, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                Port
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-port"
-                  value={state.draft().port}
-                  onChange={e => updateDraftField('port', e.value)}
-                  placeholder={String(DEFAULT_SSH_PORT)}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-
-            <View style={{ flex: 0.9, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                {t('settings.remoteInstances.page.field.preferredRemotePort')}
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-remote-port"
-                  value={state.draft().remotePort}
-                  onChange={e => updateDraftField('remotePort', e.value)}
-                  placeholder={String(DEFAULT_SSH_REMOTE_PORT)}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-          </View>
-
-          <View style={{ flexDirection: 'row', gap: 10 }}>
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                IdentityFile
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-identity-file"
-                  value={state.draft().identityFile}
-                  onChange={e => updateDraftField('identityFile', e.value)}
-                  placeholder="~/.ssh/id_ed25519"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
-                ProxyJump
-              </Text>
-              <View style={inputBoxStyle()}>
-                <Input
-                  testID="desktop-ssh-input-proxy-jump"
-                  value={state.draft().proxyJump}
-                  onChange={e => updateDraftField('proxyJump', e.value)}
-                  placeholder="bastion.internal"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
-                />
-              </View>
-            </View>
-          </View>
-
-          {/* Auto-upgrade toggle (default enabled) */}
-          <View
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              paddingTop: 4,
-              borderTopWidth: 0.5,
-              borderTopColor: desktopGlassDividerColor(),
-            }}
-          >
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
-                {isZh() ? '连接时自动检查并升级远端版本' : 'Auto-check and upgrade remote Yuri on connect'}
-              </Text>
-              <Text style={{ fontSize: 11, color: p().mutedForeground }}>
-                {isZh()
-                  ? '后台检查远端 Yuri 版本并平滑升级，不中断当前隧道连接。'
-                  : 'Checks and upgrades the remote Yuri service in the background without blocking this tunnel.'}
-              </Text>
-            </View>
-            <Button
-              testID="desktop-ssh-toggle-auto-upgrade"
-              role="switch"
-              accessibilityLabel={
-                isZh() ? '连接时自动检查并升级远端版本' : 'Auto-check and upgrade remote Yuri on connect'
-              }
-              accessibilityState={{ checked: state.draft().autoUpgrade }}
-              style={{
-                width: 36,
-                height: 20,
-                borderRadius: 999,
-                paddingHorizontal: 2,
-                justifyContent: 'center',
-                alignItems: state.draft().autoUpgrade ? 'flex-end' : 'flex-start',
-                backgroundColor: state.draft().autoUpgrade ? p().primary : desktopGlassActiveFill(),
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              onPress={() => updateDraftField('autoUpgrade', !state.draft().autoUpgrade)}
+            <If
+              when={parsedCommandPreviewText().length > 0}
+              else={() => (
+                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                  {isZh()
+                    ? '直接粘贴终端 SSH 命令或 ~/.ssh/config 别名，支持 -p、-i、-J 参数。'
+                    : 'Paste a terminal SSH command or ~/.ssh/config alias; supports -p, -i, and -J.'}
+                </Text>
+              )}
             >
               <View
-                style={{
-                  width: 16,
-                  height: 16,
-                  borderRadius: 999,
-                  backgroundColor: p().elevated,
-                }}
+                testID="desktop-ssh-command-preview"
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingTop: 1 }}
+              >
+                <Icon name="check" size={11.5} color={p().success} />
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: p().mutedForeground,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                  }}
+                >
+                  {parsedCommandPreviewText()}
+                </Text>
+              </View>
+            </If>
+          </View>
+
+          <View style={{ gap: 4 }}>
+            <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+              {t('desktopHostSwitcher.field.labelOptionalPlaceholder')}
+            </Text>
+            <View style={inputBoxStyle()}>
+              <Input
+                testID="desktop-ssh-input-label"
+                value={state.draft().label}
+                onChange={e => updateDraftField('label', e.value)}
+                onSubmit={() => { void handleSaveForm(); }}
+                placeholder={parsedCommandPreview()?.host || state.draft().host.trim() || 'prod-server'}
+                accessibilityLabel={t('desktopHostSwitcher.field.labelOptionalPlaceholder')}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{ fontSize: 12.5, color: p().foreground }}
               />
+            </View>
+          </View>
+
+          {/* Collapsible Advanced Settings */}
+          <View
+            style={{
+              paddingTop: 6,
+              borderTopWidth: 0.5,
+              borderTopColor: desktopGlassDividerColor(),
+              gap: 10,
+            }}
+          >
+            <Button
+              testID="desktop-ssh-advanced-toggle"
+              accessibilityState={{ expanded: state.advancedOpen() }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                paddingVertical: 3,
+                paddingHorizontal: 4,
+                marginHorizontal: -4,
+                borderRadius: 6,
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => setState('advancedOpen', !state.advancedOpen())}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '500', color: p().mutedForeground }}>
+                {t('settings.remoteInstances.pairing.advanced')}
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <If when={!state.advancedOpen() && collapsedAdvancedSummary().length > 0}>
+                  <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                    {collapsedAdvancedSummary()}
+                  </Text>
+                </If>
+                <Icon
+                  name={state.advancedOpen() ? 'arrow-up-s' : 'arrow-down-s'}
+                  size={14}
+                  color={p().mutedForeground}
+                />
+              </View>
             </Button>
+
+            <If when={state.advancedOpen()}>
+              <View testID="desktop-ssh-advanced-section" style={{ gap: 10 }}>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1.4, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      Host *
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-host"
+                        value={state.draft().host}
+                        onChange={e => updateStructuredField('host', e.value)}
+                        placeholder="10.0.0.12 or ~/.ssh/config alias"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      User
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-user"
+                        value={state.draft().user}
+                        onChange={e => updateStructuredField('user', e.value)}
+                        placeholder="ubuntu"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 0.9, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      Port
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-port"
+                        value={state.draft().port}
+                        onChange={e => updateStructuredField('port', e.value)}
+                        placeholder={String(DEFAULT_SSH_PORT)}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flex: 1.1, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      {t('settings.remoteInstances.page.field.preferredRemotePort')}
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-remote-port"
+                        value={state.draft().remotePort}
+                        onChange={e => updateDraftField('remotePort', e.value)}
+                        placeholder={String(DEFAULT_SSH_REMOTE_PORT)}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      IdentityFile
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-identity-file"
+                        value={state.draft().identityFile}
+                        onChange={e => updateStructuredField('identityFile', e.value)}
+                        placeholder="~/.ssh/id_ed25519"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '500', color: p().mutedForeground }}>
+                      ProxyJump
+                    </Text>
+                    <View style={inputBoxStyle()}>
+                      <Input
+                        testID="desktop-ssh-input-proxy-jump"
+                        value={state.draft().proxyJump}
+                        onChange={e => updateStructuredField('proxyJump', e.value)}
+                        placeholder="bastion.internal"
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        style={{ fontSize: 12.5, fontFamily: 'monospace', color: p().foreground }}
+                      />
+                    </View>
+                  </View>
+                </View>
+
+                {/* Auto-upgrade toggle (default enabled) */}
+                <View
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    paddingTop: 4,
+                    borderTopWidth: 0.5,
+                    borderTopColor: desktopGlassDividerColor(),
+                  }}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                      {isZh() ? '连接时自动检查并升级远端版本' : 'Auto-check and upgrade remote Yuri on connect'}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                      {isZh()
+                        ? '后台检查远端 Yuri 版本并平滑升级，不中断当前隧道连接。'
+                        : 'Checks and upgrades the remote Yuri service in the background without blocking this tunnel.'}
+                    </Text>
+                  </View>
+                  <Button
+                    testID="desktop-ssh-toggle-auto-upgrade"
+                    role="switch"
+                    accessibilityLabel={
+                      isZh() ? '连接时自动检查并升级远端版本' : 'Auto-check and upgrade remote Yuri on connect'
+                    }
+                    accessibilityState={{ checked: state.draft().autoUpgrade }}
+                    style={{
+                      width: 36,
+                      height: 20,
+                      borderRadius: 999,
+                      paddingHorizontal: 2,
+                      justifyContent: 'center',
+                      alignItems: state.draft().autoUpgrade ? 'flex-end' : 'flex-start',
+                      backgroundColor: state.draft().autoUpgrade ? p().primary : desktopGlassActiveFill(),
+                      ...DESKTOP_BTN_TRANSITION,
+                    }}
+                    onPress={() => updateDraftField('autoUpgrade', !state.draft().autoUpgrade)}
+                  >
+                    <View
+                      style={{
+                        width: 16,
+                        height: 16,
+                        borderRadius: 999,
+                        backgroundColor: p().elevated,
+                      }}
+                    />
+                  </Button>
+                </View>
+              </View>
+            </If>
           </View>
 
           <If when={state.formError().length > 0}>
@@ -1017,7 +1289,7 @@ export function DesktopSshPanel(props: DesktopSshPanelProps) {
               }}
               hoverStyle={state.formSaving() ? undefined : desktopButtonHoverStyle('secondary')}
               activeStyle={state.formSaving() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={() => setState({ formOpen: false, formError: '' })}
+              onPress={() => setState({ formOpen: false, formError: '', advancedOpen: false })}
             >
               <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
                 {t('desktopHostSwitcher.actions.cancel')}

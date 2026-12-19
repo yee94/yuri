@@ -69,12 +69,16 @@ export function stageWindowAppearance(env, args) {
             props.window_dark = self.window_dark;
         }
         props.overlay_anchor = self`],
+  ]);
+  edit('nsh-core/src/core/tree.rs', [
+    ...['new_key', 'child'].map(k => [`        self.update_direction(${k});\n        if self.nodes[parent`, `        self.inherit_window_scheme(${k}, parent);\n        self.update_direction(${k});\n        if self.nodes[parent`]),
+  ]);
+  edit('nsh-core/src/core/props.rs', [
     ['                self.set_classes(key, Some(names), None);', `                match names.as_ref() {
                     "group/yuri-window-dark" => self.set_window_scheme(key, true),
                     "group/yuri-window-light" => self.set_window_scheme(key, false),
                     _ => self.set_classes(key, Some(names), None),
                 }`],
-    ...['new_key', 'child'].map(k => [`        self.update_direction(${k});\n        if self.nodes[parent`, `        self.inherit_window_scheme(${k}, parent);\n        self.update_direction(${k});\n        if self.nodes[parent`]),
   ]);
   edit('nsh-core/src/core/measure.rs', [[`    /// \`bounds\` in view \`id\` moved by where the view is in its root view.
     fn page_bounds(&self, id: NodeId, bounds: Bounds<Points>) -> Bounds<Points> {
@@ -331,6 +335,19 @@ export function stageWindowAppearance(env, args) {
             self.materialize_cell();
         }
         self.compact_leaves();`]]);
+    // Do not auto-reveal focused descendants inside non-scrollable Scroll views (such as the
+    // desktop zoom viewport root), otherwise focus in an overflowing pane scrolls the whole
+    // window off-origin with no manual way for the user to scroll back.
+    edit('nsh-platform-macos/src/scroll.rs', [[`        let (base, p, lims, dims) = {
+            let state = view.state();
+            let Some(s) = &state.scroll else { continue };
+            let base = match s.live.phase {`, `        let (base, p, lims, dims) = {
+            let state = view.state();
+            let Some(s) = &state.scroll else { continue };
+            if !s.behavior.enabled {
+                continue;
+            }
+            let base = match s.live.phase {`]]);
   }
   if (dependency) writeFileSync(stamp, revision);
   return config;

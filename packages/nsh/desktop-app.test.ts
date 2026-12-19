@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,20 +17,19 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
   if (options?.pasteImage) writeFileSync(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
   const hostPlatform = options?.platform ?? 'macos';
   const draftDir = options?.draftDir ?? null;
+  const draftFile = draftDir && path.join(draftDir, 'drafts.json');
+  const draftEntries = draftFile && existsSync(draftFile) ? JSON.parse(readFileSync(draftFile, 'utf8')) : [];
   const createSessionDelayMs = options?.createSessionDelayMs ?? 0;
   const promptDelayMs = options?.promptDelayMs ?? 0;
   const macTestDir = options?.platform || options?.clock || options?.quoteControls || options?.windowModeControls ? mkdtempSync(path.join(nshRoot, '.nsh', 'test', 'desktop-smoke-')) : null;
   writeFileSync(
     hostPath,
     `
-    ${draftDir ? `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-    import { createHash } from 'node:crypto';
-    import { join } from 'node:path';
-    const draftDir = ${JSON.stringify(draftDir)};
-    const draftFilePath = key => join(draftDir, createHash('sha256').update(String(key)).digest('hex') + '.json');` : 'const draftDir = null;'}
-    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(draftDir ? { draftStorage: true } : {}) };
+    const drafts = ${draftFile ? `new Map(${JSON.stringify(draftEntries)})` : 'null'};
+    export const params = { desktop: true, platform: ${JSON.stringify(hostPlatform)}, ...(drafts ? { draftStorage: true } : {}) };
     export function createHost(player) {
       let sent = false;
+      let nextPrompt = '';
       const sentSessionUsers = [];
       const goals = new Map();
       function goalResponse(input) {
@@ -153,13 +152,9 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             if (input.action === 'star' && starPrompt === 'cli') return 'browser';
             throw new Error('Unexpected GitHub write');
           }
-          if (draftDir && name === 'draftStorage.read') {
-            const fp = draftFilePath(input?.key ?? '');
-            return existsSync(fp) ? readFileSync(fp, 'utf8') : null;
-          }
-          if (draftDir && name === 'draftStorage.write') {
-            mkdirSync(draftDir, { recursive: true });
-            writeFileSync(draftFilePath(input?.key ?? ''), String(input?.value ?? ''), 'utf8');
+          if (drafts && name === 'draftStorage.read') return drafts.get(input.key) ?? null;
+          if (drafts && name === 'draftStorage.write') {
+            drafts.set(input.key, input.value);
             return true;
           }
           if (name === 'authorization.cache.ready') return { owner: 'desktop-root', tickets: [] };
@@ -192,6 +187,26 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
               statuses: { 'dev-box': { id: 'dev-box', phase: 'connected', connectionId: 'ssh:dev-box', localPort: 43456, updatedAt: 1 } },
             };
           }
+          if (name === 'desktop.ssh.list') {
+            return {
+              hosts: globalThis.__mockSshHosts ?? [],
+              statuses: {},
+            };
+          }
+          if (name === 'desktop.ssh.save') {
+            const existing = Array.isArray(globalThis.__mockSshHosts) ? globalThis.__mockSshHosts : [];
+            const rawHost = input?.host ?? {};
+            const now = Date.now();
+            const saved = {
+              ...rawHost,
+              id: rawHost.id || 'ssh_saved_' + (existing.length + 1),
+              createdAt: now,
+              updatedAt: now,
+            };
+            const next = [...existing.filter(item => item.id !== saved.id), saved];
+            globalThis.__mockSshHosts = next;
+            return { host: saved, hosts: next };
+          }
           if (name === 'runtime.stream' || name === 'runtime.stop') return true;
           if (name === 'appearance.reset') return { revision: ++appearanceRev };
           if (name === 'appearance.apply') {
@@ -223,7 +238,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             if (goal) return goal;
             if (mixedTaskOrder && path === '/summaries') return { status: 200, body: { hostId: remoteTarget.hostId, stale: false, projects: [] } };
             if (mixedTaskOrder && path === '/api/yuri/session-index') return { status: 200, body: {
-              available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow,
+              available: true, revision: 1, pinnedSessionIds: [], directories: [{ directory: '/remote/repo', lastSyncedAt: fixtureNow, hasMore: true,
                 sessions: [...remoteRows, { ...remoteSession, id: 'settled', time: { updated: fixtureNow, settled: fixtureNow } }] }],
             } };
             if (mixedTaskOrder && path.startsWith('/api/session?')) return { status: 200, body: { data: [
@@ -573,9 +588,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
             };
           } else if (p.startsWith('/api/session/ses_desk_1/inbox') || p.includes('/permission') || p.includes('/form')) {
             body = { data: [] };
-          } else if (p === '/api/session/ses_desk_1/generate' && input.method === 'POST' && input.body.prompt.includes('<NONE>')) {
-            body = { data: { text: 'Run the regression tests' } };
+          } else if (p === '/api/yuri/session/ses_desk_1/next-prompt') {
+            body = { text: nextPrompt };
           } else if (p.startsWith('/api/session/ses_desk_1/prompt')) {
+            nextPrompt = '';
             sent = true;
             sentSessionUsers.unshift({ id: input.body.id, type: 'user', text: input.body.text, files: input.body.files });
             const suggest = input.body.text === 'Check the implementation';
@@ -591,6 +607,10 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
                 emit('session.execution.succeeded', input.body.id, 'ses_desk_1');
                 emit('session.execution.succeeded', input.body.id + '-background', 'ses_desk_run');
                 emit('session.idle', input.body.id + '-idle', 'ses_desk_1');
+                if (suggest) {
+                  nextPrompt = 'Run the regression tests';
+                  emit('yuri:session-next-prompt-changed', input.body.id + '-suggestion', 'ses_desk_1');
+                }
               }, suggest ? 650 : 120);
             }
             body = { id: input.body.id, sessionID: 'ses_desk_1', type: 'user', payload: { text: input.body.text } };
@@ -964,7 +984,7 @@ function runDesktopSmoke(steps: string, options?: { platform?: 'macos' | 'window
     const result = macTestDir
       ? (() => {
           const testFile = path.join(macTestDir, 'smoke.test.ts');
-          const entryPath = options?.quoteControls
+          let entryPath = options?.quoteControls
             ? (() => {
                 const wrapperPath = path.join(macTestDir, 'quote-entry.tsx');
                 writeFileSync(
@@ -1012,6 +1032,27 @@ mount(() => {
                   return wrapperPath;
                 })()
             : path.join(nshRoot, 'desktop-test-app.tsx');
+          if (draftFile) {
+            entryPath = path.join(macTestDir, 'draft-entry.tsx');
+            writeFileSync(entryPath, `import { mount, host, signal, Text, View } from 'nsh';
+import { Button } from 'nsh/base';
+import { NativeStartup } from ${JSON.stringify(path.join(nshRoot, 'native-startup'))};
+import { installNativeDraftStorage } from ${JSON.stringify(path.join(nshRoot, 'draft-storage'))};
+const writes = new Map();
+installNativeDraftStorage(async (name, args) => {
+  const result = await host.call(name, args);
+  if (name === 'draftStorage.write' && result === true) writes.set(args.key, args.value);
+  return result;
+});
+const snapshot = signal('');
+mount(() => <View style={{ flex: 1 }}>
+  <NativeStartup forceDesktop />
+  <View style={{ position: 'absolute', top: 0, right: 0, zIndex: 9999 }}>
+    <Button testID="dump-drafts" style={{ width: 8, height: 8 }} onPress={() => snapshot.set('smoke-drafts:' + encodeURIComponent(JSON.stringify([...writes])))} />
+    <Text>{snapshot()}</Text>
+  </View>
+</View>);`);
+          }
           writeFileSync(
             testFile,
             `import { expect, open, test } from "nsh/test";
@@ -1035,6 +1076,12 @@ test("steps", async () => {
         );
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
+    // The NSH web host has no Node filesystem. Persist its actual writes between CLI processes here.
+    if (draftFile && !draftEntries.length) {
+      const snapshot = [...(result.stdout + result.stderr).matchAll(/smoke-drafts:(\S+)/g)].at(-1)?.[1];
+      if (!snapshot) throw new Error('Missing draft write trace from the first desktop process');
+      writeFileSync(draftFile, decodeURIComponent(snapshot));
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true });
     if (macTestDir) rmSync(macTestDir, { recursive: true, force: true });
@@ -1095,6 +1142,12 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.waitFor('Desktop reply received');
       expect(app.accessibility('id:user-attachments-bubble >> id:message-reference-image').name).toBe('shot.png');
       expect(app.texts().some(value => value.includes('a'.repeat(64)))).toBe(false);
+      await app.hover('id:user-attachments-bubble >> id:message-reference-image');
+      await app.waitFor('id:message-reference-copy-path');
+      expect(app.texts()).toContain('/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png');
+      await app.press('id:message-reference-copy-path');
+      expect(app.clipboard()).toBe('/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png');
+      await app.hover(input);
       // Pasting the copied raw wire citation back into the composer restores the short image chip + attachment strip.
       await app.paste(input, { text: '[/fixture/yuri-prompt-attachments/' + 'a'.repeat(64) + '.png] 再次粘贴测试' });
       await app.waitFor('id:desktop-composer-attachments');
@@ -2085,6 +2138,9 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("id:desktop-palette-item-cmd:open-setup-tour");
       await checkChild("yuri-setup-tour", "desktop-tour-stage-header", "desktop-tour-step-tab-4");
       await app.press("id:desktop-session-row-ses_desk_1");
+      await app.waitFor("Welcome to Yuri Desktop NSH");
+      await app.wait(450);
+      await app.press("id:desktop-session-row-ses_desk_1");
       await app.press("id:desktop-session-row-ses_desk_1");
       await checkChild("mini-chat:desktop-fixture:ses_desk_1", "desktop-mini-chat-header", "desktop-mini-chat-open-main-button");
     `, { platform: 'windows' });
@@ -2202,43 +2258,62 @@ describe('Yuri NSH Desktop PC client', () => {
     `);
   }, 60_000);
 
-  test('uses a white primary microphone until the desktop composer has a finished draft', () => {
+  test('keeps the desktop microphone beside attachments while the send button follows draft readiness', () => {
     const screenshot = process.env.NSH_DESKTOP_DICTATION_SCREENSHOT;
     runDesktopSmoke(`
       await app.setViewport(1280, 800);
       await app.waitFor("Desktop smoke session");
       await app.press("Desktop smoke session");
-      const rightMic = "id:desktop-composer-send-dictation", leftMic = "id:desktop-composer-dictation", input = "id:desktop-composer-input";
-      await app.waitFor(rightMic);
-      expect(app.viewStyle(rightMic).backgroundColor).toBe("#ffffffff");
-      expect(app.shows(leftMic)).toBe(false);
-      await app.press(rightMic);
+      const mic = "id:desktop-composer-dictation", send = "id:desktop-composer-send", input = "id:desktop-composer-input";
+      await app.waitFor(mic);
+      await app.waitFor(send);
+      expect(app.enabled(send)).toBe(false);
+      const micX = app.layout(mic).x;
+      expect(micX > app.layout("id:desktop-composer-attach").x).toBe(true);
+      expect(app.layout(send).x > micX).toBe(true);
+      ${screenshot ? `await app.screenshot(${JSON.stringify(screenshot)});` : ''}
+      await app.press(mic);
       await app.waitUntil(() => app.value(input) === "Draft from speech");
       await app.waitFor("id:desktop-dictation-caret");
       expect(app.layout("id:desktop-dictation-caret").width).toBe(2);
       expect(app.shows("id:desktop-dictation-caret-trail")).toBe(false);
       await app.waitUntil(() => app.value(input) === "Draft from speech continues");
-      expect(["#38cd80ff", "#3bcc80ff"].includes(app.viewStyle(rightMic).backgroundColor)).toBe(true);
-      expect(app.viewStyle(rightMic).effectiveOpacity).toBe(1);
-      expect(app.shows(rightMic)).toBe(true);
-      expect(app.shows(leftMic)).toBe(false);
-      await app.press(rightMic);
+      expect(app.layout(mic).x).toBe(micX);
+      expect(app.enabled(send)).toBe(false);
+      await app.press(mic);
       await app.waitUntil(() => app.value(input) === "Finished speech");
-      await app.waitFor(leftMic);
-      expect(app.shows("id:desktop-composer-send")).toBe(true);
-      expect(app.shows(rightMic)).toBe(false);
+      await app.waitUntil(() => app.enabled(send));
+      expect(app.layout(mic).x).toBe(micX);
       await app.keyboard.press("a");
       expect(app.value(input)).toBe("Finished speecha");
       await app.clear(input);
-      await app.waitFor(rightMic);
+      await app.waitUntil(() => !app.enabled(send));
+      expect(app.layout(mic).x).toBe(micX);
       await app.dragAndHold(input, { x: 0, y: 0 }, { hold: 600 });
       await app.waitFor("id:desktop-listening-cursor");
       const cursor = app.layout("id:desktop-listening-cursor");
       expect(cursor.width).toBe(27);
       expect(cursor.height).toBe(21);
-      ${screenshot ? `await app.screenshot(${JSON.stringify(screenshot)});` : ''}
       await app.drop();
       await app.waitFor("id:desktop-listening-cursor", { state: "gone" });
+
+      await app.keyboard.press("mod+n");
+      const newMic = "id:desktop-new-session-dictation", newSend = "id:desktop-new-session-send-button";
+      await app.waitFor(newMic);
+      expect(app.enabled(newSend)).toBe(false);
+      const newMicX = app.layout(newMic).x;
+      await app.type("id:desktop-new-session-input", "New draft");
+      await app.waitUntil(() => app.enabled(newSend));
+      expect(app.layout(newMic).x).toBe(newMicX);
+
+      await app.press("id:desktop-nav-assistants");
+      const assistantMic = "id:desktop-assistant-dictation";
+      await app.waitFor(assistantMic);
+      expect(app.enabled(send)).toBe(false);
+      const assistantMicX = app.layout(assistantMic).x;
+      await app.type(input, "Assistant draft");
+      await app.waitUntil(() => app.enabled(send));
+      expect(app.layout(assistantMic).x).toBe(assistantMicX);
     `, { dictation: true });
   }, 60_000);
 
@@ -2427,6 +2502,9 @@ describe('Yuri NSH Desktop PC client', () => {
 
         // Wait past debounce so all writes are flushed before simulated process restart
         await app.wait(450);
+        await app.press('id:dump-drafts');
+        await app.waitUntil(() => app.texts().some(text => text.startsWith('smoke-drafts:')));
+        console.log(app.texts().find(text => text.startsWith('smoke-drafts:')));
       `, { platform: 'macos', draftDir: sharedDraftDir });
 
       // Process 2 (fresh restart): all three drafts must restore from persistent DraftStorage.
@@ -2605,6 +2683,8 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press('id:desktop-sidebar-view-projects');
       const projectRemote = 'id:desktop-remote-session-remote-project-ses_remote';
       const projectHistory = 'id:desktop-remote-session-remote-project-ses_remote_history';
+      await app.waitFor('id:desktop-remote-project-more-remote-project');
+      await app.press('id:desktop-remote-project-more-remote-project');
       await app.waitFor('id:desktop-remote-session-remote-project-outside-index');
       await app.keyboard.press('mod+shift+down');
       await app.waitUntil(() => ordered(projectHistory, projectRemote));
@@ -3563,5 +3643,114 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.keyboard.press("escape");
       await app.waitFor("id:desktop-transcript-find-bar", { state: "gone" });
     `, { platform: 'macos', longHistoryCount: 10 });
+  }, 60_000);
+
+  test('bounds wide persisted workbench width in narrow zoomed windows so opening right panel never shifts sidebar off-screen', () => {
+    const entryPath = path.join(nshRoot, 'desktop-test-app.tsx');
+    runDesktopSmoke(`
+      const seededStorage = {
+        ...app.storage(),
+        "yuri.nsh.desktop.layout.v1": JSON.stringify({
+          sidebarOpen: true,
+          sidebarWidth: 260,
+          sidebarView: "projects",
+          contextPanelOpen: false,
+          contextPanelWidth: 1251,
+          rightSidebarOpen: false,
+          rightSidebarTab: "files",
+          zoomFactor: 1.1,
+        }),
+      };
+
+      const narrow = await open(${JSON.stringify(entryPath)}, {
+        platform: "macos",
+        width: 1020,
+        height: 760,
+        network: "live",
+        storage: seededStorage,
+      });
+      await narrow.waitFor("Yuri Workspace");
+      await narrow.press("Desktop smoke session");
+      await narrow.waitFor("Welcome to Yuri Desktop NSH");
+      await narrow.waitFor("id:desktop-composer-editor");
+
+      // Trigger BTW via /btw in a narrow zoomed window where 260 + 350 + 1251 >> viewport,
+      // exercising both workbench sizing and auto-focus on id:desktop-btw-input.
+      await narrow.type("id:desktop-composer-editor", "/btw");
+      await narrow.keyboard.press("enter");
+      await narrow.waitFor("id:desktop-workbench");
+      await narrow.waitFor("id:desktop-btw-panel");
+      await narrow.waitFor("id:desktop-btw-input");
+      await narrow.wait(320);
+
+      const sidebarBox = narrow.layout("id:desktop-sidebar");
+      const wbBox = narrow.layout("id:desktop-workbench");
+      const btwInputBox = narrow.layout("id:desktop-btw-input");
+      expect(sidebarBox).not.toBeNull();
+      expect(wbBox).not.toBeNull();
+      expect(btwInputBox).not.toBeNull();
+      // Left sidebar must remain anchored at the window's left edge (never shifted off-screen).
+      expect(sidebarBox.x).toBeGreaterThanOrEqual(-1);
+      expect(sidebarBox.x).toBeLessThanOrEqual(2);
+      expect(sidebarBox.width).toBeGreaterThanOrEqual(240);
+      // Right workbench and focused BTW input must fit inside the logical viewport without overflowing right.
+      const logicalWidth = 1020 / 1.1;
+      expect(wbBox.x + wbBox.width).toBeLessThanOrEqual(logicalWidth + 4);
+      expect(wbBox.width).toBeLessThan(600);
+      expect(wbBox.width).toBeGreaterThanOrEqual(280);
+      expect(btwInputBox.x + btwInputBox.width).toBeLessThanOrEqual(logicalWidth + 4);
+
+      // Expanding the window back to a wide display restores the wide persisted workbench preference.
+      await narrow.setViewport(1920, 960);
+      await narrow.wait(220);
+      const wideWbBox = narrow.layout("id:desktop-workbench");
+      expect(wideWbBox).not.toBeNull();
+      expect(wideWbBox.width).toBeGreaterThan(1000);
+      const wideSidebarBox = narrow.layout("id:desktop-sidebar");
+      expect(wideSidebarBox.x).toBeGreaterThanOrEqual(-1);
+      expect(wideSidebarBox.x).toBeLessThanOrEqual(2);
+    `, { platform: 'macos' });
+  }, 60_000);
+
+  test('imports one-line SSH command in Remote Instances settings with collapsed Advanced settings by default', () => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Yuri Workspace");
+      await app.press("id:desktop-footer-settings");
+      await app.waitFor("id:desktop-settings-window");
+      await app.press("id:desktop-settings-nav-instances");
+      await app.waitFor("id:desktop-ssh-add-button");
+
+      // Open Add SSH form: one-line command input is shown and Advanced settings are collapsed by default.
+      await app.press("id:desktop-ssh-add-button");
+      await app.waitFor("id:desktop-ssh-form");
+      await app.waitFor("id:desktop-ssh-input-command");
+      expect(app.shows("id:desktop-ssh-advanced-section")).toBe(false);
+      expect(app.shows("id:desktop-ssh-input-host")).toBe(false);
+
+      // Paste a one-line SSH command and verify live parsed preview.
+      await app.type("id:desktop-ssh-input-command", "ssh alice@dev-box.example -p 36000");
+      await app.waitFor("id:desktop-ssh-command-preview");
+      expect(app.texts().join("\\n")).toContain("alice@dev-box.example:36000");
+
+      // Expand Advanced settings and verify structured fields stay synced.
+      await app.press("id:desktop-ssh-advanced-toggle");
+      await app.waitFor("id:desktop-ssh-advanced-section");
+      expect(app.value("id:desktop-ssh-input-host")).toBe("dev-box.example");
+      expect(app.value("id:desktop-ssh-input-user")).toBe("alice");
+      expect(app.value("id:desktop-ssh-input-port")).toBe("36000");
+
+      // Editing a structured field updates the one-line command in sync.
+      await app.clear("id:desktop-ssh-input-port");
+      await app.type("id:desktop-ssh-input-port", "2222");
+      await app.waitUntil(() => app.value("id:desktop-ssh-input-command") === "ssh alice@dev-box.example -p 2222");
+
+      // Collapse Advanced settings again and save.
+      await app.press("id:desktop-ssh-advanced-toggle");
+      await app.waitFor("id:desktop-ssh-advanced-section", { state: "gone" });
+      await app.press("id:desktop-ssh-form-save");
+      await app.waitFor("id:desktop-ssh-form", { state: "gone" });
+      await app.waitFor("alice@dev-box.example:2222");
+    `, { platform: 'macos', localConnection: true });
   }, 60_000);
 });

@@ -160,11 +160,25 @@ function loadDesktopMotion(reduced: () => boolean) {
       open: () => boolean;
       expanded?: () => boolean;
       size: () => number;
-      minSize: number;
-      maxSize: number;
+      minSize: number | (() => number);
+      maxSize: number | (() => number);
       durationMs?: number;
       skipAnimation?: () => boolean;
+      preserveLayoutWhenClosed?: boolean;
     }) => PanelMotion,
+    resolveDesktopBoundedPanelExtent: exports.resolveDesktopBoundedPanelExtent as (input: {
+      desired: number;
+      minSize: number;
+      maxSize: number;
+      containerSize: number;
+      siblingMinSize: number;
+      handleSize?: number;
+    }) => {
+      size: number;
+      minSize: number;
+      maxSize: number;
+      siblingMinSize: number;
+    },
   };
 }
 
@@ -719,6 +733,101 @@ describe('createDesktopPanelMotion', () => {
     });
     vi.advanceTimersByTime(230);
     expect(panel.contentStyle()).toEqual({ flex: 1, width: '100%', height: '100%' });
+  });
+
+  it('bounds persisted wide panel sizes to current container extent without overflowing narrow viewports', () => {
+    const { resolveDesktopBoundedPanelExtent } = loadDesktopMotion(() => false);
+
+    // Unmeasured container keeps declared preference and range.
+    expect(
+      resolveDesktopBoundedPanelExtent({
+        desired: 1251,
+        minSize: 300,
+        maxSize: 1400,
+        containerSize: 0,
+        siblingMinSize: 350,
+      }),
+    ).toEqual({ size: 1251, minSize: 300, maxSize: 1400, siblingMinSize: 350 });
+
+    // Large desktop display preserves the wide persisted workbench width.
+    expect(
+      resolveDesktopBoundedPanelExtent({
+        desired: 1251,
+        minSize: 300,
+        maxSize: 1400,
+        containerSize: 1660,
+        siblingMinSize: 350,
+      }),
+    ).toEqual({ size: 1251, minSize: 300, maxSize: 1309, siblingMinSize: 350 });
+
+    // Medium/narrow window clamps effective workbench width so primary chat keeps its 350px minimum.
+    const medium = resolveDesktopBoundedPanelExtent({
+      desired: 1251,
+      minSize: 300,
+      maxSize: 1400,
+      containerSize: 739,
+      siblingMinSize: 350,
+    });
+    expect(medium).toEqual({ size: 388, minSize: 300, maxSize: 388, siblingMinSize: 350 });
+    expect(medium.size + medium.siblingMinSize + 1).toBeLessThanOrEqual(739);
+
+    // Ultra-narrow/zoomed window shares space proportionally without exceeding container width.
+    const narrow = resolveDesktopBoundedPanelExtent({
+      desired: 1251,
+      minSize: 300,
+      maxSize: 1400,
+      containerSize: 580,
+      siblingMinSize: 350,
+    });
+    expect(narrow.size).toBe(narrow.maxSize);
+    expect(narrow.minSize).toBeLessThanOrEqual(narrow.maxSize);
+    expect(narrow.size + narrow.siblingMinSize + 1).toBeLessThanOrEqual(580);
+  });
+
+  it('clamps preserved closed panel width when reopening in a narrower viewport', () => {
+    vi.useFakeTimers();
+    const { rt, createDesktopPanelMotion } = loadDesktopMotion(() => false);
+    const open = rt.signal(true);
+    const maxW = rt.signal(1309);
+    const desiredW = rt.signal(1251);
+    const animateLayout = vi.fn();
+
+    const panel = createDesktopPanelMotion({
+      axis: 'horizontal',
+      open,
+      size: () => Math.min(desiredW(), maxW()),
+      minSize: () => Math.min(300, maxW()),
+      maxSize: maxW,
+      durationMs: 200,
+      preserveLayoutWhenClosed: true,
+    });
+    panel.setSlotRef({ animateLayout });
+    panel.onSlotLayout({ bounds: { size: { width: 1251, height: 800 } } });
+
+    // Close on a wide display, then shrink the window before reopening.
+    open.set(false);
+    vi.advanceTimersByTime(230);
+    maxW.set(388);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 388,
+      visibility: 'hidden',
+      pointerEvents: 'none',
+    });
+
+    open.set(true);
+    expect(panel.size()).toBe(388);
+    expect(panel.maxSize()).toBe(388);
+    expect(panel.contentStyle()).toEqual({
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      left: 0,
+      width: 388,
+    });
   });
 
   it('lazily allocates createMotion on closed desktop overlays, trays, toasts, and confirm pops', () => {

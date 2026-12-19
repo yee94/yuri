@@ -121,6 +121,7 @@ function NativeReplyOrb(props: { current?: () => boolean; size?: number; color?:
     </View>
   </View>;
 }
+const STATUS_HEIGHT_SETTLE_MS = 900;
 /** The active page owns one presentation, even when the latest List cell changes. */
 export function createNativeReplyStatusPresentation(read: () => NativeReplyStatus | null, current: () => boolean) {
   const displayed = signal<NativeReplyStatus | null>(null), paintedLabel = signal(''), animate = () => current() && !reduceMotion() && !androidMotionInFlight(), timer = createTimeout();
@@ -131,7 +132,7 @@ export function createNativeReplyStatusPresentation(read: () => NativeReplyStatu
     const status = untracked(displayed);
     if (!status?.label || status.waiting || status.retry) return;
     hidden.set(true);
-    quiet.schedule(reveal, 450);
+    quiet.schedule(reveal, STATUS_HEIGHT_SETTLE_MS);
   };
   let motion: ReturnType<typeof createMotion> | null = null;
   const ensureMotion = () => {

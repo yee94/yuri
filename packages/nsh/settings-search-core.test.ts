@@ -62,6 +62,8 @@ describe('Native Settings field search (streamlined 3-group layout)', () => {
     expect(searchSettingsFields('logo', t, undefined, { desktop: false }).map(item => item.id)).not.toContain('appearance.sidebar-brand');
     expect(searchSettingsFields('volcengine', t).map(item => item.page)).toContain('voice');
     expect(searchSettingsFields('approval', t).map(item => item.page)).toContain('notifications');
+    expect(searchSettingsFields('助手', t).map(item => item.page)).toContain('assistants');
+    expect(searchSettingsFields('assistant', t).map(item => item.page)).toContain('assistants');
   });
 
   it('groups search matches preserving first-seen page order', () => {

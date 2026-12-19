@@ -66,6 +66,7 @@ function fixture(immediate = false) {
     './i18n': { t: (key: string) => key }, './runtime': { bindRequest: () => { throw new Error('No Host access'); } },
     './chat-btw-model': btw,
     './Icon': { Icon: 'Icon' }, './composer-send': { NativeComposerSend: 'NativeComposerSend' },
+    './android-composer-glass': { AndroidComposerGlass: 'AndroidComposerGlass' },
     './composer-surface': { androidChatComposerSurface: () => ({}), nativeComposerSurface: { borderRadius: 24 }, NativeSessionGlass: 'NativeSessionGlass' },
     './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText', nativeQuoteBorderColor: () => '#84848473' },
     './transcript-body-markdown': { nativeTranscriptMarkdownStyles: () => ({}) }, './assistants-send-flight': { nativeSessionUserBubbleClass: 'rounded-2xl', nativeSessionUserBubbleStyle: () => ({}) },

@@ -1,3 +1,4 @@
+import { createGlassFusion, GlassFusionPlate } from './android-glass/fusion';
 import { mobilePressClass } from './mobile-press-motion';
 import { cleanup, colorScheme, computed, effect, host, lifecycle, List, locale, nativeComponent, platform, safeArea, Scroll, signal, Text, token, untracked, View, type ListRef, type NativeComponentRef } from 'nsh';
 import { Button, Input } from 'nsh/base';
@@ -7,7 +8,7 @@ import { getWorkspacePaths } from '../ui/src/lib/workspacePaths';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { readSessionWorktreeMetadata } from '../ui/src/lib/worktrees/sessionWorktreeMetadata';
 import { nativeAppearance } from './appearance';
-import { androidFlatSurface } from './glass-surface';
+import { androidFlatSurface, androidFloatingSurface, androidGlass, androidGlassSelectionFill } from './glass-surface';
 import { Icon } from './Icon';
 import { language, t } from './i18n';
 import { nameOf, type ChatTarget, type Project } from './model';
@@ -211,7 +212,11 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   });
   const pattern = computed(() => searchPattern(input())), timeFormat = computed(() => searchTimeFormatter(language() === 'system' ? locale() : language()));
   const markColor = computed(() => { const hex = nativeAppearance.current()?.webTheme?.[colorScheme()]?.colors.primary.base?.match(/^#([\da-f]{6})$/i)?.[1]; return hex ? `#${hex}47` : String(token('accent')); });
-  const marked = (v: string) => searchMarks(v, pattern(), markColor()), material = computed(() => platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark'));
+  const marked = (v: string) => searchMarks(v, pattern(), markColor());
+  const glass = () => platform.os === 'android' && androidGlass();
+  const fusion = createGlassFusion();
+  const material = computed(() => fusion.fill() ?? (glass() ? androidFloatingSurface() : platform.os === 'android' ? androidFlatSurface() : projectHomeControl(colorScheme() === 'dark')));
+  const selectedAction = computed(() => glass() ? androidFloatingSurface(androidGlassSelectionFill()) : undefined);
   const active = () => props.active !== false && lifecycle() === 'active', busy = () => controller.term() !== input().trim() || controller.pending().length > 0 || remotePending();
   const activate = (r: SearchRow) => { if (r.key.startsWith('more:')) { r.select(); return; } if (input().trim()) void recentSearches.record(input()); select(r.select); };
   const changeInput = (v: string, immediate = false) => { remoteRev++; remoteTerm = null; remoteResults.set([]); remotePending.set(false); input.set(v); expanded.set([]); controller.cancel(); list?.scrollToOffset({ offset: 0, animated: false }); clearTimeout(timer); if (immediate) search(v); else timer = setTimeout(() => { search(input()); }, 250); };
@@ -221,18 +226,21 @@ export function ProjectsSearchPage(props: ProjectsSearchProps) {
   const hint = () => t('commandPalette.input.placeholder'), label = () => t('commandPalette.title'), hasNativeSearch = platform.os === 'ios' && host.params.nativeProjectsSearch === true, nativeBack = hasFixedNavigationBack();
   return <NavPage title={label()} headerVisible={false} class="flex-1 bg-background" fixedBack={{ id: 'projects-search-back', onPress: props.onBack }}>
     <View style={{ paddingTop: safeArea().top }}>
-      <View class="flex-row items-center gap-[9px] mb-1.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
+      <View class="mb-1.5" style={{ paddingLeft: nativeBack ? safeArea().left + 16 : Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }}>
+        <View class="flex-row items-center gap-[9px]" {...(fusion.available() ? fusion.touch : {})}>
+        <GlassFusionPlate fusion={fusion} />
         <If when={!nativeBack} else={<View class="size-11 shrink-0" />}><Button testID="projects-search-back" accessibilityLabel={t('header.actions.backAria')} class={`size-11 rounded-full items-center justify-center ${mobilePressClass('icon')}`} style={material()} onPress={props.onBack}><Icon name="arrow-left-s" size={20} /></Button></If>
         {hasNativeSearch ? <NativeProjectsSearch ref={n => { nativeInput = n; }} class="h-11 flex-1 min-w-0" active={active()} dark={colorScheme() === 'dark'} hint={hint()} label={label()} onChange={e => { if (active()) changeInput(e.value); }} onSubmit={submitSearch} />
           : <View class="h-11 flex-1 flex-row items-center gap-[9px] px-3.5 rounded-full" style={material()}><Icon name="search" size={18} color={String(token('muted-foreground'))} /><Input testID="projects-global-search" class="h-11 flex-1 text-foreground android:placeholder:text-foreground/70" style={{ fontSize: 15, padding: 0, borderWidth: 0, backgroundColor: 'transparent', caretColor: token('foreground') }} value={input()} placeholder={hint()} accessibilityLabel={label()} autoFocus autoCapitalize="none" autoCorrect={false} autoComplete="off" returnKeyType="search" submitBehavior="submit" onSubmit={submitSearch} onChange={e => changeInput(e.value)} /></View>}
+        </View>
       </View>
       <Scroll horizontal style={{ height: 40, flexGrow: 0 }} contentClass="flex-row items-center gap-1" contentStyle={{ paddingLeft: Math.max(18, safeArea().left), paddingRight: Math.max(18, safeArea().right) }} keyboardShouldPersistTaps="always" scrollbar={false}>
-        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} class={`h-[34px] min-w-[44px] px-2.5 rounded-[9px] flex-row items-center justify-center gap-1 selected:bg-accent ${mobilePressClass('control')}`} hitSlop={{ top: 5, bottom: 5 }} selected={key() === category()} onPress={() => { category.set(key()); list?.scrollToOffset({ offset: 0, animated: false }); }}><Text class={key() === category() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 11 }}>{labels()[key()]}</Text><If when={!busy() && ranked().counts[key()] > 0}><Text class="text-muted-foreground" style={{ fontSize: 10, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If></Button>}</Each>
+        <Each of={categories}>{key => <Button testID={`projects-search-category-${key()}`} style={key() === category() ? selectedAction() : undefined} class={`h-[34px] min-w-[44px] px-2.5 rounded-[9px] flex-row items-center justify-center gap-1 ${glass() ? '' : 'selected:bg-accent'} ${mobilePressClass('control')}`} hitSlop={{ top: 5, bottom: 5 }} selected={key() === category()} onPress={() => { category.set(key()); list?.scrollToOffset({ offset: 0, animated: false }); }}><Text class={key() === category() || glass() ? 'text-foreground font-medium' : 'text-muted-foreground font-medium'} style={{ fontSize: 11 }}>{labels()[key()]}</Text><If when={!busy() && ranked().counts[key()] > 0}><Text class={glass() ? 'text-foreground' : 'text-muted-foreground'} style={{ fontSize: 10, fontVariant: 'tabular-nums' }}>{ranked().counts[key()]}</Text></If></Button>}</Each>
       </Scroll>
       <If when={Object.keys(visibleErrors()).length > 0}><View class="px-4 gap-1"><Each of={Object.keys(visibleErrors())}>{d => <Text role="alert" class="text-xs text-destructive">{t(d() === 'sessions' ? 'commandPalette.error.sessions' : d() === 'messages' ? 'commandPalette.error.messages' : 'commandPalette.error.files')}</Text>}</Each><Button testID="projects-search-retry" class={`${quiet} ${mobilePressClass('control')}`} onPress={() => { clearTimeout(timer); void controller.search(input()); }}><Text class="text-foreground">{t('layout.browserProvider.retry')}</Text></Button></View></If>
     </View>
     <List testID="projects-search-results" ref={n => { list = n; }} class="flex-1" style={{ marginTop: 7, marginHorizontal: 9 }} contentInset={{ bottom: safeArea().bottom + 12 }} keyboardShouldPersistTaps="always" each={rows()} keyExtractor={r => r.key} header={showRecents() ? () => <View testID="projects-search-recents" class="pb-1.5">
-      <View class="flex-row items-center justify-between pl-3"><Text class="text-muted-foreground font-medium" style={{ fontSize: 11 }}>{t('commandPalette.recent.title')}</Text><Button testID="projects-search-recents-clear" class={`h-8 px-3 rounded-lg items-center justify-center ${mobilePressClass('control')}`} onPress={() => { if (active()) void recentSearches.clear(); }}><Text class="text-muted-foreground" style={{ fontSize: 11 }}>{t('commandPalette.recent.clear')}</Text></Button></View>
+      <View class="flex-row items-center justify-between pl-3"><Text class="text-muted-foreground font-medium" style={{ fontSize: 11 }}>{t('commandPalette.recent.title')}</Text><Button testID="projects-search-recents-clear" class={`h-8 px-3 rounded-lg items-center justify-center ${mobilePressClass('control')}`} onPress={() => { if (active()) void recentSearches.clear(); }}><Text class={glass() ? 'text-foreground' : 'text-muted-foreground'} style={{ fontSize: 11 }}>{t('commandPalette.recent.clear')}</Text></Button></View>
       <Each of={recentSearches.items()} key={q => q}>{q => <View class="flex-row items-center">
         <Button testID={`projects-search-recent-${q()}`} class={`min-h-[40px] flex-1 min-w-0 rounded-[11px] pl-3 pr-1 gap-2 flex-row items-center ${mobilePressClass('row')}`} onPress={() => applyRecent(q())}><Icon name="time" size={14} color={String(token('muted-foreground'))} /><Text class="text-foreground" style={{ minWidth: 0, flexShrink: 1, fontSize: 13, numberOfLines: 1 }}>{q()}</Text></Button>
         <Button testID={`projects-search-recent-remove-${q()}`} accessibilityLabel={t('commandPalette.recent.removeAria', { query: q() })} class={`size-10 rounded-full items-center justify-center ${mobilePressClass('icon')}`} onPress={() => { if (active()) void recentSearches.remove(q()); }}><Icon name="close" size={14} color={String(token('muted-foreground'))} /></Button>

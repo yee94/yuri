@@ -182,33 +182,60 @@ const textRow = (label: string, value: () => string, disabled: () => boolean, on
 function modelCatalog(state: EditorState, initial: Row, includeAgent = true) {
   const [st, setSt] = createStore({ providers: [] as Row[], agents: [] as Row[], partial: false, loading: false, error: '', providerID: text(initial.providerID), modelID: text(initial.modelID), agent: text(initial.agent), variant: text(initial.variant) });
   let seq = 0;
-  async function load(directory: string | null) {
-    const attempt = ++seq; setSt({ error: '', loading: true });
-    const [cat, ag] = await Promise.allSettled([
-      state.request(`/api/config/catalog/providers${directory === null ? "" : `?${query(directory)}`}`),
-      includeAgent ? state.request(`/api/agent${directory === null ? "" : `?location%5Bdirectory%5D=${encodeURIComponent(directory)}`}`) : Promise.resolve(undefined),
-    ]);
-    if (!state.current() || seq !== attempt) return;
-    const failures: string[] = [];
-    if (cat.status === "fulfilled") {
-      const body = record(cat.value);
-      if (body.ok === false || body.failed === true || body.schemaVersion !== 1 || !Array.isArray(body.providers)) failures.push(t("assistants.state.invalidConfiguration"));
-      else {
-        const nextProviders = list(body.providers);
+  let inflightDir: string | null | undefined;
+  let inflight: Promise<void> | null = null;
+  function load(directory: string | null): Promise<void> {
+    if (inflight && inflightDir === directory && state.current()) return inflight;
+    const attempt = ++seq;
+    inflightDir = directory;
+    setSt({ error: '', loading: true });
+    const parseCatalog = (value: unknown) => {
+      const body = record(value);
+      return body.ok === false || body.failed === true || body.schemaVersion !== 1 || !Array.isArray(body.providers)
+        ? null
+        : { providers: list(body.providers), partial: body.partial === true };
+    };
+    const work = (async () => {
+      const [cat, ag] = await Promise.allSettled([
+        state.request(`/api/config/catalog/providers${directory === null ? "" : `?${query(directory)}`}`),
+        includeAgent ? state.request(`/api/agent${directory === null ? "" : `?location%5Bdirectory%5D=${encodeURIComponent(directory)}`}`) : Promise.resolve(undefined),
+      ]);
+      if (!state.current() || seq !== attempt) return;
+      const failures: string[] = [];
+      let parsed = cat.status === "fulfilled" ? parseCatalog(cat.value) : null;
+      // A bot's managed or previously bound workspace can be missing on disk or cold on the Host;
+      // fall back to the Host-global catalog when the directory-scoped request fails or is malformed.
+      if (!parsed && directory !== null) {
+        try {
+          const fallback = await state.request('/api/config/catalog/providers');
+          if (!state.current() || seq !== attempt) return;
+          parsed = parseCatalog(fallback);
+        } catch { /* Preserve the original scoped catalog failure below. */ }
+      }
+      if (parsed) {
+        const nextProviders = parsed.providers;
         let nextVariant = st.variant();
-        if (includeAgent && body.partial !== true && nextVariant) {
+        if (includeAgent && !parsed.partial && nextVariant) {
           const model = Object.values(record(nextProviders.find(p => p.id === st.providerID())?.models)).map(record).find(m => m.id === st.modelID());
           if (model && !rawModelVariants(model.variants).includes(nextVariant)) nextVariant = '';
         }
-        setSt({ providers: nextProviders, partial: body.partial === true, variant: nextVariant });
+        setSt({ providers: nextProviders, partial: parsed.partial, variant: nextVariant });
+      } else if (cat.status === "fulfilled") {
+        failures.push(t("assistants.state.invalidConfiguration"));
+      } else {
+        failures.push(errMsg(cat.reason));
       }
-    } else failures.push(errMsg(cat.reason));
-    if (includeAgent && ag.status === "fulfilled") {
-      const body = unwrap(ag.value);
-      if (!badEnvelope(record(ag.value)) && Array.isArray(body)) setSt('agents', list(body).filter(i => i.hidden !== true && i.mode !== "subagent").map(i => ({ ...i, id: text(i.id) || text(i.name) })));
-      else failures.push(t("assistants.composer.selectionSaveFailed"));
-    } else if (ag.status === "rejected") failures.push(errMsg(ag.reason));
-    setSt({ error: failures.join("\n"), loading: false });
+      if (includeAgent && ag.status === "fulfilled") {
+        const body = unwrap(ag.value);
+        if (!badEnvelope(record(ag.value)) && Array.isArray(body)) setSt('agents', list(body).filter(i => i.hidden !== true && i.mode !== "subagent").map(i => ({ ...i, id: text(i.id) || text(i.name) })));
+        else failures.push(t("assistants.composer.selectionSaveFailed"));
+      } else if (ag.status === "rejected") failures.push(errMsg(ag.reason));
+      setSt({ error: failures.join("\n"), loading: false });
+    })().finally(() => {
+      if (seq === attempt) { inflight = null; inflightDir = undefined; }
+    });
+    inflight = work;
+    return work;
   }
   return { current: state.interactive, request: state.request, ...st, set: setSt, load };
 }

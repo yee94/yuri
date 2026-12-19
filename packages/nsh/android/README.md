@@ -44,7 +44,59 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 系统开屏与应用内连接加载共用整窗中心的 120×120dp Logo 画布。Android 12 起在系统开屏图标画布内留透明边距，系统开屏退出时直接交接首个应用画面。旧版本的启动窗口背景用相同尺寸，应用内容沿用 NSH 的安全区处理。
 
+## Android 应用内玻璃
+
+`android-glass/AndroidGlass.java` 统一选择 `Provider`，管理挂载、尺寸、主题、回退与解绑。`origin-os/` 和 `hyper-os/` 各自拥有系统调用和失败清理。宿主在启动时发布 `androidGlass`、`glassMotion`、`headerBlur` 和 `glassFusion`，控件按能力选择。新系统在此注册材质实现、检查设备与实际接口、配置底色和轮廓，再把源码加入 `scripts/build-ota-sdk.mjs` 和 JVM 测试。缺少能力时使用原有 Android 表面。
+
+`GlassMotion` 在已有 View 上更新缩放和横移。底栏按下目标为 1.03，横移目标上限 4 dp，刚度 800、阻尼比 0.55。独立输入底板缩放目标为 1.015。按住静止后停止帧回调，松手、取消和多指回弹，失焦或解绑立即复位。系统减少动态效果时保留静态材质。设置中最多八项且无搜索、分组的选项使用锚定菜单，其他选择器沿用原有面板。
+
+同机对照时固定刷新率，预热同一组相邻标签，在每个应用前台分别执行 `sh android/tests/compare-glass.sh 包名 起点X 终点X 底栏中心Y`。通讯录、应用商店和 Yuri 的包名分别为 `com.android.contacts`、`com.bbk.appstore` 和 `com.yee94.yuri.nsh`。保持相同横移距离，比较五次滑动的帧间隔分布、耗时 P95 和超出截止时间的比例。启动 Yuri 时传 `--ez yuri.glassMotion false` 可对照关闭按压动效的表现。不同刷新率或不完整的帧记录不能证明性能持平。
+
+### HyperOS 柔光玻璃与渐变模糊
+
+小米、Redmi、POCO 手机（最小宽度小于 600 dp）在 `XiaomiMaterial.supported` 找到原生模糊接口且系统未关闭高级材质（`persist.sys.background_blur_supported`、`Settings.Secure.background_blur_enable`、`material_style`，带 3 秒 TTL 缓存）时声明 `host.params.androidGlass`。控件共用 `androidGlass`，液态融合仍仅由 `glassFusion` 控制。圆角由 NSH 的硬件 outline 提供，非顶栏控件要求圆角半径大于 0。
+
+- **双材质路径**：支持 HyperOS 4 Bionics 接口（`setMiViewMaterialType` / `setMiGlassSdfMaxSize` / `setMiGlassBlurRadius` / `setMiGlass`）且系统未切至经典模式时，走柔光玻璃路径——按屏幕密度换算物理像素模糊半径（small `16 dp`、big `40 dp`），使用 42 槽光学参数（参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，深色清零固定白内层并降低方向光高光以兼顾 50% 主题底色下的可读性），并可选启用 `setMiBackgroundBlurEnhanceFlag(8192, 12288)` 圆角增强。无柔光玻璃接口或系统选用 `material_style == 0` 时，自动走 Classic 原生高斯模糊（`setMiBackgroundBlurRadius` 按 `32 dp` 换算并启用 `(4096, 12288)` 增强）。
+- **渐进式顶栏模糊**：`HyperHeader` 在 `setMiBackgroundBlurType` 与 `setBackgroundGradientBlurParams` 可用时声明 `host.params.headerBlur`，以无色模式从顶部 `min(18 dp, 0.45h, 120 px)` 线性渐变为底部 0 模糊，调用失败自动回退原渐隐遮罩。
+- **底栏原生透镜滑块**：`HyperSlider` 在 Bionics 柔光玻璃可用且启用动效时声明 `host.params.glassSlider`。静止不绑定材质，按下时单次绑定清透高折射玻璃并开启硬件圆角裁剪，复用单份 42 槽数组在 60 ms 内淡入折射（深色柔化边光），横拖期间仅更新视图位移与缩放，松手 40 ms 消退折射、280 ms 清理材质并恢复底板与裁剪状态。
+- **菜单原生弹簧展开**：`HyperMenuMorph` 在 HyperOS 模糊或柔光玻璃可用且启用动效时与 OriginOS 共用 `host.params.menuMorph` 与 `GlassMenuMorph` 契约。HyperOS 无公开的多形状液态 SDF 融合接口，直接在菜单自身的 `XiaomiMaterial.applyMenu` 视图上以单帧时钟执行 280 ms 锚点弹簧展开（Bionics 柔光玻璃采用 `20 dp / 48 dp` 模糊并在展开期间复用单份 42 槽数组叠加折射与边光脉冲、落位归零；HyperOS 2/3 经典高斯模糊采用 `36 dp` 且零 `setMiGlass` 调用），叠加 Android 12+ `RenderEffect` 内容去模糊与覆盖角位按钮隐藏/恢复，不向 NSH 根容器插入额外托管外视图，仍保留 50% 主题底色护字与关闭窗口传递。真机观感与帧耗时仍需在小米手机上实测。
+
+客户端始终关闭窗口模糊传递，保留一半主题底色保护文字。调用异常或明确返回 false 时成对清理材质、模糊与增强标记并恢复实底（不向 `setMiGlass` 传空数组）。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序 `MiProbe` 展示接口就绪状态与当前模式，对比原图、应用内配置和开启窗口传递的参考配置，真机效果及帧耗时仍需在小米手机上实测。
+
+### OriginOS 7 接口与使用范围
+
+| 系统能力 | 客户端使用位置与限制 |
+| --- | --- |
+| `setMaterial`、`setMaterialRegion`、`setMaterialBlurRadius`、`setGlassEffectCustomized`、`chooseMaterialBlurIteration` | 输入框、浮动按钮、底栏、顶栏和搜索使用 409/411 应用内采样（模糊 0.024、折射 120/32、迭代 3、G2 连续圆角、`setMaterialFPS(60, true)`、`setMaterialForceUpdateBg(false)`）；弹出菜单沿用已验证的 409/411 应用内采样并提高模糊（0.06）与折射（135/48、迭代 3、60 fps），生效时隐藏兜底实底和细边。保持独立实底回退。 |
+| `setMaterialAlpha`、`setMaterialUpdateSuppressed`、`setGlassEffectInnerStrokeLight`、`setGlassEffectHighInnerStrokeLight` | 常规玻璃控件保持 `alpha=1`，在被覆盖页/隐藏标签或完全透明时通过 `setMaterialUpdateSuppressed(true)` 暂停底层更新；顶栏按滚动透明度同步 `setMaterialAlpha` 并在 `<= 0.01` 时抑制模糊。深色悬浮外壳采用 0.14 内沿细边光（宽 2、饱和度 0.64），弹出菜单深色采用 0.28 内沿细边光（宽 2、饱和度 0.5），按下时的底栏透镜独立控制内沿光和窄高光。 |
+| `setMaterialCustomized`、`setMaterialGradientAdd` | 顶栏使用无色蒙版，模糊半径 0.05、饱和度 0.4、迭代 3、60 fps，按通讯录 VTargetTopBarBase 曲线（y={0.62,0.86,0.86,1.0}、alpha={1.0,0.45,0.45,0.0}）向下减弱，并随页面滚动平滑同步 `setMaterialAlpha`。调用失败保留原渐隐。 |
+| `setGlassEffectTimelineEnable`、`setGlassEffectTimelineLight`、`setMaterialBackgroundScale` | 已定位，未在触摸路径上启用光照或取样缩放。 |
+| `setLiquidFusionEnabled`、`setLiquidFusionParams` | 顶栏和搜索按住时融合，松开、取消或切后台分离。弹出菜单由 `GlassMenuMorph` / `OriginMenuMorph` 在菜单自身视图上以单帧时钟执行锚点弹簧展开（叠加 Android 12+ `RenderEffect` 内容去模糊与覆盖角位按钮隐藏/恢复），不向 NSH 根容器插入额外托管外视图。失败时回到独立玻璃。 |
+| `setLiquidFusionScaleX/Y`、`setLiquidFusionLightParams`、`setLiquidFusionShadowParams`、`setLiquidFusionCornerSmoothTransition`、`setLiquidFusionSuperEllipseTransition` | 发现了形状缩放、光影和连续圆角参数。当前没有适配各 ROM 的可靠数组和默认值证据，保留系统预设。 |
+| `setGlassEffectLensRefraction`、`setGlassEffectDispersion` | 仅在底栏交互透镜中启用。原生视图缺少接口或调用失败时，回退到选中底板横移。 |
+| `setGlassEffectDispersionSaturation`、`setLiquidGlassRimLight` | 未启用额外色散饱和度和传感器边光。 |
+| `setMaterialMaskColor`、`setMaterialColorGain`、`setMaterialGradient`、`setVibrancyEffect` | 颜色与蒙版控制需要针对主题验证。保留现有文字对比度与菜单底色。 |
+| `VLiquidSpringAnimationHelper`、`TouchLightEffectDelegate` | 所查固件中构造与触摸入口标记为 `BLOCKED`。系统应用的整套物理弹簧及点触光未接入。融合与菜单变形进度由 Android 单一 `Choreographer` 驱动。 |
+
+Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）检查原生材质接口。`regular interactive` 表示底栏外壳，`clear interactive` 表示输入底板，`clear` 表示顶栏模糊。共享触摸观察器只接收已分派的手势。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。
+
+`scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位，并在 `Box.onVisibilityAggregated` 与 `Box.setAlpha` 中同步 `AndroidGlass` 可见性与透明度。`android-glass/origin-os/VivoMaterial.java` 浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.024、折射强度 120、范围 32、`chooseMaterialBlurIteration(3)`、G2 连续圆角、`setMaterialFPS(60, true)` 与 `setMaterialForceUpdateBg(false)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何、可见性、透明度和主题变化时同步，被覆盖页面或隐藏标签自动通过 `setMaterialUpdateSuppressed(true)` 停止模糊更新，切回前台立即可见。顶栏背景单独使用系统渐变模糊（`y={0.62,0.86,0.86,1.0}`、`alpha={1.0,0.45,0.45,0.0}`、迭代 3、60 fps），并在顶部 `alpha <= 0.01` 时置零并抑制模糊。
+
+`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。`NativeActionMenuButton` 统一承接任务/项目视图的会话、项目、Worktree、远程列表、计划任务及设置行的 `...` 菜单：真实 iOS 走原生 `<MenuButton>`（iOS 26 液态玻璃原生展开），支持原生玻璃的 Android 走懒挂载锚定 `<Popover>`（复用 `androidMenuSurface` 与 `GlassMenuMorph`），其余 Android 与无头测试保留原半浮层回退。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 在布局弹簧的容器内保留同一块 `AndroidComposerGlass`，收起和展开共用它。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+
+OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立原生玻璃（按压时圆形图标按钮以 `1.16×`、胶囊以 `1.06×` 弹性膨胀，与 OriginUI `VLiquidConfig` 对齐，不再在按下时挂载融合层替换独立玻璃）；搜索行仍保留按压融合。弹出菜单以清透弹簧（`0.62×0.54 → 1.0`、`250ms`、无模糊糊脸 `RenderEffect`）展开，容器 `p-1.5` 内嵌同心圆角 `rounded-[18px]` 菜单项，按压呈柔和胶囊底色高亮。切页滑动期间保持顶栏渐变模糊常驻（不再在 340 ms 过渡期内回退实底或延迟弹出），仅 `androidMotionInFlight` 继续在切页与滚动期间暂停装饰性动效。
+
+### OriginOS 底栏滑块
+
+对齐通讯录 `VBottomNavigationView` / `SliderAnimatorEngine`：启用 OriginOS 原生滑块时外层底栏壳体保持稳固（不整体缩放或晃动），同时关闭底栏及其父行的 `clipChildren` / `clipToPadding` 让 `1.32×/1.35×` 液态透镜自然溢出边界（解绑时恢复）。跨项点按采用两阶段零弹跳临界阻尼弹簧——按住阶段 0.5 秒追随、松手阶段 0.3 秒利落落位，并将点击横移速度同步给透镜产生液态拉伸形变。横拖从当前按压偏置跟手起步（无起手跳变），松手立即锁定目标槽位并携拖动手势初速度以 0.3 秒临界阻尼无弹跳落位；点按与横拖全程均监听底板与透镜布局变化，在 JS 异步提交新标签位置时无跳变抵消坐标差，连点继承当前位置和速度。短点按至少保持 150 毫秒的按压阶段，取消时回到已选项，页面仍在松手时切换且横拖全程零 JS 回调。
+
+滑块每次改变折射参数后，按 OriginUI 的顺序设置系统内沿光，再更新色散和透镜折射。内沿光峰值 0.79、宽度 4。深色额外叠加系统高光，峰值 0.45、宽度 2。两者跟随材质进入和消退，位置变化不会重设边光。若系统拒绝主边光，保留至少一半的选中底色。附加高光失败时仍保留主边光。
+
+`glassSlider` 仅在 OriginOS 的独立透镜接口可用且启用动效时发布为真。底板在按钮下，透镜在按钮上。透镜材质在首次按下时绑定一次（启用 G2 圆角与 60 fps），60 ms 内进入折射和色散（折射 32/38，透镜折射 48）；按压目标横向 1.32、纵向 1.35，同时支持横拖速度形变（650 dp/s）与点击速度形变（3000 dp/s）。松手 40 ms 内消退折射，80 ms 后开始恢复选中底色，280 ms 归零全部光学参数并通过 `setMaterialAlpha(0)` + `setMaterialUpdateSuppressed(true)` 保留预绑定材质休眠（避免每次点击反复 `setMaterial`/`clearMaterial` 触发 GPU 预热抖动），缩放回弹落定后立即停止帧回调；解绑、尺寸/主题变更或厂商接口失败时完整调用 `clearMaterial()`。`GlassMotion` 只保留一个待执行的帧回调，静止时休眠。JVM 用例覆盖时序和调用次数，实际材质及帧耗时需在同一台 vivo 手机上对照通讯录验证。
+
 ## 布局
+
+支持原生玻璃时，首页滚动区延伸到状态栏后方。`ConnectedHomeTabs` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白。Android 用量页的分段栏随各自页面纵向滚动，横滑切换时保留各页阅读位置。
 
 | 路径 | 内容 |
 | --- | --- |
@@ -78,6 +130,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | --- | --- |
 | `yuri.datePicker` | `CalendarView` inline 单日期；严格 `yyyy-MM-dd`、周起始、min/max |
 | `yuri.switch` | Android 系统 `Switch`，用户选择交给 TSX 的 `checked` owner |
+| `yuri.vivo.fusion` | 支持的 vivo 手机上，顶栏与全局搜索用 `View.setLiquidFusionEnabled` 和 `setLiquidFusionParams` 渲染最多三个形状。Android `ValueAnimator` 驱动开合，保留原控件处理输入。减少动态效果、接口缺失或调用失败时各控件独立请求材质。 |
 | `yuri.newSession.inputAX` | 结构化定位唯一输入框并写 `contentDescription`；歧义时报 `failure` 事件 |
 | `yuri.input.metadata` | 校验同形快照，Android 无 AX identifier → 报 `unsupported` |
 | `yuri.composer.spellcheck` | 移植 lease/coordinator 生命周期；Android 无 per-editor spellcheck → `unsupported`，绝不写 |

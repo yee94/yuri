@@ -18,7 +18,12 @@ import { bindGlobalSpeechSurface, getGlobalSpeech } from './global-speech';
 import { createNativeSpeechFollow } from './speech';
 import { app, epoch, reportOwnedError, run, type createChat } from './state';
 import type { NativeBodyRow } from './transcript-body-model';
-import { nextVoiceRecognitionOwner, observeNativeVoiceSettings } from './voice-settings';
+import {
+  isVoiceSettingsChangedError,
+  nextVoiceRecognitionOwner,
+  observeNativeVoiceSettings,
+  refreshNativeVoiceSettings,
+} from './voice-settings';
 
 type ChatErrorKey = Parameters<typeof t>[0];
 export type ChatVoiceDeps = {
@@ -91,7 +96,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const voiceEnabled = () => voiceProvider() !== null && deps.inputMode() === 'normal';
   const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (chat.draft() === '' && keyboardFrame().height === 0));
 
-  let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>;
+  let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>, recoveringProvider = false;
   const holdToTalk = createChatHoldToTalk({
     canStart: voiceCanStart, haptic: style => Haptics.impact(style), focus: deps.editCompactDraft,
     active: (active, held) => {
@@ -100,8 +105,10 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       if (!active) autoRead.endRecognition();
     },
     async start(capture) {
-      const lane = operations.capture(), provider = voiceProvider();
-      const currentCapture = () => capture.current() && lane.current() && deps.statusCurrent() && !deps.readOnlyPrompt() && voiceProvider() === provider;
+      const lane = operations.capture();
+      let provider = voiceProvider();
+      const baseCurrent = () => capture.current() && lane.current() && deps.statusCurrent() && !deps.readOnlyPrompt();
+      const currentCapture = () => baseCurrent() && voiceProvider() === provider;
       await autoRead.beginRecognition();
       if (!provider || !currentCapture()) throw new Error('voice_capture_stale');
       const adapter = await createSettingsVoiceRecognitionAdapter({ expectedHost: lane.scope, call: native, on: (n, cb) => host.on(n, cb), current: currentCapture, invalidated: capture.invalidated, level: capture.level, streaming: true });
@@ -109,7 +116,27 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       const dispose = () => disposal ??= adapter.dispose().catch(async () => adapter.dispose());
       if (!currentCapture()) { await dispose(); throw new Error('voice_capture_stale'); }
       capture.onCancel(dispose);
-      return adapter.start({ owner: `chat-voice:${nextVoiceRecognitionOwner()}`, revision: 1, provider, partial: capture.partial });
+      try {
+        return await adapter.start({ owner: `chat-voice:${nextVoiceRecognitionOwner()}`, revision: 1, provider, partial: capture.partial });
+      } catch (error) {
+        if (!isVoiceSettingsChangedError(error) || !baseCurrent()) throw error;
+        let refreshed: Awaited<ReturnType<typeof refreshNativeVoiceSettings>>;
+        recoveringProvider = true;
+        try {
+          refreshed = await refreshNativeVoiceSettings({ scope: lane.scope, current: baseCurrent, request: path => lane.request(path) });
+        } finally {
+          recoveringProvider = false;
+        }
+        const nextProvider = refreshed?.dictation ?? null;
+        if (!nextProvider || nextProvider === provider || !baseCurrent()) {
+          if (voiceProvider() !== nextProvider) voiceProvider.set(nextProvider);
+          throw error;
+        }
+        provider = nextProvider;
+        voiceProvider.set(nextProvider);
+        if (!currentCapture() || !adapter.supports(nextProvider)) throw error;
+        return adapter.start({ owner: `chat-voice:${nextVoiceRecognitionOwner()}`, revision: 1, provider: nextProvider, partial: capture.partial });
+      }
     },
     complete: (intent, transcript) => {
       if (!deps.statusCurrent() || !operations.current() || deps.readOnlyPrompt() || !voiceEnabled() || chat.draftStatus() !== 'ready') return;
@@ -126,7 +153,10 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     const settings = voiceSettings();
     const next = settings?.dictation ?? null;
     untracked(() => {
-      if (voiceProvider() !== next) { holdToTalk.cancel(); voiceProvider.set(next); }
+      if (voiceProvider() !== next) {
+        if (!(recoveringProvider && next !== null)) holdToTalk.cancel();
+        voiceProvider.set(next);
+      }
       if (next && settings?.scope) void prewarmDirectAsr({ expectedHost: settings.scope, provider: next, call: native });
     });
   });

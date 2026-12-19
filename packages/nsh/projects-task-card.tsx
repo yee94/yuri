@@ -16,6 +16,7 @@ import yuriDark from '../ui/src/lib/theme/themes/yuri-2-dark.json';
 import yuriLight from '../ui/src/lib/theme/themes/yuri-2-light.json';
 import { createStore, createTimeout } from './kit';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
+import { NativeActionMenuButton, supportsAnchoredActionMenu, type NativeActionMenuItem } from './native-action-menu';
 import { NativeShimmerText } from './text-motion';
 
 export type TaskRailAction = { id: 'read' | 'pin' | 'settle' | 'restore'; label: I18nKey; accessibilityLabel?: I18nKey; icon: IconName; disabled?: boolean; fullSwipe?: boolean; destructive?: boolean };
@@ -52,6 +53,7 @@ export function ProjectsTaskCard(props: {
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
   onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
+  menuItems?: readonly NativeActionMenuItem[]; onMenuSelect?: (id: string) => void;
   dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragMoved?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
   /** Compact PC-sidebar card presentation used inside the wide left sidebar. */
   sidebar?: boolean;
@@ -172,7 +174,9 @@ export function ProjectsTaskCard(props: {
           </View>
         </If>
       </View>
-      <If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={13} color={muted()} /></Button></If>
+      <If when={props.menuItems && props.onMenuSelect && supportsAnchoredActionMenu()} else={<If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={compact() ? 13 : 14} color={muted()} /></Button></If>}>
+        <NativeActionMenuButton testID={`projects-task-menu-${props.id}`} title={props.title} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize }} coverOffset={-(compact() ? 26 : actionSize)} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={props.menuItems!} onOpenChange={open => { if (open && st.offset()) { close(); props.onReveal?.(null); } }} onSelect={id => { if (!suppress) props.onMenuSelect?.(id); }}><Icon name="more-2" size={compact() ? 13 : 14} color={muted()} /></NativeActionMenuButton>
+      </If>
       <If when={!compact()}><View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} /></If>
     </View>
   </View>;

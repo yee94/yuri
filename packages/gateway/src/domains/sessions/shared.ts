@@ -119,17 +119,19 @@ export const hasPreviewProxyCredential = (ctx: RouteContext): boolean =>
   ctx.query.has('yuri_preview_token') || /(?:^|;\s*)yuri_preview_token=/.test(ctx.headers.get('cookie') ?? '');
 
 /** Atomic write: a failed write leaves the previous file intact. */
-export const writeJsonFile = async (file: string, value: unknown): Promise<void> => {
+export const writeJsonText = async (file: string, raw: string | Uint8Array): Promise<void> => {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   try {
-    await fs.writeFile(tmp, JSON.stringify(value), 'utf8');
+    await fs.writeFile(tmp, raw);
     await fs.rename(tmp, file);
   } catch (error) {
     await fs.unlink(tmp).catch(() => {});
     throw error;
   }
 };
+
+export const writeJsonFile = async (file: string, value: unknown): Promise<void> => writeJsonText(file, JSON.stringify(value));
 
 /** Missing file is `undefined`; unreadable or corrupt files throw (never empty success). */
 export const readJsonFile = async (file: string): Promise<unknown> => {

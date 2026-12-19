@@ -309,7 +309,7 @@ export function projectUnifiedProjects(input: {
 
 /**
  * Merges local pinned sessions and remote pinned sessions under `__pinned__` manual order,
- * falling back to creation time desc then activity desc (matching Electron `SessionSidebar.tsx`).
+ * falling back to activity time desc then creation time desc.
  */
 export function projectUnifiedPinned(input: {
   localPinned: readonly Session[];
@@ -361,7 +361,7 @@ export function projectUnifiedPinned(input: {
     });
   }
 
-  return orderPinnedSessions(items, input.sessionOrder).map(item => item.record);
+  return orderPinnedSessions(items, input.sessionOrder, item => item.updated).map(item => item.record);
 }
 
 /**

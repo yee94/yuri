@@ -1309,6 +1309,82 @@ describe('desktopHostPool multi-active HostRuntime pool', () => {
     releaseSsh();
   });
 
+  it('revalidates a complete desktop catalog without revisiting its rows and reloads after local changes', async () => {
+    const base = createMultiHostMock();
+    const path = '/api/yuri/session-index';
+    const calls: string[] = [];
+    let reads = 0, partial = false;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name !== 'runtime.request' || !String(body.path).startsWith(path)) return base.handler(name, body);
+      calls.push(String(body.path));
+      if (body.path !== path) return { status: 200, body: { available: true, unchanged: true, contentTag: 'v1' } };
+      const sessions = Array.from({ length: 20 }, (_, i) => ({
+        id: `ses-${i}`, get title() { reads++; return `Session ${i}`; }, time: { updated: i + 1 },
+      }));
+      return { status: 200, body: { available: true, contentTag: 'v1', partial, pinnedSessionIds: [], directories: [{ directory: '/repo', sessions }] } };
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(24);
+    const first = rt.sessions(), initial = reads;
+    expect(first).toHaveLength(20);
+    expect(initial).toBeGreaterThan(0);
+    await rt.refresh();
+    expect(calls.at(-1)).toBe(`${path}?contentTag=v1`);
+    expect(rt.sessions()).toBe(first);
+    expect(reads).toBe(initial);
+    rt.sessions.set([]);
+    await rt.refresh();
+    expect(calls.at(-1)).toBe(path);
+    expect(rt.sessions()).toHaveLength(20);
+    rt.sessionIndexPins.set(['optimistic']);
+    partial = true;
+    await rt.refresh();
+    expect(calls.at(-1)).toBe(path);
+    expect(rt.sessionIndexPins()).toEqual([]);
+    expect(rt.notificationCatalog().domains.sessions).toBe('failed');
+    partial = false;
+    await rt.refresh();
+    expect(calls.at(-1)).toBe(path);
+    expect(rt.notificationCatalog().domains.sessions).toBe('complete');
+    release();
+  });
+
+  it('replays live changes when the displayed catalog changes during a tag check', async () => {
+    const base = createMultiHostMock();
+    const path = '/api/yuri/session-index';
+    let releaseCheck: (() => void) | undefined;
+    let fullReads = 0;
+    hoisted.setCallHandler(async (name, body) => {
+      if (name === 'runtime.request' && body.path === `${path}?contentTag=v1`) {
+        await new Promise<void>(resolve => { releaseCheck = resolve; });
+        return { status: 200, body: { available: true, unchanged: true, contentTag: 'v1' } };
+      }
+      if (name === 'runtime.request' && body.path === path) {
+        fullReads++;
+        return { status: 200, body: { available: true, contentTag: 'v1', directories: [
+          { directory: '/repo', sessions: [{ id: 'ses-local-1', title: 'Before', time: { updated: 1 } }] },
+        ] } };
+      }
+      return base.handler(name, body);
+    });
+    const rt = desktopHostPool.getOrCreate('local');
+    const release = rt.acquire();
+    await flushMicrotasks(24);
+    const refresh = rt.refresh();
+    await flushMicrotasks(24);
+    expect(releaseCheck).toBeDefined();
+    hoisted.rt.host.emit('runtime.event', {
+      key: 'global:local', expectedHost: { hostID: 'local', lease: 'lease-local-1' },
+      data: JSON.stringify({ type: 'session.renamed', properties: { sessionID: 'ses-local-1', title: 'After' } }),
+    });
+    releaseCheck!();
+    await refresh;
+    expect(fullReads).toBe(2);
+    expect(rt.sessions()[0]?.title).toBe('After');
+    release();
+  });
+
   it('syncs sessionIndexPins across yuri:session-index-changed events and hydrates older pinned sessions missing from directory heads', async () => {
     const baseMock = createMultiHostMock();
     let serverPins = ['ses-local-1'];

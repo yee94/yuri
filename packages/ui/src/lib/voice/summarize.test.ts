@@ -30,4 +30,32 @@ describe('sanitizeForTTS', () => {
         expect(sanitizeForTTS(yaml)).toBe('正文第一段。');
         expect(sanitizeForTTS(toml)).toBe('正文第二段。');
     });
+
+    it('strips markdown horizontal rules and table separator rows while preserving inline dashes', () => {
+        const markdown = [
+            '下面分开说清楚：',
+            '',
+            '---',
+            '',
+            '## 一、标题',
+            '',
+            '- - -',
+            '',
+            '===',
+            '',
+            '───',
+            '',
+            '| 列A | 列B |',
+            '| :--- | ---: |',
+            '| 值1 | 值2 |',
+            '',
+            '保留行内破折号——以及 --force 参数。',
+        ].join('\n');
+        expect(sanitizeForTTS(markdown, true)).toBe(
+            '下面分开说清楚：\n\n一、标题\n\n列A 列B\n\n值1 值2\n\n保留行内破折号——以及 --force 参数。',
+        );
+        expect(sanitizeForTTS(markdown)).toBe(
+            '下面分开说清楚： 一、标题 列A 列B 值1 值2 保留行内破折号——以及 --force 参数。',
+        );
+    });
 });

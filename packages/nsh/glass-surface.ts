@@ -1,7 +1,19 @@
-import { colorScheme, effect, host, platform, signal, token, type ViewStyle } from 'nsh';
+import { colorScheme, effect, host, platform, reduceMotion, signal, token, type ViewStyle } from 'nsh';
 
+export const androidGlass = signal(platform.os === 'android' && host?.params?.androidGlass === true);
 const scrolling = signal(false);
 const navigating = signal(false);
+
+// OriginOS/HyperOS header blur stays bound across StackBox slides; hidden screens suppress updates natively.
+export const androidHeaderBlur = () => androidGlass() && host.params?.headerBlur === true;
+
+// Keep the fusion layer mounted underneath so that it can sample during entry.
+export function androidFusionFill(joining = false): ViewStyle {
+  // Individual fills would stop at each button edge and leave the native bridges untinted.
+  if (joining) return { backgroundColor: 'transparent' };
+  const card = token('card');
+  return { backgroundColor: `color-mix(in srgb, ${card} 60%, transparent)` };
+}
 
 export const androidMotionInFlight = () => platform.os === 'android' && (scrolling() || navigating());
 
@@ -42,7 +54,17 @@ function androidRaisedEdge(): ViewStyle {
   return { borderColor: `color-mix(in srgb, ${fg} 16%, transparent)`, borderBottomColor: `color-mix(in srgb, ${fg} 24%, transparent)` };
 }
 
-/** The quiet Android surface: an opaque fill and the theme's own faint hairline, nothing else. */
+/** Native Android applies the vendor material before reducing the fallback fill. */
+export function androidGlassFinish(): ViewStyle {
+  return platform.os === 'android' && androidGlass() ? { glassEffect: 'regular' } : {};
+}
+
+// A faint foreground tint alone has the opposite luminance to the surface under it.
+// Give the OEM preset selector a resolved, opaque color even when the app overrides system appearance.
+export function androidGlassSelectionFill(background = token('background'), foreground = token('foreground'), percent = 10) {
+  return `color-mix(in srgb, ${foreground} ${percent}%, ${background})`;
+}
+
 export function androidFlatSurface(fill?: string): ViewStyle {
   return platform.os !== 'android' ? {} : {
     backgroundColor: fill ?? token('card'), borderWidth: 0.5,
@@ -51,18 +73,25 @@ export function androidFlatSurface(fill?: string): ViewStyle {
   };
 }
 
-/** Opaque Android fallback for floating controls that should read as raised. */
 export function androidFloatingSurface(fill?: string): ViewStyle {
-  return platform.os !== 'android' ? {} : { ...androidFlatSurface(fill), ...androidRaisedEdge() };
+  if (platform.os !== 'android') return {};
+  return { ...androidFlatSurface(fill), ...(androidGlass() ? androidGlassFinish() : androidRaisedEdge()) };
 }
 
-export function androidMenuSurface(): ViewStyle {
+export const androidGlassMotion = () => platform.os === 'android' && androidGlass() && host.params?.glassMotion === true && !reduceMotion();
+export const androidMenuMorph = () => platform.os === 'android' && androidGlass() && host.params?.menuMorph === true && !reduceMotion();
+
+export function androidMenuSurface(origin?: ViewStyle['transformOrigin'], open = false): ViewStyle {
   if (platform.os !== 'android') return {};
   const card = token('card');
   const fill = colorScheme() === 'dark'
     ? `color-mix(in srgb, ${card} 94%, ${token('foreground')})`
     : `color-mix(in srgb, ${card} 36%, ${token('background')})`;
-  return androidFloatingSurface(fill);
+  // `glassTintColor: 'transparent'` signals the native menu glass surface without altering iOS/macOS or fallback fill.
+  const surface: ViewStyle = { ...androidFloatingSurface(fill), ...(androidGlass() ? { glassTintColor: 'transparent' } : {}) };
+  if (!origin || !androidGlassMotion()) return surface;
+  if (androidMenuMorph() && open) return { ...surface, transformOrigin: origin };
+  return { ...surface, transformOrigin: origin, transitionProperty: 'opacity, transform', transitionDuration: open ? 210 : 140, transitionTimingFunction: 'cubic-bezier(0.22, 1, 0.36, 1)' };
 }
 
 /** `NSGlassEffectView` arrived in macOS 26; earlier systems ignore `glassEffect` and need a painted fill. */

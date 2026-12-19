@@ -124,7 +124,26 @@ function registerAssistantRoutes(
 
   const snapshot = route(async () => {
     await assistants.ensureDefaultAssistant();
-    return json(assistants.snapshot());
+    const raw = assistants.snapshot();
+    const enterpriseSummaries = channels.summaries();
+    const weixinSummaries = weixin.summaries();
+    if (!enterpriseSummaries.size && !weixinSummaries.size) return json(raw);
+    return json({
+      ...raw,
+      assistants: (raw.assistants as ReadonlyArray<Record<string, unknown>>).map((entry) => {
+        const assistantID = String(entry.id ?? '');
+        const ent = enterpriseSummaries.get(assistantID);
+        const wx = weixinSummaries.get(assistantID);
+        if (!ent && !wx) return entry;
+        return {
+          ...entry,
+          channels: {
+            ...(ent ?? {}),
+            ...(wx ? { weixin: wx } : {}),
+          },
+        };
+      }),
+    });
   });
   router.get(base, snapshot);
   router.get(`${base}/snapshot`, snapshot);

@@ -5,6 +5,10 @@ on:
     tags: ['nsh-native/v*']
   workflow_dispatch:
     inputs:
+      android_preview:
+        description: Publish a standalone Android beta from its android-beta/v tag without OTA
+        type: boolean
+        default: false
       version:
         description: NSH release version for a replacement TestFlight build
         required: true
@@ -39,7 +43,7 @@ jobs:
     concurrency:
       group: nsh-native-beta-testflight
       queue: max
-    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios
+    if: vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true' && !inputs.skip_ios && !inputs.android_preview
     runs-on: xcode-27
     timeout-minutes: 90
     outputs:
@@ -162,7 +166,7 @@ jobs:
           done
 
   android:
-    if: inputs.release_tag && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
+    if: (inputs.release_tag || inputs.android_preview) && vars.YURI_RELEASE_IDENTITIES_VERIFIED == 'true'
     runs-on: macos-26
     timeout-minutes: 120
     permissions:
@@ -175,6 +179,11 @@ jobs:
       YURI_NSH_OTA_MANIFEST_KEY: ${{ vars.YURI_NSH_OTA_MANIFEST_KEY }}
       YURI_NSH_OTA_PACKAGE_ROOT: ${{ vars.YURI_NSH_OTA_PACKAGE_ROOT }}
     steps:
+      - name: Validate standalone Android beta tag
+        if: inputs.android_preview
+        run: |
+          [[ "$YURI_NSH_RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          test "$GITHUB_REF" = "refs/tags/android-beta/v$YURI_NSH_RELEASE_VERSION"
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_ref }}
@@ -208,7 +217,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          : "${KEYSTORE:?}" "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          : "${KEYSTORE:?}"
+          if [[ '${{ inputs.android_preview }}' == true ]]; then
+            unset YURI_NSH_OTA_BASE YURI_NSH_OTA_MANIFEST_KEY YURI_NSH_OTA_PACKAGE_ROOT
+          else
+            : "${YURI_NSH_OTA_MANIFEST_KEY:?}" "${YURI_NSH_OTA_PACKAGE_ROOT:?}"
+          fi
           export NSH_ANDROID_KEYSTORE
           NSH_ANDROID_KEYSTORE=$(mktemp "$RUNNER_TEMP/nsh-android-key.XXXXXX")
           trap 'rm -f "$NSH_ANDROID_KEYSTORE"' EXIT
@@ -224,8 +238,7 @@ jobs:
             exit 0
           fi
           mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative.apk" "$prefix-arm64.apk"
-          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-armeabi-v7a.apk" "$prefix-arm32.apk"
-          mv "$NSH_ANDROID_BUILD_OUTPUT/YuriNative-x86_64.apk" "$prefix-x86_64.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$prefix-arm64.apk" | grep -Fx "native-code: 'arm64-v8a'"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         if: steps.apk.outputs.legacy != 'true'
         with:
@@ -234,10 +247,23 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Upload NSH APK to the matching GitHub Release
+        if: "!inputs.android_preview"
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android"*.apk --clobber
+        run: |
+          suffix=-arm64
+          if [[ '${{ steps.apk.outputs.legacy }}' == true ]]; then suffix=''; fi
+          gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android$suffix.apk" --clobber
+      - name: Publish standalone Android prerelease
+        if: inputs.android_preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease --latest=false \
+            --title "Yuri Native Android v$YURI_NSH_RELEASE_VERSION · OriginOS 与 HyperOS 玻璃体验版" \
+            --notes "Yuri Native Android ARM64 完整体验版（构建 ${YURI_NSH_RELEASE_BUILD}），关闭 OTA。🔄 同步最新主干，包含新版语音输入、引用与置顶会话体验。🫧 保留 OriginOS 和 HyperOS 原生玻璃，适配新版输入框、底栏和项目菜单。" \
+            "$RUNNER_TEMP/YuriNative-$YURI_NSH_RELEASE_VERSION-android-arm64.apk"
 
   distribute:
     needs: upload

@@ -8,6 +8,7 @@ import { createBtwGenerate, createBtwOwner, nativeBtwQuestion, type BtwScope, ty
 import { Icon } from './Icon';
 import { NativeComposerSend } from './composer-send';
 import { androidChatComposerSurface, nativeComposerSurface, NativeSessionGlass } from './composer-surface';
+import { AndroidComposerGlass } from './android-composer-glass';
 import { NativeConversationMessageText, NativeMessageText, nativeQuoteBorderColor } from './message-text';
 import { nativeAssistantMarkdownTextStyle, nativeTranscriptMarkdownStyles } from './transcript-body-markdown';
 import { nativeSessionUserBubbleClass, nativeSessionUserBubbleStyle } from './assistants-send-flight';
@@ -70,7 +71,8 @@ export function NativeBtwContent(props: BtwContext & { owner: BtwOwner; state: (
     <View class="px-3 pt-2" style={{ ...nativeDensity().chat.composerOuter, paddingBottom: keyboardFrame().height > 0 ? 'calc(env(keyboard-inset-height) + 12px)' : 'calc(env(safe-area-inset-bottom) + 16px)' }}>
       <View>
         <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}><NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} /></If>
-        <View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface() : glassReady() ? {} : nativeComposerSurface), ...nativeDensity().chat.composerSurface }}>
+        <View class="px-3 pt-1 pb-1" style={{ ...(platform.os === 'android' ? androidChatComposerSurface(true) : glassReady() ? {} : nativeComposerSurface), ...nativeDensity().chat.composerSurface }}>
+          <AndroidComposerGlass visible={props.active} />
           <NativeConversationQuoteChips quotes={state().quotes} disabled={!props.active} onRemove={bound((a, i: number) => owner.removeQuote(i, a))} />
           <Input testID="chat-btw-input" multiline autoFocus={props.active} readonly={!props.active} value={state().draft} placeholder={t('chat.btw.placeholder')} onChange={bound((a, e: { value: string }) => owner.edit(e.value, a))} class="android:placeholder:text-foreground/70 min-h-[52px] max-h-36 py-[10px]" style={{ color: token('foreground'), ...nativeChatTextStyle('composer'), ...nativeDensity().chat.input, backgroundColor: 'transparent', borderWidth: 0 }} />
           <View class="min-h-10 flex-row items-center gap-2" style={nativeDensity().chat.actions}>

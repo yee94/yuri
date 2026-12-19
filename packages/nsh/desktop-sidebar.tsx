@@ -2287,12 +2287,14 @@ export function DesktopSidebar(props: {
     source: readonly Session[] | undefined;
     savedOrder: readonly string[] | undefined;
     savedActivity: Readonly<Record<string, number>> | undefined;
+    pinnedIds: ReadonlySet<string>;
     ordered: Session[];
   };
   const cachedProjectOrderById = new Map<string, CachedProjectOrder>();
   const localProjectGroups = computed(() => {
     const ownership = projectOwnership();
     const orderSnap = sidebar.sessionOrder();
+    const pinnedIds = allPinnedSessionIds();
     const q = searchQuery();
     const visibleIds = q ? new Set(sortedSessions().map(s => s.id)) : null;
     const result: Array<{ project: Project; sessions: Session[]; allSessions: Session[] }> = [];
@@ -2309,16 +2311,18 @@ export function DesktopSidebar(props: {
         cached &&
         cached.source === rawOwned &&
         cached.savedOrder === savedOrder &&
-        cached.savedActivity === savedActivity
+        cached.savedActivity === savedActivity &&
+        cached.pinnedIds === pinnedIds
       ) {
         ownedAll = cached.ordered;
       } else {
         const ownedUnordered = (rawOwned ?? []).filter(s => !s.archivedAt || s.archivedAt <= 0);
-        ownedAll = orderScopedSessions(ownedUnordered, scopeKey, orderSnap);
+        ownedAll = orderScopedSessions(ownedUnordered, scopeKey, orderSnap, sessionActivityAt, { pinnedIds });
         cachedProjectOrderById.set(project.id, {
           source: rawOwned,
           savedOrder,
           savedActivity,
+          pinnedIds,
           ordered: ownedAll,
         });
       }

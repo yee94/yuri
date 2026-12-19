@@ -118,6 +118,7 @@ async function fixture(options: { covered?: boolean; rootToken?: boolean; legacy
     './i18n': { t: (key: string) => key, effectiveLocale: () => 'en' }, './model': model, './settings-protocol': protocol,
     './runtime-scope': scopeCore, './settings-basics-core': basicCore,
     './settings-voice-confirm': confirmation, './settings-voice-recognition': recognition,
+    './voice-settings': { publishNativeVoiceSettings: () => undefined },
     './settings-collections-core': collectionCore, './project-settings': projectSettings,
     './settings-collection-operations': collectionOperations,
     './settings-collection-jsonc': collectionJSONC, './settings-collection-scope': collectionScope,

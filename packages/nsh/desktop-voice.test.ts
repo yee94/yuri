@@ -57,7 +57,6 @@ interface DesktopVoiceModule {
     disabled?: boolean;
     testID?: string;
     variant?: 'footer' | 'inline';
-    primarySize?: number;
   }) => MockVNode;
   mergeDictationTranscript: (base: string, transcript: string) => string;
   resolveDesktopDictationError: (cause: unknown) => { message: string; needsConfig: boolean };
@@ -83,7 +82,6 @@ interface DesktopVoiceModule {
     surfaceActive?: () => boolean;
     onBeforeStart?: () => void;
     onSubmit?: () => void | Promise<void>;
-    preferPrimaryAction?: () => boolean;
     onError?: (message: string, meta?: { needsConfig?: boolean }) => void;
     onRecordingChange?: (recording: boolean) => void;
     blurInput?: () => void;
@@ -108,7 +106,6 @@ interface DesktopVoiceModule {
     processing: () => boolean;
     loading: () => boolean;
     active: () => boolean;
-    primaryAction: () => boolean;
     start: (opts?: { held?: boolean }) => Promise<void>;
     finish: (opts?: { restoreFocus?: boolean; autoSend?: boolean }) => Promise<void>;
     cancel: () => void;
@@ -360,6 +357,33 @@ function loadDesktopVoice(options?: {
     if (id === './voice-settings') {
       return {
         observeNativeVoiceSettings: () => voiceSettingsSignal,
+        isVoiceSettingsChangedError: (cause: unknown) => {
+          const msg = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : '';
+          return msg === 'settingsChanged' || msg.includes('speech_settings_changed') || msg.includes('settingsChanged');
+        },
+        refreshNativeVoiceSettings: async (input: {
+          scope: { hostID: string; lease: string } | null | undefined;
+          current: () => boolean;
+          request: (path: string) => Promise<unknown>;
+        }) => {
+          if (!input.scope || !input.current()) return undefined;
+          asrDirectRunner.invalidateDirectAsrTickets();
+          const raw = (await input.request('/api/voice/settings')) as Record<string, unknown> | null;
+          if (!input.current() || !raw) return undefined;
+          const dictation =
+            raw.dictationEnabled === false
+              ? null
+              : typeof raw.sttProvider === 'string'
+                ? raw.sttProvider
+                : undefined;
+          const next = {
+            scope: input.scope,
+            dictation,
+            dictationConfigured: raw.configured !== false,
+          };
+          voiceSettingsSignal.set(next as never);
+          return next;
+        },
       };
     }
     if (id === './state') {
@@ -498,12 +522,11 @@ describe('desktop-voice', () => {
   });
 
   describe('createDesktopDictation', () => {
-    it('keeps the microphone in its starting position while partial text updates the draft', async () => {
+    it('tracks the insertion point while partial text updates the draft', async () => {
       const env = loadDesktopVoice();
       let draft = '';
-      const dictation = env.voice.createDesktopDictation({ getText: () => draft, setText: text => { draft = text; }, preferPrimaryAction: () => !draft.trim() });
+      const dictation = env.voice.createDesktopDictation({ getText: () => draft, setText: text => { draft = text; } });
 
-      expect(dictation.primaryAction()).toBe(true);
       await dictation.start();
       env.emitHost('voiceRecognition.partial', { text: 'streaming preview' });
       expect(draft).toBe('streaming preview');
@@ -511,13 +534,9 @@ describe('desktop-voice', () => {
       env.emitHost('voiceRecognition.partial', { text: '转写更新🎙️' });
       expect(draft).toBe('转写更新🎙️');
       expect(dictation.selectedRange()).toEqual({ start: draft.length, end: draft.length });
-      expect(dictation.primaryAction()).toBe(true);
       await dictation.finish();
       expect(draft).toBe('final transcript');
       expect(dictation.selectedRange()).toBeUndefined();
-      expect(dictation.primaryAction()).toBe(false);
-      draft = '';
-      expect(dictation.primaryAction()).toBe(true);
     });
 
     it('merges partial transcripts, finishes with final transcript, and restores base on cancel', async () => {
@@ -976,15 +995,8 @@ describe('desktop-voice', () => {
       expect(attachInline.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
       expect(dictationInlineBtn.props.hoverStyle).toEqual({ backgroundColor: 'rgba(255,255,255,0.09)' });
 
-      const primary = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
-      expect(findNode(primary, v => v.type === 'Button')?.props.style).toMatchObject({ width: 28, height: 28, borderRadius: 14, backgroundColor: '#FFFFFF' });
-      expect(findNode(primary, v => v.type === 'Icon')?.props).toMatchObject({ name: 'mic', color: '#212121' });
-
       // Recording state uses voiceActive fill + primaryForeground inner glyph and suppresses hover wash
       await dictation.start();
-      const primaryRecording = env.voice.DesktopDictationButton({ testID: 'primary-mic', primarySize: 28, dictation });
-      expect(findNode(primaryRecording, v => v.type === 'Button')?.props.style).toMatchObject({ backgroundColor: '#3BCC80', opacity: 1 });
-      expect(findNode(primaryRecording, v => v.type === 'Icon')?.props.name).toBe('mic-fill');
       const recordingTree = env.voice.DesktopDictationButton({ testID: 'mic', dictation });
       const recordingBtn = findNode(recordingTree, v => v.type === 'Button')!;
       const recordingIcon = findNode(recordingTree, v => v.type === 'NativeVoiceActivityIcon')!;
@@ -1236,7 +1248,10 @@ describe('desktop-voice', () => {
       env.dispose();
     });
 
-    it('routes desktop plugin:* ASR through isomorphic asrDirect runtime (zero voiceRecognition proxy)', async () => {
+    it.each([
+      { fails: false, expected: '桌面直连同构成功。' },
+      { fails: true, expected: '桌面直连' },
+    ])('uses the native plugin ASR result or keeps the draft (finish fails: $fails)', async ({ fails, expected }) => {
       let activeSessionId = '';
       const env = loadDesktopVoice({
         locale: 'zh-CN',
@@ -1281,7 +1296,10 @@ describe('desktop-voice', () => {
             activeSessionId = String(input.sessionId ?? '');
             return { ok: true };
           }
-          if (name === 'asrDirect.sessionFinish') return { text: '桌面直连同构成功。' };
+          if (name === 'asrDirect.sessionFinish') {
+            if (fails) throw new Error('asr_direct_replay_unavailable');
+            return { text: '桌面直连同构成功。' };
+          }
           if (name === 'asrDirect.sessionCancel') return null;
           return null;
         },
@@ -1311,12 +1329,188 @@ describe('desktop-voice', () => {
       expect(draft).toBe('桌面直连');
 
       await dictation.finish({ restoreFocus: false });
-      expect(dictation.status()).toBe('idle');
-      expect(draft).toBe('桌面直连同构成功。');
+      expect(dictation.status()).toBe(fails ? 'error' : 'idle');
+      expect(draft).toBe(expected);
       // Driver was compiled once during prewarm and reused on dictation start
       expect(env.nativeCalls.filter(c => c.name === 'asrDirect.driverLoad')).toHaveLength(1);
       expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.finish')).toHaveLength(0);
 
+      env.dispose();
+    });
+
+    it('recovers seamlessly when starting with stale wetype after Host switched to doubao (409 speech_settings_changed)', async () => {
+      let activeSessionId = '';
+      const requestedSessionProviders: string[] = [];
+      const errors: string[] = [];
+      const env = loadDesktopVoice({
+        locale: 'zh-CN',
+        dictationProvider: 'plugin:yuri-plugin-free-asr:wetype',
+        dictationConfigured: true,
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return { supported: true, providers: ['local', 'openai-compatible', 'volcengine'], streaming: true };
+          }
+          if (name === 'asrDirect.capabilities') {
+            return { audioFormats: ['opus-20ms', 'pcm16-16k'], driverRuntime: 'native', maximumSeconds: 60 };
+          }
+          if (name === 'runtime.request') {
+            if (input.path === '/api/voice/settings') {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  dictationEnabled: true,
+                  sttProvider: 'plugin:yuri-plugin-free-asr:doubao',
+                  configured: true,
+                }),
+              };
+            }
+            if (input.path === '/api/voice/session') {
+              const body = typeof input.body === 'string' ? JSON.parse(input.body) : input.body;
+              const provider = String((body as Record<string, unknown>)?.provider ?? '');
+              requestedSessionProviders.push(provider);
+              if (provider === 'plugin:yuri-plugin-free-asr:wetype') {
+                return {
+                  status: 409,
+                  body: JSON.stringify({ error: 'speech_settings_changed' }),
+                };
+              }
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  transport: 'plugin-direct',
+                  providerId: 'plugin:yuri-plugin-free-asr:doubao',
+                  driverHash: 'doubao-hash-v1',
+                  audioFormat: 'opus-20ms',
+                  expiresAt: Date.now() + 600_000,
+                  allowedOrigins: ['wss://openspeech.bytedance.com'],
+                  ticket: { host: 'openspeech.bytedance.com', token: 'doubao-tok' },
+                }),
+              };
+            }
+            if (String(input.path).includes('/driver')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  providerId: 'plugin:yuri-plugin-free-asr:doubao',
+                  hash: 'doubao-hash-v1',
+                  audioFormat: 'opus-20ms',
+                  code: 'return { createSession() { return {}; } };',
+                }),
+              };
+            }
+          }
+          if (name === 'asrDirect.driverLoad') return { compiled: true };
+          if (name === 'asrDirect.sessionStart') {
+            activeSessionId = String(input.sessionId ?? '');
+            return { ok: true };
+          }
+          if (name === 'asrDirect.sessionFinish') {
+            return { text: '切回豆包输入法立即成功。' };
+          }
+          if (name === 'asrDirect.sessionCancel') return null;
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        onError: msg => { errors.push(msg); },
+      });
+      await new Promise(r => setTimeout(r, 0));
+      await flushMicrotasks();
+
+      await dictation.start({ held: false });
+      expect(errors).toEqual([]);
+      expect(dictation.status()).toBe('recording');
+      expect(activeSessionId).toBeTruthy();
+      expect(requestedSessionProviders).toContain('plugin:yuri-plugin-free-asr:wetype');
+      expect(requestedSessionProviders).toContain('plugin:yuri-plugin-free-asr:doubao');
+
+      await dictation.finish({ restoreFocus: false });
+      expect(dictation.status()).toBe('idle');
+      expect(draft).toBe('切回豆包输入法立即成功。');
+      expect(errors).toEqual([]);
+      env.dispose();
+    });
+
+    it('recovers seamlessly when native builtin start rejects with settingsChanged after Host switched to doubao', async () => {
+      const errors: string[] = [];
+      const env = loadDesktopVoice({
+        locale: 'zh-CN',
+        dictationProvider: 'local',
+        dictationConfigured: true,
+        nativeCall: async (name, input) => {
+          if (name === 'voiceRecognition.capabilities') {
+            return { supported: true, providers: ['local', 'openai-compatible', 'volcengine'], streaming: true };
+          }
+          if (name === 'asrDirect.capabilities') {
+            return { audioFormats: ['opus-20ms', 'pcm16-16k'], driverRuntime: 'native', maximumSeconds: 60 };
+          }
+          if (name === 'voiceRecognition.start') {
+            throw new Error('settingsChanged');
+          }
+          if (name === 'runtime.request') {
+            if (input.path === '/api/voice/settings') {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  dictationEnabled: true,
+                  sttProvider: 'plugin:yuri-plugin-free-asr:doubao',
+                  configured: true,
+                }),
+              };
+            }
+            if (input.path === '/api/voice/session') {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  transport: 'plugin-direct',
+                  providerId: 'plugin:yuri-plugin-free-asr:doubao',
+                  driverHash: 'doubao-hash-v2',
+                  audioFormat: 'opus-20ms',
+                  expiresAt: Date.now() + 600_000,
+                  allowedOrigins: ['wss://openspeech.bytedance.com'],
+                  ticket: { host: 'openspeech.bytedance.com', token: 'doubao-tok-2' },
+                }),
+              };
+            }
+            if (String(input.path).includes('/driver')) {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  providerId: 'plugin:yuri-plugin-free-asr:doubao',
+                  hash: 'doubao-hash-v2',
+                  audioFormat: 'opus-20ms',
+                  code: 'return { createSession() { return {}; } };',
+                }),
+              };
+            }
+          }
+          if (name === 'asrDirect.driverLoad') return { compiled: true };
+          if (name === 'asrDirect.sessionStart') return { ok: true };
+          if (name === 'asrDirect.sessionFinish') return { text: '本地切豆包成功。' };
+          if (name === 'asrDirect.sessionCancel') return null;
+          return null;
+        },
+      });
+
+      let draft = '';
+      const dictation = env.voice.createDesktopDictation({
+        getText: () => draft,
+        setText: next => { draft = next; },
+        onError: msg => { errors.push(msg); },
+      });
+      await new Promise(r => setTimeout(r, 0));
+      await flushMicrotasks();
+
+      await dictation.start({ held: false });
+      expect(dictation.status()).toBe('recording');
+      await dictation.finish({ restoreFocus: false });
+      expect(dictation.status()).toBe('idle');
+      expect(draft).toBe('本地切豆包成功。');
+      expect(errors).toEqual([]);
       env.dispose();
     });
   });

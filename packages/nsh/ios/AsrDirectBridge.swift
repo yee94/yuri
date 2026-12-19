@@ -303,7 +303,6 @@ enum AsrDirectCrypto {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 120
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         self.session = session
         let task = session.webSocketTask(with: request)
@@ -950,7 +949,7 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
   let wsSeq = 0;
   let wsReqSeq = 0;
   const MAX_DRIVERS = 16;
-  const MAX_BUFFERED_BYTES = 1920000;
+  const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
   const FINAL_TIMEOUT_MS = 15000;
 
   function makeRuntime(getSessionId) {
@@ -1060,6 +1059,14 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         return;
       }
       let sess = sessions.get(sessionId);
+      if (replayAll && !sess) {
+        N.onStartResult(reqId, false, 'asr_direct_session_missing');
+        return;
+      }
+      if (replayAll && sess && sess.replayTruncated) {
+        N.onStartResult(reqId, false, 'asr_direct_replay_unavailable');
+        return;
+      }
       if (replayAll && sess) {
         try { sess.driverSession && sess.driverSession.close(); } catch (_) {}
         closeSessionSockets(sess);
@@ -1083,7 +1090,7 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
           socketIds: new Set(),
           recordedChunks: early.slice(),
           recordedBytes: earlyBytes,
-          pendingChunks: early.slice(),
+          replayTruncated: false,
           connected: false,
           cancelled: false,
           lastPartial: '',
@@ -1117,8 +1124,9 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
             const rid = sess.finishReqId;
             sess.finishReqId = null;
             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
-            N.onFinishResult(rid, true, resolved || sess.lastPartial);
-            api.cancelSession(sessionId);
+            const complete = Boolean(resolved.trim()) || !sess.lastPartial.trim();
+            N.onFinishResult(rid, complete, complete ? resolved : 'asr_direct_empty_final');
+            if (complete) api.cancelSession(sessionId);
           }
         });
         ds.onError((err, meta) => {
@@ -1132,7 +1140,6 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
             sess.finishReqId = null;
             if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
             N.onFinishResult(rid, false, expired ? 'asr_direct_ticket_expired' : msg);
-            if (!expired) api.cancelSession(sessionId);
             return;
           }
           N.onError(sessionId, msg, expired);
@@ -1143,9 +1150,12 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
             N.onStartResult(reqId, false, 'asr_direct_cancelled');
             return;
           }
+          if (sess.replayTruncated) {
+            N.onStartResult(reqId, false, 'asr_direct_replay_unavailable');
+            return;
+          }
           sess.connected = true;
-          const flush = replayAll ? sess.recordedChunks.slice() : sess.pendingChunks.splice(0, sess.pendingChunks.length);
-          sess.pendingChunks = [];
+          const flush = sess.recordedChunks;
           for (let i = 0; i < flush.length; i++) {
             if (sess.cancelled || sess.driverSession !== ds) break;
             ds.pushAudio(flush[i]);
@@ -1176,14 +1186,23 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         return;
       }
       if (sess.cancelled) return;
-      if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
-        sess.recordedChunks.push(bytes);
-        sess.recordedBytes += bytes.length;
+      if (!sess.replayTruncated) {
+        if (sess.recordedBytes + bytes.length <= MAX_BUFFERED_BYTES) {
+          sess.recordedChunks.push(bytes);
+          sess.recordedBytes += bytes.length;
+        } else {
+          // A partial replay would silently drop the tail; refuse replays instead.
+          sess.replayTruncated = true;
+          sess.recordedChunks = [];
+          sess.recordedBytes = 0;
+          if (!sess.connected) {
+            sess.terminalError = 'asr_direct_replay_unavailable';
+            N.onError(sessionId, sess.terminalError, false);
+          }
+        }
       }
       if (sess.connected && sess.driverSession) {
         try { sess.driverSession.pushAudio(bytes); } catch (_) {}
-      } else {
-        sess.pendingChunks.push(bytes);
       }
     },
 
@@ -1197,15 +1216,15 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         api.pushAudio(sessionId, tailBase64);
       }
       if (sess.finalText !== null) {
-        const text = sess.finalText || sess.lastPartial;
-        N.onFinishResult(reqId, true, text);
-        api.cancelSession(sessionId);
+        const complete = Boolean(sess.finalText.trim()) || !sess.lastPartial.trim();
+        N.onFinishResult(reqId, complete, complete ? sess.finalText : 'asr_direct_empty_final');
+        if (complete) api.cancelSession(sessionId);
         return;
       }
       if (sess.terminalError !== null) {
+        // Failed sessions keep recorded audio for a replay; the JS runner owns cancelSession.
         const errCode = sess.ticketExpired ? 'asr_direct_ticket_expired' : sess.terminalError;
         N.onFinishResult(reqId, false, errCode);
-        if (!sess.ticketExpired) api.cancelSession(sessionId);
         return;
       }
       sess.finishReqId = reqId;
@@ -1213,12 +1232,7 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
         if (sess.finishReqId !== reqId) return;
         sess.finishReqId = null;
         sess.finishTimer = null;
-        if (sess.lastPartial && sess.lastPartial.trim()) {
-          N.onFinishResult(reqId, true, sess.lastPartial);
-        } else {
-          N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
-        }
-        api.cancelSession(sessionId);
+        N.onFinishResult(reqId, false, 'asr_direct_final_timeout');
       }, FINAL_TIMEOUT_MS);
       try {
         sess.driverSession && sess.driverSession.commit();
@@ -1227,7 +1241,6 @@ final class AsrDirectDriverRuntime: @unchecked Sendable {
           sess.finishReqId = null;
           if (sess.finishTimer !== null) { clearTimeout(sess.finishTimer); sess.finishTimer = null; }
           N.onFinishResult(reqId, false, err && err.message ? String(err.message) : 'asr_direct_commit_failed');
-          api.cancelSession(sessionId);
         }
       }
     },
@@ -1347,9 +1360,7 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
 
     private let captureId: String
     private let format: Format
-    private let maxPcmBytes: Int
     private let onChunk: @Sendable (Data, Double) -> Void
-    private let onLimit: @Sendable () -> Void
 
     private let queue = DispatchQueue(label: "com.yee94.yuri.nsh.asr-direct-audio")
     private var engine: AVAudioEngine?
@@ -1361,23 +1372,17 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
     private var pcmCarry = Data()
     private var opusBatch = Data()
     private var opusBatchFrames = 0
-    private var totalPcmBytes = 0
     private var active = false
     private var sessionActivated = false
 
     init(
         captureId: String,
         format: Format,
-        maximumSeconds: Int,
-        onChunk: @escaping @Sendable (Data, Double) -> Void,
-        onLimit: @escaping @Sendable () -> Void
+        onChunk: @escaping @Sendable (Data, Double) -> Void
     ) {
         self.captureId = captureId
         self.format = format
-        let clampedSec = max(1, min(60, maximumSeconds))
-        self.maxPcmBytes = clampedSec * 32_000
         self.onChunk = onChunk
-        self.onLimit = onLimit
     }
 
     func start() throws {
@@ -1519,12 +1524,6 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
 
         let byteCount = Int(outBuffer.frameLength) * 2
         let pcm = Data(bytes: ch[0], count: byteCount)
-        if totalPcmBytes + byteCount > maxPcmBytes {
-            active = false
-            onLimit()
-            return
-        }
-        totalPcmBytes += byteCount
         let level = VoiceRecognitionPCM.level(pcm)
         pcmCarry.append(pcm)
 
@@ -1624,8 +1623,7 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
             #endif
             return [
                 "audioFormats": formats,
-                "driverRuntime": driverRuntime,
-                "maximumSeconds": 60
+                "driverRuntime": driverRuntime
             ]
         }
 
@@ -1743,8 +1741,6 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
         guard activeCapture == nil, activeSessionId == nil else {
             throw AsrDirectFailure.busy
         }
-        let maxSeconds = (obj["maximumSeconds"] as? NSNumber)?.intValue ?? 60
-
         beforeCapture()
         guard await requestPermission() else {
             throw AsrDirectFailure.permissionDenied
@@ -1760,7 +1756,6 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
         let capture = AsrDirectAudioCapture(
             captureId: sessionId,
             format: format,
-            maximumSeconds: maxSeconds,
             onChunk: { [weak self, runtime] chunk, level in
                 runtime.pushAudio(sessionId: sessionId, data: chunk)
                 Task { @MainActor [weak self] in
@@ -1769,12 +1764,6 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
                         "sessionId": sessionId,
                         "level": level
                     ])
-                }
-            },
-            onLimit: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.activeSessionId == sessionId else { return }
-                    self.invalidate()
                 }
             }
         )
@@ -1852,19 +1841,12 @@ private final class AsrDirectAudioCapture: @unchecked Sendable {
             activeCapture = nil
             tail = capture.stopAndFlushTail()
         }
-        do {
-            let text = try await driverRuntime.finishSession(sessionId: sessionId, tail: tail)
-            if activeSessionId == sessionId {
-                activeSessionId = nil
-            }
-            return ["text": text]
-        } catch {
-            let msg = error.localizedDescription
-            if !msg.contains("asr_direct_ticket_expired") && activeSessionId == sessionId {
-                activeSessionId = nil
-            }
-            throw error
+        // A failure keeps the session for asrDirect.sessionReplay; the runner releases it via sessionCancel.
+        let text = try await driverRuntime.finishSession(sessionId: sessionId, tail: tail)
+        if activeSessionId == sessionId {
+            activeSessionId = nil
         }
+        return ["text": text]
         #else
         throw AsrDirectFailure.transport("asr_direct_native_runtime_unavailable")
         #endif

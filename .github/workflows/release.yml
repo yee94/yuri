@@ -995,8 +995,8 @@ jobs:
               expected.push(slim, `${slim}.sha256`);
             }
           }
-          const nshApks = legacy ? [legacyApk] : ['arm64', 'arm32', 'x86_64'].map(abi => `YuriNative-${version}-android-${abi}.apk`);
-          if (process.env.NSH_ANDROID_REQUIRED === 'true' || release.assets.some(asset => nshApks.includes(asset.name))) expected.push(...nshApks);
+          const nshApk = legacy ? legacyApk : `YuriNative-${version}-android-arm64.apk`;
+          if (process.env.NSH_ANDROID_REQUIRED === 'true' || release.assets.some(asset => asset.name === nshApk)) expected.push(nshApk);
           const nshChannel = version.includes('-') ? 'beta' : 'stable';
           const nshPackage = `yuri-nsh-${nshChannel}-${buildNumber}.nshpkg`;
           if (release.assets.some(asset => asset.name === nshPackage)) expected.push(nshPackage);

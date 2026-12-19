@@ -2,7 +2,19 @@
 
 `packages/gateway` owns the Yuri backend control plane and HTTP/SSE/WebSocket surface. Legacy Node.js Express code (`packages/web/server/`) has been removed; all server capabilities now live here and are bundled into `packages/web/dist-gateway/`.
 
+## Memory bounds
+
+Concurrent session-index GETs share the SQLite snapshot and projection while both runtime and revision match. Completed reads are released.
+
+Session summaries stream in directory and activity order with settlement overrides joined by runtime and session. The directory catalog controls display order, including empty directories. Sibling paths share ancestor checkout probes within a single projection.
+
+`sessions-metadata.json` remains the durable Host metadata file. A connection-local SQLite temporary table indexes its serialized values on first use. Batch reads project requested IDs by input ordinal, including duplicates and missing IDs. Serialized writes replace the file atomically before updating the lookup. A failed lookup update forces reimport on the next read.
+
+Usage ingestion streams source rows through the SQLite iterator inside one cache transaction per source window. The unique `ingested_tail` insert gates overlapping turns. Charts and heatmaps consume rows incrementally as well.
+
 ## Event consumers
+
+SQLite-backed replay flushes pending events before reading the log and keeps no duplicate in-memory history. Only the fallback without a database retains a replay ring.
 
 Each domain registers its own `observeCanonicalEvents` subscription in its Effect scope. The bus filters event types, isolates failures and unsubscribes on disposal. Live delivery is the default. To cover asynchronous initialization, capture `bus.latestSeq()` before loading state and supply it as `afterSeq`. The observer replays available logged events in pages before draining buffered live events. The cursor tracks delivery order within the Gateway log. Async work can overlap and each domain owns its idempotency and recovery. This cursor does not acknowledge external side effects or recover events the Gateway never received.
 
@@ -46,7 +58,9 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 | `src/runtime/drivers/opencode-builtin.ts` / `builtin-engine.ts` | In-process OpenCode 2 driver (`opencodeMode: 'builtin'` / `YURI_OPENCODE_MODE=builtin` / tests), disabling native OpenCode automations |
 | `src/runtime/drivers/opencode-remote.ts` / `opencode-managed.ts` | Remote Host and managed OpenCode drivers |
 | `src/runtime/drivers/acp.ts` | Generic ACP agent runtime driver |
-| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+| `src/plugins/plugin-host.ts` / `gui-response.ts` / `plugin-config.ts` / `local-gui.ts` | `YuriPluginHost` (Effect v4 singleton), `GET /api/plugin/gui` revision/cache protocol (`X-Yuri-Gui-Revision`, `X-Yuri-Gui-Code: cached`), and 3-level silent GUI degradation |
+
+For local OpenCode runtimes that omit the GUI feature on active legacy plugins, the Gateway matches the inventory source against global plugin configuration. It exposes `features.gui` for package-contained `./gui-experimental` CJS exports and rechecks active inventory on bundle reads. npm installs must match the reported name and version. The Gateway sends source text and configured options without executing the bundle. OpenCode plugin/config events drive inventory refresh. Directory watches cover local CJS edits and close on removal or host disposal.
 
 ## Domain Modules (`src/domains/`)
 
@@ -69,7 +83,11 @@ Desktop `remote-hosts` probes up to four saved connections concurrently and pres
 
 ### Assistant message channels
 
-企业微信、飞书和钉钉返回连接状态与配置摘要，凭据由 Gateway 持有。`POST /api/yuri/assistants/:assistantID/channels/:provider/discovery` 创建绑定用户探测，`GET` 和 `DELETE` 在相同路径加 `/:id` 后读取与取消。Gateway 最多等待 90 秒接收一条私聊，只返回发送者 ID。探测临时连接在完成、取消或超时时释放，消息不进入助理会话。旧的 `POST .../discover` 保留单请求行为。微信 `DELETE .../weixin/login` 取消当次扫码，`DELETE .../weixin` 解除现有绑定。
+企业微信、飞书和钉钉返回连接状态与配置摘要，凭据由 Gateway 持有。`GET /api/yuri/assistants/snapshot` 在已配置通道的助理上附带只读 `channels` 状态摘要（`status` / `error`）。旧配置 `owner_id` 为空时，状态读取回退到已存 `target.userID`。企业微信建连后收到 `disconnected_event` 或认证失效会立即持久化 `error` 并清理失效 lane，防止后台静默重连。
+
+实时输入/思考状态为尽力而为（best-effort），不阻塞消息受理与投递：个人微信经 `/ilink/bot/getconfig` 与 `/ilink/bot/sendtyping` 在助理回合运行期续期并在结束、解绑或关闭时取消；企业微信经回调帧 `replyStream` 发送流式思考占位，并在首条文本回复或空回合结束时收尾（失败回退 `sendMessage`）。
+
+`POST /api/yuri/assistants/:assistantID/channels/:provider/discovery` 创建绑定用户探测，`GET` 和 `DELETE` 在相同路径加 `/:id` 后读取与取消。Gateway 最多等待 90 秒接收一条私聊，只返回发送者 ID。探测临时连接在完成、取消或超时时释放，消息不进入助理会话。旧的 `POST .../discover` 保留单请求行为。微信 `DELETE .../weixin/login` 取消当次扫码，`DELETE .../weixin` 解除现有绑定。
 
 ### Assistant memory and timing
 
@@ -127,11 +145,13 @@ Script and assistant documentation lives in the built-in `yuri` skill: `referenc
 3. **Fail-closed security:** Remote targets never fall back to local execution when `target` is missing or malformed; `url-token` auth never escalates to cookie/bearer/loopback privileges; non-loopback binds refuse startup without UI authentication unless explicitly opted out.
 4. **Failure never masquerades as empty success:** Snapshot stores (`session-index`, content search, notifications, unread) preserve prior state on upstream failure.
 
-`GET /api/yuri/session-index` adds `contentTag`, a digest of the exact projected body. A request carrying `?contentTag=<tag>` that still matches receives `{ "available": true, "unchanged": true, "contentTag": <tag> }` instead of the full catalog; any other value, or no value, receives the full body. The tag is computed once per in-flight build, so concurrent readers share it.
+`GET /api/yuri/session-index` adds `contentTag`, a digest of the exact projected body. A request carrying `?contentTag=<tag>` that still matches receives `{ "available": true, "unchanged": true, "contentTag": <tag> }` instead of the full catalog; any other value, or no value, receives the full body. The tag is computed once per in-flight build, so concurrent readers share it. Startup backfill hydrates `session_pin` rows missing from `session_summary`, and `GET /api/yuri/session-index/session/:id` falls back to upstream OpenCode (persisting missing pinned rows without overwriting their original timestamps).
 
 Unread snapshots require the global revision to be at least as high as every session revision. Legacy import preserves the source revision, and the unread store raises an inconsistent global revision at startup while preserving existing session rows.
 
 Scheduled session rows include an optional `scheduledTaskKey` encoded as the JSON pair `[projectId, taskId]` or `legacy` for title-only matches. Startup recovers older unread associations from retained task runs. Muting delivery preserves read state.
+
+`POST /auth/session` can issue a revocable device bearer without a fixed expiry for managed SSH. This requires password authentication on a loopback-only `ssh-remote` gateway, a non-Relay request, `clientKind: 'desktop'`, and `issueClientToken`, `trustDevice`, and `managedSsh` all set to true. The flag requests persistence and proves no identity. Cookie lifetimes, other sign-ins and previously issued bearer deadlines are unchanged. Revocation and deduplication still invalidate the old bearer.
 
 `POST /auth/url-token` returns the issuance time in `Date` for both direct HTTP and in-process Relay dispatch. Native clients use it with `expiresAt` to check token validity against monotonic time.
 

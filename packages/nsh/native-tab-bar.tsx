@@ -1,10 +1,10 @@
-import { colorScheme, computed, effect, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
+import { colorScheme, computed, effect, host, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { androidFloatingSurface, androidGlassMotion } from './glass-surface';
 import { nativeAppearance } from './appearance';
 import { nativeWebThemeForVariant } from './appearance-core';
-import { androidFloatingSurface } from './glass-surface';
 import { assistantAvatarArtboard, assistantAvatarStillModel, assistantAvatarSvg } from '../ui/src/lib/assistant-avatar/engine';
 import { resolveAssistantAvatar } from '../ui/src/lib/assistant-avatar/recipe';
 import { androidFloatingTabBar } from './native-density';
@@ -47,7 +47,7 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
 }
 
 /** iOS uses its system TabBar. Android uses a floating pill with a solid theme fill. */
-export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element; /** Limits the bar to the two-pane list column instead of the whole screen. */ width?: number }) {
+export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element; /** Limits the bar to the two-pane list column instead of the whole screen. */ width?: number }) {
   if (usesSystemTabBar(platform.os, props.width)) {
     const laidOut = signal(false);
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
@@ -68,23 +68,58 @@ export function NativeTabBar(props: { testID?: string; items: NativeTabItem[]; a
     </View>;
   }
   const bar = androidFloatingTabBar;
+  // GlassMotion translates the first child natively. Only commit navigation on release.
+  let width = 0, dragging = false, blocked = false, suppressUntil = 0;
+  const enabled = () => platform.os === 'android' && props.nativeGlass === true && props.items.length > 0;
+  const measured = signal(0);
+  const slotWidth = () => (measured() - 2 * bar.padding) / props.items.length;
+  const showPlate = () => enabled() && androidGlassMotion() && slotWidth() > 0 && props.selectedIndex >= 0 && props.selectedIndex < props.items.length;
+  const plateStyle = () => ({ position: 'absolute' as const, pointerEvents: 'none' as const, top: bar.padding, left: bar.padding + props.selectedIndex * slotWidth(), width: slotWidth(), height: bar.tabHeight, borderRadius: bar.tabHeight / 2 });
+  const cancel = () => {
+    if (dragging) suppressUntil = performance.now() + 80;
+    blocked = true;
+    dragging = false;
+  };
   const selectedColor = computed(() => nativeWebThemeForVariant(nativeAppearance.current(), colorScheme())?.colors.primary.base ?? String(token('ring')));
   return <View testID={props.testID} class="flex-row items-center" style={{ ...tabBarFrame(props.width), paddingLeft: bar.horizontalInset, paddingRight: bar.horizontalInset, paddingTop: bar.topPadding, paddingBottom: Math.max(bar.minBottomPadding, safeArea().bottom + bar.bottomGap), gap: bar.trailingGap, pointerEvents: 'box-none' }}
     onLayout={e => props.onHeight(e.bounds.size.height)}>
-    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }) }}>
+    <View class="flex-1 min-w-0 flex-row items-center" style={{ height: bar.height, borderRadius: bar.height / 2, padding: bar.padding, ...(platform.os === 'android' ? androidFloatingSurface() : { glassEffect: 'regular' as const, backdropFilter: 'blur(24px) saturate(1.25)' }), ...(enabled() && androidGlassMotion() ? { glassEffect: 'regular interactive' as const } : {}) }}
+      panActivation={enabled() ? { activeOffsetX: 5, failOffsetY: 10 } : undefined}
+      onLayout={e => { if (width !== e.bounds.size.width) { cancel(); width = e.bounds.size.width; measured.set(width); } }}
+      onTouchStartCapture={e => {
+        if (!enabled() || e.touches.length !== 1) { cancel(); return; }
+        blocked = false; suppressUntil = 0;
+      }}
+      onTouchCancelCapture={cancel}
+      onMoveShouldSetResponderCapture={(_, g) => {
+        if (!enabled() || blocked || g.numberActiveTouches !== 1) return false;
+        if (Math.abs(g.dy) > 10 && Math.abs(g.dy) >= Math.abs(g.dx)) cancel();
+        return !blocked && Math.abs(g.dx) > 5 && Math.abs(g.dx) > Math.abs(g.dy);
+      }}
+      onResponderGrant={() => { dragging = enabled() && !blocked; }}
+      onResponderTerminate={cancel}
+      onResponderRelease={e => {
+        if (!dragging || !enabled() || width <= 2 * bar.padding) { cancel(); return; }
+        const slot = (width - 2 * bar.padding) / props.items.length;
+        const next = Math.max(0, Math.min(props.items.length - 1, Math.floor((e.pageX - bar.horizontalInset - bar.padding) / slot)));
+        cancel();
+        if (next !== props.selectedIndex) props.onChange(next);
+      }}>
+      <If when={showPlate()}><View accessible={false} style={{ ...plateStyle(), backgroundColor: token('accent') }} /></If>
       {props.items.map((item, index) => {
-        const selected = () => index === props.selectedIndex;
+        const highlighted = () => props.selectedIndex === index;
         const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
-        return <Button class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={selected()}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: selected() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...mobilePressTransition('control') }}
-          activeStyle={mobilePressActiveStyle('control')}
-          onPress={() => props.onChange(index)}>
-          <If when={!!avatar()} else={<Icon name={selected() ? filledGlyphs[item.glyph] : item.glyph} size={bar.iconSize} color={selected() ? selectedColor() : String(token('foreground'))} opacity={selected() ? undefined : 0.55} />}>
+        return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
+          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...(enabled() ? {} : mobilePressTransition('control')) }}
+          activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
+          onPress={() => { if (!dragging && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
+          <If when={!!avatar()} else={<Icon name={highlighted() ? filledGlyphs[item.glyph] : item.glyph} size={bar.iconSize} color={highlighted() ? selectedColor() : String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>
-          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: selected() ? '600' : '500', color: selected() ? token('foreground') : `color-mix(in srgb, ${token('foreground')} 55%, transparent)`, numberOfLines: 1 }}>{item.title}</Text>
+          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: highlighted() ? '600' : '500', color: highlighted() ? token('foreground') : `color-mix(in srgb, ${token('foreground')} 55%, transparent)`, numberOfLines: 1 }}>{item.title}</Text>
         </Button>;
       })}
+      <If when={showPlate() && host.params?.glassSlider === true}><View accessible={false} style={plateStyle()} /></If>
     </View>
     <If when={!!props.trailing}>{() => props.trailing}</If>
   </View>;

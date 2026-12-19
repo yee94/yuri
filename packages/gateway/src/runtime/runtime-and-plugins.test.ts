@@ -598,6 +598,60 @@ const wecom = { code: 'export default 1', revision: 'r1', options: { a: 1 } };
 const gui = (id: string) => (id === 'wecom' ? wecom : null);
 
 describe('/api/plugin/gui', () => {
+  it('matches scoped npm sources by active version and rechecks authorization on direct reads', async () => {
+    const name = '@demo/views';
+    const row = { id: 'dashboard', source: { type: 'package', target: name, version: '1.0.0' }, features: {}, state: { status: 'active' } };
+    const gateway = await setup({ catalog: { plugins: [row, { ...row, id: 'failed', state: { status: 'failed' } }] } });
+    vi.stubEnv('XDG_CACHE_HOME', gateway.dir);
+    cleanups.push(() => { vi.unstubAllEnvs(); });
+    fs.mkdirSync(gateway.configDir, { recursive: true });
+    const config = path.join(gateway.configDir, 'opencode.json');
+    fs.writeFileSync(config, JSON.stringify({ plugins: [name] }));
+    for (const id of ['1', '2']) {
+      const root = path.join(gateway.dir, 'opencode', 'npm', `${name}@latest`, id, 'node_modules', name);
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name, version: `${id}.0.0`, exports: { './gui-experimental': './view.cjs' } }));
+      fs.writeFileSync(path.join(root, 'view.cjs'), `module.exports = ${id}`);
+    }
+    expect((await gateway.json('GET', '/api/plugin')).data).toEqual([{ ...row, features: { gui: true } }, expect.objectContaining({ id: 'failed', features: {} })]);
+    const url = '/api/plugin/gui?id=dashboard';
+    expect(await gateway.json('GET', url)).toMatchObject({ data: { code: 'module.exports = 1' } });
+    expect(await gateway.json('GET', '/api/plugin/gui?id=failed')).toMatchObject({ degraded: true });
+    fs.writeFileSync(config, '{}');
+    expect(await gateway.json('GET', url)).toMatchObject({ degraded: true });
+  });
+
+  it('serves active global CJS exports independently and refreshes after local edits', async () => {
+    const source = { type: 'local', path: '' };
+    const row = { id: 'demo', source, features: { server: true }, state: { status: 'active' } };
+    const gateway = await setup({ catalog: { plugins: [row] } });
+    source.path = path.join(gateway.configDir, 'demo');
+    fs.mkdirSync(source.path, { recursive: true });
+    fs.writeFileSync(path.join(source.path, 'package.json'), JSON.stringify({ exports: { './gui-experimental': './gui.cjs' } }));
+    const file = path.join(source.path, 'gui.cjs');
+    fs.writeFileSync(file, 'module.exports = 1');
+    const inventory = async () => (await gateway.json('GET', '/api/plugin')).data[0].features.gui;
+    expect(await inventory()).toBeUndefined();
+    fs.writeFileSync(path.join(gateway.configDir, 'opencode.jsonc'), JSON.stringify({ plugins: [{ package: './demo', options: { mode: 1 } }] }));
+    expect(await inventory()).toBe(true);
+    const url = '/api/plugin/gui?id=demo';
+    const first = await gateway.call('GET', url);
+    expect(await first.json()).toMatchObject({ data: { code: 'module.exports = 1', options: { mode: 1 } } });
+    const headers = { 'x-yuri-gui-revision': first.headers.get('x-yuri-gui-revision')! };
+    expect((await gateway.call('GET', url, undefined, headers)).headers.get('x-yuri-gui-code')).toBe('cached');
+    const changed = vi.fn();
+    const stop = gateway.bus.onEvent?.(event => { if (event.type === 'yuri:plugins-changed') changed(); });
+    fs.writeFileSync(file, 'module.exports = 2');
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+    stop?.();
+    expect(await (await gateway.call('GET', url, undefined, headers)).json()).toMatchObject({ data: { code: 'module.exports = 2' } });
+    fs.unlinkSync(file);
+    fs.writeFileSync(path.join(gateway.dir, 'outside.cjs'), 'private');
+    fs.symlinkSync(path.join(gateway.dir, 'outside.cjs'), file);
+    expect(await inventory()).toBeUndefined();
+    expect(await gateway.json('GET', url)).not.toHaveProperty('data.code');
+  });
+
   it('preserves the exact revision reuse contract', async () => {
     const gateway = await setup({ catalog: { guiBundle: gui } });
     const first = await gateway.call('GET', '/api/plugin/gui?id=wecom');

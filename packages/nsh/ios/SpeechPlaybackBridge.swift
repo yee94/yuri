@@ -300,6 +300,10 @@ private enum SpeechMediaStatus: String {
     private static let retryBackoffsNs: [UInt64] = [500_000_000, 1_500_000_000, 3_000_000_000, 5_000_000_000, 8_000_000_000]
     private static let maxTotalAttemptsPerNode = 12
 
+    private static func hasSpeakableContent(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
+    }
+
     private weak var app: NshAppView?
     private let capture: () throws -> ResourceTransport
     private var transport: ResourceTransport?
@@ -816,7 +820,7 @@ private enum SpeechMediaStatus: String {
                 while !nodeCompleted {
                     guard current(), !Task.isCancelled else { throw CancellationError() }
                     let trimmed = remainingText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
+                    if trimmed.isEmpty || !Self.hasSpeakableContent(trimmed) {
                         nodeCompleted = true
                         break
                     }

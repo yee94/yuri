@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.10.0 `138a434`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
+需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.10.1 `b799cb0`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
 
 ```sh
-# 默认先查找 .nsh/toolchain/nightly-138a434/bin/nsh，再查找 PATH；也可以显式指定。
+# 默认先查找 .nsh/toolchain/nightly-b799cb0/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"
@@ -52,7 +52,7 @@ bun run --cwd packages/nsh ios:dev -- --no-build         # 宿主未变时跳过
 
 ## iOS Native Beta
 
-完整发布使用同一版本和构建号签名并上传 Yuri Native iOS 到 TestFlight 内测，同时把签名 `YuriNative-<version>-android-{arm64,arm32,x86_64}.apk` 放进 GitHub Release。稳定版验证内测关联后，由独立工作流将 Yuri Native 送 TestFlight 外测审核。桌面与移动发布完成后，同一流水线把 NSH 签名 `.nshpkg` 也附到该 Release，并验证 EdgeOne 的清单、包哈希和 Range 下载。预发布只推进 NSH beta 通道。
+完整发布使用同一版本和构建号签名并上传 Yuri Native iOS 到 TestFlight 内测，同时把签名 `YuriNative-<version>-android-arm64.apk` 放进 GitHub Release。稳定版验证内测关联后，由独立工作流将 Yuri Native 送 TestFlight 外测审核。桌面与移动发布完成后，同一流水线把 NSH 签名 `.nshpkg` 也附到该 Release，并验证 EdgeOne 的清单、包哈希和 Range 下载。预发布只推进 NSH beta 通道。
 
 iOS 真机包和 Android APK 从 `bundle.nshc` 启动。入口 JS、Source Map 和剥离符号前的二进制单独保存在构建目录的 `symbols-ios` 和 `symbols-android`，CI 保留 30 天。按需加载的 JS 模块仍在安装包中。
 
@@ -77,7 +77,7 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 bun run --cwd packages/nsh android:build
 ```
 
-`packages/nsh/.nsh/out/YuriNative.apk` 优先使用 ARM64，其余架构单独生成 `YuriNative-<abi>.apk`。`android-evidence.json` 的 `variants` 记录 ABI 与文件名。发布构建需要 Android NDK 的 `llvm-strip`，本地可自动生成 debug keystore。SDK 要求
+Android SDK 构建和 APK 打包固定使用 `arm64-v8a`。本地只生成 `packages/nsh/.nsh/out/YuriNative.apk`。`android-evidence.json` 的 `variants` 记录 ABI 与文件名。发布构建需要 Android NDK 的 `llvm-strip`，本地可自动生成 debug keystore。SDK 要求
 `platforms/android-35` 与 build-tools；minSdk 28、targetSdk 35。宿主调用、unsupported
 清单、JVM 测试与未验证边界见 [`android/README.md`](./android/README.md)。
 
@@ -85,7 +85,7 @@ bun run --cwd packages/nsh android:build
 
 macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 Gateway 依赖中的 TypeScript 声明文件及其映射、JavaScript Source Map。运行时源码、原生模块、许可证和资源保留。开发包保留依赖中的调试文件。
 
-桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
+桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.1）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
 macOS 桌面构建将 `scripts/macos-app.icns` 打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。源图标缺失时构建失败。宿主启动后还会通过 `desktop/src/app_icon.rs` 把该 `icon.icns` 显式设为 `NSApplication.applicationIconImage`，保证台前调度、应用切换器和 Dock 都能显示图标（非 `.app` 包内运行时跳过）。
 
@@ -100,7 +100,7 @@ Windows 上可在 `packages/nsh` 运行以下检查。
 
 ```sh
 export NSH_BIN="/path/to/nsh/bin/nsh"
-# 如需使用本地 NSH 0.10.0 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
+# 如需使用本地 NSH 源码替代 Git 拉取，可选设置 NSH_SOURCE_DIR：
 # export NSH_SOURCE_DIR="/path/to/nsh"
 
 # 热更新开发（启动 nsh dev server 并拉起本地桌面宿主）
@@ -140,7 +140,7 @@ NSH 的 iOS、Android、macOS 和 Windows 复用 Yuri 的 `yuri://` 路由。可
 
 Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` 配置新代际。新壳读取带签名包的清单，旧壳读取只带安装链接的清单。稳定版继续读取通用代际配置。
 
-完整发布的 Android 安装入口使用该版本的 GitHub Release 页面。点「关于」里的升级操作会在外部浏览器打开页面。多数手机选择 `YuriNative-<version>-android-arm64.apk`，32 位 ARM 设备选择 `arm32`，x86_64 设备选择 `x86_64`。
+完整发布的 Android 安装入口使用该版本的 GitHub Release 页面。点「关于」里的升级操作会在外部浏览器打开页面。`YuriNative-<version>-android-arm64.apk` 仅支持 ARM64 设备。
 
 兼容现有双端壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版）**只发 NSH OTA**（跳过全部 Rust/原生安装包编译，同时签发移动端 `yuri-nsh-<channel>-<build>.nshpkg` 与桌面端 `yuri-nsh-desktop-<channel>-<build>.nshpkg`）。桌面端（macOS/Windows）在打包时注入 `assets/nsh-updater.json`（`/nsh-ota/desktop/<epoch>/{stable,beta}/latest.json`），冷启动走 `nsh_engine::updates::launch` 验签试运行与自动回退，下载后通过 `restartToPackage()` 重启生效；移动端继续走 `/nsh-ota/<epoch>/` 与 `runtime.reload`。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-ota)。
 

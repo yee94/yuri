@@ -12,6 +12,7 @@ import {
   desktopChatSessionKey,
   desktopHostTransportScopeKey,
   pruneDesktopRetainedChatsForHostScope,
+  releaseDeletedDesktopChat,
   reconcileDesktopRetainedChats,
   type DesktopRetainedChatEntry,
 } from './desktop-session-pool';
@@ -26,6 +27,27 @@ function makeEntry(id: string, rev = 0, dir = '/repo'): DesktopRetainedChatEntry
 }
 
 describe('reconcileDesktopRetainedChats', () => {
+  it('releases only invalidated views while preserving active and same-ID remote chats', () => {
+    const scope = 'host';
+    const entry = (target: ChatTarget) => ({ target, sessionKey: desktopChatSessionKey(target), mountKey: desktopChatMountKey(target, 0, scope) });
+    const local = entry({ kind: 'session', id: 'a', title: 'A', directory: '/repo' });
+    const remote = entry({ ...local.target, kind: 'session', remote: { hubId: 'hub', hostId: 'remote', instanceId: 'one' } });
+    const active = entry({ kind: 'session', id: 'b', title: 'B', directory: '/repo' });
+    let pool = EMPTY_DESKTOP_RETAINED_CHAT_POOL;
+    for (const item of [local, remote, active]) pool = reconcileDesktopRetainedChats(pool, item);
+    expect(pruneDesktopRetainedChatsForHostScope(pool, scope, {})).toBe(pool);
+    expect(pruneDesktopRetainedChatsForHostScope(pool, '', { b: 1 })).toBe(pool);
+    expect(releaseDeletedDesktopChat(pool, 'b', active.mountKey)).toBe(pool);
+    const deleted = releaseDeletedDesktopChat(pool, 'a', active.mountKey);
+    expect(deleted.lruKeys).toEqual([remote.mountKey, active.mountKey]);
+    expect(deleted.rendered).toContain(remote);
+    expect(deleted.rendered).toContain(active);
+    expect(deleted.rendered).not.toContain(local);
+    const refreshed = pruneDesktopRetainedChatsForHostScope(pool, scope, { b: 1 });
+    expect(refreshed.lruKeys).toEqual([local.mountKey, remote.mountKey]);
+    expect(refreshed.rendered).not.toContain(active);
+  });
+
   it('keeps rendered order and array reference identical on warm cache hits (zero native view reordering)', () => {
     const a = makeEntry('s-a');
     const b = makeEntry('s-b');

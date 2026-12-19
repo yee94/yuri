@@ -58,24 +58,29 @@ export function formatMediaTime(seconds: number): string {
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${mins}:${pad(secs)}`;
 }
 
+const hasSpeakableSpeech = (value: string) => /[\p{L}\p{N}]/u.test(value);
+
 /** Split spoken text into ordered semantic nodes (~250–380 chars) for native streaming + N+1 prefetch + failure isolation. */
 export function splitSpeechMediaNodes(text: string, maxChars = 360, minChars = 120): string[] {
   const nodes: string[] = [];
   let rest = text.trim();
+  const pushNode = (value: string) => {
+    const part = value.trim();
+    if (part && hasSpeakableSpeech(part)) nodes.push(part);
+  };
   while (rest) {
     if (nodes.length >= 199) {
-      nodes.push(rest.slice(0, 4000));
+      pushNode(rest.slice(0, 4000));
       break;
     }
     const paragraphEnd = rest.indexOf('\n\n');
     if (paragraphEnd > 0 && paragraphEnd <= maxChars) {
-      const part = rest.slice(0, paragraphEnd).trim();
-      if (part) nodes.push(part);
+      pushNode(rest.slice(0, paragraphEnd));
       rest = rest.slice(paragraphEnd + 2).trimStart();
       continue;
     }
     if (rest.length <= maxChars) {
-      nodes.push(rest);
+      pushNode(rest);
       break;
     }
     const head = rest.slice(0, maxChars);
@@ -87,8 +92,7 @@ export function splitSpeechMediaNodes(text: string, maxChars = 360, minChars = 1
     }
     let end = boundary ? boundary.index! + boundary[0].length : maxChars;
     if (/[\uD800-\uDBFF]/u.test(rest[end - 1])) end -= 1;
-    const part = rest.slice(0, end).trim();
-    if (part) nodes.push(part);
+    pushNode(rest.slice(0, end));
     rest = rest.slice(end).trimStart();
   }
   return nodes;
@@ -370,7 +374,8 @@ export function createSpeechController(input: {
         }
         const spoken = nativeSpokenText(spokenSource);
         if (settings.provider === 'volcengine' && spoken.length > 10_000) throw new Error('Speech text limit exceeded');
-        checkpoint = { id, text, chunks: settings.provider === 'volcengine' && spoken ? [spoken] : splitSpeechText(spoken), index: 0, offset: 0, mediaOffset: 0, trackable: spokenSource === text };
+        const chunks = (settings.provider === 'volcengine' && spoken ? [spoken] : splitSpeechText(spoken)).filter(hasSpeakableSpeech);
+        checkpoint = { id, text, chunks, index: 0, offset: 0, mediaOffset: 0, trackable: spokenSource === text };
       }
       const progress = checkpoint!;
       for (let attempt = 0; valid() && progress.index < progress.chunks.length;) {
