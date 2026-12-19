@@ -1,4 +1,5 @@
 import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
+import { currentWindow, focusedWindow, isAvailable } from 'nsh/desktop';
 import { shake } from 'radashi';
 import {
   Animated,
@@ -461,7 +462,10 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
     pendingHoldPosition = null;
   };
   const alive = () => untracked(isAlive);
-  const surfaceReady = () => options.surfaceActive?.() !== false;
+  // AppKit broadcasts window-relative pointer coordinates to every composer.
+  const windowId = isAvailable ? currentWindow().id : null;
+  const windowFocused = () => windowId === null || focusedWindow()?.id === windowId;
+  const surfaceReady = () => windowFocused() && options.surfaceActive?.() !== false;
 
   function matchesCapture(payload: Record<string, unknown> | null): boolean {
     if (!activeCapture) return false;
@@ -964,19 +968,19 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
           options.setText(next);
         }
       }
+      const canInteract = alive() && surfaceReady() && !options.disabled?.();
       const canSubmitNow =
+        canInteract &&
         shouldAutoSend &&
         typeof options.onSubmit === 'function' &&
         finalText.trim().length > 0 &&
-        options.getText().trim().length > 0 &&
-        alive() &&
-        !options.disabled?.();
+        options.getText().trim().length > 0;
       // Cleanly close native capture lease after successful finalization.
       if (!direct) cancelNativeCapture(cap);
       resetTo('idle', untracked(errorMessage));
       if (canSubmitNow) {
         void options.onSubmit?.();
-      } else if (shouldFocus && alive() && !options.disabled?.()) {
+      } else if (shouldFocus && canInteract) {
         options.focusInput?.();
       }
     } catch (cause) {
@@ -1161,7 +1165,7 @@ export function createDesktopDictation(options: DesktopDictationOptions) {
   effect(() => {
     if (typeof lifecycle !== 'function') return;
     const state = lifecycle();
-    if (state !== 'active') {
+    if (state !== 'active' || !windowFocused()) {
       untracked(() => {
         clearHoldTimer();
         handleSecondaryUp(true);

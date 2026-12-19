@@ -209,6 +209,8 @@ function loadDesktopVoice(options?: {
   const dict = dicts[activeLocale] ?? en;
 
   const lifecycleSignal = makeSignal<'active' | 'inactive' | 'background'>('active');
+  const windowId = makeSignal('main');
+  const focusedId = makeSignal<string | null>('main');
   const voiceSettingsSignal = makeSignal<
     {
       dictation?: 'local' | 'volcengine' | 'openai-compatible' | `plugin:${string}` | null;
@@ -300,6 +302,11 @@ function loadDesktopVoice(options?: {
     if (id === 'nsh/base') {
       return { Button: 'Button' };
     }
+    if (id === 'nsh/desktop') return {
+      isAvailable: true,
+      currentWindow: () => ({ id: windowId() }),
+      focusedWindow: () => focusedId() ? { id: focusedId() } : null,
+    };
     if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => true };
     if (id === './desktop-motion') {
       return {
@@ -422,6 +429,8 @@ function loadDesktopVoice(options?: {
     nativeCalls,
     keyBindings,
     lifecycleSignal,
+    windowId,
+    focusedId,
     voiceSettingsSignal,
     emitHost(event: string, payload: unknown) {
       for (const listener of hostListeners.get(event) ?? []) {
@@ -1060,6 +1069,79 @@ describe('desktop-voice', () => {
       expect(trailing[0]).toBeCloseTo(whisper * 0.9, 5);
       expect(trailing[3]).toBeGreaterThan(trailing[0]);
 
+      env.dispose();
+    });
+
+    it('only measures and sends from the focused window for a shared pointer broadcast (#262)', async () => {
+      vi.useFakeTimers();
+      const env = loadDesktopVoice({ dictationProvider: 'local' });
+      const submitted: string[] = [];
+      const mount = (id: string) => {
+        env.windowId.set(id);
+        let draft = '';
+        const measure = vi.fn(async () => ({ pagePosition: { x: 0, y: 0 }, bounds: { size: { width: 400, height: 80 } } }));
+        env.voice.createDesktopDictation({
+          getText: () => draft,
+          setText: text => { draft = text; },
+          getInputBoxRef: () => ({ measure }),
+          surfaceActive: () => true,
+          onSubmit: () => { submitted.push(id); draft = ''; },
+        });
+        return measure;
+      };
+      const local = mount('main'), relay = mount('main-2'), mini = mount('mini-chat:session');
+      await flushMicrotasks();
+      const hold = async () => {
+        env.emitHost('desktop.pointer', { phase: 'down', x: 100, y: 20 });
+        await vi.advanceTimersByTimeAsync(500);
+        env.emitHost('desktop.pointer', { phase: 'up' });
+        await flushMicrotasks();
+      };
+      await hold();
+      expect(submitted).toEqual(['main']);
+      expect(relay).not.toHaveBeenCalled();
+      expect(mini).not.toHaveBeenCalled();
+      for (const id of ['main-2', 'mini-chat:session', null]) {
+        env.focusedId.set(id);
+        await hold();
+      }
+      expect(submitted).toEqual(['main', 'main-2', 'mini-chat:session']);
+      for (const measure of [local, relay, mini]) expect(measure).toHaveBeenCalledTimes(1);
+      expect(env.nativeCalls.filter(c => c.name === 'voiceRecognition.start')).toHaveLength(3);
+      env.dispose();
+    });
+
+    it('disarms a pending hold even if focus returns before the threshold', async () => {
+      vi.useFakeTimers();
+      const env = loadDesktopVoice({ dictationProvider: 'local' });
+      const voice = env.voice.createDesktopDictation({ getText: () => '', setText: vi.fn() });
+      await flushMicrotasks();
+      voice.onInputPressDown({ clickCount: 1, pagePosition: { x: 100, y: 20 }, modifiers: { platform: false, control: false, alt: false, shift: false } });
+      await vi.advanceTimersByTimeAsync(250);
+      env.focusedId.set('main-2');
+      env.focusedId.set('main');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(env.nativeCalls.some(c => c.name === 'voiceRecognition.start')).toBe(false);
+      env.dispose();
+    });
+
+    it('keeps the transcript as a draft when focus moves before recognition completes', async () => {
+      vi.useFakeTimers();
+      const env = loadDesktopVoice({ dictationProvider: 'local' });
+      let draft = '';
+      const onSubmit = vi.fn(), focusInput = vi.fn();
+      const voice = env.voice.createDesktopDictation({
+        getText: () => draft, setText: text => { draft = text; }, onSubmit, focusInput,
+      });
+      await flushMicrotasks();
+      voice.onInputPressDown({ clickCount: 1, pagePosition: { x: 100, y: 20 }, modifiers: { platform: false, control: false, alt: false, shift: false } });
+      await vi.advanceTimersByTimeAsync(500);
+      env.emitHost('desktop.pointer', { phase: 'up' });
+      env.focusedId.set('main-2');
+      await flushMicrotasks();
+      expect(draft).toBe('final transcript');
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(focusInput).not.toHaveBeenCalled();
       env.dispose();
     });
 
