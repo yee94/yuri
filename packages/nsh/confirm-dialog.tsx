@@ -1,18 +1,36 @@
-import { cleanup, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize, type ViewStyle } from 'nsh';
+import { cleanup, createAnimatedValue, effect, keymap, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, View, windowSize, type Signal, type ViewStyle } from 'nsh';
 import { colorScheme } from './appearance-colors';
 import { Button } from 'nsh/base';
 import { NoticeBadge, noticeSurfaceStyle, type NoticeIcon, type NoticeKind } from './error-notice';
+import { currentDesktopWindowId } from './desktop-state';
+import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 
 export type NativeConfirmRole = 'default' | 'cancel' | 'destructive';
 export type NativeConfirmAction = { id: string; label: string; role?: NativeConfirmRole };
 export type NativeConfirmOptions = { title?: string | null; description?: string | null; actions: readonly NativeConfirmAction[]; closeOnEscape?: boolean | null; closeOnBackdropPress?: boolean | null };
 export type NativeConfirmResult = { action: string | null };
 
-type ConfirmRequest = { id: number; options: NativeConfirmOptions; resolve: (result: NativeConfirmResult) => void };
-const activeHosts = signal<symbol[]>([]), confirmQueue = signal<ConfirmRequest[]>([]), fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
+type ConfirmRequest = { id: number; scope: string; options: NativeConfirmOptions; resolve: (result: NativeConfirmResult) => void };
+type ConfirmScopeState = { hosts: Signal<symbol[]>; queue: Signal<ConfirmRequest[]> };
+const GLOBAL_SCOPE = '';
+const confirmScopes = new Map<string, ConfirmScopeState>(), fill = { position: 'absolute' as const, top: 0, right: 0, bottom: 0, left: 0 };
 let nextConfirmId = 0;
 
-export const hasNativeConfirmation = () => confirmQueue().length > 0;
+function confirmScope(windowId?: string): string {
+  if (windowId) return windowId;
+  return platform.desktop === true ? currentDesktopWindowId() : GLOBAL_SCOPE;
+}
+
+function confirmScopeState(scope: string): ConfirmScopeState {
+  let state = confirmScopes.get(scope);
+  if (!state) {
+    state = { hosts: signal<symbol[]>([]), queue: signal<ConfirmRequest[]>([]) };
+    confirmScopes.set(scope, state);
+  }
+  return state;
+}
+
+export const hasNativeConfirmation = (windowId?: string) => confirmScopeState(confirmScope(windowId)).queue().length > 0;
 
 /**
  * Always place Cancel on the left and the Confirm / Destructive action on the right
@@ -29,8 +47,16 @@ const canDismiss = (o: NativeConfirmOptions, flag: 'closeOnBackdropPress' | 'clo
  * Show a Liquid Glass confirmation dialog matching NativeToast / NativeErrorNotice.
  * Never delegates to the native OS AlertDialog.
  */
-export const showNativeConfirm = (options: NativeConfirmOptions): Promise<NativeConfirmResult> => new Promise(resolve => confirmQueue.set([...confirmQueue(), { id: ++nextConfirmId, options, resolve }]));
-const settleConfirm = (entry: ConfirmRequest, action: string | null) => { const cur = confirmQueue(); if (cur.includes(entry)) { confirmQueue.set(cur.filter(i => i !== entry)); entry.resolve({ action }); } };
+export const showNativeConfirm = (options: NativeConfirmOptions): Promise<NativeConfirmResult> => new Promise(resolve => {
+  const scope = confirmScope(), state = confirmScopeState(scope);
+  state.queue.set([...untracked(state.queue), { id: ++nextConfirmId, scope, options, resolve }]);
+});
+const settleConfirm = (entry: ConfirmRequest, action: string | null) => {
+  const state = confirmScopes.get(entry.scope);
+  if (!state) return;
+  const cur = untracked(state.queue);
+  if (cur.includes(entry)) { state.queue.set(cur.filter(i => i !== entry)); entry.resolve({ action }); }
+};
 const roleButtonClass = (role: NativeConfirmRole | undefined, stacked: boolean) => `${stacked ? 'w-full' : 'shrink-0'} min-h-10 px-4 py-2 rounded-full items-center justify-center ${role === 'cancel' ? 'bg-secondary active:bg-accent' : role === 'destructive' ? 'bg-destructive active:opacity-90' : 'bg-primary active:opacity-90'}`;
 const roleLabelClass = (role: NativeConfirmRole | undefined) => role === 'cancel' ? 'text-xs font-medium text-foreground' : role === 'destructive' ? 'text-xs font-semibold' : 'text-xs font-semibold text-primary-foreground';
 
@@ -39,10 +65,18 @@ const roleLabelClass = (role: NativeConfirmRole | undefined) => role === 'cancel
  * the Liquid Glass confirmation overlay above the active surface.
  */
 export function NativeConfirmDialogHost() {
-  const hostId = Symbol('native-confirm-host');
-  activeHosts.set([...untracked(activeHosts), hostId]);
-  cleanup(() => activeHosts.set(untracked(activeHosts).filter(id => id !== hostId)));
-  const active = () => activeHosts().at(-1) === hostId ? confirmQueue()[0] ?? null : null;
+  const scope = confirmScope(), state = confirmScopeState(scope), hostId = Symbol('native-confirm-host');
+  state.hosts.set([...untracked(state.hosts), hostId]);
+  cleanup(() => {
+    const remaining = untracked(state.hosts).filter(id => id !== hostId);
+    state.hosts.set(remaining);
+    if (!scope || remaining.length) return;
+    confirmScopes.delete(scope);
+    const pending = untracked(state.queue);
+    state.queue.set([]);
+    for (const request of pending) request.resolve({ action: null });
+  });
+  const active = () => state.hosts().at(-1) === hostId ? state.queue()[0] ?? null : null;
   const backdropOpacity = createAnimatedValue(1), cardOpacity = createAnimatedValue(1), cardScale = createAnimatedValue(1), cardY = createAnimatedValue(0);
   const anims = [[backdropOpacity, 0, 1, 180], [cardOpacity, 0, 1, 200], [cardScale, 0.95, 1, 220], [cardY, 8, 0, 220]] as const;
 
@@ -59,8 +93,13 @@ export function NativeConfirmDialogHost() {
 
   effect(() => {
     const entry = active(); if (!entry) return;
-    const unbind = keymap.bind('escape', () => { if (canDismiss(entry.options, 'closeOnEscape')) settleConfirm(entry, null); }, { when: 'always' });
-    if (reduceMotion()) { anims.forEach(([v, , end]) => v.set(end)); return unbind; }
+    if (desktop() && !desktopWindowAcceptsKeys()) return;
+    return keymap.bind('escape', () => { if (canDismiss(entry.options, 'closeOnEscape')) settleConfirm(entry, null); }, { when: 'always' });
+  });
+
+  effect(() => {
+    const entry = active(); if (!entry) return;
+    if (reduceMotion()) { anims.forEach(([v, , end]) => v.set(end)); return; }
     if (desktop()) {
       backdropOpacity.set(0); void backdropOpacity.timing(1, { duration: 160, easing: 'easeOut' });
       cardOpacity.set(0); void cardOpacity.timing(1, { duration: 160, easing: 'easeOut' });
@@ -69,7 +108,7 @@ export function NativeConfirmDialogHost() {
     } else {
       anims.forEach(([v, start, end, duration]) => { v.set(start); void v.timing(end, { duration, easing: 'easeOut' }); });
     }
-    return () => { unbind(); anims.forEach(([v]) => { void v.stop(); }); };
+    return () => { anims.forEach(([v]) => { void v.stop(); }); };
   });
 
   return <If when={active()}>{entry => {

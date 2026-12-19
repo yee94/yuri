@@ -33,6 +33,16 @@ function loadConfirm(options: { os?: string; version?: string; desktop?: boolean
   const springs: Array<{ to: number; stiffness?: number; damping?: number }> = [];
   const keyBindings = new Map<string, () => void>();
   const cleanups: Array<() => void> = [];
+  const windowStack: string[] = [];
+  const runInWindow = <T,>(id: string, fn: () => T): T => {
+    windowStack.push(id);
+    try {
+      return fn();
+    } finally {
+      windowStack.pop();
+    }
+  };
+  const desktopState = { currentDesktopWindowId: () => windowStack.at(-1) ?? 'main' };
   const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
 
   const createAnimatedValue = (initial: number) => {
@@ -85,6 +95,8 @@ function loadConfirm(options: { os?: string; version?: string; desktop?: boolean
   const baseRequire = (id: string): unknown => {
     if (id === 'nsh' || id === './appearance-colors') return nsh;
     if (id === 'nsh/base') return { Button: 'Button' };
+    if (id === './desktop-state') return desktopState;
+    if (id === './desktop-window-keyboard') return { desktopWindowAcceptsKeys: () => desktopState.currentDesktopWindowId() === 'main' };
     if (id === './error-feedback') return { feedbackGeometry: () => ({ top: 75, left: 16, right: 16, maxHeight: 400 }) };
     if (id === './glass-surface') {
       return {
@@ -125,7 +137,7 @@ function loadConfirm(options: { os?: string; version?: string; desktop?: boolean
     require: (id: string) => (id === './error-notice' ? errorNoticeExports : baseRequire(id)),
   });
 
-  return { ...confirmExports, animations, springs, keyBindings, cleanups };
+  return { ...confirmExports, animations, springs, keyBindings, cleanups, runInWindow };
 }
 
 function nodes(value: unknown): Node[] {
@@ -279,6 +291,108 @@ describe('Liquid Glass confirm dialog', () => {
     expect(nextTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Second');
     (nextTree.find(n => n.props.testID === 'native-confirm-action-cancel')!.props.onPress as () => void)();
     expect(await second).toEqual({ action: 'cancel' });
+  });
+
+  it('leaves Escape with the focused window and cancels pending confirmations on window teardown', async () => {
+    const mod = loadConfirm({ os: 'macos', desktop: true });
+    const options = { actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' as const }] };
+    const local = mod.showNativeConfirm(options);
+    mod.NativeConfirmDialogHost();
+    const escape = mod.keyBindings.get('escape');
+    expect(escape).toBeDefined();
+    const start = mod.cleanups.length;
+    const pending = mod.runInWindow('main-2', () => [mod.showNativeConfirm(options), mod.showNativeConfirm(options)]);
+    mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost());
+    expect(mod.keyBindings.get('escape')).toBe(escape);
+    for (const dispose of mod.cleanups.slice(start)) dispose();
+    expect(await Promise.all(pending)).toEqual([{ action: null }, { action: null }]);
+    expect(mod.hasNativeConfirmation('main')).toBe(true);
+    escape!();
+    await expect(local).resolves.toEqual({ action: null });
+  });
+
+  it('routes confirm requests to the originating window host with same-window FIFO and scoped status', async () => {
+    const mod = loadConfirm({ os: 'macos', version: '26.0', desktop: true });
+    const local = mod.runInWindow('main', () => mod.showNativeConfirm({
+      title: 'Local close',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    }));
+    const relayFirst = mod.runInWindow('main-2', () => mod.showNativeConfirm({
+      title: 'Relay first',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    }));
+    const relaySecond = mod.runInWindow('main-2', () => mod.showNativeConfirm({
+      title: 'Relay second',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    }));
+
+    expect(mod.runInWindow('main', () => mod.hasNativeConfirmation())).toBe(true);
+    expect(mod.runInWindow('main-2', () => mod.hasNativeConfirmation())).toBe(true);
+    expect(mod.runInWindow('main-3', () => mod.hasNativeConfirmation())).toBe(false);
+    expect(mod.hasNativeConfirmation('main-2')).toBe(true);
+    expect(mod.hasNativeConfirmation('main-3')).toBe(false);
+
+    const localTree = nodes(mod.runInWindow('main', () => mod.NativeConfirmDialogHost()));
+    const relayTree = nodes(mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost()));
+    expect(localTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Local close');
+    expect(relayTree.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Relay first');
+    expect(localTree.some(n => n.children.includes('Relay first'))).toBe(false);
+    expect(relayTree.some(n => n.children.includes('Local close'))).toBe(false);
+
+    let localResolved = false;
+    void local.then(() => { localResolved = true; });
+    (relayTree.find(n => n.props.testID === 'native-confirm-action-ok')!.props.onPress as () => void)();
+    await expect(relayFirst).resolves.toEqual({ action: 'ok' });
+    await Promise.resolve();
+    expect(localResolved).toBe(false);
+    expect(mod.hasNativeConfirmation('main-2')).toBe(true);
+    expect(mod.hasNativeConfirmation('main')).toBe(true);
+
+    const relayNext = nodes(mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost()));
+    expect(relayNext.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Relay second');
+    (relayNext.find(n => n.props.testID === 'native-confirm-action-cancel')!.props.onPress as () => void)();
+    await expect(relaySecond).resolves.toEqual({ action: 'cancel' });
+    expect(mod.hasNativeConfirmation('main-2')).toBe(false);
+    expect(mod.hasNativeConfirmation('main')).toBe(true);
+    expect(localResolved).toBe(false);
+
+    const localNext = nodes(mod.runInWindow('main', () => mod.NativeConfirmDialogHost()));
+    expect(localNext.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Local close');
+    (localNext.find(n => n.props.testID === 'native-confirm-action-ok')!.props.onPress as () => void)();
+    await expect(local).resolves.toEqual({ action: 'ok' });
+    expect(mod.hasNativeConfirmation('main')).toBe(false);
+  });
+
+  it('keeps modal host override scoped to its own window while another window renders independently', async () => {
+    const mod = loadConfirm({ os: 'macos', version: '26.0', desktop: true });
+    const relay = mod.runInWindow('main-2', () => mod.showNativeConfirm({
+      title: 'Relay modal',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    }));
+    const local = mod.runInWindow('main', () => mod.showNativeConfirm({
+      title: 'Local root',
+      actions: [{ id: 'cancel', label: 'Cancel', role: 'cancel' }, { id: 'ok', label: 'OK' }],
+    }));
+
+    mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost());
+    const relayModal = nodes(mod.runInWindow('main-2', () => mod.NativeConfirmDialogHost()));
+    const localRoot = nodes(mod.runInWindow('main', () => mod.NativeConfirmDialogHost()));
+    expect(relayModal.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Relay modal');
+    expect(relayModal.some(n => n.children.includes('Local root'))).toBe(false);
+    expect(localRoot.find(n => n.props.testID === 'native-confirm-title')?.children).toContain('Local root');
+    expect(localRoot.some(n => n.children.includes('Relay modal'))).toBe(false);
+
+    let relayResolved = false;
+    void relay.then(() => { relayResolved = true; });
+    (localRoot.find(n => n.props.testID === 'native-confirm-action-ok')!.props.onPress as () => void)();
+    await expect(local).resolves.toEqual({ action: 'ok' });
+    await Promise.resolve();
+    expect(relayResolved).toBe(false);
+    expect(mod.hasNativeConfirmation('main-2')).toBe(true);
+    expect(mod.hasNativeConfirmation('main')).toBe(false);
+
+    (relayModal.find(n => n.props.testID === 'native-confirm-action-ok')!.props.onPress as () => void)();
+    await expect(relay).resolves.toEqual({ action: 'ok' });
   });
 
   it('uses spring physics enter and tactile spring action buttons on desktop', async () => {

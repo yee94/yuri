@@ -3417,7 +3417,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       pickers.branchOpen() ||
       pickers.starterOpen() ||
       desktopShortcutCaptureActive() ||
-      hasNativeConfirmation() ||
+      hasNativeConfirmation(effectiveWinId) ||
       hasDesktopEscapeBlocker(effectiveWinId) ||
       (!miniChat &&
         (desktopHasOpenModal() ||
