@@ -67,10 +67,10 @@ import { invalidateNativeVoiceSettings } from './voice-settings';
 import { ChatHeaderSidebarToggle } from './chat-header';
 import { DetailPanePage } from './detail-pane-page';
 import { WelcomeHeroArtwork } from './welcome-hero-artwork';
-import { DetailPaneProvider, PaneNeighborsProvider, PaneSizeProvider, SidePaneProvider, wideLayout, wideSidePaneWidth } from './wide-layout';
+import { currentWideSidebarWidth, currentWideSidePaneWidth, DetailPaneProvider, PaneNeighborsProvider, PaneSizeProvider, setWideSidebarOverride, setWideSidePaneOverride, SidePaneProvider, wideLayout, wideSidebarBounds, wideSidePaneBounds } from './wide-layout';
 import { sessionSelection } from './wide-selection';
-import { detailPaneFallbackSize, leftPaneSize, protectedSessionIDs, selectedSessionKey, sidePaneFallbackSize, viewedLocalSessionID, WIDE_DIVIDER_WIDTH, wideColumnsLayout } from './wide-shell';
-import { WideSidebarFooter, WideSidebarHeader, type ProjectsSidebarControls, type WideSidebarActiveSection } from './wide-sidebar';
+import { detailPaneFallbackSize, leftPaneSize, protectedSessionIDs, selectedSessionKey, sidePaneFallbackSize, viewedLocalSessionID, wideColumnsLayout } from './wide-shell';
+import { WideSidebarFooter, WideSidebarHeader, WideSplitHandle, type ProjectsSidebarControls, type WideSidebarActiveSection } from './wide-sidebar';
 import { BtwRoutePage, ConnectionEditorPage, Files, SettingsOperationPage, SettingsQuotaOperationPage } from './workspace-surfaces';
 
 const projectsNavigation = createProjectsNavigation({ onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); } });
@@ -214,7 +214,7 @@ function DetailPane(props: { columns: () => { showLeft: boolean; showSide: boole
  */
 function SidePane(props: { width: number; render: (route: Route) => JSX.Element }) {
   const measured = signal<Size | undefined>(undefined);
-  const size = () => measured() ?? sidePaneFallbackSize(windowSize());
+  const size = () => measured() ?? sidePaneFallbackSize(windowSize(), props.width);
   const neighbors = () => ({ hasLeftNeighbor: true, hasRightNeighbor: false });
   return <View testID="side-pane" class="bg-background" style={{ width: props.width }} onLayout={event => { const next = event.bounds.size, prev = measured(); if (next.width > 0 && next.height > 0 && (next.width !== prev?.width || next.height !== prev?.height)) measured.set(next); }}>
     <PaneSizeProvider value={size}><PaneNeighborsProvider value={neighbors}><DetailPaneProvider value={true}><SidePaneProvider value={true}>
@@ -232,7 +232,9 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
   const cols = () => wideColumnsLayout(wideLayout(), { hasDetail: detailNav.routes().length > 0, hasSide: sideNav.routes().length > 0, sidebarHidden: leftSidebarHidden() });
-  const listPane = () => leftPaneSize(wideLayout(), windowSize());
+  const sidebarWidth = () => currentWideSidebarWidth(windowSize().width);
+  const sideWidth = () => currentWideSidePaneWidth(windowSize().width);
+  const listPane = () => leftPaneSize(wideLayout(), windowSize(), sidebarWidth());
   const tabBar = () => <NativeTabBar testID="main-tabs" nativeGlass={androidGlass()} width={wideLayout() ? listPane().width : undefined} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
     avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
     trailing={<UsageDockBar active={homeOnTop() && cols().showLeft} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
@@ -253,11 +255,27 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
               </If>
             </View>
           </PaneSizeProvider>
-          <If when={wideLayout() && cols().showLeft}><View class="bg-border" style={{ width: WIDE_DIVIDER_WIDTH }} accessibilityElementsHidden /></If>
+          <If when={wideLayout() && cols().showLeft}>
+            <WideSplitHandle
+              testID="wide-sidebar-resize-handle"
+              side="left"
+              width={sidebarWidth}
+              bounds={() => wideSidebarBounds(windowSize().width)}
+              onResize={setWideSidebarOverride}
+              onReset={() => setWideSidebarOverride(null)}
+            />
+          </If>
           <If when={wideLayout()}><DetailPane columns={cols} render={props.renderDetail} /></If>
           <If when={cols().showSide}><>
-            <View class="bg-border" style={{ width: WIDE_DIVIDER_WIDTH }} accessibilityElementsHidden />
-            <SidePane width={wideSidePaneWidth(windowSize().width)} render={props.renderSide} />
+            <WideSplitHandle
+              testID="wide-side-pane-resize-handle"
+              side="right"
+              width={sideWidth}
+              bounds={() => wideSidePaneBounds(windowSize().width)}
+              onResize={setWideSidePaneOverride}
+              onReset={() => setWideSidePaneOverride(null)}
+            />
+            <SidePane width={sideWidth()} render={props.renderSide} />
           </></If>
         </View>
       </HomeReveal>

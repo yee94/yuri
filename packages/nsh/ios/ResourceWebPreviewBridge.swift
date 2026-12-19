@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import CryptoKit
 
 /// Parsed in full before capture or an asynchronous presentation can begin.
@@ -452,6 +453,83 @@ struct ResourceSVGImageCopy {
         return .init(loading: "", failed: "SVG preview failed. Retry, or save or share the original file.", expired: "This preview has expired. Reopen the file.", retry: "Retry", image: "SVG image")
     }
 }
+
+/// Shared wide-screen expanded-sheet sizing for native GUI and WebView preview modals.
+/// Mirrors `wide-layout.ts` (`WIDE_LAYOUT_ENTER`, `WIDE_EXPANDED_SHEET_MAX_WIDTH`, gutter = 28).
+enum WidePreviewSheetMetrics {
+    static let wideMinDimension: CGFloat = 600
+    static let expandedMaxWidth: CGFloat = 1200
+    static let expandedMinGutter: CGFloat = 28
+    static let expandedMinVerticalMargin: CGFloat = 64
+    static let expandedHeightFraction: CGFloat = 0.90
+
+    static func isWide(_ containerSize: CGSize) -> Bool {
+        containerSize.width >= wideMinDimension && containerSize.height >= wideMinDimension
+    }
+
+    static func preferredContentSize(for containerSize: CGSize) -> CGSize {
+        guard isWide(containerSize) else { return .zero }
+        let width = max(0, min(expandedMaxWidth, containerSize.width - expandedMinGutter * 2))
+        let height = max(0, min(containerSize.height - expandedMinVerticalMargin, (containerSize.height * expandedHeightFraction).rounded()))
+        return CGSize(width: width, height: height)
+    }
+}
+
+#if canImport(UIKit)
+import UIKit
+
+/// Navigation container that presents rich GUI/WebView previews as an extra-large centered sheet
+/// on wide screens (iPad) while preserving default system sheet presentation on phones.
+@MainActor final class WidePreviewNavigationController: UINavigationController {
+    private var appliedSize: CGSize = .zero
+
+    func configurePresentation(for presenter: UIViewController) {
+        let size = presenter.view.window?.bounds.size ?? presenter.view.bounds.size
+        if WidePreviewSheetMetrics.isWide(size) {
+            modalPresentationStyle = .formSheet
+            applySize(for: size)
+        } else {
+            appliedSize = .zero
+            preferredContentSize = .zero
+        }
+    }
+
+    private func applySize(for containerSize: CGSize) {
+        let next = WidePreviewSheetMetrics.preferredContentSize(for: containerSize)
+        guard next != appliedSize else { return }
+        appliedSize = next
+        preferredContentSize = next
+        if let sheet = sheetPresentationController {
+            sheet.prefersEdgeAttachedInCompactHeight = true
+            sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = next.width > 0
+            if #available(iOS 16.0, *), next.height > 0 {
+                let targetHeight = next.height
+                let id = UISheetPresentationController.Detent.Identifier("yuri-wide-preview")
+                sheet.detents = [.custom(identifier: id) { context in
+                    min(context.maximumDetentValue, targetHeight)
+                }]
+                sheet.selectedDetentIdentifier = id
+            }
+        }
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        guard modalPresentationStyle == .formSheet,
+              let size = presentingViewController?.view.window?.bounds.size ?? view.window?.bounds.size else { return }
+        applySize(for: size)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        guard modalPresentationStyle == .formSheet else { return }
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self, let container = self.presentingViewController?.view.window?.bounds.size ?? self.view.window?.bounds.size else { return }
+            self.applySize(for: container)
+        })
+    }
+}
+#endif
 
 #if canImport(UIKit) && canImport(WebKit) && canImport(NativeShell)
 import UIKit
@@ -995,8 +1073,9 @@ import NativeShell
             return try await withCheckedThrowingContinuation { continuation in
                 preview = surface
                 completion = continuation
-                let navigation = UINavigationController(rootViewController: surface)
-                if let sheet = navigation.sheetPresentationController {
+                let navigation = WidePreviewNavigationController(rootViewController: surface)
+                navigation.configurePresentation(for: host)
+                if navigation.modalPresentationStyle != .formSheet, let sheet = navigation.sheetPresentationController {
                     sheet.detents = [.medium(), .large()]
                     sheet.selectedDetentIdentifier = .large
                     sheet.prefersGrabberVisible = true

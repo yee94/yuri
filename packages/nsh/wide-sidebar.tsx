@@ -1,4 +1,4 @@
-import { colorScheme, computed, safeArea, Text, View } from 'nsh';
+import { cleanup, colorScheme, computed, platform, safeArea, signal, Text, View, type GestureResponderEvent } from 'nsh';
 import { Button } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
@@ -12,6 +12,7 @@ import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-mo
 import { record, text } from './model';
 import { showNativeActionSheet } from './native-action-menu';
 import { app } from './state';
+import { WIDE_DIVIDER_WIDTH, wideDividerColor } from './wide-shell';
 
 export type WideSidebarActiveSection = 'new-session' | 'assistant-home' | 'scheduled-home' | 'usage-insights' | null;
 
@@ -310,55 +311,174 @@ export function WideSidebarFooter(props: WideSidebarFooterProps) {
   return (
     <View
       testID="wide-sidebar-footer"
-      class="shrink-0 flex-row items-center border-t border-border/50"
+      class="shrink-0 flex-row items-center"
       style={{
-        paddingHorizontal: 10,
-        paddingTop: 6,
-        paddingBottom: Math.max(8, safeArea().bottom),
-        gap: 4,
+        paddingHorizontal: 12,
+        paddingTop: 8,
+        paddingBottom: platform.os === 'ios' ? Math.max(10, Math.min(safeArea().bottom, 14)) : Math.max(10, safeArea().bottom),
+        gap: 6,
       }}
     >
       <Button
         testID="wide-sidebar-settings"
         accessibilityLabel={t('sessions.sidebar.footer.actions.settings')}
-        style={iconBtn(30)}
+        style={iconBtn(32)}
         activeStyle={mobilePressActiveStyle('icon')}
         onPress={() => { Haptics.impact('light'); props.onOpenSettings(); }}
       >
-        <Icon name="settings-3" size={16} color={muted()} />
+        <Icon name="settings-3" size={17} color={muted()} />
       </Button>
       <Button
         testID="wide-sidebar-usage"
         accessibilityLabel={t('usageInsights.entry.tooltip')}
         accessibilityState={{ selected: usageActive() }}
-        style={{ ...iconBtn(30), backgroundColor: usageActive() ? token('accent') : 'transparent' }}
+        style={{ ...iconBtn(32), backgroundColor: usageActive() ? token('accent') : 'transparent' }}
         activeStyle={mobilePressActiveStyle('icon')}
         onPress={() => { Haptics.impact('light'); props.onOpenUsage(); }}
       >
-        <Icon name="bar-chart-2" size={16} color={usageActive() ? fg() : muted()} />
+        <Icon name="bar-chart-2" size={17} color={usageActive() ? fg() : muted()} />
       </Button>
       <If when={!!props.onSwitchInstance || !!props.onScanQr}>
         <Button
           testID="wide-sidebar-instances"
           accessibilityLabel={t('mobile.projects.menu.switchInstance')}
-          style={iconBtn(30)}
+          style={iconBtn(32)}
           activeStyle={mobilePressActiveStyle('icon')}
           onPress={() => { void openConnectionMenu(); }}
         >
-          <Icon name="server" size={16} color={muted()} />
+          <Icon name="server" size={17} color={muted()} />
         </Button>
       </If>
       <If when={!!props.onRemoteDesktop}>
         <Button
           testID="wide-sidebar-remote-desktop"
           accessibilityLabel={t('remoteDesktop.title')}
-          style={iconBtn(30)}
+          style={iconBtn(32)}
           activeStyle={mobilePressActiveStyle('icon')}
           onPress={() => { Haptics.impact('light'); props.onRemoteDesktop?.(); }}
         >
-          <Icon name="computer" size={16} color={muted()} />
+          <Icon name="computer" size={17} color={muted()} />
         </Button>
       </If>
+    </View>
+  );
+}
+
+export interface WideSplitHandleProps {
+  testID: string;
+  /** 'left' drags the right edge of the left sidebar; 'right' drags the left edge of the right side pane. */
+  side: 'left' | 'right';
+  width: () => number;
+  bounds: () => { min: number; max: number };
+  onResize: (width: number) => void;
+  onReset: () => void;
+}
+
+/** Soft theme-derived hairline with a centered tactile grabber pill and 24pt touch drag zone. */
+export function WideSplitHandle(props: WideSplitHandleProps) {
+  const dragging = signal(false);
+  const dark = () => colorScheme() === 'dark';
+  const fg = () => String(token('foreground'));
+  let gesture: { finger: number; startX: number; startWidth: number; moved: boolean } | undefined;
+  let lastTapAt = 0;
+
+  const cancel = () => {
+    gesture = undefined;
+    dragging.set(false);
+  };
+  cleanup(cancel);
+
+  const clampWidth = (raw: number) => {
+    const { min, max } = props.bounds();
+    return Math.min(max, Math.max(min, Math.round(raw)));
+  };
+
+  function start(event: GestureResponderEvent) {
+    gesture = { finger: event.identifier, startX: event.pageX, startWidth: props.width(), moved: false };
+    dragging.set(true);
+    Haptics.impact('light');
+    return true;
+  }
+
+  function move(event: GestureResponderEvent) {
+    if (!gesture || gesture.finger !== event.identifier) return;
+    if (event.touches.length > 1) { cancel(); return; }
+    const dx = event.pageX - gesture.startX;
+    if (!gesture.moved && Math.abs(dx) < 3) return;
+    gesture.moved = true;
+    const delta = props.side === 'left' ? dx : -dx;
+    props.onResize(clampWidth(gesture.startWidth + delta));
+  }
+
+  function release(event: GestureResponderEvent) {
+    const g = gesture;
+    cancel();
+    if (!g || g.finger !== event.identifier || g.moved) return;
+    const now = event.timestamp || performance.now();
+    if (now - lastTapAt < 380) {
+      lastTapAt = 0;
+      Haptics.impact('light');
+      props.onReset();
+    } else {
+      lastTapAt = now;
+    }
+  }
+
+  const lineColor = () => dragging()
+    ? `color-mix(in srgb, ${fg()} ${dark() ? 15 : 18}%, transparent)`
+    : wideDividerColor(fg(), dark());
+
+  const pillColor = () => dragging()
+    ? `color-mix(in srgb, ${fg()} ${dark() ? 36 : 38}%, transparent)`
+    : `color-mix(in srgb, ${fg()} ${dark() ? 14 : 16}%, transparent)`;
+
+  return (
+    <View
+      style={{
+        width: WIDE_DIVIDER_WIDTH,
+        position: 'relative',
+        zIndex: 10,
+        backgroundColor: lineColor(),
+      }}
+    >
+      <View
+        testID={props.testID}
+        accessible
+        role="adjustable"
+        accessibilityLabel={t('textarea.resizeHandleAria')}
+        accessibilityValue={{ min: props.bounds().min, max: props.bounds().max, now: props.width() }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={e => {
+          if (e.actionName === 'increment') props.onResize(clampWidth(props.width() + 24));
+          else if (e.actionName === 'decrement') props.onResize(clampWidth(props.width() - 24));
+        }}
+        style={{
+          position: 'absolute',
+          left: -12,
+          width: 24,
+          top: 0,
+          bottom: 0,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+        onTouchCancel={cancel}
+        onStartShouldSetResponder={e => e.touches.length === 1}
+        onResponderGrant={start}
+        onResponderMove={move}
+        onResponderRelease={release}
+        onResponderTerminate={cancel}
+      >
+        <View
+          accessible={false}
+          style={{
+            width: dragging() ? 4.5 : 3.5,
+            height: dragging() ? 44 : 32,
+            borderRadius: 3,
+            backgroundColor: pillColor(),
+            pointerEvents: 'none',
+          }}
+        />
+      </View>
     </View>
   );
 }

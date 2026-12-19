@@ -225,6 +225,11 @@ import Foundation
         nativeCurrent = true
         reply = ResourceWebPreviewResponse(status: 200, mime: "application/json", data: try JSONSerialization.data(withJSONObject: metadata))
         try await rejectedAsync { _ = try await authorized.prepareLoopback!("http://localhost:3000/") }
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 430, height: 932)) == .zero, "phones keep default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 932, height: 430)) == .zero, "landscape phones keep default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 834, height: 1194)) == CGSize(width: 778, height: 1075), "portrait iPad gets an expanded centered preview sheet")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 1194, height: 834)) == CGSize(width: 1138, height: 751), "landscape iPad 11 gets an expanded centered preview sheet")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 1366, height: 1024)) == CGSize(width: 1200, height: 922), "landscape iPad 13 caps expanded preview sheet width at 1200pt")
         print("Resource web preview Foundation contract passed")
     }
 }

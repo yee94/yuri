@@ -1,12 +1,17 @@
-import { computed, context, windowSize, type JSX, type Size } from 'nsh';
+import { computed, context, signal, windowSize, type JSX, type Size } from 'nsh';
 
 /** A window enters the two-pane layout at this size and leaves it below the exit size. */
 export const WIDE_LAYOUT_ENTER = Object.freeze({ width: 600, height: 600 });
 export const WIDE_LAYOUT_EXIT = Object.freeze({ width: 580, height: 580 });
 const SIDEBAR = Object.freeze({ fraction: 0.28, min: 252, max: 296 });
 const SIDE_PANE = Object.freeze({ fraction: 0.37, min: 288, max: 420, maxFraction: 0.44 });
+const SIDEBAR_RESIZE = Object.freeze({ min: 220, max: 420, maxFraction: 0.46, minDetail: 340 });
+const SIDE_PANE_RESIZE = Object.freeze({ min: 260, max: 560, maxFraction: 0.56, minDetail: 320 });
+export type WideSheetSize = 'default' | 'expanded';
 export const WIDE_SHEET_MAX_WIDTH = 600;
 const WIDE_SHEET_MIN_GUTTER = 32;
+export const WIDE_EXPANDED_SHEET_MAX_WIDTH = 1200;
+const WIDE_EXPANDED_SHEET_MIN_GUTTER = 28;
 
 /** Two-pane decision for unfolded foldables and tablets; phones (including landscape) stay single-pane. */
 export function resolveWideLayout(size: Readonly<{ width: number; height: number }>, previous: boolean): boolean {
@@ -26,9 +31,54 @@ export function wideSidePaneWidth(windowWidth: number): number {
   return Math.min(desired, Math.max(0, Math.floor(windowWidth * SIDE_PANE.maxFraction)));
 }
 
+/** Drag-resize bounds for the wide left sidebar, keeping enough room for the main workspace. */
+export function wideSidebarBounds(windowWidth: number): { min: number; max: number } {
+  const max = Math.max(
+    SIDEBAR_RESIZE.min,
+    Math.min(SIDEBAR_RESIZE.max, Math.round(windowWidth * SIDEBAR_RESIZE.maxFraction), windowWidth - SIDEBAR_RESIZE.minDetail),
+  );
+  return { min: SIDEBAR_RESIZE.min, max };
+}
+
+/** Drag-resize bounds for the wide right side pane, keeping enough room for the main workspace. */
+export function wideSidePaneBounds(windowWidth: number): { min: number; max: number } {
+  const max = Math.max(
+    SIDE_PANE_RESIZE.min,
+    Math.min(SIDE_PANE_RESIZE.max, Math.round(windowWidth * SIDE_PANE_RESIZE.maxFraction), windowWidth - SIDE_PANE_RESIZE.minDetail),
+  );
+  return { min: SIDE_PANE_RESIZE.min, max };
+}
+
+/** Resolves the effective left sidebar width given an optional user drag override. */
+export function resolveWideSidebarWidth(windowWidth: number, override: number | null): number {
+  if (override === null || !Number.isFinite(override)) return wideSidebarWidth(windowWidth);
+  const bounds = wideSidebarBounds(windowWidth);
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(override)));
+}
+
+/** Resolves the effective right side pane width given an optional user drag override. */
+export function resolveWideSidePaneWidth(windowWidth: number, override: number | null): number {
+  if (override === null || !Number.isFinite(override)) return wideSidePaneWidth(windowWidth);
+  const bounds = wideSidePaneBounds(windowWidth);
+  return Math.min(bounds.max, Math.max(bounds.min, Math.round(override)));
+}
+
+const sidebarOverrideSignal = typeof signal === 'function' ? signal<number | null>(null) : null;
+const sidePaneOverrideSignal = typeof signal === 'function' ? signal<number | null>(null) : null;
+
+export const wideSidebarOverride = (): number | null => sidebarOverrideSignal ? sidebarOverrideSignal() : null;
+export const setWideSidebarOverride = (width: number | null): void => { sidebarOverrideSignal?.set(width); };
+export const wideSidePaneOverride = (): number | null => sidePaneOverrideSignal ? sidePaneOverrideSignal() : null;
+export const setWideSidePaneOverride = (width: number | null): void => { sidePaneOverrideSignal?.set(width); };
+
+export const currentWideSidebarWidth = (windowWidth: number): number => resolveWideSidebarWidth(windowWidth, wideSidebarOverride());
+export const currentWideSidePaneWidth = (windowWidth: number): number => resolveWideSidePaneWidth(windowWidth, wideSidePaneOverride());
+
 /** Horizontally centered bottom-sheet frame used while the two-pane layout is active. */
-export function wideSheetFrame(windowWidth: number): { width: number; sideMargin: number } {
-  const width = Math.max(0, Math.min(WIDE_SHEET_MAX_WIDTH, windowWidth - WIDE_SHEET_MIN_GUTTER * 2));
+export function wideSheetFrame(windowWidth: number, size: WideSheetSize = 'default'): { width: number; sideMargin: number } {
+  const maxWidth = size === 'expanded' ? WIDE_EXPANDED_SHEET_MAX_WIDTH : WIDE_SHEET_MAX_WIDTH;
+  const minGutter = size === 'expanded' ? WIDE_EXPANDED_SHEET_MIN_GUTTER : WIDE_SHEET_MIN_GUTTER;
+  const width = Math.max(0, Math.min(maxWidth, windowWidth - minGutter * 2));
   return { width, sideMargin: Math.max(0, (windowWidth - width) / 2) };
 }
 

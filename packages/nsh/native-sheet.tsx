@@ -2,7 +2,7 @@ import { cleanup, createMotion, effect, keymap, nativeComponent, platform, reduc
 import { colorScheme, token } from './appearance-colors';
 import { Dialog, Sheet, type SheetProps } from 'nsh/base';
 import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
-import { PaneSizeProvider, wideLayout, wideSheetFrame } from './wide-layout';
+import { PaneSizeProvider, wideLayout, wideSheetFrame, type WideSheetSize } from './wide-layout';
 import { nativeDensity } from './appearance';
 import { nativeSheetSpacing } from './native-density';
 import { AndroidNavigationHeaderInsetProvider, AndroidNavigationSheetProvider } from './navigation-inset';
@@ -13,6 +13,8 @@ import { t } from './i18n';
 export type NativeSheetDiagnostic = Readonly<{ owner: number; ticket: number; intent: number; ownerGeneration: number; revision: number; open: boolean; active: boolean; current: boolean; status: 'none' | 'pending' | 'complete' | 'failed' | 'cancelled' }>;
 export type NativeSheetProps = Omit<SheetProps, 'detents'> & {
   detents?: readonly number[]; initialDetent?: number; viewportDetents?: boolean; diagnostic?: NativeSheetDiagnostic;
+  /** Width tier in the wide tablet/foldable layout; 'expanded' gives rich content previews an extra-large sheet. */
+  wideSize?: WideSheetSize;
   /**
    * iOS only: the close is committed and the panel is leaving; content stays until `onClose`.
    * A committed swipe arrives here before its `onOpenChange`. Other platforms only report `onClose`.
@@ -52,11 +54,11 @@ export function NativeSheet(props: NativeSheetProps) {
     cleanup(dismiss);
     return <Dialog open={!headlessDialog() || presentation()?.phase !== 'closing'} presentation={wideLayout() ? 'formSheet' : 'pageSheet'} detents={opening.detents} defaultDetent={opening.defaultDetent} grabber class="flex-1 bg-background" style={{ paddingBottom: 'env(keyboard-inset-height)' }} closeOnSwipe={false} closeOnBackdropPress={false} closeOnEscape={false}
       onOpen={() => { if (!ready()) { headlessDialog.set(true); if (owner.opened(id)) props.onOpen?.(); } }} onCancel={cancel}>
-      <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true} preferredWidth={systemSheetPreferredWidth(wideLayout(), windowSize().width)} diagnostic={props.diagnostic} dismissible={props.closeOnSwipe !== false && props.closeOnBackdropPress !== false}
+      <Presentation generation={id} detents={props.detents ?? [.5, 1]} initialDetent={props.initialDetent ?? 0} viewportDetents={props.viewportDetents === true} preferredWidth={systemSheetPreferredWidth(wideLayout(), windowSize().width, props.wideSize)} diagnostic={props.diagnostic} dismissible={props.closeOnSwipe !== false && props.closeOnBackdropPress !== false}
         ref={r => native.set(r)} accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }}
         onReady={e => { if (e.generation === id) ready.set(true); }} onOpened={e => { if (e.generation === id && owner.opened(id)) props.onOpen?.(); }}
         onDismissing={e => { if (e.generation === id) leave(e.interactive); }} onDismissed={e => { if (e.generation === id) finish(e.interactive); }} onCancel={() => props.onCancel?.()} />
-      <View testID={props.testID} class={`flex-1 ${stripRoundedClasses(props.popupClass) ?? ''}`} style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}><PaneSizeProvider value={sheetPaneSize}>{props.children}</PaneSizeProvider></View>
+      <View testID={props.testID} class={`flex-1 ${stripRoundedClasses(props.popupClass) ?? ''}`} style={[{ paddingTop: 12 }, ...nativeSheetSpacing(props.popupClass, nativeDensity()), systemSheetContentStyle(props.popupStyle)]}><PaneSizeProvider value={sheetPaneSize(() => props.wideSize)}>{props.children}</PaneSizeProvider></View>
       <NativeConfirmDialogHost />
     </Dialog>;
   }}</Each>;
@@ -179,7 +181,7 @@ function DesktopDialogSheet(props: NativeSheetProps) {
   );
 }
 
-const sheetPaneSize = () => { const size = windowSize(); return wideLayout() ? { width: wideSheetFrame(size.width).width, height: size.height } : size; };
+const sheetPaneSize = (wideSize: () => WideSheetSize | undefined) => () => { const size = windowSize(); return wideLayout() ? { width: wideSheetFrame(size.width, wideSize()).width, height: size.height } : size; };
 
 function NativeBaseSheet(props: NativeSheetProps) {
   const android = platform.os === 'android', androidBottom = () => android && (props.side ?? 'bottom') === 'bottom', laidOut = signal(false);
@@ -192,9 +194,9 @@ function NativeBaseSheet(props: NativeSheetProps) {
     grabberAccessibilityLabel={props.grabberAccessibilityLabel ?? (androidBottom() ? t('contextPanel.actions.resizePanel') : undefined)}
     popupClass={androidBottom() ? (stripRoundedClasses(props.popupClass) || 'bg-background') : props.popupClass}
     backdropClass={androidBottom() && !props.backdropStyle ? undefined : props.backdropClass} backdropStyle={props.backdropStyle ?? (androidBottom() ? androidSheetBackdropStyle() : undefined)}
-    popupStyle={[androidBottom() ? androidSheetSurfaceStyle() : undefined, ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle, androidBottom() ? wideSheetPopupStyle(wideLayout(), windowSize().width) : undefined, androidBottom() ? androidSheetEdgeReset : undefined, android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
+    popupStyle={[androidBottom() ? androidSheetSurfaceStyle() : undefined, ...nativeSheetSpacing(props.popupClass, nativeDensity()), props.popupStyle, androidBottom() ? wideSheetPopupStyle(wideLayout(), windowSize().width, props.wideSize) : undefined, androidBottom() ? androidSheetEdgeReset : undefined, android && !reduceMotion() && !laidOut() ? { opacity: 0, pointerEvents: 'none' } : undefined]}>
     <If when={android}><SheetLayoutProbe onLayout={revealPanel} onDispose={resetPanel} /></If>
-    {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}><PaneSizeProvider value={sheetPaneSize}>{props.children}</PaneSizeProvider></AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
+    {android ? <AndroidNavigationSheetProvider value={true}><AndroidNavigationHeaderInsetProvider value={() => 0}><PaneSizeProvider value={sheetPaneSize(() => props.wideSize)}>{props.children}</PaneSizeProvider></AndroidNavigationHeaderInsetProvider></AndroidNavigationSheetProvider> : props.children}
     <If when={!!props.open}><NativeConfirmDialogHost /></If>
   </Sheet>;
 }

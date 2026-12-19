@@ -13,6 +13,7 @@ import {
   viewedLocalSessionID,
   WIDE_DIVIDER_WIDTH,
   wideColumnsLayout,
+  wideDividerColor,
   type ShellRoute,
 } from './wide-shell';
 
@@ -39,6 +40,12 @@ describe('pane sizes', () => {
 
   it('sizes the right side pane fallback from wideSidePaneWidth', () => {
     expect(sidePaneFallbackSize(window)).toEqual({ width: wideSidePaneWidth(900), height: 700 });
+  });
+
+  it('derives a hairline soft divider from the active theme foreground', () => {
+    expect(WIDE_DIVIDER_WIDTH).toBe(0.5);
+    expect(wideDividerColor('#dedede', true)).toBe('color-mix(in srgb, #dedede 6%, transparent)');
+    expect(wideDividerColor('#212121', false)).toBe('color-mix(in srgb, #212121 8%, transparent)');
   });
 });
 

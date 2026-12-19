@@ -13,6 +13,7 @@ import { createAttachmentPick } from './attachment-pick';
 import { pickedAttachmentsFrom } from './attachments';
 import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { NativeComposerSelectionControls } from './chat-composer-selection';
+import { createComposerOutsideTap } from './chat-chrome';
 import { chatHeaderLayout } from './chat-header-layout';
 import { createChatModeAdapter } from './chat-mode';
 import { ChatModels } from './chat-models';
@@ -36,7 +37,7 @@ import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { NavPage } from './navigation-page';
 import { detailColumnInset, detailHeaderHeight } from './detail-chat-column';
 import { DetailPaneHeader } from './detail-pane-page';
-import { inDetailPane, paneSize } from './wide-layout';
+import { inDetailPane, paneSize, wideLayout } from './wide-layout';
 import { createNativeNewSessionOwnership, pendingNativeNewSession, type NativeNewSessionPageHandoff } from './new-session';
 import { deliverDetachedNewSession } from './new-session-admission';
 import { createDraftBranchCatalog, NewSessionBranches } from './new-session-branches';
@@ -265,6 +266,11 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const loadCommands = async () => { if (!current() || !owner.directory) return; const cap = owner.captureOperation(), result = rowsFrom(await cap.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`)); if (current() && cap.current()) setState('commands', result); };
   const welcomeTitle = () => owner.project.name ? t('chat.emptyState.draftTitleWithProject', { project: owner.project.name }) : t('chat.emptyState.draftTitle');
   const projectTitleIndex = () => owner.project.name ? welcomeTitle().indexOf(owner.project.name) : -1;
+  const outsideTap = createComposerOutsideTap(
+    () => current() && (editorFocused || (wideLayout() && keyboardFrame().height > 0)),
+    () => { if (editorFocused) editor?.blur(); Keyboard.dismiss(); },
+  );
+  const outsideTouch = !platform.desktop ? outsideTap : undefined;
   const overlayProps = () => ({ anchor: state.anchor()!, placement: 'top' as const, align: 'start' as const, offset: 8, margin: 12, style: { width: paneSize().width - 24 }, onPressOutside: keyboard.dismiss, onCancel: keyboard.dismiss });
 
   return <View class="flex-1" style={{ position: 'relative' }}>
@@ -283,8 +289,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     />
     <NativeToast testID="new-session-action-notice" message={state.notice()} active={current()} />
     <If when={ownership.transferred() && !state.preview()} else={<>
-      <View class="flex-1" ref={previewFlight.transcriptRef}>
-        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, ...(embedded ? { paddingHorizontal: 24 + columnInset() } : {}), paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
+      <View class="flex-1" ref={previewFlight.transcriptRef} onTouchStartCapture={outsideTouch?.onTouchStartCapture} onTouchMoveCapture={outsideTouch?.onTouchMoveCapture} onTouchEndCapture={outsideTouch?.onTouchEndCapture} onTouchCancelCapture={outsideTouch?.onTouchCancelCapture}>
+        <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" keyboardDismissMode="interactive" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, ...(embedded ? { paddingHorizontal: 24 + columnInset() } : {}), paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
             <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
               <WelcomeHeroArtwork active={() => current() && keyboardFrame().height === 0} lazy />

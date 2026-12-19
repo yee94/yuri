@@ -1,7 +1,12 @@
 import { wideSidebarWidth, wideSidePaneWidth } from './wide-layout';
 
 /** Hairline between adjacent columns in the wide layout. */
-export const WIDE_DIVIDER_WIDTH = 1;
+export const WIDE_DIVIDER_WIDTH = 0.5;
+
+/** Soft theme-derived column divider matching Desktop's foreground alpha (never harsh opaque border grey). */
+export function wideDividerColor(foreground: string, dark: boolean): string {
+  return `color-mix(in srgb, ${foreground} ${dark ? 6 : 8}%, transparent)`;
+}
 
 type PaneBox = { width: number; height: number };
 type ShellTarget = { kind: string; id: string; title?: string; directory: string; remote?: { hubId: string; hostId: string; instanceId: string } };
@@ -20,22 +25,22 @@ export function wideColumnsLayout(wide: boolean, options: { hasDetail: boolean; 
 }
 
 /** Size of the list column: the window on phones, the sidebar-wide strip while wide. */
-export function leftPaneSize(wide: boolean, window: PaneBox): PaneBox {
-  return wide ? { width: wideSidebarWidth(window.width), height: window.height } : window;
+export function leftPaneSize(wide: boolean, window: PaneBox, sidebarWidth?: number): PaneBox {
+  return wide ? { width: sidebarWidth ?? wideSidebarWidth(window.width), height: window.height } : window;
 }
 
 /** Detail column size before its first layout pass reports the measured one. */
-export function detailPaneFallbackSize(window: PaneBox, columns: { showLeft?: boolean; showSide?: boolean } = {}): PaneBox {
+export function detailPaneFallbackSize(window: PaneBox, columns: { showLeft?: boolean; showSide?: boolean; leftWidth?: number; sideWidth?: number } = {}): PaneBox {
   const showLeft = columns.showLeft ?? !columns.showSide;
   const showSide = columns.showSide ?? false;
-  const reserved = (showLeft ? wideSidebarWidth(window.width) + WIDE_DIVIDER_WIDTH : 0)
-    + (showSide ? wideSidePaneWidth(window.width) + WIDE_DIVIDER_WIDTH : 0);
+  const reserved = (showLeft ? (columns.leftWidth ?? wideSidebarWidth(window.width)) + WIDE_DIVIDER_WIDTH : 0)
+    + (showSide ? (columns.sideWidth ?? wideSidePaneWidth(window.width)) + WIDE_DIVIDER_WIDTH : 0);
   return { width: Math.max(0, window.width - reserved), height: window.height };
 }
 
 /** Right side pane size before its first layout pass reports the measured one. */
-export function sidePaneFallbackSize(window: PaneBox): PaneBox {
-  return { width: wideSidePaneWidth(window.width), height: window.height };
+export function sidePaneFallbackSize(window: PaneBox, sideWidth?: number): PaneBox {
+  return { width: sideWidth ?? wideSidePaneWidth(window.width), height: window.height };
 }
 
 /** Absolute frame of the tab bar: full width on phones, the list column's width while wide. */

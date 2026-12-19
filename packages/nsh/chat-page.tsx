@@ -311,9 +311,13 @@ export function Chat(props: ChatPageProps) {
   const canEditDraft = () => current() && chat.active() && lifecycle() === 'active' && !readOnlyPrompt();
   const focusTimer = createTimeout(), editorExpanded = () => !overlays.tapRecording() && (pageUi.openingEditor() || overlays.composerPinned());
   const finishOpeningEditor = () => { focusTimer.clear(); setPageUi('openingEditor', false); };
-  const blurComposer = () => { finishOpeningEditor(); if (pageUi.editorFocused()) editor?.blur(); };
-  const outsideTap = createComposerOutsideTap(() => pageUi.editorFocused() && statusCurrent(), blurComposer);
-  const outsideTouch = () => androidSession && pageUi.editorFocused() ? outsideTap : undefined;
+  const blurComposer = () => { finishOpeningEditor(); if (pageUi.editorFocused()) { editor?.blur(); Keyboard.dismiss(); } };
+  const outsideTapActive = () => statusCurrent() && (pageUi.editorFocused() || (wideLayout() && keyboardFrame().height > 0));
+  const outsideTap = createComposerOutsideTap(outsideTapActive, () => {
+    if (pageUi.editorFocused()) blurComposer();
+    else if (wideLayout() && keyboardFrame().height > 0) Keyboard.dismiss();
+  });
+  const outsideTouch = () => !platform.desktop ? outsideTap : undefined;
   operations.onRetire(finishOpeningEditor);
   const showEditor = () => { setPageUi('openingEditor', true); focusTimer.schedule(finishOpeningEditor, 350); };
   function editCompactDraft(caret?: number) {
@@ -336,9 +340,10 @@ export function Chat(props: ChatPageProps) {
 
   // 2. Mediator: overlays, search, resize, voice flags, and BTW lifecycle.
   const btwSideBySide = () => wideLayout() && !sidePane;
+  const keyboardElsewhere = () => answerOwnsKeyboard() || (wideLayout() && sideNav.routes().length > 0 && !pageUi.editorFocused() && !pageUi.openingEditor());
   overlays = createChatOverlayCoordinator({
     target: props.target, mode, current, active: chat.active, readOnlyPrompt, goalEnabled,
-    onGoalDisabled: () => chat.goal.controller.setArmed(false), editorFocused: pageUi.editorFocused, keyboardElsewhere: answerOwnsKeyboard,
+    onGoalDisabled: () => chat.goal.controller.setArmed(false), editorFocused: pageUi.editorFocused, keyboardElsewhere,
     selectedQuote: () => selection.selectedQuote(), bodyRows, workspaceDirectories, recording, attaching,
     onRevealSearchHit: hit => { if (hit) { scroll.setFollowing(false); scroll.transcriptRef()?.scrollToIndex({ index: historyList.indexOf(hit.rowKey) ?? hit.rowIndex, animated: true, viewPosition: 0.5 }); } },
     btwSideBySide,

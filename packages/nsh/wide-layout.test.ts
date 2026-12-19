@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWideLayout, wideSheetFrame, wideSidebarWidth, wideSidePaneWidth } from './wide-layout';
+import { resolveWideLayout, resolveWideSidebarWidth, resolveWideSidePaneWidth, wideSheetFrame, wideSidebarBounds, wideSidebarWidth, wideSidePaneBounds, wideSidePaneWidth } from './wide-layout';
 
 describe('resolveWideLayout', () => {
   it('enters the two-pane layout on an unfolded foldable in both orientations', () => {
@@ -47,6 +47,13 @@ describe('wideSheetFrame', () => {
   it('keeps a gutter on each side when the window is only slightly wider than a phone', () => {
     expect(wideSheetFrame(640)).toEqual({ width: 576, sideMargin: 32 });
   });
+
+  it('gives expanded GUI and preview sheets an extra-large centered width across foldables and iPads', () => {
+    expect(wideSheetFrame(673, 'expanded')).toEqual({ width: 617, sideMargin: 28 });
+    expect(wideSheetFrame(834, 'expanded')).toEqual({ width: 778, sideMargin: 28 });
+    expect(wideSheetFrame(1194, 'expanded')).toEqual({ width: 1138, sideMargin: 28 });
+    expect(wideSheetFrame(1366, 'expanded')).toEqual({ width: 1200, sideMargin: 83 });
+  });
 });
 
 describe('wideSidePaneWidth', () => {
@@ -65,5 +72,26 @@ describe('wideSidePaneWidth', () => {
     expect(wideSidePaneWidth(852)).toBe(315);
     expect(wideSidePaneWidth(1194)).toBe(420);
     expect(wideSidePaneWidth(1366)).toBe(420);
+  });
+});
+
+describe('wide drag-resize bounds', () => {
+  it('uses default proportions when no drag override is set and clamps dragged widths to protect the main pane', () => {
+    expect(resolveWideSidebarWidth(1194, null)).toBe(wideSidebarWidth(1194));
+    expect(resolveWideSidePaneWidth(1194, null)).toBe(wideSidePaneWidth(1194));
+
+    const leftBounds = wideSidebarBounds(1194);
+    expect(resolveWideSidebarWidth(1194, 100)).toBe(leftBounds.min);
+    expect(resolveWideSidebarWidth(1194, 800)).toBe(leftBounds.max);
+    expect(1194 - leftBounds.max).toBeGreaterThanOrEqual(340);
+
+    const rightBounds = wideSidePaneBounds(1194);
+    expect(resolveWideSidePaneWidth(1194, 120)).toBe(rightBounds.min);
+    expect(resolveWideSidePaneWidth(1194, 900)).toBe(rightBounds.max);
+    expect(1194 - rightBounds.max).toBeGreaterThanOrEqual(320);
+
+    // Narrow unfolded foldables still keep a safe minimum detail width.
+    expect(673 - wideSidebarBounds(673).max).toBeGreaterThanOrEqual(340);
+    expect(673 - wideSidePaneBounds(673).max).toBeGreaterThanOrEqual(320);
   });
 });

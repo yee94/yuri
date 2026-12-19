@@ -14,10 +14,14 @@ const directory = path.dirname(fileURLToPath(import.meta.url));
 
 /** Production lazy JSX callback seam for NativeBtwPage and route presentation.
  * No UIKit geometry, device, Host or model execution is represented here. */
-function fixture(immediate = false) {
+function fixture(immediate = false, options: { sidePane?: boolean; wide?: boolean; dictationEnabled?: boolean } = {}) {
   let tracking: (() => void) | undefined;
   const pending = new Set<() => void>();
   const cleanups: Array<() => void> = [];
+  const keyboardDismiss = vi.fn();
+  const voiceCancel = vi.fn();
+  const voiceStart = vi.fn();
+  let lastVoiceDeps: Record<string, any> | undefined;
   function signal<T>(initial: T) {
     let value = initial;
     const listeners = new Set<() => void>();
@@ -59,22 +63,53 @@ function fixture(immediate = false) {
   };
   const modules: Record<string, unknown> = {
     nsh: { signal, effect, computed: (read: () => unknown) => read, untracked, cleanup: (fn: () => void) => { cleanups.push(fn); }, createAnimatedValue, lifecycle: () => 'active', reduceMotion: () => false, Image: 'Image', Scroll: 'Scroll', Text: 'Text', View: 'View',
+      Keyboard: { dismiss: keyboardDismiss },
       platform: { os: 'ios', version: '26.0' }, token: () => '#888888', windowSize: () => ({ width: 390 }), keyboardFrame: () => ({ height: 0 }), safeArea: () => ({ bottom: 34 }) },
     'nsh/base': { Button: 'Button', Input: 'Input', TextView: 'TextView' },
     './appearance': { nativeChatTextStyle: () => { font(); return {}; }, nativeDensity: () => { font(); return { chat: { composerOuter: {}, composerSurface: {}, input: {}, actions: {} } }; },
       nativeAppearance: { current: font, error: () => '', saving: () => false }, refreshNativeAppearance: async () => {}, retryNativeAppearanceFonts: async () => {} },
     './i18n': { t: (key: string) => key }, './runtime': { bindRequest: () => { throw new Error('No Host access'); } },
     './chat-btw-model': btw,
+    './chat-chrome': {
+      createComposerOutsideTap: (active: () => boolean, blur: () => void) => ({
+        onTouchStartCapture: () => {},
+        onTouchMoveCapture: () => {},
+        onTouchEndCapture: () => { if (active()) blur(); },
+        onTouchCancelCapture: () => {},
+      }),
+    },
+    './chat-hold-to-talk-view': { NativeInlineVoiceComposer: 'NativeInlineVoiceComposer' },
     './Icon': { Icon: 'Icon' }, './composer-send': { NativeComposerSend: 'NativeComposerSend' },
     './android-composer-glass': { AndroidComposerGlass: 'AndroidComposerGlass' },
     './composer-surface': { androidChatComposerSurface: () => ({}), nativeComposerSurface: { borderRadius: 24 }, NativeSessionGlass: 'NativeSessionGlass' },
+    './error-notice': { NativeToast: 'NativeToast', NativeErrorNotice: 'NativeErrorNotice' },
+    './kit': { createTimeout: () => ({ schedule: () => {}, clear: () => {} }) },
     './message-text': { NativeMessageText: 'NativeMessageText', NativeConversationMessageText: 'NativeConversationMessageText', nativeQuoteBorderColor: () => '#84848473' },
+    './new-session-voice': {
+      createNewSessionVoice: (deps: Record<string, any>) => {
+        lastVoiceDeps = deps;
+        return {
+          cancel: voiceCancel,
+          inlineVoice: { owner: {}, visible: () => false },
+          dictation: {
+            enabled: () => options.dictationEnabled ?? true,
+            disabled: () => !deps.canStart(),
+            recording: () => false,
+            onPress: voiceStart,
+          },
+          readonly: () => false,
+          touch: null,
+          overlay: null,
+        };
+      },
+    },
     './transcript-body-markdown': { nativeTranscriptMarkdownStyles: () => ({}) }, './assistants-send-flight': { nativeSessionUserBubbleClass: 'rounded-2xl', nativeSessionUserBubbleStyle: () => ({}) },
     './speech': { NativeSpeechAction: 'NativeSpeechAction' }, './chat-identity': { NativeModelLogo: 'NativeModelLogo' }, './transcript-tools-turn': { NativeTurnMetrics: 'NativeTurnMetrics' },
     './attachment-card': { NativeAttachmentCard: 'NativeAttachmentCard' },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0 },
     './navigation-page': { NavPage: 'NavPage' },
-    './wide-layout': { paneSize: () => ({ width: 390, height: 844 }) },
+    './voice-activity-icon': { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' },
+    './wide-layout': { paneSize: () => ({ width: 390, height: 844 }), inSidePane: () => options.sidePane === true, wideLayout: () => options.wide === true },
     '../ui/src/components/chat/message/turnDurationFormat': { formatTurnDuration },
   };
   function evaluate(filename: string): Props {
@@ -136,7 +171,7 @@ function fixture(immediate = false) {
   const navPage = () => nodes().find(node => node.type === 'NavPage')!;
   const intent = (question: string) => { const result = btw.acceptBtwIntent(owner(), { question }, false); tick(); return result; };
   const unmount = () => { cleanups.splice(0).forEach(fn => fn()); mounted = null; };
-  return { owner, makeOwner, generate, intent, tick, nodes, navPage, font, notice, active, mountPage: () => { mounted = mountPage(); }, unmount };
+  return { owner, makeOwner, generate, intent, tick, nodes, navPage, font, notice, active, mountPage: () => { mounted = mountPage(); }, unmount, keyboardDismiss, voiceCancel, voiceStart, voiceDeps: () => lastVoiceDeps };
 }
 
 function routeHarness(immediate = false) {
@@ -301,5 +336,38 @@ describe('createBtwRoutePresentation NavStack ownership', () => {
     expect(h.stack).toHaveLength(2);
     expect(h.owner.snapshot()).toMatchObject({ open: true, turns: [{ question: 'second reopen', status: 'pending' }] });
     expect(h.generate).toHaveBeenCalledTimes(3);
+  });
+
+  it('disables autoFocus in the wide side pane, wires voice dictation, and blurs on content tap', () => {
+    const side = fixture(false, { sidePane: true, wide: true, dictationEnabled: true });
+    side.owner().open(); side.tick();
+    const sideNodes = side.nodes();
+    const sideInput = sideNodes.find(n => n.props.testID === 'chat-btw-input')!;
+    expect(sideInput.props.autoFocus).toBe(false);
+
+    const sideSend = sideNodes.find(n => n.type === 'NativeComposerSend')!;
+    expect(sideSend.props.hasContent).toBe(false);
+    expect(sideSend.props.dictation?.enabled()).toBe(true);
+    expect(sideNodes.find(n => n.props.testID === 'chat-btw-dictation')).toBeUndefined();
+
+    // Editing draft exposes both send and the secondary dictation button.
+    side.owner().edit('follow up question'); side.tick();
+    const withTextNodes = side.nodes();
+    expect(withTextNodes.find(n => n.type === 'NativeComposerSend')!.props.hasContent).toBe(true);
+    expect(withTextNodes.find(n => n.props.testID === 'chat-btw-dictation')).toBeDefined();
+
+    // Tapping history while focused blurs the BTW input and dismisses the keyboard.
+    const blur = vi.fn();
+    sideInput.props.ref({ blur, focus: vi.fn() });
+    sideInput.props.onFocus();
+    const historyWrapper = sideNodes.find(n => typeof n.props.onTouchEndCapture === 'function')!;
+    historyWrapper.props.onTouchEndCapture({});
+    expect(blur).toHaveBeenCalledTimes(1);
+    expect(side.keyboardDismiss).toHaveBeenCalledTimes(1);
+
+    // Phone full-screen BTW keeps autoFocus enabled.
+    const phone = fixture(false, { sidePane: false, wide: false });
+    phone.owner().open(); phone.tick();
+    expect(phone.nodes().find(n => n.props.testID === 'chat-btw-input')!.props.autoFocus).toBe(true);
   });
 });

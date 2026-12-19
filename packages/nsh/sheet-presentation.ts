@@ -1,6 +1,6 @@
 import type { StyleProp, ViewStyle } from 'nsh';
 import type { DialogProps } from 'nsh/base';
-import { wideSheetFrame } from './wide-layout';
+import { wideSheetFrame, type WideSheetSize } from './wide-layout';
 
 type DialogDetent = NonNullable<DialogProps['detents']>[number];
 
@@ -24,15 +24,15 @@ export function systemSheetContentStyle(style: StyleProp<ViewStyle>): StyleProp<
 }
 
 /** Side insets that center and limit a bottom panel which the sheet would otherwise attach to both edges. */
-export function wideSheetPopupStyle(wide: boolean, windowWidth: number): ViewStyle | undefined {
+export function wideSheetPopupStyle(wide: boolean, windowWidth: number, size: WideSheetSize = 'default'): ViewStyle | undefined {
   if (!wide) return undefined;
-  const { sideMargin } = wideSheetFrame(windowWidth);
+  const { sideMargin } = wideSheetFrame(windowWidth, size);
   return { left: sideMargin, right: sideMargin };
 }
 
 /** Width for the iOS system sheet in the wide layout; 0 keeps UIKit's own width (phones, and native shells that predate the prop). */
-export function systemSheetPreferredWidth(wide: boolean, windowWidth: number): number {
-  return wide ? wideSheetFrame(windowWidth).width : 0;
+export function systemSheetPreferredWidth(wide: boolean, windowWidth: number, size: WideSheetSize = 'default'): number {
+  return wide ? wideSheetFrame(windowWidth, size).width : 0;
 }
 
 export type SheetPresentation = Readonly<{ generation: number; phase: 'opening' | 'open' | 'closing' }>;
