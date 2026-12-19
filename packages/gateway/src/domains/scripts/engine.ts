@@ -280,7 +280,9 @@ export async function runScriptEngine(input: ScriptEngineInput): Promise<ScriptE
 
       const seq = ++callCount;
       const startedAt = now();
-      const argsSummary = truncateBytes(argsJson, limits.maxTraceFieldBytes);
+      // Fleet commands, prompts and remote reports must stay out of the persisted call trace.
+      const fleetCall = name.startsWith('fleet.');
+      const argsSummary = fleetCall ? '[redacted]' : truncateBytes(argsJson, limits.maxTraceFieldBytes);
       const deferred = context.newPromise();
       deferreds.add(deferred);
 
@@ -324,7 +326,7 @@ export async function runScriptEngine(input: ScriptEngineInput): Promise<ScriptE
       if (!handler) return failLater(/^plugins[.\[]/.test(name)
         ? { code: 'plugin_unavailable', message: 'Plugin tool is unavailable.' }
         : { code: 'unknown_method', message: `unknown method yuri.${name}` });
-      const sensitive = 'sensitive' in handler && handler.sensitive === true;
+      const sensitive = fleetCall || ('sensitive' in handler && handler.sensitive === true);
 
       let args: ReadonlyArray<JsonValue>;
       try {

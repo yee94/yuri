@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { fileTools, validHostFile } from '../remote-hosts/host-files.ts';
 import type { ContactToolDefinition, ContactToolGroup } from './harness-types.ts';
 import { executionTargetSchema } from './assign.ts';
 import { TOOL_DOMAINS } from './progressive-tools.ts';
@@ -60,8 +61,206 @@ const result = (details: Loose, isError: Loose = false) => ({
 });
 
 /** Assistant-local business capability; never registered with OpenCode or its skills catalog. */
-export function createYuriContactTools({ registerProject, remoteHostGateway }: Loose = {}): ContactToolDefinition[] {
+export function createYuriContactTools({ registerProject, remoteHostGateway, fleet, assistantID, model }: Loose = {}): ContactToolDefinition[] {
   const tools: ContactToolDefinition[] = [];
+  if (fleet && typeof fleet.listFleet === 'function') {
+    const caller = { parentKind: 'assistant' as const, parentId: String(assistantID ?? ''), model };
+    const formatErr = (error: Loose, fallbackCode = 'fleet_operation_failed') => {
+      const code = typeof error?.code === 'string' ? error.code : fallbackCode;
+      const message = typeof error?.message === 'string' && error.message.trim() ? error.message : 'Fleet operation failed.';
+      return result({ error: code, message, details: code.startsWith('delegation_model_') ? error.details : undefined }, true);
+    };
+    const schemas = {
+      read: { description: 'Read UTF-8 text by line (offset starts at 1).', required: [], properties: { offset: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1 } } },
+      write: { description: 'Create or overwrite a UTF-8 file, creating missing parent directories.', required: ['content'], properties: { content: { type: 'string' } } },
+      edit: { description: 'Replace unique non-overlapping text blocks in one file.', required: ['edits'], properties: { edits: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false, required: ['oldText', 'newText'], properties: { oldText: { type: 'string', minLength: 1 }, newText: { type: 'string' } } } } } },
+      grep: { description: 'Search a file or directory by regex or literal. Optional include is a filename glob.', required: ['pattern'], properties: { pattern: { type: 'string' }, include: { type: 'string' }, literal: { type: 'boolean' }, ignoreCase: { type: 'boolean' } } },
+    };
+    for (const tool of fileTools) {
+      const schema = schemas[tool];
+      tools.push({
+        name: `host_${tool}`, label: `Host ${tool}`,
+        description: `${schema.description} Requires a full-access host from fleet_list.`,
+        parameters: {
+          type: 'object', additionalProperties: false, required: ['host', 'path', ...schema.required],
+          properties: { host: { type: 'string' }, path: { type: 'string' }, cwd: { type: 'string' }, ...schema.properties },
+        },
+        execute: async (_id, params, signal) => {
+          signal?.throwIfAborted();
+          if (!validHostFile(tool, params)) return result({ error: 'validation_error' }, true);
+          try { return result(await fleet.fileOnHost(tool, params, caller, signal)); }
+          catch (error) { signal?.throwIfAborted(); return formatErr(error); }
+        },
+      });
+    }
+    tools.push(
+      {
+        name: 'fleet_list',
+        label: 'List connected machines',
+        description: 'List this Hub machine ("self") and all connected/configured remote machines (SSH, Relay, Direct) with OS, arch, GPU, tags, description, agentAccess level, live state, and registered projects.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            host: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional hostId, alias, or exact name to filter.' },
+          },
+        },
+        execute: async (_id: Loose, params: Loose, signal: Loose) => {
+          signal?.throwIfAborted();
+          try {
+            const data = await fleet.listFleet({
+              ...(typeof params?.host === 'string' && params.host.trim() ? { host: params.host.trim() } : {}),
+            });
+            return result(data);
+          } catch (error: Loose) {
+            signal?.throwIfAborted();
+            return formatErr(error);
+          }
+        },
+      },
+      {
+        name: 'host_exec',
+        label: 'Execute command on machine',
+        description: 'Run a single non-interactive shell command on a machine with agentAccess="full" (works across local, SSH, Direct, and Relay). Use for quick checks (nvidia-smi, uname, docker ps, tests).',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['host', 'command'],
+          properties: {
+            host: { type: 'string', minLength: 1, maxLength: 256, description: 'Target machine: "self", hostId, alias, or exact name from fleet_list.' },
+            command: { type: 'string', minLength: 1, maxLength: 8192, description: 'Shell command to execute.' },
+            cwd: { type: 'string', minLength: 1, maxLength: 4096, description: 'Optional absolute working directory on that machine.' },
+            timeoutMs: { type: 'number', minimum: 1000, maximum: 120000, description: 'Timeout in ms (default 30000).' },
+          },
+        },
+        execute: async (_id: Loose, params: Loose, signal: Loose) => {
+          signal?.throwIfAborted();
+          if (typeof params?.host !== 'string' || !params.host.trim() || typeof params?.command !== 'string' || !params.command.trim()) {
+            return result({ error: 'validation_error', message: 'host and command are required.' }, true);
+          }
+          try {
+            const data = await fleet.execOnHost(
+              {
+                host: params.host.trim(),
+                command: params.command,
+                ...(typeof params.cwd === 'string' && params.cwd.trim() ? { cwd: params.cwd.trim() } : {}),
+                ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
+              },
+              caller,
+              signal,
+            );
+            return result(data);
+          } catch (error: Loose) {
+            signal?.throwIfAborted();
+            return formatErr(error);
+          }
+        },
+      },
+      {
+        name: 'remote_delegate',
+        label: 'Delegate task to machine',
+        description: 'Drive another machine as a subagent / A2A worker (coding-agent session or remote assistant). Defaults to async: returns delegationId immediately and wakes you automatically with the final report when complete. Pass delegationId to send a follow-up to the same remote worker.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['host', 'task'],
+          properties: {
+            host: { type: 'string', minLength: 1, maxLength: 256, description: 'Target machine: "self", hostId, alias, or exact name.' },
+            task: { type: 'string', minLength: 1, maxLength: 32000, description: 'Clear task prompt and expected report for the remote agent.' },
+            mode: { type: 'string', enum: ['coding-agent', 'assistant'], description: 'Target runtime mode. Defaults to "coding-agent".' },
+            directory: { type: 'string', minLength: 1, maxLength: 4096, description: 'Optional absolute working directory on the target machine.' },
+            title: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional title for the remote session.' },
+            model: { type: 'string', minLength: 1, maxLength: 256, description: 'Coding agent inherits your model unless a host default is configured. To retry an unavailable model choose a suggested provider/model explicitly with a new launchKey.' },
+            assistantId: { type: 'string', minLength: 1, maxLength: 256 },
+            wait: { type: 'string', enum: ['async', 'sync'], description: '"async" (default) returns immediately and reports back on completion; "sync" waits for completion in this tool call.' },
+            delegationId: { type: 'string', minLength: 1, maxLength: 256, description: 'Existing delegationId to continue the same remote subagent session.' },
+            launchKey: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional idempotency key for safe retries.' },
+          },
+        },
+        execute: async (_id: Loose, params: Loose, signal: Loose) => {
+          signal?.throwIfAborted();
+          if (typeof params?.host !== 'string' || !params.host.trim() || typeof params?.task !== 'string' || !params.task.trim()) {
+            return result({ error: 'validation_error', message: 'host and task are required.' }, true);
+          }
+          try {
+            const data = await fleet.delegate(
+              {
+                host: params.host.trim(),
+                task: params.task,
+                ...(params.assistantId ? { assistantId: params.assistantId } : {}),
+                ...(params.mode === 'coding-agent' || params.mode === 'assistant' ? { mode: params.mode } : {}),
+                ...(typeof params.directory === 'string' && params.directory.trim() ? { directory: params.directory.trim() } : {}),
+                ...(typeof params.title === 'string' && params.title.trim() ? { title: params.title.trim() } : {}),
+                ...(typeof params.model === 'string' && params.model.trim() ? { model: params.model.trim() } : {}),
+                ...(params.wait === 'async' || params.wait === 'sync' ? { wait: params.wait } : {}),
+                ...(typeof params.delegationId === 'string' && params.delegationId.trim() ? { delegationId: params.delegationId.trim() } : {}),
+                ...(typeof params.launchKey === 'string' && params.launchKey.trim() ? { launchKey: params.launchKey.trim() } : {}),
+              },
+              caller,
+              signal,
+            );
+            return result(data);
+          } catch (error: Loose) {
+            signal?.throwIfAborted();
+            return formatErr(error);
+          }
+        },
+      },
+      {
+        name: 'remote_delegation_status',
+        label: 'Check remote delegation status',
+        description: 'Inspect the status and report of a specific delegationId, or list recent remote delegations started by this assistant.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            delegationId: { type: 'string', minLength: 1, maxLength: 256, description: 'Optional delegationId to inspect.' },
+            limit: { type: 'number', minimum: 1, maximum: 50, description: 'Max recent delegations to list when delegationId is omitted.' },
+          },
+        },
+        execute: async (_id: Loose, params: Loose, signal: Loose) => {
+          signal?.throwIfAborted();
+          try {
+            const data = await fleet.getStatus({
+              ...(typeof params?.delegationId === 'string' && params.delegationId.trim() ? { delegationId: params.delegationId.trim() } : {}),
+              parentId: caller.parentId,
+              ...(typeof params?.limit === 'number' ? { limit: params.limit } : {}),
+            }, caller);
+            return result(data);
+          } catch (error: Loose) {
+            signal?.throwIfAborted();
+            return formatErr(error);
+          }
+        },
+      },
+      {
+        name: 'remote_delegation_cancel',
+        label: 'Cancel remote delegation',
+        description: 'Stop a running remote delegated subagent task with idempotent remote cancellation.',
+        parameters: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['delegationId'],
+          properties: {
+            delegationId: { type: 'string', minLength: 1, maxLength: 256, description: 'Delegation ID to cancel.' },
+          },
+        },
+        execute: async (_id: Loose, params: Loose, signal: Loose) => {
+          signal?.throwIfAborted();
+          if (typeof params?.delegationId !== 'string' || !params.delegationId.trim()) {
+            return result({ error: 'validation_error', message: 'delegationId is required.' }, true);
+          }
+          try {
+            const data = await fleet.cancel(params.delegationId.trim(), caller);
+            return result(data);
+          } catch (error: Loose) {
+            signal?.throwIfAborted();
+            return formatErr(error);
+          }
+        },
+      },
+    );
+  }
   if (typeof registerProject === 'function') tools.push({
     name: 'register_project', label: 'Register project',
     description: 'Register an existing user-requested directory on this local Hub as a Yuri project. Only call assign_session afterward if the user also requested a session. Does not clone/create files or switch the active project. Never register a guessed directory or assistant-workspaces.',

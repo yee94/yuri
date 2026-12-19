@@ -5,6 +5,24 @@ import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/r
 import type { SqliteDb } from '../../core/sqlite.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 import { body, fail, isRecord, json, required, route, text, type Body } from '../workspace/http.ts';
+import {
+  AGENT_HOST_ACCESS_VALUES,
+  defaultHostAnnotations,
+  formatFleetContext as formatFleetContextXml,
+  mergeHostAnnotations,
+  normalizeHostAnnotationsPatch,
+  sanitizeFleetCapabilities,
+  sanitizeMachineProfile,
+  type AgentHostAccess,
+  type FleetHostNode,
+  type FleetSnapshot,
+  type HostAnnotations,
+  type HostFleetCapabilities,
+  type MachineProfile,
+} from './fleet-types.ts';
+import { registerHostExecRoute } from './host-exec.ts';
+import { fileTools, runHostFile } from './host-files.ts';
+import { createMachineProfileProvider, type MachineProfileProvider, type SelfOverlay } from './machine-profile.ts';
 
 const REQUEST_TIMEOUT_MS = 15_000;
 const OPERATION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -37,6 +55,11 @@ export interface RemoteHostsDeps {
     readonly persist?: boolean;
   }) => void;
   readonly version?: string;
+  /** Replaceable machine probe; defaults to the real local probe. */
+  readonly machineProfile?: MachineProfileProvider;
+  /** Projects of the hub's own machine, shown on the `self` fleet node. */
+  readonly listLocalProjects?: () => Promise<Array<{ id: string; path: string; label?: string }>>;
+  readonly selfName?: string;
 }
 
 export interface TaskLease {
@@ -104,7 +127,14 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     CREATE TABLE IF NOT EXISTS remote_host_display (id TEXT PRIMARY KEY, name TEXT NOT NULL, source TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS remote_organization (host_id TEXT NOT NULL, kind TEXT NOT NULL, snapshot TEXT NOT NULL,
       PRIMARY KEY(host_id, kind));
+    CREATE TABLE IF NOT EXISTS remote_host_profile (host_id TEXT PRIMARY KEY, profile_json TEXT, fleet_caps_json TEXT,
+      version TEXT, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS remote_host_annotations (host_id TEXT PRIMARY KEY, alias TEXT, tags_json TEXT NOT NULL,
+      description TEXT NOT NULL, agent_access TEXT NOT NULL, default_workdir TEXT, updated_at INTEGER NOT NULL, default_model TEXT);
   `);
+  if (!db.prepare('PRAGMA table_info(remote_host_annotations)').all().some((column) => column.name === 'default_model')) {
+    db.exec('ALTER TABLE remote_host_annotations ADD COLUMN default_model TEXT');
+  }
   db.prepare('INSERT INTO remote_hub_identity(id) SELECT ? WHERE NOT EXISTS (SELECT 1 FROM remote_hub_identity)').run(crypto.randomUUID());
   const hubId = db.prepare('SELECT id FROM remote_hub_identity').get<{ id: string }>()!.id;
 
@@ -160,6 +190,97 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
 
   const pinned = (hostId: string) =>
     db.prepare('SELECT instance_id FROM remote_host_authority WHERE host_id = ?').get<{ instance_id: string }>(hostId)?.instance_id;
+
+  const gatewayVersion = deps.version ?? '0.5.0-alpha.1';
+  const machineProvider = deps.machineProfile ?? createMachineProfileProvider();
+  const LOCAL_FLEET_CAPABILITIES: HostFleetCapabilities = { hostExec: true, hostFiles: true, sessionWait: true };
+  type HostState = FleetHostNode['state'];
+
+  const readAnnotations = (hostId: string): HostAnnotations | null => {
+    const row = db.prepare('SELECT * FROM remote_host_annotations WHERE host_id = ?').get<{
+      alias: string | null;
+      tags_json: string;
+      description: string;
+      agent_access: string;
+      default_workdir: string | null;
+      default_model: string | null;
+      updated_at: number;
+    }>(hostId);
+    if (!row) return null;
+    let tags: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(row.tags_json);
+      if (Array.isArray(parsed)) tags = parsed.filter((tag): tag is string => typeof tag === 'string');
+    } catch {
+      tags = [];
+    }
+    const agentAccess = AGENT_HOST_ACCESS_VALUES.includes(row.agent_access as AgentHostAccess)
+      ? (row.agent_access as AgentHostAccess)
+      : defaultHostAnnotations(hostId).agentAccess;
+    return {
+      ...(row.alias ? { alias: row.alias } : {}),
+      tags,
+      description: row.description,
+      agentAccess,
+      ...(row.default_workdir ? { defaultWorkdir: row.default_workdir } : {}),
+      ...(row.default_model ? { defaultModel: row.default_model } : {}),
+      updatedAt: Number(row.updated_at),
+    };
+  };
+
+  const readProfile = (hostId: string): { version?: string; machine?: MachineProfile; fleetCapabilities?: HostFleetCapabilities } => {
+    const row = db.prepare('SELECT * FROM remote_host_profile WHERE host_id = ?').get<{
+      profile_json: string | null;
+      fleet_caps_json: string | null;
+      version: string | null;
+    }>(hostId);
+    if (!row) return {};
+    const parse = (value: string | null): unknown => {
+      try {
+        return value ? JSON.parse(value) : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const machine = sanitizeMachineProfile(parse(row.profile_json));
+    const fleetCapabilities = sanitizeFleetCapabilities(parse(row.fleet_caps_json));
+    return {
+      ...(row.version ? { version: row.version } : {}),
+      ...(machine ? { machine } : {}),
+      ...(fleetCapabilities ? { fleetCapabilities } : {}),
+    };
+  };
+
+  /** Capabilities come from the remote host, so only a sanitized projection is stored. Never blocks admission. */
+  const persistRemoteProfile = (hostId: string, capabilities: Record<string, unknown>) => {
+    try {
+      const machine = sanitizeMachineProfile(capabilities.machine);
+      const fleet = sanitizeFleetCapabilities(capabilities.fleet);
+      const version = typeof capabilities.version === 'string' ? capabilities.version.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 128) : '';
+      db.prepare(`INSERT INTO remote_host_profile (host_id, profile_json, fleet_caps_json, version, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(host_id) DO UPDATE SET profile_json=excluded.profile_json, fleet_caps_json=excluded.fleet_caps_json,
+        version=excluded.version, updated_at=excluded.updated_at`)
+        .run(hostId, machine ? JSON.stringify(machine) : null, fleet ? JSON.stringify(fleet) : null, version || null, Date.now());
+    } catch {
+      // Profile persistence is best effort.
+    }
+  };
+
+  const selfOverlay = (): SelfOverlay => {
+    const saved = readAnnotations('self');
+    return { selfTags: saved?.tags, selfDescription: saved?.description };
+  };
+  const localMachine = (force: boolean) => machineProvider.probe(force, selfOverlay());
+
+  const hostProfileFields = (hostId: string) => {
+    const profile = readProfile(hostId);
+    return {
+      ...(profile.version ? { version: profile.version } : {}),
+      ...(profile.machine ? { machine: profile.machine } : {}),
+      ...(profile.fleetCapabilities ? { fleetCapabilities: profile.fleetCapabilities } : {}),
+      annotations: mergeHostAnnotations(readAnnotations(hostId), profile.machine, hostId),
+    };
+  };
 
   /** First authenticated capabilities response pins the host; later mismatches fail before any resource access. */
   const bindInstance = (hostId: string, instanceId: unknown): string => {
@@ -228,6 +349,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
           };
           dropChannelsForHost(hostId);
           connections.set(hostId, connection);
+          persistRemoteProfile(hostId, capabilities);
           db.prepare('INSERT OR REPLACE INTO remote_host_receipt VALUES (?, ?, NULL, NULL, NULL)').run(hostId, Date.now());
           notify();
           return connection;
@@ -350,7 +472,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         connected_at: number | null;
       }>(id);
       const errorCode = !live ? receipt?.error_code ?? null : null;
-      const state = live
+      const state: HostState = live
         ? 'connected'
         : errorCode === 'remote_authorization_required'
           ? 'unauthorized'
@@ -369,6 +491,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         ...(live ? { scopeGeneration: live.scopeGeneration, generation: live.generation } : {}),
         ...(typeof receipt?.connected_at === 'number' ? { lastConnectedAt: receipt.connected_at } : {}),
         ...(errorCode ? { error: errorCode, lastError: { code: errorCode, message: receipt?.error_message || errorCode } } : {}),
+        ...hostProfileFields(id),
       };
     });
     const referenced = db.prepare('SELECT DISTINCT host_id FROM remote_project ORDER BY host_id').all<{ host_id: string }>();
@@ -383,6 +506,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         state: 'offline',
         available: false,
         ...(pinned(id) ? { instanceId: pinned(id) } : {}),
+        ...hostProfileFields(id),
       });
     }
     return rows;
@@ -397,6 +521,164 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     if (!owner) throw unavailable('remote_authorization_required', 401);
     return owner;
   };
+
+  const isUiAuthorized = (ctx: RouteContext): boolean => {
+    if (deps.authorize?.(ctx)) return true;
+    return Boolean(ctx.auth?.authenticated) && ctx.auth?.method !== 'none' && ctx.auth?.method !== 'url-token';
+  };
+  const requireUi = (ctx: RouteContext) => {
+    if (!isUiAuthorized(ctx)) throw fail(401, 'unauthorized', 'Unauthorized');
+  };
+
+  const NODE_SOURCES: ReadonlyArray<FleetHostNode['source']> = ['local', 'ssh', 'relay', 'direct'];
+  const nodeSource = (source: string): FleetHostNode['source'] =>
+    NODE_SOURCES.includes(source as FleetHostNode['source']) ? (source as FleetHostNode['source']) : 'direct';
+
+  const listLocalProjects = async (): Promise<FleetHostNode['projects']> => {
+    try {
+      const local = (await deps.listLocalProjects?.()) ?? [];
+      return local.map((entry) => ({ id: String(entry.id), path: String(entry.path), ...(entry.label ? { label: String(entry.label) } : {}) }));
+    } catch {
+      return [];
+    }
+  };
+
+  const getFleet = async (): Promise<FleetSnapshot> => {
+    const [machine, hosts, localProjects] = await Promise.all([localMachine(false), listHosts(), listLocalProjects()]);
+    const self: FleetHostNode = {
+      id: 'self',
+      role: 'hub',
+      name: deps.selfName?.trim() || machine.hostname || 'This device',
+      source: 'local',
+      state: 'connected',
+      available: true,
+      instanceId: hubId,
+      version: gatewayVersion,
+      machine,
+      fleetCapabilities: LOCAL_FLEET_CAPABILITIES,
+      annotations: mergeHostAnnotations(readAnnotations('self'), machine, 'self'),
+      projects: localProjects,
+    };
+    const nodes: FleetHostNode[] = hosts.map((host) => ({
+      id: host.id,
+      role: 'remote',
+      name: host.name,
+      source: nodeSource(host.source),
+      state: host.state,
+      available: host.available,
+      ...(host.instanceId ? { instanceId: host.instanceId } : {}),
+      ...(host.version ? { version: host.version } : {}),
+      ...(host.machine ? { machine: host.machine } : {}),
+      ...(host.fleetCapabilities ? { fleetCapabilities: host.fleetCapabilities } : {}),
+      annotations: host.annotations,
+      projects: projects(host.id).map((entry) => {
+        const label = (entry as { label?: unknown }).label;
+        return { id: entry.id, path: entry.path, ...(typeof label === 'string' && label ? { label } : {}) };
+      }),
+      ...(typeof host.lastConnectedAt === 'number' ? { lastConnectedAt: host.lastConnectedAt } : {}),
+      ...(host.lastError ? { lastError: host.lastError } : {}),
+    }));
+    return { supported: Boolean(adapter), hubId, self, hosts: nodes };
+  };
+
+  const getAnnotations = async (hostId: string): Promise<HostAnnotations> => {
+    const machine = hostId === 'self' ? await localMachine(false) : readProfile(hostId).machine;
+    return mergeHostAnnotations(readAnnotations(hostId), machine, hostId);
+  };
+
+  const updateAnnotations = async (hostId: string, input: unknown): Promise<HostAnnotations> => {
+    const patch = normalizeHostAnnotationsPatch(input);
+    if (hostId !== 'self' && !(await listHosts()).some((host) => host.id === hostId)) throw fail(404, 'host_not_found', 'Host not found');
+    if (typeof patch.alias === 'string') {
+      const key = patch.alias.toLowerCase();
+      const taken = db.prepare('SELECT host_id FROM remote_host_annotations WHERE lower(alias) = ? AND host_id != ?').get(key, hostId);
+      if (taken || (key === 'self' && hostId !== 'self')) throw fail(409, 'alias_conflict', 'Alias is already in use');
+    }
+    const current = readAnnotations(hostId) ?? defaultHostAnnotations(hostId);
+    const alias = patch.alias === undefined ? current.alias : (patch.alias ?? undefined);
+    const defaultWorkdir = patch.defaultWorkdir === undefined ? current.defaultWorkdir : (patch.defaultWorkdir ?? undefined);
+    const defaultModel = patch.defaultModel === undefined ? current.defaultModel : patch.defaultModel;
+    const next = {
+      tags: patch.tags ?? current.tags,
+      description: patch.description ?? current.description,
+      agentAccess: patch.agentAccess ?? current.agentAccess,
+    };
+    db.prepare(`INSERT INTO remote_host_annotations (host_id, alias, tags_json, description, agent_access, default_workdir, default_model, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(host_id) DO UPDATE SET alias=excluded.alias, tags_json=excluded.tags_json,
+      description=excluded.description, agent_access=excluded.agent_access, default_workdir=excluded.default_workdir,
+      default_model=excluded.default_model, updated_at=excluded.updated_at`)
+      .run(hostId, alias ?? null, JSON.stringify(next.tags), next.description, next.agentAccess, defaultWorkdir ?? null, defaultModel ?? null, Date.now());
+    const annotations = await getAnnotations(hostId);
+    notify();
+    deps.publishEvent?.({
+      type: 'yuri:fleet-changed',
+      targetHostId: hostId,
+      directory: 'global',
+      properties: { hubId, hostId, annotations },
+      persist: false,
+    });
+    return annotations;
+  };
+
+  /** Re-reads `/api/hosts/capabilities` without disturbing a live connection's generation or content channels. */
+  const refreshRemoteProfile = async (hostId: string) => {
+    const host = await savedHost(hostId);
+    const live = connections.get(hostId);
+    if (!live || live.fingerprint !== JSON.stringify(host)) {
+      await connect(hostId);
+      return;
+    }
+    const response = await dispatch(hostId, live, '/api/hosts/capabilities', { headers: { Accept: 'application/json' } }, REQUEST_TIMEOUT_MS);
+    if (response.status === 401 || response.status === 403) {
+      connections.delete(hostId);
+      notify();
+      throw unavailable('remote_authorization_required', 401);
+    }
+    const capabilities: unknown = response.ok ? await response.json().catch(() => null) : null;
+    if (!isRecord(capabilities) || capabilities.protocol !== 1 || capabilities.remoteProjects !== true) {
+      throw unavailable('remote_incompatible', 409);
+    }
+    if (capabilities.instanceId !== live.instanceId) throw unavailable('remote_instance_mismatch', 409);
+    persistRemoteProfile(hostId, capabilities);
+    notify();
+  };
+
+  const probeHost = async (hostId: string): Promise<{ hostId: string; machine?: MachineProfile; fleetCapabilities?: HostFleetCapabilities }> => {
+    if (hostId === 'self') {
+      return { hostId, machine: await localMachine(true), fleetCapabilities: LOCAL_FLEET_CAPABILITIES };
+    }
+    await refreshRemoteProfile(hostId);
+    const profile = readProfile(hostId);
+    return {
+      hostId,
+      ...(profile.machine ? { machine: profile.machine } : {}),
+      ...(profile.fleetCapabilities ? { fleetCapabilities: profile.fleetCapabilities } : {}),
+    };
+  };
+
+  const getSelfProfile = (): Promise<MachineProfile> => localMachine(false);
+
+  /** Resolution order: `self`, exact id, alias (case-insensitive), exact name. Any tier with several matches is ambiguous. */
+  const resolveHostNode = async (ref: string, snapshot?: FleetSnapshot): Promise<FleetHostNode> => {
+    const needle = ref.trim();
+    if (!needle) throw fail(400, 'validation_error', 'Host reference is required');
+    const fleet = snapshot ?? (await getFleet());
+    if (needle.toLowerCase() === 'self') return fleet.self;
+    const nodes = [fleet.self, ...fleet.hosts];
+    const tiers: Array<(node: FleetHostNode) => boolean> = [
+      (node) => node.id === needle,
+      (node) => node.annotations.alias?.toLowerCase() === needle.toLowerCase(),
+      (node) => node.name === needle,
+    ];
+    for (const matches of tiers) {
+      const found = nodes.filter(matches);
+      if (found.length > 1) throw fail(409, 'host_ambiguous', `Host reference "${needle}" matches ${found.length} hosts`);
+      if (found.length === 1) return found[0]!;
+    }
+    throw fail(404, 'host_not_found', 'Host not found');
+  };
+
+  const formatFleetContext = async (snapshot?: FleetSnapshot): Promise<string> => formatFleetContextXml(snapshot ?? (await getFleet()));
 
   const proxy = async (ctx: RouteContext): Promise<Response> => {
     authorize(ctx);
@@ -460,10 +742,45 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
       projects: projects(),
       ...(adapter ? {} : { reason: 'unsupported_runtime' }),
     })), tier);
-    router.get('/api/hosts/capabilities', route((ctx) => {
+    router.get('/api/hosts/capabilities', route(async (ctx) => {
       authorize(ctx);
       const supported = config.runtime === 'desktop' || config.runtime === 'ssh-remote';
-      return json({ remoteProjects: supported, protocol: 1, instanceId: hubId, version: deps.version ?? '0.5.0-alpha.1', opencode: null });
+      return json({
+        remoteProjects: supported,
+        protocol: 1,
+        instanceId: hubId,
+        version: gatewayVersion,
+        opencode: null,
+        machine: await localMachine(false),
+        fleet: LOCAL_FLEET_CAPABILITIES,
+      });
+    }), tier);
+    router.get('/api/hosts/fleet', route(async (ctx) => {
+      requireUi(ctx);
+      return json(await getFleet());
+    }), tier);
+    router.patch('/api/hosts/:hostId/metadata', route(async (ctx) => {
+      requireUi(ctx);
+      const hostId = ctx.params.hostId!;
+      const annotations = await updateAnnotations(hostId, await body(ctx, 64 * 1024));
+      return json({ hostId, annotations });
+    }), tier);
+    router.post('/api/hosts/:hostId/probe', route(async (ctx) => {
+      requireUi(ctx);
+      return json(await probeHost(ctx.params.hostId!));
+    }), tier);
+    const authorizeDirect = (ctx: RouteContext) => {
+      if (!isUiAuthorized(ctx)) return false;
+      if ((readAnnotations('self') ?? defaultHostAnnotations('self')).agentAccess !== 'full') {
+        throw fail(403, 'host_access_denied', 'Local command execution is disabled');
+      }
+      return true;
+    };
+    registerHostExecRoute(router, { authorize: authorizeDirect }, tier);
+    for (const tool of fileTools) router.post(`/api/yuri/host/${tool}`, route(async ctx => {
+      if (!authorizeDirect(ctx)) throw fail(401, 'unauthorized', 'Unauthorized');
+      const input = await body(ctx, 64 * 1024);
+      return json(await runHostFile(tool, { ...input, host: 'self' }, ctx.request.signal));
     }), tier);
     router.get('/api/hosts/status-stream', route((ctx) => {
       authorize(ctx);
@@ -1034,5 +1351,12 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     saveProject,
     disconnectClient,
     close,
+    getFleet,
+    getAnnotations,
+    updateAnnotations,
+    probeHost,
+    getSelfProfile,
+    formatFleetContext,
+    resolveHostNode,
   };
 }

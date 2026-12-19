@@ -87,6 +87,8 @@ export interface AttachScheduledTaskSessionOptions {
   /** Optional customization installer to also attach `yuri.customization` in the same admission step. */
   readonly customizationSkill?: CustomizationSkillInstaller | null;
   readonly hasRemoteConnections?: boolean;
+  readonly hasFleet?: boolean;
+  readonly fleetContextXml?: string | null;
 }
 
 export interface RegisterScheduledTaskSkillRoutesOptions extends SkillAuthOptions {
@@ -299,6 +301,7 @@ export function createScheduledTaskSessionSkill(options: ScheduledTaskSessionSki
       await attachOptions.customizationSkill.injectSessionInstructions(client, sessionID, {
         projectBinding: binding,
         ...(attachOptions.hasRemoteConnections ? { remoteBinding: binding } : {}),
+        ...(attachOptions.hasFleet ? { fleetBinding: binding, fleetContextXml: attachOptions.fleetContextXml ?? null } : {}),
       });
     }
 

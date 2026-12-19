@@ -26,10 +26,11 @@ import type { GitService } from '../workspace/git-service.ts';
 import type { YuriPluginHostService } from '../../plugins/plugin-host.ts';
 import { makeScriptApiRegistry } from './api-registry.ts';
 import { builtinScriptApi } from './builtin-api.ts';
-import { ScriptCallError, type JsonObject, type JsonValue, type ScriptHandlerMap, type ScriptRunner } from './contract.ts';
+import { ScriptCallError, type JsonObject, type JsonValue, type ScriptHandler, type ScriptHandlerMap, type ScriptRunner } from './contract.ts';
 import { makeAssistantsHandlers } from './handlers/assistants.ts';
 import { makeGithubHandlers, type GithubRead } from './handlers/github.ts';
 import { makeGitHandlers } from './handlers/git.ts';
+import { makeFleetHandlers } from './handlers/fleet.ts';
 import { makeHostsHandlers } from './handlers/hosts.ts';
 import { makeModelsHandlers } from './handlers/models.ts';
 import { makeOpenCodeHandlers } from './handlers/opencode.ts';
@@ -651,7 +652,16 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
     return (await runRemoteProjectOperation(gateway, 'remote-hosts', {}, signal)) as Loose;
   };
 
-  return {
+  const scriptSession = (sessionID: string, signal: AbortSignal) =>
+    withScope(undefined, signal, async ({ api }) => {
+      const { session } = await getSession(api, sessionID, signal);
+      if (session.metadata?.yuri?.delegatedFrom) {
+        throw new ScriptCallError('delegation_recursion_denied', 'Delegated sessions cannot use Fleet or launch scripts under another identity.');
+      }
+      return session;
+    });
+
+  const handlers: Record<string, ScriptHandler> = {
     ...makeProjectsHandlers({
       listProjects: async ({ target }, { signal }) => {
         if (!target) {
@@ -685,6 +695,22 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
     }),
     ...makeSessionsHandlers(sessionDeps),
     ...makeHostsHandlers({ listRemoteHosts: ({ signal }) => remoteHostCatalog(signal) }),
+    ...makeFleetHandlers({
+      fleet: () => ports().fleet,
+      resolveParent: async ({ task, assistantTrigger, caller, signal }) => {
+        if (caller.kind !== 'session') {
+          const assistantId = assistantTrigger?.assistantId ?? (caller.kind === 'assistant' ? caller.assistantID : undefined);
+          if (task || !assistantId) return undefined;
+          const { providerID, modelID, variant } = assistants.getAssistant(assistantId);
+          return providerID && modelID ? { providerID, modelID, ...(variant ? { variant } : {}) } : undefined;
+        }
+        const session = await scriptSession(caller.sessionID, signal);
+        const { providerID, modelID, id, variant } = session.model ?? {};
+        const model = modelID ?? id;
+        if (typeof providerID !== 'string' || !providerID.trim() || typeof model !== 'string' || !model.trim()) return undefined;
+        return { providerID, modelID: model, ...(typeof variant === 'string' && variant ? { variant } : {}) };
+      },
+    }),
     ...makeGithubHandlers({
       resolveDirectory,
       local: async (endpoint, query, signal) => {
@@ -776,6 +802,15 @@ export function makeScriptHandlerMap(services: ScriptWiringServices): ScriptHand
     ...makeWebHandlers({ runTool }),
     ...makeOpenCodeHandlers({ runTool }),
   };
+  // A later scheduled or event run no longer carries the originating session's metadata.
+  for (const name of ['tasks.create', 'tasks.update', 'tasks.resume', 'tasks.runNow', 'triggers.create', 'triggers.update']) {
+    const handler = handlers[name]!;
+    handlers[name] = async (args, ctx) => {
+      if (ctx.caller.kind === 'session') await scriptSession(ctx.caller.sessionID, ctx.signal);
+      return handler(args, ctx);
+    };
+  }
+  return handlers;
 }
 
 export function makeScriptApi(pluginHost: Pick<YuriPluginHostService, 'tools' | 'getTool'>, builtin: () => ScriptHandlerMap) {

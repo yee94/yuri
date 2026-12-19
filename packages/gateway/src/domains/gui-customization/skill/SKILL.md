@@ -15,6 +15,7 @@ Load only the matching reference. Bound helpers expose available operations via 
 - [Session import](references/history-import.md): import normalized historical conversations into the bound Host.
 - [Deep links](references/deep-links.md) & [resource identity](references/projects.md#resource-identity-and-scope).
 - [Remote connections](references/remote-connections.md): SSH setup, config sync, and Relay pairing.
+- [Fleet & remote delegation](references/fleet.md) covers connected machine profiles, remote file reads, writes, edits, grep, shell commands and async/sync subagent or A2A tasks across machines.
 
 For themes, UI changes, or Yuri GUI plugins, load the `change-yuri` skill.
 
