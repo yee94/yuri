@@ -103,6 +103,12 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private final List<Runnable> speechHostRetireCallbacks = new ArrayList<>();
     private int voiceSettingsGeneration;
     private CompletableFuture<HostLease.JsonResponse> voiceSettingsFlight;
+    private static final long REMOTE_CATALOG_CACHE_TTL_NS = 10_000_000_000L;
+    private int remoteCatalogGeneration;
+    private String remoteCatalogHostId;
+    private long remoteCatalogUpdatedAtNs;
+    private Object remoteCatalogBody;
+    private CompletableFuture<HostLease.JsonResponse> remoteCatalogFlight;
     private int connectionAttempt;
     private volatile NshView view;
     private volatile boolean destroyed;
@@ -427,9 +433,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         } else {
             RemoteTarget target = new RemoteTarget(remoteTarget);
             request = remoteWire(target, path, "PUT", connection, null);
-            HostLease.JsonResponse catalog = executeScopedJSON(makeRequest("/api/hosts", connection, "GET", null, false), admission);
-            if (catalog.status != 200) throw new RuntimeBridgeFailure("remote_unavailable");
-            target.confirm(catalog.body);
+            if (confirmRemoteTarget(target, admission) != null) throw new RuntimeBridgeFailure("remote_unavailable");
         }
         request.body = data;
         request.timeoutMs = 120000;
@@ -753,10 +757,7 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
         Set<String> direct;
         if (target != null) {
             if (target.scopeGeneration == null || connection.token.isEmpty()) throw ResourceFailure.invalid();
-            Request discovery = makeRequest("/api/hosts", connection, "GET", null, false);
-            HostLease.JsonResponse catalog = executeScopedJSON(discovery, admission);
-            if (catalog.status != 200) throw RuntimeHostScopeFailure.stale();
-            target.confirm(catalog.body);
+            if (confirmRemoteTarget(target, admission) != null) throw RuntimeHostScopeFailure.stale();
             checkHost(connection, leaseGeneration, expected);
             key = "remote:" + target.hubId + "\0" + target.hostId + "\0" + target.instanceId + "\0" + target.scopeGeneration;
             direct = java.util.Collections.emptySet();
@@ -1044,11 +1045,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
 
         private RemoteTarget confirmRemote(Object input) throws Exception {
             RemoteTarget target = new RemoteTarget(input);
+            if (target.scopeGeneration == null) throw RuntimeHostScopeFailure.stale();
             HostAdmission admission = new HostAdmission(connection, leaseGeneration, RuntimeHostScope.fromLeaseScope(scope));
-            Request discovery = makeRequest("/api/hosts", connection, "GET", null, false);
-            JsonResponse catalog = executeScopedJSON(discovery, admission);
-            if (catalog.status != 200 || target.scopeGeneration == null) throw RuntimeHostScopeFailure.stale();
-            target.confirm(catalog.body);
+            if (confirmRemoteTarget(target, admission) != null) throw RuntimeHostScopeFailure.stale();
             return target;
         }
 
@@ -1664,11 +1663,13 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
             }
             RemoteTarget target = new RemoteTarget(args.get("remoteTarget"));
             Request wire = remoteWire(target, path, method, admission.connection, args.get("body"));
-            Request discovery = makeRequest("/api/hosts", admission.connection, "GET", null, false);
-            HostLease.JsonResponse catalog = executeScopedJSON(discovery, admission);
-            if (catalog.status != 200) return jsonReply(catalog);
-            target.confirm(catalog.body);
-            return jsonReply(executeScopedJSON(wire, admission));
+            HostLease.JsonResponse deniedCatalog = confirmRemoteTarget(target, admission);
+            if (deniedCatalog != null) return jsonReply(deniedCatalog);
+            HostLease.JsonResponse response = executeScopedJSON(wire, admission);
+            if (response.status == 401 || response.status == 403 || response.status == 409) {
+                invalidateRemoteCatalogCache();
+            }
+            return jsonReply(response);
         }
         RuntimeHostUri.Parts parts = RuntimeHostUri.parse(path);
         String decoded = parts == null ? null : RuntimeHostUri.percentDecode(parts.path);
@@ -1697,10 +1698,116 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
                 && !speechRateOnlyWrite;
         if (writesVoiceSettings || speechRateOnlyWrite) invalidateVoiceSettingsRead();
         try {
-            return jsonReply(executeScopedJSON(request, admission));
+            HostLease.JsonResponse response = executeScopedJSON(request, admission);
+            if ("GET".equals(method) && "/api/hosts".equals(path) && response.status == 200) {
+                storeRemoteCatalogCache(admission.generation, admission.connection.id, response.body);
+            } else if (!"GET".equals(method) && endpoint.startsWith("/api/hosts/")) {
+                invalidateRemoteCatalogCache();
+            }
+            return jsonReply(response);
         } finally {
             if (writesVoiceSettings || speechRateOnlyWrite) invalidateVoiceSettingsRead();
         }
+    }
+
+    private void invalidateRemoteCatalogCache() {
+        synchronized (stateLock) {
+            remoteCatalogBody = null;
+            remoteCatalogHostId = null;
+            remoteCatalogFlight = null;
+        }
+    }
+
+    private void storeRemoteCatalogCache(int scope, String hostId, Object body) {
+        synchronized (stateLock) {
+            if (generation != scope) return;
+            remoteCatalogGeneration = scope;
+            remoteCatalogHostId = hostId;
+            remoteCatalogUpdatedAtNs = System.nanoTime();
+            remoteCatalogBody = body;
+        }
+    }
+
+    private HostLease.JsonResponse fetchRemoteCatalog(HostAdmission admission, boolean forceRefresh) throws Exception {
+        long now = System.nanoTime();
+        CompletableFuture<HostLease.JsonResponse> flight;
+        boolean startsRead = false;
+        synchronized (stateLock) {
+            if (generation != admission.generation) throw RuntimeHostScopeFailure.stale();
+            if (!forceRefresh && remoteCatalogBody != null
+                    && remoteCatalogGeneration == admission.generation
+                    && admission.connection.id.equals(remoteCatalogHostId)
+                    && (now - remoteCatalogUpdatedAtNs) < REMOTE_CATALOG_CACHE_TTL_NS) {
+                return new HostLease.JsonResponse(200, remoteCatalogBody);
+            }
+            if (!forceRefresh && remoteCatalogFlight != null
+                    && remoteCatalogGeneration == admission.generation
+                    && admission.connection.id.equals(remoteCatalogHostId)) {
+                flight = remoteCatalogFlight;
+            } else {
+                startsRead = true;
+                remoteCatalogGeneration = admission.generation;
+                remoteCatalogHostId = admission.connection.id;
+                remoteCatalogFlight = new CompletableFuture<>();
+                flight = remoteCatalogFlight;
+            }
+        }
+        if (startsRead) {
+            try {
+                Request discovery = makeRequest("/api/hosts", admission.connection, "GET", null, false);
+                HostLease.JsonResponse result = executeScopedJSON(discovery, admission);
+                if (result.status == 200) {
+                    storeRemoteCatalogCache(admission.generation, admission.connection.id, result.body);
+                } else {
+                    invalidateRemoteCatalogCache();
+                }
+                flight.complete(result);
+            } catch (Throwable failure) {
+                flight.completeExceptionally(failure);
+            } finally {
+                synchronized (stateLock) {
+                    if (remoteCatalogFlight == flight) remoteCatalogFlight = null;
+                }
+            }
+        }
+        try {
+            HostLease.JsonResponse result = flight.get();
+            checkHost(admission.connection, admission.generation, admission.expectedHost);
+            return result;
+        } catch (java.util.concurrent.ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof Exception e) throw e;
+            if (cause instanceof Error e) throw e;
+            throw new RuntimeException(cause);
+        }
+    }
+
+    private HostLease.JsonResponse confirmRemoteTarget(RemoteTarget target, HostAdmission admission) throws Exception {
+        Object cachedBody = null;
+        long now = System.nanoTime();
+        synchronized (stateLock) {
+            if (remoteCatalogBody != null
+                    && remoteCatalogGeneration == admission.generation
+                    && admission.connection.id.equals(remoteCatalogHostId)
+                    && (now - remoteCatalogUpdatedAtNs) < REMOTE_CATALOG_CACHE_TTL_NS) {
+                cachedBody = remoteCatalogBody;
+            }
+        }
+        if (cachedBody != null) {
+            try {
+                target.confirm(cachedBody);
+                return null;
+            } catch (RuntimeBridgeFailure mismatch) {
+                HostLease.JsonResponse fresh = fetchRemoteCatalog(admission, true);
+                if (fresh.status != 200) return fresh;
+                target.confirm(fresh.body);
+                return null;
+            }
+        }
+        HostLease.JsonResponse catalog = fetchRemoteCatalog(admission, false);
+        if (catalog.status != 200) return catalog;
+        target.confirm(catalog.body);
+        return null;
     }
 
     private static boolean isSpeechRateOnlyBody(Object body) {
@@ -3136,6 +3243,9 @@ public final class RuntimeBridge implements HostLeaseProvider, AttachmentRuntime
     private RetiredResources detachResources(boolean preserveAppearance, boolean keepTunnels) {
         generation += 1;
         voiceSettingsFlight = null;
+        remoteCatalogBody = null;
+        remoteCatalogHostId = null;
+        remoteCatalogFlight = null;
         connectionAttempt += 1;
         List<Runnable> speechRetirements = List.of();
         if (!preserveAppearance) {

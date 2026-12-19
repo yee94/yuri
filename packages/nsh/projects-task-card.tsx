@@ -8,6 +8,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { projectsStatusColor } from './projects-attention-indicator';
 import { NativeProjectIcon } from './projects-icon';
+import { SidebarTaskHostIcon } from './sidebar-task-host-icon';
 import { configuredProjectIcon, projectArchiveRailColors } from './projects-presentation';
 import { nativeAppearance } from './appearance';
 import { androidMotionInFlight } from './glass-surface';
@@ -49,6 +50,7 @@ function TaskRunningStatus(props: { startedAt?: number; observedRunningAt?: numb
 /** Full-width flat task row; only this row's transform changes while panning. */
 export function ProjectsTaskCard(props: {
   id: string; identity: string; title: string; titleGenerating?: boolean; project?: string; projectIcon?: string; projectColor?: string;
+  remoteHostName?: string;
   projectMark?: Parameters<typeof NativeProjectIcon>[0]['project']; branch?: string; branchState?: 'loading' | 'no-git' | null; pathLabel?: string; multiPath?: boolean;
   activity: string; startedAt?: number; observedRunningAt?: number; indicator: MobileSessionIndicator; unread: boolean; pinned: boolean;
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
@@ -147,6 +149,7 @@ export function ProjectsTaskCard(props: {
           </View>
         </If>
         <View class="flex-row items-center" style={{ height: 16, paddingRight: props.onMenu ? (compact() ? 24 : actionSize) : 0, gap: 5 }}>
+          <If when={props.remoteHostName !== undefined}><SidebarTaskHostIcon hostName={props.remoteHostName ?? ''} color={muted()} /></If>
           <If when={compact()}><View class="shrink-0"><NativeProjectIcon project={props.projectMark} size={13} active={props.current} fallback={<Icon name={configuredProjectIcon(props.projectIcon) ?? (props.multiPath ? 'folders' : 'folder-open')} size={13} color={taskProjectIconColor(props.projectColor)} />} /></View></If>
           <If when={props.indicator === 'completed-unread'}><View class="rounded-full" style={{ width: 7, height: 7, backgroundColor: projectsStatusColor('info') }} accessibilityLabel={t('sessions.sidebar.session.status.unread')} /></If>
           <Text class="flex-1 text-muted-foreground" style={{ fontSize: compact() ? 11 : 12, lineHeight: 16, numberOfLines: 1 }}>{props.project}</Text>

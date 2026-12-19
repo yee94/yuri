@@ -6,7 +6,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { nativeEditorTextStyle } from './native-editor-style';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { SettingsConfirmButton, SettingsGroup, SettingsHeaderIconButton, SettingsPageActions, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, type SettingsHeaderRegistration } from './settings-controls';
+import { SettingsConfirmButton, SettingsGroup, SettingsHeaderIconButton, SettingsPageActions, SettingsRow, SettingsSheetLoading, SettingsTextInput, settingsAction, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsWideSurface, type SettingsHeaderRegistration } from './settings-controls';
 import { nativeMagicDescriptions, nativeMagicPlaceholders } from './settings-magic-defaults';
 import { createMagicPromptsEditor, emptyMagicPromptsSnapshot, magicPromptGroups, type MagicPromptEntry } from './settings-magic-state';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
@@ -25,7 +25,7 @@ export function SettingsMagicPrompts(props: SettingsCallbacks & SettingsRoute & 
     <Text class="text-muted-foreground" style={nativeChatTextStyle('uiLabel')}>{t('settings.magicPrompts.sidebar.description')}</Text>
     <Each of={magicPromptGroups} key={g => g.group}>{g => <SettingsGroup label={t(`settings.magicPrompts.sidebar.group.${g().group}`)} testID={`magic-catalog-${g().group}`}>
       <Each of={g().entries as readonly MagicPromptEntry[]} key={i => i.id}>{(item, idx) => <SettingsRow layout="flush" separated={idx() > 0}>
-        <Button testID={`magic-group-${item().id}`} class={isDesktop() ? `h-8 px-2.5 flex-row items-center hover:bg-accent active:bg-accent ${props.selectedEntity === item().id ? 'bg-accent' : ''}` : 'flex-row items-center active:bg-accent'} style={isDesktop() ? { gap: 8 } : { ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(`settings.magicPrompts.sidebar.item.${item().label}`)} onPress={() => props.onOpen({ page: 'magic-prompts', entity: item().id })}>
+        <Button testID={`magic-group-${item().id}`} class={isDesktop() || settingsWideSurface() ? `min-h-9 px-3 py-1.5 flex-row items-center hover:bg-accent active:bg-accent ${props.selectedEntity === item().id ? 'bg-accent' : ''}` : 'flex-row items-center active:bg-accent'} style={isDesktop() || settingsWideSurface() ? { gap: 8 } : { ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }} accessibilityLabel={t(`settings.magicPrompts.sidebar.item.${item().label}`)} onPress={() => props.onOpen({ page: 'magic-prompts', entity: item().id })}>
           <Text class="flex-1 min-w-0 text-foreground" style={{ ...nativeChatTextStyle('uiLabel'), lineHeight: 22, numberOfLines: 1 }}>{t(`settings.magicPrompts.sidebar.item.${item().label}`)}</Text>
           <Icon name="arrow-right-s" size={16} color={token('muted-foreground')} />
         </Button>

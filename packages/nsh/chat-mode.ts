@@ -26,7 +26,7 @@ export type ChatModeAdapter = Readonly<{
   /** The header is drawn inside the page (Android, or any embedded detail pane) instead of a system navigation bar. */
   usesInPageHeader: boolean;
   estimatedItemSize: number; emptyStatePaddingBottom: number;
-  headerBottom(): number; transcriptContentStyle(): ListContentStyle; headerPaddingTop(): number;
+  headerBottom(): number; transcriptContentStyle(): ListContentStyle; transcriptContentWidth(): number | undefined; headerPaddingTop(): number;
 }>;
 
 const defaultHasUIKitNavigation = () => platform.os === 'ios' && Number.parseInt(platform.version, 10) > 0;
@@ -53,6 +53,18 @@ export function createChatModeAdapter(target: ChatTarget, options?: ChatModeOpti
     const insets = safeArea();
     return { ...transcript, paddingHorizontal: undefined, paddingLeft: transcript.paddingHorizontal + (embedded ? 0 : insets.left) + column, paddingRight: transcript.paddingHorizontal + insets.right + column };
   };
+  const transcriptContentWidth = (): number | undefined => {
+    if (!embedded) return undefined;
+    const paneWidth = embedded.paneWidth();
+    if (!(Number.isFinite(paneWidth) && paneWidth > 0)) return undefined;
+    const style = transcriptContentStyle();
+    const horizontal = typeof style.paddingHorizontal === 'number'
+      ? style.paddingHorizontal * 2
+      : (typeof style.paddingLeft === 'number' ? style.paddingLeft : 0)
+        + (typeof style.paddingRight === 'number' ? style.paddingRight : 0);
+    const inner = paneWidth - horizontal;
+    return inner > 0 ? inner : undefined;
+  };
   return Object.freeze({
     kind: target.kind, isSession, isAssistant: !isSession, isRemote: options?.isRemote ?? !!remote, remote,
     remoteIdentity: remote ? `${remote.hubId}:${remote.hostId}:${remote.instanceId}` : undefined,
@@ -60,7 +72,7 @@ export function createChatModeAdapter(target: ChatTarget, options?: ChatModeOpti
     usesIosBackButton: usesIosNativeHeader && (options?.hasUIKitNavigation ?? defaultHasUIKitNavigation)(),
     usesAndroidSessionHeader, usesIosNativeHeader, usesInPageHeader,
     estimatedItemSize: isSession ? 260 : 120, emptyStatePaddingBottom: isSession ? 0 : 64,
-    headerBottom, transcriptContentStyle,
+    headerBottom, transcriptContentStyle, transcriptContentWidth,
     // NSH scroll views never take UIKit's automatic insets, so a transparent navigation bar needs this too.
     headerPaddingTop: headerBottom,
   });

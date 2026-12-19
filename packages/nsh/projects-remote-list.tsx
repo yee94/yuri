@@ -56,8 +56,9 @@ const confirmAction = (title: string, description: string, id: string, label: st
 
 export function createRemoteProjectsList(active: () => boolean, archived = () => false, options?: { requireLifecycleActive?: boolean }) {
   const lane = createScopeLane({ active, ...(options?.requireLifecycleActive !== undefined ? { requireLifecycleActive: options.requireLifecycleActive } : {}) }), revision = signal(0), layoutError = signal<ToastMessage | null>(null);
-  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedLane: ReturnType<typeof lane.lane> = null, observedHub: string | undefined;
+  let seq = 0, collapseSeq = 0, layoutWrites = Promise.resolve(), stopCatalog: (() => void) | undefined, stopCacheSub: (() => void) | undefined, observedScopeKey = '', observedHub: string | undefined;
   let activeCacheScope: string | null = null, activeCacheLease: string | null = null, hydrating = false;
+  let pendingBackgroundInvalidation = false;
   const currentConnection = () => (typeof app.connection === 'function' ? app.connection() : null);
   const storageApi = typeof Storage?.getItem === 'function' ? Storage : undefined;
   const projectStates = new Map<string, ReturnType<ReturnType<typeof createRemoteProjectCatalog>['projectState']>>();
@@ -101,10 +102,14 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   };
   const orderedEntries = computed(() => orderProjects(entries().map(e => ({ ...e.project, entry: e }))).map(i => i.entry));
   const scheduleRefresh = createDebouncedCallback(() => { if (lane.current()) void catalog.refresh(false); }, 150);
-  const invalidate = () => { catalog.invalidate(); if (lane.current()) scheduleRefresh.run(); };
+  const invalidate = () => {
+    catalog.invalidate();
+    if (lane.current()) scheduleRefresh.run();
+    else pendingBackgroundInvalidation = true;
+  };
 
   createRuntimeEvent({ events: ['reconnected', 'yuri:event-stream-ready', 'yuri:projects-changed', 'yuri:project-order-changed'], active: lane.displayCurrent }, invalidate);
-  if (typeof subscribeRemoteSessionActivity === 'function') cleanup(subscribeRemoteSessionActivity(() => { if (lane.current()) invalidate(); }));
+  if (typeof subscribeRemoteSessionActivity === 'function') cleanup(subscribeRemoteSessionActivity(() => { invalidate(); }));
   effect(() => {
     const op = lane.lane(), scope = op?.scope, archive = archived();
     untracked(() => {
@@ -118,11 +123,13 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
         activeCacheLease = scope.lease;
         const cached = persistScope ? remoteProjectCatalogCache.peek(persistScope) : undefined;
         const seedLive = Boolean(cached && cached.lease !== null && cached.lease === scope.lease);
-        const seedFresh = Boolean(seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
+        const needRefresh = pendingBackgroundInvalidation;
+        pendingBackgroundInvalidation = false;
+        const seedFresh = Boolean(!needRefresh && seedLive && cached && Date.now() - cached.updatedAt < REMOTE_CATALOG_PREWARM_FRESH_MS);
         hydrating = true;
         try {
           catalog.bind({
-            cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+            cacheKey: JSON.stringify([scope.hostID, scope.lease]),
             ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
             archived: archive,
             current: op.current,
@@ -150,18 +157,44 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
             void remoteProjectCatalogCache.hydrateFromStorage(persistScope, storageApi);
           }
         }
+        syncCollapsedSignals();
+      } else if (lane.displayCurrent()) {
+        // Tab switch or temporary hide on the same connection: keep in-memory catalog warm
+        // without notifying hidden views or tearing down the catalog state.
+        catalog.suspend();
       } else {
         activeCacheScope = null;
         activeCacheLease = null;
+        pendingBackgroundInvalidation = false;
         catalog.bind(undefined);
+        syncCollapsedSignals();
       }
-      syncCollapsedSignals();
     });
   });
   const observationHub = computed(() => { revision(); return catalog.observationHub(); });
   effect(() => {
-    const op = lane.lane(), hubId = observationHub();
-    untracked(() => { if (op !== observedLane || hubId !== observedHub) { observedLane = op; observedHub = hubId; stopCatalog?.(); stopCatalog = hubId && op?.scope && op.current() ? observeRemoteCatalog(op.scope, hubId, invalidate) : undefined; } });
+    const displayed = lane.displayCurrent();
+    const op = lane.lane();
+    const liveScope = op?.scope ?? (displayed && typeof app.runtimeScope === 'function' ? app.runtimeScope() : null);
+    const hubId = displayed ? (observationHub() ?? observedHub) : undefined;
+    untracked(() => {
+      const nextScopeKey = liveScope ? `${liveScope.hostID}\0${liveScope.lease}` : '';
+      if (!displayed || !liveScope || !hubId) {
+        if (observedScopeKey || observedHub) {
+          observedScopeKey = '';
+          observedHub = undefined;
+          stopCatalog?.();
+          stopCatalog = undefined;
+        }
+        return;
+      }
+      if (nextScopeKey !== observedScopeKey || hubId !== observedHub) {
+        observedScopeKey = nextScopeKey;
+        observedHub = hubId;
+        stopCatalog?.();
+        stopCatalog = observeRemoteCatalog(liveScope, hubId, invalidate);
+      }
+    });
   });
   cleanup(() => { stopCacheSub?.(); stopCatalog?.(); catalog.bind(undefined); });
 
@@ -728,7 +761,7 @@ export function RemoteProjectCard(props: {
           </View>
           <If when={!sidebarMode() && !!props.divider}><View style={{ position: 'absolute', bottom: 0, left: 0, right: 0, height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
         </View>;
-        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
+        return <ProjectsTaskCard sidebar={sidebarMode()} id={row().id} identity={JSON.stringify([props.entry.key, row().directory, row().id])} title={row().title || t('mobile.sessions.untitled')} titleGenerating={titleGenerating()} project={`${label()} · ${hostLabel()}`} remoteHostName={hostLabel()} projectIcon={project().icon ?? undefined} projectColor={project().color ?? undefined} projectMark={mark()} branch={pinnedCheckout()?.kind === 'branch' ? pinnedCheckout()!.label : undefined} pathLabel={pinnedCheckout()?.kind === 'worktree' ? pinnedCheckout()!.label : undefined} multiPath={(project().paths?.length ?? 0) > 1} activity={formatRelativeShort(row().activity)} startedAt={startedAt()} unread={hasUnread()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} current={state().online} selected={!props.selected ? (wideLayout() ? wideSelected(row()) : undefined) : !!props.entry.target && props.selected({ ...props.entry.target, sessionId: row().id, directory: row().directory, title: row().title, projectId: project().id, remoteProjectId: project().remoteProjectId, projectDirectory: project().path, projectPaths: project().paths ?? [project().path] })} actions={actions()} revealed={props.revealed} onReveal={props.onReveal} onAction={a => runTaskAction(row(), a)} onSelect={() => openSession(row())} onMenu={() => { void openSessionMenu(row()); }} menuItems={supportsAnchoredActionMenu() ? buildSessionMenuItemsList(row()) : undefined} onMenuSelect={action => { void runSessionMenuAction(row(), action); }} {...(props.taskDrag ?? {})} />;
       }}</Each>
     </If>
     <NativeToast testID="projects-remote-notice" message={ui.notice()} active={props.list.current()} />

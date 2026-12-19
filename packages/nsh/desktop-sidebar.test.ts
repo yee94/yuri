@@ -768,6 +768,17 @@ describe('desktop sidebar project tree always-visible fold boundary', () => {
   });
 });
 
+it('shares the desktop remote host icon with phone and wide task rows', () => {
+  const mobileCard = readFileSync(path.join(root, 'projects-task-card.tsx'), 'utf8');
+  const remoteList = readFileSync(path.join(root, 'projects-remote-list.tsx'), 'utf8');
+  const hostIcon = readFileSync(path.join(root, 'sidebar-task-host-icon.tsx'), 'utf8');
+
+  expect(rowsSource).toMatch(/<If when=\{isRemote\(\)\}>\s*<SidebarTaskHostIcon[^>]*\/>\s*<\/If>\s*<View[^>]*>\{props\.env\.renderSessionProjectBadge/);
+  expect(mobileCard).toMatch(/<If when=\{props\.remoteHostName !== undefined\}>\s*<SidebarTaskHostIcon[^>]*\/>\s*<\/If>\s*<If when=\{compact\(\)\}>[^\n]*<NativeProjectIcon/);
+  expect(remoteList).toMatch(/<ProjectsTaskCard[^\n]*remoteHostName=\{hostLabel\(\)\}/);
+  expect(hostIcon).toContain('<Icon name="computer" size={12}');
+});
+
 describe('smart-title generation shimmer parity across NSH desktop, mobile, and remote surfaces', () => {
   it('uses shared createSessionTitleGeneratingSignal and NativeShimmerText with high-contrast highlight on settled rows and remote/mobile surfaces', () => {
     const remoteSource = readFileSync(path.join(root, 'desktop-sidebar-remote.tsx'), 'utf8');

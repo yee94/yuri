@@ -9,7 +9,7 @@ import { NativeSheet as Sheet } from './native-sheet';
 import { effectiveLocale, t } from './i18n';
 import { record, text, type Row } from './model';
 import type { SettingsCallbacks, SettingsRoute } from './settings';
-import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPalette, settingsSearchSurfaceStyle, settingsType, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
+import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsActionButton, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelectRow, SettingsTextInput, SettingsToggleRow, SettingsValue, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPalette, settingsRowColumnsGeometry, settingsRowGeometry, settingsSearchSurfaceStyle, settingsType, settingsWideSurface, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
 import { providerStartupErrorKey, readSettingsCollection, scopedSettingsPath, settingsObject, settingsProviderModelsPatch, settingsRows } from './settings-protocol';
 import { customProviderProtocols, resolveCustomProviderURL } from '../web/shared/custom-provider-protocol';
 import { isBlockedProviderId } from '../ui/src/lib/opencode/blockedProviders';
@@ -187,7 +187,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
   const run = (work: (op: SettingsOperation) => Promise<void>, op: SettingsOperation | null = state.operation()) => op?.current() ? state.perform(work, op) : Promise.resolve();
   cleanup(() => setS('apiKey', ''));
 
-  if (isDesktop() && props.onCollectionDirectory) {
+  if ((isDesktop() || settingsWideSurface()) && props.onCollectionDirectory) {
     const scopeSwitchLocked = () => state.busy() || s.removalStarted() || s.pendingModel() || s.pendingVisibility() || s.showAuth() || creationAttempted && !s.savedProvider();
     const dirty = () => Boolean(s.edit() || props.create && !s.savedProvider());
     const changeDirectory = async (directory?: string) => {
@@ -198,7 +198,12 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     };
     effect(() => {
       const canSwitch = !scopeSwitchLocked();
-      untracked(() => props.onCollectionNavigation?.({ blocked: !canSwitch, back: props.onBack, changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined }));
+      const hasCandidate = !isDesktop() && isAddMode() && !!s.candidateId();
+      untracked(() => props.onCollectionNavigation?.({
+        blocked: !canSwitch || hasCandidate,
+        back: () => { if (hasCandidate) setS('candidateId', ''); else props.onBack(); },
+        changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined,
+      }));
     });
   } else if (!isDesktop() && isAddMode() && props.onCollectionNavigation) {
     effect(() => {
@@ -490,18 +495,21 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     const name = () => text(prov().name) || id();
     const count = () => Object.keys(record(prov().models)).length;
     const subtitle = () => t(authSummary(s.sources()[id()], undefined).label);
+    const wide = () => settingsWideSurface();
+    const selected = () => wide() && props.selectedEntity === id();
     return (
-      <SettingsRow layout="flush" separated={index() > 0} dividerInset={nativeDensity().settings.navigationDividerInset}>
+      <SettingsRow layout="flush" separated={index() > 0} dividerInset={wide() ? 0 : nativeDensity().settings.navigationDividerInset}>
         <Button
           testID={`settings-provider-item-${id()}`}
           class="w-full active:bg-accent"
+          style={selected() ? { backgroundColor: token('accent') } : undefined}
           accessibilityLabel={name()}
           onPress={() => props.onOpen({ page: 'providers', entity: id(), directory: props.directory })}
         >
-          <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
-            <NativeProviderLogo providerID={id()} size={28} />
+          <View class="flex-row items-center min-w-0" style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}>
+            <NativeProviderLogo providerID={id()} size={wide() ? 22 : 28} />
             <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
-              <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+              <Text style={{ ...settingsType('label'), fontWeight: selected() ? '500' : '400', color: mp().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                 {name()}
               </Text>
               <Text style={{ ...settingsType('helper'), color: mp().secondaryLabel, numberOfLines: 1, textOverflow: 'ellipsis' }}>
@@ -529,10 +537,11 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
     const hasReasoning = () => caps().reasoning === true;
     const hasImage = () => modelInput(value()).includes('image');
     const hasAnyCap = () => hasTools() || hasReasoning() || hasImage();
+    const wide = () => settingsWideSurface();
     return (
-      <SettingsRow separated={index() >= 0} layout="flush" dividerInset={nativeDensity().settings.navigationDividerInset}>
-        <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
-          <NativeModelLogo modelID={id()} providerID={props.entity} size={24} />
+      <SettingsRow separated={index() >= 0} layout="flush" dividerInset={wide() ? 14 : nativeDensity().settings.navigationDividerInset}>
+        <View class="flex-row items-center min-w-0" style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}>
+          <NativeModelLogo modelID={id()} providerID={props.entity} size={wide() ? 20 : 24} />
           <Button
             testID={`settings-provider-edit-${id()}`}
             class="flex-1 min-w-0 items-start"
@@ -794,7 +803,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
         <Input
           testID="settings-provider-search"
           class="flex-1 min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70"
-          style={{ ...settingsType('label'), height: 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, color: mp().label, placeholderColor: platform.os === 'android' ? undefined : mp().value }}
+          style={{ ...settingsType('label'), height: settingsWideSurface() ? 34 : 44, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, color: mp().label, placeholderColor: platform.os === 'android' ? undefined : mp().value }}
           value={s.providerSearch()}
           placeholder={t('settings.providers.page.connect.searchProvidersPlaceholder')}
           accessibilityLabel={t('settings.providers.page.connect.searchProvidersPlaceholder')}
@@ -823,12 +832,13 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
           <Button
             testID="settings-provider-custom-entry"
             class="w-full active:bg-accent"
+            style={settingsWideSurface() && props.selectedEntity === CUSTOM_PROVIDER_SELECTION ? { backgroundColor: token('accent') } : undefined}
             accessibilityLabel={t('settings.providers.custom.title')}
             onPress={() => props.onOpen({ page: 'providers', create: true, directory: props.directory })}
           >
-            <View class="flex-row items-center min-w-0" style={{ ...nativeDensity().settings.row, ...nativeDensity().settings.rowColumns }}>
-              <View accessible={false} class="shrink-0 items-center justify-center" style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: mp().inset }}>
-                <Icon name="add" size={16} color={mp().label} />
+            <View class="flex-row items-center min-w-0" style={{ ...settingsRowGeometry(), ...settingsRowColumnsGeometry() }}>
+              <View accessible={false} class="shrink-0 items-center justify-center" style={{ width: settingsWideSurface() ? 22 : 28, height: settingsWideSurface() ? 22 : 28, borderRadius: 7, backgroundColor: mp().inset }}>
+                <Icon name="add" size={settingsWideSurface() ? 14 : 16} color={mp().label} />
               </View>
               <View class="flex-1 min-w-0" style={{ gap: nativeDensity().settings.rowCopy.gap }}>
                 <Text style={{ ...settingsType('label'), color: mp().label, numberOfLines: 1 }}>{t('settings.providers.custom.title')}</Text>

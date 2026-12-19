@@ -67,4 +67,19 @@ describe('embedded chat mode (two-pane detail column)', () => {
     expect(wide.paddingLeft).toBeCloseTo(base + 129, 5);
     expect(wide.paddingRight).toBeCloseTo(phone.paddingRight! + 129, 5);
   });
+
+  it('bounds embedded transcriptContentWidth to the centered column across sidebar collapse and expand', () => {
+    const phone = createChatModeAdapter(session);
+    expect(phone.transcriptContentWidth()).toBeUndefined();
+
+    const phonePad = (phone.transcriptContentStyle().paddingHorizontal ?? 0) * 2;
+    const sidebarOpen = createChatModeAdapter(session, embedded(884));
+    const sidebarCollapsed = createChatModeAdapter(session, embedded(1180));
+    expect(sidebarOpen.transcriptContentWidth()).toBe(800 - phonePad);
+    expect(sidebarCollapsed.transcriptContentWidth()).toBe(800 - phonePad);
+
+    const wideAssistant = createChatModeAdapter(assistant, embedded(1180));
+    expect(wideAssistant.transcriptContentWidth()).toBeLessThan(728);
+    expect(wideAssistant.transcriptContentWidth()).toBeGreaterThan(600);
+  });
 });

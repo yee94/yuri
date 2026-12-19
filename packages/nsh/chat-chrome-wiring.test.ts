@@ -31,6 +31,42 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
   expect(expanded.preview).not.toHaveProperty('display');
 });
 
+test('wide iOS chat keeps the composer expanded without editor engagement', () => {
+  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-page.tsx'), 'utf8');
+  const file = ts.createSourceFile('chat-page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const chat = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat') as ts.FunctionDeclaration;
+  const names = ['keepComposerExpanded', 'editorEngaged', 'editorExpanded'];
+  const declarations = chat.body!.statements.flatMap(statement => ts.isVariableStatement(statement)
+    ? statement.declarationList.declarations.filter(node => names.includes(node.name.getText(file)))
+    : []);
+  expect(declarations.map(node => node.name.getText(file))).toEqual(names);
+  expect(source).toContain('expanded={editorExpanded()}');
+  expect(source).toContain('!editorEngaged() && keyboardFrame().height === 0');
+
+  const render = (os: string, embedded: boolean) => {
+    let pinned = false;
+    let recording = false;
+    const { editorExpanded, editorEngaged } = vm.runInNewContext(
+      `const ${declarations.map(node => node.getText(file)).join(', ')}; ({ editorExpanded, editorEngaged });`,
+      { embedded, platform: { os }, pageUi: { openingEditor: () => false }, overlays: { tapRecording: () => recording, composerPinned: () => pinned } },
+    );
+    const idle = editorExpanded();
+    expect(editorEngaged()).toBe(false);
+    pinned = true;
+    expect(editorExpanded()).toBe(true);
+    pinned = false;
+    const blurred = editorExpanded();
+    recording = true;
+    expect(editorExpanded()).toBe(false);
+    recording = false;
+    return [idle, blurred, editorExpanded()];
+  };
+
+  expect(render('ios', true)).toEqual([true, true, true]);
+  expect(render('ios', false)).toEqual([false, false, false]);
+  expect(render('android', true)).toEqual([false, false, false]);
+});
+
 test('production latest action scrolls to the forward list end and resumes following without compact-latest button', () => {
   const dir = path.dirname(fileURLToPath(import.meta.url));
   const pageSource = readFileSync(path.join(dir, 'chat-page.tsx'), 'utf8');

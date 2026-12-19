@@ -27,7 +27,7 @@ import { SettingsCollectionDirectory } from './settings-collection-directory';
 import { NativeSheet } from './native-sheet';
 import { androidNavigationHeaderTopInset } from './navigation-inset';
 import { createSettingsTargetNavigation, prepareCollectionSearchTarget } from './settings-search-core';
-import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsSegmentedOption, settingsSegmentedText, settingsSegmentedTrack, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
+import { confirmDiscardChanges, confirmSettingsAction, createStore, SettingsConfirmButton, SettingsEditorSheetHeader, SettingsFeedback, SettingsField, SettingsGroup, SettingsHeaderIconButton, SettingsInputRow, SettingsPageActions, SettingsRow, SettingsSelect, SettingsSheetLoading, SettingsTextInput, SettingsToggleRow, settingsCanvasStyle, settingsPageContent, settingsPageLifetime, settingsPullToRefresh, settingsSegmentedOption, settingsSegmentedText, settingsSegmentedTrack, settingsWideSurface, useSettingsInvalidation, type SettingsOperation } from './settings-controls';
 import { readSettingsCollection, scopedSettingsPath, settingsMutation, settingsObject, settingsSkillReadOnly, type SettingsDomain } from './settings-protocol';
 
 export type SettingsCollectionDraft = { editor: Row; config: Row; jsonc?: CollectionJSONCSource };
@@ -61,6 +61,7 @@ const parsePosInt = (raw: unknown) => { const n = Number(raw); if (!Number.isSaf
 export function SettingsCollection(props: Props) {
   if (props.page === 'providers') return <SettingsProviders {...props} />;
   const isDesktop = () => platform?.desktop === true;
+  const isWide = () => settingsWideSurface();
   const domain = props.page as SettingsDomain, supportsProjectScope = domain !== 'plugins', directory = supportsProjectScope ? props.directory : undefined;
   const state = settingsPageLifetime(() => props.active !== false);
   const [s, setS] = createStore({
@@ -94,7 +95,7 @@ export function SettingsCollection(props: Props) {
   const scopeSwitchLocked = () => state.busy() || s.pluginBusy() || s.writePending() || s.importing() || s.renameOpen();
   effect(() => {
     const blocked = state.busy() || s.pluginBusy() || dirty();
-    const canSwitch = supportsProjectScope && isDesktop() && !scopeSwitchLocked();
+    const canSwitch = supportsProjectScope && (isDesktop() || isWide()) && !scopeSwitchLocked();
     untracked(() => props.onCollectionNavigation?.({ blocked, back: () => { void back(); }, changeDirectory: canSwitch ? next => { void changeDirectory(next); } : undefined }));
   });
   const set = (key: string, val: unknown) => { if (!locked()) setS({ draft: { ...s.draft(), [key]: val }, changed: { ...s.changed(), [key]: val } }); };
@@ -319,15 +320,15 @@ export function SettingsCollection(props: Props) {
     </If>
     <SettingsFeedback state={state} />
     <If when={s.writePending()}><Text style={{ color: token('muted-foreground') }}>{t(pendingPhase() === 'write-unknown' || pendingPhase() === 'unknown' ? 'settings.yuri.sessionRetention.result.uncertain' : 'settings.yuri.sessionRetention.result.ack')}</Text></If>
-    <If when={supportsProjectScope && !isDesktop()}><SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} /></If>
+    <If when={supportsProjectScope && !isDesktop() && !isWide()}><SettingsCollectionDirectory directory={directory} disabled={s.writePending()} selectingDisabled={state.busy() || s.writePending()} current={current} onChange={next => { void changeDirectory(next); }} /></If>
     <If when={!editing}>
       <If when={domain === 'agents'}><SettingsSavedPermissions directory={directory} /></If>
-      <SettingsPageActions register={props.registerHeader}><SettingsHeaderIconButton testID="settings-collection-new" placement={props.registerHeader ? 'navigation' : 'sheet'} accessibilityLabel={t(NEW_LABELS[domain] ?? 'settings.plugins.dialog.add.action.submit')} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={isDesktop() ? 15 : 20} /></SettingsHeaderIconButton></SettingsPageActions>
+      <SettingsPageActions register={props.registerHeader}><SettingsHeaderIconButton testID="settings-collection-new" placement={props.registerHeader ? 'navigation' : 'sheet'} accessibilityLabel={t(NEW_LABELS[domain] ?? 'settings.plugins.dialog.add.action.submit')} onPress={() => props.onOpen({ page: props.page, directory, create: true })}><Icon name="add" size={isDesktop() || isWide() ? 16 : 20} /></SettingsHeaderIconButton></SettingsPageActions>
       <If when={domain === 'plugins'}><SettingsCollectionPlugins rows={s.rows()} ready={state.ready()} directory={directory} selectedEntity={props.selectedEntity} current={current} onUpdated={invalidate} onOpen={item => props.onOpen({ page: props.page, directory, entity: text(item.id) || text(item.name) })} /></If>
       <If when={domain !== 'plugins'}>
         <Each of={collectionGroups()} key={g => g.label || ''}>{g => <SettingsGroup label={g().label}>
-          <Each of={g().items} key={i => text(i.id) || text(i.name)}>{(item, index) => <SettingsRow separated={index() > 0} label={text(item().displayName) || text(item().name) || text(item().spec) || text(item().filename) || text(item().id)} description={text(item().description) || text(item().scope)} labelPressed={isDesktop() && props.selectedEntity === (text(item().id) || text(item().name))} onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
-            <If when={canManageRows}><NativeActionMenuButton title={text(item().displayName) || text(item().name)} class={isDesktop() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40'} disabled={state.busy()} items={rowMenuItems(item())} onSelect={action => { void runMenuAction(item(), action); }} accessibilityLabel={text(item().displayName) || text(item().name)}><Icon name="more" size={isDesktop() ? 15 : 20} /></NativeActionMenuButton></If>
+          <Each of={g().items} key={i => text(i.id) || text(i.name)}>{(item, index) => <SettingsRow separated={index() > 0} label={text(item().displayName) || text(item().name) || text(item().spec) || text(item().filename) || text(item().id)} description={text(item().description) || text(item().scope)} labelPressed={(isDesktop() || isWide()) && props.selectedEntity === (text(item().id) || text(item().name))} onLabelPress={() => props.onOpen({ page: props.page, directory, entity: text(item().id) || text(item().name) })}>
+            <If when={canManageRows}><NativeActionMenuButton title={text(item().displayName) || text(item().name)} class={isDesktop() || isWide() ? 'size-7 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-11 rounded-full items-center justify-center active:bg-accent disabled:opacity-40'} disabled={state.busy()} items={rowMenuItems(item())} onSelect={action => { void runMenuAction(item(), action); }} accessibilityLabel={text(item().displayName) || text(item().name)}><Icon name="more" size={isDesktop() || isWide() ? 15 : 20} /></NativeActionMenuButton></If>
           </SettingsRow>}</Each>
         </SettingsGroup>}</Each>
         <If when={state.ready() && !s.rows().length}><SettingsField label={t(EMPTY_LABELS[domain] ?? 'settings.mcp.sidebar.empty.title')} /></If>

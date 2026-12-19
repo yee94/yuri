@@ -32,11 +32,61 @@ import type { Theme } from '../ui/src/types/theme';
 const isDesktop = () => platform?.desktop === true;
 const settingsCompactPane = typeof context === 'function' ? context<boolean>(false) : null;
 
+export type SettingsWideSurfaceConfig = {
+  /** True when rendered inside a tablet/iPad split-pane Settings workspace. */
+  active: boolean;
+  /** Optional reactive horizontal padding for the current scroll pane (centers single-column content). */
+  contentPaddingHorizontal?: () => number;
+};
+
+const settingsWideSurfaceContext = typeof context === 'function' ? context<SettingsWideSurfaceConfig | null>(null) : null;
+
+/** True when rendering inside the wide (iPad / tablet) PC-style split Settings workspace. */
+export const settingsWideSurface = (): boolean => !isDesktop() && settingsWideSurfaceContext?.()?.active === true;
+
+/** Opts a wide-screen mobile Settings subtree into compact PC-style information density and column centering. */
+export function SettingsWideSurfaceProvider(props: SettingsWideSurfaceConfig & { children?: JSX.Element }): JSX.Element {
+  if (!settingsWideSurfaceContext) return (props.children ?? null) as JSX.Element;
+  const Provider = settingsWideSurfaceContext.Provider;
+  return (
+    <Provider
+      value={{
+        get active() { return props.active; },
+        get contentPaddingHorizontal() { return props.contentPaddingHorizontal; },
+      }}
+    >
+      {props.children}
+    </Provider>
+  );
+}
+
 export function SettingsCompactPaneProvider(props: { value: boolean; children?: JSX.Element }): JSX.Element {
   return settingsCompactPane
     ? settingsCompactPane.Provider(props)
     : (props.children ?? null) as JSX.Element;
 }
+
+/** Compact PC-grade row & control geometry used inside iPad / tablet wide Settings. */
+const WIDE_SETTINGS_DENSITY = {
+  group: { gap: 5 },
+  groupCaption: { paddingHorizontal: 6 },
+  groupMaterial: { borderRadius: 14, borderWidth: 0.5 },
+  actionHeader: { gap: 8, paddingVertical: 6 },
+  actionCluster: { gap: 6, maxWidth: '70%' as const },
+  row: { minHeight: 38, paddingHorizontal: 14, paddingVertical: 7, gap: 6 },
+  rowColumns: { gap: 12 },
+  rowCopy: { gap: 2 },
+  rowValue: { gap: 6 },
+  rowValueLimit: 340,
+  dividerInset: 14,
+  control: { minHeight: 32, paddingHorizontal: 8, borderRadius: 8, gap: 6 },
+  multiline: { minHeight: 120, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10 },
+  switchTrack: { padding: 2, gap: 2, borderRadius: 9 },
+  switchOption: { minWidth: 42, minHeight: 28, paddingHorizontal: 10, borderRadius: 7 },
+} as const;
+
+export const settingsRowGeometry = () => (settingsWideSurface() ? WIDE_SETTINGS_DENSITY.row : nativeDensity().settings.row);
+export const settingsRowColumnsGeometry = () => (settingsWideSurface() ? WIDE_SETTINGS_DENSITY.rowColumns : nativeDensity().settings.rowColumns);
 
 // Fixed iOS gray fill shared with the segmented track; the themed card color can equal `secondary`.
 const settingsActionFill = 'bg-[rgb(120_120_128)]/14 dark:bg-[rgb(118_118_128)]/28 active:opacity-70';
@@ -82,6 +132,33 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
       </Button>
     );
   }
+  if (settingsWideSurface()) {
+    const dark = () => readDark();
+    const fill = () => props.destructive
+      ? (dark() ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.10)')
+      : (dark() ? 'rgba(118, 118, 128, 0.26)' : 'rgba(120, 120, 128, 0.13)');
+    const fg = () => (props.destructive ? settingsPalette().badgeDot : settingsPalette().label);
+    return (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        class="self-start flex-row items-center justify-center active:opacity-70 disabled:opacity-40"
+        style={{
+          minHeight: props.compact ? 30 : 32,
+          paddingHorizontal: props.compact ? 10 : 12,
+          borderRadius: 8,
+          gap: 5,
+          backgroundColor: fill(),
+        }}
+      >
+        <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
+        <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={14} color={fg()} /></If>
+        <Text style={{ fontSize: 12.5, fontWeight: '500', lineHeight: 16, color: fg() }}>{props.label}</Text>
+      </Button>
+    );
+  }
   return <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress}
     class={`${props.compact ? settingsActionCompact : settingsAction}${props.icon || props.spinning ? ' flex-row gap-1.5' : ''}`}>
     <If when={props.spinning}><SettingsSpinner active={props.active} size={14} /></If>
@@ -120,6 +197,45 @@ export function SettingsConfirmButton(props: { label: string; onPress: () => voi
           <SettingsSpinner active={props.active} size={13} color={p().foreground} />
         </If>
         <Text style={{ fontSize: 12, fontWeight: '500', color: isSaved() ? p().success : p().foreground }}>
+          {labelText()}
+        </Text>
+      </Button>
+    );
+    if (props.inNavigationBar) return <If when={!props.disabled || !!props.status}>{button()}</If>;
+    return button();
+  }
+  if (settingsWideSurface()) {
+    const dark = () => readDark();
+    const p = () => settingsPalette(dark());
+    const labelText = () => props.status === 'saving' ? t('filesView.editor.saving') : props.status === 'saved' ? t('filesView.editor.saved') : props.label;
+    const isDisabled = () => props.disabled || props.status === 'saving';
+    const isSaved = () => props.status === 'saved';
+    const button = () => (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={labelText()}
+        disabled={isDisabled()}
+        onPress={props.onPress}
+        class="shrink-0 flex-row items-center justify-center active:opacity-75"
+        style={{
+          height: 30,
+          paddingHorizontal: 11,
+          borderRadius: 8,
+          gap: 5,
+          borderWidth: 0.5,
+          borderColor: isSaved()
+            ? (dark() ? 'rgba(48, 209, 88, 0.38)' : 'rgba(30, 142, 62, 0.28)')
+            : p().cardBorder,
+          backgroundColor: isSaved()
+            ? p().onlineBg
+            : (dark() ? 'rgba(255, 255, 255, 0.13)' : 'rgba(15, 23, 42, 0.085)'),
+          opacity: props.status ? 1 : isDisabled() ? 0.42 : 1,
+        }}
+      >
+        <If when={props.status === 'saving'} else={<Icon name={isSaved() ? 'check' : props.icon ?? 'check'} size={13} color={isSaved() ? p().onlineText : p().label} />}>
+          <SettingsSpinner active={props.active} size={13} color={p().label} />
+        </If>
+        <Text style={{ fontSize: 12.5, fontWeight: '500', lineHeight: 16, color: isSaved() ? p().onlineText : p().label }}>
           {labelText()}
         </Text>
       </Button>
@@ -289,8 +405,10 @@ export function settingsCardStyle(radius?: number): ViewStyle {
           }),
     };
   }
+  const wide = settingsWideSurface();
   return {
-    borderRadius: radius ?? groupMaterial.borderRadius, borderWidth: groupMaterial.borderWidth, backgroundColor: palette.card,
+    borderRadius: radius ?? (wide ? WIDE_SETTINGS_DENSITY.groupMaterial.borderRadius : groupMaterial.borderRadius),
+    borderWidth: groupMaterial.borderWidth, backgroundColor: palette.card,
     borderColor: platform.os === 'android' ? palette.androidCardBorder : palette.cardBorder,
     ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const, boxShadow: dark ? 'inset 0 0.5px 0 rgba(255, 255, 255, 0.07)' : '0 1px 2px rgba(0, 0, 0, 0.028)' }),
   };
@@ -298,6 +416,15 @@ export function settingsCardStyle(radius?: number): ViewStyle {
 
 export function settingsSearchSurfaceStyle(focused: boolean): ViewStyle {
   const dark = readDark(), palette = settingsPalette(dark);
+  if (settingsWideSurface()) {
+    return {
+      height: 34, borderRadius: 10, paddingHorizontal: 10, gap: 6, borderWidth: 0.5,
+      backgroundColor: dark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(15, 23, 42, 0.05)',
+      borderColor: palette.searchBorder,
+      ...(platform.os === 'android' ? {} : { borderCurve: 'continuous' as const }),
+      ...(focused ? { outlineColor: token('ring'), outlineWidth: 1.5 } : {}),
+    };
+  }
   return {
     height: 44, borderRadius: 22, paddingHorizontal: 14, gap: 8, borderWidth: 0.5,
     backgroundColor: platform.os === 'android' ? palette.androidSearchFill : palette.searchFill, borderColor: palette.searchBorder,
@@ -398,6 +525,28 @@ export function SettingsHeaderIconButton(props: {
       </Button>
     );
   }
+  if (settingsWideSurface()) {
+    const dark = () => readDark();
+    return (
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        disabled={props.disabled}
+        onPress={props.onPress}
+        class="shrink-0 items-center justify-center active:opacity-70 disabled:opacity-40"
+        style={{
+          width: 30,
+          height: 30,
+          borderRadius: 8,
+          backgroundColor: props.active
+            ? (dark() ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.09)')
+            : (dark() ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)'),
+        }}
+      >
+        {props.children}
+      </Button>
+    );
+  }
   return (
     <Button
       testID={props.testID}
@@ -430,8 +579,27 @@ export function settingsPageContent(bottomInset = 0) {
       paddingBottom: page.paddingBottom + bottomInset,
     };
   }
-  const androidHeaderInset = androidNavigationHeaderTopInset();
   const safeBottom = typeof safeArea === 'function' ? safeArea().bottom : 0;
+  if (settingsWideSurface()) {
+    if (settingsCompactPane?.() === true) {
+      return {
+        ...page,
+        paddingHorizontal: 10,
+        paddingTop: 10,
+        paddingBottom: 20 + Math.max(bottomInset, safeBottom),
+        gap: 8,
+      };
+    }
+    const padX = settingsWideSurfaceContext?.()?.contentPaddingHorizontal?.() ?? 24;
+    return {
+      ...page,
+      paddingHorizontal: padX,
+      paddingTop: 14,
+      paddingBottom: 28 + Math.max(bottomInset, safeBottom),
+      gap: 13,
+    };
+  }
+  const androidHeaderInset = androidNavigationHeaderTopInset();
   return {
     ...page,
     paddingTop: androidHeaderInset > 0 ? androidHeaderInset + 4 : page.paddingTop,
@@ -453,18 +621,21 @@ export function settingsType(role: 'section' | 'label' | 'helper', label?: strin
 
 /** A non-sticky action header inside the owning editor's Scroll. */
 export function SettingsActionHeader(props: { children?: JSX.Element; actions: JSX.Element; section?: boolean; testID?: string }) {
-  return <View testID={props.testID} class="flex-row items-center justify-between" style={{ ...nativeDensity().settings.actionHeader, ...(props.section ? { paddingVertical: 0, paddingBottom: isDesktop() ? 4 : 0 } : {}) }}>
+  const wide = () => settingsWideSurface();
+  return <View testID={props.testID} class="flex-row items-center justify-between" style={{ ...(wide() ? WIDE_SETTINGS_DENSITY.actionHeader : nativeDensity().settings.actionHeader), ...(props.section ? { paddingVertical: 0, paddingBottom: isDesktop() || wide() ? 2 : 0 } : {}) }}>
     <View class="flex-1 min-w-0">{props.children}</View>
-    <View class="flex-row flex-wrap items-center justify-end" style={nativeDensity().settings.actionCluster}>{props.actions}</View>
+    <View class="flex-row flex-wrap items-center justify-end" style={wide() ? WIDE_SETTINGS_DENSITY.actionCluster : nativeDensity().settings.actionCluster}>{props.actions}</View>
   </View>;
 }
 
 export function SettingsGroup(props: { children?: JSX.Element; testID?: string; label?: string; description?: string; actions?: JSX.Element }) {
-  const label = () => <If when={!!props.label}><Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('section', props.label), color: settingsPalette().groupLabel }}>{props.label}</Text></If>;
-  return <View testID={props.testID} class="flex-col min-w-0" style={nativeDensity().settings.group}>
+  const wide = () => settingsWideSurface();
+  const captionStyle = () => (wide() ? WIDE_SETTINGS_DENSITY.groupCaption : nativeDensity().settings.groupCaption);
+  const label = () => <If when={!!props.label}><Text style={{ ...captionStyle(), ...settingsType('section', props.label), color: settingsPalette().groupLabel }}>{props.label}</Text></If>;
+  return <View testID={props.testID} class="flex-col min-w-0" style={wide() ? WIDE_SETTINGS_DENSITY.group : nativeDensity().settings.group}>
     <If when={!!props.actions} else={label}><SettingsActionHeader section actions={props.actions}>{label()}</SettingsActionHeader></If>
     <View class="flex-col min-w-0 overflow-hidden" style={settingsCardStyle()}>{props.children}</View>
-    <If when={!!props.description}><Text style={{ ...nativeDensity().settings.groupCaption, ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{props.description}</Text></If>
+    <If when={!!props.description}><Text style={{ ...captionStyle(), ...settingsType('helper'), color: settingsPalette().secondaryLabel }}>{props.description}</Text></If>
   </View>;
 }
 
@@ -473,20 +644,26 @@ type SettingsRowProps = { label?: string; description?: string; children?: JSX.E
 /** Padding, copy/value layout and the optional inter-row divider belong here. */
 export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => void; labelDisabled?: boolean; labelPressed?: boolean; rowHighlight?: boolean; accessibilityLabel?: string }) {
   const inline = () => !props.layout || props.layout === 'inline', hasCopy = () => !!props.label || !!props.description;
-  const compactMasterRow = () => isDesktop() && settingsCompactPane?.() === true;
-  const highlightRow = () => isDesktop() && !!props.onLabelPress && props.rowHighlight !== false;
+  const wide = () => settingsWideSurface();
+  const compactMasterRow = () => (isDesktop() || wide()) && settingsCompactPane?.() === true;
+  const highlightRow = () => (isDesktop() || wide()) && !!props.onLabelPress && props.rowHighlight !== false;
+  const rowMetrics = () => (wide() ? WIDE_SETTINGS_DENSITY.row : nativeDensity().settings.row);
+  const rowCols = () => (wide() ? WIDE_SETTINGS_DENSITY.rowColumns : nativeDensity().settings.rowColumns);
+  const rowCopyStyle = () => (wide() ? WIDE_SETTINGS_DENSITY.rowCopy : nativeDensity().settings.rowCopy);
+  const rowValStyle = () => (wide() ? WIDE_SETTINGS_DENSITY.rowValue : nativeDensity().settings.rowValue);
+  const rowValLimit = () => (wide() ? WIDE_SETTINGS_DENSITY.rowValueLimit : nativeDensity().settings.rowValueLimit);
   const rowStyle = () => ({
-    ...(props.layout === 'flush' ? {} : nativeDensity().settings.row),
+    ...(props.layout === 'flush' ? {} : rowMetrics()),
     ...(highlightRow() && props.labelPressed ? { backgroundColor: settingsInteraction() } : {}),
   });
-  const copy = () => <View class="flex-col min-w-0" style={nativeDensity().settings.rowCopy}>
+  const copy = () => <View class="flex-col min-w-0" style={rowCopyStyle()}>
     <If when={!!props.label}><Text style={{ ...settingsType('label'), color: settingsPalette().label, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.label}</Text></If>
     <If when={!!props.description}><Text style={{ ...settingsType('helper'), color: settingsPalette().secondaryLabel, ...(compactMasterRow() ? { numberOfLines: 1, textOverflow: 'ellipsis' } : {}) }}>{props.description}</Text></If>
   </View>;
   return <View testID={props.testID} class="flex-col min-w-0 relative" style={rowStyle()}
     hoverStyle={highlightRow() && !props.labelDisabled ? { backgroundColor: settingsInteraction() } : undefined}>
-    <If when={!!props.separated}><View accessible={false} style={{ position: 'absolute', top: 0, left: props.dividerInset ?? (isDesktop() ? 0 : nativeDensity().settings.dividerInset), right: 0, height: nativeDensity().settings.dividerWidth, backgroundColor: settingsPalette().divider, pointerEvents: 'none' }} /></If>
-    <View class={inline() ? 'flex-row items-center min-w-0' : 'flex-col min-w-0'} style={inline() ? nativeDensity().settings.rowColumns : nativeDensity().settings.rowValue}>
+    <If when={!!props.separated}><View accessible={false} style={{ position: 'absolute', top: 0, left: props.dividerInset ?? (isDesktop() || compactMasterRow() ? 0 : wide() ? WIDE_SETTINGS_DENSITY.dividerInset : nativeDensity().settings.dividerInset), right: 0, height: nativeDensity().settings.dividerWidth, backgroundColor: settingsPalette().divider, pointerEvents: 'none' }} /></If>
+    <View class={inline() ? 'flex-row items-center min-w-0' : 'flex-col min-w-0'} style={inline() ? rowCols() : rowValStyle()}>
       <If when={hasCopy()}><View class={inline() ? 'flex-1 min-w-0' : 'min-w-0'}>
         <If when={!!props.onLabelPress} else={copy}>
           <View role="button" accessible accessibilityLabel={props.accessibilityLabel ?? props.label} accessibilityDescription={props.description}
@@ -495,7 +672,7 @@ export function SettingsRow(props: SettingsRowProps & { onLabelPress?: () => voi
       </View></If>
       <View class={inline() ? 'shrink min-w-0' : 'flex-col min-w-0'} style={inline() ? (hasCopy() ? { maxWidth: '60%' } : { flex: 1 }) : undefined}>
         <View class={inline() ? (hasCopy() ? 'flex-row items-center justify-end min-w-0' : 'flex-row flex-wrap items-center justify-end min-w-0') : 'flex-col min-w-0'}
-          style={inline() ? { ...nativeDensity().settings.rowValue, ...(hasCopy() ? { maxWidth: nativeDensity().settings.rowValueLimit } : {}) } : undefined}>{props.children}</View>
+          style={inline() ? { ...rowValStyle(), ...(hasCopy() ? { maxWidth: rowValLimit() } : {}) } : undefined}>{props.children}</View>
       </View>
     </View>
     {props.footer}
@@ -511,11 +688,12 @@ export function SettingsField(props: SettingsRowProps & { descriptionPlacement?:
 /** Full-width iOS inset-grouped action row for page-level actions inside a SettingsGroup card. */
 export function SettingsActionRow(props: { label: string; onPress: () => void; disabled?: boolean; tone?: 'default' | 'accent' | 'destructive'; separated?: boolean; testID?: string; accessibilityLabel?: string }) {
   const color = () => { const p = settingsPalette(); return props.tone === 'destructive' ? p.badgeDot : props.tone === 'accent' ? p.accent : p.label; };
-  if (isDesktop()) {
+  if (isDesktop() || settingsWideSurface()) {
     return <SettingsRow layout="flush" separated={props.separated} dividerInset={0}>
       <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel ?? props.label} disabled={props.disabled} onPress={props.onPress}
-        class="flex-row items-center justify-start disabled:opacity-40" style={nativeDensity().settings.row}
-        hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}>
+        class="flex-row items-center justify-start disabled:opacity-40" style={settingsRowGeometry()}
+        activeStyle={{ backgroundColor: token('accent') }}
+        hoverStyle={isDesktop() && !props.disabled ? { backgroundColor: settingsInteraction() } : undefined}>
         <Text style={{ ...settingsType('label'), fontWeight: '500', color: color() }}>{props.label}</Text>
       </Button>
     </SettingsRow>;
@@ -580,13 +758,16 @@ export function SettingsTextInput(props: Omit<InputProps, 'class' | 'style' | 'o
       </View>
     );
   }
-  const appearance = () => ({
-    ...settingsType('label'), ...(props.multiline ? nativeDensity().settings.multiline : nativeDensity().settings.control),
-    ...(isDesktop() ? { color: desktopPalette().foreground } : {}),
-    width: props.multiline || props.fullWidth ? '100%' as const : nativeDensity().settings.inputWidth, maxWidth: '100%' as const,
-    textAlign: props.multiline ? 'left' as const : 'right' as const, ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
-    borderWidth: 1, borderColor: (props.bordered ?? (!props.multiline && !!props.placeholder && !props.value)) ? settingsBorder() : 'transparent', ...props.inputStyle,
-  });
+  const appearance = () => {
+    const wide = settingsWideSurface();
+    return {
+      ...settingsType('label'), ...(props.multiline ? (wide ? WIDE_SETTINGS_DENSITY.multiline : nativeDensity().settings.multiline) : (wide ? WIDE_SETTINGS_DENSITY.control : nativeDensity().settings.control)),
+      ...(isDesktop() ? { color: desktopPalette().foreground } : {}),
+      width: props.multiline || props.fullWidth ? '100%' as const : nativeDensity().settings.inputWidth, maxWidth: '100%' as const,
+      textAlign: props.multiline ? 'left' as const : 'right' as const, ...(props.multiline ? { textAlignVertical: 'top' as const } : {}),
+      borderWidth: 1, borderColor: (props.bordered ?? (!props.multiline && !!props.placeholder && !props.value)) ? settingsBorder() : 'transparent', ...props.inputStyle,
+    };
+  };
   // Keep reactive props on the actual Input; unwrap only the shared presentation options.
   return <Input {...props} class="shrink min-w-0 bg-transparent text-foreground android:placeholder:text-foreground/70" style={appearance()}
     focusStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }} hoverStyle={props.disabled ? undefined : { backgroundColor: settingsInteraction() }}
@@ -699,12 +880,13 @@ export function SettingsCodeEditor(props: {
 
 export function SettingsSelect(props: { label: string; value: string; items: SelectItem[]; onChange: (value: string) => void; disabled?: boolean; searchable?: boolean; searchResults?: NativeSelectProps['searchResults']; testID?: string }) {
   const open = signal(false);
-  const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: nativeDensity().settings.control.borderRadius };
+  const controlStyle = () => (settingsWideSurface() ? WIDE_SETTINGS_DENSITY.control : nativeDensity().settings.control);
+  const interaction = () => props.disabled ? undefined : { backgroundColor: settingsPalette().rowHover, borderRadius: controlStyle().borderRadius };
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
     settingsMenu class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
-    trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...nativeDensity().settings.control, borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
+    trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...controlStyle(), borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
       <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1 }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
-      <Icon name={isDesktop() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
+      <Icon name={isDesktop() || settingsWideSurface() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
     </View>} />;
 }
 
@@ -726,8 +908,8 @@ export function settingsSegmentedTrack(options: { fill?: boolean; disabled?: boo
       ...(options.fill ? { alignSelf: 'stretch' as const } : {}),
     };
   }
-  const dark = readDark();
-  return { ...nativeDensity().settings.switchTrack, backgroundColor: settingsPalette(dark).switchTrack, borderWidth: 0.5, borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)', opacity: options.disabled ? .5 : 1, ...(options.fill ? { alignSelf: 'stretch' as const } : {}) };
+  const dark = readDark(), track = settingsWideSurface() ? WIDE_SETTINGS_DENSITY.switchTrack : nativeDensity().settings.switchTrack;
+  return { ...track, backgroundColor: settingsPalette(dark).switchTrack, borderWidth: 0.5, borderColor: dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.05)', opacity: options.disabled ? .5 : 1, ...(options.fill ? { alignSelf: 'stretch' as const } : {}) };
 }
 
 export function settingsSegmentedOption(selected: boolean, options: { fill?: boolean } = {}): ViewStyle {
@@ -740,9 +922,9 @@ export function settingsSegmentedOption(selected: boolean, options: { fill?: boo
         : { borderWidth: 0.5, borderColor: 'transparent', backgroundColor: 'transparent' }),
     };
   }
-  const dark = readDark(), os = platform?.os;
+  const dark = readDark(), os = platform?.os, opt = settingsWideSurface() ? WIDE_SETTINGS_DENSITY.switchOption : nativeDensity().settings.switchOption;
   return {
-    ...nativeDensity().settings.switchOption, borderWidth: 0.5, borderColor: selected ? (dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.06)') : 'transparent',
+    ...opt, borderWidth: 0.5, borderColor: selected ? (dark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.06)') : 'transparent',
     ...(options.fill ? { flexGrow: 1, flexBasis: 0, minWidth: 0 } : {}),
     ...(selected ? { backgroundColor: settingsPalette(dark).switchThumb, ...(dark ? { borderTopColor: 'rgba(255, 255, 255, 0.24)' } : {}),
       ...(os === 'android' ? (dark ? { borderBottomColor: 'rgba(0, 0, 0, 0.38)', backgroundImage: 'linear-gradient(to bottom, rgba(255, 255, 255, 0.06), transparent)' } : { borderBottomColor: 'rgba(0, 0, 0, 0.14)' }) : { boxShadow: [{ x: 0, y: 1, blur: dark ? 3 : 2, color: dark ? '#00000080' : '#00000018' }] }) } : {}),

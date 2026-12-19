@@ -726,6 +726,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
         catalogMeta.set(null);
       }
       if (!op || !scope) {
+        if (hostLane.displayCurrent() && boundHostID !== null) {
+          catalog.suspend();
+          return;
+        }
         activeCacheScope = null;
         activeCacheLease = null;
         catalog.bind(undefined);
@@ -740,7 +744,7 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
       hydrating = true;
       try {
         catalog.bind({
-          cacheKey: JSON.stringify([scope.hostID, scope.lease, op.generation]),
+          cacheKey: JSON.stringify([scope.hostID, scope.lease]),
           ...(cached ? { seed: { snapshot: cached.snapshot, live: seedLive, fresh: seedFresh } } : {}),
           current: op.current,
           readCatalog: async () => {

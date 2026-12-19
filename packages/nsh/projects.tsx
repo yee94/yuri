@@ -1223,7 +1223,7 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
   type Target = { row: ProjectSession; revision: number; operation: ScopeLane };
   const [st, setSt] = createStore({ revealed: null as string | null, archives: null as Page | null, archiveBusy: false, archiveFailure: null as 'refresh' | 'more' | null, restoring: null as string | null, retryRestore: new Set<string>() as ReadonlySet<string>, taskLimit: taskPageSize, archiveLimit: taskPageSize, viewRevision: 0, menu: null as Target | null, menuOpen: false, menuHeight: 0, renaming: null as Target | null, draft: '' });
   const restoreArchived = createSettingsArchiveRestore(async () => { throw new Error('page_operation_stale'); }, () => false), windowLimit = () => props.filter === 'archived' ? st.archiveLimit() : st.taskLimit();
-  let picked: (() => void) | undefined, refreshed = props.archiveRefresh, displayRows: ProjectSession[] = [], endMarker: ViewRef | undefined, measuringEnd = false;
+  let picked: (() => void) | undefined, refreshed = props.archiveRefresh, endMarker: ViewRef | undefined, measuringEnd = false;
   archiveLane.onRetire(() => { setSt({ archiveBusy: false, restoring: null }); restoreArchived.replaceLane(null); });
   effect(() => { restoreArchived.replaceLane(archiveLane.lane()); });
 
@@ -1249,9 +1249,6 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
 
   const taskBlocking = computed(() => controller.attention().blockingByDirectory), taskUnread = computed(() => controller.attention().unseenBySession);
   const rows = computed(() => {
-    // Rows freeze only while off screen. A page covered by a pushed route stays live: native back,
-    // swipe-back and split layouts reveal it without telling JS first.
-    if (!(props.visible ?? props.active)) return displayRows;
     const filter = props.filter, b = controller.buckets(), ready = controller.indexReady(), blkMap = taskBlocking(), unseen = filter === 'unread' ? taskUnread() : undefined;
     const pinnedSet = new Set(controller.pins()), liveSet = new Set([...controller.running(), ...sessionWork().running]);
     const active: ProjectSession[] = [], pinnedRows: ProjectSession[] = [], settled: ProjectSession[] = [], pendingReqs = new Set<string>();
@@ -1270,14 +1267,14 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const orderedActive = filter === 'active'
       ? orderedProjectSessions(activeNatural, TASK_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet], controller.taskActivity)
       : activeNatural;
-    return displayRows = filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
+    return filter === 'archived' ? merge(settled, st.archives()?.sessions ?? []).sort((a, b) => (b.archivedAt ?? b.settledAt ?? 0) - (a.archivedAt ?? a.settledAt ?? 0) || byAct(a, b))
       : [...orderedProjectSessions(pinnedRows, PINNED_SESSION_ORDER_SCOPE, controller.order(), [...pinnedSet]), ...orderedActive];
   });
   const remotePage = computed(() => props.active && props.remote?.entries().find(e => { const s = props.remote!.state(e.key); return s.online && !s.loading && s.hasMore; }));
-  const taskRows = computed(() => {
+  const projectTaskRows = () => {
     const filter = props.filter, pinnedSet = new Set(controller.pins()), reqs = taskBlocking(), liveSet = new Set([...controller.running(), ...sessionWork().running]);
     const local = rows().map(row => { const b = readProjectsBlocking(reqs, row.directory, row.id); return { key: taskArchiveKey(row), id: row.id, local: row, remote: undefined, pinned: pinnedSet.has(row.id), running: liveSet.has(row.id), pending: b.hasPendingQuestion || b.hasPendingPermission, created: row.created ?? 0, activity: projectSessionActivity(row), archivedAt: row.archivedAt ?? row.settledAt ?? 0 }; });
-    const remote = ((props.visible ?? props.active) ? props.remote?.taskRows() ?? [] : []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: i.running, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
+    const remote = (props.remote?.taskRows() ?? []).filter(i => i.row.archived === (filter === 'archived') && (filter !== 'unread' || i.unread)).map(i => ({ key: i.key, id: i.key, local: undefined, remote: i, pinned: i.pinned, running: i.running, pending: false, created: i.row.created, activity: i.row.activity, archivedAt: i.row.archivedAt }));
     if (!remote.length) return local;
     const order = new Map(controller.order()?.sessionOrderByScope[PINNED_SESSION_ORDER_SCOPE]?.map((id, i) => [id, i]));
     const combined = [...local, ...remote].sort((a, b) => filter === 'archived' ? b.archivedAt - a.archivedAt || b.activity - a.activity : (a.pinned && b.pinned ? (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity) || b.activity - a.activity || b.created - a.created : Number(b.pinned) - Number(a.pinned) || Number(b.pending) - Number(a.pending) || b.activity - a.activity));
@@ -1285,7 +1282,11 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     const pinnedPart = combined.filter(i => i.pinned), activePart = combined.filter(i => !i.pinned);
     const rankedActive = orderTaskSessions(activePart.map(i => ({ ...i, updated: i.activity })), controller.order(), i => i.local ? controller.taskActivity(i.local) : i.activity);
     return [...pinnedPart, ...rankedActive];
-  });
+  };
+  // Freeze both local and remote rows off screen. Removing remote entries here would
+  // reconcile the entire keyed list during collapse. A covered, revealable page stays live.
+  const taskRows = computed<ReturnType<typeof projectTaskRows>>(previous =>
+    (props.visible ?? props.active) ? projectTaskRows() : previous ?? []);
   const display = computed(() => taskRows().slice(0, windowLimit())), visible = computed(() => display().flatMap(i => i.local ? [i.local] : []));
   const hasMore = () => taskRows().length > windowLimit() || (props.filter === 'archived' && !!st.archives()?.cursor && !st.archiveFailure()) || !!remotePage();
   const remoteLoading = () => !!props.active && !!props.remote?.entries().some(e => props.remote!.state(e.key).loading);

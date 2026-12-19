@@ -4783,15 +4783,31 @@ export function DesktopSidebar(props: {
     },
     onPrefetchSession: item => {
       hoverPrefetchTimer.clear();
-      if (!item || item.origin.kind !== 'local') return;
+      if (!item) return;
+      if (item.origin.kind === 'local') {
+        const target = {
+          kind: 'session' as const,
+          id: item.origin.session.id,
+          directory: item.origin.session.directory,
+          title: item.origin.session.title,
+        };
+        hoverPrefetchTimer.schedule(() => {
+          if (!alive() || desktopState.activeChat()?.id === target.id) return;
+          prefetchSessionHistory(target);
+        }, 65);
+        return;
+      }
+      if (!item.origin.entry.online || !item.origin.entry.target) return;
       const target = {
         kind: 'session' as const,
-        id: item.origin.session.id,
-        directory: item.origin.session.directory,
-        title: item.origin.session.title,
+        id: item.origin.row.id,
+        directory: item.origin.row.directory,
+        title: item.origin.row.title,
+        remote: item.origin.entry.target,
       };
       hoverPrefetchTimer.schedule(() => {
-        if (!alive() || desktopState.activeChat()?.id === target.id) return;
+        const active = desktopState.activeChat();
+        if (!alive() || (active?.id === target.id && active.remote?.hostId === target.remote.hostId)) return;
         prefetchSessionHistory(target);
       }, 65);
     },

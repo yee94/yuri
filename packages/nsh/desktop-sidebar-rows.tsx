@@ -20,6 +20,7 @@ import {
   desktopPalette,
 } from './desktop-theme';
 import { Icon } from './Icon';
+import { SidebarTaskHostIcon } from './sidebar-task-host-icon';
 import { t } from './i18n';
 import { createStore } from './kit';
 import { projectChevronStyle } from './projects-collapsible';
@@ -914,9 +915,7 @@ export function DesktopUnifiedTaskCardRow(props: {
             }}
           >
             <If when={isRemote()}>
-              <View style={{ flexShrink: 0 }} tooltip={remoteHostName()}>
-                <Icon name="computer" size={12} color={p().sidebarMutedForeground} />
-              </View>
+              <SidebarTaskHostIcon hostName={remoteHostName()} color={p().sidebarMutedForeground} />
             </If>
             <View style={{ flexShrink: 0 }}>{props.env.renderSessionProjectBadge(props.item, 13)}</View>
             <If when={unread() && !busy() && !hasPendingQuestion() && !hasPendingPermission()}>

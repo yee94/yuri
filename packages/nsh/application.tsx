@@ -1,5 +1,5 @@
-import { cleanup, computed, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Size, type ViewRef } from 'nsh';
-import { Button, NavStack, TextView } from 'nsh/base';
+import { batch, cleanup, computed, createMotion, effect, host, keymap, lifecycle, Overlay, platform, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View, windowSize, type JSX, type Size, type ViewRef } from 'nsh';
+import { NavStack, TextView } from 'nsh/base';
 import { firstAssistantNavigationContact } from '../ui/src/components/assistants/sortAssistantContacts';
 import { appDirectResource, botCreationContext, createProjectsNavigation, detailNav, displayedRoute, draftChatRoute, leftSidebarHidden, nav, openAppResourceFile, openBotEditor, openChat, openChatFromSearch, openTaskEditor, openWideMainTab, projectChangesSource, projectSearchCommands, pushNewSession, resourceConnectionClear, retentionController, routeDirectory, routeOnTop, settingsCallbacks, showChat, showNewSession, sideNav, toggleWideSidebar, topDisplayedRoute, wideNavigation, type Route } from './app-navigation';
 import { nativeAppearance, NativeAppearanceSync, nativeCodeTextViewStyles } from './appearance';
@@ -66,11 +66,11 @@ import { UsageInsightsPage } from './usage-insights';
 import { invalidateNativeVoiceSettings } from './voice-settings';
 import { ChatHeaderSidebarToggle } from './chat-header';
 import { DetailPanePage } from './detail-pane-page';
-import { WelcomeHeroArtwork } from './welcome-hero-artwork';
 import { currentWideSidebarWidth, currentWideSidePaneWidth, DetailPaneProvider, PaneNeighborsProvider, PaneSizeProvider, setWideSidebarOverride, setWideSidePaneOverride, SidePaneProvider, wideLayout, wideSidebarBounds, wideSidePaneBounds } from './wide-layout';
 import { sessionSelection } from './wide-selection';
 import { detailPaneFallbackSize, leftPaneSize, protectedSessionIDs, selectedSessionKey, sidePaneFallbackSize, viewedLocalSessionID, wideColumnsLayout } from './wide-shell';
 import { WideSidebarFooter, WideSidebarHeader, WideSplitHandle, type ProjectsSidebarControls, type WideSidebarActiveSection } from './wide-sidebar';
+import { WideProjectSettingsPage, WideSettingsPage, WideSettingsView } from './wide-settings';
 import { BtwRoutePage, ConnectionEditorPage, Files, SettingsOperationPage, SettingsQuotaOperationPage } from './workspace-surfaces';
 
 const projectsNavigation = createProjectsNavigation({ onScanQr: () => { void scanWelcomeConnection({ fromConnectedHome: true }); } });
@@ -100,8 +100,19 @@ function ProjectsHomeSurface(props: { active: boolean; visible: boolean; topInse
 function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?: GuiAppsController }) {
   const activeSection = (): WideSidebarActiveSection => {
     const top = displayedRoute(detailNav.routes().at(-1));
-    if (top?.kind === 'new-session' || top?.kind === 'assistant-home' || top?.kind === 'scheduled-home' || top?.kind === 'usage-insights') return top.kind;
+    if (!top) return 'new-session';
+    if (top.kind === 'new-session' || top.kind === 'assistant-home' || top.kind === 'scheduled-home' || top.kind === 'usage-insights') return top.kind;
     return null;
+  };
+  const openDefaultNewSession = () => {
+    const routes = detailNav.routes();
+    const top = displayedRoute(routes.at(-1));
+    if (routes.length === 0 || (top?.kind === 'new-session' && !top.project && !top.directory && !top.remote)) {
+      if (nav.routes().length > 1) nav.popToRoot();
+      if (sideNav.routes().length > 0) wideNavigation.closeSide();
+      return;
+    }
+    pushNewSession({ kind: 'new-session' });
   };
   const instanceOptions = () => app.connections().map(c => ({ id: c.id, label: c.label, active: c.id === app.connection()?.id, disabled: false }));
   return (
@@ -118,7 +129,7 @@ function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?
               active={() => props.active}
               activeSection={activeSection}
               guiApps={props.guiApps}
-              onNewSession={() => pushNewSession({ kind: 'new-session' })}
+              onNewSession={openDefaultNewSession}
               onOpenSchedules={() => openWideMainTab('scheduled-home')}
               onOpenAssistants={() => openWideMainTab('assistant-home')}
               onOpenArchivedSessions={projectsNavigation.onOpenArchivedSessions}
@@ -182,28 +193,80 @@ function HomeReveal(props: { children: JSX.Element }) {
   </View>;
 }
 
-/** Shown beside Home while no conversation is open; the draft entry mirrors the list's own new-chat action. */
-function DetailEmptyState() {
-  return <View testID="detail-pane-empty" class="flex-1 items-center justify-center gap-4 px-6">
-    <WelcomeHeroArtwork active={() => lifecycle() === 'active'} lazy />
-    <Button testID="detail-pane-new-session" class="min-h-10 flex-row items-center justify-center rounded-full bg-secondary px-5" onPress={() => pushNewSession({ kind: 'new-session' })}>
-      <Text class="font-medium text-foreground">{t('mobile.sessions.startNewChat')}</Text>
-    </Button>
-  </View>;
-}
+const WIDE_MOTION_EASING: [number, number, number, number] = [0.22, 1, 0.36, 1];
+const WIDE_SIDEBAR_EXPAND_DURATION_MS = 180;
+const WIDE_DETAIL_SWITCH_DURATION_MS = 170;
 
 /**
  * Main conversation column of the wide layout. Every open conversation stays mounted so its state survives;
- * only the stack top is visible. The column measures itself so pages lay out against it, not the window.
+ * only the stack top is visible. When `detailNav` is empty, an implicit new-session draft renders directly
+ * (matching PC desktop) and promotes itself into `detailNav` in place on first send. The shell provides the
+ * column size before its children lay out.
  */
-function DetailPane(props: { columns: () => { showLeft: boolean; showSide: boolean }; render: (route: Route) => JSX.Element }) {
-  const measured = signal<Size | undefined>(undefined);
-  const size = () => measured() ?? detailPaneFallbackSize(windowSize(), props.columns());
+function DetailPane(props: { size: () => Size; columns: () => { showLeft: boolean; showSide: boolean }; render: (route: Route) => JSX.Element }) {
   const neighbors = () => ({ hasLeftNeighbor: props.columns().showLeft, hasRightNeighbor: props.columns().showSide });
-  return <View testID="detail-pane" class="flex-1 bg-background" onLayout={event => { const next = event.bounds.size, prev = measured(); if (next.width > 0 && next.height > 0 && (next.width !== prev?.width || next.height !== prev?.height)) measured.set(next); }}>
-    <PaneSizeProvider value={size}><PaneNeighborsProvider value={neighbors}><DetailPaneProvider value={true}>
-      <Each of={detailNav.routes()}>{route => <View class="absolute inset-0" style={{ display: detailNav.routes().at(-1) === route() ? 'flex' : 'none' }} accessibilityElementsHidden={!routeOnTop(route())}>{props.render(route())}</View>}</Each>
-      <If when={detailNav.routes().length === 0}><DetailEmptyState /></If>
+  const defaultDraft = signal<Extract<Route, { kind: 'new-session' }>>({ kind: 'new-session' });
+  let lastScope: string | undefined;
+  effect(() => {
+    const conn = app.connection();
+    const scope = conn ? `${connectionKey(conn)}#${epoch()}` : '';
+    const routes = detailNav.routes();
+    untracked(() => {
+      const current = defaultDraft();
+      if (lastScope !== undefined && lastScope !== scope) {
+        defaultDraft.set({ kind: 'new-session' });
+      } else if (routes.length === 0 && draftChatRoute(current)()) {
+        defaultDraft.set({ kind: 'new-session' });
+      }
+      lastScope = scope;
+    });
+  });
+  const detailMotion = typeof createMotion === 'function' ? createMotion({ initial: { opacity: 1, translateX: 0 } }) : null;
+  let initialized = false;
+  let lastDetailRoute: Route | undefined;
+  let switchSeq = 0;
+  effect(() => {
+    const top = detailNav.routes().at(-1) ?? defaultDraft();
+    untracked(() => {
+      if (!initialized) {
+        initialized = true;
+        lastDetailRoute = top;
+        return;
+      }
+      const prev = lastDetailRoute;
+      lastDetailRoute = top;
+      if (!detailMotion || !top || prev === top || reduceMotion()) return;
+      const seq = ++switchSeq;
+      detailMotion.stop();
+      detailMotion.opacity.set(0.72);
+      detailMotion.translateX.set(12);
+      void detailMotion.play(
+        { keyframes: [{ opacity: 0.72, translateX: 12 }, { opacity: 1, translateX: 0 }] },
+        { duration: WIDE_DETAIL_SWITCH_DURATION_MS, easing: WIDE_MOTION_EASING },
+      ).catch(() => {}).finally(() => {
+        if (seq === switchSeq) {
+          detailMotion.opacity.set(1);
+          detailMotion.translateX.set(0);
+        }
+      });
+    });
+  });
+  cleanup(() => { switchSeq++; detailMotion?.stop(); });
+  const renderedRoutes = computed(() => {
+    const routes = detailNav.routes();
+    return routes.length > 0 ? routes : [defaultDraft()];
+  });
+  const isVisible = (route: Route) => {
+    const routes = detailNav.routes();
+    return routes.length > 0 ? routes.at(-1) === route : route === defaultDraft();
+  };
+  const isActive = (route: Route) => {
+    const routes = detailNav.routes();
+    return routes.length > 0 ? routeOnTop(route) : wideLayout() && homeOnTop() && sideNav.routes().length === 0 && route === defaultDraft();
+  };
+  return <View testID="detail-pane" class="flex-1 bg-background" style={detailMotion?.style}>
+    <PaneSizeProvider value={props.size}><PaneNeighborsProvider value={neighbors}><DetailPaneProvider value={true}>
+      <Each of={renderedRoutes()}>{route => <View class="absolute inset-0" style={{ display: isVisible(route()) ? 'flex' : 'none' }} accessibilityElementsHidden={!isActive(route())}>{props.render(route())}</View>}</Each>
     </DetailPaneProvider></PaneNeighborsProvider></PaneSizeProvider>
   </View>;
 }
@@ -212,12 +275,10 @@ function DetailPane(props: { columns: () => { showLeft: boolean; showSide: boole
  * Right side pane (sidechat, subagents, context) in the wide layout. Opening it hides the left
  * session list so the main conversation and auxiliary panel share the window side-by-side.
  */
-function SidePane(props: { width: number; render: (route: Route) => JSX.Element }) {
-  const measured = signal<Size | undefined>(undefined);
-  const size = () => measured() ?? sidePaneFallbackSize(windowSize(), props.width);
+function SidePane(props: { size: () => Size; render: (route: Route) => JSX.Element }) {
   const neighbors = () => ({ hasLeftNeighbor: true, hasRightNeighbor: false });
-  return <View testID="side-pane" class="bg-background" style={{ width: props.width }} onLayout={event => { const next = event.bounds.size, prev = measured(); if (next.width > 0 && next.height > 0 && (next.width !== prev?.width || next.height !== prev?.height)) measured.set(next); }}>
-    <PaneSizeProvider value={size}><PaneNeighborsProvider value={neighbors}><DetailPaneProvider value={true}><SidePaneProvider value={true}>
+  return <View testID="side-pane" class="bg-background" style={{ width: props.size().width }}>
+    <PaneSizeProvider value={props.size}><PaneNeighborsProvider value={neighbors}><DetailPaneProvider value={true}><SidePaneProvider value={true}>
       <Each of={sideNav.routes()}>{route => <View class="absolute inset-0" style={{ display: sideNav.routes().at(-1) === route() ? 'flex' : 'none' }} accessibilityElementsHidden={!routeOnTop(route())}>{props.render(route())}</View>}</Each>
     </SidePaneProvider></DetailPaneProvider></PaneNeighborsProvider></PaneSizeProvider>
   </View>;
@@ -231,10 +292,63 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
     return first ? text(first.bot.avatarSeed) || text(first.bot.id) : '';
   });
   const splash = () => { const s = homeSurface(); return s.phase === 'splash' ? s : undefined; };
-  const cols = () => wideColumnsLayout(wideLayout(), { hasDetail: detailNav.routes().length > 0, hasSide: sideNav.routes().length > 0, sidebarHidden: leftSidebarHidden() });
-  const sidebarWidth = () => currentWideSidebarWidth(windowSize().width);
-  const sideWidth = () => currentWideSidePaneWidth(windowSize().width);
-  const listPane = () => leftPaneSize(wideLayout(), windowSize(), sidebarWidth());
+  const hasSide = computed(() => sideNav.routes().length > 0);
+  const sidebarWidth = () => currentWideSidebarWidth(shellSize().width);
+  const sideWidth = () => currentWideSidePaneWidth(shellSize().width);
+  const cols = computed(() => wideColumnsLayout(wideLayout(), { hasDetail: true, hasSide: hasSide(), sidebarHidden: leftSidebarHidden() }));
+  const measuredShell = signal<Size | undefined>(undefined);
+  const shellSize = () => measuredShell() ?? windowSize();
+  const listPane = computed(() => leftPaneSize(wideLayout(), shellSize(), sidebarWidth()));
+  const detailPane = computed(() => detailPaneFallbackSize(shellSize(), { ...cols(), leftWidth: sidebarWidth(), sideWidth: sideWidth() }));
+  const sidePane = computed(() => sidePaneFallbackSize(shellSize(), sideWidth()));
+  const measureShell = (next: Size) => {
+    const previous = measuredShell();
+    if (next.width > 0 && next.height > 0 && (next.width !== previous?.width || next.height !== previous?.height)) measuredShell.set(next);
+  };
+  let wideShellRef: ViewRef | undefined;
+  const sidebarMotion = typeof createMotion === 'function' ? createMotion({ initial: { opacity: 1, translateX: 0 } }) : null;
+  let lastWideShowLeft: boolean | undefined;
+  let sidebarMotionSeq = 0;
+  effect(() => {
+    const wide = wideLayout();
+    const showLeft = cols().showLeft;
+    untracked(() => {
+      if (!wide) {
+        lastWideShowLeft = undefined;
+        sidebarMotion?.stop();
+        sidebarMotion?.opacity.set(1);
+        sidebarMotion?.translateX.set(0);
+        return;
+      }
+      const prev = lastWideShowLeft;
+      lastWideShowLeft = showLeft;
+      if (prev === undefined || prev === showLeft || reduceMotion()) return;
+      if (typeof wideShellRef?.animateLayout === 'function') {
+        wideShellRef.animateLayout({ type: 'spring', stiffness: 320, damping: 32, mass: 1 });
+      }
+      if (showLeft && sidebarMotion) {
+        const seq = ++sidebarMotionSeq;
+        sidebarMotion.stop();
+        sidebarMotion.opacity.set(0.65);
+        sidebarMotion.translateX.set(-14);
+        void sidebarMotion.play(
+          { keyframes: [{ opacity: 0.65, translateX: -14 }, { opacity: 1, translateX: 0 }] },
+          { duration: WIDE_SIDEBAR_EXPAND_DURATION_MS, easing: WIDE_MOTION_EASING },
+        ).catch(() => {}).finally(() => {
+          if (seq === sidebarMotionSeq) {
+            sidebarMotion.opacity.set(1);
+            sidebarMotion.translateX.set(0);
+          }
+        });
+      } else if (!showLeft && sidebarMotion) {
+        sidebarMotionSeq++;
+        sidebarMotion.stop();
+        sidebarMotion.opacity.set(1);
+        sidebarMotion.translateX.set(0);
+      }
+    });
+  });
+  cleanup(() => { sidebarMotionSeq++; sidebarMotion?.stop(); });
   const tabBar = () => <NativeTabBar testID="main-tabs" nativeGlass={androidGlass()} width={wideLayout() ? listPane().width : undefined} selectedIndex={app.tab()} onChange={index => app.tab.set(index)} onHeight={h => { if (h > 0 && h !== tabBarHeight()) { tabBarHeight.set(h); updateMobileTabBarHeight(h); } }}
     avatar={assistantAvatarSeed() ? { index: 1, seed: assistantAvatarSeed() } : undefined}
     trailing={<UsageDockBar active={homeOnTop() && cols().showLeft} selected={app.tab() === 4} onSelect={() => app.tab.set(4)} />}
@@ -244,9 +358,9 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
     <If when={homeSurface().phase === 'welcome'}><MobileConnectionWelcome {...welcomeSharedProps} visible={homeOnTop} /></If>
     <If when={homeSurface().phase === 'connected'}><>
       <HomeReveal>
-        <View class="flex-1 flex-row">
+        <View ref={node => { wideShellRef = node; }} class="flex-1 flex-row" onLayout={wideLayout() ? event => measureShell(event.bounds.size) : undefined}>
           <PaneSizeProvider value={listPane}>
-            <View class="flex-col" style={wideLayout() ? { width: listPane().width, display: cols().showLeft ? 'flex' : 'none' } : { flex: 1 }} accessibilityElementsHidden={wideLayout() && !cols().showLeft}>
+            <View class="flex-col" style={wideLayout() ? { ...(sidebarMotion?.style ?? {}), width: listPane().width, display: cols().showLeft ? 'flex' : 'none' } : { flex: 1 }} accessibilityElementsHidden={wideLayout() && !cols().showLeft}>
               <If when={wideLayout()} else={<>
                 <Each of={app.connection() ? [app.connection()!] : []} key={connectionKey}>{() => <ConnectedHomeTabs bottomInset={tabBarHeight()} guiApps={props.guiApps} visible={!wideLayout() || cols().showLeft} />}</Each>
                 {platform.os !== 'ios' ? tabBar() : null}
@@ -260,22 +374,22 @@ function Home(props: { guiApps?: GuiAppsController; renderDetail: (route: Route)
               testID="wide-sidebar-resize-handle"
               side="left"
               width={sidebarWidth}
-              bounds={() => wideSidebarBounds(windowSize().width)}
+              bounds={() => wideSidebarBounds(shellSize().width)}
               onResize={setWideSidebarOverride}
               onReset={() => setWideSidebarOverride(null)}
             />
           </If>
-          <If when={wideLayout()}><DetailPane columns={cols} render={props.renderDetail} /></If>
+          <If when={wideLayout()}><DetailPane size={detailPane} columns={cols} render={props.renderDetail} /></If>
           <If when={cols().showSide}><>
             <WideSplitHandle
               testID="wide-side-pane-resize-handle"
               side="right"
               width={sideWidth}
-              bounds={() => wideSidePaneBounds(windowSize().width)}
+              bounds={() => wideSidePaneBounds(shellSize().width)}
               onResize={setWideSidePaneOverride}
               onReset={() => setWideSidePaneOverride(null)}
             />
-            <SidePane width={sideWidth()} render={props.renderSide} />
+            <SidePane size={sidePane} render={props.renderSide} />
           </></If>
         </View>
       </HomeReveal>
@@ -315,7 +429,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
   cleanup(keymap.bind('mod+b', () => untracked(() => {
     if (lifecycle() !== 'active' || !app.connection()) return;
     if (wideLayout()) {
-      if (nav.routes().length <= 1 && detailNav.routes().length > 0) toggleWideSidebar();
+      if (nav.routes().length <= 1) toggleWideSidebar();
       return;
     }
     const top = topDisplayedRoute();
@@ -451,6 +565,7 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
       const openSettings = (section?: string, target?: string) => {
         const page = deepLinkSettingsPage(section);
         if (page) nav.push({ kind: 'settings', route: { page, target } });
+        else if (wideLayout()) nav.push({ kind: 'settings-home' });
         else { app.tab.set(3); nav.popToRoot(); }
       };
       switch (link.type) {
@@ -498,9 +613,10 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
 
   /** Phones replace the project-directory page in place; wide windows open the draft in the detail pane. */
   const replaceWithNewSession = (route: Extract<Route, { kind: 'new-session' }>) => { if (wideLayout()) showNewSession(route); else nav.replace(route); };
+  const detailRouteActive = (route: Route) => detailNav.routes().length > 0 ? routeOnTop(route) : wideLayout() && homeOnTop() && sideNav.routes().length === 0;
   const renderDetail = (route: Route): JSX.Element => route.kind === 'chat'
     ? <Chat route={route} target={route.target} messageID={route.messageID} handoff={route.handoff} page={DetailPanePage} footerExperiment={footerExperiment} />
-    : route.kind === 'new-session' ? <DraftConversationPage route={route} active={routeOnTop(route)} detail />
+    : route.kind === 'new-session' ? <DraftConversationPage route={route} active={detailRouteActive(route)} detail />
     : route.kind === 'assistant-home' ? <View class="flex-1" style={{ paddingTop: platform.os === 'ios' ? 0 : safeArea().top, paddingRight: safeArea().right }}><AssistantHome standalone wallpaper={false} topInset={platform.os === 'ios' ? safeArea().top : 0} bottomInset={safeArea().bottom} active={routeOnTop(route)} onOpenChat={openChat} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} onOpenSettings={() => nav.push({ kind: 'settings', route: { page: 'assistants' } })} /></View>
     : route.kind === 'scheduled-home' ? <View class="flex-1" style={{ paddingTop: platform.os === 'ios' ? 0 : safeArea().top, paddingRight: safeArea().right }}><ScheduledHome topInset={platform.os === 'ios' ? safeArea().top : 0} bottomInset={safeArea().bottom} active={routeOnTop(route)} onOpenAssistant={openChat} onCreate={() => openTaskEditor()} onEdit={item => openTaskEditor(item)} onOpenTask={item => nav.push({ kind: 'task', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} /></View>
     : route.kind === 'usage-insights' ? <View class="flex-1" style={{ paddingRight: safeArea().right }}><UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle topInset={safeArea().top} bottomInset={safeArea().bottom} active={routeOnTop(route)} /></View>
@@ -529,8 +645,49 @@ export function YuriNativeApp(props: { guiApps?: GuiAppsSource } = {}) {
     'usage-insights': (_route, ctx) => <NavPage title={t('usageInsights.entry.tooltip')} headerBackTitle="" overlayContent class="flex-1 bg-background"><UsageInsightsPage {...settingsCallbacks} page="usage-insights" showTitle={false} active={ctx.active} /></NavPage>,
     task: (route, ctx) => <ScheduledTaskDetail item={route.item} active={ctx.active} onDeleted={() => nav.pop()} onEdit={item => nav.push({ kind: 'task-editor', item })} onOpenRun={runs => nav.push({ kind: 'task-run', runs })} onOpenSession={openChat} />,
     'task-run': (route, ctx) => <ScheduledRunPage runs={route.runs} active={ctx.active} onOpenSession={openChat} />,
-    settings: (route, ctx) => route.route.page === 'assistants' ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} /> : <SettingsOperationPage route={route} />,
-    'settings-home': (_route, ctx) => <NavPage title={t('settings.view.home.title')} headerBackTitle="" overlayContent class="flex-1" style={settingsCanvasStyle()} fadeColor={settingsPalette().canvas}><SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} /></NavPage>,
+    settings: (route, ctx) => {
+      if (wideLayout() && !route.tourOwner) {
+        if (route.route.page === 'projects' && route.route.entity) {
+          return <WideProjectSettingsPage route={route.route} active={ctx.active} onClose={() => nav.pop()} />;
+        }
+        return (
+          <WideSettingsPage
+            initialRoute={route.route}
+            active={ctx.active}
+            onClose={() => nav.pop()}
+            onConnect={() => nav.push({ kind: 'connect' })}
+            onEditAssistant={bot => nav.push({ kind: 'assistant-details', bot })}
+          />
+        );
+      }
+      return route.route.page === 'assistants'
+        ? <AssistantSettings active={ctx.active} onCreate={() => openBotEditor()} onEdit={bot => nav.push({ kind: 'assistant-details', bot })} />
+        : <SettingsOperationPage route={route} />;
+    },
+    'settings-home': (route, ctx) => (
+      <NavPage
+        title={t('settings.view.home.title')}
+        headerVisible={!wideLayout()}
+        headerBackTitle=""
+        overlayContent
+        class="flex-1"
+        style={settingsCanvasStyle()}
+        fadeColor={settingsPalette().canvas}
+      >
+        <If
+          when={wideLayout()}
+          else={<SettingsHome {...settingsCallbacks} showTitle={false} active={ctx.active} />}
+        >
+          <WideSettingsView
+            initialRoute={{ page: 'general', directory: route.directory }}
+            active={ctx.active}
+            onClose={() => nav.pop()}
+            onConnect={() => nav.push({ kind: 'connect' })}
+            onEditAssistant={bot => nav.push({ kind: 'assistant-details', bot })}
+          />
+        </If>
+      </NavPage>
+    ),
     'settings-quota': route => <SettingsQuotaOperationPage route={route} />,
     'setup-tour': route => <SetupTourRoutePage route={route} />,
     'setup-tour-detail': route => <SetupTourDetailRoutePage route={route} />,
@@ -574,7 +731,7 @@ function DraftConversationPage(props: { route: Extract<Route, { kind: 'new-sessi
   function PageContent(page: Parameters<typeof NavPage>[0]) { queueMicrotask(() => chrome.set(page)); return <View class="flex-1">{page.children}</View>; }
   return <Shell testID="draft-conversation-page" class="flex-1 bg-background" headerBackTitle="" title={chrome()?.title} overlayContent={chrome()?.overlayContent} hidesBottomBarWhenPushed={chrome()?.hidesBottomBarWhenPushed} headerTransparent headerShadowVisible={chrome()?.headerShadowVisible ?? false} headerClass={chrome()?.headerClass ?? 'text-foreground tint-foreground'} headerVisible={chrome()?.headerVisible} headerBackVisible={chrome()?.headerBackVisible} headerRight={chrome()?.headerRight} header={chrome()?.header} popOnBack={chrome()?.popOnBack} popOnSwipe={chrome()?.popOnSwipe} onBackPress={() => chrome()?.onBackPress?.()} onDismiss={() => chrome()?.onDismiss?.()}>
     <If when={!established() && platform.os === 'ios' && !props.detail}><NativeChatHeaderEdge fade accessible={false} accessibilityElementsHidden style={{ position: 'absolute', width: 0, height: 0, pointerEvents: 'none' }} /></If>
-    <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} headerLeading={props.detail ? <ChatHeaderSidebarToggle open={!leftSidebarHidden() && sideNav.routes().length === 0} onPress={toggleWideSidebar} /> : undefined} project={route.project} directory={route.directory} initialPrompt={route.initialPrompt} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => established.set({ kind: 'chat', target, handoff, firstSend })} />}>
+    <View class="flex-1"><If when={established()} else={<NativeNewSessionPage page={PageContent} headerLeading={props.detail ? <ChatHeaderSidebarToggle open={!leftSidebarHidden() && sideNav.routes().length === 0} onPress={toggleWideSidebar} /> : undefined} project={route.project} directory={route.directory} initialPrompt={route.initialPrompt} remote={route.remote} deviceChatPreferences={deviceChatPreferences} active={props.active} onSelection={route.remote ? undefined : (directory, selection, agent) => botCreationContext.update(directory, selection, agent)} onOpenProviders={route.remote ? undefined : directory => nav.push({ kind: 'settings', route: { page: 'providers', directory } })} onOpenChat={(target, handoff, firstSend) => batch(() => { established.set({ kind: 'chat', target, handoff, firstSend }); if (props.detail && !detailNav.routes().includes(route)) detailNav.setRoutes([route]); })} />}>
       {session => { const chat = untracked(session); return <Chat page={PageContent} pageRoute={route} route={chat} target={chat.target} handoff={chat.handoff} footerExperiment={footerExperiment} />; }}
     </If></View>
   </Shell>;

@@ -141,13 +141,24 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
   const connections = new Map<string, Connection>();
   const pending = new Map<string, Promise<Connection>>();
   const summaryFlights = new Map<string, Promise<Record<string, unknown>>>();
+  const summaryCache = new Map<string, { at: number; aggregated: Record<string, unknown> }>();
+  const SUMMARY_CACHE_TTL_MS = 1_500;
+  const lastDisplayByHost = new Map<string, string>();
   const listeners = new Set<() => void>();
   const subscriptions = new Map<string, { owner: string; hostId: string; directory: string; sessionId?: string; channelKey: string }>();
   const contentChannels = new Map<string, ContentChannel>();
   const activeWsBridges = new Set<() => void>();
   const dialImpl = deps.dialImpl ?? dialUpstreamSocket;
 
+  const dropSummaryCacheForHost = (hostId: string) => {
+    const prefix = `${hostId}\0`;
+    for (const key of summaryCache.keys()) {
+      if (key.startsWith(prefix)) summaryCache.delete(key);
+    }
+  };
+
   const dropChannelsForHost = (hostId: string) => {
+    dropSummaryCacheForHost(hostId);
     for (const [key, ch] of contentChannels) {
       if (ch.hostId !== hostId) continue;
       contentChannels.delete(key);
@@ -162,6 +173,7 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     directory: string,
     payload: Record<string, unknown>,
   ) => {
+    dropSummaryCacheForHost(hostId);
     deps.publishEvent?.({
       type: 'yuri:host-event',
       targetHostId: hostId,
@@ -297,10 +309,17 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     const host = hosts.find((entry) => entry.id === hostId);
     if (!adapter || !host) {
       connections.delete(hostId);
+      dropSummaryCacheForHost(hostId);
       throw unavailable('host_unavailable', 404);
     }
-    db.prepare(`INSERT INTO remote_host_display VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, source=excluded.source`)
-      .run(hostId, String(host.name ?? host.label ?? hostId), String(host.source ?? 'direct'));
+    const displayName = String(host.name ?? host.label ?? hostId);
+    const displaySource = String(host.source ?? 'direct');
+    const displaySig = `${displayName}\0${displaySource}`;
+    if (lastDisplayByHost.get(hostId) !== displaySig) {
+      lastDisplayByHost.set(hostId, displaySig);
+      db.prepare(`INSERT INTO remote_host_display VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, source=excluded.source`)
+        .run(hostId, displayName, displaySource);
+    }
     return host;
   };
 
@@ -385,12 +404,20 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
     let response: Response;
     try {
       response = await send(connection.transport, requestPath, init, timeoutMs);
-    } catch {
+    } catch (error) {
+      // Client cancellation (e.g. switching chats quickly) must never evict a healthy shared host connection.
+      if (init.signal?.aborted) {
+        throw error;
+      }
       connections.delete(hostId);
+      dropSummaryCacheForHost(hostId);
       notify();
       throw unavailable();
     }
-    if (response.status === 401) connections.delete(hostId);
+    if (response.status === 401) {
+      connections.delete(hostId);
+      dropSummaryCacheForHost(hostId);
+    }
     if (connections.has(hostId) && connections.get(hostId) !== connection) throw unavailable('stale_host', 409);
     return response;
   };
@@ -846,41 +873,63 @@ export function createRemoteHostsService(deps: RemoteHostsDeps) {
         throw unavailable('remote_instance_mismatch', 409);
       }
       const flightKey = `${hostId}\0${live.scopeGeneration}`;
-      let flight = summaryFlights.get(flightKey);
-      if (!flight) {
-        const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
-          try {
-            const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS);
-            if (!res.ok) return null;
-            const parsed = await res.json().catch(() => null);
-            return isRecord(parsed) ? parsed : null;
-          } catch {
-            return null;
-          }
-        };
-        flight = (async () => {
-          const [index, unread, order, folders] = await Promise.all([
-            readRemoteJson('/api/yuri/session-index'),
-            readRemoteJson('/api/yuri/session-unread'),
-            readRemoteJson('/api/session-folders/order'),
-            readRemoteJson('/api/session-folders'),
-          ]);
-          const aggregated: Record<string, unknown> = {};
-          if (index && index.available === true && Array.isArray(index.directories)) {
-            aggregated.directories = index.directories;
-            aggregated.revision = typeof index.revision === 'number' && Number.isFinite(index.revision) ? index.revision : 0;
-            if (Array.isArray(index.pinnedSessionIds)) aggregated.pinnedSessionIds = index.pinnedSessionIds;
-          }
-          if (unread && isRecord(unread.sessions)) aggregated.unread = unread;
-          if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) aggregated.order = order;
-          if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) aggregated.folders = folders;
-          return aggregated;
-        })().finally(() => {
-          if (summaryFlights.get(flightKey) === flight) summaryFlights.delete(flightKey);
-        });
-        summaryFlights.set(flightKey, flight);
+      const cachedSummary = summaryCache.get(flightKey);
+      let aggregated: Record<string, unknown>;
+      if (cachedSummary && Date.now() - cachedSummary.at < SUMMARY_CACHE_TTL_MS) {
+        aggregated = cachedSummary.aggregated;
+      } else {
+        let flight = summaryFlights.get(flightKey);
+        if (!flight) {
+          const readRemoteJson = async (requestPath: string): Promise<Record<string, unknown> | null> => {
+            try {
+              const res = await dispatch(hostId, live, requestPath, { method: 'GET' }, REQUEST_TIMEOUT_MS);
+              if (!res.ok) return null;
+              const parsed = await res.json().catch(() => null);
+              return isRecord(parsed) ? parsed : null;
+            } catch {
+              return null;
+            }
+          };
+          flight = (async () => {
+            const [index, unread, order, folders] = await Promise.all([
+              readRemoteJson('/api/yuri/session-index'),
+              readRemoteJson('/api/yuri/session-unread'),
+              readRemoteJson('/api/session-folders/order'),
+              readRemoteJson('/api/session-folders'),
+            ]);
+            const next: Record<string, unknown> = {};
+            if (index && index.available === true && Array.isArray(index.directories)) {
+              next.directories = index.directories.filter((entry) => {
+                if (!isRecord(entry)) return false;
+                const sessions = Array.isArray(entry.sessions) ? entry.sessions : [];
+                return sessions.length > 0 || entry.hasMore === true || (typeof entry.lastSyncedAt === 'number' && entry.lastSyncedAt > 0);
+              });
+              next.revision = typeof index.revision === 'number' && Number.isFinite(index.revision) ? index.revision : 0;
+              if (Array.isArray(index.pinnedSessionIds)) next.pinnedSessionIds = index.pinnedSessionIds;
+            }
+            if (unread && isRecord(unread.sessions)) {
+              // Drop zero-unread, non-error entries to keep /summaries lean across Relay links.
+              const compactSessions: Record<string, unknown> = {};
+              for (const [sid, info] of Object.entries(unread.sessions)) {
+                if (!isRecord(info)) continue;
+                const count = typeof info.unreadCount === 'number' && Number.isFinite(info.unreadCount) ? info.unreadCount : 0;
+                if (count > 0 || info.hasError === true) compactSessions[sid] = info;
+              }
+              next.unread = { ...unread, sessions: compactSessions };
+            }
+            if (order && isRecord(order.sessionOrderByScope) && isRecord(order.sessionOrderActivityByScope)) next.order = order;
+            if (folders && isRecord(folders.foldersMap) && Array.isArray(folders.collapsedFolderIds)) next.folders = folders;
+            if (connections.get(hostId) === live) {
+              summaryCache.set(flightKey, { at: Date.now(), aggregated: next });
+            }
+            return next;
+          })().finally(() => {
+            if (summaryFlights.get(flightKey) === flight) summaryFlights.delete(flightKey);
+          });
+          summaryFlights.set(flightKey, flight);
+        }
+        aggregated = await flight;
       }
-      const aggregated = await flight;
       return json({
         hubId,
         hostId,

@@ -163,6 +163,9 @@ Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只�
   flow redeems after confirmation. An already connected app opens the connection
   form for explicit submission.
 - The QR scanner serializes camera start/stop and never starts after cancellation.
+  The camera preview follows the window scene’s interface orientation. On iPad,
+  it shows the full camera image and centers a visual guide within its visible
+  safe area. QR detection continues across the full camera image.
 
 ## Attachments
 

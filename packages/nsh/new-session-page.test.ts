@@ -49,7 +49,7 @@ beforeEach(async () => {
 afterEach(async () => { harness.stops.forEach(stop => stop()); harness.cleanups.forEach(stop => stop()); await receipt?.release(); await flush(); vi.useRealTimers(); });
 
 /** Actual production page callbacks, not an NSH renderer/layout simulation. */
-async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget, unpicked?: { projects: Array<typeof project>; active: string | null }) {
+async function pageFixture(uiResponse: (path: string, method?: string, body?: unknown) => unknown = () => [], attachment?: { call: (name: string, body: Record<string, unknown>) => Promise<unknown> }, waitForRestore = true, remote?: RemoteProjectDraftTarget, unpicked?: { projects: Array<typeof project>; active: string | null }, options?: { embedded?: boolean; reduceMotion?: boolean }) {
   const api = await import('./new-session'), model = await import('./model'), state = await import('./state');
   if (unpicked) { state.app.projects.set(unpicked.projects); state.app.activeProjectId.set(unpicked.active); }
   const mobileControls = await import('../ui/src/components/chat/mobileControlsUtils'), touchGestures = await import('../ui/src/lib/touch-gestures/tap');
@@ -73,33 +73,49 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   });
   const keyboard = { trigger: () => null, commandTrigger: () => null, dismiss: () => {}, ref: () => {}, focus: vi.fn(), composing: () => false, selectedRange: () => undefined, selection: () => undefined, restoreSelection: vi.fn(), onFocus: () => {}, onBlur: () => {}, submitBehavior: () => 'newline', onSubmit: () => {}, onSelectionChange: () => {}, onCompositionChange: () => {}, beforeChange: vi.fn((value?: string) => value), refresh: () => {} };
   const commandPorts: Array<Parameters<typeof createNativeReferenceKeyboard>[0]> = [];
+  const motionPlays: Array<{ keyframes: unknown; options: unknown }> = [];
+  const createMotionMock = (config?: { initial?: Record<string, number> }) => {
+    const values = new Map<string, number>(Object.entries(config?.initial ?? {}));
+    const channel = (key: string) => ({ set: (v: number) => { values.set(key, v); }, get: () => values.get(key) ?? 0 });
+    return {
+      opacity: channel('opacity'),
+      translateY: channel('translateY'),
+      style: {},
+      stop: vi.fn(),
+      play: vi.fn(async (keyframes: unknown, opts: unknown) => { motionPlays.push({ keyframes, options: opts }); }),
+    };
+  };
+  const embedded = options?.embedded === true;
+  const flightBegin = vi.fn();
   const imports: Record<string, unknown> = {
     './mobile-press-motion': { mobilePressClass: () => '' },
     './desktop-theme': {},
-    nsh: { colorScheme: () => 'light', keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, reduceMotion: () => false, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
+    nsh: { colorScheme: () => 'light', keymap: { bind: () => () => {} }, signal: source, computed: (work: () => unknown) => work, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), token: (name: string) => name, cleanup: (work: () => void) => callbacks.push(work), effect: (work: () => void) => { effects.push(work); work(); }, lifecycle, reduceMotion: () => options?.reduceMotion === true, createMotion: createMotionMock, platform: { os: 'ios', version: '26' }, nativeComponent: (name: string, spec: unknown) => {
       if (name !== 'yuri.sheet.presentation') throw new Error(`Unexpected native leaf ${name}`);
-      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
+      expect(spec).toEqual({ props: ['generation', 'detents', 'initialDetent', 'viewportDetents', 'dismissible', 'preferredWidth', 'diagnostic'], events: ['ready', 'opened', 'dismissing', 'dismissed', 'cancel'] });
       return name;
-    }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: 390, height: 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
+    }, keyboardFrame: () => ({ height: keyboardHeight(), duration: 0 }), safeArea: () => ({ top: 0, bottom: 0 }), windowSize: () => ({ width: embedded ? 1024 : 390, height: embedded ? 768 : 844 }), Keyboard: { dismiss: keyboardDismiss }, Speech: { available: async () => false }, Scroll: 'Scroll', Text: 'Text', View: 'View', Overlay: 'Overlay' },
     'nsh/base': { Button: 'Button', Input: 'Input', NavPage: 'NavPage', Sheet: 'Sheet', Dialog: 'Dialog' },
     './navigation-page': { NavPage: 'NavPage' },
+    './chat-chrome': await import('./chat-chrome'),
     './chat-header-layout': await import('./chat-header-layout'),
     './detail-chat-column': await import('./detail-chat-column'),
     './detail-pane-page': { DetailPaneHeader: 'DetailPaneHeader' },
-    './wide-layout': { inDetailPane: () => false, paneSize: () => ({ width: 390, height: 844 }) },
+    './wide-layout': { inDetailPane: () => embedded, wideLayout: () => embedded, paneSize: () => ({ width: embedded ? 740 : 390, height: embedded ? 768 : 844 }), PaneSizeProvider: (p: { children?: unknown }) => p.children, wideSheetFrame: () => ({ width: 520, sideMargin: 0 }) },
     './navigation-inset': { androidNavigationHeaderTopInset: () => 0, AndroidNavigationHeaderInsetProvider: (p: { children?: unknown }) => p.children, AndroidNavigationSheetProvider: (p: { children?: unknown }) => p.children },
     './appearance': { nativeChatTextStyle: () => ({}), nativeDensity: () => density.nativeLayoutDensity() }, './native-density': density, './chat-identity': { NativeAgentAvatar: 'Avatar', NativeModelLogo: 'Logo', nativeAgentAccent: () => 'foreground' }, './chat-models-helpers': pickerHelpers,
     '../ui/src/components/chat/mobileControlsUtils': mobileControls, '../ui/src/lib/touch-gestures/tap': touchGestures, './new-session-ui-helpers': starters,
     './new-session-selection': { createNewSessionCatalog: (directory: string, current: () => boolean) => selection.createNewSessionCatalog(directory, current, uiRequest) },
+    './new-session-transition': await import('./new-session-transition'),
     './composer-controls': { NativeCommandSuggestions: 'CommandSuggestions' }, './composer-reference-keyboard-native': { createNativeReferenceKeyboard: (options: Parameters<typeof createNativeReferenceKeyboard>[0]) => { commandPorts.push(options); return keyboard; } }, './composer-references': { localSessionReferenceCandidates: () => [] }, './composer-references-controls': { NativeReferencePicker: 'ReferencePicker' },
-    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
+    './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './android-composer-glass': { AndroidComposerGlass: 'AndroidComposerGlass' }, './agent-avatar': { NativeAgentAvatar: 'Avatar' }, './message-text': { nativeQuoteBorderColor: () => 'border' }, './composer-inline-chips': await import('./composer-inline-chips'), './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './desktop-theme': { desktopPalette: () => ({ dark: false }), mobileComposerFrostBorderStyle: () => ({}) },
     './desktop-chrome-slot': { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false },
     './welcome-hero-artwork': { WelcomeHeroArtwork: 'WelcomeHeroArtwork' },
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
     './composer-send': { NativeComposerSend: (props: Node['props']) => h('Button', { ...props, testID: 'send' }) }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
-    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: vi.fn(), cancel: vi.fn(), whenSettled: () => undefined, awaitsReveal: () => false, hidden: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
+    './assistants-send-flight': { createNativeSendFlight: () => ({ begin: flightBegin, cancel: vi.fn(), transcriptRef: vi.fn(), whenSettled: () => undefined, awaitsReveal: () => false, hidden: () => false, moving: () => false, pending: () => null, naturalRevealed: () => false, composerSnapshot: () => '' }), NativeSendFlightRow: 'SendFlightRow', NativeSubmittedComposerText: 'SubmittedComposerText' },
     './chat-mode': { createChatModeAdapter: () => ({ headerPaddingTop: () => 0 }) },
     './transcript-body': { NativeTranscriptBody: 'TranscriptBody' },
     './transcript-body-model': await import('./transcript-body-model'),
@@ -110,7 +126,8 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './new-session-admission': await import('./new-session-admission'),
     './new-session-copy': { newSessionText: (key: string) => key }, './chat-models': { ChatModels: 'Models' }, './project-directory-sheet': { ProjectDirectorySheet: 'ProjectDirectorySheet' }, './runtime': { native: attachment?.call ?? (async () => null), request: uiRequest, query: (directory: string) => `directory=${encodeURIComponent(directory)}` }, './state': { ...state, captureHostRequest: () => uiRequest },
     './new-session-native-owners': { NativeNewSessionPresentation: 'NativePresentation', NativeNewSessionInputAX: 'NativeInputAX' },
-    './new-session-voice': { createNewSessionVoice: ({ draft }: { draft: () => string }) => ({ cancel: () => {}, text: draft, readonly: () => false, touch: null, overlay: null }) },
+    './chat-hold-to-talk-view': { NativeInlineVoiceComposer: (p: { children?: unknown }) => p.children },
+    './new-session-voice': { createNewSessionVoice: ({ draft }: { draft: () => string }) => ({ cancel: () => {}, text: draft, readonly: () => false, touch: null, overlay: null, inlineVoice: null }) },
     './native-input-metadata': { NativeInputMetadata: 'NativeInputMetadata' }, './native-composer-spellcheck': { NativeComposerSpellcheck: 'NativeComposerSpellcheck' },
     './native-composer-inline-chips': { NativeComposerInlineChips: 'NativeComposerInlineChips' },
     './attachment-card': { NativeAttachmentCard: 'AttachmentCard' },
@@ -230,7 +247,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
   const tree = nodes(root);
   await flush();
   const find = (id: string) => { const result = nodes(root).find(node => node.props.testID === id); if (!result) throw new Error(`Missing page node: ${id}`); return result; };
-  return { owners, active, keyboard, keyboardHeight, keyboardDismiss, firstSend, lifecycle, onBack, nativeCommand, commandPorts, uiRequest, root, tree, find, render: () => nodes(root), runEffects: () => effects.forEach(work => work()), unmount: () => { callbacks.splice(0).forEach(work => work()); } };
+  return { owners, state, motionPlays, flightBegin, active, keyboard, keyboardHeight, keyboardDismiss, firstSend, lifecycle, onBack, nativeCommand, commandPorts, uiRequest, root, tree, find, render: () => nodes(root), runEffects: () => effects.forEach(work => work()), unmount: () => { callbacks.splice(0).forEach(work => work()); } };
 }
 
 describe('new-session production page callback boundary', () => {
@@ -940,5 +957,134 @@ describe('production starter touch callbacks → unique NavPage swipe policy (pu
     await vi.advanceTimersByTimeAsync(200); expect((source.props.onMoveShouldSetResponderCapture as () => boolean)()).toBe(true);
     call(source, 'onTouchCancel'); expect(page.root.props.popOnSwipe).toBe(true);
     expect(writes).not.toHaveBeenCalled(); page.unmount();
+  });
+});
+
+describe('iPad wide-pane welcome & PC-aligned first-send transition', () => {
+  const call = (node: Node, name: string, value?: unknown) => (node.props[name] as (value?: unknown) => void)(value);
+
+  it('renders centered PC-style welcome layout in detail pane with empty header title', async () => {
+    const page = await pageFixture(() => [], undefined, true, undefined, { projects: [project], active: 'p' }, { embedded: true });
+    try {
+      expect(page.find('new-session-wide-welcome')).toBeDefined();
+      expect(page.find('new-session-wide-composer')).toBeDefined();
+      expect(page.render().some(n => n.props.testID === 'new-session-scroll')).toBe(false);
+      const header = page.render().find(n => n.type === 'DetailPaneHeader');
+      expect(header?.props.title).toBe('');
+      expect(page.find('new-session-project')).toBeDefined();
+    } finally { page.unmount(); }
+  });
+
+  it('auto-selects active project, branch, model, and agent when projects hydrate after mounting an unpicked wide draft, preserving typed text', async () => {
+    const other = { id: 'q', name: 'Other', path: '/other' };
+    const base = harness.call.getMockImplementation()!;
+    harness.call.mockImplementation(async (name, input) => {
+      if (name === 'runtime.request' && input.path.startsWith('/api/git/branches?')) {
+        return { status: 200, body: { all: ['main', 'feat/ipad'], current: 'feat/ipad' } };
+      }
+      return base(name, input);
+    });
+    const page = await pageFixture(path => {
+      if (path.startsWith('/api/agent?')) return [{ name: 'build', mode: 'primary' }, { name: 'plan', mode: 'primary' }];
+      if (path.startsWith('/api/config/catalog/providers?')) {
+        return { schemaVersion: 1, providers: [{ id: 'anthropic', name: 'Anthropic', models: [{ id: 'claude-sonnet', name: 'Claude Sonnet' }] }] };
+      }
+      if (path === '/api/config/settings') return { defaultAgent: 'plan', defaultModel: 'anthropic/claude-sonnet' };
+      if (path.startsWith('/api/config/opencode')) return { default_agent: 'build', model: 'anthropic/claude-sonnet' };
+      return [];
+    }, undefined, true, undefined, { projects: [], active: null }, { embedded: true });
+    try {
+      expect(page.owners).toHaveLength(1);
+      expect(page.owners[0]!.owner.directory).toBe('');
+      call(page.find('new-session-composer'), 'onChange', { value: 'Draft typed before catalog ready' });
+      expect(page.owners[0]!.owner.durable.draft()).toBe('Draft typed before catalog ready');
+
+      page.state.app.activeProjectId.set('q');
+      page.state.app.projects.set([project, other]);
+      page.runEffects();
+      await flush();
+      await page.owners.at(-1)!.owner.ready;
+      page.render();
+      page.runEffects();
+      await flush();
+      page.render();
+      page.runEffects();
+      await flush();
+
+      const activeOwner = page.owners.at(-1)!.owner;
+      expect(activeOwner.project).toMatchObject({ id: 'q', path: '/other' });
+      expect(activeOwner.directory).toBe('/other');
+      expect(activeOwner.durable.draft()).toBe('Draft typed before catalog ready');
+      expect(harness.call.mock.calls.some(([name, input]) => name === 'runtime.request' && input.path === '/api/git/branches?directory=%2Fother')).toBe(true);
+      expect(page.find('new-session-branch')).toBeDefined();
+      expect(activeOwner.selection().agent).toBe('plan');
+      expect(activeOwner.selection().model).toMatchObject({ providerID: 'anthropic', id: 'claude-sonnet' });
+
+      // Subsequent catalog refreshes must not reset an already-bound draft.
+      const countBeforeRefresh = page.owners.length;
+      page.state.app.activeProjectId.set('p');
+      page.state.app.projects.set([project, other]);
+      page.runEffects();
+      await flush();
+      expect(page.owners.length).toBe(countBeforeRefresh);
+    } finally { page.unmount(); }
+  });
+
+  it('plays PC-aligned composer glide, chrome exit, and bubble flight in wide mode and preserves hardware-keyboard focus on handoff', async () => {
+    const transition = await import('./new-session-transition');
+    const page = await pageFixture(() => [], undefined, true, undefined, { projects: [project], active: 'p' }, { embedded: true });
+    try {
+      const rootNode = page.render().find(n => n.type === 'View' && typeof n.props.ref === 'function' && (n.props.style as Record<string, unknown>)?.position === 'relative')!;
+      const composerNode = page.find('new-session-wide-composer');
+      const inputNode = page.find('new-session-composer');
+      call(rootNode, 'ref', { measure: async () => ({ pagePosition: { x: 280, y: 0 }, bounds: { size: { width: 740, height: 768 } } }) });
+      call(composerNode, 'ref', { measure: async () => ({ pagePosition: { x: 300, y: 310 }, bounds: { size: { width: 700, height: 112 } } }) });
+      call(inputNode, 'ref', { measure: async () => ({ pagePosition: { x: 312, y: 320 }, bounds: { size: { width: 676, height: 44 } } }), focus: vi.fn(), blur: vi.fn() });
+      call(inputNode, 'onFocus');
+      call(inputNode, 'onChange', { value: 'Hello iPad wide mode' });
+
+      call(page.find('send'), 'onPress');
+      await flush();
+      await vi.advanceTimersByTimeAsync(transition.DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS + 20);
+      await flush();
+
+      expect(page.flightBegin).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Promise),
+        expect.objectContaining({
+          followToEnd: false,
+          duration: transition.DESKTOP_NEW_SESSION_MESSAGE_FLIGHT_DURATION_MS,
+        }),
+      );
+      const expectedPlan = transition.planNewSessionComposerGlide({
+        root: { x: 280, y: 0, width: 740, height: 768 },
+        before: { x: 300, y: 310, width: 700, height: 112 },
+        bottomInset: 16,
+      });
+      expect(page.motionPlays).toContainEqual({
+        keyframes: { keyframes: [{ translateY: expectedPlan!.startY }, { translateY: expectedPlan!.endY }] },
+        options: { duration: transition.DESKTOP_NEW_SESSION_GLIDE_DURATION_MS, easing: transition.DESKTOP_NEW_SESSION_TRANSITION_EASING },
+      });
+      expect(page.motionPlays).toContainEqual({
+        keyframes: { keyframes: [{ opacity: 1, translateY: 0 }, { opacity: 0, translateY: -14 }] },
+        options: { duration: transition.DESKTOP_NEW_SESSION_CHROME_EXIT_DURATION_MS, easing: transition.DESKTOP_NEW_SESSION_TRANSITION_EASING },
+      });
+      expect(page.motionPlays).toContainEqual({
+        keyframes: { keyframes: [{ opacity: 0, translateY: 6 }, { opacity: 1, translateY: 0 }] },
+        options: { duration: transition.DESKTOP_NEW_SESSION_STATUS_ENTER_DURATION_MS, easing: transition.DESKTOP_NEW_SESSION_TRANSITION_EASING },
+      });
+      expect(page.firstSend).toHaveBeenCalledWith(expect.objectContaining({ focus: true }));
+    } finally { page.unmount(); }
+  });
+
+  it('skips launch motion playback under reduceMotion while completing wide handoff', async () => {
+    const page = await pageFixture(() => [], undefined, true, undefined, { projects: [project], active: 'p' }, { embedded: true, reduceMotion: true });
+    try {
+      call(page.find('new-session-composer'), 'onChange', { value: 'Reduced motion send' });
+      call(page.find('send'), 'onPress');
+      await flush();
+      expect(page.motionPlays).toEqual([]);
+      expect(page.firstSend).toHaveBeenCalledTimes(1);
+    } finally { page.unmount(); }
   });
 });

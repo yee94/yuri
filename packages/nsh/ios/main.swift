@@ -53,6 +53,15 @@ import CryptoKit
     func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
         for context in contexts { controller?.receive(context.url) }
     }
+    @available(iOS 26.0, *)
+    func windowScene(_ windowScene: UIWindowScene, didUpdateEffectiveGeometry previousEffectiveGeometry: UIWindowScene.Geometry) {
+        (controller?.presentedViewController as? QRScanner)?.updatePreviewLayout()
+    }
+    func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) {
+        if #unavailable(iOS 26.0) {
+            (controller?.presentedViewController as? QRScanner)?.updatePreviewLayout()
+        }
+    }
     func sceneDidBecomeActive(_ scene: UIScene) {
         if NativeIOSPush.signedForPush { UIApplication.shared.applicationIconBadgeNumber = 0 }
     }
