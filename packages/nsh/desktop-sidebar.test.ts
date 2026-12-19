@@ -605,6 +605,26 @@ describe('desktop sidebar session unread dot alignment with Electron', () => {
     expect(projectLabelIdx).toBeGreaterThan(taskDotIdx);
   });
 
+  it('keeps running rows on the window Host when a native callback falls back to another window', () => {
+    const start = sidebarSource.indexOf('let prevRunningSet =');
+    const end = sidebarSource.indexOf('let prevPinnedSet =', start);
+    const compiled = ts.transpileModule(sidebarSource.slice(start, end), {
+      compilerOptions: { target: ts.ScriptTarget.ES2023 },
+    }).outputText;
+    const idle = { executing: new Set<string>(), running: new Set<string>() };
+    let relay = idle;
+    const running = vm.runInNewContext(`${compiled}\nrunningSessionIds;`, {
+      computed: (read: () => unknown) => read,
+      sessionWork: () => idle,
+      props: { sessionWork: () => relay },
+    }) as () => ReadonlySet<string>;
+    expect(running().size).toBe(0);
+    relay = { executing: new Set(['child']), running: new Set(['child', 'parent']) };
+    expect([...running()]).toEqual(['child', 'parent']);
+    relay = idle;
+    expect(running().size).toBe(0);
+  });
+
   it('pins attentionStore, attentionScopeKey, and context-menu read/unread toggles to the owning window', () => {
     expect(sidebarSource).toContain('const attentionStore = () => runInWindow(() => resolveActiveProjectsAttention());');
     expect(sidebarSource).toMatch(/const attentionScopeKey = computed\(\(\) =>\s*runInWindow\(\(\) => \{/);

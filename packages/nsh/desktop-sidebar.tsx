@@ -44,7 +44,7 @@ import { configuredProjectIcon } from './projects-presentation';
 import { resolveProjectAccentColor } from './settings-projects-core';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
-import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexDirectories, sessionIndexPins, sessionIndexSupportsTaskSettle, sessionWork } from './state';
+import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexDirectories, sessionIndexPins, sessionIndexSupportsTaskSettle, type SessionWorkSnapshot } from './state';
 import {
   useDesktopWindowState,
   useDesktopWindowActions,
@@ -1500,6 +1500,7 @@ function DesktopSidebarFooter() {
 }
 
 export function DesktopSidebar(props: {
+  sessionWork: () => SessionWorkSnapshot;
   onOpenFiles?: (directory: string) => void;
   onOpenChanges?: (directory: string) => void;
   onOpenMiniChat?: (session: Session) => void;
@@ -1847,7 +1848,7 @@ export function DesktopSidebar(props: {
 
   let prevRunningSet = new Set<string>();
   const runningSessionIds = computed(() => {
-    const work = sessionWork();
+    const work = props.sessionWork();
     const set = new Set<string>();
     for (const id of work.executing) set.add(id);
     for (const id of work.running) set.add(id);
@@ -1919,7 +1920,7 @@ export function DesktopSidebar(props: {
   // Unified O(1) leaf flags keyed by entityKey (`local:<id>` / `remote:<identity>`): live status ticks
   // notify only the 1-2 affected cells and never rebuild structural sidebar rows.
   effect(() => {
-    const work = sessionWork();
+    const work = props.sessionWork();
     const busySet = runningSessionIds();
     const remoteStatus = remoteSidebar.snapshot().status;
     const now = Date.now();

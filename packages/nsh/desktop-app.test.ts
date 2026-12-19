@@ -2727,6 +2727,25 @@ describe('Yuri NSH Desktop PC client', () => {
     `, { platform: 'macos', pinnedSessions: true });
   }, 60_000);
 
+  test('updates the running indicator from the bound desktop root stream without opening the chat', () => {
+    runDesktopSmoke(`
+      await app.waitFor('Live running task');
+      await app.press('id:desktop-sidebar-view-tasks');
+      const indicator = 'id:desktop-task-running-elapsed';
+      const stream = { key: 'global:desktop-fixture', expectedHost: { hostID: 'desktop-fixture', lease: 'desktop-lease' } };
+      const frame = type => JSON.stringify({ payload: { type: 'yuri:session-work', properties: {
+        type, properties: { sessionID: 'ses_desk_run' },
+      } } });
+      await app.waitFor(indicator);
+      await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
+      await app.waitFor(indicator, { state: 'gone' });
+      await app.host.send('runtime.events', { ...stream, items: [frame('session.execution.started')] });
+      await app.waitFor(indicator);
+      await app.host.send('runtime.event', { ...stream, data: frame('session.execution.succeeded') });
+      await app.waitFor(indicator, { state: 'gone' });
+    `, { platform: 'macos' });
+  }, 60_000);
+
   test('allows manual message sync from the sidebar while a session is running', () => {
     runDesktopSmoke(`
       const row = 'id:desktop-session-row-ses_desk_run';
