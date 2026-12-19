@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.8",
+  "notes": "## [0.4.6-beta.10] - 2026-12-19\n\n- 💬 修复桌面端缩放界面后，发送消息时气泡从输入框旁边飞出的问题。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.8"
@@ -10,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.8",
-    "build": 1265,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1265.nshpkg",
-    "sha256": "e9275a427d920f908176df33d7cf2b75c343bde22652ccaef841c967d89773d6",
-    "size": 21935769,
+    "version": "0.4.6-beta.10",
+    "build": 1267,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1267.nshpkg",
+    "sha256": "c0a4f7ccc09eb9217ce547c0e6acd2c67244a926ad89502192e72b283b75a2ac",
+    "size": 21941298,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",

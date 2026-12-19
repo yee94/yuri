@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.8",
+  "notes": "## [0.4.6-beta.10] - 2026-12-19\n\n- 💬 修复桌面端缩放界面后，发送消息时气泡从输入框旁边飞出的问题。\n",
   "platforms": {
     "macos-aarch64": {
       "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.8/Yuri-0.4.6-beta.8-mac-arm64.tar.gz",
@@ -14,11 +15,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.8",
-    "build": 1265,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1265.nshpkg",
-    "sha256": "0a5ac8e9574955a1381d124a6d60b957cd2a46a17270f31bb0415a0ed19c1ca3",
-    "size": 23235264,
+    "version": "0.4.6-beta.10",
+    "build": 1267,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1267.nshpkg",
+    "sha256": "ecd6b5f701eacb7ae46be2b2c6c1603cd6246a2a3db634bdd849f7399a35c1ef",
+    "size": 23240949,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
