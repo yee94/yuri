@@ -1,7 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.8",
-  "notes": "## [0.4.6-beta.10] - 2026-12-19\n\n- 💬 修复桌面端缩放界面后，发送消息时气泡从输入框旁边飞出的问题。\n",
+  "notes": "## [0.4.6-beta.11] - 2026-12-20\n\n- 🔄 修复远程 Host 更新把历史失败任务显示成当前目标的问题，并让运行中的 OTA 不再遮住仍需安装的原生壳更新。\n- 🖼️ 修复延迟补全的消息附件在后续历史加载时被精简记录覆盖的问题。\n- 🎨 更新失败改为居中插画和单条错误说明，避免重复显示错误提示。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.8"
@@ -11,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.10",
-    "build": 1267,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1267.nshpkg",
-    "sha256": "c0a4f7ccc09eb9217ce547c0e6acd2c67244a926ad89502192e72b283b75a2ac",
-    "size": 21941298,
+    "version": "0.4.6-beta.11",
+    "build": 1268,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1268.nshpkg",
+    "sha256": "c3ee006b12071b661bc63a0fe7eff2edd4a1bf3caf19f322cbfbb4ec01ce6d74",
+    "size": 21949809,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
