@@ -1,25 +1,24 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.6-beta.8",
-  "notes": "## [0.4.6-beta.12] - 2026-12-20\n\n- 📱 iPad 侧栏的会话行、「更少」「更多」和运行状态与 PC 对齐：去掉行前小圆点，未读圆点放在标题前，运行中在右侧显示加载圈；本地会话改为行内重命名，iOS 菜单补齐「重命名」等图标。\n- 🎙️ iPad 和展开的折叠屏改用桌面式听写：点按麦克风后转写实时写入输入框，再次点按或按 Enter 结束，不自动发送，Esc 取消。\n- 💬 修复上一轮回复收尾时队列消息送达，聊天区域突然跳到底部、打断滚动动画的问题。\n",
+  "version": "0.4.6-beta.13",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.8/Yuri-0.4.6-beta.8-mac-arm64.tar.gz",
-      "sha256": "4033ef43131e6ececda5bd719b57189733cc9f27a9b9984d60e47514353f4fb6",
-      "size": 73732727
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.13/Yuri-0.4.6-beta.13-mac-arm64.tar.gz",
+      "sha256": "5857c24269ad57e9aa19ddfb0be3cb0b0e292930f3e1741b312f9b7dd74e96b0",
+      "size": 73733343
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.8/Yuri-0.4.6-beta.8-win-x64.zip",
-      "sha256": "93e75453a99fa853309cee813a0c002af011c8e74865ba9d2e404c30d32b13b4",
-      "size": 97603044
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.6-beta.13/Yuri-0.4.6-beta.13-win-x64.zip",
+      "sha256": "de59fc07adcfc3fe357de7506ce71e21f0e3a5b8db2eb209c45f97cc769af9e5",
+      "size": 97604724
     }
   },
   "package": {
-    "version": "0.4.6-beta.12",
-    "build": 1269,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1269.nshpkg",
-    "sha256": "f3286152da8a1841544ae78de35ec69d10192b0f33ffb8d53790295bd84b11a9",
-    "size": 23243813,
+    "version": "0.4.6-beta.13",
+    "build": 1270,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/76/bundles/yuri-nsh-desktop-beta-1270.nshpkg",
+    "sha256": "5907b001bed37f73535f70897e0b720a1c332ce2574feed304af40ba8712f11a",
+    "size": 23243865,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",

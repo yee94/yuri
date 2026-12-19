@@ -1,21 +1,20 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.6-beta.8",
-  "notes": "## [0.4.6-beta.12] - 2026-12-20\n\n- 📱 iPad 侧栏的会话行、「更少」「更多」和运行状态与 PC 对齐：去掉行前小圆点，未读圆点放在标题前，运行中在右侧显示加载圈；本地会话改为行内重命名，iOS 菜单补齐「重命名」等图标。\n- 🎙️ iPad 和展开的折叠屏改用桌面式听写：点按麦克风后转写实时写入输入框，再次点按或按 Enter 结束，不自动发送，Esc 取消。\n- 💬 修复上一轮回复收尾时队列消息送达，聊天区域突然跳到底部、打断滚动动画的问题。\n",
+  "version": "0.4.6-beta.13",
   "platforms": {
     "android": {
-      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.8"
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.13"
     },
     "ios": {
       "url": "https://testflight.apple.com/join/rT1dvHjm"
     }
   },
   "package": {
-    "version": "0.4.6-beta.12",
-    "build": 1269,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1269.nshpkg",
-    "sha256": "be55bc66944470062bd02555b3780210602b09f130d5753675afbec3542c63bf",
-    "size": 21970515,
+    "version": "0.4.6-beta.13",
+    "build": 1270,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1270.nshpkg",
+    "sha256": "2e3dd08dc55480ae0834520a0825d3bcf31830659bd575a088ee553cc4221468",
+    "size": 21970567,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
