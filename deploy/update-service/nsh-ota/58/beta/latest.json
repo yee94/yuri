@@ -1,7 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.8",
-  "notes": "## [0.4.6-beta.11] - 2026-12-20\n\n- 🔄 修复远程 Host 更新把历史失败任务显示成当前目标的问题，并让运行中的 OTA 不再遮住仍需安装的原生壳更新。\n- 🖼️ 修复延迟补全的消息附件在后续历史加载时被精简记录覆盖的问题。\n- 🎨 更新失败改为居中插画和单条错误说明，避免重复显示错误提示。\n",
+  "notes": "## [0.4.6-beta.12] - 2026-12-20\n\n- 📱 iPad 侧栏的会话行、「更少」「更多」和运行状态与 PC 对齐：去掉行前小圆点，未读圆点放在标题前，运行中在右侧显示加载圈；本地会话改为行内重命名，iOS 菜单补齐「重命名」等图标。\n- 🎙️ iPad 和展开的折叠屏改用桌面式听写：点按麦克风后转写实时写入输入框，再次点按或按 Enter 结束，不自动发送，Esc 取消。\n- 💬 修复上一轮回复收尾时队列消息送达，聊天区域突然跳到底部、打断滚动动画的问题。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.8"
@@ -11,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.11",
-    "build": 1268,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1268.nshpkg",
-    "sha256": "c3ee006b12071b661bc63a0fe7eff2edd4a1bf3caf19f322cbfbb4ec01ce6d74",
-    "size": 21949809,
+    "version": "0.4.6-beta.12",
+    "build": 1269,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1269.nshpkg",
+    "sha256": "be55bc66944470062bd02555b3780210602b09f130d5753675afbec3542c63bf",
+    "size": 21970515,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
