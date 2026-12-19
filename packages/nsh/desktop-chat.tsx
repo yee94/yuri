@@ -299,7 +299,7 @@ import {
 } from './speech';
 import { createDesktopFirstSendController } from './desktop-first-send';
 import { app, cachedTurnChanges, captureHostOperation, createChat, epoch, peekPrefetchedSessionRecord, refresh, resolveActiveHostRuntime, run, sessionWork, type SendOptions } from './state';
-import { nextStreamingHeightFloor } from './streaming-height-floor';
+import { createStreamingHeightFloor } from './streaming-height-floor';
 import { NativeShimmerText } from './text-motion';
 import {
   createNativeTranscriptHistory,
@@ -4675,12 +4675,8 @@ export function DesktopChat(props: DesktopChatProps) {
                       <If when={observedRow()}>
                         {row => {
                           const item = () => row().tail;
-                          const floorState = signal({ key: '', height: 0 });
-                          const floor = () => {
-                            const s = floorState();
-                            return s.key === row().key ? s.height : 0;
-                          };
                           const streaming = computed(() => chat.streamingMessageIDs().has(item().id));
+                          const floor = createStreamingHeightFloor(streaming, () => row().key, () => item().id);
                           const working = () => row().isLastTurn && chat.busy();
                           const presentation = computed(() =>
                             session ? nativeRowTurnPresentation(row(), working()) : undefined,
@@ -4818,7 +4814,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                   <View
                                     style={{
                                       flexShrink: 0,
-                                      minHeight: streaming() && floor() > 0 ? floor() : undefined,
+                                      minHeight: floor.minHeight(),
                                       alignItems: 'center',
                                       paddingRight: workStatusReserve(),
                                     }}
@@ -4827,12 +4823,7 @@ export function DesktopChat(props: DesktopChatProps) {
                                         ? event => {
                                             const height = event.bounds.size.height;
                                             measure(height + gap());
-                                            const rk = untracked(() => row().key);
-                                            const existing = untracked(() =>
-                                              floorState().key === rk ? floorState().height : 0,
-                                            );
-                                            const next = nextStreamingHeightFloor(existing, height, untracked(streaming));
-                                            if (next !== existing) floorState.set({ key: rk, height: next });
+                                            floor.measure(height);
                                           }
                                         : undefined
                                     }

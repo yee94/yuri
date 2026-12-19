@@ -314,7 +314,7 @@ describe('reply footprint automatic settlement on collapse', () => {
   it('enables compositor reply motion and streaming height floor on desktop without scroll-deferred footprint hold', () => {
     const desktopChat = readFileSync(new URL('./desktop-chat.tsx', import.meta.url), 'utf8');
     expect(desktopChat).not.toContain('desktopStreamingLock');
-    expect(desktopChat).toContain('nextStreamingHeightFloor');
+    expect(desktopChat).toContain('createStreamingHeightFloor');
     expect(desktopChat).toContain('createSessionReplyMotion');
     expect(desktopChat).not.toContain('replyMotion.scrolled(');
     expect(desktopChat).not.toContain('replyMotion.dragStart()');
