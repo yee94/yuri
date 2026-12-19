@@ -17,6 +17,15 @@ it('a slim poll retains settled exact bodies, complete inputs and rich metadata 
   const rows = [next!];
   for (let i = 0; i < 50; i++) expect(stableHistoryMessages(rows, [poll])).toBe(rows);
 });
+it('a slim poll keeps exact-filled native user attachments', () => {
+  const slimFile = { mime: 'image/png', name: 'image-1.png', source: { type: 'uri', uri: 'file:///host/tmp/image-1.png' }, slim: true };
+  const poll = messageFrom({ id: 'u', type: 'user', text: 'look', files: [slimFile] })!;
+  const previous = { ...poll, content: [{ id: 'u:file:0', type: 'file', mime: 'image/png', url: 'data:image/png;base64,AAAA', filename: 'image-1.png' }], files: [{ id: 'u:file:0', type: 'file', mime: 'image/png', url: 'data:image/png;base64,AAAA', filename: 'image-1.png' }] };
+  const [next] = stableHistoryMessages([previous], [poll]);
+  expect(next!.files[0]!.url).toBe('data:image/png;base64,AAAA'); expect(hasSlimActivity(next!)).toBe(false);
+  const rows = [next!];
+  for (let i = 0; i < 5; i++) expect(stableHistoryMessages(rows, [poll])).toBe(rows);
+});
 it('changed lifecycle clocks/status invalidate old exact bodies without affecting unrelated full parts', () => {
   const thought = { id: 'thought', type: 'reasoning', text: 'old thought', time: { start: 1, end: 2 } };
   const previous = assistant([toolPart(), thought]);

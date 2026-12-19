@@ -62,9 +62,15 @@ function sameRelease(actual: ReturnType<typeof releaseOf>, expected: Record<stri
     && (actual.kind === 'ota' ? actual.build === expected.build : actual.artifact === expected.artifact);
 }
 
-async function checkInstaller(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
+async function checkInstaller(channel: ReleaseChannel, locale?: string, forHost = false): Promise<ClientUpdateOffer | null> {
   const update = await checkClientInstaller(appOptions(channel, locale));
-  return update?.canInstall && !installerCoveredByRunningPackage(update) ? { kind: 'installer', update } : null;
+  if (!update?.canInstall) return null;
+  if (forHost) {
+    // A running OTA can match the installer version while the Host still runs an older shell.
+    const installed = shellInfo()?.version;
+    if (installed && compareRelease(update.version, installed) > 0) return { kind: 'installer', update };
+  }
+  return installerCoveredByRunningPackage(update) ? null : { kind: 'installer', update };
 }
 
 async function checkPackage(channel: ReleaseChannel, locale?: string): Promise<ClientUpdateOffer | null> {
@@ -129,7 +135,7 @@ export function observeDesktopHostUpdates(localBusy: () => boolean) {
       working = true;
       try {
         if (method === 'desktopUpdateInspect') {
-          const offer = await checkInstaller(channel).catch(async error => {
+          const offer = await checkInstaller(channel, undefined, true).catch(async error => {
             const fallback = await checkPackage(channel);
             if (!fallback) throw error;
             return fallback;
@@ -139,7 +145,7 @@ export function observeDesktopHostUpdates(localBusy: () => boolean) {
         }
         if (method !== 'desktopUpdateDownload' || typeof operationId !== 'string' || !request.release || typeof request.release !== 'object') throw new Error('invalid_desktop_update');
         const expected = request.release as Record<string, unknown>;
-        const offer = await (expected.kind === 'installer' ? checkInstaller(channel) : checkPackage(channel));
+        const offer = await (expected.kind === 'installer' ? checkInstaller(channel, undefined, true) : checkPackage(channel));
         if (!offer || !sameRelease(releaseOf(offer, channel), expected)) throw new Error('desktop_update_offer_changed');
         let lastProgress = -1;
         await download(offer, ({ received, total }) => {

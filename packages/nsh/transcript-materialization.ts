@@ -6,15 +6,19 @@ export type ActivityFillOptions = { automatic?: boolean; retryErrorsOnly?: boole
 export type ActivityMaterialization = { state: (ids: readonly string[]) => { loading: boolean; failed: boolean; empty: boolean }; request: (ids: readonly string[], options?: ActivityFillOptions) => Promise<void>; hasFailed?: () => boolean; retryFailed?: () => Promise<void> };
 
 const slim = (part: Row) => isSlimActivityPart({ type: String(part.type || ''), slim: part.slim });
-export const hasSlimActivity = (message: Message) => message.content?.some(slim) === true;
+// Native v2 user records carry attachments in `files` (untyped entries), not in `content`.
+const slimFile = (file: Row) => file.slim === true;
+export const hasSlimActivity = (message: Message) => message.content?.some(slim) === true || message.files?.some(slimFile) === true;
 const present = (v: unknown) => typeof v === 'string' ? v.trim().length > 0 : v != null;
-const hasActivityOutput = (message: Message): boolean => message.content?.some(p => p.type === 'reasoning' ? present(p.text) : p.type === 'file' ? present(p.url || p.uri) : p.type === 'tool' && (present(record(p.state).output) || present(record(p.state).error) || Array.isArray(record(p.state).content) && (record(p.state).content as unknown[]).length > 0)) === true;
+const hasFileOutput = (file: Row) => present(file.url || file.uri || file.data || record(file.source).uri);
+const hasActivityOutput = (message: Message): boolean => message.content?.some(p => p.type === 'reasoning' ? present(p.text) : p.type === 'file' ? hasFileOutput(p) : p.type === 'tool' && (present(record(p.state).output) || present(record(p.state).error) || Array.isArray(record(p.state).content) && (record(p.state).content as unknown[]).length > 0)) === true || message.files?.some(f => !slimFile(f) && hasFileOutput(f)) === true;
 
 /** Exact Host reads accept native v2 records and the legacy info/parts envelope. */
 export function materializedActivityMessage(payload: unknown, expected: Message, sessionID: string): Message {
   const body = record(record(payload).data ?? payload), info = record(body.info ?? body), parts = body.parts ?? body.content;
   if (info.id !== expected.id || info.sessionID && info.sessionID !== sessionID || !Array.isArray(parts)) throw new Error('Invalid exact activity message');
-  if (parts.some(v => slim(record(v)))) throw new Error('Exact activity message is still slim');
+  const files = Array.isArray(body.files) ? body.files : [];
+  if (parts.some(v => slim(record(v))) || files.some(v => slimFile(record(v)))) throw new Error('Exact activity message is still slim');
   const full = messageFrom({ ...info, parts }); if (!full) throw new Error('Invalid exact activity message');
   // Exact-fill owns bodies only. Existing ordered metadata and turn authority do not change.
   return { ...expected, text: full.text, reasoning: full.reasoning, content: full.content, tools: full.tools, files: full.files, cards: full.cards };

@@ -80,7 +80,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     }
   });
   /** Display-only public metadata: unsupported Hosts return no plan, and Host plans may omit notes. Never executable. */
-  const hostTarget = () => s.about().updateConfirm?.plan ?? (s.about().updateUncertain ? s.about().hostUpdate.value?.plan : null) ?? updateTask();
+  const hostTarget = () => s.about().updateConfirm?.plan ?? (s.about().updateUncertain ? s.about().hostUpdate.value?.plan : null) ?? (aboutUpdateActive(s.about().hostUpdate.value) ? updateTask() : null);
   const hostReleaseQuery = (): { key: string; kind: 'discover' | 'notes'; from: string; to?: string; channel: ReleaseChannel; ota?: boolean } | null => {
     if (!s.hostOpen() || !pageCurrent()) return null;
     const v = s.about().hostUpdate.value, from = v?.currentVersion ?? s.about().host.value?.version, hostID = props.dependencies?.hostID ?? lifetime.operation()?.scope?.hostID ?? null;
@@ -107,7 +107,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
   const hostReleasePending = () => !!hostReleaseQuery() && !['ready', 'failed'].includes(hostReleaseResult()?.status ?? '');
   const discoveredRelease = () => { const r = hostReleaseResult(); return r?.kind === 'discover' && r.status === 'ready' ? r.release : null; };
 
-  async function checkHost() {
+  async function checkHost(retry = false) {
     const op = lifetime.operation();
     if (!op?.current() || !pageCurrent() || !showHost()) return;
     if (aboutUpdateActive(s.about().hostUpdate.value) || s.about().updateUncertain) { setS('hostOpen', true); await controller.reconcileUpdate(); return; }
@@ -115,11 +115,17 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     if (!s.about().hostUpdate.value?.plan && updateTask()?.status !== 'failed') await controller.reconcileUpdate();
     if (!op.current() || !pageCurrent()) return;
     const res = controller.state().hostUpdate;
-    if (res.value?.plan || res.value?.task?.status === 'failed') {
+    if (!retry && !res.value?.plan && res.value?.task?.status === 'failed') { setS('hostOpen', true); return; }
+    if (retry || res.value?.plan) {
       const opened = s.hostOpen();
-      await controller.prepareUpdate();
+      const result = await controller.prepareUpdate();
       if (!op.current() || !pageCurrent()) return;
       if (opened && !s.hostOpen()) { controller.cancelUpdate(); return; }
+      if (result === 'current') {
+        closeHost();
+        setS('toast', { kind: 'success', title: t('settings.yuri.about.toast.latestVersion') });
+        return;
+      }
       setS('hostOpen', true);
     } else if (aboutUpdateActive(res.value) || res.value?.supported === false) setS('hostOpen', true);
     else if (res.status === 'failed' || res.value?.checkFailed) setS('toast', { kind: 'error', title: t('settings.yuri.about.toast.checkFailed') });
@@ -136,7 +142,7 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     if (s.about().updateUncertain || (res.status === 'failed' || v?.checkFailed) && aboutUpdateActive(v)) return t('settings.yuri.about.hostUpdate.reconnecting');
     if (res.status === 'failed' || v?.checkFailed) return t('settings.yuri.about.toast.checkFailed');
     if (s.about().updateBusy || res.refreshing && !aboutUpdateActive(v)) return t('settings.yuri.about.state.checking');
-    if (v?.operation) return t(`settings.yuri.about.hostUpdate.status.${v.operation}`);
+    if (v?.operation && v.operation !== 'failed') return t(`settings.yuri.about.hostUpdate.status.${v.operation}`);
     return !v ? undefined : !v.supported ? t('settings.yuri.about.hostUpdate.unsupported') : v.available === false ? t('settings.yuri.about.state.upToDate') : undefined;
   };
   const failedVersion = () => RESOURCE_KEYS.some(k => s.about()[k].status === 'failed'), refreshing = () => RESOURCE_KEYS.some(k => s.about()[k].refreshing);
@@ -148,6 +154,12 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     return release?.notes || target?.releaseNotes || ((target || release) && !hostReleasePending() ? t('settings.yuri.about.hostUpdate.noNotes') : undefined);
   };
   const hostReleaseFailed = () => { const r = hostReleaseResult(); return r?.kind === 'discover' && r.status === 'failed'; };
+  const hostError = () => {
+    if (hostBusy() || hostChecking() || hostConfirmation()) return undefined;
+    if (s.about().hostUpdate.value?.checkFailed || hostReleaseFailed()) return t('settings.yuri.about.toast.checkFailed');
+    if (s.about().updateFailed || updateTask()?.status === 'failed') return t('settings.yuri.about.hostUpdate.status.failed');
+    return undefined;
+  };
   const openAboutLink = async (url: string) => { if (!pageCurrent()) return; try { if ((await openUrl(url)).opened || !pageCurrent()) return; } catch { if (!pageCurrent()) return; } lifetime.error.set(t('settings.view.unavailable.description')); };
   const requestCacheClear = async () => {
     if (!pageCurrent() || s.cacheBusy()) return;
@@ -218,7 +230,17 @@ export function SettingsAbout(props: { target?: string; active?: boolean; depend
     </View>
   </Scroll>
     <SettingsErrorToast testID={s.about().exportOutcome === 'failed' ? 'about-export-error' : 'about-error'} title={s.about().exportOutcome === 'failed' ? t('settings.yuri.about.diagnostics.toast.failed') : s.about().diagnosticsFailed ? t('settings.nsh.about.preferenceFailed') : lifetime.error() || (failedVersion() ? t('settings.nsh.about.versionFailed') : null)} />
-    <AboutUpdateSheet open={s.hostOpen() && pageCurrent()} onClose={closeHost} title={t('settings.yuri.about.hostUpdate.title')} currentVersion={hostVersion()} version={hostTarget()?.version ?? discoveredRelease()?.version} description={t('settings.yuri.about.hostUpdate.description')} method={hostConfirmation() ? `${s.about().updateConfirm?.channel} · ${t(`settings.yuri.about.hostUpdate.kind.${hostConfirmation()!.kind}`)}` : undefined} notes={hostNotes()} warning={hostConfirmation()?.rollback ? t('settings.yuri.about.hostUpdate.downgrade') : undefined} status={updateLabel()} progress={aboutUpdateActive(s.about().hostUpdate.value) ? updateTask()?.progress : null} busy={hostBusy() || s.about().updateBusy} progressID="about-host-progress" error={s.about().updateFailed && !s.about().updateUncertain ? t('settings.yuri.about.hostUpdate.status.failed') : hostReleaseFailed() ? t('settings.yuri.about.toast.checkFailed') : undefined} action={hostConfirmation() ? { label: t('settings.yuri.about.hostUpdate.confirm'), testID: 'about-host-update', disabled: hostChecking() || !lifetime.current(), press: () => { void controller.confirmUpdate(); } } : updateTask()?.status === 'failed' && !s.about().updateUncertain ? { label: t('settings.voice.volcengine.retry'), testID: 'about-host-retry', disabled: hostChecking() || !lifetime.current(), press: () => { void checkHost(); } } : undefined} />
+    <AboutUpdateSheet
+      open={s.hostOpen() && pageCurrent()} onClose={closeHost}
+      title={t('settings.yuri.about.hostUpdate.title')} currentVersion={hostVersion()} version={hostTarget()?.version ?? discoveredRelease()?.version}
+      description={t('settings.yuri.about.hostUpdate.description')}
+      method={hostConfirmation() ? `${s.about().updateConfirm?.channel} · ${t(`settings.yuri.about.hostUpdate.kind.${hostConfirmation()!.kind}`)}` : undefined}
+      notes={hostNotes()} warning={hostConfirmation()?.rollback ? t('settings.yuri.about.hostUpdate.downgrade') : undefined}
+      status={updateLabel()} progress={aboutUpdateActive(s.about().hostUpdate.value) ? updateTask()?.progress : null}
+      busy={hostBusy() || hostChecking()} progressID="about-host-progress" error={hostError()}
+      action={hostConfirmation() ? { label: t('settings.yuri.about.hostUpdate.confirm'), testID: 'about-host-update', disabled: hostChecking() || !lifetime.current(), press: () => { void controller.confirmUpdate(); } }
+        : hostError() && !hostReleaseFailed() ? { label: t('settings.voice.volcengine.retry'), testID: 'about-host-retry', disabled: !lifetime.current(), press: () => { void checkHost(true); } } : undefined}
+    />
     <ClientDialog />
     <NativeToast testID="about-toast" message={s.toast()} active={pageCurrent()} />
   </View>;

@@ -1,6 +1,7 @@
 import { openUrl, platform, Scroll, Text, View } from 'nsh';
 import { Button, Progress, TextView } from 'nsh/base';
 import { YuriMark } from './branding';
+import { DesktopFilePreviewError } from './desktop-illustrations';
 import { Icon } from './Icon';
 import { t } from './i18n';
 import { NativeSheet } from './native-sheet';
@@ -20,7 +21,7 @@ import {
   desktopIconButtonStyle,
   desktopPalette,
 } from './desktop-theme';
-import { SettingsActionButton, SettingsEditorSheetHeader, SettingsErrorToast, SettingsGroup, SettingsRow, SettingsSpinner, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette, settingsType } from './settings-controls';
+import { SettingsActionButton, SettingsEditorSheetHeader, SettingsGroup, SettingsRow, SettingsSpinner, settingsActionCompact, settingsCanvasStyle, settingsPageContent, settingsPalette, settingsType } from './settings-controls';
 
 export type UpdateChangelogSection = {
   version: string;
@@ -94,7 +95,7 @@ function DesktopAboutUpdateSheet(props: AboutUpdateSheetProps) {
       : null;
   };
   const sections = () => (props.notes ? parseUpdateChangelogSections(props.notes) : []);
-  const showStatusDock = () => Boolean(props.busy || props.status || props.error);
+  const showStatusDock = () => !props.error && Boolean(props.busy || props.status);
   const actionIcon = () => {
     const id = props.action?.testID ?? '';
     if (id.includes('restart')) return 'restart' as const;
@@ -281,7 +282,8 @@ function DesktopAboutUpdateSheet(props: AboutUpdateSheetProps) {
         </If>
       </View>
 
-      {/* Scrollable Frosted Glass Changelog Area */}
+      <If when={props.error} else={() => (
+      /* Scrollable Frosted Glass Changelog Area */
       <Scroll
         class="flex-1"
         contentStyle={{
@@ -383,6 +385,9 @@ function DesktopAboutUpdateSheet(props: AboutUpdateSheetProps) {
           )}
         </If>
       </Scroll>
+      )}>
+        {error => <DesktopFilePreviewError testID={`${props.progressID}-error`} artworkTestID={`${props.progressID}-error-artwork`} title={error()} style={{ minHeight: 0 }} />}
+      </If>
 
       {/* Pinned Liquid Glass Progress / Status / Error Dock */}
       <If when={showStatusDock()}>
@@ -481,30 +486,6 @@ function DesktopAboutUpdateSheet(props: AboutUpdateSheetProps) {
             </View>
           </If>
 
-          <If when={props.error}>
-            {err => (
-              <View
-                testID={`${props.progressID}-error`}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 8,
-                  paddingHorizontal: 14,
-                  paddingVertical: 11,
-                  borderRadius: 12,
-                  ...curve(),
-                  borderWidth: 0.5,
-                  borderColor: desktopColorWithAlpha(p().error, p().dark ? 0.34 : 0.24),
-                  backgroundColor: desktopColorWithAlpha(p().error, p().dark ? 0.16 : 0.09),
-                }}
-              >
-                <Icon name="alert" size={15} color={p().error} />
-                <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: p().error }}>
-                  {err()}
-                </Text>
-              </View>
-            )}
-          </If>
         </View>
       </If>
 
@@ -577,7 +558,7 @@ export function AboutUpdateSheet(props: AboutUpdateSheetProps) {
   const versionLabel = () => [props.currentVersion, props.version].filter(Boolean).join(' → ');
   return <NativeSheet open={props.open} onOpenChange={e => { if (!e.open) props.onClose(); }} detents={[.75]} popupStyle={settingsCanvasStyle()}>
     <SettingsEditorSheetHeader title={props.title} onClose={props.onClose} closeTestID={`${props.progressID}-close`} />
-    <Scroll class="flex-1" contentStyle={settingsPageContent()}>
+    <If when={props.error} else={() => <Scroll class="flex-1" contentStyle={settingsPageContent()}>
       <If when={versionLabel()}><Text class="text-sm text-foreground" style={{ fontVariant: ['tabular-nums'] }}>{versionLabel()}{props.method ? ` · ${props.method}` : ''}</Text></If>
       <If when={props.description}><Text class="text-sm text-muted-foreground">{props.description}</Text></If>
       <If when={props.warning}><Text class="text-sm text-muted-foreground">{props.warning}</Text></If>
@@ -586,8 +567,9 @@ export function AboutUpdateSheet(props: AboutUpdateSheetProps) {
       </SettingsRow></SettingsGroup>}</If>
       <If when={props.status}><Text class="text-sm text-muted-foreground">{props.status}{props.busy && props.progress != null ? ` ${Math.round(props.progress)}%` : ''}</Text></If>
       <If when={props.busy}><Progress testID={props.progressID} value={props.progress ?? undefined} indeterminate={props.progress == null} accessibilityLabel={props.status ?? props.title} trackClass="h-1 overflow-hidden rounded-full bg-border" indicatorClass={props.progress == null ? 'h-full w-1/3 rounded-full bg-foreground' : 'h-full rounded-full bg-foreground'} /></If>
-    </Scroll>
-    <SettingsErrorToast testID={`${props.progressID}-error`} title={props.error} />
+    </Scroll>}>
+      {error => <DesktopFilePreviewError testID={`${props.progressID}-error`} artworkTestID={`${props.progressID}-error-artwork`} title={error()} style={{ minHeight: 0 }} />}
+    </If>
     <If when={props.action}>{action => <View class="shrink-0 flex-row justify-end px-[18px] pb-4 pt-2"><SettingsActionButton label={action().label} disabled={action().disabled} testID={action().testID} onPress={() => action().press()} /></View>}</If>
   </NativeSheet>;
 }

@@ -138,11 +138,13 @@ export function createSettingsAbout(initialDeps: AboutDependencies) {
       const prev = state.hostUpdate.value?.task, selected = prev?.status === 'failed' ? prev.channel : channel, rev = channelRevision;
       patch({ updateBusy: true, updateConfirm: null, updateFailed: false }, g);
       try {
-        // Failed tasks must obtain a fresh plan in their ORIGINAL channel.
+        // Recheck failed tasks in their original channel. Any new plan still needs explicit confirmation.
         const next = parseAboutHostUpdate(await readUpdate(d, selected));
         if (!g() || channelRevision !== rev) return;
         patch({ hostUpdate: { value: next, status: 'ready', refreshing: false } }, g);
-        if (!canUpdate(next) || (selected && next.channel !== selected) || (prev?.status === 'failed' && (next.plan?.version !== prev.version || next.plan.kind !== prev.kind))) throw new Error('about_plan_changed');
+        if (selected && next.channel !== selected) throw new Error('about_plan_changed');
+        if (next.supported && !next.checkFailed && !aboutUpdateActive(next) && next.available === false && !next.plan) return 'current' as const;
+        if (!canUpdate(next)) throw new Error('about_plan_changed');
         patch({ updateConfirm: next }, g);
       } catch { if (rev === channelRevision) patch({ updateFailed: true }, g); }
       finally { patch({ updateBusy: false }, g); if (rev !== channelRevision && g()) void hostUpdate(); }

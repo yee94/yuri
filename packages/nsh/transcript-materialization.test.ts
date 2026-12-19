@@ -38,6 +38,17 @@ describe('exact Activity response boundary', () => {
     const result = materializedActivityMessage({ id: 'a', content: [] }, msg('a'), 's');
     expect(result.content).toEqual([]); expect(hasSlimActivity(result)).toBe(false);
   });
+  it('fills Relay-slimmed native user attachments from the exact envelope', async () => {
+    const source = messageFrom({ id: 'u', type: 'user', sessionID: 's', text: 'look', files: [{ mime: 'image/png', name: 'image-1.png', source: { type: 'uri', uri: 'file:///host/tmp/image-1.png' }, slim: true, byteSize: 400000 }] })!;
+    expect(hasSlimActivity(source)).toBe(true);
+    expect(() => materializedActivityMessage({ id: 'u', type: 'user', content: [], files: source.files }, source, 's')).toThrow();
+    const exact = { info: { id: 'u', sessionID: 's', role: 'user' }, parts: [{ id: 'u:text:0', type: 'text', text: 'look' }, { id: 'u:file:0', type: 'file', mime: 'image/png', url: 'data:image/png;base64,AAAA', filename: 'image-1.png' }] };
+    let current = source;
+    const f = createActivityMaterializer({ current: () => true, message: () => current, read: async (_id, expected) => materializedActivityMessage(exact, expected, 's'), apply: next => { current = next; return true; }, changed: vi.fn() });
+    await f.request(['u'], { automatic: true });
+    expect(current.files).toEqual([expect.objectContaining({ url: 'data:image/png;base64,AAAA' })]);
+    expect(hasSlimActivity(current)).toBe(false); expect(f.state(['u'])).toEqual({ loading: false, failed: false, empty: false });
+  });
 });
 
 describe('Chat-owned Activity exact-fill queue', () => {

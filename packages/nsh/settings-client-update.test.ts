@@ -315,6 +315,22 @@ test('remote installer checks preserve an already downloaded local desktop offer
   stop();
 });
 
+test('remote Host offers a newer native installer even when its UI already runs that version by OTA', async () => {
+  const installer = { version: '0.4.6-beta.8', url: 'https://release.example.invalid/desktop.tar.gz', canInstall: true, shell: true };
+  const env = loadReactiveClientUpdate({ desktop: true, shellVersion: '0.4.6-beta.4', runningPackageVersion: '0.4.6-beta.8', checkForPackage: async () => null, checkForUpdate: async () => installer });
+  const stop = env.mod.installDesktopHostUpdateObserver();
+  await env.requestHostUpdate({ method: 'desktopUpdateInspect', channel: 'beta' });
+  expect(env.nativeCall).toHaveBeenLastCalledWith('desktop.hostUpdate.reply', expect.objectContaining({
+    ok: true, release: expect.objectContaining({ version: installer.version, kind: 'installer' }),
+  }));
+  await env.requestHostUpdate({ method: 'desktopUpdateDownload', channel: 'beta', operationId: 'operation', release: {
+    version: installer.version, kind: 'installer', artifact: installer.url, rollback: false,
+  } });
+  expect(env.downloadUpdate).toHaveBeenCalledTimes(1);
+  expect(env.nativeCall).toHaveBeenLastCalledWith('desktop.hostUpdate.reply', expect.objectContaining({ ok: true }));
+  stop();
+});
+
 describe('settings-client-update restart & notification flow', () => {
   test('mobile OTA shows both skipped and target changelogs during download even when the signed feed has notes', async () => {
     const target = '## [0.4.0-beta.60] - 2026-12-10\n\n- 修复桌面新窗口画面重叠';
@@ -937,6 +953,7 @@ describe('settings-about-update-view desktop Liquid Glass sheet', () => {
       nsh: { openUrl: vi.fn(async () => ({ opened: true })), platform: { os: desktop ? 'macos' : 'ios', desktop }, Scroll: 'Scroll', Text: 'Text', View: 'View' },
       'nsh/base': { Button: 'Button', Progress: 'Progress', TextView: 'TextView' },
       './branding': { YuriMark: 'YuriMark' },
+      './desktop-illustrations': { DesktopFilePreviewError: 'DesktopFilePreviewError' },
       './Icon': { Icon: 'Icon' },
       './i18n': { t: (key: string) => key },
       './native-sheet': { NativeSheet: 'NativeSheet' },
@@ -1072,5 +1089,18 @@ describe('settings-about-update-view desktop Liquid Glass sheet', () => {
     expect(mobileTree.some(n => n.type === 'SettingsEditorSheetHeader')).toBe(true);
     expect(mobileTree.some(n => n.type === 'SettingsGroup')).toBe(true);
     expect(mobileTree.some(n => n.type === 'YuriMark')).toBe(false);
+  });
+
+  test.each([true, false])('shows one illustrated failure in place of status and release notes (desktop=%s)', desktop => {
+    const message = 'Update failed';
+    const tree = walkNodes(loadUpdateView(desktop).AboutUpdateSheet({
+      open: true, title: 'Update Host', onClose: vi.fn(), progressID: 'about-host-progress',
+      status: message, error: message, notes: 'Old changelog',
+      action: { label: 'Retry', testID: 'about-host-retry', press: vi.fn() },
+    }));
+    expect(tree.filter(node => node.props.title === message || node.children.includes(message))).toHaveLength(1);
+    expect(tree.find(node => node.props.testID === 'about-host-progress-error')?.props.artworkTestID).toBe('about-host-progress-error-artwork');
+    expect(tree.some(node => node.type === 'TextView')).toBe(false);
+    expect(tree.some(node => node.props.testID === 'about-host-retry')).toBe(true);
   });
 });

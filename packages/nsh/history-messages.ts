@@ -64,6 +64,15 @@ export function retainStreamedBody(live: Message | undefined, incoming: Message)
 }
 /** A slim summary may update metadata, but must not erase a previously exact-filled settled body. */
 function retainFullActivity(previous: Message | undefined, incoming: Message): Message {
+  return retainFullFiles(previous, retainFullContent(previous, incoming));
+}
+/** Native user attachments live in `files`; keep exact-filled bytes when a later slim page lists the same attachments. */
+function retainFullFiles(previous: Message | undefined, incoming: Message): Message {
+  if (!previous || !incoming.files.some(f => f.slim === true) || incoming.content?.some(p => p.type === 'file' && p.slim === true)) return incoming;
+  if (previous.files.length !== incoming.files.length || previous.files.some(f => f.slim === true)) return incoming;
+  return { ...incoming, files: previous.files };
+}
+function retainFullContent(previous: Message | undefined, incoming: Message): Message {
   if (!previous?.content?.length || !incoming.content?.some(p => p.slim === true)) return incoming;
   const key = (p: Row, i: number) => String(p.id || `${p.type}:${p.ordinal ?? i}`), known = new Map(previous.content.map((p, i) => [key(p, i), p]));
   let changed = false;

@@ -106,10 +106,29 @@ describe('Host update real CGI orchestration, all synthetic', () => {
     submitUpdate.mockResolvedValue({ operation: { ...task, channel: 'beta' } }); await core.confirmUpdate();
     expect(submitUpdate).toHaveBeenLastCalledWith({ version: '2.4.0', channel: 'beta', planId: 'fresh-plan', allowDowngrade: false });
   });
-  test.each(['version', 'kind', 'channel'])('a failed task cannot silently retry changed %s', async field => {
+  test.each(['version', 'kind'])('a failed task can offer a fresh %s for explicit confirmation', async field => {
     const { core, read, submitUpdate } = fixture(); read.mockResolvedValue({ ...snapshot, operation: { ...task, status: 'failed' } }); await core.hostUpdate();
-    read.mockResolvedValue({ ...snapshot, channel: field === 'channel' ? 'beta' : 'stable', update: { ...plan, [field]: field === 'version' ? '2.5.0' : field === 'kind' ? 'installer' : 'stable' } });
-    await core.prepareUpdate(); await core.confirmUpdate(); expect(core.state().updateFailed).toBe(true); expect(submitUpdate).not.toHaveBeenCalled();
+    const update = { ...plan, planId: 'fresh-plan', [field]: field === 'version' ? '2.5.0' : 'installer' };
+    read.mockResolvedValue({ ...snapshot, update });
+    await core.prepareUpdate();
+    expect(core.state().updateConfirm?.plan).toEqual(update);
+    expect(submitUpdate).not.toHaveBeenCalled();
+  });
+  test('an interrupted older installer does not turn a successful check with no update into a failure', async () => {
+    const { core, read, submitUpdate } = fixture();
+    read.mockResolvedValue({ ...snapshot, channel: 'beta', currentVersion: '2.5.0', available: false, update: null, operation: { ...task, channel: 'beta', kind: 'installer', status: 'failed', error: 'update_interrupted' } });
+    await core.hostUpdate();
+    expect(await core.prepareUpdate()).toBe('current');
+    expect(core.state().updateFailed).toBe(false);
+    expect(submitUpdate).not.toHaveBeenCalled();
+  });
+  test('retry still rejects a response from an unexpected channel', async () => {
+    const { core, read, submitUpdate } = fixture();
+    read.mockResolvedValue({ ...snapshot, operation: { ...task, status: 'failed' } }); await core.hostUpdate();
+    read.mockResolvedValue({ ...snapshot, channel: 'beta' });
+    await core.prepareUpdate(); await core.confirmUpdate();
+    expect(core.state().updateFailed).toBe(true);
+    expect(submitUpdate).not.toHaveBeenCalled();
   });
   test('POST ambiguity blocks replay until GET reconciles, and transient failure keeps it blocked', async () => {
     const { core, read, submitUpdate } = fixture(); await core.prepareUpdate(); submitUpdate.mockRejectedValue(new Error('private-transport-detail'));
