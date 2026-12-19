@@ -1,8 +1,5 @@
-//! macOS application icon. The NSH platform layer never sets
-//! `NSApplication.applicationIconImage`, so Stage Manager, the app switcher and
-//! the Dock fall back to a blank icon whenever AppKit does not resolve the
-//! bundle's `CFBundleIconFile`. The host applies `Contents/Resources/icon.icns`
-//! explicitly once the run loop starts.
+//! Fallback icon for the standalone macOS development host. Packaged apps
+//! leave the bundle icon to AppKit so it can apply the system appearance.
 
 #[cfg(target_os = "macos")]
 mod macos {
@@ -16,6 +13,9 @@ mod macos {
     fn bundle_icon_path() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
         let contents = exe.parent()?.parent()?;
+        if contents.join("Info.plist").is_file() {
+            return None;
+        }
         let icon = contents.join("Resources").join("icon.icns");
         icon.is_file().then_some(icon)
     }
@@ -25,7 +25,7 @@ mod macos {
             return;
         };
         let Some(path) = bundle_icon_path() else {
-            log::debug!("app icon skipped: no bundled icon.icns next to the executable");
+            log::debug!("using the system-provided app icon");
             return;
         };
         let image = NSImage::initWithContentsOfFile(

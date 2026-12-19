@@ -87,7 +87,7 @@ macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 
 
 桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.1）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
-macOS 桌面构建将 `scripts/macos-app.icns` 打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。源图标缺失时构建失败。宿主启动后还会通过 `desktop/src/app_icon.rs` 把该 `icon.icns` 显式设为 `NSApplication.applicationIconImage`，保证台前调度、应用切换器和 Dock 都能显示图标（非 `.app` 包内运行时跳过）。
+macOS 桌面构建将 `scripts/macos-app.icns`（由 `assets/brand/yuri/yuri-b-icon-dark-1024.png` 生成）打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。打包后的应用由 macOS 渲染图标，避免手动覆盖 `NSApplication.applicationIconImage` 后丢失 Dock 的系统外观。`desktop:dev` 直接运行未打包的宿主时，启动脚本将同一图标复制到 `desktop/target/Resources/icon.icns`，由 `desktop/src/app_icon.rs` 加载。
 
 Windows 构建使用 Windows SDK 的 `rc.exe`（可通过 `RC` 指定路径）将 `scripts/windows-installer.ico` 嵌入主程序，图标组编号为 `1`，供资源管理器、窗口和托盘读取。打包时同一文件复制到 `nsh/icon.ico`，供系统通知使用。
 
