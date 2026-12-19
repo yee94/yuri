@@ -1611,6 +1611,10 @@ export function createDesktopRemoteSidebarController(options: DesktopRemoteSideb
     resolveHoverDetails,
     promote: catalog.promote,
     activityAt: catalog.activityAt,
+    serverManagedOrder: () => {
+      revision();
+      return catalog.serverManagedOrder();
+    },
     acceptLayout: (value: unknown, hubId: string, activity?: unknown) => {
       try {
         catalog.acceptLayout(value, hubId, activity);

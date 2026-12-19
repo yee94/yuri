@@ -553,6 +553,11 @@ fn extract_relay_request_headers(input: &Value) -> HashMap<String, String> {
     headers
 }
 
+fn is_relay_sse_path(path: &str) -> bool {
+    let pathname = path.split('?').next().unwrap_or(path);
+    pathname == "/api/event" || pathname == "/api/yuri/events"
+}
+
 pub(crate) async fn relay_host_request(
     connection: &SavedConnection,
     tunnel: RelayTunnel,
@@ -561,7 +566,7 @@ pub(crate) async fn relay_host_request(
     let invalid = || ("invalid_relay_request".to_owned(), 400);
     let path = input["path"].as_str().ok_or_else(invalid)?;
     let verb = input["verb"].as_str().ok_or_else(invalid)?;
-    if !path.starts_with("/api/") || path.starts_with("/api/event")
+    if !path.starts_with("/api/") || is_relay_sse_path(path)
         || !matches!(verb, "GET" | "POST" | "PUT" | "PATCH" | "DELETE")
     {
         return Err(invalid());
@@ -583,7 +588,7 @@ pub(crate) async fn relay_host_stream_open(
     let invalid = || ("invalid_relay_request".to_owned(), 400);
     let path = input["path"].as_str().ok_or_else(invalid)?;
     let verb = input["verb"].as_str().unwrap_or("GET");
-    if !path.starts_with("/api/event")
+    if !is_relay_sse_path(path)
         || path.starts_with("//")
         || !verb.eq_ignore_ascii_case("GET")
     {

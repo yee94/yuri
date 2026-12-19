@@ -188,3 +188,14 @@ test('production Projects opens a local new-session page without POST and Back/r
     'expect(app.texts().join("\\n")).not.toMatch(/Unexpected new-session|Invalid session|Invalid worktree/);',
   ]);
 }, 95_000);
+
+test('wide iPad remote project rows hide the Expand subsessions button to match PC', () => {
+  run('new-session-production.fixture.tsx', 'tests/new-session-production-host.js', [
+    'await app.setViewport(402, 874);',
+    'await app.waitFor("id:projects-remote-session-remote-project-existing-remote");',
+    'expect(app.texts()).toContain("Expand subsessions");',
+    'await app.setViewport(1180, 820);',
+    'await app.waitUntil(() => !app.texts().includes("Expand subsessions"));',
+    'expect(app.shows("id:projects-remote-session-remote-project-existing-remote")).toBe(true);',
+  ]);
+}, 95_000);

@@ -2341,7 +2341,7 @@ export function DesktopSidebar(props: {
 
   const remoteProjectActivityTracker = createRemoteProjectActivityTracker();
   effect(() => {
-    if (searchQuery() || sidebar.optimisticProjectOrder()) return;
+    if (searchQuery() || sidebar.optimisticProjectOrder() || remoteSidebar.serverManagedOrder()) return;
     // Ownership buckets preserve displaySessions' activity order before manual session ranking.
     const activity = new Map<string, number>();
     for (const [id, sessions] of projectOwnership().sessionsByProject) {

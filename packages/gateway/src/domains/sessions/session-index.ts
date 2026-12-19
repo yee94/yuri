@@ -966,6 +966,9 @@ export const createSessionIndex = ({
         assistantName: row.assistant_name,
       };
     },
+    isChildSession: (sessionID: string): boolean => Boolean(
+      db.prepare('SELECT 1 FROM session_child WHERE runtime_key = ? AND session_id = ? LIMIT 1').get(runtimeKey(), sessionID),
+    ),
     setPinned,
     clearPinned,
     isPinned,

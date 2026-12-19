@@ -26,6 +26,7 @@ export type RemoteProjectCatalogSnapshot = Readonly<{
   sortOrder?: ProjectSortOrder;
   since: number;
   activityById: Record<string, number>;
+  serverManaged?: boolean;
   summaries: readonly (readonly [string, RemoteHostSummaries])[];
   worktrees: readonly (readonly [string, { trees: RemoteWorktree[]; failed: boolean }])[];
   buckets?: readonly (readonly [string, Bucket])[];
@@ -140,12 +141,13 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   let lane: CatalogLane | undefined, hubId: string | undefined, observationHub: string | undefined, lastScope: string | CatalogLane | undefined;
   let entries: RemoteProjectEntry[] = [], layout: HubProjectLayout | null = null, layoutRev = 0, sortOrder: ProjectSortOrder | undefined;
   let supportsLayout = false, admitted = false, refreshing = false, queuedRefresh = false, ready = false, hasTaskIndex = false;
-  let since = Infinity, activityById: Row = {};
+  let since = Infinity, activityById: Row = {}, serverManaged = false;
   const pendingActivity = new Map<string, number>();
   function acceptActivity(value: unknown) {
     const activity = record(value);
     since = typeof activity.since === 'number' ? activity.since : Infinity;
     activityById = record(activity.byId);
+    serverManaged = activity.serverManaged === true;
   }
   function activityAt(id: string) {
     const value = activityById[id];
@@ -444,6 +446,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
     sortOrder = snapshot.sortOrder;
     since = typeof snapshot.since === 'number' && Number.isFinite(snapshot.since) && snapshot.since > 0 ? snapshot.since : Infinity;
     activityById = { ...snapshot.activityById };
+    serverManaged = snapshot.serverManaged === true;
     summaries = new Map(snapshot.summaries);
     worktrees = new Map(snapshot.worktrees);
     if (snapshot.buckets?.length) buckets = new Map(snapshot.buckets);
@@ -540,7 +543,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
   return {
     bind, suspend, refresh, invalidate: () => { swr.invalidate(); if (refreshing) queuedRefresh = true; }, entries: () => entries, ready: () => ready, layout: () => layout, sortOrder: () => sortOrder, projectState,
     layoutHub: () => admitted && (supportsLayout || Number.isFinite(since)) && lane?.current() ? hubId : undefined, observationHub: () => lane?.current() ? observationHub : undefined,
-    promote, activityAt,
+    promote, activityAt, serverManagedOrder: () => serverManaged,
     acceptLayout(value: unknown, expectedHub: string, activity?: unknown) {
       const next = parseHubProjectLayout(value);
       if (next.hubId !== expectedHub || next.hubId !== hubId || !admitted || !lane?.current()) throw new Error('Remote project layout Hub mismatch');
@@ -607,6 +610,7 @@ export function createRemoteProjectCatalog(changed: (kind?: 'catalog' | 'collaps
         activityById: Object.fromEntries(
           Object.entries(activityById).filter((e): e is [string, number] => typeof e[1] === 'number' && Number.isFinite(e[1])),
         ),
+        ...(serverManaged ? { serverManaged: true } : {}),
         summaries: [...summaries.entries()],
         worktrees: [...worktrees.entries()],
         buckets: [...buckets.entries()],
@@ -679,6 +683,7 @@ function parseRemoteCatalogSnapshot(raw: string | null): RemoteProjectCatalogSna
       ...(sortOrder ? { sortOrder } : {}),
       since: typeof parsed.since === 'number' && Number.isFinite(parsed.since) ? parsed.since : 0,
       activityById,
+      ...(parsed.serverManaged === true ? { serverManaged: true } : {}),
       summaries,
       worktrees,
     };
@@ -745,6 +750,7 @@ function compactSnapshotForStorage(latest: RemoteProjectCatalogSnapshot): Remote
     ...(latest.sortOrder ? { sortOrder: latest.sortOrder } : {}),
     since: latest.since,
     activityById: latest.activityById,
+    ...(latest.serverManaged ? { serverManaged: true } : {}),
     summaries: compactSummaries,
     worktrees: latest.worktrees,
   };

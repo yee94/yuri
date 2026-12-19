@@ -1547,7 +1547,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   };
   const projectSummaries = computed(() => nativeProjectHomeSummaries(app.projects(), controller.sessions(), controller.worktrees(), controller.buckets(), app.notificationCatalog().sessionIssues, controller.projectOwnership()));
   effect(() => {
-    if (!controller.current() || !remote.current() || ui.searching() || (ui.homeView() === 'tasks' && ui.taskFilter() === 'archived')) return;
+    if (!controller.current() || !remote.current() || ui.searching() || remote.serverManagedOrder() || (ui.homeView() === 'tasks' && ui.taskFilter() === 'archived')) return;
     const activity = new Map<string, number>();
     for (const [id, summary] of projectSummaries()) activity.set(id, summary.latest);
     // Track reactive dependency on remote entries/states while letting remote.promote filter initial connect baselines.

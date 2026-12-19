@@ -642,3 +642,42 @@ test('suspends without emitting changes, skips confirmed empty worktrees on non-
   expect(savedSummary.directories.map((d: { directory: string }) => d.directory)).toEqual(['/repo']);
   expect(Object.keys(savedSummary.unread.sessions)).toEqual(['s-1']);
 });
+
+test('tracks projectOrderActivity.serverManaged across live reads, snapshot export, and cold storage hydration', async () => {
+  const catalog = createRemoteProjectCatalog(() => {});
+  catalog.bind({
+    cacheKey: 'server-managed-scope',
+    current: () => true,
+    readCatalog: async () => payload([host('a')], [project('a', 'solo')]),
+    readLayout: async () => ({
+      hubProjectLayout: { hubId: 'hub-fixture', order: ['solo', 'local'], collapsed: {} },
+      projectOrderActivity: { since: 100, byId: { solo: 200 }, serverManaged: true },
+    }),
+    readPage: async () => page([]),
+  });
+  await vi.waitFor(() => expect(catalog.ready()).toBe(true));
+  expect(catalog.serverManagedOrder()).toBe(true);
+
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: vi.fn(async (k: string) => store.get(k) ?? null),
+    setItem: vi.fn(async (k: string, v: string) => { store.set(k, v); }),
+    removeItem: vi.fn(async (k: string) => { store.delete(k); }),
+  };
+  const cache = createRemoteProjectCatalogCache();
+  cache.write('scope-managed', catalog.exportSnapshot()!, { lease: 'lease-1', storage });
+  await vi.waitFor(() => expect(storage.setItem).toHaveBeenCalled());
+  const coldCache = createRemoteProjectCatalogCache();
+  const hydrated = await coldCache.hydrateFromStorage('scope-managed', storage);
+  expect(hydrated?.snapshot.serverManaged).toBe(true);
+
+  const coldView = createRemoteProjectCatalog(() => {});
+  coldView.bind({
+    cacheKey: 'server-managed-cold',
+    seed: { snapshot: hydrated!.snapshot, live: false },
+    current: () => true,
+    readCatalog: () => new Promise(() => {}),
+    readPage: async () => page([]),
+  });
+  expect(coldView.serverManagedOrder()).toBe(true);
+});

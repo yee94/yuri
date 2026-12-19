@@ -283,9 +283,11 @@ export function registerRealtimeRoutes(router: GatewayRouter, service: Realtime,
 
   const sse = (scope: StreamScope) =>
     route((ctx) => {
+      const effectiveScope: StreamScope =
+        scope === 'directory' && ctx.query.get('scope') === 'yuri' ? 'yuri' : scope;
       const lastEventId = ctx.headers.get('last-event-id') ?? ctx.query.get('lastEventId');
       return service.createSseResponse(
-        streamRequest(ctx, scope, lastEventId),
+        streamRequest(ctx, effectiveScope, lastEventId),
         ctx.request.signal,
         auth.trackPresence(ctx.auth?.clientId),
       );

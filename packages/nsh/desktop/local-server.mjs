@@ -698,7 +698,7 @@ export function createNshDesktopRemoteHostsAdapter({ appDataDir, getSelfPort, rp
           const request = new Request(target, init);
           const url = new URL(request.url);
           if (url.origin !== baseUrl || !url.pathname.startsWith('/api/') || !serverId) throw new Error('invalid_relay_target');
-          if (request.method === 'GET' && url.pathname === '/api/event' && typeof rpc.openStream === 'function') {
+          if (request.method === 'GET' && (url.pathname === '/api/event' || url.pathname === '/api/yuri/events') && typeof rpc.openStream === 'function') {
             return rpc.openStream('relayStreamOpen', {
               hostId: id, serverId, transportId, authorizationId, path: url.pathname + url.search, verb: 'GET',
             }, request.signal, 15_000);

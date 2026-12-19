@@ -284,6 +284,7 @@ export function createRemoteProjectsList(active: () => boolean, archived = () =>
   };
   return {
     entries, orderedEntries, orderProjects, layout, layoutError, taskRows, state, capture, current: lane.current, promote: promoteWithRemoteBaseline,
+    serverManagedOrder: () => { revision(); return catalog.serverManagedOrder(); },
     collapsed: (projectId: string) => collapsedSlot(projectId)(),
     canOrder: () => { revision(); return !!catalog.layoutHub() && (!sortOrder() || sortOrder() === 'manual'); },
     saveOrder: (order: string[]) => saveLayout(order, {}), setCollapsed: (projectId: string, collapsed: boolean) => saveLayout([], { [projectId]: collapsed }),
@@ -699,7 +700,7 @@ export function RemoteProjectCard(props: {
                     </If>
                   </If>
                 </View>
-                <If when={!ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} menuItems={buildSessionMenuItemsList} onMenuSelect={runSessionMenuAction} /></If>
+                <If when={!sidebarMode() && !wideLayout() && !ui.selection() && (row().hasChildren ?? indexed().get(row().id)?.hasChildren) !== false}><RemoteSessionChildren target={() => props.list.open(props.entry.key, row())} list={props.list} depth={1} onOpen={openTarget} onMenu={openSessionMenu} menuItems={buildSessionMenuItemsList} onMenuSelect={runSessionMenuAction} /></If>
                 <If when={!sidebarMode() && (idx() < treeMotion.entries().length - 1 || showFewer() || showMore())}><View style={{ height: 1, pointerEvents: 'none', backgroundColor: projectHomeDivider(token('foreground'), dark(), 'row') }} /></If>
               </View>}>
                 <View class="flex-row items-center" style={{ minHeight: sidebarMode() ? 30 : dimensions().rowHeight, paddingLeft: inset(), paddingRight: sidebarMode() ? 2 : dimensions().headerInset }}>

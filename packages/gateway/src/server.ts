@@ -63,6 +63,7 @@ import { createScriptGenerator } from './domains/scripts/generate.ts';
 import { runImportSession } from './domains/gui-customization/projects-import.ts';
 import { makeAssistantRunScript, makeScriptApi, makeScriptHandlerMap } from './domains/scripts/wiring.ts';
 import { localProjects } from './domains/config/settings-store.ts';
+import { registerProjectOrderConsumer, type SessionMetaSummary } from './domains/workspace/project-order-consumer.ts';
 import {
   createProjectSessionLifecycle,
   makeRemoteTaskOpenCodeClient,
@@ -2277,6 +2278,65 @@ export async function startGatewayServer(
     },
   });
   workspaceRegRef = workspaceReg;
+
+  const unwrapSessionSummary = (raw: unknown): SessionMetaSummary | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const body = raw as Record<string, unknown>;
+    const candidate = body.data && typeof body.data === 'object' && !Array.isArray(body.data)
+      ? (body.data as Record<string, unknown>)
+      : body;
+    return typeof candidate.id === 'string' && candidate.id ? (candidate as SessionMetaSummary) : null;
+  };
+  const extractWorktreeDirectories = (raw: unknown, projectRoot: string): string[] | null => {
+    if (!Array.isArray(raw)) return null;
+    const paths = raw
+      .map((entry) => (entry && typeof entry === 'object' && typeof (entry as { path?: unknown }).path === 'string'
+        ? (entry as { path: string }).path.trim()
+        : ''))
+      .filter(Boolean);
+    if (paths.length === 0) return [];
+    const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
+    const rootNorm = norm(projectRoot);
+    const checkout = paths
+      .map(norm)
+      .filter((candidate) => rootNorm === candidate || rootNorm.startsWith(candidate === '/' ? '/' : `${candidate}/`))
+      .sort((a, b) => b.length - a.length)[0];
+    if (!checkout) return paths;
+    const suffix = rootNorm.slice(checkout.length).replace(/^\//, '');
+    if (!suffix) return paths;
+    return paths.map((entry) => `${norm(entry)}/${suffix}`);
+  };
+  await Effect.runPromise(
+    Scope.provide(
+      registerProjectOrderConsumer(services.eventBus, {
+        hubId: workspaceReg.remoteHosts.hubId,
+        settings: workspaceReg.settings,
+        defaultInstanceId: () => services.supervisor.defaultInstanceId(),
+        listRemoteProjects: (hostId) => workspaceReg.remoteHosts.projects(hostId),
+        findLocalSession: (sessionID) => services.sessions.index.findBySessionId(sessionID) as SessionMetaSummary | null,
+        isLocalChildSession: (sessionID) => services.sessions.index.isChildSession(sessionID),
+        readLocalSession: async (sessionID) => {
+          const res = await builtinFetch(`http://opencode.internal/api/session/${encodeURIComponent(sessionID)}`).catch(() => null);
+          if (!res?.ok) return null;
+          return unwrapSessionSummary(await res.json().catch(() => null));
+        },
+        resolveLocalGitRoot: (directory) => workspaceReg.git.primaryRoot(directory).catch(() => null),
+        readRemoteSession: async (hostId, sessionID) =>
+          unwrapSessionSummary(
+            await workspaceReg.remoteHosts.readConnectedJson(hostId, `/api/session/${encodeURIComponent(sessionID)}`),
+          ),
+        readRemoteWorktrees: async (hostId, projectRoot) =>
+          extractWorktreeDirectories(
+            await workspaceReg.remoteHosts.readConnectedJson(
+              hostId,
+              `/api/git/worktrees?directory=${encodeURIComponent(projectRoot)}`,
+            ),
+            projectRoot,
+          ),
+      }),
+      scope,
+    ),
+  );
 
   // Register `/api/yuri/sessions/:sessionID/wait` so Hub followers can chunk-poll over HTTP/Relay.
   const extractMessageText = (entry: Record<string, unknown>): string => {

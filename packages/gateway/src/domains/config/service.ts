@@ -102,8 +102,8 @@ const projectOrderStart = Date.now();
 function projectActivity(settings: Settings) {
   const saved = settings.projectOrderActivity;
   return isRecord(saved) && typeof saved.since === 'number' && isRecord(saved.byId)
-    ? { since: saved.since, byId: saved.byId }
-    : { since: projectOrderStart, byId: {} as Settings };
+    ? { since: saved.since, byId: saved.byId, serverManaged: true }
+    : { since: projectOrderStart, byId: {} as Settings, serverManaged: true };
 }
 
 /** Response projection: an explicit allowlist, plus sanitized `projects` and secret presence flags. */
@@ -147,7 +147,7 @@ export function mergeHubProjectLayout(current: Settings, changes: Settings): Set
 }
 
 // Apply only the affected IDs under the settings lock. A late snapshot must not undo a newer drag.
-function promoteProjects(current: Settings, input: unknown, hubId?: string): Settings {
+export function promoteProjects(current: Settings, input: unknown, hubId?: string): Settings {
   if (!hubId || !isRecord(input) || !isRecord(input.activity)) throw fail(400, 'INVALID_PROJECT_ACTIVITY');
   const layout = isRecord(current.hubProjectLayout) ? current.hubProjectLayout : undefined;
   if (layout && layout.hubId !== hubId) throw fail(409, 'PROJECT_HUB_CHANGED');
