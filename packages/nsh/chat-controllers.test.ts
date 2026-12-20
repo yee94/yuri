@@ -310,7 +310,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   function setupOverlay(overrides?: {
     target?: ChatTarget;
     isRemote?: boolean;
-    wide?: boolean;
   }) {
     const target = overrides?.target ?? sessionTarget;
     const mode = createChatModeAdapter(target, { isRemote: overrides?.isRemote });
@@ -340,7 +339,6 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       bodyRows: () => [],
       onRevealSearchHit,
       workspaceDirectories: () => ['/repo'],
-      wideLayout: () => overrides?.wide === true,
     });
 
     return {
@@ -423,10 +421,17 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     expect(coordinator.liveContentBlocked()).toBe(false);
   });
 
-  it('does not present the voice overlay in the wide iPad layout', () => {
-    const { coordinator } = setupOverlay({ wide: true });
+  it('shows the hold-to-talk overlay when recording is neither inline tap dictation nor wide live dictation', () => {
+    const { coordinator } = setupOverlay();
 
     coordinator.recording.set(true);
+    expect(coordinator.voiceOverlayVisible()).toBe(true);
+
+    coordinator.liveDictating.set(true);
+    expect(coordinator.voiceOverlayVisible()).toBe(false);
+
+    coordinator.liveDictating.set(false);
+    coordinator.tapRecording.set(true);
     expect(coordinator.voiceOverlayVisible()).toBe(false);
   });
 

@@ -478,11 +478,199 @@ describe('iPad wide-layout composer autofocus suppression & solid bottom-left di
     expect((phoneMicBranch.props.else as Node).type).toBe('NativeVoiceActivityIcon');
   });
 
-  it('wires wide iPad no-autofocus, bottom-left solid dictation, and side-by-side send in chat-page.tsx', () => {
+  it('wires wide iPad no-autofocus, bottom-left solid dictation, side-by-side send, and shared liveDictating in chat-page.tsx', () => {
     const source = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
     expect(source).toContain('modelKeyboardOperation = !wideLayout() && value === \'model\'');
     expect(source).toContain('if (!wideLayout() && op?.current()');
     expect(source).toContain('wideDictation={wideLayout()}');
     expect(source).toContain('dictation={expandedComposerDictation} sideBySideDictation={wideLayout()}');
+    expect(source).toContain('liveDictating: overlays.liveDictating');
+  });
+
+  it('keeps hold-to-talk touch, overlay, and placeholder active on wide iPad while live tap dictation suppresses the hold overlay', () => {
+    harness.setWide(true);
+    const recording = harness.signal(false);
+    const tapRecording = harness.signal(false);
+    const liveDictating = harness.signal(false);
+    const scope = { hostID: 'h1', lease: 'l1' };
+    const target = { kind: 'session' as const, id: 'ses_wide', title: 'Main', directory: '/repo' };
+    const lane = { scope, generation: 1, current: () => true, request: async () => ({}) };
+    const ctrl = createChatVoiceController({
+      route: { kind: 'chat', target },
+      target,
+      chat: {
+        active: harness.signal(true),
+        syncActive: harness.signal(false),
+        title: () => 'Main',
+        historyGeneration: () => 0,
+        messagesResolved: () => true,
+        historyRepairPending: () => false,
+        visibleMessages: () => [],
+        stop: async () => {},
+        canSend: () => true,
+        sending: () => false,
+        draft: () => '',
+        draftRevision: () => 1,
+        draftStatus: () => 'ready',
+        attachments: () => [],
+        setDraftText: vi.fn(),
+        historyBusy: () => false,
+        queueEdit: () => null,
+        pendingSend: () => null,
+        captureAttachment: () => ({ expectedHost: scope, target, caret: () => 0, adopt: () => true, retire: () => {} }),
+      } as never,
+      operations: { displayCurrent: () => true, current: () => true, operation: () => lane, capture: () => lane, onRetire: () => {} } as never,
+      statusCurrent: () => true,
+      readOnlyPrompt: () => false,
+      recording,
+      tapRecording,
+      liveDictating,
+      attaching: harness.signal(false),
+      inputMode: () => 'normal',
+      admissionState: () => 'complete',
+      displayingSubmittedDraft: () => false,
+      displayedDraft: () => '',
+      composerComposing: () => false,
+      sendDisabled: () => false,
+      sendDraft: vi.fn(),
+      cancelSendDispatch: vi.fn(),
+      editCompactDraft: vi.fn(),
+      canEditDraft: () => true,
+      blurComposer: vi.fn(),
+      focusEditor: vi.fn(),
+      referenceSelection: () => undefined,
+      composerHeight: () => 120,
+      transcriptRef: () => null,
+      coldOpeningRows: () => [],
+      indexOfRow: () => undefined,
+      setFollowing: () => {},
+      hasSessionResource: () => false,
+      showChatError: vi.fn(),
+    });
+    ctrl.voiceProvider.set('volcengine');
+
+    expect(ctrl.voiceCanStart(true)).toBe(true);
+    expect(ctrl.voiceTouchVisible()).toBe(true);
+    expect(ctrl.voiceOverlayVisible()).toBe(false);
+
+    // Hold-to-talk on wide iPad presents the fullscreen hold overlay.
+    harness.getHoldConfig()!.active(true, true);
+    expect(recording()).toBe(true);
+    expect(tapRecording()).toBe(false);
+    expect(liveDictating()).toBe(false);
+    expect(ctrl.voiceOverlayVisible()).toBe(true);
+
+    // Release resets state; tap dictation on wide iPad streams live without showing the hold overlay.
+    harness.getHoldConfig()!.active(false, false);
+    harness.getHoldConfig()!.active(true, false);
+    expect(recording()).toBe(true);
+    expect(tapRecording()).toBe(false);
+    expect(liveDictating()).toBe(true);
+    expect(ctrl.voiceOverlayVisible()).toBe(false);
+    expect(ctrl.dictationRecording()).toBe(true);
+  });
+
+  it('keeps new-session and BTW hold-to-talk touch and overlay active on wide iPad while tap dictation stays inline', () => {
+    harness.setWide(true);
+    const { createNewSessionVoice } = loadNewSessionVoice();
+    const recording = harness.signal(false);
+    const voice = createNewSessionVoice({
+      current: () => true,
+      canStart: () => true,
+      canHold: () => true,
+      recording,
+      setRecording: value => recording.set(value),
+      draft: () => '',
+      draftRevision: () => 1,
+      attachments: () => [],
+      setDraft: vi.fn(),
+      send: vi.fn(),
+      focus: vi.fn(),
+      blur: vi.fn(),
+      failed: vi.fn(),
+    });
+
+    const touchIf = voice.touch as unknown as Node;
+    expect(touchIf.props.when).toBe(true);
+    expect((touchIf.children[0] as Node).props.testID).toBe('new-session-voice-hold');
+
+    // Hold-to-talk keeps live=false (so state.holding() drives the fullscreen overlay),
+    // while tap dictation sets live=true (streaming inline without the hold overlay).
+    harness.getHoldConfig()!.active(true, true);
+    expect(voice.live()).toBe(false);
+    expect(recording()).toBe(true);
+    expect(voice.dictation.recording()).toBe(false);
+
+    harness.getHoldConfig()!.active(false, false);
+    harness.getHoldConfig()!.active(true, false);
+    expect(voice.live()).toBe(true);
+    expect(recording()).toBe(true);
+    expect(voice.dictation.recording()).toBe(true);
+  });
+
+  it('disables child layer onPress and pointerEvents inside non-interactive mobile chrome slots', () => {
+    const source = readFileSync(path.join(root, 'desktop-chrome-slot.tsx'), 'utf8');
+    const exports: Record<string, (...args: never[]) => unknown> = {};
+    const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
+    vm.runInNewContext(
+      ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+      }).outputText,
+      {
+        exports,
+        jsx,
+        If: 'If',
+        Each: 'Each',
+        require(id: string) {
+          if (id === 'nsh') {
+            return {
+              computed: <T>(read: () => T) => read,
+              createMotion: () => ({ play: async () => {}, stop: () => {}, style: {} }),
+              effect: () => {},
+              Image: 'Image',
+              lifecycle: () => 'active',
+              platform: { os: 'ios', version: '26' },
+              reduceMotion: () => false,
+              signal: harness.signal,
+              token: () => '#ffffff',
+              untracked: <T>(read: () => T) => read(),
+              View: 'View',
+              windowSize: () => ({ width: 390, height: 844 }),
+            };
+          }
+          if (id === './appearance') return { nativeAppearance: { current: () => ({ themeIDs: { dark: 'christmas', light: 'christmas' } }) } };
+          if (id === './appearance-colors') return { colorScheme: () => 'dark' };
+          if (id === './chrome-decorations-catalog') {
+            return {
+              activeChromeSlot: () => ({
+                layers: [{ id: 'left-snow', anchor: 'top-left', width: 124, height: 24, onPress: { type: 'playMotion' } }],
+              }),
+            };
+          }
+          if (id === './desktop-theme') return { desktopPalette: () => ({ foreground: '#fff', mutedForeground: '#999', primary: '#0af', border: '#333', background: '#000' }) };
+          throw new Error(`Unexpected dependency in desktop-chrome-slot: ${id}`);
+        },
+      },
+    );
+
+    const { DesktopChromeSlot } = exports as unknown as typeof import('./desktop-chrome-slot');
+    const ifNode = DesktopChromeSlot({ slot: 'composer.frame', containerStyle: { pointerEvents: 'none' } }) as unknown as Node;
+    const renderMounted = ifNode.children[0] as (resolved: () => unknown) => Node;
+    const mountedProps = renderMounted(() => ({
+      layers: [{ id: 'left-snow', anchor: 'top-left', width: 124, height: 24, onPress: { type: 'playMotion' } }],
+    }));
+    const mountedFn = mountedProps.type as (props: Record<string, unknown>) => Node;
+    const mountedTree = mountedFn(mountedProps.props);
+    expect(mountedTree.props.style).toMatchObject({ pointerEvents: 'none' });
+    expect(mountedTree.props.onPress).toBeUndefined();
+
+    const eachNode = mountedTree.children[0] as Node;
+    const renderLayer = eachNode.children[0] as (layer: () => unknown) => Node;
+    const layerEl = renderLayer(() => ({ id: 'left-snow', anchor: 'top-left', width: 124, height: 24, onPress: { type: 'playMotion' } }));
+    const layerTree = (layerEl.type as (props: Record<string, unknown>) => Node)(layerEl.props);
+    expect(layerTree.props.style).toMatchObject({ pointerEvents: 'none' });
+    const innerView = layerTree.children[0] as Node;
+    expect(innerView.props.onPress).toBeUndefined();
+    expect(innerView.props.style).toMatchObject({ pointerEvents: 'none' });
   });
 });

@@ -109,7 +109,7 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     /** True while wide-layout dictation streams into the draft instead of the inline voice bar. */
     live: state.live,
     readonly: () => state.tapRecording() || state.live() || (deps.recording() && holdToTalk.phase() !== 'processing'),
-    touch: <If when={!wideLayout() && (holdToTalk.held() || canStart(true))}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
+    touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
     overlay: <If when={state.holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,
   };
 }

@@ -257,6 +257,7 @@ function ChromeSlotLayerView(props: {
   layer: GuiChromeLayer;
   active: () => boolean;
   quiet: boolean;
+  nonInteractive?: boolean;
   scale: number;
   containerSize: () => { width: number; height: number };
   stateName: () => string | undefined;
@@ -362,6 +363,7 @@ function ChromeSlotLayerView(props: {
       pointerEvents: 'none',
     };
   };
+  const interactive = !props.nonInteractive && !!layer.onPress;
   const outerStyle = (): ViewStyle => {
     const op = staticOpacity();
     const spec = hasAmbientMotion ? activeAmbientSpec() : undefined;
@@ -369,13 +371,12 @@ function ChromeSlotLayerView(props: {
     const mask = maskImg();
     return {
       ...anchorStyle,
-      pointerEvents: layer.onPress ? 'box-none' : 'none',
+      pointerEvents: interactive ? 'box-none' : 'none',
       ...(mask ? { maskImage: mask } : {}),
       ...(useAmbientStyle ? ambient.style : op !== undefined ? { opacity: op } : {}),
     };
   };
 
-  const interactive = !!layer.onPress;
   const innerStyle = (): ViewStyle => {
     const bg = fillColor();
     const grad = gradientBg();
@@ -494,7 +495,8 @@ function ChromeSlotMounted(props: {
     }
   };
 
-  const slotInteractive = () => !!props.spec().onPress;
+  const nonInteractive = () => props.containerStyle?.pointerEvents === 'none';
+  const slotInteractive = () => !nonInteractive() && !!props.spec().onPress;
   const baseStyle = (): ViewStyle => {
     const s = props.spec();
     const w = resolveDim(s.width, props.scale);
@@ -505,7 +507,7 @@ function ChromeSlotMounted(props: {
       ...(s.marginTop !== undefined ? { marginTop: s.marginTop } : {}),
       ...(s.marginBottom !== undefined ? { marginBottom: s.marginBottom } : {}),
       ...props.containerStyle,
-      pointerEvents: props.containerStyle?.pointerEvents === 'none'
+      pointerEvents: nonInteractive()
         ? 'none'
         : slotInteractive()
           ? 'auto'
@@ -555,6 +557,7 @@ function ChromeSlotMounted(props: {
             layer={layer()}
             active={props.active}
             quiet={props.quiet}
+            nonInteractive={nonInteractive()}
             scale={props.scale}
             containerSize={containerSize}
             stateName={currentState}

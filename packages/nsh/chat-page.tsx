@@ -350,7 +350,6 @@ export function Chat(props: ChatPageProps) {
     target: props.target, mode, current, active: chat.active, readOnlyPrompt, goalEnabled,
     onGoalDisabled: () => chat.goal.controller.setArmed(false), editorFocused: pageUi.editorFocused, keyboardElsewhere,
     selectedQuote: () => selection.selectedQuote(), bodyRows, workspaceDirectories, recording, attaching,
-    wideLayout,
     onRevealSearchHit: hit => { if (hit) { scroll.setFollowing(false); scroll.transcriptRef()?.scrollToIndex({ index: historyList.indexOf(hit.rowKey) ?? hit.rowIndex, animated: true, viewPosition: 0.5 }); } },
     btwSideBySide,
     allowSearchShortcut: () => !sidePane,
@@ -404,7 +403,7 @@ export function Chat(props: ChatPageProps) {
   // 5. Facade: speech playback, auto-read, voice dictation, hold-to-talk, attachments, route sync/active.
   voice = createChatVoiceController({
     route: props.route, target: props.target, chat, operations, statusCurrent, readOnlyPrompt,
-    recording: overlays.recording, tapRecording: overlays.tapRecording, attaching: overlays.attaching,
+    recording: overlays.recording, tapRecording: overlays.tapRecording, liveDictating: overlays.liveDictating, attaching: overlays.attaching,
     inputMode: dispatch.inputMode, admissionState: dispatch.admissionState, displayingSubmittedDraft: dispatch.displayingSubmittedDraft,
     displayedDraft: dispatch.displayedDraft, composerComposing: dispatch.composerComposing, sendDisabled: dispatch.sendDisabled,
     sendDraft: dispatch.sendDraft, cancelSendDispatch: () => { dispatch.sendFlight.cancel(); dispatch.clearDispatch(); },

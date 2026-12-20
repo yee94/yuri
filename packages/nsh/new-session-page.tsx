@@ -294,7 +294,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     recording: () => state.recording(), setRecording: value => setState('recording', value), draft: owner.durable.draft, draftRevision: owner.durable.draftRevision, attachments: owner.durable.attachments,
     setDraft: owner.setDraftText, send: () => { if (!sendDisabled()) void submit(); }, focus: () => keyboard.focus(), blur: () => editor?.blur(), failed: () => showError(t('chat.dictation.failed')),
   });
-  const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : voice.live() ? 'chat.dictation.listening' : wideLayout() ? 'chat.chatInput.placeholder.chat' : 'chat.dictation.inputPlaceholder');
+  const composerPlaceholder = () => t(state.mode() === 'shell' ? 'chat.chatInput.placeholder.shell' : voice.live() ? 'chat.dictation.listening' : 'chat.dictation.inputPlaceholder');
   effect(() => { owner.operation(); untracked(attachmentPicker.sync); if (current()) return; restoreModelKeyboard = false; setState('panel', null); keyboard.dismiss(); voice.cancel(); void owner.durable.flush().catch(() => {}); });
   cleanup(() => { launchSeq += 1; stopLaunchMotions(); attachmentPicker.dispose(); catalog.dispose(); });
   effect(() => { const op = owner.operation(); if (storageFailed() && current() && op?.current()) untracked(() => reportOwnedError(undefined, { scope: op.scope, current: () => current() && owner.operation() === op && op.current(), retry: owner.retryStorage })); });

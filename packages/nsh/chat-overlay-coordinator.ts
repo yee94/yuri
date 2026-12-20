@@ -45,8 +45,8 @@ export type ChatOverlayCoordinatorDeps = {
   keyboardElsewhere?: () => boolean; selectedQuote: () => unknown; chromeDock?: () => number;
   bodyRows: () => readonly NativeBodyRow[]; onRevealSearchHit?: (hit: TranscriptSearchHit | null) => void;
   workspaceDirectories?: () => readonly string[] | undefined; recording?: Signal<boolean>; attaching?: Signal<boolean>; btw?: ChatBtwLifecycleDeps;
-  /** Wide iPad/foldable layouts keep dictation inside the composer instead of covering the chat. */
-  wideLayout?: () => boolean;
+  /** Shared signal for wide-layout live dictation streaming inside the composer (no fullscreen hold overlay). */
+  liveDictating?: Signal<boolean>;
   /** True when BTW renders beside the conversation in the wide right side pane instead of covering it. */
   btwSideBySide?: () => boolean;
   /** Allows disabling global mod+f binding for a secondary chat mounted in the right side pane. */
@@ -72,8 +72,8 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const sessionResource = signal<ChatSessionResource | null>(null), linkedImage = signal<ImagePreviewSource | null>(null);
   const fullscreenComposer = signal(false), composerDragTop = signal<number | null>(null), composerAccessoriesHeight = signal(0);
   const resizedComposer = () => fullscreenComposer() || composerDragTop() !== null;
-  const recording = deps.recording ?? signal(false), tapRecording = signal(false), attaching = deps.attaching ?? signal(false);
-  const voiceOverlayVisible = () => recording() && !tapRecording() && deps.wideLayout?.() !== true;
+  const recording = deps.recording ?? signal(false), tapRecording = signal(false), liveDictating = deps.liveDictating ?? signal(false), attaching = deps.attaching ?? signal(false);
+  const voiceOverlayVisible = () => recording() && !tapRecording() && !liveDictating();
   const closeSessionInfo = () => { if (sessionInfo() === 'open') sessionInfo.set('closing'); };
 
   const statusRev = signal(0); let statusSerial = 0;
@@ -178,7 +178,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
     btw, btwModel, btwOnTop, btwRouteActive, btwOperations, btwOperation, btwPresentation,
     fullscreenComposer, composerDragTop, composerAccessoriesHeight, resizedComposer,
     searchOpen, searchQuery, searchIndex, searchMatches, searchMatch, searchRowHighlight, activeSearchIndex, openSearch, closeSearch, updateSearchQuery, stepSearch,
-    recording, tapRecording, attaching, voiceOverlayVisible, composerPinned, sheetSwipeAllowed, liveContentBlocked, closeTransientPanels, openHeaderOption,
+    recording, tapRecording, liveDictating, attaching, voiceOverlayVisible, composerPinned, sheetSwipeAllowed, liveContentBlocked, closeTransientPanels, openHeaderOption,
   });
 }
 export type ChatOverlayCoordinator = ReturnType<typeof createChatOverlayCoordinator>;
