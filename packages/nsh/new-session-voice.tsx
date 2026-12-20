@@ -75,7 +75,7 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
       if (!available()) return;
       const sameDraft = deps.draftRevision() === speechDraftRevision && deps.attachments() === speechAttachments;
       deps.setDraft(draftWithTranscript(deps.draft(), transcript));
-      if (intent === 'send' && sameDraft) deps.send(); else if (intent === 'edit') deps.focus();
+      if (intent === 'send' && sameDraft) deps.send(); else if (intent === 'edit' && !wideLayout()) deps.focus();
     },
   });
   let previousProvider = provider();

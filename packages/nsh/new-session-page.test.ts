@@ -1087,4 +1087,53 @@ describe('iPad wide-pane welcome & PC-aligned first-send transition', () => {
       expect(page.firstSend).toHaveBeenCalledTimes(1);
     } finally { page.unmount(); }
   });
+
+  it('skips autofocus after attachment picking, model dismissal, and soft-keyboard first send in wide iPad mode while enabling side-by-side dictation', async () => {
+    const file = { uri: 'attachment://ipad-picked', name: 'ipad.txt', mime: 'text/plain' };
+    const callNative = vi.fn(async (name: string) => name === 'runtime.pickAttachment' ? file : 99);
+    const page = await pageFixture(() => [], { call: callNative }, true, undefined, { projects: [project], active: 'p' }, { embedded: true });
+    try {
+      // Attachment picking in wide mode adds the attachment without focusing the editor.
+      (page.find('new-session-attach').props.onSelect as (kind: 'files') => void)('files');
+      await flush();
+      expect(page.owners[0]!.owner.durable.attachments()).toEqual([file]);
+      expect(page.keyboard.focus).not.toHaveBeenCalled();
+      expect(page.keyboard.restoreSelection).not.toHaveBeenCalled();
+
+      // Model sheet dismissal in wide mode does not restore keyboard focus.
+      const input = page.find('new-session-composer');
+      call(input, 'onFocus');
+      page.keyboardHeight.set(320);
+      call(page.find('new-session-model'), 'onPress');
+      page.runEffects();
+      const nativeNode = page.render().find(node => node.type === 'yuri.sheet.presentation')!;
+      call(nativeNode, 'onOpened', { generation: nativeNode.props.generation });
+      page.runEffects();
+      call(input, 'onBlur');
+      page.keyboardHeight.set(0);
+      call(page.render().find(node => node.type === 'Models')!, 'onDone');
+      page.runEffects();
+      call(nativeNode, 'onDismissing', { generation: nativeNode.props.generation, interactive: false });
+      call(nativeNode, 'onDismissed', { generation: nativeNode.props.generation, interactive: false });
+      page.runEffects();
+      expect(page.keyboard.focus).not.toHaveBeenCalled();
+
+      // Send button retains dictation and enables side-by-side dictation in wide mode.
+      const sendButton = page.find('send');
+      expect(sendButton.props.sideBySideDictation).toBe(true);
+      expect(sendButton.props.dictationID).toBe('send-dictation');
+
+      // Soft-keyboard first send in wide mode does not request keyboard handoff or autofocus Chat.
+      const transition = await import('./new-session-transition');
+      call(input, 'onFocus');
+      page.keyboardHeight.set(320);
+      call(input, 'onChange', { value: 'Wide soft keyboard send' });
+      call(sendButton, 'onPress');
+      await flush();
+      await vi.advanceTimersByTimeAsync(transition.DESKTOP_NEW_SESSION_STATUS_ENTER_DELAY_MS + 20);
+      await flush();
+      expect(callNative).not.toHaveBeenCalledWith('navigation.keyboard-handoff', expect.anything(), expect.anything());
+      expect(page.firstSend).toHaveBeenCalledWith(expect.objectContaining({ focus: false }));
+    } finally { page.unmount(); }
+  });
 });

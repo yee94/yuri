@@ -211,8 +211,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const previewStatus = createNativeReplyStatusPresentation(() => { const row = state.preview(); return row ? nativeSessionReplyStatus(row, { sending: false, pendingID: row.head.id, establishing: true, live: false, sessionID: '', translate: t }) : null; }, current);
   const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native, busy: value => setState('attaching', value), failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
-  const openPanel = (value: 'model' | 'agent' | 'project' | 'branch') => { if (state.panel() === value) return; restoreModelKeyboard = value === 'model' && editorFocused && keyboardFrame().height > 0; Keyboard.dismiss(); setState('panel', value); };
-  const restoreModelPanelKeyboard = (value: string) => { if (value !== 'model' || state.panel()) return; const shouldRestore = restoreModelKeyboard; restoreModelKeyboard = false; if (shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus(); };
+  const openPanel = (value: 'model' | 'agent' | 'project' | 'branch') => { if (state.panel() === value) return; restoreModelKeyboard = !wideLayout() && value === 'model' && editorFocused && keyboardFrame().height > 0; Keyboard.dismiss(); setState('panel', value); };
+  const restoreModelPanelKeyboard = (value: string) => { if (value !== 'model' || state.panel()) return; const shouldRestore = restoreModelKeyboard; restoreModelKeyboard = false; if (!wideLayout() && shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus(); };
   const branchRoot = isBlankWorkspace(owner.project) || isMultiPathWorkspace(owner.project) ? '' : getWorkspacePrimaryPath(owner.project), branches = createDraftBranchCatalog(owner, branchRoot, current);
   const pickerLabelStyle = { fontSize: 11, lineHeight: 14, fontWeight: '500', opacity: 0.8, flexShrink: 1, numberOfLines: 1 } as const;
   const pickerChip = () => `h-[26px] px-1.5 flex-row items-center gap-1.5 rounded-lg ${mobilePressClass('control')} disabled:opacity-40`;
@@ -473,8 +473,8 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       const viewport = source === pressedSource ? pressedViewport : windowSize(), previewMessage = state.preview()?.head;
       const measurement = previewMessage ? null : await (source === pressedSource ? pressedMeasurement : source?.measure().catch(() => null));
       if (!(await keepForeground(receipt))) return;
-      const mobile = platform.os === 'ios' || platform.os === 'android', hasSoftKeyboard = keyboardFrame().height > 0, focus = editorFocused && (!mobile || hasSoftKeyboard || embedded);
-      const keyboardHandoff = mobile && editorFocused && hasSoftKeyboard ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
+      const mobile = platform.os === 'ios' || platform.os === 'android', hasSoftKeyboard = keyboardFrame().height > 0, focus = editorFocused && (!mobile || (wideLayout() ? !hasSoftKeyboard && embedded : hasSoftKeyboard || embedded));
+      const keyboardHandoff = mobile && !wideLayout() && editorFocused && hasSoftKeyboard ? await native<number | null>('navigation.keyboard-handoff', {}, { timeout: 250 }).catch(() => null) : null;
       const cancelKeyboardHandoff = () => { if (keyboardHandoff != null) void native('navigation.keyboard-handoff', { cancel: keyboardHandoff }).catch(() => {}); };
       if (!current()) { cancelKeyboardHandoff(); await keepForeground(receipt); return; }
       const presentation = { source: measurement ? Promise.resolve(measurement) : undefined, sourceInset: !useStarter && source === editor ? 10 : 0, viewport, focus, keyboardHandoff: keyboardHandoff ?? undefined, preview: previewMessage };
@@ -497,7 +497,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       adopt(raw) { let files; try { files = pickedAttachmentsFrom(raw, attachmentOwner); } catch { return false; } caret = owner.durable.addPickedAttachments(files, revision === owner.durable.draftRevision() ? selection : undefined); insertedRevision = owner.durable.draftRevision(); return true; },
       retire() {},
     });
-    if (!added || !captured.current() || !current() || state.panel() || state.mode() !== 'normal' || state.recording()) return;
+    if (!added || wideLayout() || !captured.current() || !current() || state.panel() || state.mode() !== 'normal' || state.recording()) return;
     if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true); else keyboard.focus();
   }
   const loadCommands = async () => { if (!current() || !owner.directory) return; const cap = owner.captureOperation(), result = rowsFrom(await cap.request(`/api/command?location%5Bdirectory%5D=${encodeURIComponent(owner.directory)}`)); if (current() && cap.current()) setState('commands', result); };
@@ -537,13 +537,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       showingSubmittedPreview={!!submittedText()} submittedPreview={<NativeSubmittedComposerText text={submittedText()} multiline />} attachments={state.mode() === 'normal' ? owner.durable.attachments() : undefined}
       label={composerPlaceholder()} placeholder={composerPlaceholder()} readonly={voice.readonly() || !current() || !!state.preview() || state.launchTransition()}
       onChange={event => { if (state.preview() || state.launchTransition()) return; const value = keyboard.beforeChange(event.value); if (!tryEnterNativeShellMode({ enabled: true, isShellMode: state.mode() === 'shell', composing: keyboard.composing(), previousDraft: owner.durable.draft(), nextValue: value, setShellMode: () => setState('mode', 'shell'), setDraftText: owner.setDraftText, input: editor, restoreSelection: pos => keyboard.restoreSelection(pos, false) })) owner.setDraftText(value); keyboard.refresh(); }}
-      onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} secondaryDictation={wideLayout() || hasContent()} dictation={voice.dictation} dictating={voice.live()} voiceTouch={voice.touch}
+      onAttach={kind => { void attach(kind); }} attachDisabled={attachDisabled()} hasContent={hasContent()} secondaryDictation={wideLayout() || hasContent()} wideDictation={wideLayout()} dictation={voice.dictation} dictating={voice.live()} voiceTouch={voice.touch}
       shellMode={state.mode() === 'shell'}
       shellExitTestID="new-session-normal-mode"
       onExitShellMode={() => setState('mode', 'normal')}
       accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
       <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
-      <NativeComposerSend filledWhenDisabled active={current()} dictation={wideLayout() ? undefined : voice.dictation} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
+      <NativeComposerSend filledWhenDisabled active={current()} dictation={voice.dictation} sideBySideDictation={wideLayout()} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
     </NativeSessionComposer>
     </NativeInlineVoiceComposer>
     <If when={!!keyboard.commandTrigger() && !!state.anchor() && !state.panel()}><Overlay testID="new-session-command-panel" {...overlayProps()}><NativeCommandSuggestions scope={owner.durable.scope} keyboard={keyboard} commands={state.commands()} loadCommands={loadCommands} context={commandContext} /></Overlay></If>

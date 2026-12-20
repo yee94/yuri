@@ -1,0 +1,488 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const root = path.dirname(fileURLToPath(import.meta.url));
+type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+
+const harness = vi.hoisted(() => {
+  const signal = <T>(initial: T) => {
+    let value = initial;
+    return Object.assign(() => value, { set: (next: T) => { value = next; } });
+  };
+  let wide = false;
+  let capturedHoldConfig: {
+    complete: (intent: 'send' | 'edit', transcript: string) => void;
+    active: (active: boolean, held: boolean) => void;
+    focus: () => void;
+  } | null = null;
+  const pickResult = { value: true };
+  const cleanups: Array<() => void> = [];
+  return {
+    signal,
+    getWide: () => wide,
+    setWide: (next: boolean) => { wide = next; },
+    getHoldConfig: () => capturedHoldConfig,
+    setHoldConfig: (cfg: typeof capturedHoldConfig) => { capturedHoldConfig = cfg; },
+    pickResult,
+    cleanups,
+  };
+});
+
+vi.mock('nsh', () => ({
+  batch: <T>(work: () => T) => work(),
+  cleanup: (fn: () => void) => harness.cleanups.push(fn),
+  computed: <T>(read: () => T) => read,
+  effect: () => {},
+  host: { available: () => true, on: () => () => {} },
+  keyboardFrame: () => ({ height: 0, duration: 0 }),
+  keymap: { bind: () => () => {} },
+  lifecycle: () => 'active',
+  platform: { os: 'ios', version: '26' },
+  signal: harness.signal,
+  untracked: <T>(work: () => T) => work(),
+}));
+
+vi.mock('nsh/mobile', () => ({
+  Haptics: { impact: () => {} },
+}));
+
+vi.mock('./wide-layout', () => ({
+  inSidePane: () => false,
+  wideLayout: () => harness.getWide(),
+}));
+
+vi.mock('./chat-hold-to-talk', () => ({
+  createChatHoldToTalk: (config: {
+    complete: (intent: 'send' | 'edit', transcript: string) => void;
+    active: (active: boolean, held: boolean) => void;
+    focus: () => void;
+  }) => {
+    harness.setHoldConfig(config);
+    return {
+      phase: harness.signal<'idle' | 'starting' | 'recording' | 'processing'>('idle'),
+      held: harness.signal(false),
+      cancel: () => {},
+      startInline: () => true,
+      finishInline: () => {},
+    };
+  },
+}));
+
+vi.mock('./chat-hold-to-talk-view', () => ({
+  NativeHoldToTalkOverlay: 'NativeHoldToTalkOverlay',
+  NativeHoldToTalkTouch: 'NativeHoldToTalkTouch',
+}));
+
+vi.mock('./attachment-pick', () => ({
+  createAttachmentPick: () => ({
+    pick: async () => harness.pickResult.value,
+    sync: () => {},
+    dispose: () => {},
+    cancel: async () => {},
+  }),
+}));
+
+vi.mock('./voice-settings', () => ({
+  isVoiceSettingsChangedError: () => false,
+  nextVoiceRecognitionOwner: () => 1,
+  observeNativeVoiceSettings: () => () => ({ dictation: { provider: 'volcengine' }, playback: null, scope: { hostID: 'h1', lease: 'l1' } }),
+  refreshNativeVoiceSettings: async () => null,
+}));
+
+vi.mock('./asr-direct-runner', () => ({ prewarmDirectAsr: async () => {} }));
+vi.mock('./settings-voice-recognition', () => ({ createSettingsVoiceRecognitionAdapter: async () => ({}) }));
+vi.mock('./global-speech', () => ({
+  bindGlobalSpeechSurface: () => ({ stop: async () => {} }),
+  getGlobalSpeech: () => ({ registerFollowResume: () => () => {} }),
+}));
+vi.mock('./speech', () => ({ createNativeSpeechFollow: () => ({ resume: () => {}, pause: () => {} }) }));
+vi.mock('./native-auto-read', () => ({
+  createNativeAutoRead: () => ({
+    state: () => ({ preferred: false, available: false }),
+    toggle: async () => {},
+    beginRecognition: async () => {},
+    endRecognition: () => {},
+  }),
+}));
+vi.mock('./app-navigation', () => ({
+  isDisplayedRouteOnTop: () => true,
+  retainedChatRoute: () => null,
+  revealChatRoute: () => true,
+  topDisplayedRoute: () => null,
+  wideNavigation: { pushDetail: () => {} },
+}));
+vi.mock('./runtime', () => ({ native: async () => null }));
+vi.mock('./state', () => ({
+  app: { connection: () => ({ id: 'h1' }), runtimeScope: () => ({ hostID: 'h1', lease: 'l1' }) },
+  captureHostOperation: () => ({ scope: { hostID: 'h1', lease: 'l1' }, current: () => true, request: async () => ({}) }),
+  epoch: () => 1,
+  reportOwnedError: () => {},
+  run: (fn: () => Promise<unknown>) => fn(),
+}));
+
+import { createChatVoiceController } from './chat-voice-controller';
+
+function loadNewSessionVoice() {
+  const exports: Record<string, (...args: never[]) => unknown> = {};
+  const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
+  vm.runInNewContext(
+    ts.transpileModule(readFileSync(path.join(root, 'new-session-voice.tsx'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+    }).outputText,
+    {
+      exports,
+      jsx,
+      If: 'If',
+      require(id: string) {
+        if (id === 'nsh') {
+          return {
+            batch: <T>(work: () => T) => work(),
+            cleanup: (fn: () => void) => harness.cleanups.push(fn),
+            effect: () => {},
+            host: { available: () => true, on: () => () => {} },
+            keymap: { bind: () => () => {} },
+            platform: { os: 'ios', version: '26' },
+            signal: harness.signal,
+            untracked: <T>(work: () => T) => work(),
+          };
+        }
+        if (id === 'nsh/mobile') return { Haptics: { impact: () => {} } };
+        if (id === './asr-direct-runner') return { prewarmDirectAsr: async () => {} };
+        if (id === './chat-hold-to-talk') {
+          return {
+            createChatHoldToTalk: (config: {
+              complete: (intent: 'send' | 'edit', transcript: string) => void;
+              active: (active: boolean, held: boolean) => void;
+              focus: () => void;
+            }) => {
+              harness.setHoldConfig(config);
+              return {
+                phase: harness.signal<'idle' | 'starting' | 'recording' | 'processing'>('idle'),
+                held: harness.signal(false),
+                cancel: () => {},
+                startInline: () => true,
+                finishInline: () => {},
+              };
+            },
+          };
+        }
+        if (id === './chat-hold-to-talk-view') return { NativeHoldToTalkOverlay: 'NativeHoldToTalkOverlay', NativeHoldToTalkTouch: 'NativeHoldToTalkTouch' };
+        if (id === './kit/store') {
+          return {
+            createStore: <T extends Record<string, unknown>>(init: T) => {
+              const st: Record<string, ReturnType<typeof harness.signal>> = {};
+              for (const k of Object.keys(init)) st[k] = harness.signal(init[k]);
+              const set = (k: string | Partial<T>, v?: unknown) => {
+                if (typeof k === 'string') st[k]?.set(v);
+                else if (k && typeof k === 'object') for (const [p, val] of Object.entries(k)) st[p]?.set(val);
+              };
+              return [st, set] as const;
+            },
+          };
+        }
+        if (id === './live-draft-dictation') {
+          return {
+            createLiveDraftDictation: () => ({ begin: () => {}, end: () => {}, partial: () => {} }),
+            draftWithTranscript: (draft: string, transcript: string) => (draft ? `${draft} ${transcript}` : transcript),
+          };
+        }
+        if (id === './runtime') return { native: async () => null };
+        if (id === './settings-voice-recognition') return { createSettingsVoiceRecognitionAdapter: async () => ({}) };
+        if (id === './state') return { app: { runtimeScope: () => ({ hostID: 'h1', lease: 'l1' }) }, captureHostOperation: () => ({ scope: { hostID: 'h1', lease: 'l1' }, current: () => true, request: async () => ({}) }) };
+        if (id === './voice-settings') {
+          return {
+            isVoiceSettingsChangedError: () => false,
+            nextVoiceRecognitionOwner: () => 1,
+            observeNativeVoiceSettings: () => () => ({ dictation: { provider: 'volcengine' }, playback: null, scope: { hostID: 'h1', lease: 'l1' } }),
+            refreshNativeVoiceSettings: async () => null,
+          };
+        }
+        if (id === './wide-layout') return { wideLayout: () => harness.getWide() };
+        throw new Error(`Unexpected dependency in new-session-voice: ${id}`);
+      },
+    },
+  );
+  return exports as unknown as typeof import('./new-session-voice');
+}
+
+function loadSessionComposer() {
+  const exports: Record<string, (...args: never[]) => Node> = {};
+  const jsx = (type: unknown, props: Node['props'], ...children: unknown[]): Node => ({ type, props: props ?? {}, children });
+  vm.runInNewContext(
+    ts.transpileModule(readFileSync(path.join(root, 'session-composer.tsx'), 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React, jsxFactory: 'jsx' },
+    }).outputText,
+    {
+      exports,
+      jsx,
+      If: 'If',
+      Each: 'Each',
+      require(id: string) {
+        if (id === 'nsh' || id === './appearance-colors') {
+          return {
+            View: 'View', Text: 'Text', token: () => '#ffffff', colorScheme: () => 'dark',
+            platform: { os: 'ios', version: '26' }, keymap: { bind: () => () => {} },
+            computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(),
+            cleanup: () => {}, signal: harness.signal,
+          };
+        }
+        if (id === 'nsh/base') return { Button: 'Button', Input: 'Input' };
+        if (id === './appearance') return { nativeDensity: () => ({ chat: { composerSurface: { paddingTop: 4 }, input: {}, actions: {}, composerActionMargin: 0, send: { disc: 26, target: 32, ghost: 18, hitSlop: 6 } } }), nativeChatTextStyle: () => ({ fontSize: 15 }) };
+        if (id === './chat-haptics') return { chatPressFeedback: () => {} };
+        if (id === './composer-attachment-menu') return { NativeComposerAttachmentMenu: 'NativeComposerAttachmentMenu' };
+        if (id === './composer-surface') return { androidChatComposerSurface: () => ({}), nativeComposerSurface: { borderRadius: 24 }, NativeSessionGlass: 'NativeSessionGlass' };
+        if (id === './android-composer-glass') return { AndroidComposerGlass: 'AndroidComposerGlass' };
+        if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot' };
+        if (id === './desktop-theme') return { desktopColorWithAlpha: () => '#ff0000', mobileComposerFrostBorderStyle: () => ({}) };
+        if (id === './Icon') return { Icon: 'Icon' };
+        if (id === './i18n') return { t: (k: string) => k };
+        if (id === './native-composer-inline-chips') return { chipColors: () => ({}), NativeComposerInlineChips: 'NativeComposerInlineChips' };
+        if (id === './composer-inline-chips') return { compactComposerParts: () => [] };
+        if (id === './agent-avatar') return { NativeAgentAvatar: 'NativeAgentAvatar' };
+        if (id === './message-text') return { nativeQuoteBorderColor: () => '#888' };
+        if (id === './native-composer-spellcheck') return { NativeComposerSpellcheck: 'NativeComposerSpellcheck' };
+        if (id === './native-input-metadata') return { NativeInputMetadata: 'NativeInputMetadata' };
+        if (id === './voice-activity-icon') return { NativeVoiceActivityIcon: 'NativeVoiceActivityIcon' };
+        throw new Error(`Unexpected dependency: ${id}`);
+      },
+    },
+  );
+  return exports as unknown as typeof import('./session-composer');
+}
+
+function findNode(rootNode: unknown, predicate: (node: Node) => boolean): Node | undefined {
+  if (!rootNode || typeof rootNode !== 'object') return undefined;
+  if (Array.isArray(rootNode)) {
+    for (const item of rootNode) {
+      const hit = findNode(item, predicate);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (!('props' in rootNode)) return undefined;
+  const node = rootNode as Node;
+  if (predicate(node)) return node;
+  return findNode(node.children, predicate);
+}
+
+beforeEach(() => {
+  harness.setWide(false);
+  harness.setHoldConfig(null);
+  harness.pickResult.value = true;
+  harness.cleanups.length = 0;
+});
+
+afterEach(() => {
+  harness.cleanups.splice(0).forEach(fn => fn());
+});
+
+describe('iPad wide-layout composer autofocus suppression & solid bottom-left dictation', () => {
+  it('chat-voice-controller skips focus after dictation completion and attachment picking on wide iPad while keeping phone focus', async () => {
+    const setup = (wide: boolean) => {
+      harness.setWide(wide);
+      let draft = '';
+      const setDraftText = vi.fn((text: string) => { draft = text; });
+      const editCompactDraft = vi.fn();
+      const focusEditor = vi.fn();
+      const scope = { hostID: 'h1', lease: 'l1' };
+      const target = { kind: 'session' as const, id: 'ses_1', title: 'Main', directory: '/repo' };
+      const lane = { scope, generation: 1, current: () => true, request: async () => ({}) };
+      const ctrl = createChatVoiceController({
+        route: { kind: 'chat', target },
+        target,
+        chat: {
+          active: harness.signal(true),
+          syncActive: harness.signal(false),
+          title: () => 'Main',
+          historyGeneration: () => 0,
+          messagesResolved: () => true,
+          historyRepairPending: () => false,
+          visibleMessages: () => [],
+          stop: async () => {},
+          canSend: () => true,
+          sending: () => false,
+          draft: () => draft,
+          draftRevision: () => 1,
+          draftStatus: () => 'ready',
+          attachments: () => [],
+          setDraftText,
+          historyBusy: () => false,
+          queueEdit: () => null,
+          pendingSend: () => null,
+          captureAttachment: () => ({
+            expectedHost: scope,
+            target,
+            caret: () => 4,
+            adopt: () => true,
+            retire: () => {},
+          }),
+        } as never,
+        operations: {
+          displayCurrent: () => true,
+          current: () => true,
+          operation: () => lane,
+          capture: () => lane,
+          onRetire: () => {},
+        } as never,
+        statusCurrent: () => true,
+        readOnlyPrompt: () => false,
+        recording: harness.signal(false),
+        tapRecording: harness.signal(false),
+        attaching: harness.signal(false),
+        inputMode: () => 'normal',
+        admissionState: () => 'complete',
+        displayingSubmittedDraft: () => false,
+        displayedDraft: () => draft,
+        composerComposing: () => false,
+        sendDisabled: () => false,
+        sendDraft: vi.fn(),
+        cancelSendDispatch: vi.fn(),
+        editCompactDraft,
+        canEditDraft: () => true,
+        blurComposer: vi.fn(),
+        focusEditor,
+        referenceSelection: () => undefined,
+        composerHeight: () => 120,
+        transcriptRef: () => null,
+        coldOpeningRows: () => [],
+        indexOfRow: () => undefined,
+        setFollowing: () => {},
+        hasSessionResource: () => false,
+        showChatError: vi.fn(),
+      });
+      ctrl.voiceProvider.set('volcengine');
+      return { ctrl, setDraftText, editCompactDraft, focusEditor };
+    };
+
+    const wideCase = setup(true);
+    harness.getHoldConfig()!.complete('edit', '你好 iPad');
+    expect(wideCase.setDraftText).toHaveBeenCalledWith('你好 iPad');
+    expect(wideCase.editCompactDraft).not.toHaveBeenCalled();
+    await wideCase.ctrl.attach('images');
+    expect(wideCase.focusEditor).not.toHaveBeenCalled();
+
+    const phoneCase = setup(false);
+    harness.getHoldConfig()!.complete('edit', '你好 iPhone');
+    expect(phoneCase.setDraftText).toHaveBeenCalledWith('你好 iPhone');
+    expect(phoneCase.editCompactDraft).toHaveBeenCalledTimes(1);
+    await phoneCase.ctrl.attach('images');
+    expect(phoneCase.focusEditor).toHaveBeenCalledExactlyOnceWith(4);
+  });
+
+  it('new-session-voice skips focus after dictation completion on wide iPad while keeping phone focus', () => {
+    const { createNewSessionVoice } = loadNewSessionVoice();
+    const runCase = (wide: boolean) => {
+      harness.setWide(wide);
+      let draft = '';
+      const setDraft = vi.fn((text: string) => { draft = text; });
+      const focus = vi.fn();
+      createNewSessionVoice({
+        current: () => true,
+        canStart: () => true,
+        canHold: () => true,
+        recording: () => false,
+        setRecording: () => {},
+        draft: () => draft,
+        draftRevision: () => 1,
+        attachments: () => [],
+        setDraft,
+        send: vi.fn(),
+        focus,
+        blur: vi.fn(),
+        failed: vi.fn(),
+      });
+      harness.getHoldConfig()!.complete('edit', '语音草稿');
+      return { setDraft, focus };
+    };
+
+    const wideCase = runCase(true);
+    expect(wideCase.setDraft).toHaveBeenCalledWith('语音草稿');
+    expect(wideCase.focus).not.toHaveBeenCalled();
+
+    const phoneCase = runCase(false);
+    expect(phoneCase.setDraft).toHaveBeenCalledWith('语音草稿');
+    expect(phoneCase.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it('places a solid-fill dictation button at the bottom-left before attachments on wide iPad and preserves phone trailing outline mic', () => {
+    const { NativeSessionComposer } = loadSessionComposer();
+    const keyboard = {
+      composing: () => false,
+      ref: () => {},
+      selectedRange: () => undefined,
+      submitBehavior: () => 'newline' as const,
+      onSubmit: () => {},
+      onFocus: () => {},
+      onBlur: () => {},
+      onSelectionChange: () => {},
+      onCompositionChange: () => {},
+    };
+    const render = (wideDictation: boolean, recording = false) =>
+      NativeSessionComposer({
+        inputID: 'composer',
+        attachID: 'composer-attach',
+        active: true,
+        decorate: true,
+        value: 'draft',
+        decorationText: 'draft',
+        references: [],
+        label: 'Message',
+        placeholder: 'Message',
+        readonly: false,
+        keyboard: keyboard as never,
+        surfaceRef: () => {},
+        onChange: () => {},
+        onAttach: () => {},
+        attachDisabled: false,
+        hasContent: true,
+        secondaryDictation: true,
+        wideDictation,
+        dictation: { enabled: () => true, recording: () => recording, onPress: () => {} },
+      }) as Node;
+
+    const wideTree = render(true, false);
+    const wideActions = findNode(wideTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const [leadingMicIf, attachNode, , , trailingMicIf] = wideActions.children as [Node, Node, Node, Node, Node];
+    expect(leadingMicIf.props.when).toBe(true);
+    expect(attachNode.type).toBe('NativeComposerAttachmentMenu');
+    expect(trailingMicIf.props.when).toBe(false);
+    const wideMicButton = leadingMicIf.children[0] as Node;
+    expect(wideMicButton.props.testID).toBe('composer-dictation');
+    const solidBranch = wideMicButton.children[0] as Node;
+    expect(solidBranch.props.when).toBe(true);
+    const solidDisc = solidBranch.children[0] as Node;
+    expect(solidDisc.props.testID).toBe('composer-dictation-disc');
+    expect(String(solidDisc.props.class)).toContain('bg-foreground');
+    expect((solidDisc.children[0] as Node).props).toMatchObject({ name: 'mic', tone: 'background' });
+
+    // Recording swaps to active NativeVoiceActivityIcon.
+    const wideRecordingTree = render(true, true);
+    const wideRecActions = findNode(wideRecordingTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const recMicBranch = ((wideRecActions.children[0] as Node).children[0] as Node).children[0] as Node;
+    expect(recMicBranch.props.when).toBe(false);
+    expect((recMicBranch.props.else as Node).type).toBe('NativeVoiceActivityIcon');
+    expect((recMicBranch.props.else as Node).props.active).toBe(true);
+
+    // Phone keeps mic after attachments without a solid disc.
+    const phoneTree = render(false, false);
+    const phoneActions = findNode(phoneTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const [phoneLeadingIf, , , , phoneTrailingIf] = phoneActions.children as [Node, Node, Node, Node, Node];
+    expect(phoneLeadingIf.props.when).toBe(false);
+    expect(phoneTrailingIf.props.when).toBe(true);
+    const phoneMicBranch = (phoneTrailingIf.children[0] as Node).children[0] as Node;
+    expect(phoneMicBranch.props.when).toBe(false);
+    expect((phoneMicBranch.props.else as Node).type).toBe('NativeVoiceActivityIcon');
+  });
+
+  it('wires wide iPad no-autofocus, bottom-left solid dictation, and side-by-side send in chat-page.tsx', () => {
+    const source = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
+    expect(source).toContain('modelKeyboardOperation = !wideLayout() && value === \'model\'');
+    expect(source).toContain('if (!wideLayout() && op?.current()');
+    expect(source).toContain('wideDictation={wideLayout()}');
+    expect(source).toContain('dictation={expandedComposerDictation} sideBySideDictation={wideLayout()}');
+  });
+});

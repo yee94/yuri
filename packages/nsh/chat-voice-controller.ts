@@ -146,7 +146,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
       const sameDraft = chat.draftRevision() === speechDraftRev && chat.attachments() === speechAttachments;
       if (isSession && intent === 'send' && !sameDraft) return;
       chat.setDraftText(draftWithTranscript(chat.draft(), transcript));
-      if (intent === 'send' && sameDraft && !deps.sendDisabled()) deps.sendDraft(); else if (intent === 'edit') deps.editCompactDraft();
+      if (intent === 'send' && sameDraft && !deps.sendDisabled()) deps.sendDraft(); else if (intent === 'edit' && !wideLayout()) deps.editCompactDraft();
     },
     failed: () => { if (deps.statusCurrent()) deps.showChatError('chat.dictation.failed'); },
     partial: text => { if (liveDictating()) live.partial(text); },
@@ -191,7 +191,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     const selection = chat.captureAttachment(lane, deps.referenceSelection());
     if (!selection.expectedHost || !sameRuntimeScope(selection.expectedHost, lane.scope) || selection.target.kind !== target.kind || selection.target.id !== target.id) { selection.retire(); deps.showChatError('common.unavailable'); return; }
     const added = await attachmentPicker.pick(lane, kind, selection);
-    if (added && lane.current() && deps.canEditDraft() && deps.inputMode() !== 'shell' && !deps.recording()) deps.focusEditor(selection.caret());
+    if (added && !wideLayout() && lane.current() && deps.canEditDraft() && deps.inputMode() !== 'shell' && !deps.recording()) deps.focusEditor(selection.caret());
   }
 
   return {

@@ -82,6 +82,8 @@ export function NativeSessionComposer(props: {
   onKeyPress?: InputProps['onKeyPress'];
   onAttach: (kind: 'images' | 'files') => void; attachDisabled: boolean;
   dictation?: NativeComposerDictation; dictationID?: string; hasContent: boolean; secondaryDictation?: boolean;
+  /** Wide iPad layout places a solid-fill dictation button at the bottom-left corner. */
+  wideDictation?: boolean;
   /** Wide-layout dictation streaming into this editor; tints the rim like the desktop composer. */
   dictating?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
@@ -120,6 +122,27 @@ export function NativeSessionComposer(props: {
       ),
     );
   });
+  const dictationDiscSize = () => Math.max(26, nativeDensity().chat.send.disc);
+  const renderDictationButton = () => (
+    <Button
+      testID={props.dictationID ?? 'composer-dictation'}
+      class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
+      hitSlop={props.wideDictation ? { top: 4, bottom: 4, left: 6, right: 4 } : platform.os === 'android' ? { top: 4, bottom: 4, left: 4, right: 4 } : { left: 2, right: 2 }}
+      disabled={props.dictation?.disabled?.() === true}
+      accessibilityLabel={t(props.dictation?.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')}
+      onPress={() => { if (props.dictation && props.dictation.disabled?.() !== true) props.dictation.onPress(); }}
+    >
+      <If when={props.wideDictation && props.dictation?.recording() !== true} else={<NativeVoiceActivityIcon kind="mic" active={props.dictation?.recording() === true} visible={props.active} size={18} />}>
+        <View
+          testID={`${props.dictationID ?? 'composer-dictation'}-disc`}
+          class="size-6 rounded-full bg-foreground items-center justify-center"
+          style={{ width: dictationDiscSize(), height: dictationDiscSize() }}
+        >
+          <Icon name="mic" size={dictationDiscSize() * .58} tone="background" />
+        </View>
+      </If>
+    </Button>
+  );
   return <View class={resizedClass()} style={{ position: 'relative' }}>
     <If when={platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26}>
       <NativeSessionGlass class="absolute inset-0" onReady={() => glassReady.set(true)} />
@@ -165,6 +188,9 @@ export function NativeSessionComposer(props: {
         </If>
       </View>
       <View ref={props.actionsRef} class="min-h-10 flex-row items-center gap-1" style={{ ...nativeDensity().chat.actions, marginHorizontal: nativeDensity().chat.composerActionMargin }}>
+        <If when={props.wideDictation && (props.secondaryDictation ?? props.hasContent) && props.dictation?.enabled()}>
+          {renderDictationButton()}
+        </If>
         <NativeComposerAttachmentMenu testID={props.attachID} expanded disabled={props.attachDisabled} onSelect={props.onAttach} />
         <If when={props.shellMode === true}>
           <Button
@@ -179,17 +205,8 @@ export function NativeSessionComposer(props: {
           </Button>
         </If>
         {props.modeControl}
-        <If when={(props.secondaryDictation ?? props.hasContent) && props.dictation?.enabled()}>
-          <Button
-            testID={props.dictationID ?? 'composer-dictation'}
-            class="w-9 h-11 android:w-6 android:h-9 shrink-0 rounded-full items-center justify-center active:bg-accent disabled:opacity-40"
-            hitSlop={platform.os === 'android' ? { top: 4, bottom: 4, left: 4, right: 4 } : { left: 2, right: 2 }}
-            disabled={props.dictation?.disabled?.() === true}
-            accessibilityLabel={t(props.dictation?.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')}
-            onPress={() => { if (props.dictation && props.dictation.disabled?.() !== true) props.dictation.onPress(); }}
-          >
-            <NativeVoiceActivityIcon kind="mic" active={props.dictation?.recording() === true} visible={props.active} size={18} />
-          </Button>
+        <If when={!props.wideDictation && (props.secondaryDictation ?? props.hasContent) && props.dictation?.enabled()}>
+          {renderDictationButton()}
         </If>
         {props.leadingActions}
         <View class="flex-1" />

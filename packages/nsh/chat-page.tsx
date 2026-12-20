@@ -209,7 +209,7 @@ export function Chat(props: ChatPageProps) {
     key: remote ? JSON.stringify([epoch(), ...mode.remoteIdentityParts, props.target.directory, props.target.id]) : `${epoch()}:${props.target.kind}:${props.target.directory}:${props.target.id}`,
     storageKey: encodeURIComponent(JSON.stringify([app.connection()?.id, ...mode.remoteIdentityParts, props.target.directory, props.target.kind, props.target.id])),
     onOpenChat: target => { if (liveChat()) openChat(scopedChatTarget(target), { forked: true }); },
-    onForkStage: s => setPageUi('forkStage', s), onFocusComposer: () => { if (canEditDraft()) editCompactDraft(); }, onNotify: m => { if (operations.current()) setPageUi('toast', m); },
+    onForkStage: s => setPageUi('forkStage', s), onFocusComposer: () => { if (canEditDraft() && !wideLayout()) editCompactDraft(); }, onNotify: m => { if (operations.current()) setPageUi('toast', m); },
   });
   effect(() => { if (pageUi.forkStage() === 'opening' && !isRouteOnTop()) setPageUi('forkStage', null); });
 
@@ -363,7 +363,7 @@ export function Chat(props: ChatPageProps) {
     mode, operation: operations.operation, operationCurrent: operations.current, btwOperation: overlays.btwOperation, btw: overlays.btw, btwSideBySide,
     statusCurrent, isRouteOnTop, readOnlyPrompt, resizedComposer: overlays.resizedComposer, recording: overlays.recording,
     editorFocused: pageUi.editorFocused, sending: chat.sending, canSend: chat.canSend, inputMode: dispatch.inputMode,
-    conversationQuotes, runtimeScope: app.runtimeScope, editCompactDraft,
+    conversationQuotes, runtimeScope: app.runtimeScope, editCompactDraft: () => { if (!wideLayout()) editCompactDraft(); },
   });
 
   // 4. Single-writer scroll controller: list ref, chrome dock, history pagination, reading hold, followBottom, keyboard/composer auto-scroll.
@@ -383,7 +383,7 @@ export function Chat(props: ChatPageProps) {
   });
   if (pendingPresentationFlush) { scroll.footer.beforeHistoryPresentationFlush(pendingPresentationFlush); pendingPresentationFlush = undefined; }
   effect(() => { if (scroll.chromeState().dock > 0) untracked(overlays.statusPopovers.close); });
-  const focusQueueDraft = () => { if (scroll.chromeState().dock === 0) editCompactDraft(); };
+  const focusQueueDraft = () => { if (scroll.chromeState().dock === 0 && !wideLayout()) editCompactDraft(); };
 
   replyMotion = createSessionReplyMotion(() => scroll.following() && !overlays.searchOpen() && operations.current() && chat.active() && lifecycle() === 'active', historyList.indexOf, scroll.readTranscriptMetrics);
 
@@ -394,7 +394,7 @@ export function Chat(props: ChatPageProps) {
     const value = nextPrompt.text();
     if (!value || chat.draft()) return;
     dispatch.setComposerText(value);
-    editCompactDraft(value.length);
+    if (!wideLayout()) editCompactDraft(value.length);
   }
   effect(() => {
     if (!nextPrompt.text() || !pageUi.editorFocused() || typeof keymap?.bind !== 'function') return;
@@ -604,12 +604,12 @@ export function Chat(props: ChatPageProps) {
   let modelKeyboardOperation: ReturnType<typeof operations.operation> = null;
   function setComposerSelectionPicker(value: 'model' | 'agent' | null) {
     if (value === overlays.modelPicker()) return;
-    if (value) { modelKeyboardOperation = value === 'model' && pageUi.editorFocused() && keyboardFrame().height > 0 ? operations.operation() : null; Keyboard.dismiss(); }
+    if (value) { modelKeyboardOperation = !wideLayout() && value === 'model' && pageUi.editorFocused() && keyboardFrame().height > 0 ? operations.operation() : null; Keyboard.dismiss(); }
     overlays.modelPicker.set(value);
   }
   function restoreModelKeyboard() {
     const op = modelKeyboardOperation; modelKeyboardOperation = null;
-    if (op?.current() && canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly() && !overlays.liveContentBlocked() && !overlays.searchOpen() && !pageUi.editorFocused() && editor) { showEditor(); editor.focus(); }
+    if (!wideLayout() && op?.current() && canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly() && !overlays.liveContentBlocked() && !overlays.searchOpen() && !pageUi.editorFocused() && editor) { showEditor(); editor.focus(); }
   }
   function openSelection() {
     if (mode.isAssistant) { const bot = app.bots().find(i => i.id === props.target.id); if (bot) nav.push({ kind: 'assistant-details', bot }); else report(new Error(t('native.feedback.operation'))); }
@@ -936,21 +936,17 @@ export function Chat(props: ChatPageProps) {
             <NativeSessionComposer inputID="composer" attachID="composer-attach" resized={overlays.resizedComposer()} surfaceRef={v => composerAnchor.set(v)} actionsRef={v => composerActionsAnchor.set(v)} editorRef={bindSessionEditor} keyboard={dispatch.referenceKeyboard} active={chat.active() && lifecycle() === 'active'} chromeActive={editorExpanded() && chat.active() && lifecycle() === 'active'} decorate={!dispatch.displayingSubmittedDraft() && chat.active() && lifecycle() === 'active'} value={dispatch.displayedDraft()} showingSubmittedPreview={!!dispatch.submittedText()} submittedPreview={<NativeSubmittedComposerText text={dispatch.submittedText()} multiline />} decorationText={dispatch.displayedDraft()} references={chat.references()} attachments={dispatch.inputMode() === 'normal' ? dispatch.displayedAttachments() : undefined} label={t(dispatch.inputMode() === 'shell' ? 'chat.chatInput.placeholder.shell' : 'chat.chatInput.placeholder.chatCompact')} placeholder={voice.sessionComposerPlaceholder()} readonly={selection.selectionBar() || voice.voiceReadonly() || !canEditDraft()} onFocus={() => { setPageUi('editorFocused', true); finishOpeningEditor(); }} onBlur={() => setPageUi('editorFocused', false)}
               onChange={e => { if (readOnlyPrompt()) return; const val = dispatch.referenceKeyboard.beforeChange(e.value); if (!tryEnterNativeShellMode({ enabled: session, isShellMode: dispatch.inputMode() === 'shell', composing: dispatch.referenceKeyboard.composing(), previousDraft: dispatch.displayedDraft(), nextValue: val, setShellMode: () => dispatch.inputMode.set('shell'), setDraftText: dispatch.setComposerText, input: editor, restoreSelection: pos => dispatch.referenceKeyboard.restoreSelection(pos, false) })) { const pasted = session && dispatch.inputMode() === 'normal' ? applyComposerPasteFromChange({ text: dispatch.displayedDraft(), references: chat.references(), files: dispatch.displayedAttachments() }, val, { sessions: remote ? undefined : app.sessions(), includeIconSlot: true, pastedTextLabel: (index, count) => t('chat.chatInput.pastedTextReference', { index, count }) }) : null; if (pasted && chat.applyPastedContent(pasted)) { /* Restored copied chips and attachments. */ } else dispatch.setComposerText(val); } dispatch.referenceKeyboard.refresh(); }}
               suggestion={nextPrompt.text()} onAcceptSuggestion={editSuggestedDraft}
-              onAttach={voice.chooseAttachment} attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()} hasContent={hasComposerContent()} secondaryDictation={wideLayout() || hasComposerContent() || chat.busy()} dictation={expandedComposerDictation} dictating={voice.dictationRecording()} voiceTouch={renderVoiceTouch('composer-voice-hold')}
+              onAttach={voice.chooseAttachment} attachDisabled={!statusCurrent() || overlays.attaching() || dispatch.inputMode() === 'shell' || !editorExpanded()} hasContent={hasComposerContent()} secondaryDictation={wideLayout() || hasComposerContent() || chat.busy()} wideDictation={wideLayout()} dictation={expandedComposerDictation} dictating={voice.dictationRecording()} voiceTouch={renderVoiceTouch('composer-voice-hold')}
               sharedGlass
               shellMode={dispatch.inputMode() === 'shell'}
               shellExitTestID="composer-normal-mode"
                onExitShellMode={() => dispatch.inputMode.set('normal')}
                hasResizeHandle
                resizeHandle={<If when={editorExpanded()}><NativeComposerResizeHandle active={canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly()} fullscreen={overlays.fullscreenComposer()} top={mode.headerBottom()} restingTop={Math.max(mode.headerBottom(), windowSize().height - scroll.composerHeight() + overlays.composerAccessoriesHeight())} onDrag={v => overlays.composerDragTop.set(v)} onSnap={v => overlays.fullscreenComposer.set(v)} /></If>}
-               leadingActions={<If when={wideLayout() && goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}><View class="flex-row items-center gap-1"><NativeGoalChip owner={chat.goal} enabled={goalEnabled()} /><NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} /></View></If>}
+               leadingActions={<If when={goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}><View class="flex-row items-center gap-1"><NativeGoalChip owner={chat.goal} enabled={goalEnabled()} /><NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} /></View></If>}
                accessories={<><NativeConversationQuoteChips quotes={dispatch.displayedQuotes()} listRef={dispatch.bindComposerQuoteStrip} disabled={chat.sending()} onRemove={idx => { if (!chat.sending()) { const targetQuote = dispatch.displayedQuotes()[idx]; const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1; if (realIdx >= 0) conversationQuotes.set(conversationQuotes().filter((_, p) => p !== realIdx)); } }} />{renderAttachmentStrip(liveChat)}</>}>
-               <If when={!wideLayout()}>
-                 <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
-                 <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} />
-               </If>
-              <If when={session}><NativeComposerSelection target={props.target} active={chat.active()} open={overlays.modelPicker()} onOpenChange={setComposerSelectionPicker} onDismissing={restoreModelKeyboard} onClosed={restoreModelKeyboard} onOpenProviders={remote ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }} onNotify={m => setPageUi('toast', m)} onModelWrite={p => { pendingModelWrite = p; }} onSelection={a => { headerSelection.set(a); if (!remote && liveChat()) botCreationContext.update(props.target.directory, selectedModelFrom(a), text(a.agent) || undefined); }} /></If>
-              <NativeComposerSend filledWhenDisabled active={statusCurrent()} dictation={wideLayout() ? undefined : expandedComposerDictation} dictationID="send-dictation" inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+               <If when={session}><NativeComposerSelection target={props.target} active={chat.active()} open={overlays.modelPicker()} onOpenChange={setComposerSelectionPicker} onDismissing={restoreModelKeyboard} onClosed={restoreModelKeyboard} onOpenProviders={remote ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }} onNotify={m => setPageUi('toast', m)} onModelWrite={p => { pendingModelWrite = p; }} onSelection={a => { headerSelection.set(a); if (!remote && liveChat()) botCreationContext.update(props.target.directory, selectedModelFrom(a), text(a.agent) || undefined); }} /></If>
+              <NativeComposerSend filledWhenDisabled active={statusCurrent()} dictation={expandedComposerDictation} sideBySideDictation={wideLayout()} dictationID="send-dictation" inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </NativeSessionComposer>
             <If when={!!dispatch.referenceKeyboard.commandTrigger() && !!suggestionsAnchor()}>{renderSuggestionOverlay('composer-command-panel', <NativeCommandSuggestions scope={chat.referenceScope} keyboard={dispatch.referenceKeyboard} commands={chat.commands()} loadCommands={chat.loadCommands} context={dispatch.commandContext()} maxHeight={suggestionMaxHeight()} />)}</If>
             <If when={!!dispatch.referenceTrigger() && !!suggestionsAnchor()}>{renderSuggestionOverlay('composer-reference-panel', <NativeReferencePicker localSessions={remote ? undefined : (_scope, currentID) => localSessionReferenceCandidates(untracked(app.sessions), untracked(app.projects), currentID)} scope={chat.referenceScope} keyboard={dispatch.referenceKeyboard} currentSessionID={props.target.id} maxHeight={suggestionMaxHeight()} open={!!dispatch.referenceTrigger()} query={dispatch.referenceTrigger()?.query} request={operations.operation()?.request ?? (() => Promise.reject(new Error('page_operation_stale')))} onClose={dispatch.dismissReferences} />)}</If>
