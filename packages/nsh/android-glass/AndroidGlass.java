@@ -16,7 +16,7 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
             @Override void setSuppressed(View v, boolean suppressed) { VivoMaterial.setSuppressed(v, suppressed); }
             @Override void setHeaderAlpha(View v, float alpha) { VivoMaterial.setHeaderAlpha(v, alpha); }
         },
-        HYPER_OS(2, true) {
+        HYPER_OS(4, true) {
             boolean apply(View v, boolean dark, float r, boolean header, boolean menu) {
                 return header ? XiaomiMaterial.applyHeader(v) : menu ? XiaomiMaterial.applyMenu(v, dark, r) : XiaomiMaterial.apply(v, dark, r);
             }

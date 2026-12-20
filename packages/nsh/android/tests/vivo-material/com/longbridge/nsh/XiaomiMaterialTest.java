@@ -94,8 +94,9 @@ public final class XiaomiMaterialTest {
         menuDecor.radii = new float[] { 48, 48, 48, 48 };
         Choreographer frames = Choreographer.getInstance();
         AndroidGlass.update(popup, menuDecor, true, 0xff161616, 18); // bit 1 + bit 4 (menu)
-        check(menuDecor.androidGlass.active && !menuDecor.androidGlass.suppressesFill() && !menuDecor.androidGlass.suppressesBorder(),
-                "HyperOS menu binds Bionics immediately and keeps 50% theme tint");
+        check(menuDecor.androidGlass.active && menuDecor.androidGlass.provider.fillDivisor == 4
+                        && !menuDecor.androidGlass.suppressesFill() && !menuDecor.androidGlass.suppressesBorder(),
+                "HyperOS menu binds Bionics immediately and keeps a light theme tint");
         check(root.children.size() == 2 && popup.calls.contains("blur:40,96") && noVivo(popup.calls),
                 "in-place HyperOS morph adds no unmanaged View to root");
         check(popup.sx < 1f && popup.sy < 1f && frames.pending != null, "open spring starts scaled on popup itself");

@@ -59,9 +59,9 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 - **双材质路径**：支持 HyperOS 4 Bionics 接口（`setMiViewMaterialType` / `setMiGlassSdfMaxSize` / `setMiGlassBlurRadius` / `setMiGlass`）且系统未切至经典模式时，走柔光玻璃路径——按屏幕密度换算物理像素模糊半径（small `16 dp`、big `40 dp`），使用 42 槽光学参数（参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，深色清零固定白内层并降低方向光高光以兼顾 50% 主题底色下的可读性），并可选启用 `setMiBackgroundBlurEnhanceFlag(8192, 12288)` 圆角增强。无柔光玻璃接口或系统选用 `material_style == 0` 时，自动走 Classic 原生高斯模糊（`setMiBackgroundBlurRadius` 按 `32 dp` 换算并启用 `(4096, 12288)` 增强）。
 - **渐进式顶栏模糊**：`HyperHeader` 在 `setMiBackgroundBlurType` 与 `setBackgroundGradientBlurParams` 可用时声明 `host.params.headerBlur`，以无色模式从顶部 `min(18 dp, 0.45h, 120 px)` 线性渐变为底部 0 模糊，调用失败自动回退原渐隐遮罩。
 - **底栏原生透镜滑块**：`HyperSlider` 在 Bionics 柔光玻璃可用且启用动效时声明 `host.params.glassSlider`。静止不绑定材质，按下时单次绑定清透高折射玻璃并开启硬件圆角裁剪，复用单份 42 槽数组在 60 ms 内淡入折射（深色柔化边光），横拖期间仅更新视图位移与缩放，松手 40 ms 消退折射、280 ms 清理材质并恢复底板与裁剪状态。
-- **菜单原生弹簧展开**：`HyperMenuMorph` 在 HyperOS 模糊或柔光玻璃可用且启用动效时与 OriginOS 共用 `host.params.menuMorph` 与 `GlassMenuMorph` 契约。HyperOS 无公开的多形状液态 SDF 融合接口，直接在菜单自身的 `XiaomiMaterial.applyMenu` 视图上以单帧时钟执行 280 ms 锚点弹簧展开（Bionics 柔光玻璃采用 `20 dp / 48 dp` 模糊并在展开期间复用单份 42 槽数组叠加折射与边光脉冲、落位归零；HyperOS 2/3 经典高斯模糊采用 `36 dp` 且零 `setMiGlass` 调用），叠加 Android 12+ `RenderEffect` 内容去模糊与覆盖角位按钮隐藏/恢复，不向 NSH 根容器插入额外托管外视图，仍保留 50% 主题底色护字与关闭窗口传递。真机观感与帧耗时仍需在小米手机上实测。
+- **菜单原生弹簧展开**：`HyperMenuMorph` 在 HyperOS 模糊或柔光玻璃可用且启用动效时与 OriginOS 共用 `host.params.menuMorph` 与 `GlassMenuMorph` 契约。HyperOS 无公开的多形状液态 SDF 融合接口，直接在菜单自身的 `XiaomiMaterial.applyMenu` 视图上以单帧时钟执行 280 ms 锚点弹簧展开（Bionics 柔光玻璃采用 `20 dp / 48 dp` 模糊并在展开期间复用单份 42 槽数组叠加折射与边光脉冲、落位归零；HyperOS 2/3 经典高斯模糊采用 `36 dp` 且零 `setMiGlass` 调用），叠加 Android 12+ `RenderEffect` 内容去模糊与覆盖角位按钮隐藏/恢复，不向 NSH 根容器插入额外托管外视图，仍保留四分之一主题底色护字与关闭窗口传递。真机观感与帧耗时仍需在小米手机上实测。
 
-客户端始终关闭窗口模糊传递，保留一半主题底色保护文字。调用异常或明确返回 false 时成对清理材质、模糊与增强标记并恢复实底（不向 `setMiGlass` 传空数组）。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序 `MiProbe` 展示接口就绪状态与当前模式，对比原图、应用内配置和开启窗口传递的参考配置，真机效果及帧耗时仍需在小米手机上实测。
+客户端始终关闭窗口模糊传递，保留四分之一主题底色保护文字，避免 HyperOS 原生材质叠加后发灰。调用异常或明确返回 false 时成对清理材质、模糊与增强标记并恢复实底（不向 `setMiGlass` 传空数组）。系统静默忽略调用时无法通过返回值确认像素效果。独立验证程序 `MiProbe` 展示接口就绪状态与当前模式，对比原图、应用内配置和开启窗口传递的参考配置，真机效果及帧耗时仍需在小米手机上实测。
 
 ### OriginOS 7 接口与使用范围
 
