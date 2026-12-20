@@ -122,12 +122,15 @@ function DesktopGlassSearch(props: {
 }
 
 const MODEL_DETAIL_DELAY_MS = 450;
+const MODEL_DETAIL_RELEASE_MS = 220;
 
 function DesktopModelDetailOverlay(props: {
   active: () => boolean;
   row: () => PickerRow | undefined;
   anchorFor: (key: string) => ViewRef | null;
   scrollVersion: () => number;
+  onCardEnter: () => void;
+  onCardLeave: () => void;
 }) {
   const visibleKey = signal<string | null>(null);
   const copiedID = signal<string | null>(null);
@@ -207,6 +210,8 @@ function DesktopModelDetailOverlay(props: {
       >
         <View
           testID="model-detail-card"
+          onMouseEnter={props.onCardEnter}
+          onMouseLeave={props.onCardLeave}
           style={{
             ...desktopGlassPopoverStyle(12),
             minWidth: 224,
@@ -693,6 +698,14 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
   const highlightedModelRow = computed(() => tab === 'model' ? selectableModelRows()[highlightedIndex()] : undefined);
   const highlightedModelKey = computed(() => highlightedModelRow()?.key);
   const hoveredModelKey = signal<string | null>(null);
+  let hoverReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+  const cancelHoverRelease = () => { if (hoverReleaseTimer !== undefined) { clearTimeout(hoverReleaseTimer); hoverReleaseTimer = undefined; } };
+  // Grace period so the pointer can travel from the row onto the detail card.
+  const releaseHoverSoon = () => {
+    cancelHoverRelease();
+    hoverReleaseTimer = setTimeout(() => { hoverReleaseTimer = undefined; hoveredModelKey.set(null); }, MODEL_DETAIL_RELEASE_MS);
+  };
+  cleanup(cancelHoverRelease);
   const hoveredModelRow = computed(() => {
     const row = highlightedModelRow();
     return row && row.key === hoveredModelKey() ? row : undefined;
@@ -749,6 +762,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
       if (count === 0) return;
       const prev = highlightedIndex();
       const next = (prev + delta + count) % count;
+      cancelHoverRelease();
       hoveredModelKey.set(null);
       highlightedIndex.set(next);
       if (tab === 'model') {
@@ -931,10 +945,11 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         onMouseEnter={() => {
           const idx = selectableModelIndex().get(row().key);
           if (idx !== undefined && untracked(highlightedIndex) !== idx) highlightedIndex.set(idx);
+          cancelHoverRelease();
           hoveredModelKey.set(row().key);
         }}
         onMouseLeave={() => {
-          if (untracked(hoveredModelKey) === row().key) hoveredModelKey.set(null);
+          if (untracked(hoveredModelKey) === row().key) releaseHoverSoon();
         }}
       >
         <Button testID={`model-${entry().providerID}-${entry().modelID}`} {...fb} class="flex-1 min-w-0 justify-center disabled:opacity-40" style={{ ...desktopModelButtonStyle, gap: 1 }} disabled={busyOrLocked()} onPress={() => selectModel(entry(), effectiveResolveVariant(entry(), showProvider()))}>
@@ -1157,6 +1172,8 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         row={hoveredModelRow}
         anchorFor={key => modelRowRefs.get(key) ?? null}
         scrollVersion={detailScrollVersion}
+        onCardEnter={cancelHoverRelease}
+        onCardLeave={releaseHoverSoon}
       />
       <DesktopModelVariantOverlay
         active={() => desktop && tab === 'model' && isActive() && !variantTarget()}
