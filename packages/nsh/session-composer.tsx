@@ -85,7 +85,7 @@ export function NativeSessionComposer(props: {
   /** Wide-layout dictation streaming into this editor; tints the rim like the desktop composer. */
   dictating?: boolean;
   shellMode?: boolean; onExitShellMode?: () => void; shellExitTestID?: string;
-  accessories?: JSX.Element; hasResizeHandle?: boolean; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; children?: JSX.Element;
+  accessories?: JSX.Element; hasResizeHandle?: boolean; resizeHandle?: JSX.Element; voiceTouch?: JSX.Element; modeControl?: JSX.Element; leadingActions?: JSX.Element; children?: JSX.Element;
 }) {
   const glassReady = signal(false);
   let editorHeight: number | undefined;
@@ -191,6 +191,7 @@ export function NativeSessionComposer(props: {
             <NativeVoiceActivityIcon kind="mic" active={props.dictation?.recording() === true} visible={props.active} size={18} />
           </Button>
         </If>
+        {props.leadingActions}
         <View class="flex-1" />
         {props.children}
       </View>

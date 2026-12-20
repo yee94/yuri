@@ -350,6 +350,7 @@ export function Chat(props: ChatPageProps) {
     target: props.target, mode, current, active: chat.active, readOnlyPrompt, goalEnabled,
     onGoalDisabled: () => chat.goal.controller.setArmed(false), editorFocused: pageUi.editorFocused, keyboardElsewhere,
     selectedQuote: () => selection.selectedQuote(), bodyRows, workspaceDirectories, recording, attaching,
+    wideLayout,
     onRevealSearchHit: hit => { if (hit) { scroll.setFollowing(false); scroll.transcriptRef()?.scrollToIndex({ index: historyList.indexOf(hit.rowKey) ?? hit.rowIndex, animated: true, viewPosition: 0.5 }); } },
     btwSideBySide,
     allowSearchShortcut: () => !sidePane,
@@ -939,12 +940,15 @@ export function Chat(props: ChatPageProps) {
               sharedGlass
               shellMode={dispatch.inputMode() === 'shell'}
               shellExitTestID="composer-normal-mode"
-              onExitShellMode={() => dispatch.inputMode.set('normal')}
-              hasResizeHandle
-              resizeHandle={<If when={editorExpanded()}><NativeComposerResizeHandle active={canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly()} fullscreen={overlays.fullscreenComposer()} top={mode.headerBottom()} restingTop={Math.max(mode.headerBottom(), windowSize().height - scroll.composerHeight() + overlays.composerAccessoriesHeight())} onDrag={v => overlays.composerDragTop.set(v)} onSnap={v => overlays.fullscreenComposer.set(v)} /></If>}
-              accessories={<><NativeConversationQuoteChips quotes={dispatch.displayedQuotes()} listRef={dispatch.bindComposerQuoteStrip} disabled={chat.sending()} onRemove={idx => { if (!chat.sending()) { const targetQuote = dispatch.displayedQuotes()[idx]; const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1; if (realIdx >= 0) conversationQuotes.set(conversationQuotes().filter((_, p) => p !== realIdx)); } }} />{renderAttachmentStrip(liveChat)}</>}>
-              <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
-              <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} />
+               onExitShellMode={() => dispatch.inputMode.set('normal')}
+               hasResizeHandle
+               resizeHandle={<If when={editorExpanded()}><NativeComposerResizeHandle active={canEditDraft() && !selection.selectionBar() && !voice.voiceReadonly()} fullscreen={overlays.fullscreenComposer()} top={mode.headerBottom()} restingTop={Math.max(mode.headerBottom(), windowSize().height - scroll.composerHeight() + overlays.composerAccessoriesHeight())} onDrag={v => overlays.composerDragTop.set(v)} onSnap={v => overlays.fullscreenComposer.set(v)} /></If>}
+               leadingActions={<If when={wideLayout() && goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}><View class="flex-row items-center gap-1"><NativeGoalChip owner={chat.goal} enabled={goalEnabled()} /><NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} /></View></If>}
+               accessories={<><NativeConversationQuoteChips quotes={dispatch.displayedQuotes()} listRef={dispatch.bindComposerQuoteStrip} disabled={chat.sending()} onRemove={idx => { if (!chat.sending()) { const targetQuote = dispatch.displayedQuotes()[idx]; const realIdx = targetQuote !== undefined ? conversationQuotes().indexOf(targetQuote) : -1; if (realIdx >= 0) conversationQuotes.set(conversationQuotes().filter((_, p) => p !== realIdx)); } }} />{renderAttachmentStrip(liveChat)}</>}>
+               <If when={!wideLayout()}>
+                 <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
+                 <NativeGoalObjectiveCounter armed={goalEnabled() && chat.goal.state().armed} length={chat.draft().length} />
+               </If>
               <If when={session}><NativeComposerSelection target={props.target} active={chat.active()} open={overlays.modelPicker()} onOpenChange={setComposerSelectionPicker} onDismissing={restoreModelKeyboard} onClosed={restoreModelKeyboard} onOpenProviders={remote ? undefined : () => { if (liveChat()) nav.push({ kind: 'settings', route: { page: 'providers', directory: props.target.directory } }); }} onNotify={m => setPageUi('toast', m)} onModelWrite={p => { pendingModelWrite = p; }} onSelection={a => { headerSelection.set(a); if (!remote && liveChat()) botCreationContext.update(props.target.directory, selectedModelFrom(a), text(a.agent) || undefined); }} /></If>
               <NativeComposerSend filledWhenDisabled active={statusCurrent()} dictation={wideLayout() ? undefined : expandedComposerDictation} dictationID="send-dictation" inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
             </NativeSessionComposer>

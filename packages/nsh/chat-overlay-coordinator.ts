@@ -45,6 +45,8 @@ export type ChatOverlayCoordinatorDeps = {
   keyboardElsewhere?: () => boolean; selectedQuote: () => unknown; chromeDock?: () => number;
   bodyRows: () => readonly NativeBodyRow[]; onRevealSearchHit?: (hit: TranscriptSearchHit | null) => void;
   workspaceDirectories?: () => readonly string[] | undefined; recording?: Signal<boolean>; attaching?: Signal<boolean>; btw?: ChatBtwLifecycleDeps;
+  /** Wide iPad/foldable layouts keep dictation inside the composer instead of covering the chat. */
+  wideLayout?: () => boolean;
   /** True when BTW renders beside the conversation in the wide right side pane instead of covering it. */
   btwSideBySide?: () => boolean;
   /** Allows disabling global mod+f binding for a secondary chat mounted in the right side pane. */
@@ -71,7 +73,7 @@ export function createChatOverlayCoordinator(deps: ChatOverlayCoordinatorDeps) {
   const fullscreenComposer = signal(false), composerDragTop = signal<number | null>(null), composerAccessoriesHeight = signal(0);
   const resizedComposer = () => fullscreenComposer() || composerDragTop() !== null;
   const recording = deps.recording ?? signal(false), tapRecording = signal(false), attaching = deps.attaching ?? signal(false);
-  const voiceOverlayVisible = () => recording() && !tapRecording();
+  const voiceOverlayVisible = () => recording() && !tapRecording() && deps.wideLayout?.() !== true;
   const closeSessionInfo = () => { if (sessionInfo() === 'open') sessionInfo.set('closing'); };
 
   const statusRev = signal(0); let statusSerial = 0;

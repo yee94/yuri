@@ -94,7 +94,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
   const stopReply = () => { if (isSession) deps.cancelSendDispatch(); void run(chat.stop); };
   const voiceProvider = signal<SpeechSettings['sttProvider'] | null>(null);
   const voiceEnabled = () => voiceProvider() !== null && deps.inputMode() === 'normal';
-  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (chat.draft() === '' && keyboardFrame().height === 0));
+  const voiceCanStart = (hold: boolean) => voiceEnabled() && !deps.readOnlyPrompt() && deps.statusCurrent() && operations.current() && chat.canSend() && !chat.sending() && !deps.attaching() && !deps.displayingSubmittedDraft() && chat.draftStatus() === 'ready' && deps.admissionState() === 'complete' && !chat.historyBusy() && !chat.historyRepairPending() && !chat.queueEdit() && !chat.pendingSend() && !deps.composerComposing() && (!hold || (!wideLayout() && chat.draft() === '' && keyboardFrame().height === 0));
 
   let speechDraftRev = 0, speechAttachments: ReturnType<typeof chat.attachments>, recoveringProvider = false;
   const liveDictating = signal(false), live = createLiveDraftDictation({ read: () => chat.draft(), write: text => chat.setDraftText(text) });
@@ -198,7 +198,7 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     messageSpeech, speechFollow, autoReadScope, autoRead, autoReadHeader, voiceProvider, voiceEnabled, voiceCanStart, holdToTalk,
     // Wide layouts follow the desktop composer: no hold-to-talk, tap dictation streams into the draft.
     voiceTouchVisible: () => !wideLayout() && (holdToTalk.held() || (!deps.recording() && voiceCanStart(true))),
-    voiceOverlayVisible: () => deps.recording() && !deps.tapRecording() && !liveDictating(),
+    voiceOverlayVisible: () => deps.recording() && !deps.tapRecording() && !liveDictating() && !wideLayout(),
     inlineVoice: { owner: holdToTalk, visible: deps.tapRecording },
     dictationRecording: () => deps.tapRecording() || liveDictating(),
     voiceReadonly: () => deps.tapRecording() || liveDictating() || (deps.recording() && holdToTalk.phase() !== 'processing'),

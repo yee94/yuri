@@ -310,6 +310,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
   function setupOverlay(overrides?: {
     target?: ChatTarget;
     isRemote?: boolean;
+    wide?: boolean;
   }) {
     const target = overrides?.target ?? sessionTarget;
     const mode = createChatModeAdapter(target, { isRemote: overrides?.isRemote });
@@ -339,6 +340,7 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
       bodyRows: () => [],
       onRevealSearchHit,
       workspaceDirectories: () => ['/repo'],
+      wideLayout: () => overrides?.wide === true,
     });
 
     return {
@@ -419,6 +421,13 @@ describe('chat-overlay-coordinator (createChatOverlayCoordinator)', () => {
     coordinator.sessionInfo.set('closed');
     expect(coordinator.sheetSwipeAllowed()).toBe(true);
     expect(coordinator.liveContentBlocked()).toBe(false);
+  });
+
+  it('does not present the voice overlay in the wide iPad layout', () => {
+    const { coordinator } = setupOverlay({ wide: true });
+
+    coordinator.recording.set(true);
+    expect(coordinator.voiceOverlayVisible()).toBe(false);
   });
 
   it('blocks live content for the other transcript modals', () => {
