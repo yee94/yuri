@@ -12,6 +12,7 @@ import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-mo
 import { record, text } from './model';
 import { showNativeActionSheet } from './native-action-menu';
 import { app } from './state';
+import { wideSidebarLeadingInsets } from './wide-layout';
 import { WIDE_DIVIDER_WIDTH, wideDividerColor } from './wide-shell';
 
 export type WideSidebarActiveSection = 'new-session' | 'assistant-home' | 'scheduled-home' | 'usage-insights' | null;
@@ -109,7 +110,7 @@ export function WideSidebarHeader(props: WideSidebarHeaderProps) {
   return (
     <View testID="wide-sidebar-header" class="shrink-0" style={{ paddingTop: Math.max(safeArea().top, 8) }}>
       {/* Brand + quick actions */}
-      <View class="flex-row items-center justify-between" style={{ height: 36, paddingHorizontal: 10 }}>
+      <View class="flex-row items-center justify-between" style={{ height: 36, paddingLeft: 10 + wideSidebarLeadingInsets(safeArea().left, platform.idiom).header, paddingRight: 10 }}>
         <View class="flex-row items-center gap-1.5 min-w-0 flex-1">
           <YuriMark pixelSize={16} decorative style={{ flexShrink: 0 }} />
           <Text class="font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 18, numberOfLines: 1 }}>

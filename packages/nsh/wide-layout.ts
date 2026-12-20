@@ -31,6 +31,15 @@ export function wideSidePaneWidth(windowWidth: number): number {
   return Math.min(desired, Math.max(0, Math.floor(windowWidth * SIDE_PANE.maxFraction)));
 }
 
+/**
+ * Splits the left safe-area inset of the wide sidebar. iPads have no side cutouts, so a left
+ * inset there is the windowed-app controls in the top-leading corner: only the header brand row
+ * moves beside them. On other devices it is a full-height cutout that the whole column avoids.
+ */
+export function wideSidebarLeadingInsets(left: number, idiom: string): { column: number; header: number } {
+  return idiom === 'pad' ? { column: 0, header: left } : { column: left, header: 0 };
+}
+
 /** Drag-resize bounds for the wide left sidebar, keeping enough room for the main workspace. */
 export function wideSidebarBounds(windowWidth: number): { min: number; max: number } {
   const max = Math.max(

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { resolveWideLayout, resolveWideSidebarWidth, resolveWideSidePaneWidth, wideSheetFrame, wideSidebarBounds, wideSidebarWidth, wideSidePaneBounds, wideSidePaneWidth } from './wide-layout';
+import { resolveWideLayout, resolveWideSidebarWidth, resolveWideSidePaneWidth, wideSheetFrame, wideSidebarBounds, wideSidebarLeadingInsets, wideSidebarWidth, wideSidePaneBounds, wideSidePaneWidth } from './wide-layout';
+
+describe('wideSidebarLeadingInsets', () => {
+  it('moves only the header beside iPad windowed-app controls instead of the whole column', () => {
+    expect(wideSidebarLeadingInsets(62, 'pad')).toEqual({ column: 0, header: 62 });
+    expect(wideSidebarLeadingInsets(0, 'pad')).toEqual({ column: 0, header: 0 });
+  });
+
+  it('keeps a full-height cutout inset on the whole column elsewhere', () => {
+    expect(wideSidebarLeadingInsets(47, 'phone')).toEqual({ column: 47, header: 0 });
+    expect(wideSidebarLeadingInsets(24, 'phone')).toEqual({ column: 24, header: 0 });
+  });
+});
 
 describe('resolveWideLayout', () => {
   it('enters the two-pane layout on an unfolded foldable in both orientations', () => {

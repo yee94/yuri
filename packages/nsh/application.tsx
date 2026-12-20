@@ -66,7 +66,7 @@ import { UsageInsightsPage } from './usage-insights';
 import { invalidateNativeVoiceSettings } from './voice-settings';
 import { ChatHeaderSidebarToggle } from './chat-header';
 import { DetailPanePage } from './detail-pane-page';
-import { currentWideSidebarWidth, currentWideSidePaneWidth, DetailPaneProvider, PaneNeighborsProvider, PaneSizeProvider, setWideSidebarOverride, setWideSidePaneOverride, SidePaneProvider, wideLayout, wideSidebarBounds, wideSidePaneBounds } from './wide-layout';
+import { currentWideSidebarWidth, currentWideSidePaneWidth, DetailPaneProvider, PaneNeighborsProvider, PaneSizeProvider, setWideSidebarOverride, setWideSidePaneOverride, SidePaneProvider, wideLayout, wideSidebarBounds, wideSidebarLeadingInsets, wideSidePaneBounds } from './wide-layout';
 import { sessionSelection } from './wide-selection';
 import { detailPaneFallbackSize, leftPaneSize, protectedSessionIDs, selectedSessionKey, sidePaneFallbackSize, viewedLocalSessionID, wideColumnsLayout } from './wide-shell';
 import { WideSidebarFooter, WideSidebarHeader, WideSplitHandle, type ProjectsSidebarControls, type WideSidebarActiveSection } from './wide-sidebar';
@@ -116,7 +116,7 @@ function WideSidebarSurface(props: { active: boolean; visible: boolean; guiApps?
   };
   const instanceOptions = () => app.connections().map(c => ({ id: c.id, label: c.label, active: c.id === app.connection()?.id, disabled: false }));
   return (
-    <View testID="wide-sidebar" class="flex-1 bg-card/40" style={{ paddingLeft: safeArea().left }}>
+    <View testID="wide-sidebar" class="flex-1 bg-card/40" style={{ paddingLeft: wideSidebarLeadingInsets(safeArea().left, platform.idiom).column }}>
       <ProjectsHomeSurface
         sidebar
         active={props.active}
