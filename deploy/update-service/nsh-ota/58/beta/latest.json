@@ -1,6 +1,7 @@
 {
   "id": "com.yee94.yuri.nsh",
   "version": "0.4.6-beta.15",
+  "notes": "## [0.4.6-beta.16] - 2026-12-20\n\n- 🪟 修复桌面端模型选择器的详情卡片在鼠标移向它时立即消失的问题，现在可以移入卡片并点击复制模型 ID。\n",
   "platforms": {
     "android": {
       "url": "https://github.com/yee94/yuri/releases/tag/v0.4.6-beta.15"
@@ -10,11 +11,11 @@
     }
   },
   "package": {
-    "version": "0.4.6-beta.15",
-    "build": 1272,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1272.nshpkg",
-    "sha256": "4ea85b0acc2505fe84312d375a2a438a38093181c3a16bf2efa8a882f92f6921",
-    "size": 21970740,
+    "version": "0.4.6-beta.16",
+    "build": 1273,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/58/bundles/yuri-nsh-beta-1273.nshpkg",
+    "sha256": "c319028971907bf4bff8026fe735306101425384e9b1274b6306df61efc0fdd0",
+    "size": 21971439,
     "minRuntime": "0.10.1",
     "parts": [
       "diff",
