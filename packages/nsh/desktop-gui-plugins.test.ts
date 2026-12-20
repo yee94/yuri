@@ -852,6 +852,9 @@ describe('Desktop GUI plugin port and bridge', () => {
     // Live refresh wires SSE + local settings changes into wire cache invalidation, catalog re-probe, and WebView reapply.
     expect(guiPluginsSource).toContain('observeGuiPluginLiveRefresh');
     expect(guiPluginsSource).toContain('{"__yuriGuiRefresh":1}');
+    expect(guiPluginsSource).toContain('const readScope = hostRuntime?.runtimeScope ?? app.runtimeScope;');
+    expect(guiPluginsSource).toContain('setProviderIcons(scope, readScope, catalog.providerIcons);');
+    expect(guiPluginsSource).toContain('setChromeDecorationsCatalog(\n                scope,\n                readScope,');
     expect(guiPluginsSource).toContain('primeGuiFileWhitelist(scope.hostID)');
     expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? [])');
     expect(guiPluginsSource).toContain('setGuiFileWhitelist(scope.hostID, [])');

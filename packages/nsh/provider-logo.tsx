@@ -30,6 +30,7 @@ import zai from './assets/provider-logos/zai-coding-plan.svg';
 import zhipu from './assets/provider-logos/zhipuai-coding-plan.svg';
 import { Icon } from './Icon';
 import { customProviderIcon } from './provider-icon-catalog';
+import { app } from './state';
 
 const artwork: Record<string, typeof openai> = { anthropic, 'bailian-coding-plan': bailian, cursor, deepseek, evroc, 'github-copilot': copilot, gocode, google, 'kimi-for-coding': kimi, lmstudio, magpie, meta, 'minimax-coding-plan': minimax, 'minimax-cn-coding-plan': minimaxCN, 'nano-gpt': nano, ollama, openai, opencode, openrouter, qoder, trae, 'wafer.ai': wafer, workbuddy, xai, 'zai-coding-plan': zai, 'zhipuai-coding-plan': zhipu };
 const available = new Set(Object.keys(artwork));
@@ -53,7 +54,7 @@ function resolveCachedProviderLogo(providerID: string): typeof openai | undefine
 }
 
 export function NativeProviderLogo(props: { providerID: string; size?: number; color?: string; opacity?: number }) {
-  const custom = computed(() => customProviderIcon(props.providerID));
+  const custom = computed(() => customProviderIcon(props.providerID, app.runtimeScope));
   const failedCustom = signal<string | undefined>(undefined);
   const override = computed(() => custom() !== failedCustom() ? custom() : undefined);
   const source = computed(() => override() ?? resolveCachedProviderLogo(props.providerID));

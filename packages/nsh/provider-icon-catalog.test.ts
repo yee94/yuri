@@ -7,21 +7,36 @@ vi.mock('nsh', () => ({
   signal: <T>(value: T) => Object.assign(() => value, { set: (next: T) => { value = next; } }),
 }));
 
-it('selects the exact provider and theme, fences late catalogs and clears icons on disable', () => {
+it('keeps provider icons isolated by Host and lease while replacing and clearing each scope', () => {
   const first = { hostID: 'a', lease: 'one' };
-  let scope = first;
-  const current = () => scope;
-  const icon = { providerID: 'custom-free', dark: 'night', light: 'day' };
-  setProviderIcons(first, current, [icon]);
-  expect(customProviderIcon('custom-free')).toBe('night');
-  expect(customProviderIcon('custom')).toBeUndefined();
+  const second = { hostID: 'b', lease: 'two' };
+  let firstCurrent = first;
+  let secondCurrent = second;
+  const firstRead = () => firstCurrent;
+  const secondRead = () => secondCurrent;
+  const firstIcon = { providerID: 'custom-free', dark: 'first-night', light: 'first-day' };
+  const secondIcon = { providerID: 'custom-free', dark: 'second-night', light: 'second-day' };
+
+  setProviderIcons(first, firstRead, [firstIcon]);
+  setProviderIcons(second, secondRead, [secondIcon]);
+  expect(customProviderIcon('custom-free', firstRead)).toBe('first-night');
+  expect(customProviderIcon('custom-free', secondRead)).toBe('second-night');
+  expect(customProviderIcon('custom', firstRead)).toBeUndefined();
+
   theme.mode = 'light';
-  expect(customProviderIcon('custom-free')).toBe('day');
-  scope = { hostID: 'a', lease: 'two' };
-  expect(customProviderIcon('custom-free')).toBeUndefined();
-  setProviderIcons(scope, current, [{ ...icon, light: 'new' }]);
-  setProviderIcons(first, current, [icon]);
-  expect(customProviderIcon('custom-free')).toBe('new');
-  setProviderIcons(scope, current, []);
-  expect(customProviderIcon('custom-free')).toBeUndefined();
+  expect(customProviderIcon('custom-free', firstRead)).toBe('first-day');
+  expect(customProviderIcon('custom-free', secondRead)).toBe('second-day');
+
+  setProviderIcons(first, firstRead, [{ ...firstIcon, light: 'first-replaced' }]);
+  expect(customProviderIcon('custom-free', firstRead)).toBe('first-replaced');
+  expect(customProviderIcon('custom-free', secondRead)).toBe('second-day');
+
+  setProviderIcons(first, firstRead, []);
+  expect(customProviderIcon('custom-free', firstRead)).toBeUndefined();
+  expect(customProviderIcon('custom-free', secondRead)).toBe('second-day');
+
+  firstCurrent = { hostID: 'a', lease: 'expired' };
+  expect(customProviderIcon('custom-free', firstRead)).toBeUndefined();
+  secondCurrent = { hostID: 'b', lease: 'expired' };
+  expect(customProviderIcon('custom-free', secondRead)).toBeUndefined();
 });

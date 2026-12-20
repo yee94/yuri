@@ -1207,6 +1207,8 @@ type CatalogProbeTicket = {
 function DesktopGuiPluginCatalogProbeHost() {
   const { desktopCurrentDirectory } = useDesktopWindowActions();
   const { setState } = useDesktopWindowState();
+  const hostRuntime = useHostRuntime();
+  const readScope = hostRuntime?.runtimeScope ?? app.runtimeScope;
   const [probe, setProbe] = createStore<{ ticket: CatalogProbeTicket | null; refreshTick: number }>({
     ticket: null,
     refreshTick: 0,
@@ -1299,8 +1301,8 @@ function DesktopGuiPluginCatalogProbeHost() {
           if (activeGui.length === 0) {
             // ZERO-COST FAST PATH: no GUI plugins installed/active -> skip server & WebView.
             setGuiFileWhitelist(scope.hostID, []);
-            setProviderIcons(scope, app.runtimeScope);
-            setChromeDecorationsCatalog(scope, app.runtimeScope);
+            setProviderIcons(scope, readScope);
+            setChromeDecorationsCatalog(scope, readScope);
             setState({
               guiPluginPages: [],
               guiPluginShortcuts: [],
@@ -1341,10 +1343,10 @@ function DesktopGuiPluginCatalogProbeHost() {
               if (!isCurrent()) return;
               catalogSettled = true;
               setGuiFileWhitelist(scope.hostID, catalog.fileExtensions ?? []);
-              setProviderIcons(scope, app.runtimeScope, catalog.providerIcons);
+              setProviderIcons(scope, readScope, catalog.providerIcons);
               setChromeDecorationsCatalog(
                 scope,
-                app.runtimeScope,
+                readScope,
                 catalog.chromeDecorations,
                 catalog.pluginThemes,
                 catalog.pluginBranding,
