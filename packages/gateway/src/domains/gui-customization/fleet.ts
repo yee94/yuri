@@ -208,7 +208,7 @@ export function registerFleetSkill(
       }
 
       try {
-        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin }))) {
+        if (!(await isBoundSkillCaller(ctx.request, caller, { createClient, hasAssistant, hostOrigin, scope: 'host' }))) {
           return noStoreJson({ error: 'Caller is not bound to this Host' }, 403);
         }
 

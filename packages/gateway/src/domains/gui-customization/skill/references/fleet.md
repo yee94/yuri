@@ -25,7 +25,7 @@ Fleet is the live authority for each machine's state and access. Route by it and
 
 ### Direct files on a full-access machine
 
-Use the bound helper for one operation at a time. Assistant tools use underscores (`host_read`, `host_write`, `host_edit`, `host_grep`). Pass `host` and `path` every time. Relative paths use the target's absolute `cwd` argument, configured default directory or home. `fleetCapabilities.hostFiles` indicates support. Never retry a remote operation on `self`.
+Use the bound helper for one operation at a time. Assistant tools use underscores (`host_read`, `host_write`, `host_edit`, `host_grep`). Pass `host` and `path` every time. Relative paths use the target's absolute `cwd` argument, configured default directory or home. `fleetCapabilities.hostFiles` indicates support. Fleet is a Host-scoped tool. The current session ID records task ownership and delegation attribution, and does not grant or remove the Host's Fleet capability. Never retry a remote operation on `self`.
 
 - `host-grep` searches text, for example `{"host":"cpp-dev","path":"src","pattern":"class Server","literal":true,"include":"*.cpp"}`. Regex is the default. Set `ignoreCase` if needed. Inspect `text` and `truncated` and narrow the search when cut short. Linux and macOS use grep, Windows requires rg.
 - `host-read` returns UTF-8 `text`. Use 1-based `offset` and `limit` for lines. Continue with `nextOffset` when truncated. Each page is capped at 2,000 lines and 50 KiB.

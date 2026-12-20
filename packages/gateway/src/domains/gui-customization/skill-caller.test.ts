@@ -38,4 +38,28 @@ describe('loadOrCreateSkillBridgeSecret', () => {
   it('falls back to a process-only secret without a data directory', () => {
     expect(loadOrCreateSkillBridgeSecret(undefined)).toMatch(/^[A-Za-z0-9_-]{43}$/);
   });
+
+  it('accepts a fork when the source session carries the skill binding', async () => {
+    const { isBoundSkillCaller } = await import('./skill-caller.ts');
+    const sessions: Record<string, Record<string, unknown>> = {
+      fork: { id: 'fork', parentID: 'source', metadata: {} },
+      source: { id: 'source', metadata: { yuri: { scheduledTaskSkill: { hostOrigin: 'http://127.0.0.1:3456' } } } },
+    };
+    const result = await isBoundSkillCaller(
+      new Request('http://127.0.0.1:3456/api/yuri/session-skills/fleet'),
+      { kind: 'session', id: 'fork' },
+      { createClient: () => ({ session: { get: async ({ sessionID }: { sessionID: string }) => sessions[sessionID] } }) },
+    );
+    expect(result).toBe(true);
+  });
+
+  it('authorizes Fleet at Host scope without requiring session metadata', async () => {
+    const { isBoundSkillCaller } = await import('./skill-caller.ts');
+    const result = await isBoundSkillCaller(
+      new Request('http://127.0.0.1:3456/api/yuri/session-skills/fleet'),
+      { kind: 'session', id: 'any-session' },
+      { createClient: () => ({ session: { get: async () => null } }), scope: 'host' },
+    );
+    expect(result).toBe(true);
+  });
 });

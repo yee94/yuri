@@ -75,6 +75,8 @@ export interface BoundCallerOptions {
   readonly hasAssistant?: (assistantID: string) => boolean | Promise<boolean>;
   /** Explicit Host origin (`http://127.0.0.1:<port>` or `http://[::1]:<port>`) or resolver from the request. */
   readonly hostOrigin?: string | ((req: Request) => string | null | undefined);
+  /** Session-bound skills use metadata. Host tools such as Fleet follow the Host instance. */
+  readonly scope?: 'session' | 'host';
 }
 
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -182,14 +184,23 @@ export async function authorizeSkillRequest(ctx: RouteContext, options: SkillAut
 export async function isBoundSkillCaller(
   req: Request,
   caller: SkillCaller,
-  { createClient, hasAssistant, hostOrigin }: BoundCallerOptions,
+  { createClient, hasAssistant, hostOrigin, scope = 'session' }: BoundCallerOptions,
 ): Promise<boolean> {
   if (caller.kind === 'assistant') return Boolean(await hasAssistant?.(caller.id));
   const expectedOrigin = resolveHostOrigin(req, hostOrigin);
   if (!expectedOrigin) return false;
-  const session = await createClient().session.get({ sessionID: caller.id });
-  const yuri = (session?.metadata as Record<string, unknown> | undefined)?.yuri as Record<string, unknown> | undefined;
-  const boundOrigin = (yuri?.scheduledTaskSkill as Record<string, unknown> | undefined)?.hostOrigin;
-  if (typeof boundOrigin !== 'string') return false;
-  return normalizeLoopbackOrigin(boundOrigin) === expectedOrigin;
+  if (scope === 'host') return true;
+  const client = createClient();
+  let sessionID: string | undefined = caller.id;
+  const visited = new Set<string>();
+  for (let depth = 0; sessionID && depth < 16 && !visited.has(sessionID); depth += 1) {
+    visited.add(sessionID);
+    const session = await client.session.get({ sessionID });
+    const metadata = session?.metadata as Record<string, unknown> | undefined;
+    const yuri = metadata?.yuri as Record<string, unknown> | undefined;
+    const boundOrigin = (yuri?.scheduledTaskSkill as Record<string, unknown> | undefined)?.hostOrigin;
+    if (typeof boundOrigin === 'string') return normalizeLoopbackOrigin(boundOrigin) === expectedOrigin;
+    sessionID = typeof session?.parentID === 'string' ? session.parentID : undefined;
+  }
+  return false;
 }
