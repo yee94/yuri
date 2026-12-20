@@ -81,7 +81,7 @@ export function createYuriContactTools({ registerProject, remoteHostGateway, fle
       {
         name: 'host_exec',
         label: 'Execute command on machine',
-        description: 'Run a single non-interactive shell command on a machine with agentAccess="full" (works across local, SSH, Direct, and Relay). Use for quick checks (nvidia-smi, uname, docker ps, tests).',
+         description: 'Run a single non-interactive shell command on a machine with agentAccess="full" (works across local, SSH, Direct, and Relay). Use for quick checks (nvidia-smi, uname, docker ps, tests). If the target has agentAccess="delegate", use remote_delegate for the task.',
         parameters: {
           type: 'object',
           additionalProperties: false,

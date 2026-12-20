@@ -243,6 +243,7 @@ function createFixture(opts?: {
   request?: (path: string) => Promise<unknown>;
   context?: NativeCommandContext;
   actions?: DesktopComposerCommandActions;
+  goalArm?: { available: () => boolean; arm: () => void };
   attachments?: Attachment[];
   editAttachmentCitations?: (next: string) => { text: string; caret: number } | null;
   sessionID?: string;
@@ -397,6 +398,7 @@ function createFixture(opts?: {
     nextPrompt: opts?.nextPrompt,
     onCycleAgent: cycleAgent,
     actions,
+    goalArm: opts?.goalArm,
     onToast: (message, kind) => toasts.push({ message, kind }),
     searchDelayMs: 0,
     translate: key => key,
@@ -558,6 +560,32 @@ describe('Desktop Composer `/` Slash Commands', () => {
       expect(fx.actions[expectedAction]).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('arms Goal mode on `/goal` Enter selection instead of inserting text, Tab still inserts', () => {
+    const arm = vi.fn();
+    let available = true;
+    const fx = createFixture({
+      commands: [{ name: 'goal', description: 'Set a goal', scope: 'project' }],
+      goalArm: { available: () => available, arm },
+    });
+    const pick = (submit: boolean) => {
+      fx.controller.handleChange('/goal');
+      return fx.controller.selectSlashCommand(fx.controller.slashRows().find(r => r.command.name === 'goal')!, submit);
+    };
+
+    expect(pick(true)).toBe(true);
+    expect(arm).toHaveBeenCalledTimes(1);
+    expect(fx.docSig().text).toBe('');
+
+    expect(pick(false)).toBe(true);
+    expect(arm).toHaveBeenCalledTimes(1);
+    expect(fx.docSig().text).toBe('/goal ');
+
+    available = false;
+    expect(pick(true)).toBe(true);
+    expect(arm).toHaveBeenCalledTimes(1);
+    expect(fx.docSig().text).toBe('/goal ');
+  });
 
   it('inserts argument-taking commands (`/btw`, magic commands, host commands) on selection and routes manual submit cleanly', async () => {
     const fx = createFixture();

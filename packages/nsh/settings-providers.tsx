@@ -21,6 +21,7 @@ import {
   DESKTOP_BUTTON_ACTIVE_STYLE,
   desktopButtonHoverStyle,
   desktopButtonStyle,
+  desktopColorWithAlpha,
   desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
@@ -1355,15 +1356,15 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
                 <Button
                   testID="settings-provider-reconnect"
                   disabled={detailLocked()}
-                  onPress={() => setS('showAuth', !s.showAuth())}
-                  style={{ ...desktopButtonStyle('ghost', 'sm'), height: 26, paddingHorizontal: 8, gap: 4, opacity: detailLocked() ? 0.4 : 1 }}
-                  hoverStyle={detailLocked() ? undefined : desktopButtonHoverStyle('ghost')}
+                  onPress={() => setS('showAuth', true)}
+                  style={{ ...desktopButtonStyle('secondary', 'sm'), height: 26, paddingHorizontal: 9, gap: 5, opacity: detailLocked() ? 0.4 : 1 }}
+                  hoverStyle={detailLocked() ? undefined : desktopButtonHoverStyle('secondary')}
                   activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                 >
-                  <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
-                    {t(s.showAuth() ? 'settings.common.actions.cancel' : 'settings.providers.page.actions.reconnect')}
+                  <Icon name="refresh" size={12.5} color={p().mutedForeground} />
+                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                    {t('settings.providers.page.actions.reconnect')}
                   </Text>
-                  <Icon name={s.showAuth() ? 'arrow-up-s' : 'arrow-down-s'} size={14} color={p().mutedForeground} />
                 </Button>
               </View>
             </SettingsRow>
@@ -1385,9 +1386,85 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             </If>
           </SettingsGroup>
 
-          {/* Collapsible Reconnect / Auth Panel */}
+          {/* Compact nested auth dialog (dialog-over-dialog) */}
           <If when={s.showAuth()}>
-            <SettingsIntegration integrationID={text(currentProvider()?.integrationID) || props.entity || ''} directory={props.directory} disabled={detailLocked()} onSaved={() => { setS('showAuth', false); void load(); }} />
+            <Sheet
+              testID="settings-provider-auth-sheet"
+              open
+              detents={[.58]}
+              closeOnSwipe={!detailLocked()}
+              closeOnEscape={!detailLocked()}
+              closeOnBackdropPress={!detailLocked()}
+              onOpenChange={event => { if (!event.open && !detailLocked()) setS('showAuth', false); }}
+              popupStyle={settingsCanvasStyle()}
+            >
+              <View
+                class="flex-row items-center min-w-0"
+                style={{
+                  paddingLeft: 18,
+                  paddingRight: 12,
+                  paddingVertical: 12,
+                  gap: 10,
+                  borderBottomWidth: 0.5,
+                  borderBottomColor: desktopGlassDividerColor(),
+                }}
+              >
+                <NativeProviderLogo providerID={props.entity!} size={28} />
+                <View class="flex-1 min-w-0" style={{ gap: 2 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                    {text(currentProvider()?.name) || props.entity || t('settings.providers.page.auth.title')}
+                  </Text>
+                  <View class="flex-row items-center min-w-0" style={{ gap: 6 }}>
+                    <View
+                      class="flex-row items-center"
+                      style={{
+                        gap: 5,
+                        paddingHorizontal: 7,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                        backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.14 : 0.10),
+                      }}
+                    >
+                      <View
+                        accessible={false}
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: p().success,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <Text style={{ fontSize: 11, fontWeight: '500', color: p().success, numberOfLines: 1 }}>
+                        {t('settings.providers.page.auth.connected')}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 11.5, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                      {!s.integrationsLoaded() && !s.sourcesLoaded() ? t('settings.providers.page.state.loading') : t(currentAuth().label)}
+                    </Text>
+                  </View>
+                </View>
+                <Button
+                  testID="settings-provider-auth-close"
+                  accessibilityLabel={t('mobile.surface.closeAria')}
+                  disabled={detailLocked()}
+                  onPress={() => { if (!detailLocked()) setS('showAuth', false); }}
+                  style={{ ...desktopIconButtonStyle('ghost', 'sm'), opacity: detailLocked() ? 0.4 : 1 }}
+                  hoverStyle={detailLocked() ? undefined : desktopIconButtonHoverStyle('ghost')}
+                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                >
+                  <Icon name="close" size={15} color={p().mutedForeground} />
+                </Button>
+              </View>
+              <Scroll style={{ flexShrink: 1, maxHeight: 540 }} contentStyle={{ paddingHorizontal: 18, paddingTop: 14, paddingBottom: 18, gap: 12 }} keyboardShouldPersistTaps="always">
+                <SettingsIntegration
+                  integrationID={text(currentProvider()?.integrationID) || props.entity || ''}
+                  directory={props.directory}
+                  disabled={detailLocked()}
+                  onSaved={() => { setS('showAuth', false); void load(); }}
+                />
+              </Scroll>
+            </Sheet>
           </If>
 
           {/* Models Section with inline toolbar */}

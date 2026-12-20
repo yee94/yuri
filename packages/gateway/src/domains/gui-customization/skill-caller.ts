@@ -1,5 +1,37 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { RouteContext } from '../../core/router.ts';
+
+const SKILL_BRIDGE_SECRET_FILE = '.skill-bridge-secret';
+const SKILL_BRIDGE_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * Session helper bindings outlive a Gateway restart, so the bridge secret is kept in a
+ * `0600` file beside the per-session token files that already carry it. A missing or
+ * malformed file is replaced; an unwritable data directory falls back to a process-only secret.
+ */
+export function loadOrCreateSkillBridgeSecret(dataDir: string | undefined): string {
+  if (!dataDir) return randomBytes(32).toString('base64url');
+  const dir = path.join(dataDir, 'session-skills');
+  const file = path.join(dir, SKILL_BRIDGE_SECRET_FILE);
+  try {
+    const saved = fs.readFileSync(file, 'utf8').trim();
+    if (SKILL_BRIDGE_SECRET_PATTERN.test(saved)) return saved;
+  } catch {
+    // Missing file: create below.
+  }
+  const secret = randomBytes(32).toString('base64url');
+  try {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, secret, { mode: 0o600 });
+    fs.renameSync(temp, file);
+  } catch {
+    // Keep the process-only secret; bindings stay valid until the next restart.
+  }
+  return secret;
+}
 
 export type SkillCaller =
   | { readonly kind: 'session'; readonly id: string }

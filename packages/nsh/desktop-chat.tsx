@@ -3105,6 +3105,9 @@ export function DesktopChat(props: DesktopChatProps) {
           }
         : {}),
     },
+    goalArm: session
+      ? { available: () => goalEnabled() && !readOnlyPrompt(), arm: () => chat.goal.controller.setArmed(true) }
+      : undefined,
     onToast: (msg, kind) => showActionToast(msg, kind ?? 'info'),
   });
   if (props.registerStarPromptBlocker) {

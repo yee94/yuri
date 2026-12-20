@@ -1298,6 +1298,12 @@ export interface ClientAuthAPI {
     relayAvailable: boolean;
     relayUrl?: string;
     relayUrls?: string[];
+    relayEndpoints?: Array<{
+      relayUrl: string;
+      state: string;
+      connectedClients?: number;
+      lastError?: string;
+    }>;
     relayUrlLocked?: boolean;
   }>;
 }

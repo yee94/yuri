@@ -7,6 +7,7 @@ import {
   lifecycle,
   openUrl,
   Scroll,
+  type ScrollRef,
   Storage,
   Text,
   untracked,
@@ -28,6 +29,11 @@ import { NativeActionMenuButton, type NativeActionMenuItem } from './native-acti
 import { SettingsSwitch } from './settings-controls';
 import { settingsObject } from './settings-protocol';
 import { app } from './state';
+import { useHostRuntime } from './desktop-host-pool';
+import {
+  DesktopPairingTransportArtwork,
+  DesktopRemoteRoleDiagram,
+} from './desktop-remote-topology';
 import {
   DESKTOP_BTN_TRANSITION,
   DESKTOP_CLOSE_ACTIVE_STYLE,
@@ -42,6 +48,7 @@ import {
   desktopButtonHoverStyle,
   desktopButtonStyle,
   desktopColorWithAlpha,
+  desktopGlassActiveFill,
   desktopGlassDividerColor,
   desktopGlassHoverFill,
   desktopGlassInsetFill,
@@ -52,32 +59,69 @@ import {
 } from './desktop-theme';
 import {
   DEFAULT_PAIRING_RELAY_URL,
-  PAIRING_RELAY_URL_STORAGE_KEY,
   RELEASES_URL,
   SELF_HOSTED_RELAY_DOCS_URL,
   buildCreatePairingRequest,
+  buildPairingRelayCandidates,
   defaultPairingTransport,
   devicePlatformBadge,
+  formatRelayEndpointHost,
   initialPairingRelayUrl,
   isPairedClientOnline,
+  isRelayEndpointUnhealthy,
   normalizePairingRelayUrl,
+  pairingRelayUrlStorageKey,
   parsePairedClients,
   parsePairingTransports,
   parsePendingPairings,
   type DesktopPairedClient,
+  type DesktopPairingRelayCandidate,
   type DesktopPairingTransportOptions,
   type DesktopPendingPairing,
+  type DesktopRelayEndpointState,
   type PairingTransportMode,
 } from './desktop-device-pairing-core';
+import type { I18nKey } from '../ui/src/lib/i18n/messages/en';
 
 export type DesktopRenameDeviceTarget = Readonly<{
   id: string;
   label: string;
 }>;
 
-function isRemoteDesktopHost(): boolean {
-  const conn = app.connection();
-  return Boolean(conn && conn.id !== 'local');
+function relayEndpointStateKey(state: DesktopRelayEndpointState): I18nKey | null {
+  switch (state) {
+    case 'connected':
+      return 'settings.remoteInstances.clientAuth.addDevice.relayStatus.connected';
+    case 'connecting':
+    case 'reconnecting':
+      return 'settings.remoteInstances.clientAuth.addDevice.relayStatus.reconnecting';
+    case 'standby':
+      return 'settings.remoteInstances.clientAuth.addDevice.relayStatus.standby';
+    case 'disabled':
+      return 'settings.remoteInstances.clientAuth.addDevice.relayStatus.disabled';
+    case 'error':
+      return 'settings.remoteInstances.clientAuth.addDevice.relayStatus.error';
+    default:
+      return null;
+  }
+}
+
+function relayEndpointDotColor(
+  state: DesktopRelayEndpointState,
+  palette: ReturnType<typeof desktopPalette>,
+): string {
+  switch (state) {
+    case 'connected':
+      return palette.success;
+    case 'connecting':
+    case 'reconnecting':
+    case 'standby':
+      return palette.warning;
+    case 'error':
+      return palette.error;
+    default:
+      return desktopColorWithAlpha(palette.mutedForeground, 0.55);
+  }
 }
 
 function DesktopPairingQrCanvas(props: { value: string; size?: number }) {
@@ -135,6 +179,7 @@ export function DesktopConnectedDevicesSection(props: {
   onAddDevice: () => void;
   onImportLink?: () => void;
   onRenameDevice: (target: DesktopRenameDeviceTarget) => void;
+  roleBanner?: boolean;
 }) {
   const p = () => desktopPalette();
   const scopeLane = createScopeLane({ active: props.active, requireLifecycleActive: false });
@@ -247,63 +292,142 @@ export function DesktopConnectedDevicesSection(props: {
   const isEmpty = () => !st.loading() && st.clients().length === 0 && st.pending().length === 0;
 
   return (
-    <View testID="desktop-connected-devices-section" style={{ gap: 8 }}>
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-        }}
-      >
-        <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
-          {t('settings.remoteInstances.clientAuth.title')}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <If when={revokedCount() > 0}>
-            <Button
-              testID="desktop-devices-clear-revoked"
-              disabled={st.purging()}
-              style={{
-                ...desktopButtonStyle('ghost', 'sm'),
-                opacity: st.purging() ? 0.45 : 1,
-              }}
-              hoverStyle={st.purging() ? undefined : desktopButtonHoverStyle('ghost')}
-              activeStyle={st.purging() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={() => { void purgeRevoked(); }}
-            >
-              <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
-                {t('settings.remoteInstances.clientAuth.actions.clearRevoked')}
-              </Text>
-            </Button>
-          </If>
-          <If when={Boolean(props.onImportLink)}>
-            <Button
-              testID="desktop-devices-import-link"
-              style={desktopButtonStyle('secondary', 'sm')}
-              hoverStyle={desktopButtonHoverStyle('secondary')}
-              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-              onPress={props.onImportLink}
-            >
-              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-                {t('settings.remoteInstances.direct.import.action')}
-              </Text>
-            </Button>
-          </If>
-          <Button
-            testID="desktop-devices-add-button"
-            style={desktopButtonStyle('solid', 'sm')}
-            hoverStyle={desktopButtonHoverStyle('solid')}
-            activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
-            onPress={props.onAddDevice}
+    <View testID="desktop-connected-devices-section" style={{ gap: 10 }}>
+      <If
+        when={props.roleBanner === true}
+        else={() => (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+            }}
           >
-            <Icon name="add" size={13} color={p().foreground} />
-            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
-              {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+            <Text style={{ fontSize: 12.5, fontWeight: '600', color: p().mutedForeground }}>
+              {t('settings.remoteInstances.clientAuth.title')}
             </Text>
-          </Button>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <If when={revokedCount() > 0}>
+                <Button
+                  testID="desktop-devices-clear-revoked"
+                  disabled={st.purging()}
+                  style={{
+                    ...desktopButtonStyle('ghost', 'sm'),
+                    opacity: st.purging() ? 0.45 : 1,
+                  }}
+                  hoverStyle={st.purging() ? undefined : desktopButtonHoverStyle('ghost')}
+                  activeStyle={st.purging() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                  onPress={() => { void purgeRevoked(); }}
+                >
+                  <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
+                    {t('settings.remoteInstances.clientAuth.actions.clearRevoked')}
+                  </Text>
+                </Button>
+              </If>
+              <If when={Boolean(props.onImportLink)}>
+                <Button
+                  testID="desktop-devices-import-link"
+                  style={desktopButtonStyle('secondary', 'sm')}
+                  hoverStyle={desktopButtonHoverStyle('secondary')}
+                  activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                  onPress={props.onImportLink}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                    {t('settings.remoteInstances.direct.import.action')}
+                  </Text>
+                </Button>
+              </If>
+              <Button
+                testID="desktop-devices-add-button"
+                style={desktopButtonStyle('solid', 'sm')}
+                hoverStyle={desktopButtonHoverStyle('solid')}
+                activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={props.onAddDevice}
+              >
+                <Icon name="add" size={13} color={p().foreground} />
+                <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                  {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+                </Text>
+              </Button>
+            </View>
+          </View>
+        )}
+      >
+        <View
+          testID="desktop-inbound-role-card"
+          style={{
+            borderRadius: 14,
+            borderWidth: 0.5,
+            borderColor: desktopColorWithAlpha(p().success, p().dark ? 0.24 : 0.22),
+            backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.055 : 0.045),
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 14,
+          }}
+        >
+          <DesktopRemoteRoleDiagram role="inbound" width={132} height={58} />
+          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 999,
+                  backgroundColor: desktopColorWithAlpha(p().success, p().dark ? 0.18 : 0.13),
+                }}
+              >
+                <View style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: p().success }} />
+                <Text style={{ fontSize: 10.5, fontWeight: '600', color: p().success }}>
+                  {t('settings.remoteInstances.topology.inbound.badge')}
+                </Text>
+              </View>
+            </View>
+            <Text style={{ fontSize: 14, fontWeight: '600', color: p().foreground }}>
+              {t('settings.remoteInstances.topology.inbound.title')}
+            </Text>
+            <Text style={{ fontSize: 11.5, lineHeight: 16.5, color: p().mutedForeground }}>
+              {t('settings.remoteInstances.topology.inbound.description')}
+            </Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <If when={revokedCount() > 0}>
+              <Button
+                testID="desktop-devices-clear-revoked"
+                disabled={st.purging()}
+                style={{
+                  ...desktopButtonStyle('ghost', 'sm'),
+                  opacity: st.purging() ? 0.45 : 1,
+                }}
+                hoverStyle={st.purging() ? undefined : desktopButtonHoverStyle('ghost')}
+                activeStyle={st.purging() ? undefined : DESKTOP_BUTTON_ACTIVE_STYLE}
+                onPress={() => { void purgeRevoked(); }}
+              >
+                <Text style={{ fontSize: 11.5, color: p().mutedForeground }}>
+                  {t('settings.remoteInstances.clientAuth.actions.clearRevoked')}
+                </Text>
+              </Button>
+            </If>
+            <Button
+              testID="desktop-devices-add-button"
+              style={desktopButtonStyle('solid', 'sm')}
+              hoverStyle={desktopButtonHoverStyle('solid')}
+              activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+              onPress={props.onAddDevice}
+            >
+              <Icon name="add" size={13} color={p().foreground} />
+              <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().foreground }}>
+                {t('settings.remoteInstances.clientAuth.actions.addDevice')}
+              </Text>
+            </Button>
+          </View>
         </View>
-      </View>
+      </If>
 
       <View
         style={{
@@ -582,8 +706,10 @@ export function DesktopAddDeviceDialog(props: {
   onClientsChanged: () => void;
 }) {
   const { desktopShowToast } = useDesktopWindowActions();
+  const hostRuntime = useHostRuntime();
   const p = () => desktopPalette();
   const scopeLane = createScopeLane({ active: props.open, requireLifecycleActive: false });
+  const currentHostId = () => hostRuntime?.connectionId || app.connection()?.id || 'local';
   const [st, setSt] = createStore({
     phase: 'configure' as 'configure' | 'result',
     loadingTransports: false,
@@ -594,6 +720,8 @@ export function DesktopAddDeviceDialog(props: {
     fallback: true,
     advancedOpen: false,
     relayUrl: DEFAULT_PAIRING_RELAY_URL,
+    savedRelayUrl: null as string | null,
+    relayCandidates: [] as DesktopPairingRelayCandidate[],
     relayUrlError: '',
     error: '',
     pairingUrl: '',
@@ -605,10 +733,30 @@ export function DesktopAddDeviceDialog(props: {
   let labelEdited = false;
   let seenPending = false;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollRef: ScrollRef | null = null;
+  let advancedFrame: number | undefined;
+
+  function clearAdvancedFrame() {
+    if (advancedFrame !== undefined) {
+      cancelAnimationFrame(advancedFrame);
+      advancedFrame = undefined;
+    }
+  }
 
   cleanup(() => {
     flightId++;
     if (copyTimer !== undefined) clearTimeout(copyTimer);
+    clearAdvancedFrame();
+  });
+
+  effect(() => {
+    const open = props.open() && st.phase() === 'configure' && st.advancedOpen();
+    clearAdvancedFrame();
+    if (!open) return;
+    advancedFrame = requestAnimationFrame(() => {
+      advancedFrame = undefined;
+      scrollRef?.scrollToEnd({ animated: false });
+    });
   });
 
   effect(() => {
@@ -621,6 +769,9 @@ export function DesktopAddDeviceDialog(props: {
     }
     if (!lane) return;
     const myFlight = ++flightId;
+    const hostId = currentHostId();
+    const remoteHost = hostId !== 'local';
+    const storageKey = pairingRelayUrlStorageKey(hostId);
     labelEdited = false;
     seenPending = false;
     untracked(() => {
@@ -634,6 +785,8 @@ export function DesktopAddDeviceDialog(props: {
         fallback: true,
         advancedOpen: false,
         relayUrl: DEFAULT_PAIRING_RELAY_URL,
+        savedRelayUrl: null,
+        relayCandidates: [],
         relayUrlError: '',
         error: '',
         pairingUrl: '',
@@ -644,22 +797,24 @@ export function DesktopAddDeviceDialog(props: {
 
     void (async () => {
       try {
-        const remoteHost = isRemoteDesktopHost();
-        const [rawTransports, savedRelay] = await Promise.all([
+        const [rawTransports, rawRelayStatus, savedRelay] = await Promise.all([
           lane.request('/api/client-auth/pairing/transports'),
-          remoteHost
-            ? Promise.resolve(null)
-            : Promise.resolve(Storage.getItem(PAIRING_RELAY_URL_STORAGE_KEY)).catch(() => null),
+          lane.request('/api/yuri/relay/status').catch(() => null),
+          Promise.resolve(Storage.getItem(storageKey)).catch(() => null),
         ]);
         if (flightId !== myFlight || !lane.current()) return;
-        const opts = parsePairingTransports(rawTransports, remoteHost);
-        const relayUrl = initialPairingRelayUrl(opts, typeof savedRelay === 'string' ? savedRelay : null);
+        const saved = typeof savedRelay === 'string' ? normalizePairingRelayUrl(savedRelay) : null;
+        const opts = parsePairingTransports(rawTransports, remoteHost, rawRelayStatus);
+        const relayUrl = initialPairingRelayUrl(opts, saved);
+        const relayCandidates = buildPairingRelayCandidates(opts, saved);
         setSt({
           loadingTransports: false,
           opts,
           ...(labelEdited ? {} : { label: opts.serverName }),
           transport: defaultPairingTransport(opts),
           relayUrl,
+          savedRelayUrl: saved,
+          relayCandidates,
         });
       } catch (err) {
         if (flightId !== myFlight || !lane.current()) return;
@@ -756,9 +911,9 @@ export function DesktopAddDeviceDialog(props: {
       if (actualRelay) {
         const normalized = normalizePairingRelayUrl(actualRelay.relayUrl);
         if (normalized) {
-          setSt('relayUrl', normalized);
-          if (!opts.remoteHost) {
-            void Storage.setItem(PAIRING_RELAY_URL_STORAGE_KEY, normalized).catch(() => {});
+          setSt({ relayUrl: normalized, savedRelayUrl: normalized });
+          if (!opts.relayUrlLocked) {
+            void Storage.setItem(pairingRelayUrlStorageKey(currentHostId()), normalized).catch(() => {});
           }
         }
       }
@@ -800,6 +955,23 @@ export function DesktopAddDeviceDialog(props: {
     if (copyTimer !== undefined) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => setSt('copied', false), 2000);
   }
+
+  function selectRelayUrl(url: string) {
+    setSt({ relayUrl: url, relayUrlError: '' });
+    if (!st.opts()?.relayUrlLocked) {
+      const normalized = normalizePairingRelayUrl(url);
+      if (normalized) {
+        setSt('savedRelayUrl', normalized);
+        void Storage.setItem(pairingRelayUrlStorageKey(currentHostId()), normalized).catch(() => {});
+      }
+    }
+  }
+
+  const activeRelayCandidate = computed<DesktopPairingRelayCandidate | null>(() => {
+    const normalized = normalizePairingRelayUrl(st.relayUrl());
+    if (!normalized) return null;
+    return st.relayCandidates().find(entry => entry.url === normalized) ?? null;
+  });
 
   const transportCards = computed(() => {
     const opts = st.opts();
@@ -867,23 +1039,19 @@ export function DesktopAddDeviceDialog(props: {
           </View>
 
           <Scroll
-            style={{ flexShrink: 1, maxHeight: 560 }}
+            ref={node => { scrollRef = node; }}
+            style={{ flexShrink: 1, maxHeight: 720 }}
             contentStyle={{
               paddingHorizontal: 28,
-              paddingBottom: 20,
-              gap: 16,
+              paddingBottom: 18,
+              gap: 14,
             }}
           >
             {/* Header */}
-            <View style={{ alignItems: 'center', gap: 6 }}>
+            <View style={{ alignItems: 'center', gap: 5 }}>
               <If when={st.phase() === 'configure'}>
-                <View style={{ marginBottom: 6 }}>
-                  <Icon
-                    name="devices-connected"
-                    size={64}
-                    strokeWidth={1.3}
-                    color={p().mutedForeground}
-                  />
+                <View style={{ marginBottom: 2 }}>
+                  <DesktopRemoteRoleDiagram role="inbound" width={144} height={58} />
                 </View>
               </If>
               <Text
@@ -1019,7 +1187,8 @@ export function DesktopAddDeviceDialog(props: {
                       borderColor: p().border,
                       backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
                       paddingHorizontal: 12,
-                      justifyContent: 'center',
+                      flexDirection: 'row',
+                      alignItems: 'center',
                     }}
                   >
                     <Input
@@ -1031,7 +1200,7 @@ export function DesktopAddDeviceDialog(props: {
                       }}
                       placeholder={t('settings.remoteInstances.clientAuth.field.labelPlaceholder')}
                       accessibilityLabel={t('settings.remoteInstances.pairing.name')}
-                      style={{ fontSize: 13, color: p().foreground }}
+                      style={{ flex: 1, height: 32, fontSize: 13, color: p().foreground, placeholderColor: p().mutedForeground }}
                     />
                   </View>
                 </View>
@@ -1088,30 +1257,41 @@ export function DesktopAddDeviceDialog(props: {
                                 : undefined
                             }
                           >
-                            {/* Radio indicator */}
+                            {/* Top row: Radio indicator + mini SVG transport diagram */}
                             <View
                               accessible={false}
                               style={{
-                                width: 16,
-                                height: 16,
-                                borderRadius: 8,
+                                width: '100%',
+                                flexDirection: 'row',
                                 alignItems: 'center',
-                                justifyContent: 'center',
-                                backgroundColor: selected() ? p().primary : 'transparent',
-                                borderWidth: selected() ? 0 : 1.5,
-                                borderColor: desktopColorWithAlpha(p().mutedForeground, 0.5),
+                                justifyContent: 'space-between',
+                                gap: 8,
                               }}
                             >
-                              <If when={selected()}>
-                                <View
-                                  style={{
-                                    width: 6,
-                                    height: 6,
-                                    borderRadius: 3,
-                                    backgroundColor: '#FFFFFF',
-                                  }}
-                                />
-                              </If>
+                              <View
+                                style={{
+                                  width: 16,
+                                  height: 16,
+                                  borderRadius: 8,
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  backgroundColor: selected() ? p().primary : 'transparent',
+                                  borderWidth: selected() ? 0 : 1.5,
+                                  borderColor: desktopColorWithAlpha(p().mutedForeground, 0.5),
+                                }}
+                              >
+                                <If when={selected()}>
+                                  <View
+                                    style={{
+                                      width: 6,
+                                      height: 6,
+                                      borderRadius: 3,
+                                      backgroundColor: '#FFFFFF',
+                                    }}
+                                  />
+                                </If>
+                              </View>
+                              <DesktopPairingTransportArtwork mode={opt().key} selected={selected} />
                             </View>
 
                             <View style={{ minWidth: 0, gap: 3 }}>
@@ -1196,65 +1376,299 @@ export function DesktopAddDeviceDialog(props: {
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         gap: 8,
-                        paddingVertical: 2,
+                        paddingVertical: 4,
+                        paddingHorizontal: 6,
+                        marginHorizontal: -6,
+                        borderRadius: 8,
                       }}
+                      hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
                       onPress={() => setSt('advancedOpen', !st.advancedOpen())}
                     >
                       <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
                         {t('settings.remoteInstances.pairing.advanced')}
                       </Text>
-                      <Icon
-                        name={st.advancedOpen() ? 'arrow-up-s' : 'arrow-down-s'}
-                        size={16}
-                        color={p().mutedForeground}
-                      />
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 }}>
+                        <If when={Boolean(st.opts()?.relayAvailable && st.relayUrl().trim())}>
+                          <View
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 5,
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 999,
+                              backgroundColor: desktopGlassInsetFill(),
+                              borderWidth: 0.5,
+                              borderColor: desktopGlassDividerColor(),
+                              maxWidth: 260,
+                            }}
+                          >
+                            <View
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: 3,
+                                backgroundColor: relayEndpointDotColor(activeRelayCandidate()?.state ?? 'unknown', p()),
+                                flexShrink: 0,
+                              }}
+                            />
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontFamily: 'monospace',
+                                color: p().mutedForeground,
+                                numberOfLines: 1,
+                                textOverflow: 'ellipsis',
+                              }}
+                            >
+                              {formatRelayEndpointHost(st.relayUrl())}
+                            </Text>
+                          </View>
+                        </If>
+                        <Icon
+                          name={st.advancedOpen() ? 'arrow-up-s' : 'arrow-down-s'}
+                          size={16}
+                          color={p().mutedForeground}
+                        />
+                      </View>
                     </Button>
                     <Text style={{ fontSize: 12, lineHeight: 17, color: p().mutedForeground }}>
                       {t('settings.remoteInstances.pairing.relayHint')}
                     </Text>
 
                     <If when={st.advancedOpen()}>
-                      <View style={{ paddingTop: 6, gap: 8 }}>
-                        <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
-                          {t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
-                        </Text>
+                      <View style={{ paddingTop: 6, gap: 10 }}>
+                        <View style={{ gap: 6 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <Text style={{ fontSize: 12.5, fontWeight: '500', color: p().foreground }}>
+                              {t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
+                            </Text>
+                            <If when={Boolean(activeRelayCandidate() && relayEndpointStateKey(activeRelayCandidate()!.state))}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                                <View
+                                  style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: 3,
+                                    backgroundColor: relayEndpointDotColor(activeRelayCandidate()!.state, p()),
+                                  }}
+                                />
+                                <Text style={{ fontSize: 11, color: p().mutedForeground }}>
+                                  {t(relayEndpointStateKey(activeRelayCandidate()!.state)!)}
+                                </Text>
+                              </View>
+                            </If>
+                          </View>
 
-                        <View
-                          style={{
-                            height: 34,
-                            borderRadius: 8,
-                            borderWidth: 1,
-                            borderColor: st.relayUrlError() ? p().error : p().border,
-                            backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
-                            paddingHorizontal: 10,
-                            justifyContent: 'center',
-                          }}
-                        >
-                          <Input
-                            testID="desktop-add-device-relay-url"
-                            value={st.relayUrl()}
-                            readonly={st.opts()?.relayUrlLocked === true}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            placeholder={DEFAULT_PAIRING_RELAY_URL}
-                            accessibilityLabel={t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
-                            onChange={e => {
-                              setSt({ relayUrl: e.value, relayUrlError: '' });
-                            }}
+                          <View
                             style={{
-                              fontSize: 12.5,
-                              fontFamily: 'monospace',
-                              color: p().foreground,
+                              height: 36,
+                              borderRadius: 9,
+                              borderWidth: 1,
+                              borderColor: st.relayUrlError()
+                                ? p().error
+                                : activeRelayCandidate() && isRelayEndpointUnhealthy(activeRelayCandidate()!.state)
+                                  ? desktopColorWithAlpha(p().warning, 0.7)
+                                  : p().border,
+                              backgroundColor: p().dark ? 'rgba(0, 0, 0, 0.24)' : p().background,
+                              paddingHorizontal: 10,
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 8,
                             }}
-                          />
+                          >
+                            <Input
+                              testID="desktop-add-device-relay-url"
+                              value={st.relayUrl()}
+                              readonly={st.opts()?.relayUrlLocked === true}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              placeholder={DEFAULT_PAIRING_RELAY_URL}
+                              accessibilityLabel={t('settings.remoteInstances.clientAuth.addDevice.relayUrlLabel')}
+                              onChange={e => {
+                                setSt({ relayUrl: e.value, relayUrlError: '' });
+                              }}
+                              style={{
+                                flex: 1,
+                                height: 32,
+                                fontSize: 12.5,
+                                fontFamily: 'monospace',
+                                color: p().foreground,
+                                placeholderColor: p().mutedForeground,
+                              }}
+                            />
+                          </View>
+
+                          <If when={Boolean(activeRelayCandidate() && isRelayEndpointUnhealthy(activeRelayCandidate()!.state))}>
+                            <View
+                              testID="desktop-add-device-relay-unhealthy-warning"
+                              style={{
+                                borderRadius: 8,
+                                borderWidth: 0.5,
+                                borderColor: desktopColorWithAlpha(p().warning, 0.4),
+                                backgroundColor: desktopColorWithAlpha(p().warning, p().dark ? 0.12 : 0.1),
+                                paddingHorizontal: 10,
+                                paddingVertical: 8,
+                                gap: 2,
+                              }}
+                            >
+                              <Text style={{ fontSize: 11.5, lineHeight: 16, color: p().foreground }}>
+                                {t('settings.remoteInstances.clientAuth.addDevice.relayUnhealthyWarning')}
+                              </Text>
+                              <If when={Boolean(activeRelayCandidate()?.lastError)}>
+                                <Text
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontFamily: 'monospace',
+                                    color: p().mutedForeground,
+                                    numberOfLines: 1,
+                                    textOverflow: 'ellipsis',
+                                  }}
+                                >
+                                  {activeRelayCandidate()!.lastError}
+                                </Text>
+                              </If>
+                            </View>
+                          </If>
                         </View>
+
+                        <If when={st.relayCandidates().length > 0}>
+                          <View style={{ gap: 6 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: '500', color: p().mutedForeground }}>
+                              {t('settings.remoteInstances.clientAuth.addDevice.relayCandidatesTitle', {
+                                count: st.relayCandidates().length,
+                              })}
+                            </Text>
+                            <View
+                              testID="desktop-add-device-relay-candidates"
+                              style={{
+                                borderRadius: 10,
+                                borderWidth: 0.5,
+                                borderColor: desktopGlassDividerColor(),
+                                backgroundColor: desktopGlassInsetFill(),
+                                overflow: 'hidden',
+                              }}
+                            >
+                              <Each of={st.relayCandidates()} key={item => item.url}>
+                                {(item, idx) => {
+                                  const selected = () => normalizePairingRelayUrl(st.relayUrl()) === item().url;
+                                  const locked = () => st.opts()?.relayUrlLocked === true;
+                                  const stateLabelKey = () => relayEndpointStateKey(item().state);
+                                  return (
+                                    <Button
+                                      testID={`desktop-add-device-relay-candidate-${item().url.replace(/[^a-zA-Z0-9]/g, '-')}`}
+                                      disabled={locked()}
+                                      onPress={() => selectRelayUrl(item().url)}
+                                      style={{
+                                        flexDirection: 'row',
+                                        alignItems: 'center',
+                                        gap: 8,
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 8,
+                                        borderTopWidth: idx() > 0 ? 0.5 : 0,
+                                        borderTopColor: desktopGlassDividerColor(),
+                                        backgroundColor: selected() ? desktopGlassActiveFill() : 'transparent',
+                                        opacity: locked() ? 0.6 : 1,
+                                      }}
+                                      hoverStyle={locked() || selected() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+                                    >
+                                      <View
+                                        style={{
+                                          width: 7,
+                                          height: 7,
+                                          borderRadius: 4,
+                                          backgroundColor: relayEndpointDotColor(item().state, p()),
+                                          flexShrink: 0,
+                                        }}
+                                      />
+                                      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                        <Text
+                                          style={{
+                                            fontSize: 11.5,
+                                            fontFamily: 'monospace',
+                                            fontWeight: selected() ? '600' : '400',
+                                            color: p().foreground,
+                                            numberOfLines: 1,
+                                            textOverflow: 'ellipsis',
+                                          }}
+                                        >
+                                          {item().url}
+                                        </Text>
+                                        <If when={Boolean(item().lastError && isRelayEndpointUnhealthy(item().state))}>
+                                          <Text
+                                            style={{
+                                              fontSize: 10.5,
+                                              color: p().mutedForeground,
+                                              numberOfLines: 1,
+                                              textOverflow: 'ellipsis',
+                                            }}
+                                          >
+                                            {item().lastError}
+                                          </Text>
+                                        </If>
+                                      </View>
+                                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                        <If when={item().isRemembered}>
+                                          <View
+                                            style={{
+                                              paddingHorizontal: 5,
+                                              paddingVertical: 1,
+                                              borderRadius: 4,
+                                              backgroundColor: desktopColorWithAlpha(p().primary, p().dark ? 0.18 : 0.12),
+                                            }}
+                                          >
+                                            <Text style={{ fontSize: 10, fontWeight: '500', color: p().primary }}>
+                                              {t('settings.remoteInstances.clientAuth.addDevice.relayTag.remembered')}
+                                            </Text>
+                                          </View>
+                                        </If>
+                                        <If when={item().isPrimary && !item().isRemembered}>
+                                          <View
+                                            style={{
+                                              paddingHorizontal: 5,
+                                              paddingVertical: 1,
+                                              borderRadius: 4,
+                                              backgroundColor: desktopGlassInsetFill(),
+                                              borderWidth: 0.5,
+                                              borderColor: desktopGlassDividerColor(),
+                                            }}
+                                          >
+                                            <Text style={{ fontSize: 10, color: p().mutedForeground }}>
+                                              {t('settings.remoteInstances.clientAuth.addDevice.relayTag.primary')}
+                                            </Text>
+                                          </View>
+                                        </If>
+                                        <If when={Boolean(stateLabelKey())}>
+                                          <Text
+                                            style={{
+                                              fontSize: 10.5,
+                                              color:
+                                                item().state === 'connected'
+                                                  ? p().success
+                                                  : isRelayEndpointUnhealthy(item().state)
+                                                    ? p().warning
+                                                    : p().mutedForeground,
+                                            }}
+                                          >
+                                            {t(stateLabelKey()!)}
+                                          </Text>
+                                        </If>
+                                        <If when={selected()}>
+                                          <Icon name="check" size={13} color={p().foreground} />
+                                        </If>
+                                      </View>
+                                    </Button>
+                                  );
+                                }}
+                              </Each>
+                            </View>
+                          </View>
+                        </If>
 
                         <Text style={{ fontSize: 11.5, lineHeight: 16, color: p().mutedForeground }}>
                           {st.opts()?.relayUrlLocked
                             ? t('settings.remoteInstances.clientAuth.addDevice.relayUrlLockedHint')
-                            : st.opts()?.remoteHost
-                              ? t('settings.remoteInstances.clientAuth.addDevice.relayUrlRemoteHostHint')
-                              : t('settings.remoteInstances.clientAuth.addDevice.relayUrlHint')}
+                            : t('settings.remoteInstances.clientAuth.addDevice.relayUrlHint')}
                         </Text>
 
                         <Button

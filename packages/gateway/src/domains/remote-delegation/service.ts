@@ -702,10 +702,19 @@ export function createRemoteDelegationService(ports: RemoteDelegationPorts): Rem
     const access = node.annotations.agentAccess;
     const allowed = need === 'exec' ? access === 'full' : access === 'delegate' || access === 'full';
     if (!allowed) {
+      const suggestedOperation = need === 'exec' && access === 'delegate' ? 'delegate' : undefined;
       throw httpError(
         403,
         'host_access_denied',
-        `Host "${node.annotations.alias ?? node.name}" does not allow agent ${need === 'exec' ? 'direct execution' : 'delegation'} (access: ${access}).`,
+        suggestedOperation
+          ? `Host "${node.annotations.alias ?? node.name}" allows delegation but not direct execution. Use remote delegation for this task.`
+          : `Host "${node.annotations.alias ?? node.name}" does not allow agent ${need === 'exec' ? 'direct execution' : 'delegation'} (access: ${access}).`,
+        {
+          host: node.id,
+          access,
+          requested: need,
+          ...(suggestedOperation ? { suggestedOperation } : {}),
+        },
       );
     }
   };

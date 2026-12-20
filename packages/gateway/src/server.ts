@@ -89,6 +89,7 @@ import {
   type RemoteDelegationService,
 } from './domains/remote-delegation/index.ts';
 import { installYuriOpenCodeSkill } from './domains/gui-customization/session-skill.ts';
+import { loadOrCreateSkillBridgeSecret } from './domains/gui-customization/skill-caller.ts';
 import { httpError } from './domains/auth/http.ts';
 import { isNetworkExposedBindHost } from './domains/auth/security.ts';
 import {
@@ -1145,9 +1146,10 @@ export async function startGatewayServer(
   let assistantsPortsRef: AssistantsPortsData | null = null;
   let scriptRunnerRef: ScriptRunner | null = null;
   let defaultOpenCodeReady = false;
-  // Ephemeral in-memory proxy & session-skill secrets: never persisted to remote-clients.json and never survive restart
+  // Ephemeral in-memory proxy secret: never persisted to remote-clients.json and never survives restart.
+  // The session-skill secret persists (0600) so helper bindings of open sessions survive a Gateway restart.
   const internalProxySecret = crypto.randomBytes(32).toString('base64url');
-  const skillBridgeSecret = crypto.randomBytes(32).toString('base64url');
+  const skillBridgeSecret = loadOrCreateSkillBridgeSecret(config.dataDir);
   const peerIps = new WeakMap<Request, string>();
 
   const getLocalHostOrigin = (): string | null =>

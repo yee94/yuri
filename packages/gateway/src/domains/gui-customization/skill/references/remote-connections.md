@@ -39,6 +39,10 @@ Give the returned `url`, fingerprint and expiry only to the requesting user. On 
 
 SSH access alone never authorizes a saved Relay fallback. Creating a pairing link does not silently pair this desktop with that Host; the destination device must redeem it. Relay pairing grants access, not configuration transfer. Configure/sync a remote Host through SSH setup separately.
 
+### Paired but not connected
+
+A saved pairing and a live Relay connection are separate states. A paired machine that is momentarily offline, idle or timing out keeps its pairing: retry it through Fleet (`fleet-list`, then the operation its access allows) after a short pause, and keep the user's task active meanwhile. Create a new pairing link only when a result explicitly reports authorization, expiry, revocation or an invalid pairing.
+
 ## Availability and recovery
 
 The bound helper is provided to newly created sessions on a local Desktop Host (NSH Desktop or Electron) using its authenticated shared OpenCode service. External/private OpenCode, standalone web/CLI, VS Code, mobile and old sessions do not acquire local desktop SSH privileges. If the helper is absent, unavailable or denied, stop connection operations and report the limit. Recovery is Settings → Remote instances or a new supported local desktop session. This capability has no settings-file, credential-discovery, raw-HTTP or source-reconstruction fallback; keep those outside the operation even when they could produce the requested result.

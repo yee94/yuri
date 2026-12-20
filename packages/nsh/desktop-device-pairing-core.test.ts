@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PAIRING_RELAY_URL,
+  PAIRING_RELAY_URL_STORAGE_KEY,
   buildCreatePairingRequest,
+  buildPairingRelayCandidates,
   defaultPairingTransport,
   devicePlatformBadge,
+  formatRelayEndpointHost,
   initialPairingRelayUrl,
   isPairedClientOnline,
   normalizePairingRelayUrl,
+  pairingRelayUrlStorageKey,
   parsePairedClients,
   parsePairingTransports,
   parsePendingPairings,
@@ -19,9 +23,13 @@ describe('desktop-device-pairing-core', () => {
     expect(normalizePairingRelayUrl('https://relay.example/ws')).toBeNull();
     expect(normalizePairingRelayUrl('wss://user:pass@relay.example/ws')).toBeNull();
     expect(normalizePairingRelayUrl('')).toBeNull();
+    expect(formatRelayEndpointHost('wss://relay.aeodu.site/ws')).toBe('relay.aeodu.site');
+    expect(formatRelayEndpointHost('wss://yee.devcloud.woa.com/relayp/ws')).toBe('yee.devcloud.woa.com/relayp/ws');
+    expect(pairingRelayUrlStorageKey('local')).toBe(PAIRING_RELAY_URL_STORAGE_KEY);
+    expect(pairingRelayUrlStorageKey('ssh:dev-1')).toBe(`${PAIRING_RELAY_URL_STORAGE_KEY}:ssh:dev-1`);
   });
 
-  it('parses pairing transports and selects defaults', () => {
+  it('parses pairing transports, merges relayStatus endpoints, and chooses healthy remembered defaults', () => {
     const opts = parsePairingTransports(
       {
         serverName: 'ALICE-MAC',
@@ -29,6 +37,7 @@ describe('desktop-device-pairing-core', () => {
         lan: 'http://192.168.1.10:3000',
         relayAvailable: true,
         relayUrl: 'wss://relay.useyuri.top/ws',
+        relayUrls: ['wss://relay.useyuri.top/ws'],
         relayUrlLocked: false,
       },
       false,
@@ -39,20 +48,75 @@ describe('desktop-device-pairing-core', () => {
       lanUrl: 'http://192.168.1.10:3000',
       relayAvailable: true,
       relayUrl: 'wss://relay.useyuri.top/ws',
+      relayUrls: ['wss://relay.useyuri.top/ws'],
+      relayEndpoints: [],
       relayUrlLocked: false,
       remoteHost: false,
     });
     expect(defaultPairingTransport(opts)).toBe('relay');
+    // Custom remembered URLs stay remembered when not locked and not reported unhealthy
     expect(initialPairingRelayUrl(opts, 'wss://custom.example/ws')).toBe('wss://custom.example/ws');
+
+    const withLiveStatus = parsePairingTransports(
+      {
+        serverName: 'ALICE-MAC',
+        local: 'http://127.0.0.1:3000',
+        lan: null,
+        relayAvailable: true,
+        relayUrl: 'wss://broken.example/ws',
+        relayUrls: ['wss://broken.example/ws', 'wss://healthy.example/ws'],
+      },
+      false,
+      {
+        endpoints: [
+          { relayUrl: 'wss://broken.example/ws', state: 'reconnecting', connectedClients: 0, lastError: '1011 upstream error' },
+          { relayUrl: 'wss://healthy.example/ws', state: 'connected', connectedClients: 1 },
+          { relayUrl: 'wss://extra.example/ws', state: 'standby', connectedClients: 0 },
+        ],
+      },
+    );
+    expect(withLiveStatus.relayUrls).toEqual([
+      'wss://broken.example/ws',
+      'wss://healthy.example/ws',
+      'wss://extra.example/ws',
+    ]);
+    // Automatically skips an unhealthy primary or unhealthy remembered URL in favor of a connected endpoint
+    expect(initialPairingRelayUrl(withLiveStatus, null)).toBe('wss://healthy.example/ws');
+    expect(initialPairingRelayUrl(withLiveStatus, 'wss://broken.example/ws')).toBe('wss://healthy.example/ws');
+    expect(initialPairingRelayUrl(withLiveStatus, 'wss://healthy.example/ws')).toBe('wss://healthy.example/ws');
+    expect(initialPairingRelayUrl(withLiveStatus, 'wss://custom-new.example/ws')).toBe('wss://custom-new.example/ws');
+
+    const candidates = buildPairingRelayCandidates(withLiveStatus, 'wss://healthy.example/ws');
+    expect(candidates).toEqual([
+      {
+        url: 'wss://broken.example/ws',
+        state: 'reconnecting',
+        connectedClients: 0,
+        lastError: '1011 upstream error',
+        isPrimary: true,
+        isRemembered: false,
+      },
+      {
+        url: 'wss://healthy.example/ws',
+        state: 'connected',
+        connectedClients: 1,
+        isPrimary: false,
+        isRemembered: true,
+      },
+      {
+        url: 'wss://extra.example/ws',
+        state: 'standby',
+        connectedClients: 0,
+        isPrimary: false,
+        isRemembered: false,
+      },
+    ]);
 
     const lockedOpts = { ...opts, relayUrlLocked: true };
     expect(initialPairingRelayUrl(lockedOpts, 'wss://custom.example/ws')).toBe('wss://relay.useyuri.top/ws');
 
-    const remoteOpts = { ...opts, remoteHost: true };
-    expect(initialPairingRelayUrl(remoteOpts, 'wss://custom.example/ws')).toBe('wss://relay.useyuri.top/ws');
-
     const lanOnly = parsePairingTransports(
-      { local: 'http://127.0.0.1:3000', lan: 'http://192.168.1.10:3000', relayAvailable: false },
+      { local: 'http://127.0.0.1:3000', lan: 'http://192.168.1.10:3000', relayAvailable: false, relayUrls: [] },
       false,
     );
     expect(defaultPairingTransport(lanOnly)).toBe('lan');
@@ -67,6 +131,7 @@ describe('desktop-device-pairing-core', () => {
         lan: 'http://192.168.1.10:3000',
         relayAvailable: true,
         relayUrl: DEFAULT_PAIRING_RELAY_URL,
+        relayUrls: [DEFAULT_PAIRING_RELAY_URL],
       },
       false,
     );

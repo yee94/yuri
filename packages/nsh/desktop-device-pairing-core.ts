@@ -9,12 +9,39 @@ export const SELF_HOSTED_RELAY_DOCS_URL = 'https://github.com/yee94/yuri/tree/ma
 
 export type PairingTransportMode = 'relay' | 'lan' | 'local';
 
+export type DesktopRelayEndpointState =
+  | 'connected'
+  | 'connecting'
+  | 'reconnecting'
+  | 'standby'
+  | 'disabled'
+  | 'error'
+  | 'unknown';
+
+export type DesktopRelayEndpointStatus = Readonly<{
+  relayUrl: string;
+  state: DesktopRelayEndpointState;
+  connectedClients: number;
+  lastError?: string;
+}>;
+
+export type DesktopPairingRelayCandidate = Readonly<{
+  url: string;
+  state: DesktopRelayEndpointState;
+  connectedClients: number;
+  lastError?: string;
+  isPrimary: boolean;
+  isRemembered: boolean;
+}>;
+
 export type DesktopPairingTransportOptions = Readonly<{
   serverName: string;
   localUrl: string | null;
   lanUrl: string | null;
   relayAvailable: boolean;
   relayUrl: string | null;
+  relayUrls: string[];
+  relayEndpoints: DesktopRelayEndpointStatus[];
   relayUrlLocked: boolean;
   remoteHost: boolean;
 }>;
@@ -43,6 +70,12 @@ export type DesktopDevicePlatformBadge = Readonly<{
   icon: 'device-ios' | 'device-android' | 'device-macos' | 'device-windows' | 'device-linux';
 }>;
 
+export function pairingRelayUrlStorageKey(connectionId?: string | null): string {
+  const id = typeof connectionId === 'string' ? connectionId.trim() : '';
+  if (!id || id === 'local') return PAIRING_RELAY_URL_STORAGE_KEY;
+  return `${PAIRING_RELAY_URL_STORAGE_KEY}:${id}`;
+}
+
 export function normalizePairingRelayUrl(value: unknown): string | null {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
@@ -59,10 +92,94 @@ export function normalizePairingRelayUrl(value: unknown): string | null {
   }
 }
 
-export function parsePairingTransports(raw: unknown, remoteHost: boolean): DesktopPairingTransportOptions {
+export function formatRelayEndpointHost(url: string): string {
+  const normalized = normalizePairingRelayUrl(url);
+  if (!normalized) return url.trim();
+  try {
+    const parsed = new URL(normalized);
+    const path = parsed.pathname && parsed.pathname !== '/' && parsed.pathname !== '/ws' ? parsed.pathname : '';
+    return `${parsed.host}${path}`;
+  } catch {
+    return normalized;
+  }
+}
+
+function parseRelayEndpointState(raw: unknown): DesktopRelayEndpointState {
+  switch (text(raw).trim().toLowerCase()) {
+    case 'connected':
+      return 'connected';
+    case 'connecting':
+      return 'connecting';
+    case 'reconnecting':
+      return 'reconnecting';
+    case 'standby':
+      return 'standby';
+    case 'disabled':
+      return 'disabled';
+    case 'error':
+      return 'error';
+    default:
+      return 'unknown';
+  }
+}
+
+export function isRelayEndpointUnhealthy(state: DesktopRelayEndpointState): boolean {
+  return state === 'reconnecting' || state === 'error';
+}
+
+export function parseRelayEndpoints(raw: unknown): DesktopRelayEndpointStatus[] {
+  const rows = settingsRows(raw);
+  const out: DesktopRelayEndpointStatus[] = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const item = record(row);
+    const relayUrl = normalizePairingRelayUrl(item.relayUrl);
+    if (!relayUrl || seen.has(relayUrl)) continue;
+    seen.add(relayUrl);
+    const connectedClients = typeof item.connectedClients === 'number' && Number.isFinite(item.connectedClients)
+      ? Math.max(0, Math.floor(item.connectedClients))
+      : 0;
+    const lastError = text(item.lastError).trim() || undefined;
+    out.push({
+      relayUrl,
+      state: parseRelayEndpointState(item.state),
+      connectedClients,
+      ...(lastError ? { lastError } : {}),
+    });
+  }
+  return out;
+}
+
+export function parsePairingTransports(
+  raw: unknown,
+  remoteHost: boolean,
+  relayStatusRaw?: unknown,
+): DesktopPairingTransportOptions {
   const obj = settingsObject(raw);
+  const relayStatusObj = relayStatusRaw ? settingsObject(relayStatusRaw) : {};
   const relayAvailable = obj.relayAvailable === true;
-  const primary = normalizePairingRelayUrl(obj.relayUrl);
+  const primary = normalizePairingRelayUrl(obj.relayUrl) ?? normalizePairingRelayUrl(relayStatusObj.relayUrl);
+  const endpointsSource = Array.isArray(obj.relayEndpoints)
+    ? obj.relayEndpoints
+    : Array.isArray(relayStatusObj.endpoints)
+      ? relayStatusObj.endpoints
+      : [];
+  const relayEndpoints = relayAvailable ? parseRelayEndpoints(endpointsSource) : [];
+  const rawUrls = [
+    ...(primary ? [primary] : []),
+    ...(Array.isArray(obj.relayUrls) ? obj.relayUrls : []),
+    ...(Array.isArray(relayStatusObj.relayUrls) ? relayStatusObj.relayUrls : []),
+    ...relayEndpoints.map(entry => entry.relayUrl),
+  ];
+  const relayUrls = relayAvailable
+    ? Array.from(
+        new Set(
+          rawUrls
+            .map(normalizePairingRelayUrl)
+            .filter((url): url is string => url !== null),
+        ),
+      )
+    : [];
   const localUrl = text(obj.local).trim() || null;
   const lanUrl = text(obj.lan).trim() || null;
   return {
@@ -70,7 +187,9 @@ export function parsePairingTransports(raw: unknown, remoteHost: boolean): Deskt
     localUrl,
     lanUrl,
     relayAvailable,
-    relayUrl: relayAvailable ? primary : null,
+    relayUrl: relayAvailable ? (primary ?? relayUrls[0] ?? null) : null,
+    relayUrls,
+    relayEndpoints,
     relayUrlLocked: obj.relayUrlLocked === true,
     remoteHost,
   };
@@ -86,8 +205,53 @@ export function initialPairingRelayUrl(
   opts: DesktopPairingTransportOptions,
   savedLocalUrl: string | null,
 ): string {
-  const saved = opts.relayUrlLocked || opts.remoteHost ? null : normalizePairingRelayUrl(savedLocalUrl);
-  return saved || opts.relayUrl || DEFAULT_PAIRING_RELAY_URL;
+  const primary = opts.relayUrl || opts.relayUrls[0] || DEFAULT_PAIRING_RELAY_URL;
+  if (opts.relayUrlLocked) return primary;
+
+  const statusByUrl = new Map(opts.relayEndpoints.map(entry => [entry.relayUrl, entry]));
+  const firstConnected = opts.relayEndpoints.find(entry => entry.state === 'connected')?.relayUrl ?? null;
+  const saved = normalizePairingRelayUrl(savedLocalUrl);
+
+  if (saved) {
+    const savedStatus = statusByUrl.get(saved);
+    if (savedStatus && isRelayEndpointUnhealthy(savedStatus.state) && firstConnected) {
+      return firstConnected;
+    }
+    return saved;
+  }
+
+  const primaryStatus = statusByUrl.get(primary);
+  if (primaryStatus && isRelayEndpointUnhealthy(primaryStatus.state) && firstConnected) {
+    return firstConnected;
+  }
+  return primary;
+}
+
+export function buildPairingRelayCandidates(
+  opts: DesktopPairingTransportOptions,
+  savedLocalUrl: string | null,
+): DesktopPairingRelayCandidate[] {
+  const statusByUrl = new Map(opts.relayEndpoints.map(entry => [entry.relayUrl, entry]));
+  const remembered = opts.relayUrlLocked ? null : normalizePairingRelayUrl(savedLocalUrl);
+  const urls = Array.from(
+    new Set([
+      ...opts.relayUrls,
+      ...(opts.relayUrl ? [opts.relayUrl] : []),
+      ...(remembered ? [remembered] : []),
+    ]),
+  );
+
+  return urls.map(url => {
+    const status = statusByUrl.get(url);
+    return {
+      url,
+      state: status?.state ?? 'unknown',
+      connectedClients: status?.connectedClients ?? 0,
+      ...(status?.lastError ? { lastError: status.lastError } : {}),
+      isPrimary: opts.relayUrl === url,
+      isRemembered: remembered === url,
+    };
+  });
 }
 
 export type CreatePairingRequestResult =

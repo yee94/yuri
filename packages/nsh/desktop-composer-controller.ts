@@ -151,6 +151,8 @@ export type DesktopComposerControllerOptions = {
   thinkingVariantCombos?: () => readonly string[];
   /** Local slash command handlers (`/new`, `/clear`, `/undo`, `/redo`, `/fork`, `/compact`, `/model`, `/timeline`, `/btw`). */
   actions?: DesktopComposerCommandActions;
+  /** Selecting `/goal` (Enter / click) arms Goal mode directly instead of inserting `/goal ` text; Tab still inserts. */
+  goalArm?: { available: () => boolean; arm: () => void };
   /** Toast notification callback for user feedback (errors, shell guards, unavailable commands). */
   onToast?: (message: string, kind?: 'info' | 'success' | 'error') => void;
   /** Custom debounce delay for `@` mixed search (defaults to 180ms; tests may set 0). */
@@ -921,6 +923,19 @@ export function createDesktopComposerController(options: DesktopComposerControll
         snapshot,
         current: () => currentOwner() === owner && sameReferenceScope(options.scope(), doc.scope),
       });
+      return true;
+    }
+
+    // `/goal` arms Goal mode (chip) and clears the slash token; the next message becomes the objective.
+    if (submit && row.command.name.toLowerCase() === 'goal' && options.goalArm?.available()) {
+      const rest = doc.text.slice(trigger.end).trim();
+      const nextDoc: ScopedReferenceDocument = rest
+        ? { ...editNativeReferences(doc, doc.text.slice(trigger.end).replace(/^\s+/, '')), scope: { ...doc.scope } }
+        : { text: '', references: [], scope: { ...doc.scope } };
+      if (!options.setReferenceDocument(nextDoc, doc)) return false;
+      dismissedText.set(nextDoc.text);
+      options.goalArm.arm();
+      restoreFocusAndCaret(nextDoc.text.length);
       return true;
     }
 

@@ -443,6 +443,7 @@ describe('agentAccess boundaries', () => {
     await expect(h.service.delegate({ host: 'remote-1', prompt: 'x' }, caller)).resolves.toMatchObject({ status: 'running' });
     await expect(h.service.execOnHost({ host: 'remote-1', command: 'ls' }, caller)).rejects.toMatchObject({
       code: 'host_access_denied',
+      details: { access: 'delegate', requested: 'exec', suggestedOperation: 'delegate' },
     });
   });
 

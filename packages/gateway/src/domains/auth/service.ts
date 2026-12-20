@@ -655,6 +655,7 @@ export function registerAuthRoutes(
     if (relayAvailable && relayStatus) {
       if (typeof relayStatus.relayUrl === 'string') payload.relayUrl = relayStatus.relayUrl;
       if (Array.isArray(relayStatus.relayUrls)) payload.relayUrls = relayStatus.relayUrls;
+      if (Array.isArray(relayStatus.endpoints)) payload.relayEndpoints = relayStatus.endpoints;
       if (typeof relayStatus.relayUrlLocked === 'boolean') payload.relayUrlLocked = relayStatus.relayUrlLocked;
     }
     return Response.json(payload, { headers: NO_STORE });

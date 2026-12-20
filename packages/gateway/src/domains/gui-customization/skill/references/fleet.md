@@ -14,6 +14,15 @@ Access levels:
 - `delegate`: supports `remote_delegate` (A2A / subagent tasks), blocks direct `host_exec`.
 - `full` allows file access, shell commands and delegation.
 
+### Keep the task moving
+
+Fleet is the live authority for each machine's state and access. Route by it and keep going:
+
+- **Pick the operation from access.** `full` → `host-exec` / `host-*` files. `delegate` → `delegate` immediately with the whole task; a `host_access_denied` carrying `details.suggestedOperation:"delegate"` means the same. The user can raise access while you work, so after any `host_access_denied`, `host_unavailable`, `idle` or `offline`, run `fleet-list {"host":...}` once and route by the fresh result.
+- **One owner per task.** Before a long remote task, run `delegation-status`; continue a matching delegation with its `delegationId` instead of starting another, and keep `host-exec` off a machine while its delegation runs. Retry a lost launch with the same `launchKey`.
+- **Relay hiccups are transient.** A paired Relay machine that reads `idle`/`offline` usually reconnects on the next operation. Retry through Fleet after a short pause and re-check its state before reporting it unavailable.
+- **Helper errors.** A non-terminal helper error is retried on the same helper. A `terminal:true` result means this session lost its binding: tell the user to continue in a new session. Fleet helpers are the discovery path; local Yuri settings, connection stores and token files hold credentials and are outside it.
+
 ### Direct files on a full-access machine
 
 Use the bound helper for one operation at a time. Assistant tools use underscores (`host_read`, `host_write`, `host_edit`, `host_grep`). Pass `host` and `path` every time. Relative paths use the target's absolute `cwd` argument, configured default directory or home. `fleetCapabilities.hostFiles` indicates support. Never retry a remote operation on `self`.
