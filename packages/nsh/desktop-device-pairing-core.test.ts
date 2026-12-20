@@ -24,7 +24,7 @@ describe('desktop-device-pairing-core', () => {
     expect(normalizePairingRelayUrl('wss://user:pass@relay.example/ws')).toBeNull();
     expect(normalizePairingRelayUrl('')).toBeNull();
     expect(formatRelayEndpointHost('wss://relay.aeodu.site/ws')).toBe('relay.aeodu.site');
-    expect(formatRelayEndpointHost('wss://yee.devcloud.woa.com/relayp/ws')).toBe('yee.devcloud.woa.com/relayp/ws');
+    expect(formatRelayEndpointHost('wss://relay.example/relayp/ws')).toBe('relay.example/relayp/ws');
     expect(pairingRelayUrlStorageKey('local')).toBe(PAIRING_RELAY_URL_STORAGE_KEY);
     expect(pairingRelayUrlStorageKey('ssh:dev-1')).toBe(`${PAIRING_RELAY_URL_STORAGE_KEY}:ssh:dev-1`);
   });
