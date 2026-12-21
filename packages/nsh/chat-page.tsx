@@ -416,7 +416,8 @@ export function Chat(props: ChatPageProps) {
   const composerDictation = { enabled: voice.voiceEnabled, recording: voice.dictationRecording, onPress: voice.pressDictation };
   const expandedComposerDictation = { ...composerDictation, disabled: () => !editorExpanded() || (!voice.dictationRecording() && (overlays.recording() || !voice.voiceCanStart(false))) };
   const previewDraft = computed(() => editorExpanded() ? '' : dispatch.displayedDraft().trim() || dispatch.submittedText());
-  const compactSurface = () => androidSession ? androidChatComposerSurface(!overlays.tapRecording()) : nativeComposerSurface;
+  const compactGlassActive = () => statusCurrent() && !editorExpanded() && !overlays.fullscreenComposer() && overlays.composerDragTop() === null && !overlays.tapRecording() && !voice.holdToTalk.held() && !selection.selectionBar() && !answerOwnsKeyboard();
+  const compactSurface = () => androidSession ? androidChatComposerSurface(!compactGlassActive()) : nativeComposerSurface;
   const compactVoiceMorph = `compact-voice:${props.target.directory}:${props.target.id}`;
   const compactPress = signal<{ active: boolean; x: number }>({ active: false, x: 50 });
   let compactPillWidth = 0, compactInputLeft = 0, compactTouchId: number | null = null;

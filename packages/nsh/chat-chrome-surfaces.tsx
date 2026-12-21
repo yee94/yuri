@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ViewRef, type ViewStyle } from 'nsh';
+import { batch, cleanup, computed, effect, lifecycle, platform, reduceMotion, safeArea, signal, Text, token, untracked, View, type GestureResponderEvent, type JSX, type ViewRef, type ViewStyle } from 'nsh';
 import { Button } from 'nsh/base';
 import { releaseHeightVelocity, resolveHeightSnap, sampleHeight, type HeightSample } from '../ui/src/components/ui/heightSnapPhysics';
 import type { ChatChromeState } from './chat-chrome';
@@ -103,7 +103,6 @@ export function NativeReadOnlyPromptBanner(props: {
 
 /** Keep the accessories' footprint while reading so their fade does not change the List inset. */
 export function NativeComposerChrome(props: { state: ChatChromeState; expanded: boolean; bottomPadding: ViewStyle['paddingBottom']; children: JSX.Element; compact: JSX.Element; splitCompact?: boolean; voiceInline?: boolean; accessories?: JSX.Element; onHeight?: (height: number) => void; voiceHeld?: boolean; fullscreenTop?: number; covered?: boolean; active?: boolean }) {
-  const material = computed(() => platform.os === 'android' ? androidChatComposerSurface(true) : nativeComposerSurface);
   const height = signal(120), shown = signal(props.expanded), clipped = signal(false), fullscreen = () => props.fullscreenTop !== undefined;
   // The preview pill grows into the editor (and shrinks back) on a native spring; the slot clips to the pill's radius meanwhile.
   let slot: ViewRef | null = null, unclip: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +114,8 @@ export function NativeComposerChrome(props: { state: ChatChromeState; expanded: 
   });
   cleanup(() => clearTimeout(unclip));
   const editorVisible = () => shown() || fullscreen();
+  const compactGlassActive = () => props.active !== false && !editorVisible() && !fullscreen() && !props.covered && !props.voiceHeld && !props.voiceInline && lifecycle() === 'active';
+  const material = computed(() => platform.os === 'android' ? androidChatComposerSurface(!compactGlassActive()) : nativeComposerSurface);
   // The mobile layout spring can keep drawing a `display: none` preview as its frame shrinks over the editor.
   // Hide it immediately and keep its frame at the bottom of the slot.
   const previewHidden = (): ViewStyle => platform.os === 'android' || platform.os === 'ios' ? (editorVisible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : {}) : { display: editorVisible() ? 'none' : 'flex' };

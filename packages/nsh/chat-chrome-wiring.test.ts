@@ -13,12 +13,15 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
   type Node = { props: { style: Record<string, unknown>; accessibilityElementsHidden?: boolean }; children: Node[] };
   const exports: { NativeComposerChrome?: (props: unknown) => Node } = {};
   const platform = { os };
-  vm.runInNewContext(output, { exports, platform, androidGlass: () => false, AndroidComposerGlass: 'AndroidComposerGlass', View: 'View', If: 'If', DesktopChromeSlot: 'DesktopChromeSlot', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: () => ({}), mobileComposerFrostBorderStyle: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
+  const surfaceCalls: boolean[] = [];
+  vm.runInNewContext(output, { exports, platform, lifecycle: () => 'active', androidGlass: () => false, AndroidComposerGlass: 'AndroidComposerGlass', View: 'View', If: 'If', DesktopChromeSlot: 'DesktopChromeSlot', token: () => '#ffffffff', nativeComposerSurface: {}, androidChatComposerSurface: (separate = false) => { surfaceCalls.push(separate); return { separate }; }, mobileComposerFrostBorderStyle: () => ({}), reduceMotion: () => false, computed: (read: () => unknown) => read, effect: () => {}, untracked: (read: () => unknown) => read(), cleanup: () => {}, nativeDensity: () => nativeLayoutDensity(), signal: (value: unknown) => Object.assign(() => value, { set: () => {} }), React: { createElement: (_type: unknown, props: unknown, ...children: unknown[]) => ({ props, children }) } });
   function render(dock: number, expanded: boolean, voiceInline = false) {
+    surfaceCalls.length = 0;
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, voiceInline, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
     const [plate, editor, preview, frameSlot] = slot.children;
     expect(plate.props.visible).toBe(expanded && !voiceInline);
+    if (os === 'android') expect(surfaceCalls).toEqual([expanded || voiceInline]);
     const frameProps = frameSlot.props as { active?: () => boolean; containerStyle?: Record<string, unknown> };
     return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden, frameActive: frameProps.active?.(), frameOpacity: frameProps.containerStyle?.opacity, framePointerEvents: frameProps.containerStyle?.pointerEvents };
   }
@@ -115,4 +118,55 @@ test('chat-page keeps NSH signal setters bound and session-composer never double
   expect(pageSource).not.toContain('onSnap={overlays.fullscreenComposer.set}');
   expect(composerSource).not.toContain('props.resizeHandle ? 4 : 0');
   expect(composerSource).toContain('props.hasResizeHandle ? 4 : 0');
+});
+
+test('Android compact composer pill owns its glass material while collapsed and releases it when hidden', () => {
+  const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'chat-page.tsx'), 'utf8');
+  const file = ts.createSourceFile('chat-page.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const chat = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'Chat') as ts.FunctionDeclaration;
+  const names = ['compactGlassActive', 'compactSurface'];
+  const declarations = chat.body!.statements.flatMap(statement => ts.isVariableStatement(statement)
+    ? statement.declarationList.declarations.filter(node => names.includes(node.name.getText(file)))
+    : []);
+  expect(declarations.map(node => node.name.getText(file))).toEqual(names);
+
+  const state = { active: true, expanded: false, fullscreen: false, dragTop: null as number | null, tapRecording: false, held: false, selection: false, answerKeyboard: false };
+  const calls: boolean[] = [];
+  const { compactSurface } = vm.runInNewContext(
+    `const ${declarations.map(node => node.getText(file)).join(', ')}; ({ compactSurface });`,
+    {
+      androidSession: true,
+      nativeComposerSurface: { ios: true },
+      androidChatComposerSurface: (separate = false) => { calls.push(separate); return { separate }; },
+      statusCurrent: () => state.active,
+      editorExpanded: () => state.expanded,
+      overlays: {
+        fullscreenComposer: () => state.fullscreen,
+        composerDragTop: () => state.dragTop,
+        tapRecording: () => state.tapRecording,
+      },
+      voice: { holdToTalk: { held: () => state.held } },
+      selection: { selectionBar: () => state.selection },
+      answerOwnsKeyboard: () => state.answerKeyboard,
+    },
+  ) as { compactSurface: () => { separate: boolean } };
+
+  // Collapsed visible pill must own its Android glass/background directly (separatePlate = false).
+  expect(compactSurface()).toEqual({ separate: false });
+  // Any state that hides the compact pill or mounts another glass owner releases it (separatePlate = true).
+  for (const patch of [
+    { expanded: true },
+    { fullscreen: true },
+    { dragTop: 48 },
+    { tapRecording: true },
+    { held: true },
+    { selection: true },
+    { answerKeyboard: true },
+    { active: false },
+  ]) {
+    Object.assign(state, patch);
+    expect(compactSurface()).toEqual({ separate: true });
+    Object.assign(state, { active: true, expanded: false, fullscreen: false, dragTop: null, tapRecording: false, held: false, selection: false, answerKeyboard: false });
+  }
+  expect(calls.length).toBe(9);
 });
