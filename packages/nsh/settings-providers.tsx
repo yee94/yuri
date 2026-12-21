@@ -1248,7 +1248,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
       {/* Connection Details Card */}
       <SettingsGroup label={t('settings.providers.page.connectionDetails.title')}>
         <SettingsRow label={t('settings.providers.page.auth.title')}>
-          <View class="flex-row items-center justify-end" style={{ gap: 6 }}>
+          <View class="flex-row items-center justify-end shrink min-w-0" style={{ gap: 6 }}>
             <Icon name={currentAuth().account ? 'global' : 'key'} size={14} color={mp().value} />
             <SettingsValue>{!s.integrationsLoaded() && !s.sourcesLoaded() ? t('settings.providers.page.state.loading') : t(currentAuth().label)}</SettingsValue>
           </View>
@@ -1346,15 +1346,16 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
           {/* Connection Details Card */}
           <SettingsGroup label={t('settings.providers.page.connectionDetails.title')}>
             <SettingsRow label={t('settings.providers.page.auth.title')}>
-              <View class="flex-row items-center justify-end" style={{ gap: 10 }}>
-                <View class="flex-row items-center" style={{ gap: 6 }}>
+              <View class="flex-row items-center justify-end shrink min-w-0" style={{ gap: 10 }}>
+                <View class="flex-row items-center shrink min-w-0" style={{ gap: 6 }}>
                   <Icon name={currentAuth().account ? 'global' : 'key'} size={14} color={p().mutedForeground} />
-                  <Text style={{ fontSize: 13, color: p().mutedForeground }}>
+                  <Text class="shrink min-w-0" style={{ fontSize: 13, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
                     {!s.integrationsLoaded() && !s.sourcesLoaded() ? t('settings.providers.page.state.loading') : t(currentAuth().label)}
                   </Text>
                 </View>
                 <Button
                   testID="settings-provider-reconnect"
+                  class="shrink-0"
                   disabled={detailLocked()}
                   onPress={() => setS('showAuth', true)}
                   style={{ ...desktopButtonStyle('secondary', 'sm'), height: 26, paddingHorizontal: 9, gap: 5, opacity: detailLocked() ? 0.4 : 1 }}
@@ -1362,7 +1363,7 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
                   activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
                 >
                   <Icon name="refresh" size={12.5} color={p().mutedForeground} />
-                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>
+                  <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
                     {t('settings.providers.page.actions.reconnect')}
                   </Text>
                 </Button>
@@ -1522,8 +1523,8 @@ export function SettingsProviders(props: SettingsCallbacks & SettingsRoute & { d
             </Text>
           </If>
           <If when={!!s.removedModel() && !isAdded(s.removedModel())}>
-            <View class="flex-row items-center justify-between" style={{ paddingHorizontal: 4, gap: 12 }}>
-              <Text style={{ fontSize: 12, color: p().mutedForeground }}>{t('settings.providers.models.removed', { name: s.removedModel() })}</Text>
+            <View class="flex-row items-center justify-between min-w-0" style={{ paddingHorizontal: 4, gap: 12 }}>
+              <Text class="flex-1 min-w-0" style={{ fontSize: 12, color: p().mutedForeground, numberOfLines: 1, textOverflow: 'ellipsis' }}>{t('settings.providers.models.removed', { name: s.removedModel() })}</Text>
               <SettingsActionButton compact label={t('settings.providers.models.undo')} disabled={detailLocked()} onPress={() => { void setAdded([s.removedModel()], true); }} />
             </View>
           </If>

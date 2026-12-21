@@ -86,7 +86,7 @@ describe('Android native menu glass & liquid morph surface contract', () => {
     expect(style.backgroundColor).toContain('card');
   });
 
-  test('wide/pad layout shares Android edge-to-edge detail headers and anchored sidebar glass menus', () => {
+  test('wide/pad layout shares Android edge-to-edge detail headers and unified sidebar action menus', () => {
     const dir = path.dirname(fileURLToPath(import.meta.url));
     const appSource = readFileSync(path.join(dir, 'application.tsx'), 'utf8');
     const sidebarSource = readFileSync(path.join(dir, 'wide-sidebar.tsx'), 'utf8');

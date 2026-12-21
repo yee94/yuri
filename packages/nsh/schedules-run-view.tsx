@@ -38,8 +38,8 @@ export function RunOverview(props: { run: ScheduledTaskRun; assistants?: readonl
       <If when={props.run.status === 'running'} else={<Icon name={iconName()} size={17} color={accent()} />}>
         <SettingsSpinner size={16} color={accent()} />
       </If>
-      <Text class="flex-1 text-sm font-semibold" style={{ color: accent() }}>{runStatusLabel(props.run)}</Text>
-      <If when={props.run.durationMs !== null}><Text class="font-mono text-sm" style={{ color: token('foreground'), fontVariant: ['tabular-nums'] }}>{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
+      <Text class="flex-1 min-w-0 text-sm font-semibold" style={{ color: accent(), numberOfLines: 1, textOverflow: 'ellipsis' }}>{runStatusLabel(props.run)}</Text>
+      <If when={props.run.durationMs !== null}><Text class="shrink-0 font-mono text-sm" style={{ color: token('foreground'), fontVariant: ['tabular-nums'], numberOfLines: 1 }}>{formatTraceMs(props.run.durationMs ?? 0)}</Text></If>
     </View>
     <View class="flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
       <Text class="text-xs" style={{ color: token('muted-foreground'), fontVariant: ['tabular-nums'] }}>{formatRunTimestamp(props.run.startedAt)}</Text>
@@ -47,8 +47,8 @@ export function RunOverview(props: { run: ScheduledTaskRun; assistants?: readonl
       <Text class="text-xs" style={{ color: token('muted-foreground') }}>{trigger()}</Text>
       <If when={showCaller()}>
         <Text class="text-xs" style={{ color: token('muted-foreground') }}>·</Text>
-        <Button class="flex-row items-center gap-1 rounded-md px-1 py-0.5" style={{ backgroundColor: 'transparent' }} hoverStyle={{ backgroundColor: settingsPalette().rowHover }} hitSlop={6} accessibilityLabel={`${t('sessions.scheduledTasks.script.run.caller')} ${caller()}`} onPress={() => expanded.set(!expanded())}>
-          <Text class="shrink text-xs" style={{ color: token('foreground') }}>{caller()}</Text>
+        <Button class="flex-row items-center gap-1 rounded-md px-1 py-0.5 min-w-0" style={{ backgroundColor: 'transparent' }} hoverStyle={{ backgroundColor: settingsPalette().rowHover }} hitSlop={6} accessibilityLabel={`${t('sessions.scheduledTasks.script.run.caller')} ${caller()}`} onPress={() => expanded.set(!expanded())}>
+          <Text class="shrink min-w-0 text-xs" style={{ color: token('foreground'), numberOfLines: 1, textOverflow: 'ellipsis' }}>{caller()}</Text>
           <Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={12} color={settingsPalette().chevron} />
         </Button>
       </If>
@@ -72,9 +72,9 @@ function ResultRecord(props: { value: unknown; separated: boolean }) {
   const body = () => preview().markdown;
   return <SettingsRow separated={props.separated} layout="stacked">
     <If when={!!body()} else={<Each of={preview().fields} key={field => field.name}>{field =>
-      <View class="flex-row items-start justify-between gap-3 py-1">
-        <If when={!!field().name}><Text class="shrink text-xs" style={{ color: token('muted-foreground'), maxWidth: '42%' }}>{field().name}</Text></If>
-        <Text class="shrink text-sm" style={{ color: token('foreground'), numberOfLines: 3 }}>{field().value}</Text>
+      <View class="flex-row items-start justify-between gap-3 py-1 min-w-0">
+        <If when={!!field().name}><Text class="shrink-0 min-w-0 text-xs" style={{ color: token('muted-foreground'), maxWidth: '42%', numberOfLines: 1, textOverflow: 'ellipsis' }}>{field().name}</Text></If>
+        <Text class="shrink min-w-0 text-sm" style={{ color: token('foreground'), numberOfLines: 3 }}>{field().value}</Text>
       </View>}
     </Each>}>
       <TextView markdown={full() || body().length <= 640 ? body() : `${body().slice(0, 640)}…`} selectable styles={nativeTranscriptMarkdownStyles('assistant')} class="text-sm text-foreground" />

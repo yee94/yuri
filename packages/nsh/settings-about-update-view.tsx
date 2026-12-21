@@ -73,7 +73,7 @@ export function AboutAction(props: { label: string; icon?: 'refresh' | 'loader' 
       ? <SettingsSpinner active={props.active} size={platform?.desktop === true ? 14 : 16} icon="loader" color={settingsPalette().label} class="shrink-0" />
       : <View class="shrink-0"><Icon name={icon()} size={platform?.desktop === true ? 14 : 16} color={settingsPalette().label} /></View>
     }</If>
-    <Text class="shrink min-w-0" style={{ ...settingsType('label'), fontWeight: '500', color: settingsPalette().label }}>{props.label}</Text>
+    <Text class="shrink min-w-0" style={{ ...settingsType('label'), fontWeight: '500', color: settingsPalette().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
   </Button>;
 }
 

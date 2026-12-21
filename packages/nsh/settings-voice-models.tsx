@@ -33,14 +33,14 @@ export function SettingsVoiceModels(props: { stt: boolean; tts: boolean; selecte
   </View>;
 
   const modelRow = (entry: typeof voiceLocalModels[number], separated: boolean) => <SettingsRow testID={`voice-local-row-${entry.id}`} layout="stacked" separated={separated}>
-    <View class="flex-row items-center gap-2">
-      <If when={entry.kind === 'stt'} else={<Text class="flex-1 text-sm text-foreground">{entry.name}</Text>}>
-        <Radio testID={`voice-local-select-${entry.id}`} class={platform?.desktop === true ? 'flex-1 min-h-8 px-1.5 rounded-md hover:bg-accent flex-row items-center gap-2' : 'flex-1 min-h-11 flex-row items-center gap-2'} checked={props.selectedModel === entry.id} disabled={props.disabled} accessibilityLabel={entry.label ? t(entry.label) : entry.id} onChange={() => props.onSelect(entry.id)}>
-          <View class="size-4 rounded-full border border-border items-center justify-center"><If when={props.selectedModel === entry.id}><View class="size-2 rounded-full bg-foreground" /></If></View>
-          <Text class="flex-1 text-sm text-foreground">{entry.label ? t(entry.label) : entry.id}</Text>
+    <View class="flex-row items-center gap-2 min-w-0">
+      <If when={entry.kind === 'stt'} else={<Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{entry.name}</Text>}>
+        <Radio testID={`voice-local-select-${entry.id}`} class={platform?.desktop === true ? 'flex-1 min-w-0 min-h-8 px-1.5 rounded-md hover:bg-accent flex-row items-center gap-2' : 'flex-1 min-w-0 min-h-11 flex-row items-center gap-2'} checked={props.selectedModel === entry.id} disabled={props.disabled} accessibilityLabel={entry.label ? t(entry.label) : entry.id} onChange={() => props.onSelect(entry.id)}>
+          <View class="size-4 shrink-0 rounded-full border border-border items-center justify-center"><If when={props.selectedModel === entry.id}><View class="size-2 rounded-full bg-foreground" /></If></View>
+          <Text class="flex-1 min-w-0 text-sm text-foreground" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{entry.label ? t(entry.label) : entry.id}</Text>
         </Radio>
       </If>
-      <SettingsValue numeric>{entry.sizeMB} MB</SettingsValue>
+      <SettingsValue numeric shrink={false}>{entry.sizeMB} MB</SettingsValue>
     </View>
     <If when={!!entry.badge}><Text class="text-xs text-muted-foreground">{entry.badge ? t(entry.badge) : ''}</Text></If>
     <If when={entry.kind === 'stt'}><View class="flex-row flex-wrap items-center gap-4">{statBar('settings.voice.page.stt.meta.accuracy', entry.accuracy)}{statBar('settings.voice.page.stt.meta.speed', entry.speed)}</View></If>

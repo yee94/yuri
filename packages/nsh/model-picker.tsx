@@ -236,12 +236,13 @@ export function ModelPicker(props: ModelPickerProps) {
             ...settingsType('label'),
             color: props.value.modelID ? settingsPalette().label : settingsPalette().value,
             numberOfLines: 1,
+            textOverflow: 'ellipsis',
           }}
         >
           {displayName()}
         </Text>
         <If when={!!mobileVariantText()}>
-          <SettingsValue>{mobileVariantText()}</SettingsValue>
+          <SettingsValue shrink={false}>{mobileVariantText()}</SettingsValue>
         </If>
         <Icon name="arrow-right-s" size={14} color={settingsPalette().chevron} />
       </Button>

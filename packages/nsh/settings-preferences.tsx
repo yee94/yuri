@@ -578,16 +578,16 @@ export function SettingsPreferences(props: SettingsCallbacks & SettingsRoute & {
                     <SettingsSelect label={t(field().title)} value={text(value(field().key)) || (field().key === 'monoFont' ? DEFAULT_MONO_FONT : '')} items={field().key === 'monoFont' ? CODE_FONT_OPTIONS.map(o => ({ value: o.id, title: o.label })) : (field().options ?? []).map(o => ({ value: o.value, title: t(o.title) }))} disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                   </If>
                   <If when={field().kind !== 'boolean' && !field().options && field().key !== 'monoFont' && (field().key !== 'sidebarBrandName' || !!brand.value())}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <View class="shrink min-w-0" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       <SettingsTextInput testID={`settings-basics-${field().key}`} accessibilityLabel={t(field().title)} accessibilityDescription={field().kind === 'number' ? `${field().min}–${field().max}` : undefined} keyboardType={field().kind === 'number' ? 'decimal-pad' : undefined} suffix={isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize') ? '%' : undefined} inputStyle={isDesktop() && field().kind === 'number' ? { width: field().key === 'codeFontSize' || field().key === 'fontSize' ? 76 : 68 } : undefined} autoCapitalize="none" autoCorrect={false} value={value(field().key) === undefined ? '' : String(value(field().key))} placeholder={isDeviceFontSize(field().key) && !deviceAppearance() && !s.codeReadBusy() ? '—' : undefined} disabled={fieldUnavailable(field().key)} onChange={next => update(field().key, next)} />
                       <If when={!isDesktop() && (field().key === 'codeFontSize' || field().key === 'fontSize')}>
-                        <Text class="text-xs" style={{ color: token('muted-foreground') }}>%</Text>
+                        <Text class="shrink-0 text-xs" style={{ color: token('muted-foreground'), numberOfLines: 1 }}>%</Text>
                       </If>
                     </View>
                   </If>
                   <If when={field().key === 'sidebarBrandName' && !brand.value() && !brand.readBusy() || field().key === 'iosNativeUiEnabled' && !ios.value() && !ios.readBusy()}><SettingsValue>—</SettingsValue></If>
                   <If when={field().kind !== 'boolean' && !!resetLabels[field().key]}>
-                    <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')} hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'h-7 w-7 items-center justify-center rounded-md disabled:opacity-40' : 'size-9 items-center justify-center rounded-full disabled:opacity-40'} activeStyle={{ backgroundColor: token('accent') }} disabled={fieldUnavailable(field().key)} onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}><Icon name="restart" size={isDesktop() ? 13 : 14} /></Button>
+                    <Button testID={`settings-reset-${field().key}`} accessibilityLabel={t(resetLabels[field().key] ?? 'settings.common.actions.reset')} hoverStyle={{ backgroundColor: token('accent') }} class={isDesktop() ? 'h-7 w-7 shrink-0 items-center justify-center rounded-md disabled:opacity-40' : 'size-9 shrink-0 items-center justify-center rounded-full disabled:opacity-40'} activeStyle={{ backgroundColor: token('accent') }} disabled={fieldUnavailable(field().key)} onPress={() => update(field().key, field().key === 'monoFont' ? DEFAULT_MONO_FONT : field().initial)}><Icon name="restart" size={isDesktop() ? 13 : 14} /></Button>
                   </If>
                 </SettingsRow>
               }>

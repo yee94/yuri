@@ -34,7 +34,7 @@ export function Icon(props: { name: keyof typeof iconSpriteData | 'mcp'; size?: 
       return 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round">${artwork}</svg>`);
     });
   };
-  return <Image src={source()} fadeDuration={0} accessible={props.name === 'mcp' ? false : undefined} copyText={props.copyText} style={{ width: size(), height: size(), tintColor: props.tintColor, ...props.style }} />;
+  return <Image src={source()} fadeDuration={0} accessible={props.name === 'mcp' ? false : undefined} copyText={props.copyText} style={{ width: size(), height: size(), flexShrink: 0, tintColor: props.tintColor, ...props.style }} />;
 }
 
 /** Original artwork from shared components/icons/McpIcon.tsx, not a plug substitute. */

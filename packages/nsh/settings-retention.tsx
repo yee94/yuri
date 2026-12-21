@@ -91,7 +91,7 @@ export function SettingsSessionRetentionSection(props: { controller: RetentionCo
       </SettingsTarget>
       <SettingsTarget id="sessions.autoDeleteAfterDays" target={props.target} onReveal={props.onReveal}><SettingsRow separated label={t('settings.yuri.sessionRetention.field.retentionPeriod')}>
         <SettingsTextInput testID="retention-days" accessibilityLabel={t('settings.yuri.sessionRetention.field.retentionPeriodAria')} value={s.snap().ready ? s.days() : ''} disabled={controlsDisabled()} keyboardType="number-pad" autoCorrect={false} inputStyle={{ fontVariant: ['tabular-nums'] }} onChange={v => { edit(); setS('days', v); }} />
-        <SettingsValue>{t('settings.yuri.sessionRetention.field.days')}</SettingsValue>
+        <SettingsValue shrink={false}>{t('settings.yuri.sessionRetention.field.days')}</SettingsValue>
         <Button testID="retention-reset" class={platform?.desktop === true ? 'size-7 shrink-0 rounded-md items-center justify-center hover:bg-accent active:bg-accent disabled:opacity-40' : 'size-9 shrink-0 rounded-lg items-center justify-center active:bg-accent disabled:opacity-40'} accessibilityLabel={t('settings.yuri.sessionRetention.actions.resetRetentionAria')} disabled={controlsDisabled() || s.days() === String(RETENTION_DEFAULT_DAYS)} onPress={() => { edit(); setS('days', String(RETENTION_DEFAULT_DAYS)); }}><Icon name="restart" size={platform?.desktop === true ? 14 : 16} /></Button>
       </SettingsRow></SettingsTarget>
       <SettingsTarget id="sessions.sessionRetentionAction" target={props.target} onReveal={props.onReveal}><SettingsRow separated label={t('settings.yuri.sessionRetention.field.whenSessionsExpire')}>

@@ -123,6 +123,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
 
   return {
     ...(mod.exports as {
+      supportsAnchoredActionMenu: () => boolean;
       groupActionMenuItems: (items: readonly Record<string, unknown>[]) => Array<Array<Record<string, unknown>>>;
       actionSheetContentHeight: (items: readonly Record<string, unknown>[]) => number;
       showNativeActionSheet: (opts: Record<string, unknown>) => Promise<{ action: string | null }>;
@@ -212,6 +213,7 @@ describe('native-action-menu', () => {
 
   it('renders an anchored Menu + MenuItem dropdown button on PC Desktop', () => {
     const mod = loadActionMenu({ os: 'macos', desktop: true });
+    expect(mod.supportsAnchoredActionMenu()).toBe(true);
     const onSelect = vi.fn();
     const onOpenChange = vi.fn();
     const tree = renderTree(
@@ -320,8 +322,9 @@ describe('native-action-menu', () => {
     expect(mod.hasNativeActionSheet()).toBe(false);
   });
 
-  it('renders native UIKit MenuButton with SF Symbols and inline destructive section on real iOS', () => {
+  it('uses NativeSheet half-sheet instead of MenuButton on real iOS (phone and iPad)', async () => {
     const mod = loadActionMenu({ os: 'ios', desktop: false, version: '26.0' });
+    expect(mod.supportsAnchoredActionMenu()).toBe(false);
     const onSelect = vi.fn();
     const tree = renderTree(
       mod.NativeActionMenuButton({
@@ -337,20 +340,31 @@ describe('native-action-menu', () => {
       }),
     );
 
-    const buttons = findNodes(tree, n => n.type === 'MenuButton');
-    expect(buttons).toHaveLength(1);
-    const items = buttons[0].props.items as Array<Record<string, unknown>>;
-    expect(items).toHaveLength(2);
-    expect(items[0]).toMatchObject({ inline: true, items: [{ id: 'rename', icon: 'pencil' }, { id: 'pin', icon: 'pin' }] });
-    expect(items[1]).toMatchObject({ inline: true, items: [{ id: 'delete', icon: 'trash', destructive: true }] });
+    expect(findNodes(tree, n => n.type === 'MenuButton')).toHaveLength(0);
+    expect(findNodes(tree, n => n.type === 'Popover')).toHaveLength(0);
+    const trigger = findNodes(tree, n => n.type === 'Button' && n.props.testID === 'session-more')[0];
+    expect(trigger).toBeDefined();
 
-    (buttons[0].props.onSelect as (e: { id: string }) => void)({ id: 'delete' });
+    (trigger.props.onPress as () => void)();
+    expect(mod.hasNativeActionSheet()).toBe(true);
+
+    const host = mod.NativeActionSheetHost();
+    const openNodes = renderTree(host);
+    const deleteOption = findNodes(openNodes, n => n.props.testID === 'session-more-sheet-option-delete')[0];
+    expect(deleteOption).toBeDefined();
+    (deleteOption.props.onPress as () => void)();
+    const closingSheet = findNodes(renderTree(host), n => n.type === 'NativeSheet')[0];
+    (closingSheet.props.onClose as () => void)();
+    await Promise.resolve();
+    await Promise.resolve();
+
     expect(onSelect).toHaveBeenCalledWith('delete');
     expect(mod.hasNativeActionSheet()).toBe(false);
   });
 
-  it('renders anchored glass Popover with coverOffset on Android glass devices', () => {
+  it('uses NativeSheet half-sheet instead of Popover on Android glass devices without menu glass on group cards', async () => {
     const mod = loadActionMenu({ os: 'android', desktop: false, androidGlass: true, menuMorph: true });
+    expect(mod.supportsAnchoredActionMenu()).toBe(false);
     const onSelect = vi.fn();
     const tree = renderTree(
       mod.NativeActionMenuButton({
@@ -365,16 +379,31 @@ describe('native-action-menu', () => {
       }),
     );
 
-    const popovers = findNodes(tree, n => n.type === 'Popover');
-    expect(popovers).toHaveLength(1);
-    expect(popovers[0].props.offset).toBe(-36);
-    expect(popovers[0].props.popupClass).toContain('rounded-[24px]');
-    expect(popovers[0].props.popupStartingClass).toBeUndefined();
-    expect(popovers[0].props.popupEndingClass).toBe('opacity-0 scale-90');
+    expect(findNodes(tree, n => n.type === 'Popover')).toHaveLength(0);
+    expect(findNodes(tree, n => n.type === 'MenuButton')).toHaveLength(0);
+    const trigger = findNodes(tree, n => n.type === 'Button' && n.props.testID === 'session-more')[0];
+    expect(trigger).toBeDefined();
 
-    const rows = findNodes(tree, n => n.props.testID === 'session-more-item-rename');
-    expect(rows).toHaveLength(1);
-    (rows[0].props.onPress as () => void)();
+    (trigger.props.onPress as () => void)();
+    expect(mod.hasNativeActionSheet()).toBe(true);
+
+    const host = mod.NativeActionSheetHost();
+    const openNodes = renderTree(host);
+    const sheet = findNodes(openNodes, n => n.type === 'NativeSheet')[0];
+    expect(sheet).toBeDefined();
+    const groupViews = findNodes(openNodes, n => n.type === 'View' && typeof n.props.class === 'string' && n.props.class.includes('rounded-2xl'));
+    expect(groupViews).toHaveLength(2);
+    for (const view of groupViews) {
+      expect(view.props.style).toBeUndefined();
+    }
+
+    const renameOption = findNodes(openNodes, n => n.props.testID === 'session-more-sheet-option-rename')[0];
+    (renameOption.props.onPress as () => void)();
+    const closingSheet = findNodes(renderTree(host), n => n.type === 'NativeSheet')[0];
+    (closingSheet.props.onClose as () => void)();
+    await Promise.resolve();
+    await Promise.resolve();
+
     expect(onSelect).toHaveBeenCalledWith('rename');
     expect(mod.hasNativeActionSheet()).toBe(false);
   });

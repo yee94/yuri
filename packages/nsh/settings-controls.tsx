@@ -121,6 +121,7 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
         onPress={props.onPress}
         style={{
           ...desktopButtonStyle(variant(), size()),
+          flexShrink: 0,
           opacity: props.disabled ? 0.4 : 1,
         }}
         hoverStyle={props.disabled ? undefined : desktopButtonHoverStyle(variant())}
@@ -128,7 +129,7 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
       >
         <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
         <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={13} color={fg()} /></If>
-        <Text style={{ fontSize: 12, fontWeight: '500', color: fg() }}>{props.label}</Text>
+        <Text style={{ fontSize: 12, fontWeight: '500', color: fg(), numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
       </Button>
     );
   }
@@ -144,7 +145,7 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
         accessibilityLabel={props.accessibilityLabel}
         disabled={props.disabled}
         onPress={props.onPress}
-        class="self-start flex-row items-center justify-center active:opacity-70 disabled:opacity-40"
+        class="self-start shrink-0 flex-row items-center justify-center active:opacity-70 disabled:opacity-40"
         style={{
           minHeight: props.compact ? 30 : 32,
           paddingHorizontal: props.compact ? 10 : 12,
@@ -155,15 +156,15 @@ export function SettingsActionButton(props: { label: string; onPress: () => void
       >
         <If when={props.spinning}><SettingsSpinner active={props.active} size={13} color={fg()} /></If>
         <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={14} color={fg()} /></If>
-        <Text style={{ fontSize: 12.5, fontWeight: '500', lineHeight: 16, color: fg() }}>{props.label}</Text>
+        <Text style={{ fontSize: 12.5, fontWeight: '500', lineHeight: 16, color: fg(), numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
       </Button>
     );
   }
   return <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} disabled={props.disabled} onPress={props.onPress}
-    class={`${props.compact ? settingsActionCompact : settingsAction}${props.icon || props.spinning ? ' flex-row gap-1.5' : ''}`}>
+    class={`shrink-0 ${props.compact ? settingsActionCompact : settingsAction}${props.icon || props.spinning ? ' flex-row gap-1.5' : ''}`}>
     <If when={props.spinning}><SettingsSpinner active={props.active} size={14} /></If>
     <If when={!props.spinning && !!props.icon}><Icon name={props.icon!} size={16} /></If>
-    <Text class={`text-sm font-medium ${props.destructive ? 'text-destructive' : 'text-foreground'}`}>{props.label}</Text>
+    <Text class={`text-sm font-medium ${props.destructive ? 'text-destructive' : 'text-foreground'}`} style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.label}</Text>
   </Button>;
 }
 
@@ -708,8 +709,9 @@ export function SettingsActionRow(props: { label: string; onPress: () => void; d
   </SettingsRow>;
 }
 
-export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean }) {
-  return <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined }}>{props.children}</Text>;
+export function SettingsValue(props: { children?: JSX.Element; numeric?: boolean; shrink?: boolean; numberOfLines?: number }) {
+  const lines = () => props.numberOfLines ?? 1;
+  return <Text class={props.shrink === false ? 'shrink-0' : 'shrink min-w-0'} style={{ ...settingsType('label'), color: settingsPalette().value, textAlign: 'right', fontVariant: props.numeric ? ['tabular-nums'] : undefined, ...(lines() > 0 ? { numberOfLines: lines(), textOverflow: 'ellipsis' } : {}) }}>{props.children}</Text>;
 }
 
 /** Controlled editor; no value coercion, write or document lifecycle here. */
@@ -886,7 +888,7 @@ export function SettingsSelect(props: { label: string; value: string; items: Sel
   return <Select value={props.value} items={props.items} disabled={props.disabled} searchable={props.searchable} searchResults={props.searchResults} testID={props.testID} accessibilityLabel={props.label} searchAccessibilityLabel={props.label} searchPlaceholder={props.label}
     settingsMenu class="shrink min-w-0" popupStyle={isDesktop() ? undefined : settingsCanvasStyle()} onOpenChange={e => open.set(e.open)} focusStyle={interaction()} hoverStyle={interaction()} onChange={e => { if (e.value != null) props.onChange(e.value); }}
     trigger={<View class="flex-row items-center justify-end min-w-0" style={{ ...controlStyle(), borderWidth: 1, borderColor: 'transparent', backgroundColor: open() && !props.disabled ? settingsPalette().rowHover : 'transparent', gap: 4 }}>
-      <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1 }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
+      <Text class="shrink min-w-0" style={{ ...settingsType('label'), color: settingsPalette().value, numberOfLines: 1, textOverflow: 'ellipsis' }}>{props.items.find(i => i.value === props.value)?.title ?? (props.value || props.label)}</Text>
       <Icon name={isDesktop() || settingsWideSurface() ? 'arrow-down-s' : 'arrow-right-s'} size={14} color={settingsPalette().chevron} />
     </View>} />;
 }

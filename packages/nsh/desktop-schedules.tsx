@@ -915,7 +915,7 @@ function DesktopScheduleDetailInspector(props: {
               label={t('sessions.scheduledTasks.dialog.project.label')}
               description={project()?.path}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 0 }}>
                 <NativeProjectIcon
                   project={project()}
                   active={props.active()}

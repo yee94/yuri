@@ -107,7 +107,7 @@ export function SettingsDefaults(props: SettingsRoute & { directory?: string; on
         <Each of={PROMPT_FIELDS}>{(f, i) => <SettingsTarget id={f().id} target={props.target} onReveal={props.onReveal}><SettingsRow separated={i() > 0} layout="stacked">
           <View class="flex-col w-full" style={{ gap: 10, paddingVertical: 4 }}>
             <View class="flex-row items-center justify-between gap-3 w-full">
-              <Text style={{ ...settingsType('label'), color: settingsPalette().label }}>{t(f().label)}</Text>
+              <Text class="flex-1 min-w-0" style={{ ...settingsType('label'), color: settingsPalette().label, numberOfLines: 1, textOverflow: 'ellipsis' }}>{t(f().label)}</Text>
               <SettingsActionButton compact disabled={busy()} label={t('settings.common.actions.reset')} onPress={() => setS('prompts', { ...s.prompts(), [f().key]: settingsSummaryDefaults[f().key] })} />
             </View>
             <SettingsCodeEditor testID={`settings-basics-${f().key}`} accessibilityLabel={t(f().label)} language="markdown" variant="inset" minRows={4} maxRows={10} maxHeight={220} disabled={busy()} value={s.prompts()[f().key]} onChange={v => setS('prompts', { ...s.prompts(), [f().key]: v })} />

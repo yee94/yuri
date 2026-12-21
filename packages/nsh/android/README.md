@@ -82,7 +82,7 @@ Android 16 及以上的 vivo 设备（手机、折叠屏展开态与平板，排
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位，并在 `Box.onVisibilityAggregated` 与 `Box.setAlpha` 中同步 `AndroidGlass` 可见性与透明度。`android-glass/origin-os/VivoMaterial.java` 浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.024、折射强度 120、范围 32、`chooseMaterialBlurIteration(3)`、G2 连续圆角、`setMaterialFPS(60, true)` 与 `setMaterialForceUpdateBg(false)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何、可见性、透明度和主题变化时同步，被覆盖页面或隐藏标签自动通过 `setMaterialUpdateSuppressed(true)` 停止模糊更新，切回前台立即可见。顶栏背景单独使用系统渐变模糊（`y={0.62,0.86,0.86,1.0}`、`alpha={1.0,0.45,0.45,0.0}`、迭代 3、60 fps），并在顶部 `alpha <= 0.01` 时置零并抑制模糊。
 
-`glass-surface.ts` 给悬浮按钮、菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。`NativeActionMenuButton` 统一承接任务/项目视图的会话、项目、Worktree、远程列表、计划任务及设置行的 `...` 菜单：真实 iOS 走原生 `<MenuButton>`（iOS 26 液态玻璃原生展开），支持原生玻璃的 Android 走懒挂载锚定 `<Popover>`（复用 `androidMenuSurface` 与 `GlassMenuMorph`），其余 Android 与无头测试保留原半浮层回退。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 收起态由紧凑输入胶囊自身持有 `androidChatComposerSurface(false)` 原生材质（避免叠加交互玻璃透镜拦截按住说话的首个触摸），展开编辑态由独立 `AndroidComposerGlass` 承接，并在隐藏、录音、按住说话或离页时释放紧凑胶囊材质。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
+`glass-surface.ts` 给悬浮按钮、顶栏与附件菜单、全局搜索框和选中分类请求原生材质，项目卡片保留实底。`NativeActionMenuButton` 统一承接任务/项目视图的会话、项目、Worktree、远程列表、计划任务及设置行的 `...` 菜单：全部移动端（iOS/iPad 与 Android 手机/折叠屏/平板，含宽屏侧边栏）统一使用 `NativeSheet` 半浮层，仅 PC 桌面端使用锚定 Liquid Glass `<Menu>`。会话顶栏的渐隐层覆盖标题和副标题，避免正文透出干扰阅读。顶栏和搜索行按住时融合，松开、取消或切到后台时分离。附件菜单从左下角展开。`NativeComposerChrome` 收起态由紧凑输入胶囊自身持有 `androidChatComposerSurface(false)` 原生材质（避免叠加交互玻璃透镜拦截按住说话的首个触摸），展开编辑态由独立 `AndroidComposerGlass` 承接，并在隐藏、录音、按住说话或离页时释放紧凑胶囊材质。全屏编辑由编辑器自己管理底色。运行 `sh android/tests/vivo-material/run.sh`、`nsh test tests/vivo-composer/input.test.tsx` 和 `nsh test tests/vivo-tabs/drag.test.tsx` 分别验证接口、输入和手势。
 
 OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立原生玻璃（按压时圆形图标按钮以 `1.16×`、胶囊以 `1.06×` 弹性膨胀，与 OriginUI `VLiquidConfig` 对齐，不再在按下时挂载融合层替换独立玻璃）；搜索行仍保留按压融合。弹出菜单以清透弹簧（`0.62×0.54 → 1.0`、`250ms`、无模糊糊脸 `RenderEffect`）展开，容器 `p-1.5` 内嵌同心圆角 `rounded-[18px]` 菜单项，按压呈柔和胶囊底色高亮。切页滑动期间保持顶栏渐变模糊常驻（不再在 340 ms 过渡期内回退实底或延迟弹出），仅 `androidMotionInFlight` 继续在切页与滚动期间暂停装饰性动效。
 
@@ -96,7 +96,7 @@ OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立�
 
 ## 布局
 
-支持原生玻璃时，首页与宽屏主栏（`DetailPane` 中的助理、计划与用量页）滚动区延伸到状态栏后方。`ConnectedHomeTabs` 与 `renderDetail` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白；宽屏侧边栏的显示与实例菜单复用 `NativeActionMenuButton` 锚定玻璃弹层。Android 用量页的分段栏随各自页面纵向滚动，横滑切换时保留各页阅读位置。
+支持原生玻璃时，首页与宽屏主栏（`DetailPane` 中的助理、计划与用量页）滚动区延伸到状态栏后方。`ConnectedHomeTabs` 与 `renderDetail` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白；宽屏侧边栏的显示与实例菜单复用 `NativeActionMenuButton` 统一半浮层。Android 用量页的分段栏随各自页面纵向滚动，横滑切换时保留各页阅读位置。
 
 | 路径 | 内容 |
 | --- | --- |

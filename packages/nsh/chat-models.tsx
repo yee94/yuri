@@ -982,7 +982,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             }}
             testID={`model-variant-${entry().providerID}-${entry().modelID}`}
             {...fb}
-            class="flex-row items-center gap-1"
+            class="shrink-0 flex-row items-center gap-1"
             style={{
               ...desktopVariantButtonStyle,
               backgroundColor: desktopVariantMenu()?.rowKey === row().key ? desktopGlassInsetFill() : 'transparent',
@@ -1002,7 +1002,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
             }}
           >
             <Icon name="brain-ai-3" size={12} color={token('muted-foreground')} />
-            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, fontWeight: '500' }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
+            <Text style={{ color: token('muted-foreground'), fontSize: 11, lineHeight: 14, fontWeight: '500', flexShrink: 0, numberOfLines: 1 }}>{variantLabel(effectiveDisplayVariant(entry(), showProvider()))}</Text>
             <Icon name="arrow-right-s" size={11} color={token('muted-foreground')} opacity={0.75} />
           </Button>
         </If>
@@ -1017,7 +1017,7 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
           <View class="min-w-0 flex-1 gap-0.5">
             <If when={showProvider()}><Text style={{ color: token('muted-foreground'), ...rowLayout.meta, lineHeight: rowLayout.providerLineHeight, opacity: 0.6, numberOfLines: 1 }}>{text(entry().provider.name) || entry().providerID}</Text></If>
             <View class="flex-row items-center gap-1.5"><NativeModelLogo modelID={entry().modelID} providerID={entry().providerID} size={rowLayout.logoSize} /><Text style={{ color: token('foreground'), minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.title, fontWeight: '500' }}>{modelLabel(entry())}</Text><If when={sameModel(entry(), selectedModel())}><Icon name="check" size={rowLayout.checkSize} /></If></View>
-            <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text style={{ ...rowLayout.meta, color: token('muted-foreground') }}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View style={{ backgroundColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`, width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
+            <View class="flex-row items-center gap-1.5"><If when={ctx()}><Text style={{ ...rowLayout.meta, color: token('muted-foreground'), flexShrink: 0, numberOfLines: 1 }}>{ctx()}</Text></If><If when={ctx() && modelCapabilities(entry().model).length > 0}><View style={{ backgroundColor: `color-mix(in srgb, ${token('border')} 50%, transparent)`, width: 1, height: rowLayout.dividerHeight }} /></If><View class="flex-row items-center gap-1 pl-0.5"><Each of={modelCapabilities(entry().model)}>{cap => <View class="items-center justify-center" style={{ width: rowLayout.capabilityBox, height: rowLayout.capabilityBox, opacity: 0.6 }} accessibilityLabel={t(`chat.modelControls.${cap().label}`)}><Icon name={cap().icon} size={rowLayout.capabilitySize} /></View>}</Each></View></View>
           </View>
         </Button>
         <If when={showVariants() && modelVariants(entry()).length > 0}><Button testID={`model-variant-${entry().providerID}-${entry().modelID}`} {...fb} class="min-h-11 px-1 flex-row items-center gap-0.5" style={compact ? { maxWidth: '32%' } : undefined} accessibilityLabel={t(expanded() ? 'chat.modelControls.hideThinkingModes' : 'chat.modelControls.showThinkingModes')} disabled={pending()} onPress={() => expandedModel.set(expanded() ? '' : row().key)}><Text style={{ color: token('muted-foreground'), minWidth: 0, flexShrink: 1, numberOfLines: 1, ...rowLayout.meta, fontWeight: '500' }}>{variantLabel(displayVariant(entry(), showProvider()))}</Text><Icon name={expanded() ? 'arrow-down-s' : 'arrow-right-s'} size={rowLayout.chevronSize} /></Button></If>

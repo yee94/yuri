@@ -48,7 +48,7 @@ function resolveCachedModelLogo(modelID?: string | null, providerID?: string | n
 export function NativeModelLogo(props: { modelID?: string | null; providerID?: string | null; size?: number }) {
   const source = computed(() => resolveCachedModelLogo(props.modelID, props.providerID));
   const tint = () => nativeToolPaletteTokens()?.foreground ?? token('foreground');
-  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} color={tint()} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, objectFit: 'contain', tintColor: tint() }} /></If>;
+  return <If when={source()} else={<Icon name="brain-ai-3" size={props.size ?? 16} color={tint()} />}><Image src={source()!} fadeDuration={0} accessible={false} style={{ width: props.size ?? 16, height: props.size ?? 16, flexShrink: 0, objectFit: 'contain', tintColor: tint() }} /></If>;
 }
 
 export function nativeAgentAccent(name?: string) {
