@@ -691,7 +691,7 @@ export function Chat(props: ChatPageProps) {
     : undefined;
   const renderHeader = () => <NativeChatHeader target={props.target} title={<ChatHeaderTitle title={headerTitle()} subtitle={headerSubtitle()} contextRatio={contextRatio()} open={infoModal()} disabled={!headerCurrent()} fill={sidePane} onPress={openSessionInfo} />} current={headerCurrent} autoRead={voice.autoReadHeader()} chrome={inPageHeader ? scroll.chromeState() : undefined} outsideTouch={outsideTouch()} inPage={embedded} onBack={headerBackVisible() ? goBack : undefined} leading={headerSidebarToggle()} onClose={sidePane ? () => wideNavigation.closeSide() : undefined} canBtw={canOpenBtw()} onOptions={headerOptions} />;
   const renderTurnHeader = (row: () => NativeBodyRow) => <NativeTurnHeader message={turnHeader(row())} modelName={turnModelName(turnHeader(row()))} identityKey={row().turn?.turnId} />;
-  const renderVoiceTouch = (testID: string) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} /></If>;
+  const renderVoiceTouch = (testID: string, onTap?: () => void) => <If when={voice.voiceTouchVisible()}><NativeHoldToTalkTouch owner={voice.holdToTalk} testID={testID} onTap={onTap} /></If>;
   const hidesPostFlightChrome = () => dispatch.sendFlight.hidesPostFlightChrome?.() ?? !!dispatch.sendFlight.pending();
   const postFlightRevealStyle = (): ViewStyle => ({
     opacity: hidesPostFlightChrome() ? 0 : 1,
@@ -918,7 +918,7 @@ export function Chat(props: ChatPageProps) {
                     <NativeVoiceActivityIcon kind="mic" active={false} visible={statusCurrent()} size={18} />
                   </Button>
                 </If>
-                <NativeComposerSend testIDPrefix="compact-" compact filledWhenDisabled active={statusCurrent()} dictation={composerDictation} inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
+                 <NativeComposerSend testIDPrefix="compact-" compact filledWhenDisabled active={statusCurrent()} dictation={composerDictation} dictationTouch={renderVoiceTouch('compact-voice-hold-mic', voice.pressDictation)} inFlight={chat.sending() && !dispatch.btwDraft()} optimistic={!!dispatch.sendDispatch() || !!chat.pendingInboxAdmission()} canAbort={chat.busy()} hasContent={hasComposerContent()} onStop={voice.stopReply} disabled={dispatch.sendDisabled()} onPress={dispatch.sendDraft} />
               </View>
             </NativeInlineVoiceComposer>}
             accessories={<View class="flex-col" onLayout={e => { if (!overlays.resizedComposer()) overlays.composerAccessoriesHeight.set(e.bounds.size.height); }}>

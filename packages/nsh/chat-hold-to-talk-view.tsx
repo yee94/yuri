@@ -103,12 +103,18 @@ function holdPalette(dark: boolean) {
       };
 }
 
-export function NativeHoldToTalkTouch(props: { owner: HoldToTalk; testID: string }) {
+export function NativeHoldToTalkTouch(props: { owner: HoldToTalk; testID: string; onTap?: () => void }) {
   const { down, move, up, interrupt } = props.owner;
   let touch: Parameters<typeof interrupt>[0] | undefined;
   const terminate = () => { if (touch) interrupt(touch); touch = undefined; }; cleanup(terminate);
   const start = (e: Parameters<typeof down>[0]) => { touch = e; down(e); };
-  const release = (e: Parameters<typeof up>[0]) => { if (touch?.identifier === e.identifier) touch = undefined; up(e); };
+  const release = (e: Parameters<typeof up>[0]) => {
+    if (touch?.identifier !== e.identifier) return;
+    const wasHeld = props.owner.held();
+    touch = undefined;
+    if (wasHeld || !props.onTap) up(e);
+    else { interrupt(e); props.onTap(); }
+  };
   return <View testID={props.testID} class="absolute inset-0" accessible={false} onStartShouldSetResponder={e => e.touches.length === 1} onResponderGrant={start} onResponderMove={move} onResponderRelease={release} onResponderTerminationRequest={() => false} onResponderTerminate={terminate} onTouchMove={move} onTouchEnd={release} onTouchCancel={e => { interrupt(e); if (touch?.identifier === e.identifier) touch = undefined; }} />;
 }
 

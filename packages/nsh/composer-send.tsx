@@ -1,5 +1,5 @@
 import { mobilePressClass } from './mobile-press-motion';
-import { lifecycle, platform, reduceMotion, View } from 'nsh';
+import { lifecycle, platform, reduceMotion, View, type JSX } from 'nsh';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
 import { t } from './i18n';
@@ -10,7 +10,7 @@ import { NativeVoiceActivityIcon } from './voice-activity-icon';
 
 export type NativeComposerDictation = { enabled: () => boolean; recording: () => boolean; disabled?: () => boolean; onPress: () => void };
 
-export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; active?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean; dictation?: NativeComposerDictation; dictationID?: string; sideBySideDictation?: boolean }) {
+export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean; optimistic?: boolean; active?: boolean; onPress: () => void; canAbort?: boolean; hasContent?: boolean; onStop?: () => void; testIDPrefix?: string; filledWhenDisabled?: boolean; compact?: boolean; dictation?: NativeComposerDictation; dictationID?: string; sideBySideDictation?: boolean; dictationTouch?: JSX.Element }) {
   const id = (name: string) => `${props.testIDPrefix ?? ''}${name}`, geometry = () => nativeDensity().chat.send;
   const androidExpanded = () => platform.os === 'android' && !props.compact && props.filledWhenDisabled, androidCompact = () => platform.os === 'android' && props.compact;
   const showStop = () => props.canAbort && !props.hasContent && !!props.onStop, showLoading = () => props.inFlight && !props.optimistic;
@@ -27,6 +27,7 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
       <If when={props.dictation?.recording() === true} else={<View testID={id('dictation-disc')} class={secondary ? 'size-6 rounded-full bg-secondary items-center justify-center' : 'size-6 rounded-full bg-foreground items-center justify-center'} style={{ width: disc(), height: disc() }}><Icon name="mic" size={disc() * .58} tone={secondary ? 'foreground' : 'background'} /></View>}>
         <NativeVoiceActivityIcon kind="mic" active visible={props.active !== false} size={18} />
       </If>
+      {props.dictationTouch}
     </Button>
   );
   const buttons = <If when={props.filledWhenDisabled || (props.dictation ? props.hasContent || showStop() || showLoading() : !androidCompact() || !props.disabled || showLoading() || props.canAbort)} else={props.dictation ? <View style={target()} /> : undefined}>
