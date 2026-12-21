@@ -14,10 +14,25 @@ describe('wideSidebarLeadingInsets', () => {
 });
 
 describe('resolveWideLayout', () => {
-  it('enters the two-pane layout on an unfolded foldable in both orientations', () => {
-    expect(resolveWideLayout({ width: 673, height: 841 }, false)).toBe(true);
+  it('enters the two-pane layout on unfolded foldables in landscape and full-size iPads in both orientations', () => {
     expect(resolveWideLayout({ width: 841, height: 673 }, false)).toBe(true);
-    expect(resolveWideLayout({ width: 744, height: 1133 }, false)).toBe(true);
+    expect(resolveWideLayout({ width: 960, height: 720 }, false)).toBe(true);
+    expect(resolveWideLayout({ width: 1133, height: 744 }, false)).toBe(true);
+    expect(resolveWideLayout({ width: 820, height: 1180 }, false)).toBe(true);
+    expect(resolveWideLayout({ width: 834, height: 1194 }, false)).toBe(true);
+    expect(resolveWideLayout({ width: 1024, height: 1366 }, false)).toBe(true);
+  });
+
+  it('returns to the normal single-pane layout on unfolded wide foldables and iPad mini in portrait', () => {
+    // Galaxy Z Fold / Duo / iPad mini portrait: stay single-pane on launch and exit wide mode when rotated from landscape.
+    for (const size of [
+      { width: 673, height: 841 },
+      { width: 720, height: 960 },
+      { width: 744, height: 1133 },
+    ]) {
+      expect(resolveWideLayout(size, false)).toBe(false);
+      expect(resolveWideLayout(size, true)).toBe(false);
+    }
   });
 
   it('keeps phones single-pane, including a large phone in landscape and a folded cover screen', () => {
@@ -26,11 +41,20 @@ describe('resolveWideLayout', () => {
     expect(resolveWideLayout({ width: 412, height: 915 }, false)).toBe(false);
   });
 
-  it('holds the current mode inside the hysteresis band so resizing near the threshold does not flap', () => {
-    expect(resolveWideLayout({ width: 590, height: 800 }, false)).toBe(false);
-    expect(resolveWideLayout({ width: 590, height: 800 }, true)).toBe(true);
-    expect(resolveWideLayout({ width: 570, height: 800 }, true)).toBe(false);
+  it('holds the current mode inside both landscape and portrait hysteresis bands so resizing near the threshold does not flap', () => {
+    // Landscape/square hysteresis band: enter 600, exit 580.
+    expect(resolveWideLayout({ width: 800, height: 590 }, false)).toBe(false);
+    expect(resolveWideLayout({ width: 800, height: 590 }, true)).toBe(true);
     expect(resolveWideLayout({ width: 800, height: 570 }, true)).toBe(false);
+    expect(resolveWideLayout({ width: 590, height: 590 }, false)).toBe(false);
+    expect(resolveWideLayout({ width: 590, height: 590 }, true)).toBe(true);
+    expect(resolveWideLayout({ width: 570, height: 570 }, true)).toBe(false);
+
+    // Portrait hysteresis band: enter 820, exit 800.
+    expect(resolveWideLayout({ width: 810, height: 1100 }, false)).toBe(false);
+    expect(resolveWideLayout({ width: 810, height: 1100 }, true)).toBe(true);
+    expect(resolveWideLayout({ width: 790, height: 1100 }, true)).toBe(false);
+    expect(resolveWideLayout({ width: 820, height: 1100 }, false)).toBe(true);
   });
 
   it('keeps the previous mode while the window has not been measured yet', () => {

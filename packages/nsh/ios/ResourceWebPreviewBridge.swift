@@ -455,16 +455,21 @@ struct ResourceSVGImageCopy {
 }
 
 /// Shared wide-screen expanded-sheet sizing for native GUI and WebView preview modals.
-/// Mirrors `wide-layout.ts` (`WIDE_LAYOUT_ENTER`, `WIDE_EXPANDED_SHEET_MAX_WIDTH`, gutter = 28).
+/// Mirrors `wide-layout.ts` (`WIDE_LAYOUT_ENTER`, `WIDE_LAYOUT_PORTRAIT_ENTER_WIDTH`, `WIDE_EXPANDED_SHEET_MAX_WIDTH`, gutter = 28).
 enum WidePreviewSheetMetrics {
     static let wideMinDimension: CGFloat = 600
+    static let widePortraitMinWidth: CGFloat = 820
     static let expandedMaxWidth: CGFloat = 1200
     static let expandedMinGutter: CGFloat = 28
     static let expandedMinVerticalMargin: CGFloat = 64
     static let expandedHeightFraction: CGFloat = 0.90
 
     static func isWide(_ containerSize: CGSize) -> Bool {
-        containerSize.width >= wideMinDimension && containerSize.height >= wideMinDimension
+        guard containerSize.width >= wideMinDimension && containerSize.height >= wideMinDimension else { return false }
+        if containerSize.width < containerSize.height {
+            return containerSize.width >= widePortraitMinWidth
+        }
+        return true
     }
 
     static func preferredContentSize(for containerSize: CGSize) -> CGSize {
@@ -502,13 +507,18 @@ import UIKit
         if let sheet = sheetPresentationController {
             sheet.prefersEdgeAttachedInCompactHeight = true
             sheet.widthFollowsPreferredContentSizeWhenEdgeAttached = next.width > 0
-            if #available(iOS 16.0, *), next.height > 0 {
-                let targetHeight = next.height
-                let id = UISheetPresentationController.Detent.Identifier("yuri-wide-preview")
-                sheet.detents = [.custom(identifier: id) { context in
-                    min(context.maximumDetentValue, targetHeight)
-                }]
-                sheet.selectedDetentIdentifier = id
+            if #available(iOS 16.0, *) {
+                if next.height > 0 {
+                    let targetHeight = next.height
+                    let id = UISheetPresentationController.Detent.Identifier("yuri-wide-preview")
+                    sheet.detents = [.custom(identifier: id) { context in
+                        min(context.maximumDetentValue, targetHeight)
+                    }]
+                    sheet.selectedDetentIdentifier = id
+                } else {
+                    sheet.detents = [.large()]
+                    sheet.selectedDetentIdentifier = .large
+                }
             }
         }
     }

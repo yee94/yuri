@@ -255,7 +255,7 @@ Android 的附件菜单、首页锚点菜单和会话顶栏弹层共用 `android
 
 ## 宽屏自适应布局（折叠屏与平板）
 
-移动端（iOS/Android，非 `platform.desktop`）窗口宽高都 ≥600pt 时进入宽屏布局，任一边 <580pt 时退出（`resolveWideLayout` 带回滞）。手机竖屏、横屏和折叠屏外屏保持原有单栏与底部 `NativeTabBar`，代码路径不变。
+移动端（iOS/Android，非 `platform.desktop`）横屏/方屏窗口（`width >= height`）宽高都 ≥600pt 时进入宽屏布局，任一边 <580pt 时退出；竖屏窗口（`width < height`）仅在宽度 ≥820pt（如 11"/13" iPad Air/Pro 竖屏）时进入宽屏布局、宽度 <800pt 时退出（`resolveWideLayout` 带回滞）。手机竖屏/横屏、折叠屏外屏、Duo 等阔屏折叠手机展开态竖屏（如 673×841、720×960）以及 iPad mini 竖屏（744×1133）保持或恢复原有单栏与底部 `NativeTabBar`（iOS 原生 `WidePreviewSheetMetrics` 同步镜像同一口径），代码路径不变。
 
 - **三栏比例与互斥显示**：宽屏按「左侧边栏（最窄）< 右侧边栏（中等）< 主工作区（最大）」分配宽度（`wideColumnsLayout`）：
   - **左侧边栏（`WideSidebarSurface`）**：宽 `wideSidebarWidth`（窗口宽 ×0.28，限制在 252–296pt），采用精简 PC 侧边栏形态（`wide-sidebar.tsx` + `ProjectsHome` / `RemoteProjectCard` / `ProjectsTaskCard` 的 `sidebar` 模式），包含品牌顶栏、固定入口（新建对话 / 计划 / 助理）、`[任务 | 项目]` 紧凑胶囊切换、无外框紧凑项目树/任务行（宽屏与 PC 端保持一致，不在远程项目行下显示展开子会话按钮），以及底部功能栏（设置 / 用量 / 实例切换与扫码 / 远程桌面），宽屏下不再渲染移动底部 `NativeTabBar`。会话行与分页对齐 PC `DesktopUnifiedSessionRow` / `DesktopUnifiedProjectFooterRow`：无前置状态圆点，未读圆点在标题前，运行中以尾部 `DesktopBusyRing` 替代时间（问题/权限仍显示状态图标）；「更少」「更多」是 28pt 纯文本行，与会话标题同为 28pt 缩进，无箭头；本地会话重命名在行内编辑（提交/失焦保存、旁置智能标题），不弹出重命名底部弹层。

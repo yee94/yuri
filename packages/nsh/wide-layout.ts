@@ -3,6 +3,9 @@ import { computed, context, signal, windowSize, type JSX, type Size } from 'nsh'
 /** A window enters the two-pane layout at this size and leaves it below the exit size. */
 export const WIDE_LAYOUT_ENTER = Object.freeze({ width: 600, height: 600 });
 export const WIDE_LAYOUT_EXIT = Object.freeze({ width: 580, height: 580 });
+/** Portrait windows require full-size tablet width (11" iPad Air/Pro and above) so unfolded wide foldables and iPad mini return to the normal single-pane layout in portrait. */
+export const WIDE_LAYOUT_PORTRAIT_ENTER_WIDTH = 820;
+export const WIDE_LAYOUT_PORTRAIT_EXIT_WIDTH = 800;
 const SIDEBAR = Object.freeze({ fraction: 0.28, min: 252, max: 296 });
 const SIDE_PANE = Object.freeze({ fraction: 0.37, min: 288, max: 420, maxFraction: 0.44 });
 const SIDEBAR_RESIZE = Object.freeze({ min: 220, max: 420, maxFraction: 0.46, minDetail: 340 });
@@ -13,11 +16,20 @@ const WIDE_SHEET_MIN_GUTTER = 32;
 export const WIDE_EXPANDED_SHEET_MAX_WIDTH = 1200;
 const WIDE_EXPANDED_SHEET_MIN_GUTTER = 28;
 
-/** Two-pane decision for unfolded foldables and tablets; phones (including landscape) stay single-pane. */
+/**
+ * Two-pane decision for unfolded foldables and tablets.
+ * Phones (including landscape), unfolded wide foldables in portrait (e.g. Duo, Galaxy Z Fold),
+ * and portrait iPad mini stay in the normal single-pane layout.
+ */
 export function resolveWideLayout(size: Readonly<{ width: number; height: number }>, previous: boolean): boolean {
   if (!(size.width > 0 && size.height > 0)) return previous;
   const bound = previous ? WIDE_LAYOUT_EXIT : WIDE_LAYOUT_ENTER;
-  return size.width >= bound.width && size.height >= bound.height;
+  if (!(size.width >= bound.width && size.height >= bound.height)) return false;
+  if (size.width < size.height) {
+    const portraitMinWidth = previous ? WIDE_LAYOUT_PORTRAIT_EXIT_WIDTH : WIDE_LAYOUT_PORTRAIT_ENTER_WIDTH;
+    return size.width >= portraitMinWidth;
+  }
+  return true;
 }
 
 /** Width of the left list column in the two-pane layout. */

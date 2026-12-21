@@ -227,6 +227,12 @@ import Foundation
         try await rejectedAsync { _ = try await authorized.prepareLoopback!("http://localhost:3000/") }
         try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 430, height: 932)) == .zero, "phones keep default system preview sheet size")
         try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 932, height: 430)) == .zero, "landscape phones keep default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 673, height: 841)) == .zero, "portrait unfolded foldable keeps default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 720, height: 960)) == .zero, "portrait Duo keeps default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 744, height: 1133)) == .zero, "portrait iPad mini keeps default system preview sheet size")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 841, height: 673)) == CGSize(width: 785, height: 606), "landscape unfolded foldable gets an expanded centered preview sheet")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 1133, height: 744)) == CGSize(width: 1077, height: 670), "landscape iPad mini gets an expanded centered preview sheet")
+        try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 820, height: 1180)) == CGSize(width: 764, height: 1062), "portrait iPad Air 11 gets an expanded centered preview sheet")
         try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 834, height: 1194)) == CGSize(width: 778, height: 1075), "portrait iPad gets an expanded centered preview sheet")
         try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 1194, height: 834)) == CGSize(width: 1138, height: 751), "landscape iPad 11 gets an expanded centered preview sheet")
         try require(WidePreviewSheetMetrics.preferredContentSize(for: CGSize(width: 1366, height: 1024)) == CGSize(width: 1200, height: 922), "landscape iPad 13 caps expanded preview sheet width at 1200pt")
