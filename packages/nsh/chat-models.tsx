@@ -616,8 +616,13 @@ export function ChatModels(props: ModelPickerSource & { onDone: () => void; onOp
         if (body.agent && record(agents().find(r => r.name === body.agent)?.model).modelID && !catalog.providersReady()) { await catalog.load('model'); if (!current()) return; if (catalog.error()) throw new Error(t('common.unavailable')); }
         const prev = draft.selection(), selecting = draft.select(body.agent ? agentDraftSelection(prev, body.agent, agents(), providers(), true) : { ...prev, ...body });
         if (body.model) {
-          // A model pick is optimistic: a rejected write leaves the previous selection in place without a notice.
-          const m = body.model; void selecting.then(() => rememberRecent(m), () => {}); props.onDone(); return;
+          // The draft write is the authority used by the next Agent picker and the first send.
+          // Keep the picker mounted until Relay has accepted that write so the next catalog read
+          // cannot race the selection operation and report a misleading unavailable state.
+          await selecting;
+          rememberRecent(body.model);
+          props.onDone();
+          return;
         }
         await selecting;
       } else if (target?.kind === 'session') {

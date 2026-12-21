@@ -334,7 +334,17 @@ export function createSpeechController(input: {
     notify('play', source);
     const request = generation + 1, ownsRequest = () => current() && request === generation, valid = () => ownsRequest() && targetCurrent();
     const fail = (failure?: unknown) => { set({ settings: state.settings, status: 'error', messageID: id, rate: currentRate, failed: true }); input.playbackFailed?.(source, failure); return 'failed' as const; };
-    try { await halt(); } catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail(failure) : 'cancelled'; }
+    const resumesStoppedCheckpoint = !restart && checkpoint?.id === id && checkpoint.text === text && ['idle', 'error'].includes(state.status);
+    try {
+      if (resumesStoppedCheckpoint) {
+        // Manual stop and a failed segment have already ended the native stream.
+        // A second stop round-trip makes resume slower than starting the message again.
+        generation++;
+        clearPassage();
+      } else {
+        await halt();
+      }
+    } catch (failure) { return valid() && !isSpeechCancellation(failure) ? fail(failure) : 'cancelled'; }
     if (!valid()) return 'cancelled';
     await prepare(); const settings = state.settings;
     if (!valid()) return 'cancelled';

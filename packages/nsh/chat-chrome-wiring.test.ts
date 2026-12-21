@@ -18,7 +18,7 @@ test.each(['ios', 'android'])('%s preview and editor keep separate touch admissi
     const [scrim, shell] = exports.NativeComposerChrome!({ state: { dock }, expanded, voiceInline, bottomPadding: 0 }).children;
     const [accessories, slot] = shell.children;
     const [plate, editor, preview, frameSlot] = slot.children;
-    expect(plate.props.visible).toBe(!voiceInline);
+    expect(plate.props.visible).toBe(expanded && !voiceInline);
     const frameProps = frameSlot.props as { active?: () => boolean; containerStyle?: Record<string, unknown> };
     return { scrim: scrim.props.style, accessories: accessories.props.style, editor: editor.props.style, preview: preview.props.style, previewHidden: preview.props.accessibilityElementsHidden, frameActive: frameProps.active?.(), frameOpacity: frameProps.containerStyle?.opacity, framePointerEvents: frameProps.containerStyle?.pointerEvents };
   }

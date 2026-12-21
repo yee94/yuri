@@ -252,8 +252,10 @@ test.each([
     expect(x.call.mock.calls.filter(([name]) => name === 'speech.segment')).toHaveLength(attempts);
     expect(x.playbackFailed).toHaveBeenCalledTimes(result === 'failed' ? 1 : 0);
     expect(x.controller.canResume('reply', text)).toBe(true);
+    const stopsBeforeResume = x.call.mock.calls.filter(([name]) => name === 'speech.stop').length;
     recovered = true;
     expect(await x.controller.play('reply', text)).toBe('completed');
+    expect(x.call.mock.calls.filter(([name]) => name === 'speech.stop')).toHaveLength(stopsBeforeResume);
     expect(x.controller.canResume('reply', text)).toBe(false);
   } finally {
     vi.useRealTimers();
@@ -306,6 +308,9 @@ test.each([false, true])('manual interruption restores the right passage with re
   const second = x.controller.play('reply', text, restart);
   await vi.waitFor(() => expect(segments()).toHaveLength(3));
   expect(segments()[2].text).toBe(restart ? 'First passage.' : 'Second passage.');
+  // The initial play and the explicit interruption each stop once. Resume reuses
+  // that stopped stream, while restart performs the additional stop handshake.
+  expect(x.call.mock.calls.filter(([name]) => name === 'speech.stop')).toHaveLength(restart ? 3 : 2);
   x.controller.event('speech.playing', segments()[2]);
   expect(x.passage).toHaveBeenLastCalledWith(restart ? { source: text, start: 0, end: 12 } : { source: text, start: 12, end: 25 });
   resumed.resolve();

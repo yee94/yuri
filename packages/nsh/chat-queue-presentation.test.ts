@@ -76,7 +76,16 @@ test('the production composer keeps Changes/Tasks above the shared queue/Goal sh
   expect(trailing?.getText(source)).toContain('<NativeGoalRow');
 });
 
-test.each([320, 375, 402])('native queue/Goal share one compact shell at %ipt, with a one-line preview and no extra queue heading', width => {
+test('the mobile queue shell stays separate from the composer instead of using the desktop dock overlap', () => {
+  const source = readFileSync(path.join(directory, 'chat-queue.tsx'), 'utf8');
+  const mobileBranch = source.slice(source.indexOf('  return <If when={hasQueue() || !!props.trailingVisible}>'));
+  expect(mobileBranch).toContain('rounded-2xl bg-card/85');
+  expect(mobileBranch).toContain('border border-border/50');
+  expect(mobileBranch).not.toContain('marginBottom: -16');
+  expect(mobileBranch).not.toContain('height: 16, pointerEvents: \'none\'');
+});
+
+test.each([320, 375, 402, 768, 1024])('native mobile/iPad queue and Goal share one compact shell at %ipt, with a one-line preview and no extra queue heading', width => {
   run([
     `await app.setViewport(${width},874);`,
     'await app.waitFor("id:chat-queue-shell");',

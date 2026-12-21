@@ -178,7 +178,7 @@ test('Chinese context has no number-unit whitespace and uses the mobile metadata
     'expect(app.spanStyle("id:model-provider-group-fixture >> text:40万 ctx").fontSize).toBe(12);',
   ]);
 }, 75_000);
-test('a failed recent-write closes the sheet silently and never resends the successful model write', () => {
+test('a failed recent-write does not block the successful model selection', () => {
   run([
     'await app.press("id:open-model");',
     'await app.waitFor("id:model-recents >> id:model-other-second");',
