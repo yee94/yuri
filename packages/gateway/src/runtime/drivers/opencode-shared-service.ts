@@ -54,6 +54,11 @@ const EPHEMERAL_DELTA_EVENTS = new Set([
   'session.tool.input.delta',
   'session.compaction.delta',
 ]);
+const UPSTREAM_MESSAGE_ID_EVENTS = new Set([
+  'session.compaction.started',
+  'session.shell.started',
+  'session.synthetic',
+]);
 const SESSION_DIR_CACHE_LIMIT = 4_096;
 const PROBE_TIMEOUT_MS = 4_000;
 const RECONNECT_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
@@ -290,7 +295,7 @@ export function normalizeUpstreamOpenCodeEvent(
   return {
     type,
     instanceId: SHARED_SERVICE_INSTANCE_ID,
-    ...(type === 'session.compaction.started' && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
+    ...(UPSTREAM_MESSAGE_ID_EVENTS.has(type) && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
     ...(directory ? { directory } : {}),
     ...(sessionId ? { sessionId } : {}),
     properties,

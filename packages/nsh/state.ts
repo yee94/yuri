@@ -1813,17 +1813,43 @@ export function createChat(target: ChatTarget, dependencies: {
   function prepareMessages(next: Message[], streamAtStart: number, retainLive = true) {
     const dropped = new Map<string, Message>();
     for (const message of next) {
-      const overlay = streaming.get(message.id);
+      let overlayKey = message.id;
+      let overlay = streaming.get(overlayKey);
+      if (!overlay && message.projectionInfo?.nativeType === 'shell') {
+        const shellID = text(message.projectionInfo.shellID);
+        if (shellID) {
+          for (const [k, entry] of streaming) {
+            if (entry.message.projectionInfo?.nativeType === 'shell' && text(entry.message.projectionInfo.shellID) === shellID) {
+              overlayKey = k;
+              overlay = entry;
+              break;
+            }
+          }
+        }
+      }
       if (!overlay) continue;
       if (overlay.revision > streamAtStart && overlay.message.role !== 'user') {
         if (isSession) { const merged = reconcileStreamOverlay(message, overlay.message); if (merged !== overlay.message) streaming.set(message.id, { message: merged, revision: overlay.revision }); }
         continue;
       }
-      if (message.projectionInfo?.nativeType === 'shell' && message.projectionInfo.status === 'running' && overlay.message.projectionInfo?.nativeType === 'shell' && overlay.message.projectionInfo.status !== 'running') continue;
+      if (message.projectionInfo?.nativeType === 'shell' && message.projectionInfo.status === 'running' && overlay.message.projectionInfo?.nativeType === 'shell' && overlay.message.projectionInfo.status !== 'running') {
+        if (overlayKey !== message.id) {
+          streaming.delete(overlayKey);
+          streaming.set(message.id, {
+            message: {
+              ...overlay.message,
+              id: message.id,
+              ...(overlay.message.contextRaw ? { contextRaw: { ...overlay.message.contextRaw, id: message.id } } : {}),
+            },
+            revision: overlay.revision,
+          });
+        }
+        continue;
+      }
       const incoming = checkpointPart(message), live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
       // A running history snapshot may not contain the already streamed summary or terminal event.
       if (incoming && live && (live.status !== 'running' || text(live.summary).length > text(incoming.summary).length && text(live.summary).startsWith(text(incoming.summary)))) continue;
-      dropped.set(message.id, overlay.message); streaming.delete(message.id);
+      dropped.set(message.id, overlay.message); streaming.delete(overlayKey);
     }
     const previous = pub.messages(), shown = retainLive ? new Map(previous.map(m => [m.id, m])) : undefined;
     const adopted = shown ? next.map(m => retainStreamedBody(dropped.get(m.id) ?? shown.get(m.id), m)) : next;

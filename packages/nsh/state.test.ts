@@ -1074,6 +1074,96 @@ describe('native chat authority and lifecycle', () => {
       time: { created: 1000, completed: 1450 },
     });
   });
+  it('reconciles a live shell overlay by shellID without duplicating when authoritative history uses a different message id', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    let authoritativeShell: Record<string, unknown> = {
+      id: 'msg_shell_auth',
+      type: 'shell',
+      sessionID: 's',
+      shellID: 'sh_dup_1',
+      command: 'pwd',
+      status: 'running',
+      time: { created: 1000 },
+    };
+    handle = (path, method, body) => {
+      if (path.includes('/message?')) return { data: [authoritativeShell] };
+      return normal(path, method, body);
+    };
+    const chat = state.createChat(target); await chat.draftReady; await flush();
+    const emitRaw = (payload: Record<string, unknown>) => {
+      for (const listener of harness.listeners.get('runtime.event') ?? []) {
+        listener({ ...issuedStream(harness.call, 'chat'), data: JSON.stringify(payload) });
+      }
+    };
+    // Simulate a gateway that replaced the upstream event id before authoritative history loads.
+    authoritativeShell = {
+      id: 'msg_shell_auth_2',
+      type: 'shell',
+      sessionID: 's',
+      shellID: 'sh_dup_2',
+      command: 'pwd',
+      status: 'running',
+      time: { created: 2000 },
+    };
+    emitRaw({
+      id: 'evt_42_a1b2c3d4',
+      type: 'session.shell.started',
+      created: 2000,
+      data: { sessionID: 's', shell: { id: 'sh_dup_2', command: 'pwd', status: 'running' } },
+    });
+    emitRaw({
+      id: 'evt_43_a1b2c3d5',
+      type: 'session.shell.ended',
+      created: 2100,
+      data: { sessionID: 's', shell: { id: 'sh_dup_2', command: 'pwd', status: 'exited', exit: 0 }, output: { output: '/repo\n' } },
+    });
+    // First refresh returns stale running status under the authoritative message id: keep terminal live state without duplicating.
+    await chat.load(false, ['messages']);
+    expect(chat.messages().filter(m => m.projectionInfo?.shellID === 'sh_dup_2')).toHaveLength(1);
+    expect(chat.messages().at(-1)).toMatchObject({
+      id: 'msg_shell_auth_2',
+      projectionInfo: { nativeType: 'shell', shellID: 'sh_dup_2', status: 'exited', exit: 0, output: { output: '/repo\n' } },
+    });
+    // Authoritative exited snapshot reconciles cleanly and still leaves a single shell card.
+    authoritativeShell = { ...authoritativeShell, status: 'exited', exit: 0, output: { output: '/repo\n' }, time: { created: 2000, completed: 2100 } };
+    await chat.load(false, ['messages']);
+    expect(chat.messages().filter(m => m.projectionInfo?.shellID === 'sh_dup_2')).toHaveLength(1);
+    expect(chat.messages().at(-1)).toMatchObject({
+      id: 'msg_shell_auth_2',
+      projectionInfo: { nativeType: 'shell', shellID: 'sh_dup_2', status: 'exited', exit: 0, output: { output: '/repo\n' } },
+    });
+    // Direct exited HTTP snapshot with a mismatched id also drops the provisional shell overlay without duplicating.
+    authoritativeShell = {
+      id: 'msg_shell_auth_3',
+      type: 'shell',
+      sessionID: 's',
+      shellID: 'sh_dup_3',
+      command: 'ls',
+      status: 'exited',
+      exit: 0,
+      output: { output: 'README.md\n' },
+      time: { created: 3000, completed: 3050 },
+    };
+    emitRaw({
+      id: 'evt_44_a1b2c3d6',
+      type: 'session.shell.started',
+      created: 3000,
+      data: { sessionID: 's', shell: { id: 'sh_dup_3', command: 'ls', status: 'running' } },
+    });
+    emitRaw({
+      id: 'evt_45_a1b2c3d7',
+      type: 'session.shell.ended',
+      created: 3050,
+      data: { sessionID: 's', shell: { id: 'sh_dup_3', command: 'ls', status: 'exited', exit: 0 }, output: { output: 'README.md\n' } },
+    });
+    await chat.load(false, ['messages']);
+    expect(chat.messages().filter(m => m.projectionInfo?.shellID === 'sh_dup_3')).toHaveLength(1);
+    expect(chat.messages().at(-1)).toMatchObject({
+      id: 'msg_shell_auth_3',
+      projectionInfo: { nativeType: 'shell', shellID: 'sh_dup_3', status: 'exited', exit: 0, output: { output: 'README.md\n' } },
+    });
+  });
   it('blocks network admission on durable write failure and keeps draft/attachments intact', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush();
     chat.draft.set('keep this'); harness.setItem.mockRejectedValue(new Error('quota'));

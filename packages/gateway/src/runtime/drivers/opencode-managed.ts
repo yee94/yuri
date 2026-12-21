@@ -36,6 +36,11 @@ const HIGH_FREQ_DELTA_TYPES = new Set([
   'session.compaction.delta',
   'message.part.delta',
 ]);
+const UPSTREAM_MESSAGE_ID_EVENTS = new Set([
+  'session.compaction.started',
+  'session.shell.started',
+  'session.synthetic',
+]);
 
 const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -375,7 +380,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     await Effect.runPromise(
       options.bus.publish({
         type,
-        ...(type === 'session.compaction.started' && str(parsed.id) ? { id: str(parsed.id) } : {}),
+        ...(UPSTREAM_MESSAGE_ID_EVENTS.has(type) && str(parsed.id) ? { id: str(parsed.id) } : {}),
         instanceId: options.instanceId,
         ...(directory ? { directory } : {}),
         ...(sessionId ? { sessionId } : {}),
