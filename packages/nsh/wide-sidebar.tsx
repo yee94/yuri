@@ -10,7 +10,7 @@ import { Icon } from './Icon';
 import { t } from './i18n';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { record, text } from './model';
-import { showNativeActionSheet } from './native-action-menu';
+import { NativeActionMenuButton, type NativeActionMenuItem } from './native-action-menu';
 import { app } from './state';
 import { wideSidebarLeadingInsets } from './wide-layout';
 import { WIDE_DIVIDER_WIDTH, wideDividerColor } from './wide-shell';
@@ -86,25 +86,22 @@ export function WideSidebarHeader(props: WideSidebarHeaderProps) {
   });
   const assistantUnread = computed(() => app.bots().reduce((sum, bot) => sum + (Number(bot.unreadCount) || 0), 0));
 
-  async function openDisplayMenu() {
-    const { controls } = props;
-    const items: Array<{ id: string; label: string; icon?: 'arrow-up-s' | 'arrow-down-s' | 'archive' }> = [
-      ...(controls.hasProjects()
-        ? [
-            { id: 'collapse-all', label: t('sessions.sidebar.header.displayMode.collapseAll'), icon: 'arrow-up-s' as const },
-            { id: 'expand-all', label: t('sessions.sidebar.header.displayMode.expandAll'), icon: 'arrow-down-s' as const },
-          ]
-        : []),
-      ...(props.onOpenArchivedSessions
-        ? [{ id: 'archived', label: t('sessions.sidebar.task.shelf.settled'), icon: 'archive' as const }]
-        : []),
-    ];
-    if (!items.length) return;
-    Haptics.impact('light');
-    const res = await showNativeActionSheet({ title: t('sessions.sidebar.projectsTitle'), items });
-    if (res.action === 'collapse-all') controls.collapseAll();
-    else if (res.action === 'expand-all') controls.expandAll();
-    else if (res.action === 'archived') props.onOpenArchivedSessions?.();
+  const displayMenuItems = computed((): NativeActionMenuItem[] => [
+    ...(props.controls.hasProjects()
+      ? [
+          { id: 'collapse-all', label: t('sessions.sidebar.header.displayMode.collapseAll'), icon: 'arrow-up-s' as const },
+          { id: 'expand-all', label: t('sessions.sidebar.header.displayMode.expandAll'), icon: 'arrow-down-s' as const },
+        ]
+      : []),
+    ...(props.onOpenArchivedSessions
+      ? [{ id: 'archived', label: t('sessions.sidebar.task.shelf.settled'), icon: 'archive' as const }]
+      : []),
+  ]);
+
+  function onSelectDisplayMenu(action: string) {
+    if (action === 'collapse-all') props.controls.collapseAll();
+    else if (action === 'expand-all') props.controls.expandAll();
+    else if (action === 'archived') props.onOpenArchivedSessions?.();
   }
 
   return (
@@ -256,16 +253,21 @@ export function WideSidebarHeader(props: WideSidebarHeaderProps) {
         </View>
 
         <View class="flex-row items-center" style={{ gap: 2 }}>
-          <If when={props.controls.homeView() === 'projects' && (props.controls.hasProjects() || !!props.onOpenArchivedSessions)}>
-            <Button
+          <If when={props.controls.homeView() === 'projects' && displayMenuItems().length > 0}>
+            <NativeActionMenuButton
               testID="wide-sidebar-display-menu"
+              title={t('sessions.sidebar.projectsTitle')}
               accessibilityLabel={t('sessions.sidebar.header.actions.sessionDisplayMode')}
+              items={displayMenuItems()}
+              placement="bottom"
+              align="end"
+              coverOffset={-26}
               style={iconBtn(26)}
               activeStyle={mobilePressActiveStyle('icon')}
-              onPress={() => { void openDisplayMenu(); }}
+              onSelect={onSelectDisplayMenu}
             >
               <Icon name="more-2" size={14} color={muted()} />
-            </Button>
+            </NativeActionMenuButton>
           </If>
           <Button
             testID="wide-sidebar-add-project"
@@ -288,25 +290,21 @@ export function WideSidebarFooter(props: WideSidebarFooterProps) {
   const fg = () => String(token('foreground'));
   const usageActive = () => props.activeSection() === 'usage-insights';
 
-  async function openConnectionMenu() {
-    const instances = props.instanceOptions ?? [];
-    const items = [
-      ...instances.map(inst => ({
-        id: `inst:${inst.id}`,
-        label: inst.active ? `${inst.label} ✓` : inst.label,
-        icon: 'server' as const,
-        disabled: inst.disabled || inst.active,
-      })),
-      ...(props.onScanQr ? [{ id: 'scan', label: t('mobile.projects.menu.scanQr'), icon: 'scan-2' as const }] : []),
-      ...(props.onSwitchInstance ? [{ id: 'manage', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const }] : []),
-    ];
-    if (!items.length) return;
-    Haptics.impact('light');
-    const res = await showNativeActionSheet({ title: text(app.connection()?.label) || 'Yuri', items });
-    if (!res.action) return;
-    if (res.action === 'scan') props.onScanQr?.();
-    else if (res.action === 'manage') props.onSwitchInstance?.();
-    else if (res.action.startsWith('inst:')) props.onSwitchInstance?.(res.action.slice(5));
+  const connectionMenuItems = computed((): NativeActionMenuItem[] => [
+    ...(props.instanceOptions ?? []).map(inst => ({
+      id: `inst:${inst.id}`,
+      label: inst.active ? `${inst.label} ✓` : inst.label,
+      icon: 'server' as const,
+      disabled: inst.disabled || inst.active,
+    })),
+    ...(props.onScanQr ? [{ id: 'scan', label: t('mobile.projects.menu.scanQr'), icon: 'scan-2' as const }] : []),
+    ...(props.onSwitchInstance ? [{ id: 'manage', label: t('mobile.projects.menu.switchInstance'), icon: 'server' as const }] : []),
+  ]);
+
+  function onSelectConnectionMenu(action: string) {
+    if (action === 'scan') props.onScanQr?.();
+    else if (action === 'manage') props.onSwitchInstance?.();
+    else if (action.startsWith('inst:')) props.onSwitchInstance?.(action.slice(5));
   }
 
   return (
@@ -340,15 +338,20 @@ export function WideSidebarFooter(props: WideSidebarFooterProps) {
         <Icon name="bar-chart-2" size={17} color={usageActive() ? fg() : muted()} />
       </Button>
       <If when={!!props.onSwitchInstance || !!props.onScanQr}>
-        <Button
+        <NativeActionMenuButton
           testID="wide-sidebar-instances"
+          title={text(app.connection()?.label) || 'Yuri'}
           accessibilityLabel={t('mobile.projects.menu.switchInstance')}
+          items={connectionMenuItems()}
+          placement="top"
+          align="start"
+          coverOffset={-32}
           style={iconBtn(32)}
           activeStyle={mobilePressActiveStyle('icon')}
-          onPress={() => { void openConnectionMenu(); }}
+          onSelect={onSelectConnectionMenu}
         >
           <Icon name="server" size={17} color={muted()} />
-        </Button>
+        </NativeActionMenuButton>
       </If>
       <If when={!!props.onRemoteDesktop}>
         <Button

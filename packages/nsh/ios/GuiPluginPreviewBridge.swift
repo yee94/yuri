@@ -1121,7 +1121,7 @@ import Network
         }
         if intent.isPage, let nav = navigation {
             nav.setViewControllers([surface], animated: false)
-            _ = try await surface.prepare(frame: nav.view.bounds)
+            _ = try await surface.prepare()
             try Task.checkCancellation(); guard current() else { throw GuiPluginPreviewFailure.stale }
             return
         }
@@ -1461,7 +1461,23 @@ import Network
         web.scrollView.contentInsetAdjustmentBehavior = .never
         let headerHeight: CGFloat = !intent.isCatalog && !intent.isPage ? 56 : 0
         sheetHandoff = SheetWebViewHandoff(webView: web, headerHeight: headerHeight)
-        web.navigationDelegate = self; web.uiDelegate = self; view = web
+        web.navigationDelegate = self; web.uiDelegate = self
+        if intent.isPage {
+            // A sheet can leave a top safe-area inset even below the navigation bar.
+            let page = UIView()
+            page.backgroundColor = .systemBackground
+            web.translatesAutoresizingMaskIntoConstraints = false
+            page.addSubview(web)
+            NSLayoutConstraint.activate([
+                web.topAnchor.constraint(equalTo: page.safeAreaLayoutGuide.topAnchor),
+                web.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+                web.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+                web.bottomAnchor.constraint(equalTo: page.bottomAnchor),
+            ])
+            view = page
+        } else {
+            view = web
+        }
         navigationItem.leftBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "chevron.backward"), style: .plain, target: self, action: #selector(back))
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.onClose?() })
         retryButton = UIBarButtonItem(systemItem: .refresh, primaryAction: UIAction { [weak self] _ in self?.retry() })
@@ -1567,8 +1583,9 @@ import Network
         guard !stopped, current(), lease.expectedHost == expectedHost else { throw GuiPluginPreviewFailure.stale }
         try lease.check()
     }
-    func prepare(frame: CGRect) async throws -> Bool {
-        try Task.checkCancellation(); loadViewIfNeeded(); view.frame = frame
+    func prepare(frame: CGRect? = nil) async throws -> Bool {
+        try Task.checkCancellation(); loadViewIfNeeded()
+        if let frame { view.frame = frame }
         return try await match.wait()
     }
     func start(_ scheme: WKURLSchemeTask) {

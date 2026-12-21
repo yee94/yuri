@@ -1,0 +1,2083 @@
+/**
+ * Pure platform-neutral procedural SVG & full-viewport choreography engine for
+ * Yuri's default ambient chat backdrop.
+ *
+ * Six curated editorial / exhibition scenes with genuinely varied subjects,
+ * unmistakable Perler-bead (拼豆) silhouettes, varied spatial footprints,
+ * strict lighting restraint (zero harsh edges, no gratuitous glow), and
+ * parent-child rigged GPU animations so articulated parts never detach:
+ *
+ * 1. `whale-deep` — Large-scale underwater humpback whale (🐳) cruising across
+ *    the lower-right with seamless rigged crescent fluke & backward-sweeping
+ *    pectoral flipper, ultra-soft zero-edge feathered top sunlight + delicate
+ *    shining caustic glints, and an ascending Perler bubble column on the left.
+ * 2. `mist-peaks` — Zero glow: wide panoramic Eastern mountain range along the
+ *    bottom horizon with crisp snow-lit mineral ridges, floating valley clouds,
+ *    and a tranquil upper-left cloud & warm sun.
+ * 3. `bamboo-grove` — Zero glow: tall vertical left-margin bamboo scroll with
+ *    two separated, out-of-phase root-pivoted swaying jointed stalks and solitary
+ *    Perler bamboo leaves drifting along slow S-curves across the right margin.
+ * 4. `desk-figurine` — Zero glow: charming studio vinyl astro-bot desk figurine
+ *    standing on a minimalist plinth in the lower-right with a slow curious head
+ *    tilt, floating pixel cube, and quiet upper-left studio blocks.
+ * 5. `arcane-magic` — Restrained storybook magic (no giant glow blobs): pointed
+ *    star-band wizard hat & levitating star wand in the lower-right, corked magic
+ *    potion flask in the upper-left, and four tiny pinpoint starlight glints.
+ * 6. `wind-chime` — Zero glow: top-edge hanging glass furin wind chime on the
+ *    upper-left with cascading pendulum sway on its washi paper strip (短册),
+ *    paired with a drifting origami paper boat in the lower-right.
+ */
+
+export const CHAT_AMBIENT_BACKDROP_IDS = [
+  'whale-deep',
+  'mist-peaks',
+  'bamboo-grove',
+  'desk-figurine',
+  'arcane-magic',
+  'wind-chime',
+] as const;
+
+export type ChatAmbientBackdropId = (typeof CHAT_AMBIENT_BACKDROP_IDS)[number];
+
+export type ChatAmbientAnchor =
+  | 'fill'
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'top-center'
+  | 'bottom-center';
+
+export type ChatAmbientElementRole = 'light' | 'glint' | 'hero' | 'secondary';
+
+export type ChatAmbientMotionKeyframe = Readonly<{
+  translateX?: number;
+  translateY?: number;
+  rotate?: number;
+  scale?: number;
+  scaleX?: number;
+  scaleY?: number;
+  opacity?: number;
+}>;
+
+export type ChatAmbientMotionTrack = Readonly<{
+  duration: number;
+  delay?: number;
+  /** Defaults to `'easeInOut'`; continuous orbital rings use `'linear'`. */
+  easing?: 'easeInOut' | 'linear';
+  keyframes: readonly ChatAmbientMotionKeyframe[];
+}>;
+
+export type ChatAmbientRigMotion = Readonly<{
+  transformOrigin?: string;
+  idle: ChatAmbientMotionTrack;
+  loading: ChatAmbientMotionTrack;
+}>;
+
+export type ChatAmbientPalette = Readonly<{
+  /** Primary deep mineral tone ('1') */
+  primary: string;
+  /** Secondary mid editorial tone ('2') */
+  secondary: string;
+  /** Soft pale transition bead ('3') */
+  soft: string;
+  /** Pearl / ivory highlight bead ('4') */
+  highlight: string;
+  /** Curated refined accent bead ('5') */
+  accent: string;
+  /** Crisp bead specular highlight arc */
+  shine: string;
+  /** Optional soft light / pinpoint glint hues (only used where lighting belongs) */
+  glowPrimary: string;
+  glowSecondary: string;
+}>;
+
+export type ChatAmbientScenePart = Readonly<{
+  id: string;
+  /** Key into the SVG builder (`bead:...`, `light:...`, or `glint:...`). */
+  artworkKey: string;
+  /** Optional local transform pivot in element-box percentages. */
+  transformOrigin?: string;
+  /** Optional local articulated motion relative to parent `rigMotion`. */
+  idle?: ChatAmbientMotionTrack;
+  loading?: ChatAmbientMotionTrack;
+}>;
+
+export type ChatAmbientResponsiveSize = Readonly<{
+  /** Fraction of viewport width (0..1) for smooth resize scaling. */
+  widthRatio: number;
+  minWidth: number;
+  maxWidth: number;
+  /** Intrinsic width / height aspect ratio of the element's SVG viewBox. */
+  aspectRatio: number;
+  /** Optional cap as a fraction of viewport height (default 0.56). */
+  maxHeightRatio?: number;
+}>;
+
+export type ChatAmbientSceneElement = Readonly<{
+  id: string;
+  role: ChatAmbientElementRole;
+  anchor: ChatAmbientAnchor;
+  /** Offset from anchor edge in viewport percent (unused for `anchor: 'fill'`). */
+  x: `${number}%`;
+  y: `${number}%`;
+  /** Responsive sizing descriptor; omit only when `anchor === 'fill'`. */
+  size?: ChatAmbientResponsiveSize;
+  /** `cover` for full-bleed soft atmospheric washes, `contain` for crisp Perler bead art. */
+  fit: 'contain' | 'cover' | 'fill';
+  /** Whether to retain on compact mobile screens. */
+  mobileVisible: boolean;
+  /** Parent rig motion shared by all `parts` so articulated limbs never detach. */
+  rigMotion?: ChatAmbientRigMotion;
+  /** Stacked SVG layers rendered inside the element's coordinate space. */
+  parts: readonly ChatAmbientScenePart[];
+}>;
+
+export type ChatAmbientSceneProfile = Readonly<{
+  id: ChatAmbientBackdropId;
+  palette: Readonly<{ dark: ChatAmbientPalette; light: ChatAmbientPalette }>;
+  elements: readonly ChatAmbientSceneElement[];
+}>;
+
+type BeadGridSpec = Readonly<{
+  viewWidth: number;
+  viewHeight: number;
+  ox: number;
+  oy: number;
+  pitch: number;
+  rows: readonly string[];
+}>;
+
+/**
+ * Hand-crafted Perler-bead matrices with crisp, tactile bead sizing and 0.1s
+ * recognizable silhouettes. All multi-part articulated figures align sub-part
+ * `ox`/`oy` to exact integer multiples of `pitch` with zero double-stacked clumps.
+ */
+const BEAD_ARTWORKS: Readonly<Record<string, BeadGridSpec>> = Object.freeze({
+  // ==================== 1. WHALE DEEP (Iconic Sculptural Whale 🐳) ====================
+  // Shared exact grid (14, 18), pitch 10.0 — big crisp Perler beads!
+  // Steep broad domed whale forehead on left, gentle whale spout mist above blowhole,
+  // clean white curved belly pleats, arching peduncle leading smoothly into broad twin fluke.
+  'whale-body': {
+    viewWidth: 380,
+    viewHeight: 224,
+    ox: 14,
+    oy: 18,
+    pitch: 10.0,
+    rows: [
+      '......4...4........................',
+      '.....4.4.4.4.......................',
+      '........4..........................',
+      '...................................',
+      '.....22222222......................',
+      '...221111111122....................',
+      '..211111111111122..................',
+      '.211111111111111122................',
+      '.11111111111111111122..............',
+      '.1111411111111111111122............',
+      '.111151111111111111111122..........',
+      '.1111111111111111111111112.........',
+      '.2444444444444322211111112.........',
+      '..43434343434343322222222..........',
+      '....4444444444433322...............',
+    ],
+  },
+  // Broad iconic upturned whale fluke on exact grid (col 25, row 5 -> ox=264, oy=68)
+  // Meets peduncle cleanly right at hinge (col 26, row 11.5 -> 73.4% 61.6%)
+  'whale-tail': {
+    viewWidth: 380,
+    viewHeight: 224,
+    ox: 264,
+    oy: 68,
+    pitch: 10.0,
+    rows: [
+      '.......44.',
+      '.....4322.',
+      '....32112.',
+      '...21112..',
+      '..21112...',
+      '.21112....',
+      '2111222...',
+      '.2211112..',
+      '...221112.',
+      '.....3223.',
+      '.......44.',
+    ],
+  },
+  // Graceful backward-sweeping pectoral flipper rooted at exact grid (col 11, row 13 -> ox=124, oy=148)
+  'whale-fin': {
+    viewWidth: 380,
+    viewHeight: 224,
+    ox: 124,
+    oy: 148,
+    pitch: 10.0,
+    rows: [
+      '.22.......',
+      '..212.....',
+      '...212....',
+      '....322...',
+      '.....433..',
+    ],
+  },
+  'whale-bubbles': {
+    viewWidth: 112,
+    viewHeight: 244,
+    ox: 12,
+    oy: 12,
+    pitch: 9.6,
+    rows: [
+      '.....4...',
+      '.........',
+      '..44.....',
+      '.4..4....',
+      '..44.....',
+      '.........',
+      '......3..',
+      '.........',
+      '...3.....',
+      '.........',
+      '....33...',
+      '...3..3..',
+      '....33...',
+      '.........',
+      '.3.......',
+      '.........',
+      '.....4...',
+      '.........',
+      '..4......',
+    ],
+  },
+
+  // ==================== 2. MIST PEAKS (Crisp Editorial Layered Mountain Range ⛰️) ====================
+  // Bolder, cleaner ~50-col Perler peaks with sunlit/snow-dusted crests & airy valley mist
+  'peaks-far': {
+    viewWidth: 560,
+    viewHeight: 176,
+    ox: 14,
+    oy: 14,
+    pitch: 10.4,
+    rows: [
+      '................44..................................',
+      '...............4334.................................',
+      '..............43..34......................44........',
+      '.............33....33....................4334.......',
+      '............33......33..................43..34......',
+      '...........33........33................33....33.....',
+      '..........33..........33..............33......33....',
+      '.........33............33............33........33...',
+    ],
+  },
+  // Soft undulating ivory cloud-mist ribbons floating cleanly between far and near ridges
+  'peaks-mist': {
+    viewWidth: 560,
+    viewHeight: 176,
+    ox: 14,
+    oy: 82,
+    pitch: 10.4,
+    rows: [
+      '........4444444....................444444...........',
+      '....444433333334444............4444333333444........',
+      '................44444444444444444...................',
+    ],
+  },
+  // Sculptural near mountain peaks framing left & right, with sunlit crest ('4'), mineral ridge ('1'/'2'),
+  // and graceful stippled mist fade along the lower foothills (no hard flat brick edge)
+  'peaks-near': {
+    viewWidth: 560,
+    viewHeight: 176,
+    ox: 14,
+    oy: 52,
+    pitch: 10.4,
+    rows: [
+      '.......44...........................................',
+      '......4224....................................44....',
+      '.....221122..................................4224...',
+      '....211121122...............................221122..',
+      '...21112..21122..........222...............21112112.',
+      '..21112....211122......2211122............21112..211',
+      '.21112..2...2111122...2111211122.........21112....21',
+      '21112........2111112221112..211122......21112..2...2',
+      '1122....2.....22111111112....2111122...21112........',
+      '2....2.....2.....2211122..2...2211112221122....2....',
+    ],
+  },
+  'sky-cloud': {
+    viewWidth: 166,
+    viewHeight: 68,
+    ox: 12,
+    oy: 10,
+    pitch: 9.6,
+    rows: [
+      '.....444.......',
+      '...44333444....',
+      '.443333333344..',
+      '44333333333344.',
+    ],
+  },
+  'peak-sun': {
+    viewWidth: 78,
+    viewHeight: 78,
+    ox: 10,
+    oy: 10,
+    pitch: 9.6,
+    rows: [
+      '.5555.',
+      '544445',
+      '544445',
+      '544445',
+      '544445',
+      '.5555.',
+    ],
+  },
+
+  // ==================== 3. BAMBOO GROVE (Calligraphic Jointed Twin Bamboo 🎋) ====================
+  // Cleanly separated primary & secondary jointed stalks with crisp ivory node rings ('4') & 个-leaf sprays
+  'bamboo-stalk-main': {
+    viewWidth: 268,
+    viewHeight: 420,
+    ox: 14,
+    oy: 14,
+    pitch: 8.4,
+    rows: [
+      '........3.....................',
+      '.......23...4.................',
+      '......21...32.................',
+      '....4.21..21..................',
+      '...32.44.21..43...............',
+      '..21..2121..322...............',
+      '......21...21.................',
+      '......21......................',
+      '......21......................',
+      '......21......................',
+      '.....444......................',
+      '......21..34..................',
+      '....4.21.21...................',
+      '...32.2121...43...............',
+      '..21..21....322...............',
+      '.32...21...21.................',
+      '......21......................',
+      '.....444......................',
+      '......21......................',
+      '......21...4..................',
+      '...43.21..32..................',
+      '..322.21.21..43...............',
+      '.21...2121..322...............',
+      '......21......................',
+      '.....444......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '....444.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '.....21.......................',
+      '....444.......................',
+      '....21........................',
+      '....21........................',
+      '....21........................',
+      '....21........................',
+      '....21........................',
+      '...444........................',
+      '....21........................',
+      '....21........................',
+      '....21........................',
+      '....21........................',
+    ],
+  },
+  'bamboo-stalk-side': {
+    viewWidth: 268,
+    viewHeight: 420,
+    ox: 14,
+    oy: 98,
+    pitch: 8.4,
+    rows: [
+      '....................4.........',
+      '...................32...4.....',
+      '..................21...32.....',
+      '................4.21..21......',
+      '...............32.44.21.......',
+      '..............21..3221........',
+      '..................32..........',
+      '..................32..........',
+      '..................32..........',
+      '.................444..........',
+      '..................32...43.....',
+      '...............4..32..322.....',
+      '..............32..32.21.......',
+      '.............21...3221........',
+      '..................32..........',
+      '..................32..........',
+      '.................444..........',
+      '..................32..........',
+      '..................32..........',
+      '..................32..........',
+      '..................32..........',
+      '..................32..........',
+      '.................444..........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '................444...........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '.................32...........',
+      '................444...........',
+      '.................32...........',
+      '.................32...........',
+    ],
+  },
+  'bamboo-leaf-a': {
+    viewWidth: 96,
+    viewHeight: 68,
+    ox: 10,
+    oy: 10,
+    pitch: 8.6,
+    rows: [
+      '......43.',
+      '....4322.',
+      '..32112..',
+      '.32123...',
+      '432......',
+    ],
+  },
+  'bamboo-leaf-b': {
+    viewWidth: 84,
+    viewHeight: 60,
+    ox: 10,
+    oy: 10,
+    pitch: 8.4,
+    rows: [
+      '.43.....',
+      '..3223..',
+      '...2112.',
+      '....3234',
+    ],
+  },
+
+  // ==================== 4. DESK FIGURINE (Studio Vinyl Astro-Bot Figurine 🤖) ====================
+  // Exact shared grid (20, 14), pitch 8.4 — crisp designer-toy proportions on a sleek display plinth.
+  'figurine-body': {
+    viewWidth: 212,
+    viewHeight: 266,
+    ox: 20,
+    oy: 14,
+    pitch: 8.4,
+    rows: [
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '....................',
+      '......22444422......',
+      '....332111111233....',
+      '...34211155111243...',
+      '...34211155111243...',
+      '...34211111111243...',
+      '...34.21144112.43...',
+      '...33.22111122.33...',
+      '......22222222......',
+      '......211..112......',
+      '......211..112......',
+      '.....2211..1122.....',
+      '.....4444..4444.....',
+      '..3333333333333333..',
+      '.322222222222222223.',
+      '..5555555555555555..',
+    ],
+  },
+  'figurine-head': {
+    viewWidth: 212,
+    viewHeight: 266,
+    ox: 20,
+    oy: 14,
+    pitch: 8.4,
+    rows: [
+      '.........55.........',
+      '.........55.........',
+      '.........22.........',
+      '.....3333333333.....',
+      '...33444444444433...',
+      '..3442222222222443..',
+      '.534211111111112435.',
+      '.534214411114412435.',
+      '.534214511114512435.',
+      '.534211111111112435.',
+      '..3442222222222443..',
+      '...33444444444433...',
+      '.....3322222233.....',
+    ],
+  },
+  'figurine-cube': {
+    viewWidth: 68,
+    viewHeight: 68,
+    ox: 10,
+    oy: 10,
+    pitch: 8.6,
+    rows: [
+      '..444.',
+      '.43354',
+      '.43554',
+      '.42224',
+      '..222.',
+    ],
+  },
+  'desk-blocks': {
+    viewWidth: 140,
+    viewHeight: 120,
+    ox: 14,
+    oy: 14,
+    pitch: 8.8,
+    rows: [
+      '........555...',
+      '.......54445..',
+      '........555...',
+      '..............',
+      '..33333.......',
+      '..34443..2222.',
+      '..34443..2332.',
+      '..33333..2222.',
+      '..............',
+      '.222222222222.',
+    ],
+  },
+
+  // ==================== 5. ARCANE MAGIC (Pointed Wizard Hat + Star Wand + Potion Flask 🧙✨) ====================
+  // Instantly unmistakable storybook magic centerpiece: curved-tip pointed wizard hat with
+  // antique-gold hatband & buckle + floating golden star wand beside it!
+  'wizard-hat': {
+    viewWidth: 274,
+    viewHeight: 226,
+    ox: 14,
+    oy: 14,
+    pitch: 9.2,
+    rows: [
+      '.............222.............',
+      '...........221112............',
+      '..........2111112............',
+      '.........2111122.............',
+      '........2111112..............',
+      '........2115112..............',
+      '.......211111112.............',
+      '.......211111112.............',
+      '......21111411112............',
+      '......21111111112............',
+      '.....2111111111112...........',
+      '.....5555545455555...........',
+      '.....5555544455555...........',
+      '...22211111111111222.........',
+      '.221111111111111111122.......',
+      '22222222222222222222222......',
+      '..3333333333333333333........',
+    ],
+  },
+  // Floating star wand hovering beside the hat brim, swaying gently on its own wand pivot
+  'magic-wand': {
+    viewWidth: 274,
+    viewHeight: 226,
+    ox: 198,
+    oy: 23.2,
+    pitch: 9.2,
+    rows: [
+      '....5...',
+      '...545..',
+      '.5544455',
+      '..54445.',
+      '...545..',
+      '..5.2.5.',
+      '...2....',
+      '..2.....',
+      '.2......',
+      '2.......',
+      '2.......',
+    ],
+  },
+  // Upper-left classic corked round-bottom magic potion bottle with bubbling elixir
+  'magic-potion': {
+    viewWidth: 148,
+    viewHeight: 190,
+    ox: 16,
+    oy: 14,
+    pitch: 9.2,
+    rows: [
+      '....5....4..',
+      '......4.....',
+      '....5555....',
+      '....5555....',
+      '...444444...',
+      '....4..4....',
+      '....4..4....',
+      '...43..34...',
+      '..43....34..',
+      '.43.2222.34.',
+      '.4.211412.4.',
+      '.4.215112.4.',
+      '.4.211152.4.',
+      '..4211124...',
+      '...42224....',
+      '....444.....',
+    ],
+  },
+
+  // ==================== 6. WIND CHIME (Curved Glass Furin Dome & Washi Tanzaku 🎐) ====================
+  // Exact shared grid (14, 2), pitch 8.6 — longer top cord hangs bell clear below titlebar fade!
+  'chime-bell': {
+    viewWidth: 174,
+    viewHeight: 378,
+    ox: 14,
+    oy: 2,
+    pitch: 8.6,
+    rows: [
+      '........3........',
+      '........3........',
+      '........3........',
+      '........3........',
+      '........3........',
+      '........3........',
+      '.......444.......',
+      '.....4433344.....',
+      '...44322.22344...',
+      '..4322.....2234..',
+      '..322.......223..',
+      '.322....5....223.',
+      '.322...545...223.',
+      '.3252...3...2523.',
+      '.433222232222334.',
+      '........3........',
+      '........3........',
+    ],
+  },
+  // Slender hanging washi paper strip (短册) starting flush at cord row 16 (oy = 2 + 16 * 8.6 = 139.6)
+  'chime-tanzaku': {
+    viewWidth: 174,
+    viewHeight: 378,
+    ox: 14,
+    oy: 139.6,
+    pitch: 8.6,
+    rows: [
+      '........3........',
+      '........3........',
+      '......44444......',
+      '......4...4......',
+      '......4.3.4......',
+      '......4.5.4......',
+      '......4.3.4......',
+      '......4...4......',
+      '......4.2.4......',
+      '......4.3.4......',
+      '......4...4......',
+      '......4.5.4......',
+      '......4...4......',
+      '......44444......',
+      '........5........',
+      '........5........',
+    ],
+  },
+  // Quiet origami paper boat floating in the lower-right open space
+  'paper-boat': {
+    viewWidth: 184,
+    viewHeight: 118,
+    ox: 14,
+    oy: 14,
+    pitch: 8.8,
+    rows: [
+      '.........4.........',
+      '........434........',
+      '.......43234.......',
+      '......4321234......',
+      '.....432111234.....',
+      '.44443211511234444.',
+      '..333322111223333..',
+      '...2222222222222...',
+      '.....111111111.....',
+      '...................',
+      '..333...333...333..',
+    ],
+  },
+  // Three sparse drifting breeze petals echoing the gentle summer wind
+  'breeze-petals': {
+    viewWidth: 170,
+    viewHeight: 130,
+    ox: 14,
+    oy: 14,
+    pitch: 9.0,
+    rows: [
+      '............54...',
+      '...........54....',
+      '.................',
+      '.................',
+      '..43.............',
+      '...43............',
+      '.................',
+      '.................',
+      '.........43......',
+      '........43.......',
+    ],
+  },
+});
+
+/**
+ * Render authentic matte hollow Perler beads (拼豆) — crisp `fill="none"` rings
+ * with delicate upper-left specular highlight arcs, matching Yuri's signature
+ * craft language with zero muddy inner fill.
+ */
+function renderPerlerBeads(spec: BeadGridSpec, palette: ChatAmbientPalette): string {
+  const toneMap: Record<string, string> = {
+    '1': palette.primary,
+    '2': palette.secondary,
+    '3': palette.soft,
+    '4': palette.highlight,
+    '5': palette.accent,
+  };
+  const r = Number((spec.pitch * 0.325).toFixed(2));
+  const strokeW = Number((spec.pitch * 0.3).toFixed(2));
+  const shineR = Number((spec.pitch * 0.28).toFixed(2));
+  const ringsByColor = new Map<string, string[]>();
+  const shineArcs: string[] = [];
+
+  for (let y = 0; y < spec.rows.length; y += 1) {
+    const row = spec.rows[y];
+    const cy = spec.oy + y * spec.pitch + spec.pitch * 0.5;
+    for (let x = 0; x < row.length; x += 1) {
+      const ch = row[x];
+      const color = toneMap[ch];
+      if (!color) continue;
+      const cx = spec.ox + x * spec.pitch + spec.pitch * 0.5;
+      let group = ringsByColor.get(color);
+      if (!group) {
+        group = [];
+        ringsByColor.set(color, group);
+      }
+      group.push(`<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}"/>`);
+      shineArcs.push(
+        `M${(cx - spec.pitch * 0.22).toFixed(1)} ${(cy - spec.pitch * 0.16).toFixed(1)}A${shineR} ${shineR} 0 0 1 ${(cx + spec.pitch * 0.12).toFixed(1)} ${(cy - spec.pitch * 0.24).toFixed(1)}`,
+      );
+    }
+  }
+
+  let out = '';
+  for (const [color, circles] of ringsByColor) {
+    out += `<g stroke="${color}" stroke-width="${strokeW}">${circles.join('')}</g>`;
+  }
+  if (shineArcs.length > 0) {
+    const shineW = (spec.pitch * 0.088).toFixed(2);
+    out += `<path d="${shineArcs.join('')}" stroke="${palette.shine}" stroke-opacity="0.5" stroke-width="${shineW}" stroke-linecap="round"/>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${spec.viewWidth}" height="${spec.viewHeight}" viewBox="0 0 ${spec.viewWidth} ${spec.viewHeight}" fill="none">${out}</svg>`;
+}
+
+/**
+ * Ultra-soft feathered elliptical underwater surface light — strictly centered
+ * `cx="50%" cy="50%" r="50%"` radial gradients with a 6-stop cosine/Gaussian
+ * falloff to `0.000` inside every ellipse. Zero polygons, zero hard edges,
+ * zero box-boundary clipping.
+ */
+function renderSoftLightSvg(kind: string, palette: ChatAmbientPalette, dark: boolean): string {
+  const c1 = palette.glowPrimary;
+  const c2 = palette.glowSecondary;
+
+  const gaussianStops = (peak: number) =>
+    `<stop offset="0%" stop-color="${c1}" stop-opacity="${peak.toFixed(4)}"/>` +
+    `<stop offset="22%" stop-color="${c1}" stop-opacity="${(peak * 0.68).toFixed(4)}"/>` +
+    `<stop offset="44%" stop-color="${c2}" stop-opacity="${(peak * 0.34).toFixed(4)}"/>` +
+    `<stop offset="66%" stop-color="${c2}" stop-opacity="${(peak * 0.13).toFixed(4)}"/>` +
+    `<stop offset="84%" stop-color="${c2}" stop-opacity="${(peak * 0.032).toFixed(4)}"/>` +
+    `<stop offset="100%" stop-color="${c2}" stop-opacity="0"/>`;
+
+  if (kind === 'underwater-shimmer-a') {
+    const surfPeak = dark ? 0.095 : 0.085;
+    const beamPeak = dark ? 0.085 : 0.075;
+    return (
+      `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMin slice">` +
+      `<defs>` +
+      `<radialGradient id="ws-s" cx="50%" cy="50%" r="50%">${gaussianStops(surfPeak)}</radialGradient>` +
+      `<radialGradient id="ws-a" cx="50%" cy="50%" r="50%">${gaussianStops(beamPeak)}</radialGradient>` +
+      `</defs>` +
+      `<ellipse cx="560" cy="-30" rx="580" ry="300" fill="url(#ws-s)"/>` +
+      `<g transform="translate(440 40) rotate(-17)">` +
+      `<ellipse cx="0" cy="0" rx="200" ry="410" fill="url(#ws-a)"/>` +
+      `</g>` +
+      `<g transform="translate(770 20) rotate(-13)">` +
+      `<ellipse cx="0" cy="0" rx="165" ry="350" fill="url(#ws-a)" opacity="0.72"/>` +
+      `</g>` +
+      `</svg>`
+    );
+  }
+
+  // 'underwater-shimmer-b': phase-offset secondary gentle drift veil
+  const beamPeak = dark ? 0.078 : 0.068;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMin slice">` +
+    `<defs>` +
+    `<radialGradient id="ws-b" cx="50%" cy="50%" r="50%">${gaussianStops(beamPeak)}</radialGradient>` +
+    `</defs>` +
+    `<g transform="translate(610 55) rotate(-15)">` +
+    `<ellipse cx="0" cy="0" rx="220" ry="430" fill="url(#ws-b)"/>` +
+    `</g>` +
+    `<g transform="translate(275 10) rotate(-19)">` +
+    `<ellipse cx="0" cy="0" rx="145" ry="310" fill="url(#ws-b)" opacity="0.68"/>` +
+    `</g>` +
+    `</svg>`
+  );
+}
+
+/**
+ * Delicate pinpoint 4-point `shining` glints (tiny luminous stars + micro soft
+ * halo) — used sparingly in `whale-deep` upper water and `arcane-magic` wand/potion.
+ */
+function renderGlintSvg(kind: string, palette: ChatAmbientPalette, dark: boolean): string {
+  const star = palette.glowPrimary;
+  const halo = palette.glowSecondary;
+  const haloOp = dark ? 0.34 : 0.24;
+  const starOp = dark ? 0.8 : 0.64;
+
+  const sparkle = (cx: number, cy: number, r: number, op = 1) =>
+    `<circle cx="${cx}" cy="${cy}" r="${(r * 2.6).toFixed(1)}" fill="url(#gl)" opacity="${(op * haloOp).toFixed(3)}"/>` +
+    `<path fill="${star}" opacity="${(op * starOp).toFixed(3)}" d="M${cx} ${(cy - r).toFixed(1)}Q${(cx + r * 0.16).toFixed(1)} ${(cy - r * 0.16).toFixed(1)} ${(cx + r).toFixed(1)} ${cy}Q${(cx + r * 0.16).toFixed(1)} ${(cy + r * 0.16).toFixed(1)} ${cx} ${(cy + r).toFixed(1)}Q${(cx - r * 0.16).toFixed(1)} ${(cy + r * 0.16).toFixed(1)} ${(cx - r).toFixed(1)} ${cy}Q${(cx - r * 0.16).toFixed(1)} ${(cy - r * 0.16).toFixed(1)} ${cx} ${(cy - r).toFixed(1)}Z"/>`;
+
+  const defs =
+    `<defs><radialGradient id="gl" cx="50%" cy="50%" r="50%">` +
+    `<stop offset="0%" stop-color="${star}" stop-opacity="1"/>` +
+    `<stop offset="42%" stop-color="${halo}" stop-opacity="0.32"/>` +
+    `<stop offset="100%" stop-color="${halo}" stop-opacity="0"/>` +
+    `</radialGradient></defs>`;
+
+  if (kind === 'water-glints-a') {
+    const body =
+      sparkle(295, 118, 7.2, 0.94) +
+      sparkle(492, 86, 5.2, 0.78) +
+      sparkle(676, 152, 8.0, 1.0) +
+      sparkle(566, 232, 4.8, 0.68) +
+      sparkle(388, 198, 4.4, 0.62);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMin meet">${defs}${body}</svg>`;
+  }
+
+  if (kind === 'water-glints-b') {
+    const body =
+      sparkle(372, 102, 5.0, 0.8) +
+      sparkle(604, 112, 6.8, 0.92) +
+      sparkle(452, 206, 5.8, 0.82) +
+      sparkle(738, 210, 4.6, 0.7) +
+      sparkle(248, 184, 4.0, 0.58);
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="500" viewBox="0 0 1000 500" preserveAspectRatio="xMidYMin meet">${defs}${body}</svg>`;
+  }
+
+  // 'magic-sparks': 4 delicate golden pinpoint stars twinkling near the star wand tip
+  const body =
+    sparkle(210, 32, 6.8, 0.96) +
+    sparkle(258, 76, 4.8, 0.82) +
+    sparkle(178, 66, 4.4, 0.76) +
+    sparkle(44, 52, 5.2, 0.84);
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="274" height="226" viewBox="0 0 274 226">${defs}${body}</svg>`;
+}
+
+/**
+ * Six distinct curated exhibition scenes — varied subjects (oceanic whale,
+ * Eastern mountain range, bamboo grove, studio desk figurine, storybook wizard
+ * hat & potion magic, hanging glass wind chime), varied footprints, strict
+ * lighting restraint, and seamless parent-child rigged GPU animations.
+ */
+export const CHAT_AMBIENT_BACKDROP_PROFILES: Readonly<
+  Record<ChatAmbientBackdropId, ChatAmbientSceneProfile>
+> = Object.freeze({
+  // 1. WHALE DEEP — Large-scale underwater whale 🐳 + ultra-soft feathered top light & shining glints
+  'whale-deep': {
+    id: 'whale-deep',
+    palette: {
+      dark: {
+        primary: '#66A6CC',
+        secondary: '#93C7E0',
+        soft: '#C3E1EE',
+        highlight: '#EFF6F9',
+        accent: '#E2EFF5',
+        shine: '#FFFFFF',
+        glowPrimary: '#DBF1FA',
+        glowSecondary: '#73B0CF',
+      },
+      light: {
+        primary: '#3C6E8F',
+        secondary: '#5F8FA9',
+        soft: '#8EB3C6',
+        highlight: '#BFD4DF',
+        accent: '#2D5873',
+        shine: '#FFFDF8',
+        glowPrimary: '#72A7C4',
+        glowSecondary: '#9EC2D6',
+      },
+    },
+    elements: [
+      {
+        id: 'surface-shimmer',
+        role: 'light',
+        anchor: 'fill',
+        x: '0%',
+        y: '0%',
+        fit: 'cover',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'shafts-a',
+            artworkKey: 'light:underwater-shimmer-a',
+            idle: {
+              duration: 24800,
+              keyframes: [
+                { translateX: -12, opacity: 0.56 },
+                { translateX: 12, opacity: 1 },
+                { translateX: -12, opacity: 0.56 },
+              ],
+            },
+            loading: {
+              duration: 14400,
+              keyframes: [
+                { translateX: -18, opacity: 0.5 },
+                { translateX: 18, opacity: 1 },
+                { translateX: -18, opacity: 0.5 },
+              ],
+            },
+          },
+          {
+            id: 'shafts-b',
+            artworkKey: 'light:underwater-shimmer-b',
+            idle: {
+              duration: 29600,
+              keyframes: [
+                { translateX: 14, opacity: 0.94 },
+                { translateX: -14, opacity: 0.48 },
+                { translateX: 14, opacity: 0.94 },
+              ],
+            },
+            loading: {
+              duration: 17200,
+              keyframes: [
+                { translateX: 22, opacity: 1 },
+                { translateX: -22, opacity: 0.42 },
+                { translateX: 22, opacity: 1 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'caustic-glints',
+        role: 'glint',
+        anchor: 'fill',
+        x: '0%',
+        y: '0%',
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'glints-a',
+            artworkKey: 'glint:water-glints-a',
+            idle: {
+              duration: 11400,
+              keyframes: [
+                { translateY: 4, opacity: 0.22 },
+                { translateY: -4, opacity: 1 },
+                { translateY: 4, opacity: 0.22 },
+              ],
+            },
+            loading: {
+              duration: 6600,
+              keyframes: [
+                { translateY: 6, opacity: 0.18 },
+                { translateY: -6, opacity: 1 },
+                { translateY: 6, opacity: 0.18 },
+              ],
+            },
+          },
+          {
+            id: 'glints-b',
+            artworkKey: 'glint:water-glints-b',
+            idle: {
+              duration: 14600,
+              keyframes: [
+                { translateY: -3, opacity: 0.92 },
+                { translateY: 5, opacity: 0.18 },
+                { translateY: -3, opacity: 0.92 },
+              ],
+            },
+            loading: {
+              duration: 8400,
+              keyframes: [
+                { translateY: -5, opacity: 1 },
+                { translateY: 7, opacity: 0.16 },
+                { translateY: -5, opacity: 1 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'whale-hero',
+        role: 'hero',
+        anchor: 'bottom-right',
+        x: '3%',
+        y: '14%',
+        size: { widthRatio: 0.36, minWidth: 236, maxWidth: 420, aspectRatio: 380 / 224 },
+        fit: 'contain',
+        mobileVisible: true,
+        // Parent rig carries the whole whale smoothly so tail & fin NEVER split apart.
+        rigMotion: {
+          transformOrigin: '48% 52%',
+          idle: {
+            duration: 26800,
+            keyframes: [
+              { translateX: 12, translateY: 6, rotate: -1.3 },
+              { translateX: -16, translateY: -9, rotate: 1.3 },
+              { translateX: 12, translateY: 6, rotate: -1.3 },
+            ],
+          },
+          loading: {
+            duration: 15800,
+            keyframes: [
+              { translateX: 18, translateY: 9, rotate: -2.2 },
+              { translateX: -24, translateY: -13, rotate: 2.2 },
+              { translateX: 18, translateY: 9, rotate: -2.2 },
+            ],
+          },
+        },
+        parts: [
+          {
+            id: 'tail',
+            artworkKey: 'bead:whale-tail',
+            // Exact peduncle hinge inside the 380x224 whale rig (col 25.5, row 11.5)
+            transformOrigin: '70.8% 59.4%',
+            idle: {
+              duration: 11200,
+              keyframes: [
+                { rotate: -2.6 },
+                { rotate: 3.0 },
+                { rotate: -2.6 },
+              ],
+            },
+            loading: {
+              duration: 6600,
+              keyframes: [
+                { rotate: -4.6 },
+                { rotate: 5.2 },
+                { rotate: -4.6 },
+              ],
+            },
+          },
+          {
+            id: 'body',
+            artworkKey: 'bead:whale-body',
+          },
+          {
+            id: 'fin',
+            artworkKey: 'bead:whale-fin',
+            // Exact pectoral shoulder hinge inside the 380x224 whale rig (col 12.5, row 13.5)
+            transformOrigin: '36.6% 68.3%',
+            idle: {
+              duration: 13400,
+              keyframes: [
+                { rotate: -2.5 },
+                { rotate: 2.9 },
+                { rotate: -2.5 },
+              ],
+            },
+            loading: {
+              duration: 7800,
+              keyframes: [
+                { rotate: -4.4 },
+                { rotate: 5.0 },
+                { rotate: -4.4 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'whale-bubbles',
+        role: 'secondary',
+        anchor: 'bottom-left',
+        x: '5%',
+        y: '17%',
+        size: { widthRatio: 0.09, minWidth: 62, maxWidth: 108, aspectRatio: 112 / 244 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'stream',
+            artworkKey: 'bead:whale-bubbles',
+            idle: {
+              duration: 21400,
+              keyframes: [
+                { translateY: 22, opacity: 0.22 },
+                { translateY: 0, opacity: 1 },
+                { translateY: -26, opacity: 0.16 },
+                { translateY: 22, opacity: 0.22 },
+              ],
+            },
+            loading: {
+              duration: 12400,
+              keyframes: [
+                { translateY: 30, opacity: 0.18 },
+                { translateY: 0, opacity: 1 },
+                { translateY: -34, opacity: 0.14 },
+                { translateY: 30, opacity: 0.18 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  // 2. MIST PEAKS — Zero glow: wide panoramic bottom mountain range + drifting valley mist + sky cloud & sun
+  'mist-peaks': {
+    id: 'mist-peaks',
+    palette: {
+      dark: {
+        primary: '#629AA6',
+        secondary: '#8FBBC2',
+        soft: '#C0D7DB',
+        highlight: '#EEF0EB',
+        accent: '#E2A478',
+        shine: '#FFFFFF',
+        glowPrimary: '#E3D4BC',
+        glowSecondary: '#9AB8BE',
+      },
+      light: {
+        primary: '#3C6A76',
+        secondary: '#618C96',
+        soft: '#95B2B8',
+        highlight: '#C7D1CE',
+        accent: '#C47746',
+        shine: '#FFFDF8',
+        glowPrimary: '#C9B191',
+        glowSecondary: '#7B9DA5',
+      },
+    },
+    elements: [
+      {
+        id: 'mountain-range',
+        role: 'hero',
+        anchor: 'bottom-center',
+        x: '0%',
+        y: '9%',
+        size: { widthRatio: 0.72, minWidth: 300, maxWidth: 740, aspectRatio: 560 / 176, maxHeightRatio: 0.34 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'far-peaks',
+            artworkKey: 'bead:peaks-far',
+            idle: {
+              duration: 30000,
+              keyframes: [
+                { translateX: -7, opacity: 0.72 },
+                { translateX: 7, opacity: 0.9 },
+                { translateX: -7, opacity: 0.72 },
+              ],
+            },
+            loading: {
+              duration: 17400,
+              keyframes: [
+                { translateX: -12, opacity: 0.66 },
+                { translateX: 12, opacity: 0.95 },
+                { translateX: -12, opacity: 0.66 },
+              ],
+            },
+          },
+          {
+            id: 'valley-mist',
+            artworkKey: 'bead:peaks-mist',
+            idle: {
+              duration: 23600,
+              keyframes: [
+                { translateX: 16, opacity: 0.45 },
+                { translateX: -16, opacity: 0.98 },
+                { translateX: 16, opacity: 0.45 },
+              ],
+            },
+            loading: {
+              duration: 13800,
+              keyframes: [
+                { translateX: 26, opacity: 0.38 },
+                { translateX: -26, opacity: 1 },
+                { translateX: 26, opacity: 0.38 },
+              ],
+            },
+          },
+          {
+            id: 'near-peaks',
+            artworkKey: 'bead:peaks-near',
+            idle: {
+              duration: 32000,
+              keyframes: [
+                { translateX: 4 },
+                { translateX: -4 },
+                { translateX: 4 },
+              ],
+            },
+            loading: {
+              duration: 18400,
+              keyframes: [
+                { translateX: 7 },
+                { translateX: -7 },
+                { translateX: 7 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'peak-sun',
+        role: 'secondary',
+        anchor: 'top-left',
+        x: '14%',
+        y: '11%',
+        size: { widthRatio: 0.056, minWidth: 42, maxWidth: 66, aspectRatio: 1 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'disc',
+            artworkKey: 'bead:peak-sun',
+            idle: {
+              duration: 21000,
+              keyframes: [
+                { scale: 0.97, opacity: 0.78 },
+                { scale: 1.03, opacity: 1 },
+                { scale: 0.97, opacity: 0.78 },
+              ],
+            },
+            loading: {
+              duration: 12000,
+              keyframes: [
+                { scale: 0.94, opacity: 0.72 },
+                { scale: 1.06, opacity: 1 },
+                { scale: 0.94, opacity: 0.72 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'sky-cloud',
+        role: 'secondary',
+        anchor: 'top-left',
+        x: '5%',
+        y: '15%',
+        size: { widthRatio: 0.145, minWidth: 102, maxWidth: 170, aspectRatio: 166 / 68 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'cloud',
+            artworkKey: 'bead:sky-cloud',
+            idle: {
+              duration: 27600,
+              keyframes: [
+                { translateX: -12, opacity: 0.65 },
+                { translateX: 16, opacity: 1 },
+                { translateX: -12, opacity: 0.65 },
+              ],
+            },
+            loading: {
+              duration: 16000,
+              keyframes: [
+                { translateX: -18, opacity: 0.58 },
+                { translateX: 24, opacity: 1 },
+                { translateX: -18, opacity: 0.58 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  // 3. BAMBOO GROVE — Zero glow: tall vertical left-edge twin bamboo stalks + S-curve drifting leaves
+  'bamboo-grove': {
+    id: 'bamboo-grove',
+    palette: {
+      dark: {
+        primary: '#66A684',
+        secondary: '#91C4A5',
+        soft: '#C0DEC9',
+        highlight: '#ECECDA',
+        accent: '#D6C68C',
+        shine: '#FFFFFF',
+        glowPrimary: '#BDD6C7',
+        glowSecondary: '#98B8A6',
+      },
+      light: {
+        primary: '#3E7358',
+        secondary: '#62967A',
+        soft: '#92B8A1',
+        highlight: '#C6D2C4',
+        accent: '#988648',
+        shine: '#FFFDF8',
+        glowPrimary: '#8FB29D',
+        glowSecondary: '#AEC8B8',
+      },
+    },
+    elements: [
+      {
+        id: 'bamboo-grove-left',
+        role: 'hero',
+        anchor: 'bottom-left',
+        x: '1%',
+        y: '7%',
+        size: { widthRatio: 0.22, minWidth: 146, maxWidth: 268, aspectRatio: 268 / 420, maxHeightRatio: 0.62 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'stalk-side',
+            artworkKey: 'bead:bamboo-stalk-side',
+            transformOrigin: '60.1% 100%',
+            idle: {
+              duration: 21800,
+              keyframes: [
+                { rotate: 1.4, opacity: 0.72 },
+                { rotate: -1.8, opacity: 0.84 },
+                { rotate: 1.4, opacity: 0.72 },
+              ],
+            },
+            loading: {
+              duration: 12600,
+              keyframes: [
+                { rotate: 2.4, opacity: 0.68 },
+                { rotate: -3.0, opacity: 0.88 },
+                { rotate: 2.4, opacity: 0.68 },
+              ],
+            },
+          },
+          {
+            id: 'stalk-main',
+            artworkKey: 'bead:bamboo-stalk-main',
+            transformOrigin: '19.3% 100%',
+            idle: {
+              duration: 18400,
+              keyframes: [
+                { rotate: -1.6 },
+                { rotate: 2.2 },
+                { rotate: -1.6 },
+              ],
+            },
+            loading: {
+              duration: 10600,
+              keyframes: [
+                { rotate: -3.0 },
+                { rotate: 3.6 },
+                { rotate: -3.0 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'leaf-drift-1',
+        role: 'secondary',
+        anchor: 'bottom-right',
+        x: '6%',
+        y: '24%',
+        size: { widthRatio: 0.08, minWidth: 56, maxWidth: 94, aspectRatio: 96 / 68 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'leaf-a',
+            artworkKey: 'bead:bamboo-leaf-a',
+            transformOrigin: '50% 50%',
+            idle: {
+              duration: 21400,
+              keyframes: [
+                { translateX: -14, translateY: -24, rotate: -10, opacity: 0.25 },
+                { translateX: 10, translateY: 0, rotate: 8, opacity: 1 },
+                { translateX: -8, translateY: 24, rotate: -6, opacity: 0.22 },
+                { translateX: -14, translateY: -24, rotate: -10, opacity: 0.25 },
+              ],
+            },
+            loading: {
+              duration: 12400,
+              keyframes: [
+                { translateX: -20, translateY: -32, rotate: -16, opacity: 0.2 },
+                { translateX: 14, translateY: 0, rotate: 12, opacity: 1 },
+                { translateX: -12, translateY: 32, rotate: -10, opacity: 0.18 },
+                { translateX: -20, translateY: -32, rotate: -16, opacity: 0.2 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'leaf-drift-2',
+        role: 'secondary',
+        anchor: 'top-right',
+        x: '9%',
+        y: '42%',
+        size: { widthRatio: 0.068, minWidth: 48, maxWidth: 80, aspectRatio: 84 / 60 },
+        fit: 'contain',
+        mobileVisible: false,
+        parts: [
+          {
+            id: 'leaf-b',
+            artworkKey: 'bead:bamboo-leaf-b',
+            transformOrigin: '50% 50%',
+            idle: {
+              duration: 24800,
+              keyframes: [
+                { translateX: 10, translateY: -20, rotate: 8, opacity: 0.22 },
+                { translateX: -10, translateY: 4, rotate: -9, opacity: 0.92 },
+                { translateX: 8, translateY: 22, rotate: 6, opacity: 0.2 },
+                { translateX: 10, translateY: -20, rotate: 8, opacity: 0.22 },
+              ],
+            },
+            loading: {
+              duration: 14400,
+              keyframes: [
+                { translateX: 16, translateY: -28, rotate: 14, opacity: 0.18 },
+                { translateX: -14, translateY: 6, rotate: -14, opacity: 1 },
+                { translateX: 12, translateY: 30, rotate: 10, opacity: 0.16 },
+                { translateX: 16, translateY: -28, rotate: 14, opacity: 0.18 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  // 4. DESK FIGURINE — Zero glow: studio designer-toy astro-bot figurine on plinth + floating pixel cube
+  'desk-figurine': {
+    id: 'desk-figurine',
+    palette: {
+      dark: {
+        primary: '#739CC2',
+        secondary: '#BEAC98',
+        soft: '#DCD3C6',
+        highlight: '#F2EFE9',
+        accent: '#E48466',
+        shine: '#FFFFFF',
+        glowPrimary: '#DFCEAF',
+        glowSecondary: '#A8BBC7',
+      },
+      light: {
+        primary: '#466B8E',
+        secondary: '#8F7A65',
+        soft: '#B5A899',
+        highlight: '#D0CBC0',
+        accent: '#C45B3C',
+        shine: '#FFFDF8',
+        glowPrimary: '#BEA67E',
+        glowSecondary: '#7E97A6',
+      },
+    },
+    elements: [
+      {
+        id: 'figurine-hero',
+        role: 'hero',
+        anchor: 'bottom-right',
+        x: '4.5%',
+        y: '13%',
+        size: { widthRatio: 0.17, minWidth: 122, maxWidth: 204, aspectRatio: 212 / 266 },
+        fit: 'contain',
+        mobileVisible: true,
+        rigMotion: {
+          transformOrigin: '50% 94%',
+          idle: {
+            duration: 20400,
+            keyframes: [
+              { scaleY: 1.0 },
+              { scaleY: 1.012 },
+              { scaleY: 1.0 },
+            ],
+          },
+          loading: {
+            duration: 11800,
+            keyframes: [
+              { scaleY: 1.0 },
+              { scaleY: 1.022 },
+              { scaleY: 1.0 },
+            ],
+          },
+        },
+        parts: [
+          {
+            id: 'body',
+            artworkKey: 'bead:figurine-body',
+          },
+          {
+            id: 'head',
+            artworkKey: 'bead:figurine-head',
+            transformOrigin: '49.1% 45.8%',
+            idle: {
+              duration: 16400,
+              keyframes: [
+                { rotate: -2.6 },
+                { rotate: 3.0 },
+                { rotate: 0 },
+                { rotate: -2.6 },
+              ],
+            },
+            loading: {
+              duration: 9400,
+              keyframes: [
+                { rotate: -4.8 },
+                { rotate: 5.2 },
+                { rotate: 0 },
+                { rotate: -4.8 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'figurine-cube',
+        role: 'secondary',
+        anchor: 'bottom-right',
+        x: '21.5%',
+        y: '39%',
+        size: { widthRatio: 0.048, minWidth: 38, maxWidth: 58, aspectRatio: 1 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'cube',
+            artworkKey: 'bead:figurine-cube',
+            transformOrigin: '50% 50%',
+            idle: {
+              duration: 15200,
+              keyframes: [
+                { translateY: 6, rotate: -6, opacity: 0.72 },
+                { translateY: -8, rotate: 6, opacity: 1 },
+                { translateY: 6, rotate: -6, opacity: 0.72 },
+              ],
+            },
+            loading: {
+              duration: 8800,
+              keyframes: [
+                { translateY: 10, rotate: -12, opacity: 0.64 },
+                { translateY: -12, rotate: 12, opacity: 1 },
+                { translateY: 10, rotate: -12, opacity: 0.64 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'desk-blocks',
+        role: 'secondary',
+        anchor: 'top-left',
+        x: '5%',
+        y: '14%',
+        size: { widthRatio: 0.115, minWidth: 82, maxWidth: 136, aspectRatio: 140 / 120 },
+        fit: 'contain',
+        mobileVisible: false,
+        parts: [
+          {
+            id: 'blocks',
+            artworkKey: 'bead:desk-blocks',
+            idle: {
+              duration: 22000,
+              keyframes: [
+                { translateY: 3, opacity: 0.74 },
+                { translateY: -4, opacity: 1 },
+                { translateY: 3, opacity: 0.74 },
+              ],
+            },
+            loading: {
+              duration: 12800,
+              keyframes: [
+                { translateY: 5, opacity: 0.68 },
+                { translateY: -6, opacity: 1 },
+                { translateY: 5, opacity: 0.68 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  // 5. ARCANE MAGIC — Unmistakable storybook magic: pointed star-band wizard hat & levitating wand + potion flask
+  'arcane-magic': {
+    id: 'arcane-magic',
+    palette: {
+      dark: {
+        primary: '#8B7EC8',
+        secondary: '#B1A4DE',
+        soft: '#D8D1EE',
+        highlight: '#F3F0FA',
+        accent: '#ECC67A',
+        shine: '#FFFFFF',
+        glowPrimary: '#F7E0A4',
+        glowSecondary: '#B9ABE6',
+      },
+      light: {
+        primary: '#574B94',
+        secondary: '#7C70B3',
+        soft: '#B1A8D0',
+        highlight: '#CEC9DF',
+        accent: '#B58932',
+        shine: '#FFFDF8',
+        glowPrimary: '#CFA752',
+        glowSecondary: '#8678BF',
+      },
+    },
+    elements: [
+      {
+        id: 'wizard-hat-hero',
+        role: 'hero',
+        anchor: 'bottom-right',
+        x: '3.5%',
+        y: '14%',
+        size: { widthRatio: 0.23, minWidth: 162, maxWidth: 268, aspectRatio: 274 / 226 },
+        fit: 'contain',
+        mobileVisible: true,
+        rigMotion: {
+          transformOrigin: '44% 58%',
+          idle: {
+            duration: 21000,
+            keyframes: [
+              { translateY: 5, rotate: -1.4 },
+              { translateY: -7, rotate: 1.4 },
+              { translateY: 5, rotate: -1.4 },
+            ],
+          },
+          loading: {
+            duration: 12000,
+            keyframes: [
+              { translateY: 8, rotate: -2.4 },
+              { translateY: -11, rotate: 2.4 },
+              { translateY: 8, rotate: -2.4 },
+            ],
+          },
+        },
+        parts: [
+          {
+            id: 'hat',
+            artworkKey: 'bead:wizard-hat',
+          },
+          {
+            id: 'wand',
+            artworkKey: 'bead:magic-wand',
+            transformOrigin: '80% 34%',
+            idle: {
+              duration: 13200,
+              keyframes: [
+                { translateY: 3, rotate: -3.2 },
+                { translateY: -5, rotate: 3.8 },
+                { translateY: 3, rotate: -3.2 },
+              ],
+            },
+            loading: {
+              duration: 7400,
+              keyframes: [
+                { translateY: 5, rotate: -5.8 },
+                { translateY: -8, rotate: 6.4 },
+                { translateY: 5, rotate: -5.8 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'magic-sparks',
+        role: 'glint',
+        anchor: 'bottom-right',
+        x: '3.5%',
+        y: '14%',
+        size: { widthRatio: 0.23, minWidth: 162, maxWidth: 268, aspectRatio: 274 / 226 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'sparks',
+            artworkKey: 'glint:magic-sparks',
+            idle: {
+              duration: 11800,
+              keyframes: [
+                { scale: 0.94, opacity: 0.28 },
+                { scale: 1.06, opacity: 1 },
+                { scale: 0.94, opacity: 0.28 },
+              ],
+            },
+            loading: {
+              duration: 6600,
+              keyframes: [
+                { scale: 0.9, opacity: 0.22 },
+                { scale: 1.1, opacity: 1 },
+                { scale: 0.9, opacity: 0.22 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'magic-potion',
+        role: 'secondary',
+        anchor: 'top-left',
+        x: '5%',
+        y: '14%',
+        size: { widthRatio: 0.115, minWidth: 82, maxWidth: 138, aspectRatio: 148 / 190 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'flask',
+            artworkKey: 'bead:magic-potion',
+            transformOrigin: '50% 62%',
+            idle: {
+              duration: 18400,
+              keyframes: [
+                { translateY: 4, rotate: -2.0 },
+                { translateY: -6, rotate: 2.2 },
+                { translateY: 4, rotate: -2.0 },
+              ],
+            },
+            loading: {
+              duration: 10600,
+              keyframes: [
+                { translateY: 7, rotate: -3.6 },
+                { translateY: -9, rotate: 3.8 },
+                { translateY: 7, rotate: -3.6 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+
+  // 6. WIND CHIME — Zero glow: top-edge hanging furin glass wind chime with cascading paper strip + paper boat
+  'wind-chime': {
+    id: 'wind-chime',
+    palette: {
+      dark: {
+        primary: '#72AAC4',
+        secondary: '#A5CDDE',
+        soft: '#D3E4EC',
+        highlight: '#F2EFE8',
+        accent: '#E2847A',
+        shine: '#FFFFFF',
+        glowPrimary: '#EFE6D5',
+        glowSecondary: '#A8C7D6',
+      },
+      light: {
+        primary: '#437690',
+        secondary: '#72A0B5',
+        soft: '#A6C2CF',
+        highlight: '#CBC6BC',
+        accent: '#C25B50',
+        shine: '#FFFDF8',
+        glowPrimary: '#CBBCA1',
+        glowSecondary: '#7EA6B8',
+      },
+    },
+    elements: [
+      {
+        id: 'chime-pendant',
+        role: 'hero',
+        anchor: 'top-left',
+        x: '6%',
+        y: '0%',
+        size: { widthRatio: 0.125, minWidth: 88, maxWidth: 150, aspectRatio: 174 / 378 },
+        fit: 'contain',
+        mobileVisible: true,
+        rigMotion: {
+          transformOrigin: '50.1% 0%',
+          idle: {
+            duration: 16400,
+            keyframes: [
+              { rotate: -2.2 },
+              { rotate: 2.6 },
+              { rotate: -2.2 },
+            ],
+          },
+          loading: {
+            duration: 9400,
+            keyframes: [
+              { rotate: -4.0 },
+              { rotate: 4.5 },
+              { rotate: -4.0 },
+            ],
+          },
+        },
+        parts: [
+          {
+            id: 'bell',
+            artworkKey: 'bead:chime-bell',
+          },
+          {
+            id: 'tanzaku',
+            artworkKey: 'bead:chime-tanzaku',
+            transformOrigin: '50.1% 38.1%',
+            idle: {
+              duration: 13800,
+              keyframes: [
+                { rotate: 2.8 },
+                { rotate: -3.2 },
+                { rotate: 2.8 },
+              ],
+            },
+            loading: {
+              duration: 8000,
+              keyframes: [
+                { rotate: 5.0 },
+                { rotate: -5.4 },
+                { rotate: 5.0 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'paper-boat',
+        role: 'secondary',
+        anchor: 'bottom-right',
+        x: '5%',
+        y: '15%',
+        size: { widthRatio: 0.145, minWidth: 102, maxWidth: 168, aspectRatio: 184 / 118 },
+        fit: 'contain',
+        mobileVisible: true,
+        parts: [
+          {
+            id: 'boat',
+            artworkKey: 'bead:paper-boat',
+            transformOrigin: '50% 68%',
+            idle: {
+              duration: 20400,
+              keyframes: [
+                { translateX: -8, translateY: 2, rotate: -1.6 },
+                { translateX: 10, translateY: -3, rotate: 1.8 },
+                { translateX: -8, translateY: 2, rotate: -1.6 },
+              ],
+            },
+            loading: {
+              duration: 11800,
+              keyframes: [
+                { translateX: -14, translateY: 4, rotate: -2.8 },
+                { translateX: 16, translateY: -5, rotate: 3.0 },
+                { translateX: -14, translateY: 4, rotate: -2.8 },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'breeze-petals',
+        role: 'secondary',
+        anchor: 'bottom-left',
+        x: '5%',
+        y: '20%',
+        size: { widthRatio: 0.135, minWidth: 94, maxWidth: 156, aspectRatio: 170 / 130 },
+        fit: 'contain',
+        mobileVisible: false,
+        parts: [
+          {
+            id: 'petals',
+            artworkKey: 'bead:breeze-petals',
+            idle: {
+              duration: 19600,
+              keyframes: [
+                { translateX: -10, translateY: 8, opacity: 0.32 },
+                { translateX: 14, translateY: -8, opacity: 0.94 },
+                { translateX: -10, translateY: 8, opacity: 0.32 },
+              ],
+            },
+            loading: {
+              duration: 11400,
+              keyframes: [
+                { translateX: -16, translateY: 12, opacity: 0.26 },
+                { translateX: 22, translateY: -12, opacity: 1 },
+                { translateX: -16, translateY: 12, opacity: 0.26 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  },
+});
+
+const artworkUriCache = new Map<string, string>();
+
+/**
+ * Resolve responsive element width & height smoothly for any viewport size.
+ */
+export function resolveChatAmbientElementDimensions(
+  size: ChatAmbientResponsiveSize,
+  viewportWidth: number,
+  viewportHeight: number,
+  mobile: boolean,
+): Readonly<{ width: number; height: number }> {
+  const safeW = Math.max(320, viewportWidth);
+  const safeH = Math.max(360, viewportHeight);
+  const mobileScale = mobile ? 0.82 : 1;
+  const minW = Math.round(size.minWidth * mobileScale);
+  const maxW = Math.round(size.maxWidth * mobileScale);
+  let width = Math.max(minW, Math.min(maxW, Math.round(safeW * size.widthRatio)));
+  let height = Math.round(width / size.aspectRatio);
+  const maxAllowedH = Math.round(safeH * (size.maxHeightRatio ?? 0.56));
+  if (height > maxAllowedH) {
+    height = maxAllowedH;
+    width = Math.round(height * size.aspectRatio);
+  }
+  return { width, height };
+}
+
+/**
+ * Build raw SVG string for any `bead:<name>`, `light:<name>`, or `glint:<name>` key.
+ */
+export function buildChatAmbientArtworkSvg(
+  sceneId: ChatAmbientBackdropId,
+  artworkKey: string,
+  dark: boolean,
+): string {
+  const profile = CHAT_AMBIENT_BACKDROP_PROFILES[sceneId];
+  const palette = dark ? profile.palette.dark : profile.palette.light;
+
+  if (artworkKey.startsWith('light:')) {
+    return renderSoftLightSvg(artworkKey.slice('light:'.length), palette, dark);
+  }
+  if (artworkKey.startsWith('glint:')) {
+    return renderGlintSvg(artworkKey.slice('glint:'.length), palette, dark);
+  }
+  const beadName = artworkKey.startsWith('bead:') ? artworkKey.slice('bead:'.length) : artworkKey;
+  const spec = BEAD_ARTWORKS[beadName];
+  if (!spec) {
+    throw new Error(`Unknown chat ambient artwork key: ${artworkKey}`);
+  }
+  return renderPerlerBeads(spec, palette);
+}
+
+/**
+ * Build & cache data URI (`data:image/svg+xml,...`) for a scene artwork part.
+ */
+export function buildChatAmbientArtworkUri(
+  sceneId: ChatAmbientBackdropId,
+  artworkKey: string,
+  dark: boolean,
+): string {
+  const cacheKey = `${sceneId}:${artworkKey}:${dark ? 'dark' : 'light'}`;
+  const cached = artworkUriCache.get(cacheKey);
+  if (cached) return cached;
+  const uri =
+    'data:image/svg+xml,' + encodeURIComponent(buildChatAmbientArtworkSvg(sceneId, artworkKey, dark));
+  artworkUriCache.set(cacheKey, uri);
+  return uri;
+}
+
+let lastRandomBackdropIndex = -1;
+
+/**
+ * Deterministic 32-bit FNV-1a hash with finalizer avalanche so sequential
+ * session IDs distribute evenly across the 6 curated exhibition scenes.
+ */
+export function chatAmbientBackdropSeedFromKey(key: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < key.length; i += 1) {
+    hash ^= key.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b);
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35);
+  hash ^= hash >>> 16;
+  return hash >>> 0;
+}
+
+/**
+ * Pick one of the 6 curated exhibition scenes.
+ * - With a deterministic `seed` (derived from `sessionID`), always returns the same scene.
+ * - Without a `seed` (new-session draft), picks randomly without immediate repetition.
+ */
+export function pickChatAmbientBackdropId(seed?: number): ChatAmbientBackdropId {
+  const count = CHAT_AMBIENT_BACKDROP_IDS.length;
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    const normalized = ((Math.floor(seed) % count) + count) % count;
+    return CHAT_AMBIENT_BACKDROP_IDS[normalized];
+  }
+  let index = Math.floor(Math.random() * count);
+  if (count > 1 && index === lastRandomBackdropIndex) {
+    index = (index + 1 + Math.floor(Math.random() * (count - 1))) % count;
+  }
+  lastRandomBackdropIndex = index;
+  return CHAT_AMBIENT_BACKDROP_IDS[index];
+}
+
+export type ChatAmbientBackdropPresentationInput = Readonly<{
+  dark: boolean;
+  loading: boolean;
+  mobile: boolean;
+  variant: 'chat' | 'welcome';
+  reducedMotion: boolean;
+}>;
+
+export type ChatAmbientBackdropPresentation = Readonly<{
+  /** Soft feathered underwater light opacity multiplier (gradient stops peak around ~0.085). */
+  lightOpacity: number;
+  /** Delicate pinpoint shining caustic / starlight glint opacity. */
+  glintOpacity: number;
+  /** Understated opacity for the primary Perler-bead sculpture. */
+  heroOpacity: number;
+  /** Understated opacity for secondary companions / clouds / leaves / ornaments. */
+  secondaryOpacity: number;
+  /** Smooth transition duration (ms) between idle and loading opacity. */
+  opacityTransitionMs: number;
+  /** Whether continuous GPU-composited kinetic motion should run. */
+  animate: boolean;
+}>;
+
+/**
+ * Calibrated ultra-refined opacities across dark/light, idle/loading, desktop/mobile,
+ * and chat/welcome surfaces. Keeps default idle state whisper-quiet and gently lifts
+ * presence during active loading without ever competing with conversation copy.
+ */
+export function resolveChatAmbientBackdropPresentation(
+  input: ChatAmbientBackdropPresentationInput,
+): ChatAmbientBackdropPresentation {
+  const platformScale = input.mobile ? 0.84 : 1;
+  const variantScale = input.variant === 'welcome' ? 0.88 : 1;
+  const scale = platformScale * variantScale;
+
+  const baseLight = input.loading ? 0.88 : 0.44;
+  const baseGlint = input.loading ? 0.5 : 0.22;
+
+  const baseHero = input.dark
+    ? input.loading
+      ? 0.22
+      : 0.1
+    : input.loading
+      ? 0.24
+      : 0.115;
+
+  const baseSecondary = input.dark
+    ? input.loading
+      ? 0.17
+      : 0.078
+    : input.loading
+      ? 0.19
+      : 0.092;
+
+  return {
+    lightOpacity: Math.round(baseLight * scale * 1000) / 1000,
+    glintOpacity: Math.round(baseGlint * scale * 1000) / 1000,
+    heroOpacity: Math.round(baseHero * scale * 1000) / 1000,
+    secondaryOpacity: Math.round(baseSecondary * scale * 1000) / 1000,
+    opacityTransitionMs: input.reducedMotion ? 0 : 880,
+    animate: !input.reducedMotion,
+  };
+}

@@ -111,6 +111,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './android-composer-glass': { AndroidComposerGlass: 'AndroidComposerGlass' }, './agent-avatar': { NativeAgentAvatar: 'Avatar' }, './message-text': { nativeQuoteBorderColor: () => 'border' }, './composer-inline-chips': await import('./composer-inline-chips'), './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './desktop-theme': { desktopPalette: () => ({ dark: false }), mobileComposerFrostBorderStyle: () => ({}) },
     './desktop-chrome-slot': { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false },
+    './chat-ambient-backdrop': { ChatAmbientBackdrop: 'ChatAmbientBackdrop' },
     './welcome-hero-artwork': { WelcomeHeroArtwork: 'WelcomeHeroArtwork' },
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),
@@ -1118,9 +1119,9 @@ describe('iPad wide-pane welcome & PC-aligned first-send transition', () => {
       page.runEffects();
       expect(page.keyboard.focus).not.toHaveBeenCalled();
 
-      // Send button retains dictation and enables side-by-side dictation in wide mode.
+      // Send button omits dictation in wide mode so only the single left toolbar mic renders.
       const sendButton = page.find('send');
-      expect(sendButton.props.sideBySideDictation).toBe(true);
+      expect(sendButton.props.dictation).toBeUndefined();
       expect(sendButton.props.dictationID).toBe('send-dictation');
 
       // Soft-keyboard first send in wide mode does not request keyboard handoff or autofocus Chat.

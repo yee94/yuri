@@ -40,8 +40,7 @@ public final class AndroidGlass implements View.OnLayoutChangeListener, View.OnA
     }
 
     public static Provider provider(View view) {
-        int width = view.getResources().getConfiguration().smallestScreenWidthDp;
-        if (width <= 0 || width >= 600) return null;
+        if (view == null) return null;
         if (VivoMaterial.supported()) return Provider.ORIGIN_OS;
         if (XiaomiMaterial.supported(view)) return Provider.HYPER_OS;
         return null;

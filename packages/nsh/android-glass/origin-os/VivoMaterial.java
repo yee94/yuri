@@ -1,7 +1,5 @@
 package com.longbridge.nsh;
 
-import android.content.res.Configuration;
-import android.content.res.Resources;
 import android.graphics.RectF;
 import android.os.Build;
 import android.view.View;
@@ -15,7 +13,6 @@ final class VivoMaterial {
     // IVivoBlurRender.MATERIAL_TYPE_CONTENT. WINDOW_OR_CONTENT can sample the launcher.
     private static final int CONTENT_TYPE = 1;
     private static final int MIN_SDK = 36;
-    private static final int TABLET_SMALLEST_WIDTH_DP = 600;
 
     private static final Object LOCK = new Object();
     private static boolean resolved;
@@ -33,7 +30,7 @@ final class VivoMaterial {
     }
 
     static boolean apply(View v, boolean dark, float radiusPx) {
-        if (v == null || !resolve() || isTablet(v)) return false;
+        if (v == null || !resolve()) return false;
         int width = v.getWidth();
         int height = v.getHeight();
         if (width <= 0 || height <= 0) return false;
@@ -64,12 +61,12 @@ final class VivoMaterial {
     }
 
     static boolean applyHeader(View view) {
-        return resolve() && !isTablet(view) && OriginHeader.apply(view, setMaterial, setMaterialRegion);
+        return view != null && resolve() && OriginHeader.apply(view, setMaterial, setMaterialRegion);
     }
 
     /** OriginOS popup menu glass: uses verified 409/411 translucent glass with richer blur, deeper edge refraction and crisp rim. */
     static boolean applyMenu(View v, boolean dark, float radiusPx) {
-        if (v == null || !resolve() || isTablet(v)) return false;
+        if (v == null || !resolve()) return false;
         int width = v.getWidth();
         int height = v.getHeight();
         if (width <= 0 || height <= 0) return false;
@@ -170,17 +167,6 @@ final class VivoMaterial {
     private static float clampRadius(float radiusPx, int width, int height) {
         if (Float.isNaN(radiusPx) || radiusPx <= 0f) return 0f;
         return Math.min(radiusPx, Math.min(width, height) / 2f);
-    }
-
-    private static boolean isTablet(View v) {
-        try {
-            Resources resources = v.getResources();
-            Configuration configuration = resources == null ? null : resources.getConfiguration();
-            if (configuration == null) return true;
-            return configuration.smallestScreenWidthDp >= TABLET_SMALLEST_WIDTH_DP;
-        } catch (RuntimeException e) {
-            return true;
-        }
     }
 
     private static boolean resolve() {

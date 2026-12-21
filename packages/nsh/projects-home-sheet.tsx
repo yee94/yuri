@@ -27,14 +27,14 @@ export function ProjectsHomeSheet(props: {
   const close = (next?: () => void) => { if (open()) { afterClose = current() ? next : undefined; open.set(false); } };
   const requestClose = () => guard().blocked ? guard().back() : close();
   const replace = (intent: ProjectHomeSheetIntent) => { if (current() && open() && !guard().blocked) { guard.set({ blocked: false, back: () => {} }); props.onReplace(intent); } };
-  const isNew = () => props.intent.kind === 'new-worktree', title = () => t(titleKeys[props.intent.kind]), s = () => nativeDensity().scale;
-  return <NativeSheet testID="projects-home-options-sheet" open={open()} detents={isNew() ? [.72, .98] : [.98]} viewportDetents={isNew()} popupStyle={isNew() ? { paddingTop: 32 * s() } : undefined}
+  const isNew = () => props.intent.kind === 'new-worktree', isDirectory = () => props.intent.kind === 'directory', title = () => t(titleKeys[props.intent.kind]), s = () => nativeDensity().scale;
+  return <NativeSheet testID="projects-home-options-sheet" open={open()} detents={isNew() ? [.72, .98] : isDirectory() ? [.92] : [.98]} viewportDetents={isNew() || isDirectory()} popupStyle={isNew() ? { paddingTop: 32 * s() } : undefined}
     closeOnSwipe={!guard().blocked} closeOnBackdropPress={!guard().blocked} closeOnEscape={!guard().blocked}
     onOpenChange={e => { if (!e.open && !guard().blocked) close(); }} onClose={() => { const next = afterClose; afterClose = undefined; props.onClosed(); if (current()) next?.(); }} popupClass="bg-background">
-    <If when={props.intent.kind === 'edit'} else={() => <View class="flex-row items-center" style={isNew() ? { paddingHorizontal: 16 * s(), paddingBottom: 8 * s(), minHeight: 40, gap: 8 * s() } : { paddingHorizontal: 20 * s(), paddingBottom: 12 * s(), gap: 12 * s() }}>
+    <If when={props.intent.kind === 'edit' || props.intent.kind === 'directory'} else={() => <View class="flex-row items-center" style={isNew() ? { paddingHorizontal: 16 * s(), paddingBottom: 8 * s(), minHeight: 40, gap: 8 * s() } : { paddingHorizontal: 20 * s(), paddingBottom: 12 * s(), gap: 12 * s() }}>
       <Text class={`flex-1 font-semibold text-foreground ${isNew() ? '' : 'text-lg'}`} style={isNew() ? { ...nativeChatTextStyle('uiLabel'), lineHeight: (nativeChatTextStyle('uiLabel').fontSize ?? 13) * 1.5 } : undefined}>{title()}</Text>
       <Button testID="projects-home-options-close" class="items-center justify-center" style={{ minHeight: isNew() ? 36 : 44, minWidth: isNew() ? 36 : 44 }} accessibilityLabel={t('mobile.surface.closeAria')} onPress={requestClose}><Icon name="close" size={20} /></Button>
-    </View>}><SettingsEditorSheetHeader title={title()} closeTestID="projects-home-options-close" onClose={requestClose} actions={header.render()} /></If>
+    </View>}><SettingsEditorSheetHeader title={title()} closeTestID="projects-home-options-close" closeDisabled={guard().blocked} onClose={requestClose} actions={props.intent.kind === 'edit' ? header.render() : undefined} /></If>
     <Each of={[props.intent]}>{intent => {
       const target = intent(), nav = createNavStack([target]), onNav = (v: ProjectSettingsNavigation) => { if (props.intent === target && current()) guard.set(v); };
       if (target.kind === 'edit') return <SettingsProjects page="projects" entity={target.project.id} directory={target.project.path} registerHeader={header.register} onNavigation={onNav} onBack={() => close()} onOpen={() => {}} onConnect={() => {}} />;

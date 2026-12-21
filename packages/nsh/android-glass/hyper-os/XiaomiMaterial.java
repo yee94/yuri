@@ -149,9 +149,7 @@ public final class XiaomiMaterial {
     }
 
     public static boolean supported(View view) {
-        if (API == null) return false;
-        int width = view.getResources().getConfiguration().smallestScreenWidthDp;
-        return width > 0 && width < 600 && systemEnabled(view);
+        return API != null && view != null && systemEnabled(view);
     }
 
     static boolean supportsGlass(View view) {

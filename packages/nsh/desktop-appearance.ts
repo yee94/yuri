@@ -8,7 +8,7 @@ import { app, epoch, captureHostRequest, resolveActiveHostRuntime } from './stat
 
 const visual = new Set(['themeId', 'themeVariant', 'useSystemTheme', 'lightThemeId', 'darkThemeId',
   'uiFont', 'monoFont', 'fontSize', 'padding', 'terminalFontSize', 'codeFontSize', 'editorFontSize',
-  'timeFormatPreference', 'weekStartPreference', 'inputBarOffset', 'language']);
+  'timeFormatPreference', 'weekStartPreference', 'inputBarOffset', 'language', 'chatAmbientBackdropEnabled']);
 
 // Keep only the behavior fields consumed by appearanceFromSettings between refreshes.
 const behavior = ['followUpBehavior', 'queueModeEnabled', 'collapsibleUserMessages', 'chatRenderMode',
@@ -18,6 +18,9 @@ const behavior = ['followUpBehavior', 'queueModeEnabled', 'collapsibleUserMessag
 function validateLocal(row: Row) {
   if (Object.keys(row).some(key => !visual.has(key))) throw new Error('Invalid desktop appearance');
   if (row.language !== undefined && typeof row.language !== 'string') throw new Error('Invalid language');
+  if (row.chatAmbientBackdropEnabled !== undefined && typeof row.chatAmbientBackdropEnabled !== 'boolean') {
+    throw new Error('Invalid chatAmbientBackdropEnabled');
+  }
   for (const [key, min, max] of [['codeFontSize', 50, 200], ['editorFontSize', 9, 32]] as const) {
     const n = row[key];
     if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n < min || n > max)) throw new Error(key);

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, test, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
@@ -81,5 +84,20 @@ describe('Android native menu glass & liquid morph surface contract', () => {
     expect(style.glassEffect).toBe('none');
     expect(style.glassTintColor).toBeUndefined();
     expect(style.backgroundColor).toContain('card');
+  });
+
+  test('wide/pad layout shares Android edge-to-edge detail headers and anchored sidebar glass menus', () => {
+    const dir = path.dirname(fileURLToPath(import.meta.url));
+    const appSource = readFileSync(path.join(dir, 'application.tsx'), 'utf8');
+    const sidebarSource = readFileSync(path.join(dir, 'wide-sidebar.tsx'), 'utf8');
+
+    expect(appSource).toContain("const detailEdgeToEdge = () => platform.os === 'ios' || androidGlass();");
+    expect(appSource).toContain('paddingTop: detailEdgeToEdge() ? 0 : safeArea().top');
+    expect(appSource).toContain('topInset={detailEdgeToEdge() ? safeArea().top : 0}');
+
+    expect(sidebarSource).toContain('<NativeActionMenuButton');
+    expect(sidebarSource).toContain('testID="wide-sidebar-display-menu"');
+    expect(sidebarSource).toContain('testID="wide-sidebar-instances"');
+    expect(sidebarSource).not.toContain('showNativeActionSheet');
   });
 });

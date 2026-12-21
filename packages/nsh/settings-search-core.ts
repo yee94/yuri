@@ -64,6 +64,7 @@ export const settingsSearchItems: readonly SettingsSearchItem[] = [
     ['general', 'appearance.theme-mode', 'settings.yuri.visual.section.colorMode', 'theme dark light system 主题 深色 浅色 外观'],
     ['general', 'appearance.light-theme', 'settings.yuri.visual.field.lightTheme', 'light theme color palette 浅色 主题 配色'],
     ['general', 'appearance.dark-theme', 'settings.yuri.visual.field.darkTheme', 'dark theme color palette 深色 主题 配色'],
+    ['general', 'appearance.chat-ambient-backdrop', 'settings.yuri.visual.field.chatAmbientBackdrop', 'ambient backdrop background animation perler bead 动态 背景 拼豆 动画 装饰'],
     ['general', 'appearance.language', 'settings.appearance.language.label', 'locale language 语言 語言', 'settings.appearance.language.description'],
     ['general', 'appearance.sidebar-brand', 'settings.yuri.visual.field.sidebarBrand', 'sidebar brand logo name title wordmark 侧边栏 品牌 标志 名称 标题', 'settings.yuri.visual.field.sidebarBrandHint', { desktopOnly: true }],
     ['general', 'appearance.code-font', 'settings.yuri.visual.field.codeFont', 'mono code font family 代码 字体'],

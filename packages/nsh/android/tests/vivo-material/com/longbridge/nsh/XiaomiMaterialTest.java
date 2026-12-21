@@ -210,7 +210,16 @@ public final class XiaomiMaterialTest {
         check(od.androidGlass == null && o.layout == null && o.attach == null, "recycle drops observers");
         o.resources.configuration.smallestScreenWidthDp = 600;
         AndroidGlass.update(o, od, true, -1, 2);
-        check(od.androidGlass == null, "tablet excluded");
+        check(od.androidGlass != null && od.androidGlass.active && AndroidGlass.provider(o) == AndroidGlass.Provider.HYPER_OS,
+                "600dp foldable/tablet selects HyperOS provider and activates glass");
+        o.resources.configuration.smallestScreenWidthDp = 840;
+        o.width = 520;
+        o.layout.onLayoutChange(o, 0, 0, 520, 40, 0, 0, 310, 40);
+        check(od.androidGlass.active && o.calls.contains("size:520.0,40.0"), "unfolding/tablet resize preserves HyperOS glass");
+        check(AndroidGlass.provider(null) == null && !XiaomiMaterial.supported(null), "null view safely rejected");
+        system(null, 0, null, null);
+        check(!XiaomiMaterial.supported(o) && AndroidGlass.provider(o) == null, "tablet still honors system blur off switch");
+        system(null, null, null, null);
 
         View probe = view(200, 40);
         check("unsupported".equals(XiaomiMaterial.configure(new View(), false, 20f, false)) && probe.calls.isEmpty(), "unattached probe");

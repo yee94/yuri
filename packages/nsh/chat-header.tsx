@@ -38,30 +38,37 @@ function useEdgeInsets() {
   return () => detailEdgeInsets(safeArea(), embedded, paneNeighbors());
 }
 
+function isIosGlass() {
+  return platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
+}
+
+function headerCircleClass(android: boolean) {
+  return android || isIosGlass() ? `rounded-full items-center justify-center ${mobilePressClass('icon')}` : circle;
+}
+
 function headerCircleStyle(android: boolean, fusionFill?: ViewStyle) {
-  const iosGlass = platform.os === 'ios' && Number.parseInt(platform.version, 10) >= 26;
   return android
     ? { width: androidChatHeaderLayout.button, height: androidChatHeaderLayout.button, borderRadius: 999, ...(fusionFill ?? androidFloatingSurface()) }
-    : iosGlass
+    : isIosGlass()
       ? { ...circleSize, borderRadius: 999, glassEffect: 'regular' as const, backdropFilter: 'blur(20px)' }
       : { ...circleSize, backdropFilter: 'blur(20px)' };
 }
 
 export function ChatHeaderBack(props: { fusionFill?: ViewStyle; onPress: () => void }) {
   const android = platform.os === 'android';
-  return <Button testID="chat-header-back" class={android ? `rounded-full items-center justify-center ${mobilePressClass('icon')}` : circle} style={headerCircleStyle(android, props.fusionFill)} accessibilityLabel={t('header.actions.backAria')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="arrow-left-s" size={20} /></Button>;
+  return <Button testID="chat-header-back" class={headerCircleClass(android)} style={headerCircleStyle(android, props.fusionFill)} accessibilityLabel={t('header.actions.backAria')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="arrow-left-s" size={20} /></Button>;
 }
 
 /** Toggles the wide left session list (or closes the right side pane to reveal it). */
 export function ChatHeaderSidebarToggle(props: { open: boolean; fusionFill?: ViewStyle; disabled?: boolean; onPress: () => void }) {
   const android = platform.os === 'android';
-  return <Button testID="chat-header-sidebar-toggle" class={android ? `rounded-full items-center justify-center ${mobilePressClass('icon')}` : circle} style={headerCircleStyle(android, props.fusionFill)} disabled={props.disabled} accessibilityLabel={t(props.open ? 'header.actions.closeSessionsAria' : 'header.actions.openSessionsAria')} accessibilityState={{ expanded: props.open }} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="layout-left" size={18} /></Button>;
+  return <Button testID="chat-header-sidebar-toggle" class={headerCircleClass(android)} style={headerCircleStyle(android, props.fusionFill)} disabled={props.disabled} accessibilityLabel={t(props.open ? 'header.actions.closeSessionsAria' : 'header.actions.openSessionsAria')} accessibilityState={{ expanded: props.open }} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="layout-left" size={18} /></Button>;
 }
 
 /** Closes the wide right side pane so the left session list returns. */
 export function ChatHeaderClose(props: { fusionFill?: ViewStyle; disabled?: boolean; onPress: () => void }) {
   const android = platform.os === 'android';
-  return <Button testID="chat-header-close" class={android ? `rounded-full items-center justify-center ${mobilePressClass('icon')}` : circle} style={headerCircleStyle(android, props.fusionFill)} disabled={props.disabled} accessibilityLabel={t('contextPanel.actions.closePanel')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="close" size={18} /></Button>;
+  return <Button testID="chat-header-close" class={headerCircleClass(android)} style={headerCircleStyle(android, props.fusionFill)} disabled={props.disabled} accessibilityLabel={t('contextPanel.actions.closePanel')} onPress={() => { chatPressFeedback(); props.onPress(); }}><Icon name="close" size={18} /></Button>;
 }
 
 export function ChatHeaderTitle(props: { title: string; subtitle?: string; contextRatio?: number; open: boolean; fusionFill?: ViewStyle; disabled?: boolean; fill?: boolean; onPress: () => void }) {
@@ -108,11 +115,11 @@ export function ChatHeaderActions(props: { native?: boolean; fusionFill?: ViewSt
     { id: 'remote-desktop', label: t('remoteDesktop.title'), icon: 'computer', symbol: 'desktopcomputer' },
     ...(props.autoRead ? [{ id: 'auto-read', label: t('mobile.menu.autoRead'), icon: 'volume-up', symbol: 'speaker.wave.2', checked: props.autoRead.preferred, disabled: !props.autoRead.available } as const] : []),
   ] as const).filter(i => !props.target.remote || i.id === 'refresh' || i.id === 'files' || i.id === 'changes' || (i.id === 'new-session' && !!props.target.remoteProject));
-  const buttonClass = () => props.native || android ? 'rounded-full items-center justify-center' : circle;
+  const roundGlassMenu = systemMenu && isIosGlass();
+  const buttonClass = () => props.native || android || roundGlassMenu ? 'rounded-full items-center justify-center' : circle;
   const size = () => android ? androidChatHeaderLayout.button : props.native ? 44 : chatHeaderLayout.button;
-  const roundGlassMenu = systemMenu && props.native && Number.parseInt(platform.version, 10) >= 26;
   const glassMenu = () => android && androidGlass(), nativeMorph = () => androidMenuMorph();
-  const buttonSize = () => ({ width: size(), height: size(), borderRadius: 999, ...(android ? (props.fusionFill ?? androidFloatingSurface()) : roundGlassMenu ? { glassEffect: 'regular' as const } : systemMenu && props.native ? {} : { backdropFilter: 'blur(20px)' }), ...(glassMenu() && !nativeMorph() && menu() ? { opacity: 0 } : {}), ...(android && mobilePressTransition('icon')) });
+  const buttonSize = () => ({ width: size(), height: size(), borderRadius: 999, ...(android ? (props.fusionFill ?? androidFloatingSurface()) : roundGlassMenu ? { glassEffect: 'regular' as const, backdropFilter: 'blur(20px)' } : systemMenu && props.native ? {} : { backdropFilter: 'blur(20px)' }), ...(glassMenu() && !nativeMorph() && menu() ? { opacity: 0 } : {}), ...(android && mobilePressTransition('icon')) });
   const rowStyle = () => ({ height: glassMenu() ? 48 : 46, ...(glassMenu() ? { transitionProperty: 'transform, background-color', transitionTimingFunction: 'spring(460, 26)' as const } : android && mobilePressTransition('row')) });
   const glassItemActive = () => ({ backgroundColor: `color-mix(in srgb, ${token('foreground')} 11%, transparent)`, transform: [{ scale: 0.985 }] });
   return <View class="flex-row items-center shrink-0" style={{ height: size() }}>

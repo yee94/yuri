@@ -111,10 +111,29 @@ public final class VivoMaterialTest {
 
         View tablet = view(200, 100);
         tablet.resources.configuration.smallestScreenWidthDp = 600;
-        check(!VivoMaterial.apply(tablet, false, 10f) && tablet.calls.isEmpty(), "tablet excluded");
-        View phone = view(200, 100);
-        phone.resources.configuration.smallestScreenWidthDp = 599;
-        check(VivoMaterial.apply(phone, false, 10f), "599dp still phone");
+        check(AndroidGlass.provider(tablet) == AndroidGlass.Provider.ORIGIN_OS, "600dp foldable/tablet selects OriginOS provider");
+        check(VivoMaterial.apply(tablet, false, 10f), "600dp foldable/tablet apply succeeds");
+        check(VivoMaterial.applyMenu(tablet, true, 24f), "600dp foldable/tablet menu apply succeeds");
+        View largePad = view(1200, 288);
+        largePad.resources.configuration.smallestScreenWidthDp = 840;
+        check(VivoMaterial.applyHeader(largePad), "840dp tablet header apply succeeds");
+        check(AndroidGlass.provider(null) == null && !VivoMaterial.applyHeader(null), "null view safely rejected");
+
+        // Unfolding and folding mid-session preserves active OriginOS glass without dropping the material.
+        View foldable = view(320, 48);
+        foldable.attached = true;
+        foldable.resources.configuration.smallestScreenWidthDp = 360;
+        Decor foldDecor = new Decor();
+        AndroidGlass.update(foldable, foldDecor, true, -1, 0);
+        check(foldDecor.androidGlass != null && foldDecor.androidGlass.active, "folded state activates OriginOS glass");
+        foldable.resources.configuration.smallestScreenWidthDp = 720;
+        foldable.width = 640;
+        foldable.layout.onLayoutChange(foldable, 0, 0, 640, 48, 0, 0, 320, 48);
+        check(foldDecor.androidGlass.active, "unfolding to wide mode preserves OriginOS glass");
+        foldable.resources.configuration.smallestScreenWidthDp = 360;
+        foldable.width = 320;
+        foldable.layout.onLayoutChange(foldable, 0, 0, 320, 48, 0, 0, 640, 48);
+        check(foldDecor.androidGlass.active, "refolding keeps OriginOS glass active");
 
         reset();
         Build.BRAND = "iQOO";

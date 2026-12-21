@@ -408,7 +408,7 @@ describe('iPad wide-layout composer autofocus suppression & solid bottom-left di
     expect(phoneCase.focus).toHaveBeenCalledTimes(1);
   });
 
-  it('places a solid-fill dictation button at the bottom-left before attachments on wide iPad and preserves phone trailing outline mic', () => {
+  it('places a single outline dictation button beside attachments on both wide iPad and phone and supports optional hold-to-talk touch', () => {
     const { NativeSessionComposer } = loadSessionComposer();
     const keyboard = {
       composing: () => false,
@@ -421,7 +421,7 @@ describe('iPad wide-layout composer autofocus suppression & solid bottom-left di
       onSelectionChange: () => {},
       onCompositionChange: () => {},
     };
-    const render = (wideDictation: boolean, recording = false) =>
+    const render = (recording = false, dictationTouch?: Node) =>
       NativeSessionComposer({
         inputID: 'composer',
         attachID: 'composer-attach',
@@ -440,51 +440,53 @@ describe('iPad wide-layout composer autofocus suppression & solid bottom-left di
         attachDisabled: false,
         hasContent: true,
         secondaryDictation: true,
-        wideDictation,
+        dictationTouch: dictationTouch as never,
         dictation: { enabled: () => true, recording: () => recording, onPress: () => {} },
       }) as Node;
 
-    const wideTree = render(true, false);
-    const wideActions = findNode(wideTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
-    const [leadingMicIf, attachNode, , , trailingMicIf] = wideActions.children as [Node, Node, Node, Node, Node];
-    expect(leadingMicIf.props.when).toBe(true);
+    const idleTree = render(false);
+    const actions = findNode(idleTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const [attachNode, , , micIf] = actions.children as [Node, Node, Node, Node];
     expect(attachNode.type).toBe('NativeComposerAttachmentMenu');
-    expect(trailingMicIf.props.when).toBe(false);
-    const wideMicButton = leadingMicIf.children[0] as Node;
-    expect(wideMicButton.props.testID).toBe('composer-dictation');
-    const solidBranch = wideMicButton.children[0] as Node;
-    expect(solidBranch.props.when).toBe(true);
-    const solidDisc = solidBranch.children[0] as Node;
-    expect(solidDisc.props.testID).toBe('composer-dictation-disc');
-    expect(String(solidDisc.props.class)).toContain('bg-foreground');
-    expect((solidDisc.children[0] as Node).props).toMatchObject({ name: 'mic', tone: 'background' });
+    expect(micIf.props.when).toBe(true);
+    const micButton = micIf.children[0] as Node;
+    expect(micButton.props.testID).toBe('composer-dictation');
+    const idleIcon = micButton.children[0] as Node;
+    expect(idleIcon.type).toBe('NativeVoiceActivityIcon');
+    expect(idleIcon.props.active).toBe(false);
 
-    // Recording swaps to active NativeVoiceActivityIcon.
-    const wideRecordingTree = render(true, true);
-    const wideRecActions = findNode(wideRecordingTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
-    const recMicBranch = ((wideRecActions.children[0] as Node).children[0] as Node).children[0] as Node;
-    expect(recMicBranch.props.when).toBe(false);
-    expect((recMicBranch.props.else as Node).type).toBe('NativeVoiceActivityIcon');
-    expect((recMicBranch.props.else as Node).props.active).toBe(true);
+    // Recording swaps the same single icon to active state.
+    const recordingTree = render(true);
+    const recActions = findNode(recordingTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const recIcon = ((recActions.children[3] as Node).children[0] as Node).children[0] as Node;
+    expect(recIcon.type).toBe('NativeVoiceActivityIcon');
+    expect(recIcon.props.active).toBe(true);
 
-    // Phone keeps mic after attachments without a solid disc.
-    const phoneTree = render(false, false);
-    const phoneActions = findNode(phoneTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
-    const [phoneLeadingIf, , , , phoneTrailingIf] = phoneActions.children as [Node, Node, Node, Node, Node];
-    expect(phoneLeadingIf.props.when).toBe(false);
-    expect(phoneTrailingIf.props.when).toBe(true);
-    const phoneMicBranch = (phoneTrailingIf.children[0] as Node).children[0] as Node;
-    expect(phoneMicBranch.props.when).toBe(false);
-    expect((phoneMicBranch.props.else as Node).type).toBe('NativeVoiceActivityIcon');
+    // Optional dictationTouch wraps the single mic button for hold-to-talk without adding a second mic.
+    const touchNode: Node = { type: 'NativeHoldToTalkTouch', props: { testID: 'composer-voice-hold-mic' }, children: [] };
+    const touchTree = render(false, touchNode);
+    const touchActions = findNode(touchTree, n => n.type === 'View' && String(n.props.class ?? '').includes('min-h-10 flex-row'))!;
+    const wrapper = (touchActions.children[3] as Node).children[0] as Node;
+    expect(wrapper.type).toBe('View');
+    expect((wrapper.children[0] as Node).props.testID).toBe('composer-dictation');
+    expect(wrapper.children[1]).toBe(touchNode);
   });
 
-  it('wires wide iPad no-autofocus, bottom-left solid dictation, side-by-side send, and shared liveDictating in chat-page.tsx', () => {
-    const source = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
-    expect(source).toContain('modelKeyboardOperation = !wideLayout() && value === \'model\'');
-    expect(source).toContain('if (!wideLayout() && op?.current()');
-    expect(source).toContain('wideDictation={wideLayout()}');
-    expect(source).toContain('dictation={expandedComposerDictation} sideBySideDictation={wideLayout()}');
-    expect(source).toContain('liveDictating: overlays.liveDictating');
+  it('wires wide iPad no-autofocus, single left dictation, non-duplicated send, and shared liveDictating in chat-page.tsx and new-session-page.tsx', () => {
+    const chatSource = readFileSync(path.join(root, 'chat-page.tsx'), 'utf8');
+    expect(chatSource).toContain('modelKeyboardOperation = !wideLayout() && value === \'model\'');
+    expect(chatSource).toContain('if (!wideLayout() && op?.current()');
+    expect(chatSource).toContain('secondaryDictation={wideLayout() || hasComposerContent() || chat.busy()}');
+    expect(chatSource).toContain('dictation={wideLayout() ? undefined : expandedComposerDictation}');
+    expect(chatSource).not.toContain('sideBySideDictation');
+    expect(chatSource).not.toContain('wideDictation');
+    expect(chatSource).toContain('liveDictating: overlays.liveDictating');
+
+    const newSessionSource = readFileSync(path.join(root, 'new-session-page.tsx'), 'utf8');
+    expect(newSessionSource).toContain('secondaryDictation={wideLayout() || hasContent()}');
+    expect(newSessionSource).toContain('dictation={wideLayout() ? undefined : voice.dictation}');
+    expect(newSessionSource).not.toContain('sideBySideDictation');
+    expect(newSessionSource).not.toContain('wideDictation');
   });
 
   it('keeps hold-to-talk touch, overlay, and placeholder active on wide iPad while live tap dictation suppresses the hold overlay', () => {

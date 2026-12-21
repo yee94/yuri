@@ -90,7 +90,7 @@ export async function stageNativeApplication({ root, workspaceRoot = repository,
   try {
     await mkdir(graphRoot); await mkdir(project);
     const metafile = path.join(graphRoot, 'inputs.json');
-    const result = spawnSync(bun, ['build', entry, '--target=browser', '--external=nsh', '--external=nsh/*', '--loader', '.svg:file', '--loader', '.png:file', '--outdir', graphRoot, `--metafile=${metafile}`], { cwd: workspaceRoot, encoding: 'utf8', timeout: 240_000 });
+    const result = spawnSync(bun, ['build', entry, '--target=browser', '--external=nsh', '--external=nsh/*', '--loader', '.svg:file', '--loader', '.png:file', '--loader', '.jpg:file', '--loader', '.jpeg:file', '--loader', '.webp:file', '--outdir', graphRoot, `--metafile=${metafile}`], { cwd: workspaceRoot, encoding: 'utf8', timeout: 240_000 });
     if (result.error || result.status !== 0) {
       const diagnostic = (result.stderr || result.error?.message || '').replaceAll(workspaceRoot, '<workspace>').replaceAll(root, '<stage>');
       throw new Error(`Native application Bun input graph failed: ${diagnostic}`);

@@ -33,6 +33,7 @@ export type NativeAppearance = {
   sessionGoalEnabled: boolean | null; showAssistantTps: boolean | null; showTurnChangedFiles: boolean | null;
   collapsibleThinkingBlocks: boolean | null; followUpBehavior: FollowUpBehavior | null;
   wideChatLayoutEnabled?: boolean;
+  chatAmbientBackdropEnabled?: boolean;
   diffLayoutPreference: NativeDiffLayoutPreference | null; messageStreamTransport: NativeMessageStreamTransport | null; weekStartPreference: EditorWeekPreference;
   /** Read-only Web projection from this same canonical snapshot. Never sent in
    * appearance.apply; UIKit's semantic palette is not a complete Web theme. */
@@ -287,6 +288,7 @@ export async function appearanceFromSettings(value: unknown, loadCustom: () => P
     sessionGoalEnabled: enabledPreference(s.sessionGoalEnabled), showAssistantTps: enabledPreference(s.showAssistantTps),
     showTurnChangedFiles: enabledPreference(s.showTurnChangedFiles), collapsibleThinkingBlocks: enabledPreference(s.collapsibleThinkingBlocks), followUpBehavior,
     ...(typeof s.wideChatLayoutEnabled === 'boolean' ? { wideChatLayoutEnabled: s.wideChatLayoutEnabled } : {}),
+    ...(typeof s.chatAmbientBackdropEnabled === 'boolean' ? { chatAmbientBackdropEnabled: s.chatAmbientBackdropEnabled } : {}),
     diffLayoutPreference: s.diffLayoutPreference === undefined ? 'inline' : nativeDiffLayoutPreference(s.diffLayoutPreference),
     messageStreamTransport: s.messageStreamTransport === undefined ? 'auto' : s.messageStreamTransport === 'auto' || s.messageStreamTransport === 'ws' || s.messageStreamTransport === 'sse' ? s.messageStreamTransport : null,
     weekStartPreference: editorWeekPreference(s),

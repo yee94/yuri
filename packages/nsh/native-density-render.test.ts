@@ -28,6 +28,10 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
     if (id === './appearance-core') return { nativeWebThemeForVariant: () => ({ colors: { primary: { base: 'theme-primary' } } }) };
     if (id === './native-density') return { androidFloatingTabBar, nativeControlScale };
     if (id === './mobile-press-motion') return pressMotion;
+    if (id === './wide-shell') return {
+      tabBarFrame: (width?: number) => width === undefined ? { position: 'absolute', left: 0, right: 0, bottom: 0 } : { position: 'absolute', left: 0, bottom: 0, width },
+      usesSystemTabBar: (targetOs: string, width?: number) => targetOs === 'ios' && width === undefined,
+    };
     if (id === './desktop-theme') return { mobileComposerFrostBorderStyle: () => ({}) };
     if (id === './desktop-chrome-slot') return { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false };
     if (id === './glass-surface') return { androidGlass: () => false, androidGlassMotion: () => false, androidFloatingSurface: () => ({ backgroundColor: '#1a1a1a', borderWidth: 0.5 }) };
@@ -273,68 +277,41 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
   expect(iosOrbButton.props.style).toMatchObject({ width: 62, height: 62, borderRadius: 31 });
 });
 
-it('keeps send as default dictation on empty wide iPad drafts and renders side-by-side dictation + send/stop once content or abort is active', () => {
+it('renders only send/stop without a second dictation button when dictation is omitted in wide iPad mode', () => {
   const controls = load('composer-send.tsx', 100, 'ios') as unknown as typeof import('./composer-send');
-  const onSend = vi.fn(), onStop = vi.fn(), onDictate = vi.fn();
-  const dictation = (recording = false) => ({ enabled: () => true, recording: () => recording, onPress: onDictate });
+  const onSend = vi.fn(), onStop = vi.fn();
 
-  // Empty & idle: single solid foreground dictation button in the send slot.
+  // Empty & idle: disabled filled send button (no duplicate mic).
   const emptyTree = controls.NativeComposerSend({
     filledWhenDisabled: true, disabled: true, inFlight: false, hasContent: false, onPress: onSend,
-    dictation: dictation(false), dictationID: 'send-dictation', sideBySideDictation: true,
+    dictation: undefined, dictationID: 'send-dictation',
   }) as Node;
-  expect(emptyTree.props.when).toBe(false);
-  const singleBranch = emptyTree.props.else as Node;
-  expect(singleBranch.props.when).toBe(true);
-  const idleMicButton = singleBranch.children[0] as Node;
-  expect(idleMicButton.props.testID).toBe('send-dictation');
-  const idleDisc = (idleMicButton.children[0] as Node).props.else as Node;
-  expect(String(idleDisc.props.class)).toContain('bg-foreground');
-  expect((idleDisc.children[0] as Node).props).toMatchObject({ name: 'mic', tone: 'background' });
+  const emptyState = emptyTree.children[0] as Node;
+  expect(Boolean(emptyState.props.when)).toBe(false);
+  const disabledSend = emptyState.props.else as Node;
+  expect(disabledSend.props.testID).toBe('send');
+  expect(disabledSend.props.disabled).toBe(true);
 
-  // With content: side-by-side dictation button + send button.
+  // With content: enabled send button.
   const contentTree = controls.NativeComposerSend({
     filledWhenDisabled: true, disabled: false, inFlight: false, hasContent: true, onPress: onSend,
-    dictation: dictation(false), dictationID: 'send-dictation', sideBySideDictation: true,
+    dictation: undefined, dictationID: 'send-dictation',
   }) as Node;
-  expect(contentTree.props.when).toBe(true);
-  const group = contentTree.children[0] as Node;
-  expect(group.props.testID).toBe('send-dictation-group');
-  expect(String(group.props.class)).toContain('flex-row');
-  const [sideMicButton, buttonsBranch] = group.children as [Node, Node];
-  expect(sideMicButton.props.testID).toBe('send-dictation');
-  const sideMicDisc = (sideMicButton.children[0] as Node).props.else as Node;
-  expect(String(sideMicDisc.props.class)).toContain('bg-secondary');
-  expect((sideMicDisc.children[0] as Node).props).toMatchObject({ name: 'mic', tone: 'foreground' });
-  const sendButton = (buttonsBranch.children[0] as Node).props.else as Node;
+  const sendButton = (contentTree.children[0] as Node).props.else as Node;
   expect(sendButton.props.testID).toBe('send');
-  (sideMicButton.props.onPress as () => void)();
+  expect(sendButton.props.disabled).toBe(false);
   (sendButton.props.onPress as () => void)();
-  expect(onDictate).toHaveBeenCalledTimes(1);
   expect(onSend).toHaveBeenCalledTimes(1);
 
-  // Busy without content: side-by-side dictation button + stop button.
+  // Busy without content: stop button.
   const busyTree = controls.NativeComposerSend({
     filledWhenDisabled: true, disabled: true, inFlight: false, canAbort: true, hasContent: false, onPress: onSend, onStop,
-    dictation: dictation(false), dictationID: 'send-dictation', sideBySideDictation: true,
+    dictation: undefined, dictationID: 'send-dictation',
   }) as Node;
-  expect(busyTree.props.when).toBe(true);
-  const busyGroup = busyTree.children[0] as Node;
-  const [, busyButtonsBranch] = busyGroup.children as [Node, Node];
-  const stopBranch = busyButtonsBranch.children[0] as Node;
+  const stopBranch = busyTree.children[0] as Node;
   expect(stopBranch.props.when).toBe(true);
   const stopButton = stopBranch.children[0] as Node;
   expect(stopButton.props.testID).toBe('stop');
   (stopButton.props.onPress as () => void)();
   expect(onStop).toHaveBeenCalledTimes(1);
-
-  // Active recording with streamed content keeps both controls visible side-by-side.
-  const recordingTree = controls.NativeComposerSend({
-    filledWhenDisabled: true, disabled: true, inFlight: false, hasContent: true, onPress: onSend,
-    dictation: dictation(true), dictationID: 'send-dictation', sideBySideDictation: true,
-  }) as Node;
-  expect(recordingTree.props.when).toBe(true);
-  const recMicButton = (recordingTree.children[0] as Node).children[0] as Node;
-  expect((recMicButton.children[0] as Node).props.when).toBe(true);
-  expect(((recMicButton.children[0] as Node).children[0] as Node).type).toBe('NativeVoiceActivityIcon');
 });

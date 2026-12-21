@@ -39,6 +39,7 @@ import { magicCommand } from './composer';
 import { localSessionReferenceCandidates } from './composer-references';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { ChatAmbientBackdrop } from './chat-ambient-backdrop';
 import { WelcomeHeroArtwork } from './welcome-hero-artwork';
 import {
   DesktopComposerPopups,
@@ -3550,6 +3551,12 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         backgroundColor: 'transparent',
       }}
     >
+      <ChatAmbientBackdrop
+        variant="welcome"
+        active={isDraftActive}
+        rotateActive={isDraftActive}
+        loading={launchTransitionActive}
+      />
       <If when={!miniChat}>
         <DesktopChromeSlot
           slot="workspace.backdrop"

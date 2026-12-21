@@ -25,11 +25,11 @@ beforeEach(() => {
   request = vi.fn(async (...args: [string, string?, unknown?]) => handle(...args));
   remoteRequest = vi.fn(async (_host: string, ...args: [string, string?, unknown?]) => handle(...args));
   const exports = {}, storeExports = {};
-  const nsh = { signal, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: () => {} };
+  const nsh = { signal, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work, cleanup: () => {}, effect: () => {}, keyboardFrame: () => ({ height: 0, duration: 0 }), lifecycle: () => 'active', reduceMotion: () => false, safeArea: () => ({ top: 0, bottom: 0, left: 0, right: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View' };
   const storeSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'kit/store.ts'), 'utf8');
   vm.runInNewContext(ts.transpileModule(storeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: storeExports, require: (id: string) => id === 'nsh' ? nsh : undefined });
   const imports: Record<string, unknown> = {
-    nsh, 'nsh/base': {}, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
+    nsh, 'nsh/base': {}, './appearance-colors': { colorScheme: () => 'dark', token: (k: string) => `token(${k})` }, './wide-layout': { paneSize: () => ({ width: 390, height: 844 }), wideLayout: () => false }, './native-select': {}, './Icon': {}, './i18n': { t: (key: string) => key }, './model': model,
     '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath }, './runtime': { request, bindRemoteRequest: (_scope: unknown, target: { hostId: string }) => (...args: [string, string?, unknown?]) => remoteRequest(target.hostId, ...args) }, '../ui/src/lib/remote-projects/types': remoteProjectTypes, './state': { app, epoch: () => generation, captureHostRequest: () => request },
     '../ui/src/lib/workspacePaths': workspacePaths,
     './projects-remote-catalog': {}, './kit/store': storeExports,
@@ -252,5 +252,100 @@ describe('native project directory acquisition (no NSH engine)', () => {
     late.resolve({ entries: [{ name: 'late', path: '/another/late', isDirectory: true }] });
     for (let index = 0; index < 5; index++) await Promise.resolve();
     expect(controller.listedPath()).toBe('/workspace'); expect(controller.entries()).toEqual([]);
+  });
+});
+
+describe('ProjectDirectoryPage iPad wide vs phone presentation', () => {
+  type VNode = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+  function mountDirectoryPage(wide: boolean) {
+    const effects: Array<() => void> = [];
+    const exports = {}, storeExports = {};
+    const jsx = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): VNode => ({ type, props: props ?? {}, children });
+    const nsh = {
+      signal, batch: (work: () => unknown) => work(), untracked: (work: () => unknown) => work(), computed: (work: () => unknown) => work,
+      cleanup: () => {}, effect: (fn: () => void) => { effects.push(fn); },
+      keyboardFrame: () => ({ height: 0, duration: 0 }), lifecycle: () => 'active', reduceMotion: () => false,
+      safeArea: () => ({ top: 0, bottom: 20, left: 0, right: 0 }), Scroll: 'Scroll', Text: 'Text', View: 'View',
+    };
+    const storeSource = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'kit/store.ts'), 'utf8');
+    vm.runInNewContext(ts.transpileModule(storeSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 } }).outputText, { exports: storeExports, require: (id: string) => id === 'nsh' ? nsh : undefined });
+    // Keep JSX getters lazy by capturing controller state through a small render wrapper.
+    const pageCompiled = ts.transpileModule(
+      source.replace(
+        'return <NavPage',
+        'return () => <NavPage',
+      ),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, jsxFactory: 'jsx', jsxFragmentFactory: 'Fragment', target: ts.ScriptTarget.ES2023 } },
+    ).outputText;
+    const localApp = { ...app, connection: () => ({ id: 'local', label: 'Local' }) };
+    const imports: Record<string, unknown> = {
+      nsh, 'nsh/base': { Button: 'Button', Input: 'Input' },
+      './appearance-colors': { colorScheme: () => 'dark', token: (k: string) => `token(${k})` },
+      './wide-layout': { paneSize: () => ({ width: wide ? 1024 : 390, height: 844 }), wideLayout: () => wide },
+      './native-select': { NativeSelect: 'Select' }, './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './model': model,
+      '../ui/src/lib/projectId': { createProjectIdFromPath }, '../ui/src/lib/pathNormalization': { normalizePath },
+      './runtime': { request, bindRemoteRequest: (_scope: unknown, target: { hostId: string }) => (...args: [string, string?, unknown?]) => remoteRequest(target.hostId, ...args) },
+      '../ui/src/lib/remote-projects/types': remoteProjectTypes,
+      './state': { app: localApp, epoch: () => generation, captureHostRequest: () => request },
+      '../ui/src/lib/workspacePaths': workspacePaths, './projects-remote-catalog': {}, './kit/store': storeExports,
+      './mobile-press-motion': { mobilePressClass: () => '' }, './navigation-inset': { androidNavigationHeaderTopInset: () => 0 }, './navigation-page': { NavPage: 'NavPage' },
+    };
+    vm.runInNewContext(pageCompiled, {
+      exports, jsx, Fragment: 'Fragment',
+      If: ({ when, children, else: fallback }: { when: unknown; children: unknown[]; else?: unknown }) => (when ? children : typeof fallback === 'function' ? (fallback as () => unknown)() : fallback ?? null),
+      Each: ({ of, children }: { of: unknown[]; children: unknown[] }) => {
+        const renderItem = Array.isArray(children) ? children[0] : children;
+        return Array.isArray(of) && typeof renderItem === 'function' ? of.map((v, i) => (renderItem as (item: () => unknown, index: () => number) => unknown)(() => v, () => i)) : [];
+      },
+      require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; },
+      console, crypto,
+    });
+    const mod = exports as { ProjectDirectoryPage: (p: Record<string, unknown>) => () => VNode };
+    const render = mod.ProjectDirectoryPage({ headerVisible: false, onAdded: () => {}, onRemoteAdded: () => {} });
+    return { render, flushEffects: () => { for (const fn of effects) fn(); }, flushRecentEffect: () => { effects.at(-1)?.(); } };
+  }
+  function evalTree(node: unknown): VNode[] {
+    if (!node || typeof node !== 'object') return [];
+    if (Array.isArray(node)) return node.flatMap(evalTree);
+    const v = node as VNode;
+    if (typeof v.type === 'function') return evalTree((v.type as (p: Record<string, unknown>) => unknown)({ ...v.props, children: v.children }));
+    return [v, ...v.children.flatMap(evalTree)];
+  }
+
+  it('auto-enters the local explorer with inline machine pills and recent repos on wide iPad while keeping the phone wizard untouched', async () => {
+    app.runtimeScope = () => ({ hostID: 'hub', lease: 'lease' });
+    const remote = { id: 'mc1', name: 'YYEEWANG-MC1', instanceId: 'inst-1', scopeGeneration: 'gen-1', source: 'relay', state: 'connected' };
+    handle = route => {
+      if (route === '/api/hosts') return { supported: true, hubId: 'hub', hosts: [remote], projects: [] };
+      if (route === '/api/fs/home') return { home: '/workspace' };
+      if (route.startsWith('/api/fs/list')) return { entries: [{ name: 'yuri', path: '/workspace/yuri', isDirectory: true }] };
+      if (route === '/api/fs/recent-repositories') return { repositories: [{ path: '/workspace/recent-app', branch: 'main' }] };
+      return { projects: [] };
+    };
+
+    const wide = mountDirectoryPage(true);
+    // Run initial mount effects (discoverMachines -> wide auto-enters Local -> initialize -> home/list).
+    wide.flushEffects();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
+    // Run only the recent-repositories effect (last registered effect) once home is resolved.
+    wide.flushRecentEffect();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    const wideNodes = evalTree(wide.render());
+    // Wide mode skips the blocking machine wizard and shows inline machine chips + path input + directory rows + recent repos.
+    expect(wideNodes.some(n => n.props.testID === 'projects-directory-path')).toBe(true);
+    expect(wideNodes.some(n => n.props.testID === 'projects-directory-machine-local')).toBe(true);
+    expect(wideNodes.some(n => n.props.testID === 'projects-directory-machine-mc1')).toBe(true);
+    expect(wideNodes.some(n => n.props.testID === 'projects-directory-recent:/workspace/recent-app')).toBe(true);
+    expect(wideNodes.some(n => n.props.testID === 'projects-directory-submit')).toBe(true);
+
+    // Phone mode stays on the machine wizard first and never fetches recent repositories.
+    request.mockClear();
+    const phone = mountDirectoryPage(false);
+    phone.flushEffects();
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    const phoneNodes = evalTree(phone.render());
+    expect(phoneNodes.some(n => n.props.testID === 'projects-directory-machine-mc1')).toBe(true);
+    expect(phoneNodes.some(n => n.props.testID === 'projects-directory-path')).toBe(false);
+    expect(request.mock.calls.some(([p]) => p === '/api/fs/recent-repositories')).toBe(false);
   });
 });

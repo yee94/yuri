@@ -1,0 +1,557 @@
+import {
+  cleanup,
+  computed,
+  createMotion,
+  effect,
+  Image,
+  lifecycle,
+  platform,
+  reduceMotion,
+  safeArea,
+  signal,
+  untracked,
+  View,
+  windowSize,
+  type ViewStyle,
+} from 'nsh';
+import {
+  buildChatAmbientArtworkUri,
+  CHAT_AMBIENT_BACKDROP_PROFILES,
+  chatAmbientBackdropSeedFromKey,
+  pickChatAmbientBackdropId,
+  resolveChatAmbientBackdropPresentation,
+  resolveChatAmbientElementDimensions,
+  type ChatAmbientAnchor,
+  type ChatAmbientBackdropId,
+  type ChatAmbientElementRole,
+  type ChatAmbientMotionTrack,
+  type ChatAmbientSceneElement,
+  type ChatAmbientScenePart,
+} from '../ui/src/lib/chatAmbientBackdrop';
+import { nativeAppearance } from './appearance';
+import { colorScheme } from './appearance-colors';
+import {
+  chatAmbientBackdropEnabled,
+  chatAmbientBackdropLoaded,
+  loadChatAmbientBackdropPreference,
+} from './chat-ambient-backdrop-preference';
+import { hasActiveChromeSlot } from './desktop-chrome-slot';
+import { desktopPalette } from './desktop-theme';
+
+const COMPACT_LAYOUT_BREAKPOINT = 600;
+
+function isTouchSurface(): boolean {
+  const os = platform?.os;
+  return os === 'ios' || os === 'android';
+}
+
+function resolveDarkScheme(): boolean {
+  if (platform?.desktop) return desktopPalette().dark;
+  return colorScheme() === 'dark';
+}
+
+function fallbackViewport(): Readonly<{ width: number; height: number }> {
+  try {
+    const size = typeof windowSize === 'function' ? windowSize() : undefined;
+    if (size && size.width > 0 && size.height > 0) return size;
+  } catch { /* Unit test stubs may omit windowSize. */ }
+  return isTouchSurface() ? { width: 390, height: 844 } : { width: 1120, height: 780 };
+}
+
+function readSafeInsets(): Readonly<{ top: number; bottom: number; left: number; right: number }> {
+  try {
+    const insets = typeof safeArea === 'function' ? safeArea() : undefined;
+    if (insets) {
+      return {
+        top: Math.max(0, insets.top || 0),
+        bottom: Math.max(0, insets.bottom || 0),
+        left: Math.max(0, insets.left || 0),
+        right: Math.max(0, insets.right || 0),
+      };
+    }
+  } catch { /* Unit test stubs may omit safeArea. */ }
+  return { top: 0, bottom: 0, left: 0, right: 0 };
+}
+
+function playTrack(motion: ReturnType<typeof createMotion>, track: ChatAmbientMotionTrack): void {
+  motion.stop();
+  void motion.play(
+    { keyframes: [...track.keyframes] },
+    {
+      duration: track.duration,
+      easing: track.easing ?? 'easeInOut',
+      iterations: 'infinite',
+      ...(track.delay !== undefined ? { delay: track.delay } : {}),
+    },
+  );
+}
+
+function buildElementPositionStyle(
+  anchor: ChatAmbientAnchor,
+  x: `${number}%`,
+  y: `${number}%`,
+  width?: number,
+  height?: number,
+): ViewStyle {
+  if (anchor === 'fill') {
+    return {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      pointerEvents: 'none',
+    };
+  }
+  if (anchor === 'top-center') {
+    return {
+      position: 'absolute',
+      top: y,
+      left: 0,
+      right: 0,
+      height,
+      alignItems: 'center',
+      pointerEvents: 'none',
+    };
+  }
+  if (anchor === 'bottom-center') {
+    return {
+      position: 'absolute',
+      bottom: y,
+      left: 0,
+      right: 0,
+      height,
+      alignItems: 'center',
+      pointerEvents: 'none',
+    };
+  }
+  if (anchor === 'top-right') {
+    return { position: 'absolute', right: x, top: y, width, height, pointerEvents: 'none' };
+  }
+  if (anchor === 'bottom-left') {
+    return { position: 'absolute', left: x, bottom: y, width, height, pointerEvents: 'none' };
+  }
+  if (anchor === 'bottom-right') {
+    return { position: 'absolute', right: x, bottom: y, width, height, pointerEvents: 'none' };
+  }
+  return { position: 'absolute', left: x, top: y, width, height, pointerEvents: 'none' };
+}
+
+function ScenePartView(props: {
+  sceneId: () => ChatAmbientBackdropId;
+  part: () => ChatAmbientScenePart;
+  fit: 'contain' | 'cover' | 'fill';
+  dark: () => boolean;
+  canAnimate: () => boolean;
+  loading: () => boolean;
+  testID?: string;
+}) {
+  const hasMotion = () => Boolean(props.part().idle && props.part().loading);
+  const motion = createMotion();
+  let runningKey = '';
+
+  effect(() => {
+    const part = props.part();
+    const track = props.loading() ? part.loading : part.idle;
+    const allowed = props.canAnimate() && Boolean(track);
+    const id = props.sceneId();
+    const nextKey = allowed ? `${id}:${part.id}:${props.loading() ? 'loading' : 'idle'}` : '';
+    if (nextKey === runningKey) return;
+    runningKey = nextKey;
+
+    if (!allowed || !track) {
+      motion.stop();
+      return;
+    }
+    playTrack(motion, track);
+  });
+
+  cleanup(() => {
+    runningKey = '';
+    motion.stop();
+  });
+
+  const src = computed(() =>
+    buildChatAmbientArtworkUri(props.sceneId(), props.part().artworkKey, props.dark()),
+  );
+
+  return (
+    <View
+      testID={props.testID}
+      accessible={false}
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        pointerEvents: 'none',
+        ...(props.part().transformOrigin ? { transformOrigin: props.part().transformOrigin } : {}),
+        ...(props.canAnimate() && hasMotion() ? motion.style : {}),
+      }}
+    >
+      <Image
+        accessible={false}
+        fadeDuration={0}
+        src={src()}
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: props.fit,
+          pointerEvents: 'none',
+        }}
+      />
+    </View>
+  );
+}
+
+function SceneElementView(props: {
+  sceneId: () => ChatAmbientBackdropId;
+  element: () => ChatAmbientSceneElement;
+  stageSize: () => Readonly<{ width: number; height: number }>;
+  compact: () => boolean;
+  dark: () => boolean;
+  canAnimate: () => boolean;
+  loading: () => boolean;
+  roleOpacity: (role: ChatAmbientElementRole) => number;
+  opacityTransition: () => ViewStyle;
+}) {
+  const el = props.element;
+  const rigMotion = createMotion();
+  let rigRunningKey = '';
+
+  effect(() => {
+    const element = el();
+    const rig = element.rigMotion;
+    const track = rig ? (props.loading() ? rig.loading : rig.idle) : undefined;
+    const allowed = props.canAnimate() && Boolean(track);
+    const id = props.sceneId();
+    const nextKey = allowed ? `${id}:${element.id}:rig:${props.loading() ? 'loading' : 'idle'}` : '';
+    if (nextKey === rigRunningKey) return;
+    rigRunningKey = nextKey;
+
+    if (!allowed || !track) {
+      rigMotion.stop();
+      return;
+    }
+    playTrack(rigMotion, track);
+  });
+
+  cleanup(() => {
+    rigRunningKey = '';
+    rigMotion.stop();
+  });
+
+  const dims = computed(() => {
+    const spec = el().size;
+    if (!spec) return undefined;
+    const vp = props.stageSize();
+    return resolveChatAmbientElementDimensions(spec, vp.width, vp.height, props.compact());
+  });
+  const centered = () => el().anchor === 'top-center' || el().anchor === 'bottom-center';
+
+  const partsNode = (
+    <Each of={el().parts} key={part => `${props.sceneId()}:${el().id}:${part.id}`}>
+      {part => (
+        <ScenePartView
+          sceneId={props.sceneId}
+          part={part}
+          fit={el().fit}
+          dark={props.dark}
+          canAnimate={props.canAnimate}
+          loading={props.loading}
+          testID={`chat-ambient-part-${el().id}-${part().id}`}
+        />
+      )}
+    </Each>
+  );
+
+  // Parent rig container ensures articulated child parts (e.g. whale tail/fin, figurine head,
+  // wind-chime paper strip) always inherit the exact same parent motion and never detach.
+  const riggedContent = () => {
+    const rig = el().rigMotion;
+    if (!rig) return partsNode;
+    return (
+      <View
+        testID={`chat-ambient-rig-${el().id}`}
+        accessible={false}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          pointerEvents: 'none',
+          ...(rig.transformOrigin ? { transformOrigin: rig.transformOrigin } : {}),
+          ...(props.canAnimate() ? rigMotion.style : {}),
+        }}
+      >
+        {partsNode}
+      </View>
+    );
+  };
+
+  if (centered()) {
+    return (
+      <View
+        testID={`chat-ambient-el-${el().id}`}
+        accessible={false}
+        style={{
+          ...buildElementPositionStyle(el().anchor, el().x, el().y, dims()?.width, dims()?.height),
+          opacity: props.roleOpacity(el().role),
+          ...props.opacityTransition(),
+        }}
+      >
+        <View
+          accessible={false}
+          style={{
+            width: dims()?.width,
+            height: '100%',
+            position: 'relative',
+            pointerEvents: 'none',
+          }}
+        >
+          {riggedContent()}
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View
+      testID={`chat-ambient-el-${el().id}`}
+      accessible={false}
+      style={{
+        ...buildElementPositionStyle(el().anchor, el().x, el().y, dims()?.width, dims()?.height),
+        opacity: props.roleOpacity(el().role),
+        ...props.opacityTransition(),
+      }}
+    >
+      {riggedContent()}
+    </View>
+  );
+}
+
+/**
+ * Curated full-viewport resizable Perler-bead ambient backdrop for Yuri conversation
+ * surfaces (Desktop, iPad/Tablet, and iPhone/Android Mobile).
+ *
+ * - Offers 6 genuinely distinct exhibition scenes (`whale-deep`, `mist-peaks`,
+ *   `bamboo-grove`, `desk-figurine`, `arcane-magic`, `wind-chime`).
+ * - Uses parent-child `rigMotion` hierarchy so articulated parts move together
+ *   seamlessly without detaching, and keeps lighting strictly restrained.
+ * - Mobile & tablet adaptation:
+ *   - Full-bleed atmospheric washes (`anchor: 'fill'`) bleed edge-to-edge behind
+ *     translucent status bars.
+ *   - Anchored Perler artworks render inside a safe-area stage that clears mobile
+ *     navigation headers, notches/Dynamic Island, Home Indicators, and composers.
+ *   - Layout density adapts dynamically by container width (`< 600pt` compact phone
+ *     pruning + softer opacity; `>= 600pt` full iPad/desktop composition) and locks
+ *     vertical height during soft-keyboard open/close so artworks never jump.
+ *   - Zero blur/shadow/shader surface cost on Android (`android-surface-cost.test.ts`).
+ * - Deterministically assigned per `sessionID` (or non-repeating random on drafts).
+ * - Automatically yields whenever a theme or GUI plugin registers `window.backdrop`
+ *   or `workspace.backdrop` (e.g. seasonal skins).
+ */
+export function ChatAmbientBackdrop(props: {
+  /** Stable session identifier for deterministic per-session assignment across the 6 scenes. */
+  sessionKey?: () => string | undefined;
+  /** Whether the conversation is currently generating/loading/sending. */
+  loading?: () => boolean;
+  /** Whether this conversation view is currently foregrounded and visible. */
+  active?: () => boolean;
+  /** Optional visibility signal on draft hosts to rotate to a fresh scene on false -> true transitions. */
+  rotateActive?: () => boolean;
+  /** Slightly softer presence on draft/welcome surfaces so centered greeting artwork breathes freely. */
+  variant?: 'chat' | 'welcome';
+  testID?: string;
+}) {
+  const active = props.active ?? (() => true);
+  const loading = props.loading ?? (() => false);
+  const variant = props.variant ?? 'chat';
+  const picked = signal<ChatAmbientBackdropId>(pickChatAmbientBackdropId());
+  const layoutSize = signal<Readonly<{ width: number; height: number }> | null>(null);
+
+  if (props.rotateActive && !props.sessionKey) {
+    let wasActive = untracked(props.rotateActive);
+    effect(() => {
+      const next = props.rotateActive!();
+      if (next && !wasActive) {
+        untracked(() => picked.set(pickChatAmbientBackdropId()));
+      }
+      wasActive = next;
+    });
+  }
+
+  const hasThemeBackdrop = computed(
+    () => hasActiveChromeSlot('window.backdrop') || hasActiveChromeSlot('workspace.backdrop'),
+  );
+
+  const touchOs = isTouchSurface();
+  if (touchOs) {
+    void loadChatAmbientBackdropPreference();
+  }
+
+  const backdropEnabled = computed(() => {
+    if (platform?.desktop) {
+      const desktop = nativeAppearance.desktop?.();
+      if (!desktop) return true;
+      const cur = desktop.current();
+      if (!cur) return false;
+      return cur.chatAmbientBackdropEnabled !== false;
+    }
+    return chatAmbientBackdropLoaded() && chatAmbientBackdropEnabled();
+  });
+
+  const visible = computed(() => backdropEnabled() && !hasThemeBackdrop());
+
+  const presetId = computed<ChatAmbientBackdropId>(() => {
+    const key = props.sessionKey?.();
+    if (key) return pickChatAmbientBackdropId(chatAmbientBackdropSeedFromKey(key));
+    return picked();
+  });
+
+  const profile = computed(() => CHAT_AMBIENT_BACKDROP_PROFILES[presetId()]);
+  const dark = computed(resolveDarkScheme);
+  const viewport = computed(() => layoutSize() ?? fallbackViewport());
+  const compact = computed(() => viewport().width < COMPACT_LAYOUT_BREAKPOINT);
+
+  // Mobile/tablet safe stage insets clear transparent nav headers & bottom composers
+  // while full-bleed (`anchor === 'fill'`) atmospheric washes still extend edge-to-edge.
+  const stageInsets = computed(() => {
+    if (!touchOs) return { top: 0, bottom: 0, left: 0, right: 0 };
+    const safe = readSafeInsets();
+    const isPhone = compact();
+    return {
+      top: safe.top + (isPhone ? 44 : 20),
+      bottom: safe.bottom + (isPhone ? 52 : 20),
+      left: safe.left,
+      right: safe.right,
+    };
+  });
+
+  const stageSize = computed(() => {
+    const vp = viewport();
+    const ins = stageInsets();
+    return {
+      width: Math.max(280, vp.width - ins.left - ins.right),
+      height: Math.max(320, vp.height - ins.top - ins.bottom),
+    };
+  });
+
+  const presentation = computed(() =>
+    resolveChatAmbientBackdropPresentation({
+      dark: dark(),
+      loading: loading(),
+      mobile: compact(),
+      variant,
+      reducedMotion: reduceMotion(),
+    }),
+  );
+
+  const canAnimate = computed(
+    () =>
+      visible() &&
+      active() &&
+      lifecycle() === 'active' &&
+      presentation().animate,
+  );
+
+  const opacityTransition = (): ViewStyle => {
+    const ms = presentation().opacityTransitionMs;
+    if (ms <= 0) return {};
+    return {
+      transitionProperty: 'opacity',
+      transitionDuration: `${ms}ms` as `${number}ms`,
+      transitionTimingFunction: 'ease-in-out',
+    };
+  };
+
+  const roleOpacity = (role: ChatAmbientElementRole): number => {
+    const p = presentation();
+    if (role === 'light') return p.lightOpacity;
+    if (role === 'glint') return p.glintOpacity;
+    if (role === 'hero') return p.heroOpacity;
+    return p.secondaryOpacity;
+  };
+
+  const visibleElements = computed(() =>
+    compact() ? profile().elements.filter(el => el.mobileVisible) : profile().elements,
+  );
+  const fullBleedElements = computed(() => visibleElements().filter(el => el.anchor === 'fill'));
+  const stagedElements = computed(() => visibleElements().filter(el => el.anchor !== 'fill'));
+
+  return (
+    <If when={visible()}>
+      <View
+        testID={props.testID ?? 'chat-ambient-backdrop'}
+        accessible={false}
+        accessibilityElementsHidden
+        onLayout={e => {
+          const nextW = Math.round(e.bounds.size.width);
+          const nextH = Math.round(e.bounds.size.height);
+          if (nextW <= 0 || nextH <= 0) return;
+          const prev = untracked(layoutSize);
+          // On iOS/Android, soft keyboard show/hide shrinks height temporarily; keep max height for same width.
+          const stableH = touchOs && prev && prev.width === nextW ? Math.max(prev.height, nextH) : nextH;
+          if (!prev || Math.abs(prev.width - nextW) > 12 || Math.abs(prev.height - stableH) > 12) {
+            layoutSize.set({ width: nextW, height: stableH });
+          }
+        }}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          overflow: 'hidden',
+          pointerEvents: 'none',
+        }}
+      >
+        <Each of={fullBleedElements()} key={el => `${presetId()}:${el.id}`}>
+          {element => (
+            <SceneElementView
+              sceneId={presetId}
+              element={element}
+              stageSize={viewport}
+              compact={compact}
+              dark={dark}
+              canAnimate={canAnimate}
+              loading={loading}
+              roleOpacity={roleOpacity}
+              opacityTransition={opacityTransition}
+            />
+          )}
+        </Each>
+        <View
+          testID="chat-ambient-safe-stage"
+          accessible={false}
+          style={{
+            position: 'absolute',
+            top: stageInsets().top,
+            bottom: stageInsets().bottom,
+            left: stageInsets().left,
+            right: stageInsets().right,
+            pointerEvents: 'none',
+          }}
+        >
+          <Each of={stagedElements()} key={el => `${presetId()}:${el.id}`}>
+            {element => (
+              <SceneElementView
+                sceneId={presetId}
+                element={element}
+                stageSize={stageSize}
+                compact={compact}
+                dark={dark}
+                canAnimate={canAnimate}
+                loading={loading}
+                roleOpacity={roleOpacity}
+                opacityTransition={opacityTransition}
+              />
+            )}
+          </Each>
+        </View>
+      </View>
+    </If>
+  );
+}

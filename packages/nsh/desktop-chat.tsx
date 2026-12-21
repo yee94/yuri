@@ -139,6 +139,7 @@ import {
 } from './desktop-motion';
 import { DesktopChatEmptyState, DesktopConnectingState, DesktopFileNonPreviewable, DesktopFilePreviewError } from './desktop-illustrations';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
+import { ChatAmbientBackdrop } from './chat-ambient-backdrop';
 import { createDesktopComposerController } from './desktop-composer-controller';
 import { createNextPrompt } from './chat-next-prompt';
 import { desktopUsesInlineChips, NativeComposerInlineChips } from './native-composer-inline-chips';
@@ -4374,6 +4375,13 @@ export function DesktopChat(props: DesktopChatProps) {
         flexDirection: 'column',
       }}
     >
+      <If when={session && !assistantSurface() && !contextPanel()}>
+        <ChatAmbientBackdrop
+          sessionKey={() => props.target.id}
+          loading={() => chat.busy() || chat.sending() || firstSendPending() || (chat.streamingMessageIDs?.().size ?? 0) > 0}
+          active={viewActive}
+        />
+      </If>
       <If when={!props.miniChat}>
         <DesktopChromeSlot
           slot="workspace.backdrop"

@@ -7,6 +7,11 @@ import { isValidTheme } from '../ui/src/contexts/theme-validation';
 import type { Theme } from '../ui/src/types/theme';
 import { nativeAppearance, refreshNativeAppearance, saveNativeAppearanceMode } from './appearance';
 import { nativeAppearanceModeFromSettings } from './appearance-core';
+import {
+  chatAmbientBackdropEnabled,
+  loadChatAmbientBackdropPreference,
+  setChatAmbientBackdropEnabled,
+} from './chat-ambient-backdrop-preference';
 import { deviceAppearance, loadDeviceAppearance, saveDeviceCodeFontSize, saveDeviceEditorFontSize } from './device-appearance';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
@@ -212,6 +217,7 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
         lane.request('/api/config/settings').then(settingsObject),
         deviceChatPreferenceStore.load().catch(() => undefined),
         loadDeviceAppearance().catch(() => undefined),
+        loadChatAmbientBackdropPreference().catch(() => undefined),
         desktop?.ready(),
       ]);
       if (!lane.current()) return;
@@ -356,6 +362,23 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
     }
   }
 
+  async function saveAmbientBackdrop(next: boolean) {
+    if (desktop) {
+      await patchConfig({ chatAmbientBackdropEnabled: next }, true);
+      return;
+    }
+    if (s.saving()) return;
+    setS({ saving: true, toast: null });
+    try {
+      await setChatAmbientBackdropEnabled(next);
+      showSaved();
+    } catch {
+      showError(t('filesView.toast.saveFailed'));
+    } finally {
+      setS('saving', false);
+    }
+  }
+
   const brandDirty = () => {
     const confirmed = brandValue();
     const draft = brandDraft();
@@ -484,6 +507,8 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
 
   const busy = () => state.busy() || s.saving() || !state.ready();
   const themeMode = () => desktop?.mode() ?? nativeAppearanceModeFromSettings(s.settings());
+  const ambientBackdropEnabled = () =>
+    desktop ? desktop.preferences().chatAmbientBackdropEnabled !== false : chatAmbientBackdropEnabled();
   const monoFont = () => text(s.settings().monoFont) || DEFAULT_MONO_FONT;
   const followUp = () => (text(s.settings().followUpBehavior) === 'steer' ? 'steer' : 'queue');
   const renderMode = () => (text(s.settings().chatRenderMode) === 'live' ? 'live' : 'sorted');
@@ -584,6 +609,17 @@ export function SettingsGeneral(props: SettingsCallbacks & SettingsRoute & { act
                 onChange={next => { void selectTheme('dark', next); }}
               />
             </SettingsRow>
+          </SettingsTarget>
+
+          <SettingsTarget id="appearance.chat-ambient-backdrop" target={props.target} onReveal={navigation.reveal}>
+            <SettingsToggleRow
+              separated
+              testID="settings-general-ambient-backdrop"
+              label={t('settings.yuri.visual.field.chatAmbientBackdrop')}
+              checked={ambientBackdropEnabled()}
+              disabled={desktop ? busy() : s.saving()}
+              onChange={next => { void saveAmbientBackdrop(next); }}
+            />
           </SettingsTarget>
 
           <SettingsTarget id="appearance.language" target={props.target} onReveal={navigation.reveal}>

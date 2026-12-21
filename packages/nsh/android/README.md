@@ -54,7 +54,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 
 ### HyperOS 柔光玻璃与渐变模糊
 
-小米、Redmi、POCO 手机（最小宽度小于 600 dp）在 `XiaomiMaterial.supported` 找到原生模糊接口且系统未关闭高级材质（`persist.sys.background_blur_supported`、`Settings.Secure.background_blur_enable`、`material_style`，带 3 秒 TTL 缓存）时声明 `host.params.androidGlass`。控件共用 `androidGlass`，液态融合仍仅由 `glassFusion` 控制。圆角由 NSH 的硬件 outline 提供，非顶栏控件要求圆角半径大于 0。
+小米、Redmi、POCO 设备（手机、折叠屏展开态与平板）在 `XiaomiMaterial.supported` 找到原生模糊接口且系统未关闭高级材质（`persist.sys.background_blur_supported`、`Settings.Secure.background_blur_enable`、`material_style`，带 3 秒 TTL 缓存）时声明 `host.params.androidGlass`。控件共用 `androidGlass`，液态融合仍仅由 `glassFusion` 控制。圆角由 NSH 的硬件 outline 提供，非顶栏控件要求圆角半径大于 0。
 
 - **双材质路径**：支持 HyperOS 4 Bionics 接口（`setMiViewMaterialType` / `setMiGlassSdfMaxSize` / `setMiGlassBlurRadius` / `setMiGlass`）且系统未切至经典模式时，走柔光玻璃路径——按屏幕密度换算物理像素模糊半径（small `16 dp`、big `40 dp`），使用 42 槽光学参数（参考 [HyperLight 参数表](https://github.com/KiminonawaResa/HyperLight/blob/main/HyperLight%20SFG%20API/SOFT_GLASS_API.md)，深色清零固定白内层并降低方向光高光以兼顾 50% 主题底色下的可读性），并可选启用 `setMiBackgroundBlurEnhanceFlag(8192, 12288)` 圆角增强。无柔光玻璃接口或系统选用 `material_style == 0` 时，自动走 Classic 原生高斯模糊（`setMiBackgroundBlurRadius` 按 `32 dp` 换算并启用 `(4096, 12288)` 增强）。
 - **渐进式顶栏模糊**：`HyperHeader` 在 `setMiBackgroundBlurType` 与 `setBackgroundGradientBlurParams` 可用时声明 `host.params.headerBlur`，以无色模式从顶部 `min(18 dp, 0.45h, 120 px)` 线性渐变为底部 0 模糊，调用失败自动回退原渐隐遮罩。
@@ -78,7 +78,7 @@ APK 内容：`classes.dex`（本包 Java + `nsh.aar` 的 `classes.jar`）、
 | `setMaterialMaskColor`、`setMaterialColorGain`、`setMaterialGradient`、`setVibrancyEffect` | 颜色与蒙版控制需要针对主题验证。保留现有文字对比度与菜单底色。 |
 | `VLiquidSpringAnimationHelper`、`TouchLightEffectDelegate` | 所查固件中构造与触摸入口标记为 `BLOCKED`。系统应用的整套物理弹簧及点触光未接入。融合与菜单变形进度由 Android 单一 `Choreographer` 驱动。 |
 
-Android 16 及以上的 vivo 手机（最小宽度小于 600 dp，排除 iQOO）检查原生材质接口。`regular interactive` 表示底栏外壳，`clear interactive` 表示输入底板，`clear` 表示顶栏模糊。共享触摸观察器只接收已分派的手势。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。
+Android 16 及以上的 vivo 设备（手机、折叠屏展开态与平板，排除 iQOO）检查原生材质接口。`regular interactive` 表示底栏外壳，`clear interactive` 表示输入底板，`clear` 表示顶栏模糊。共享触摸观察器只接收已分派的手势。菜单按组使用单块材质，列表行与历史删除按钮不单独创建玻璃。
 
 `scripts/build-ota-sdk.mjs` 将玻璃请求写入 Android 圆角标记的第 1 位，并在 `Box.onVisibilityAggregated` 与 `Box.setAlpha` 中同步 `AndroidGlass` 可见性与透明度。`android-glass/origin-os/VivoMaterial.java` 浅色 409、深色 411，固定 `contentType=1`，设置局部圆角区域、模糊半径 0.024、折射强度 120、范围 32、`chooseMaterialBlurIteration(3)`、G2 连续圆角、`setMaterialFPS(60, true)` 与 `setMaterialForceUpdateBg(false)`。模式 2 可能采到桌面壁纸。解绑或部分失败时调用 `clearMaterial()`，仅完整应用后保留一半主题底色。`AndroidGlass` 在挂载、几何、可见性、透明度和主题变化时同步，被覆盖页面或隐藏标签自动通过 `setMaterialUpdateSuppressed(true)` 停止模糊更新，切回前台立即可见。顶栏背景单独使用系统渐变模糊（`y={0.62,0.86,0.86,1.0}`、`alpha={1.0,0.45,0.45,0.0}`、迭代 3、60 fps），并在顶部 `alpha <= 0.01` 时置零并抑制模糊。
 
@@ -96,7 +96,7 @@ OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立�
 
 ## 布局
 
-支持原生玻璃时，首页滚动区延伸到状态栏后方。`ConnectedHomeTabs` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白。Android 用量页的分段栏随各自页面纵向滚动，横滑切换时保留各页阅读位置。
+支持原生玻璃时，首页与宽屏主栏（`DetailPane` 中的助理、计划与用量页）滚动区延伸到状态栏后方。`ConnectedHomeTabs` 与 `renderDetail` 将顶部安全区传给各页的 `OuterHeader` 和首行内容，外层不再重复留白；宽屏侧边栏的显示与实例菜单复用 `NativeActionMenuButton` 锚定玻璃弹层。Android 用量页的分段栏随各自页面纵向滚动，横滑切换时保留各页阅读位置。
 
 | 路径 | 内容 |
 | --- | --- |
