@@ -22,14 +22,17 @@ export function NativeComposerSend(props: { disabled: boolean; inFlight: boolean
   const disc = () => androidExpanded() || androidCompact() ? 24 * nativeControlScale : props.filledWhenDisabled ? Math.max(26, geometry().disc) : geometry().disc;
   const hitSlop = () => androidExpanded() ? { top: 2, bottom: 2, right: 5 } : androidCompact() ? { top: 4, bottom: 4, right: 5 } : props.filledWhenDisabled ? { left: 3, right: 5 } : geometry().hitSlop;
   const sendClass = () => `size-8 rounded-full items-center justify-center ${mobilePressClass('icon')}`;
-  const renderDictationButton = (secondary: boolean) => (
-    <Button testID={props.dictationID ?? id(props.compact ? 'dictation' : 'composer-dictation')} class={`${sendClass()} disabled:opacity-40`} style={target()} hitSlop={hitSlop()} disabled={props.dictation?.disabled?.() === true} accessibilityLabel={t(props.dictation?.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={() => { if (props.dictation && !props.dictation.disabled?.()) props.dictation.onPress(); }}>
-      <If when={props.dictation?.recording() === true} else={<View testID={id('dictation-disc')} class={secondary ? 'size-6 rounded-full bg-secondary items-center justify-center' : 'size-6 rounded-full bg-foreground items-center justify-center'} style={{ width: disc(), height: disc() }}><Icon name="mic" size={disc() * .58} tone={secondary ? 'foreground' : 'background'} /></View>}>
-        <NativeVoiceActivityIcon kind="mic" active visible={props.active !== false} size={18} />
-      </If>
-      {props.dictationTouch}
-    </Button>
-  );
+  const renderDictationButton = (secondary: boolean) => {
+    const button = (
+      <Button testID={props.dictationID ?? id(props.compact ? 'dictation' : 'composer-dictation')} class={`${sendClass()} disabled:opacity-40`} style={target()} hitSlop={hitSlop()} disabled={props.dictation?.disabled?.() === true} accessibilityLabel={t(props.dictation?.recording() ? 'settings.voice.volcengine.finishRecording' : 'chat.dictation.start')} onPress={() => { if (props.dictation && !props.dictation.disabled?.()) props.dictation.onPress(); }}>
+        <If when={props.dictation?.recording() === true} else={<View testID={id('dictation-disc')} class={secondary ? 'size-6 rounded-full bg-secondary items-center justify-center' : 'size-6 rounded-full bg-foreground items-center justify-center'} style={{ width: disc(), height: disc() }}><Icon name="mic" size={disc() * .58} tone={secondary ? 'foreground' : 'background'} /></View>}>
+          <NativeVoiceActivityIcon kind="mic" active visible={props.active !== false} size={18} />
+        </If>
+      </Button>
+    );
+    const touch = props.dictationTouch;
+    return touch ? <View class="relative" style={target()}>{button}{touch}</View> : button;
+  };
   const buttons = <If when={props.filledWhenDisabled || (props.dictation ? props.hasContent || showStop() || showLoading() : !androidCompact() || !props.disabled || showLoading() || props.canAbort)} else={props.dictation ? <View style={target()} /> : undefined}>
     <If when={showStop()} else={<Button testID={id('send')} class={showLoading() ? sendClass() : `${sendClass()} ${filledWhenDisabled() ? 'disabled:opacity-50' : 'disabled:opacity-40'}`} style={target()} hitSlop={hitSlop()} disabled={props.disabled || props.inFlight} onPress={() => { if (!props.disabled && !props.inFlight) { chatPressFeedback(); props.onPress(); } }} accessibilityLabel={t(showLoading() ? 'chat.chatInput.actions.sendingMessageAria' : 'chat.chatInput.actions.sendMessageAria')}>
       <If when={filledWhenDisabled() || !props.disabled || showLoading()} else={<View testID={id('send-ghost')}><Icon name="send-plane-2" size={geometry().ghost} /></View>}>

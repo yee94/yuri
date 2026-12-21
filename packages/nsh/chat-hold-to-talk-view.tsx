@@ -103,11 +103,11 @@ function holdPalette(dark: boolean) {
       };
 }
 
-export function NativeHoldToTalkTouch(props: { owner: HoldToTalk; testID: string; onTap?: () => void }) {
+export function NativeHoldToTalkTouch(props: { owner: HoldToTalk; testID: string; onTap?: () => void; hitSlop?: number | { top?: number; right?: number; bottom?: number; left?: number } }) {
   const { down, move, up, interrupt } = props.owner;
   let touch: Parameters<typeof interrupt>[0] | undefined;
   const terminate = () => { if (touch) interrupt(touch); touch = undefined; }; cleanup(terminate);
-  const start = (e: Parameters<typeof down>[0]) => { touch = e; down(e); };
+  const start = (e: Parameters<typeof down>[0]) => { touch = e; down(e); return true; };
   const release = (e: Parameters<typeof up>[0]) => {
     if (touch?.identifier !== e.identifier) return;
     const wasHeld = props.owner.held();
@@ -115,14 +115,15 @@ export function NativeHoldToTalkTouch(props: { owner: HoldToTalk; testID: string
     if (wasHeld || !props.onTap) up(e);
     else { interrupt(e); props.onTap(); }
   };
-  return <View testID={props.testID} class="absolute inset-0" accessible={false} onStartShouldSetResponder={e => e.touches.length === 1} onResponderGrant={start} onResponderMove={move} onResponderRelease={release} onResponderTerminationRequest={() => false} onResponderTerminate={terminate} onTouchMove={move} onTouchEnd={release} onTouchCancel={e => { interrupt(e); if (touch?.identifier === e.identifier) touch = undefined; }} />;
+  return <View testID={props.testID} class="absolute inset-0" hitSlop={props.hitSlop} accessible={false} onStartShouldSetResponder={e => e.touches.length === 1} onResponderGrant={start} onResponderMove={move} onResponderRelease={release} onResponderTerminationRequest={() => false} onResponderTerminate={terminate} onTouchMove={move} onTouchEnd={release} onTouchCancel={e => { interrupt(e); if (touch?.identifier === e.identifier) touch = undefined; }} />;
 }
 
 export function NativeInlineVoiceComposer(props: { voice: InlineVoice; controlsClass?: string; morphKey?: string; children: JSX.Element }) {
   const visible = () => props.voice.visible();
   const sharedBounds = () => reduceMotion() ? undefined : props.morphKey;
+  const content = props.children;
   return <View style={{ position: 'relative' }}>
-    <View class={props.controlsClass} accessibilityElementsHidden={visible()} style={visible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : undefined}>{props.children}</View>
+    <View class={props.controlsClass} accessibilityElementsHidden={visible()} style={visible() ? { position: 'absolute', left: 0, right: 0, bottom: 0, opacity: 0, pointerEvents: 'none' } : undefined}>{content}</View>
     <If when={visible()}><NativeInlineVoiceBar owner={props.voice.owner} sharedBounds={sharedBounds()} /></If>
   </View>;
 }

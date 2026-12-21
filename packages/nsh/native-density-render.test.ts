@@ -191,15 +191,17 @@ it('renders idle dictation inside NativeComposerSend as a solid foreground disc 
   expect(onDictate).toHaveBeenCalledOnce();
 });
 
-it('mounts the hold-to-talk touch layer on the compact microphone button', () => {
+it('mounts the hold-to-talk touch layer over the compact microphone button as a sibling overlay', () => {
   const controls = load('composer-send.tsx', 100, 'ios') as unknown as typeof import('./composer-send');
   const touch = { type: 'NativeHoldToTalkTouch' };
   const tree = controls.NativeComposerSend({
     testIDPrefix: 'compact-', compact: true, filledWhenDisabled: true, disabled: true, inFlight: false, hasContent: false, onPress: () => {},
     dictation: { enabled: () => true, recording: () => false, onPress: () => {} }, dictationTouch: touch as never,
   }) as Node;
-  const button = tree.children[0] as Node;
-  expect(button.children).toContain(touch);
+  const wrapper = tree.children[0] as Node;
+  expect(wrapper.type).toBe('View');
+  expect((wrapper.children[0] as Node).props.testID).toBe('compact-dictation');
+  expect(wrapper.children[1]).toBe(touch);
 });
 
 it.each([false, true])('Android tabs respect reduced motion (%s) and share compact 54dp geometry with the usage dock while iOS orb stays 62pt', (reduceMotion) => {

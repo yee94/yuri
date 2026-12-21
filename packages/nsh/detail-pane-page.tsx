@@ -10,17 +10,19 @@ import { paneNeighbors } from './wide-layout';
  * system navigation bar, so pages draw their own header; system-header options are ignored.
  */
 export function DetailPanePage(props: NavPageProps) {
-  return <View testID={props.testID} class={props.class} style={props.style}>{props.children}</View>;
+  const content = props.children;
+  return <View testID={props.testID} class={props.class} style={props.style}>{content}</View>;
 }
 
 type ColumnProps = { inset: () => number; children?: JSX.Element };
 
 /** Centers docked page chrome (the composer) in a detail pane wider than the conversation column. */
 export function DetailColumn(props: ColumnProps) {
-  return <View style={{ position: 'absolute', left: props.inset(), right: props.inset(), top: 0, bottom: 0, pointerEvents: 'box-none' }}>{props.children}</View>;
+  const content = props.children;
+  return <View style={{ position: 'absolute', left: props.inset(), right: props.inset(), top: 0, bottom: 0, pointerEvents: 'box-none' }}>{content}</View>;
 }
 
-const PassThrough = (props: ColumnProps) => <>{props.children}</>;
+const PassThrough = (props: ColumnProps) => props.children ?? null;
 
 /** Phones render chrome as-is; only the detail pane adds the centering frame. */
 export const detailColumnFrame = (embedded: boolean) => embedded ? DetailColumn : PassThrough;

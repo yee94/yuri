@@ -97,6 +97,7 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
     cleanup(keymap.bind('enter', () => { untracked(() => holdToTalk.finishInline('edit')); }, { when: 'always', overFocused: true }));
   });
 
+  const pressDictation = () => { if (state.live()) holdToTalk.finishInline('edit'); else if (holdToTalk.startInline()) deps.blur(); };
   return {
     cancel: holdToTalk.cancel,
     inlineVoice: { owner: holdToTalk, visible: state.tapRecording },
@@ -104,12 +105,13 @@ export function createNewSessionVoice(deps: NewSessionVoiceDeps) {
       enabled: () => provider() !== null && (deps.enabled ? deps.enabled() : available()),
       disabled: () => !state.tapRecording() && !state.live() && !canStart(false),
       recording: () => state.tapRecording() || state.live(),
-      onPress: () => { if (state.live()) holdToTalk.finishInline('edit'); else if (holdToTalk.startInline()) deps.blur(); },
+      onPress: pressDictation,
     },
     /** True while wide-layout dictation streams into the draft instead of the inline voice bar. */
     live: state.live,
     readonly: () => state.tapRecording() || state.live() || (deps.recording() && holdToTalk.phase() !== 'processing'),
     touch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold" /></If>,
+    micTouch: <If when={holdToTalk.held() || canStart(true)}><NativeHoldToTalkTouch owner={holdToTalk} testID="new-session-voice-hold-mic" onTap={pressDictation} hitSlop={{ left: 3, right: 5 }} /></If>,
     overlay: <If when={state.holding()}><NativeHoldToTalkOverlay owner={holdToTalk} /></If>,
   };
 }
