@@ -715,6 +715,20 @@ export function Chat(props: ChatPageProps) {
         <If when={session}>
           <ChatAmbientBackdrop
             sessionKey={() => props.target.id}
+            modelHint={() => {
+              const sel = selectedModelFrom(headerSelection());
+              if (sel.modelID || sel.providerID) {
+                return { modelID: sel.modelID || undefined, providerID: sel.providerID || undefined };
+              }
+              const messages = chat.messages();
+              for (let i = messages.length - 1; i >= 0; i -= 1) {
+                const m = messages[i];
+                if (m && (m.modelID || m.providerID)) {
+                  return { modelID: m.modelID, providerID: m.providerID };
+                }
+              }
+              return undefined;
+            }}
             loading={() => chat.busy() || chat.sending() || firstAdmissionPending() || chat.streamingMessageIDs().size > 0}
             active={() => chat.active() && statusCurrent()}
           />

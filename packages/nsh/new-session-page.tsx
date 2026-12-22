@@ -566,6 +566,10 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       variant="welcome"
       active={current}
       loading={() => owner.submitting() || state.launchTransition()}
+      modelHint={() => {
+        const m = owner.selection().model;
+        return m ? { modelID: m.id, providerID: m.providerID } : undefined;
+      }}
       onSceneChange={id => {
         activeBackdropId = id;
       }}

@@ -4378,6 +4378,20 @@ export function DesktopChat(props: DesktopChatProps) {
       <If when={session && !assistantSurface() && !contextPanel()}>
         <ChatAmbientBackdrop
           sessionKey={() => props.target.id}
+          modelHint={() => {
+            const info = meta.modelInfo();
+            if (info.modelId || info.providerId) {
+              return { modelID: info.modelId, providerID: info.providerId };
+            }
+            const messages = chat.messages();
+            for (let i = messages.length - 1; i >= 0; i -= 1) {
+              const m = messages[i];
+              if (m && (m.modelID || m.providerID)) {
+                return { modelID: m.modelID, providerID: m.providerID };
+              }
+            }
+            return undefined;
+          }}
           loading={() => chat.busy() || chat.sending() || firstSendPending() || (chat.streamingMessageIDs?.().size ?? 0) > 0}
           active={viewActive}
         />

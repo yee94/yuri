@@ -148,9 +148,16 @@ function loadBackdropComponent(options?: {
       chatAmbientBackdropLoaded: () => mobilePrefLoaded,
       loadChatAmbientBackdropPreference: () => Promise.resolve(),
       loadChatAmbientBackdropSessions: () => Promise.resolve(),
-      resolveChatAmbientBackdropSession: (sessionKey: string) =>
+      peekBoundChatAmbientBackdropSession: (sessionKey: string) => boundSessions.get(sessionKey),
+      resolveChatAmbientBackdropSession: (
+        sessionKey: string,
+        modelHint?: backdropModel.ChatAmbientModelHint,
+      ) =>
         boundSessions.get(sessionKey) ??
-        backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(sessionKey)),
+        backdropModel.pickChatAmbientBackdropId(
+          backdropModel.chatAmbientBackdropSeedFromKey(sessionKey),
+          modelHint,
+        ),
     },
     './desktop-chrome-slot': {
       hasActiveChromeSlot: (slot: string) => activeSlots.has(slot),
@@ -387,15 +394,145 @@ describe('ChatAmbientBackdrop', () => {
     const settingsGeneral = readFileSync(path.join(root, 'settings-general.tsx'), 'utf8');
 
     expect(desktopChat).toContain('<ChatAmbientBackdrop');
+    expect(desktopChat).toContain('modelHint=');
     expect(desktopNewSession).toContain('<ChatAmbientBackdrop');
+    expect(desktopNewSession).toContain('modelHint=');
     expect(desktopNewSession).toContain('bindChatAmbientBackdropSession');
     expect(desktopNewSession).toContain('onSceneChange');
     expect(mobileChat).toContain('<ChatAmbientBackdrop');
+    expect(mobileChat).toContain('modelHint=');
     expect(mobileNewSession).toContain('<ChatAmbientBackdrop');
+    expect(mobileNewSession).toContain('modelHint=');
     expect(mobileNewSession).toContain('bindChatAmbientBackdropSession');
     expect(mobileNewSession).toContain('onSceneChange');
     expect(settingsGeneral).toContain('settings-general-ambient-backdrop');
     expect(settingsGeneral).toContain('appearance.chat-ambient-backdrop');
+  });
+
+  it('uses initial modelHint for soft affinity on unbound sessions and never swaps mid-conversation when model changes', () => {
+    const rt = loadBackdropComponent({ desktop: true, dark: true });
+    let activeModel: backdropModel.ChatAmbientModelHint | undefined = {
+      modelID: 'deepseek-v4.1-flash-max',
+      providerID: 'deepseek',
+    };
+
+    // Pick a session ID where DeepSeek affinity chooses whale-deep while Mistral would choose wind-chime.
+    let targetSessionId = 'ses_mid_lock_0';
+    for (let i = 0; i < 120; i += 1) {
+      const candidate = `ses_mid_lock_${i}`;
+      const seed = backdropModel.chatAmbientBackdropSeedFromKey(candidate);
+      const dsScene = backdropModel.pickChatAmbientBackdropId(seed, activeModel);
+      const mistralScene = backdropModel.pickChatAmbientBackdropId(seed, { modelID: 'mistral-large' });
+      if (dsScene === 'whale-deep' && mistralScene === 'wind-chime') {
+        targetSessionId = candidate;
+        break;
+      }
+    }
+
+    const firstSceneNodes = collectNodes(
+      rt.ChatAmbientBackdrop({
+        sessionKey: () => targetSessionId,
+        modelHint: () => activeModel,
+        active: () => true,
+      }),
+    );
+    const firstElIds = firstSceneNodes
+      .filter(n => typeof n.props.testID === 'string' && n.props.testID.startsWith('chat-ambient-el-'))
+      .map(n => String(n.props.testID).slice('chat-ambient-el-'.length));
+    expect(firstElIds).toEqual(
+      backdropModel.CHAT_AMBIENT_BACKDROP_PROFILES['whale-deep'].elements.map(el => el.id),
+    );
+
+    // Switching the model mid-conversation must NOT change the already-established backdrop.
+    let reportedScene: backdropModel.ChatAmbientBackdropId | undefined;
+    let sessionRef = targetSessionId;
+    const trackedTree = rt.ChatAmbientBackdrop({
+      sessionKey: () => sessionRef,
+      modelHint: () => activeModel,
+      onSceneChange: id => {
+        reportedScene = id;
+      },
+      active: () => true,
+    });
+    collectNodes(trackedTree);
+    expect(reportedScene).toBe('whale-deep');
+
+    activeModel = { modelID: 'mistral-large', providerID: 'mistral' };
+    rt.runEffects();
+    expect(reportedScene).toBe('whale-deep');
+
+    // Switching to another session still resolves using that session's own initial model hint.
+    sessionRef = 'ses_other_mistral';
+    const expectedOther = backdropModel.pickChatAmbientBackdropId(
+      backdropModel.chatAmbientBackdropSeedFromKey(sessionRef),
+      activeModel,
+    );
+    rt.runEffects();
+    expect(reportedScene).toBe(expectedOther);
+  });
+
+  it('realigns draft backdrop only when switching to an affinity model incompatible with the current scene and never while submitting', () => {
+    const rt = loadBackdropComponent({ desktop: true, dark: true });
+    let draftModel: backdropModel.ChatAmbientModelHint | undefined = { modelID: 'plain-custom-v1' };
+    let draftLoading = false;
+    let draftScene: backdropModel.ChatAmbientBackdropId | undefined;
+
+    const draftTree = rt.ChatAmbientBackdrop({
+      variant: 'welcome',
+      modelHint: () => draftModel,
+      loading: () => draftLoading,
+      active: () => true,
+      onSceneChange: id => {
+        draftScene = id;
+      },
+    });
+    collectNodes(draftTree);
+    expect(draftScene).toBeDefined();
+
+    // Switching to a neutral model keeps the current draft scene unchanged.
+    const initialScene = draftScene!;
+    draftModel = { modelID: 'plain-custom-v2' };
+    rt.runEffects();
+    expect(draftScene).toBe(initialScene);
+
+    // Switching to an affinity model whose top scene already matches keeps the scene stable.
+    const matchingHint: Record<backdropModel.ChatAmbientBackdropId, backdropModel.ChatAmbientModelHint> = {
+      'whale-deep': { modelID: 'deepseek-v4' },
+      'mist-peaks': { modelID: 'hunyuan-turbos' },
+      'bamboo-grove': { modelID: 'claude-sonnet-4-5' },
+      'desk-figurine': { modelID: 'gpt-5.4-codex' },
+      'arcane-magic': { modelID: 'kimi-k2.5' },
+      'wind-chime': { modelID: 'mistral-large' },
+    };
+    draftModel = matchingHint[initialScene];
+    rt.runEffects();
+    expect(draftScene).toBe(initialScene);
+
+    // While submitting/loading, model changes never swap the backdrop.
+    draftLoading = true;
+    const incompatibleScene = backdropModel.CHAT_AMBIENT_BACKDROP_IDS.find(id => id !== initialScene)!;
+    draftModel = matchingHint[incompatibleScene];
+    rt.runEffects();
+    expect(draftScene).toBe(initialScene);
+
+    // Once idle again, switching to a truly incompatible affinity model realigns the draft scene.
+    draftLoading = false;
+    const origRandom = Math.random;
+    try {
+      if (initialScene === 'whale-deep') {
+        Math.random = () => 0.99;
+        draftModel = { modelID: 'mistral-large-2512' };
+        rt.runEffects();
+        expect(draftScene).toBe('wind-chime');
+      } else {
+        Math.random = () => 0.01;
+        draftModel = { modelID: 'deepseek-v4-pro' };
+        rt.runEffects();
+        expect(draftScene).toBe('whale-deep');
+      }
+    } finally {
+      Math.random = origRandom;
+    }
   });
 
   it('keeps the draft ambient backdrop scene continuous when handing off to a newly created session', () => {

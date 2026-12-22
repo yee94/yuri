@@ -3560,6 +3560,10 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         active={isDraftActive}
         rotateActive={isDraftActive}
         loading={launchTransitionActive}
+        modelHint={() => {
+          const m = draft.selection().model;
+          return m ? { modelID: m.id, providerID: m.providerID } : undefined;
+        }}
         onSceneChange={id => {
           activeBackdropId = id;
         }}

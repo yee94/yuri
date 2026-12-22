@@ -4,6 +4,7 @@ import {
   isChatAmbientBackdropId,
   pickChatAmbientBackdropId,
   type ChatAmbientBackdropId,
+  type ChatAmbientModelHint,
 } from '../ui/src/lib/chatAmbientBackdrop';
 
 const STORAGE_KEY = 'yuri.chatAmbientBackdropEnabled';
@@ -144,14 +145,26 @@ export function bindChatAmbientBackdropSession(
 }
 
 /**
- * Resolve the ambient backdrop scene for a session ID, honoring any draft-inherited
- * binding before falling back to the deterministic session-ID hash.
+ * Peek a draft-inherited or persisted ambient backdrop binding for a session ID.
+ * Returns `undefined` when no explicit binding exists.
  */
-export function resolveChatAmbientBackdropSession(sessionKey: string): ChatAmbientBackdropId {
+export function peekBoundChatAmbientBackdropSession(sessionKey: string): ChatAmbientBackdropId | undefined {
   sessionBackdropsRevision();
-  const bound = sessionBackdrops.get(sessionKey);
+  return sessionBackdrops.get(sessionKey);
+}
+
+/**
+ * Resolve the ambient backdrop scene for a session ID, honoring any draft-inherited
+ * binding before falling back to the deterministic session-ID hash (softly weighted
+ * by `modelHint` when provided).
+ */
+export function resolveChatAmbientBackdropSession(
+  sessionKey: string,
+  modelHint?: ChatAmbientModelHint,
+): ChatAmbientBackdropId {
+  const bound = peekBoundChatAmbientBackdropSession(sessionKey);
   if (bound) return bound;
-  return pickChatAmbientBackdropId(chatAmbientBackdropSeedFromKey(sessionKey));
+  return pickChatAmbientBackdropId(chatAmbientBackdropSeedFromKey(sessionKey), modelHint);
 }
 
 /**

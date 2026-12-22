@@ -9,6 +9,8 @@ import {
   pickChatAmbientBackdropId,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
+  scoreChatAmbientBackdrops,
+  shouldRealignChatAmbientBackdropForModel,
 } from './chatAmbientBackdrop';
 
 describe('chatAmbientBackdrop', () => {
@@ -197,5 +199,74 @@ describe('chatAmbientBackdrop', () => {
     });
     expect(reduced.animate).toBe(false);
     expect(reduced.opacityTransitionMs).toBe(0);
+  });
+
+  it('scores models with gentle thematic affinity while keeping diversity and neutral fallback', () => {
+    // DeepSeek V4.1 Flash Max: strongly prefers whale-deep, secondary wind-chime, still leaves base weight for others.
+    const dsFlash = scoreChatAmbientBackdrops({
+      modelID: 'deepseek-v4.1-flash-max',
+      providerID: 'openrouter',
+    });
+    expect(dsFlash['whale-deep']).toBe(11);
+    expect(dsFlash['wind-chime']).toBe(3);
+    expect(dsFlash['mist-peaks']).toBe(2);
+    expect(dsFlash['bamboo-grove']).toBe(1);
+
+    // Sibling models in the same Claude family diverge gracefully by poetic imagery.
+    const haiku = scoreChatAmbientBackdrops({ modelID: 'anthropic/claude-3-5-haiku', providerID: 'openrouter' });
+    const sonnet = scoreChatAmbientBackdrops({ modelID: 'claude-sonnet-4-5', providerID: 'anthropic' });
+    const opus = scoreChatAmbientBackdrops({ modelID: 'claude-opus-4-7', providerID: 'anthropic' });
+    expect(haiku['wind-chime']).toBeGreaterThan(haiku['bamboo-grove']);
+    expect(sonnet['bamboo-grove']).toBeGreaterThan(sonnet['wind-chime']);
+    expect(opus['arcane-magic']).toBeGreaterThan(sonnet['arcane-magic']);
+
+    // Other major families align with their thematic scenes.
+    expect(scoreChatAmbientBackdrops({ modelID: 'mistral-large-latest' })['wind-chime']).toBe(11);
+    expect(scoreChatAmbientBackdrops({ modelID: 'gemini-4-neon', providerID: 'magpie-us/agy-tui' })['arcane-magic']).toBeGreaterThan(10);
+    expect(scoreChatAmbientBackdrops({ modelID: 'kimi-k2.5', providerID: 'moonshot' })['arcane-magic']).toBe(10);
+    expect(scoreChatAmbientBackdrops({ modelID: 'gpt-5.4-codex', providerID: 'openai' })['desk-figurine']).toBeGreaterThan(10);
+    expect(scoreChatAmbientBackdrops({ modelID: 'grok-4', providerID: 'xai' })['desk-figurine']).toBe(10);
+    expect(scoreChatAmbientBackdrops({ modelID: 'hunyuan-turbos', providerID: 'tencent' })['mist-peaks']).toBe(10);
+    expect(scoreChatAmbientBackdrops({ modelID: 'qwen3-coder', providerID: 'aliyun' })['mist-peaks']).toBe(8);
+    expect(scoreChatAmbientBackdrops({ modelID: 'qwen3-coder', providerID: 'aliyun' })['desk-figurine']).toBe(5);
+
+    // Routing prefixes in providerID or slashed model path do not pollute semantic tokens.
+    const routedNeutral = scoreChatAmbientBackdrops({
+      modelID: 'vps-ocean-cloud/custom-plain-v1',
+      providerID: 'cloud-flash-star-router',
+    });
+    for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+      expect(routedNeutral[id]).toBe(1);
+    }
+
+    // Gentle deterministic distribution: DeepSeek tilts heavily toward whale-deep (~50%-75%) while still showing variety.
+    let whaleCount = 0;
+    const seenForDeepSeek = new Set<string>();
+    const sampleSize = 600;
+    for (let i = 0; i < sampleSize; i += 1) {
+      const id = pickChatAmbientBackdropId(
+        chatAmbientBackdropSeedFromKey(`ses_ds_${i}`),
+        { modelID: 'deepseek-v4.1-flash-max', providerID: 'deepseek' },
+      );
+      if (id === 'whale-deep') whaleCount += 1;
+      seenForDeepSeek.add(id);
+    }
+    expect(whaleCount / sampleSize).toBeGreaterThan(0.45);
+    expect(whaleCount / sampleSize).toBeLessThan(0.75);
+    expect(seenForDeepSeek.size).toBe(CHAT_AMBIENT_BACKDROP_IDS.length);
+
+    // Neutral model matches legacy uniform seed behavior identically.
+    for (let i = 0; i < 20; i += 1) {
+      const seed = chatAmbientBackdropSeedFromKey(`ses_neutral_${i}`);
+      expect(
+        pickChatAmbientBackdropId(seed, { modelID: 'plain-model-v1', providerID: 'custom-gateway' }),
+      ).toBe(pickChatAmbientBackdropId(seed));
+    }
+
+    // Realignment gate only requests a draft swap when the new model has affinity and current scene has none.
+    expect(shouldRealignChatAmbientBackdropForModel('whale-deep', { modelID: 'deepseek-v4.1-flash' })).toBe(false);
+    expect(shouldRealignChatAmbientBackdropForModel('wind-chime', { modelID: 'deepseek-v4.1-flash' })).toBe(false);
+    expect(shouldRealignChatAmbientBackdropForModel('desk-figurine', { modelID: 'deepseek-v4.1-flash' })).toBe(true);
+    expect(shouldRealignChatAmbientBackdropForModel('desk-figurine', { modelID: 'plain-model-v1' })).toBe(false);
   });
 });

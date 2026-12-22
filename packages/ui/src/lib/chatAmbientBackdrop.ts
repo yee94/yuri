@@ -28,6 +28,8 @@
  *    paired with a drifting origami paper boat in the lower-right.
  */
 
+import { resolveModelBrand } from './modelBrand';
+
 export const CHAT_AMBIENT_BACKDROP_IDS = [
   'whale-deep',
   'mist-peaks',
@@ -1985,6 +1987,248 @@ export function buildChatAmbientArtworkUri(
   return uri;
 }
 
+export type ChatAmbientModelHint = Readonly<{
+  modelID?: string | null;
+  providerID?: string | null;
+}>;
+
+const BASE_SCENE_WEIGHT = 1;
+const RECENCY_DAMPING = 0.35;
+const MAX_KEYWORD_BONUS_PER_SCENE = 8;
+
+type SceneBonusMap = Readonly<Partial<Record<ChatAmbientBackdropId, number>>>;
+
+/**
+ * Brand-level thematic affinity bonuses (reusing canonical `resolveModelBrand`
+ * IDs so aggregated routers like OpenRouter / Magpie match transparently).
+ */
+const BRAND_AFFINITY_SCORES: Readonly<Record<string, SceneBonusMap>> = Object.freeze({
+  deepseek: { 'whale-deep': 10 },
+  mistral: { 'wind-chime': 10 },
+  kimi: { 'arcane-magic': 9, 'mist-peaks': 2 },
+  gemini: { 'arcane-magic': 8, 'desk-figurine': 2 },
+  gemma: { 'arcane-magic': 8, 'desk-figurine': 2 },
+  geminicli: { 'arcane-magic': 8, 'desk-figurine': 2 },
+  claude: { 'bamboo-grove': 7, 'wind-chime': 3 },
+  claudecodeinternal: { 'bamboo-grove': 7, 'desk-figurine': 3 },
+  glm: { 'bamboo-grove': 7, 'mist-peaks': 3 },
+  seed: { 'bamboo-grove': 7, 'desk-figurine': 2 },
+  hunyuan: { 'mist-peaks': 9, 'bamboo-grove': 2 },
+  hy: { 'mist-peaks': 9, 'bamboo-grove': 2 },
+  qwen: { 'mist-peaks': 7, 'arcane-magic': 3 },
+  llama: { 'mist-peaks': 8 },
+  ernie: { 'mist-peaks': 7, 'bamboo-grove': 3 },
+  baichuan: { 'mist-peaks': 7, 'whale-deep': 3, 'bamboo-grove': 2 },
+  yuanbao: { 'bamboo-grove': 6, 'mist-peaks': 4 },
+  grok: { 'desk-figurine': 9, 'arcane-magic': 3 },
+  gpt: { 'desk-figurine': 8 },
+  codexinternal: { 'desk-figurine': 8 },
+  cursor: { 'desk-figurine': 8 },
+  composer: { 'desk-figurine': 8 },
+  codebuddy: { 'desk-figurine': 8 },
+  doubao: { 'desk-figurine': 7, 'wind-chime': 2 },
+  mimo: { 'desk-figurine': 7, 'wind-chime': 2 },
+  minimax: { 'desk-figurine': 7, 'wind-chime': 2 },
+  longcat: { 'desk-figurine': 7, 'wind-chime': 3 },
+});
+
+/**
+ * Token-level thematic affinity bonuses parsed solely from the model ID segment
+ * (never from provider routing prefixes). Distinguishes sibling variants (e.g.
+ * `claude-haiku` vs `claude-sonnet` vs `claude-opus`) and auto-matches unseen models.
+ */
+const KEYWORD_AFFINITY_SCORES: Readonly<Record<string, SceneBonusMap>> = Object.freeze({
+  // whale-deep: ocean / abyss / marine imagery
+  deep: { 'whale-deep': 6 },
+  ocean: { 'whale-deep': 6 },
+  whale: { 'whale-deep': 8 },
+  aqua: { 'whale-deep': 6 },
+  marine: { 'whale-deep': 6 },
+  abyss: { 'whale-deep': 6 },
+  orca: { 'whale-deep': 7 },
+  dolphin: { 'whale-deep': 7 },
+  sonar: { 'whale-deep': 5 },
+  nemo: { 'whale-deep': 6 },
+  nemotron: { 'whale-deep': 5 },
+  sea: { 'whale-deep': 5 },
+
+  // wind-chime: haiku / breeze / light & swift imagery
+  haiku: { 'wind-chime': 8 },
+  zephyr: { 'wind-chime': 7 },
+  breeze: { 'wind-chime': 6 },
+  wind: { 'wind-chime': 6 },
+  chime: { 'wind-chime': 7 },
+  flash: { 'wind-chime': 2 },
+  lite: { 'wind-chime': 2 },
+  air: { 'wind-chime': 2 },
+  mini: { 'wind-chime': 2 },
+  swift: { 'wind-chime': 2 },
+  fast: { 'wind-chime': 2 },
+
+  // bamboo-grove: poetic / calm / botanical / Eastern restraint
+  sonnet: { 'bamboo-grove': 4 },
+  zen: { 'bamboo-grove': 6 },
+  jade: { 'bamboo-grove': 6 },
+  bamboo: { 'bamboo-grove': 8 },
+  grove: { 'bamboo-grove': 6 },
+  leaf: { 'bamboo-grove': 5 },
+  sage: { 'bamboo-grove': 5 },
+  forest: { 'bamboo-grove': 5 },
+  poem: { 'bamboo-grove': 5 },
+  ink: { 'bamboo-grove': 5 },
+
+  // arcane-magic: starlight / lunar / alchemy / grand opus
+  opus: { 'arcane-magic': 7, 'mist-peaks': 3 },
+  star: { 'arcane-magic': 5 },
+  moon: { 'arcane-magic': 6 },
+  lunar: { 'arcane-magic': 6 },
+  nova: { 'arcane-magic': 5 },
+  nebula: { 'arcane-magic': 6 },
+  aurora: { 'arcane-magic': 5 },
+  magic: { 'arcane-magic': 7 },
+  wizard: { 'arcane-magic': 7 },
+  spark: { 'arcane-magic': 4 },
+  cosmos: { 'arcane-magic': 5 },
+  prism: { 'arcane-magic': 5 },
+  neon: { 'arcane-magic': 4 },
+  helium: { 'arcane-magic': 4 },
+  hydrogen: { 'arcane-magic': 4 },
+  antigravity: { 'arcane-magic': 4, 'desk-figurine': 3 },
+
+  // mist-peaks: mountain / cloud / horizon / grand scale
+  peak: { 'mist-peaks': 6 },
+  summit: { 'mist-peaks': 6 },
+  alpine: { 'mist-peaks': 6 },
+  mountain: { 'mist-peaks': 6 },
+  mist: { 'mist-peaks': 6 },
+  cloud: { 'mist-peaks': 4 },
+  ridge: { 'mist-peaks': 5 },
+  horizon: { 'mist-peaks': 5 },
+  atlas: { 'mist-peaks': 5 },
+  titan: { 'mist-peaks': 4 },
+  carbon: { 'mist-peaks': 3, 'desk-figurine': 2 },
+  ultra: { 'mist-peaks': 2 },
+  max: { 'mist-peaks': 1 },
+
+  // desk-figurine: coding / studio / orbital / mechanical companion
+  coder: { 'desk-figurine': 4 },
+  code: { 'desk-figurine': 4 },
+  codex: { 'desk-figurine': 4 },
+  dev: { 'desk-figurine': 3 },
+  devstral: { 'desk-figurine': 5, 'wind-chime': 4 },
+  astro: { 'desk-figurine': 5, 'arcane-magic': 3 },
+  orbit: { 'desk-figurine': 5 },
+  robot: { 'desk-figurine': 6 },
+  bot: { 'desk-figurine': 4 },
+  pixel: { 'desk-figurine': 6 },
+  studio: { 'desk-figurine': 4 },
+  mech: { 'desk-figurine': 5 },
+});
+
+function extractModelSemanticTokens(modelID: string | null | undefined): string[] {
+  const raw = String(modelID ?? '').trim().toLowerCase();
+  if (!raw) return [];
+  const lastSlash = raw.lastIndexOf('/');
+  const leaf = lastSlash >= 0 && lastSlash < raw.length - 1 ? raw.slice(lastSlash + 1) : raw;
+  const parts = leaf
+    .replace(/([a-z])(\d)/g, '$1 $2')
+    .replace(/(\d)([a-z])/g, '$1 $2')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return Array.from(new Set(parts));
+}
+
+/**
+ * Compute gentle thematic preference weights across the 6 ambient backdrop scenes
+ * for a given model/provider hint. Every scene starts at `BASE_SCENE_WEIGHT` (1),
+ * preserving diversity while tilting probabilities toward thematically fitting scenes.
+ */
+export function scoreChatAmbientBackdrops(
+  modelHint?: ChatAmbientModelHint,
+): Readonly<Record<ChatAmbientBackdropId, number>> {
+  const scores: Record<ChatAmbientBackdropId, number> = {
+    'whale-deep': BASE_SCENE_WEIGHT,
+    'mist-peaks': BASE_SCENE_WEIGHT,
+    'bamboo-grove': BASE_SCENE_WEIGHT,
+    'desk-figurine': BASE_SCENE_WEIGHT,
+    'arcane-magic': BASE_SCENE_WEIGHT,
+    'wind-chime': BASE_SCENE_WEIGHT,
+  };
+  if (!modelHint) return scores;
+  const modelID = modelHint.modelID?.trim() || undefined;
+  const providerID = modelHint.providerID?.trim() || undefined;
+  if (!modelID && !providerID) return scores;
+
+  const brand = resolveModelBrand(modelID, providerID);
+  if (brand) {
+    const brandBonus = BRAND_AFFINITY_SCORES[brand];
+    if (brandBonus) {
+      for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+        const bonus = brandBonus[id];
+        if (bonus) scores[id] += bonus;
+      }
+    }
+  }
+
+  const keywordTotals: Partial<Record<ChatAmbientBackdropId, number>> = {};
+  for (const token of extractModelSemanticTokens(modelID)) {
+    const tokenBonus = KEYWORD_AFFINITY_SCORES[token];
+    if (!tokenBonus) continue;
+    for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+      const bonus = tokenBonus[id];
+      if (bonus) {
+        keywordTotals[id] = (keywordTotals[id] ?? 0) + bonus;
+      }
+    }
+  }
+  for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+    const total = keywordTotals[id];
+    if (total) {
+      scores[id] += Math.min(MAX_KEYWORD_BONUS_PER_SCENE, total);
+    }
+  }
+
+  return scores;
+}
+
+/**
+ * Decide whether a draft surface should realign its ambient backdrop when the
+ * selected model changes. Only switches when the new model has thematic affinity
+ * AND the currently displayed scene has zero affinity with that model.
+ */
+export function shouldRealignChatAmbientBackdropForModel(
+  currentScene: ChatAmbientBackdropId,
+  modelHint?: ChatAmbientModelHint,
+): boolean {
+  if (!modelHint) return false;
+  const scores = scoreChatAmbientBackdrops(modelHint);
+  const hasAffinity = CHAT_AMBIENT_BACKDROP_IDS.some(id => scores[id] > BASE_SCENE_WEIGHT);
+  if (!hasAffinity) return false;
+  return scores[currentScene] <= BASE_SCENE_WEIGHT;
+}
+
+function mixSeedToUnit(seed: number): number {
+  let h = Math.floor(seed) | 0;
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+function pickWeightedBackdropIndex(weights: readonly number[], unit: number): number {
+  let total = 0;
+  for (let i = 0; i < weights.length; i += 1) {
+    total += weights[i]!;
+  }
+  if (total <= 0) return 0;
+  let cursor = Math.min(Math.max(unit, 0), 0.9999999999) * total;
+  for (let i = 0; i < weights.length; i += 1) {
+    cursor -= weights[i]!;
+    if (cursor < 0) return i;
+  }
+  return weights.length - 1;
+}
+
 let lastRandomBackdropIndex = -1;
 
 /**
@@ -2007,19 +2251,42 @@ export function chatAmbientBackdropSeedFromKey(key: string): number {
 
 /**
  * Pick one of the 6 curated exhibition scenes.
- * - With a deterministic `seed` (derived from `sessionID`), always returns the same scene.
- * - Without a `seed` (new-session draft), picks randomly without immediate repetition.
+ * - With a deterministic `seed` (derived from `sessionID`), always returns the same scene
+ *   (uniform when `modelHint` has no thematic affinity, softly weighted otherwise).
+ * - Without a `seed` (new-session draft), picks randomly without immediate repetition when
+ *   neutral, or softly weighted with recency damping when `modelHint` carries thematic affinity.
  */
-export function pickChatAmbientBackdropId(seed?: number): ChatAmbientBackdropId {
+export function pickChatAmbientBackdropId(
+  seed?: number,
+  modelHint?: ChatAmbientModelHint,
+): ChatAmbientBackdropId {
   const count = CHAT_AMBIENT_BACKDROP_IDS.length;
+  const scores = modelHint ? scoreChatAmbientBackdrops(modelHint) : undefined;
+  const hasAffinity =
+    scores !== undefined && CHAT_AMBIENT_BACKDROP_IDS.some(id => scores[id] > BASE_SCENE_WEIGHT);
+
+  if (!hasAffinity) {
+    if (typeof seed === 'number' && Number.isFinite(seed)) {
+      const normalized = ((Math.floor(seed) % count) + count) % count;
+      return CHAT_AMBIENT_BACKDROP_IDS[normalized];
+    }
+    let index = Math.floor(Math.random() * count);
+    if (count > 1 && index === lastRandomBackdropIndex) {
+      index = (index + 1 + Math.floor(Math.random() * (count - 1))) % count;
+    }
+    lastRandomBackdropIndex = index;
+    return CHAT_AMBIENT_BACKDROP_IDS[index];
+  }
+
+  const weights = CHAT_AMBIENT_BACKDROP_IDS.map(id => scores[id]);
   if (typeof seed === 'number' && Number.isFinite(seed)) {
-    const normalized = ((Math.floor(seed) % count) + count) % count;
-    return CHAT_AMBIENT_BACKDROP_IDS[normalized];
+    return CHAT_AMBIENT_BACKDROP_IDS[pickWeightedBackdropIndex(weights, mixSeedToUnit(seed))];
   }
-  let index = Math.floor(Math.random() * count);
-  if (count > 1 && index === lastRandomBackdropIndex) {
-    index = (index + 1 + Math.floor(Math.random() * (count - 1))) % count;
+
+  if (lastRandomBackdropIndex >= 0 && lastRandomBackdropIndex < weights.length) {
+    weights[lastRandomBackdropIndex] *= RECENCY_DAMPING;
   }
+  const index = pickWeightedBackdropIndex(weights, Math.random());
   lastRandomBackdropIndex = index;
   return CHAT_AMBIENT_BACKDROP_IDS[index];
 }

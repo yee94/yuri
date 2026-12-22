@@ -20,9 +20,11 @@ import {
   pickChatAmbientBackdropId,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
+  shouldRealignChatAmbientBackdropForModel,
   type ChatAmbientAnchor,
   type ChatAmbientBackdropId,
   type ChatAmbientElementRole,
+  type ChatAmbientModelHint,
   type ChatAmbientMotionTrack,
   type ChatAmbientSceneElement,
   type ChatAmbientScenePart,
@@ -35,6 +37,7 @@ import {
   chatAmbientBackdropLoaded,
   loadChatAmbientBackdropPreference,
   loadChatAmbientBackdropSessions,
+  peekBoundChatAmbientBackdropSession,
   resolveChatAmbientBackdropSession,
 } from './chat-ambient-backdrop-preference';
 
@@ -357,9 +360,17 @@ function SceneElementView(props: {
  * - Automatically yields whenever a theme or GUI plugin registers `window.backdrop`
  *   or `workspace.backdrop` (e.g. seasonal skins).
  */
+function modelHintKey(hint: ChatAmbientModelHint | undefined): string {
+  const provider = hint?.providerID?.trim() ?? '';
+  const model = hint?.modelID?.trim() ?? '';
+  return provider || model ? `${provider}\0${model}` : '';
+}
+
 export function ChatAmbientBackdrop(props: {
   /** Stable session identifier for deterministic per-session assignment across the 6 scenes. */
   sessionKey?: () => string | undefined;
+  /** Optional active model hint used for gentle thematic backdrop scoring (drafts & initial session fallback; never changes mid-conversation). */
+  modelHint?: () => ChatAmbientModelHint | undefined;
   /** Notifies draft hosts of the active scene so they can bind it to a newly created session. */
   onSceneChange?: (id: ChatAmbientBackdropId) => void;
   /** Whether the conversation is currently generating/loading/sending. */
@@ -375,17 +386,34 @@ export function ChatAmbientBackdrop(props: {
   const active = props.active ?? (() => true);
   const loading = props.loading ?? (() => false);
   const variant = props.variant ?? 'chat';
-  const picked = signal<ChatAmbientBackdropId>(pickChatAmbientBackdropId());
+  const picked = signal<ChatAmbientBackdropId>(
+    pickChatAmbientBackdropId(undefined, untracked(() => props.modelHint?.())),
+  );
   const layoutSize = signal<Readonly<{ width: number; height: number }> | null>(null);
+  const resolvedFallbackByKey = new Map<string, ChatAmbientBackdropId>();
 
   if (props.rotateActive && !props.sessionKey) {
     let wasActive = untracked(props.rotateActive);
     effect(() => {
       const next = props.rotateActive!();
       if (next && !wasActive) {
-        untracked(() => picked.set(pickChatAmbientBackdropId()));
+        untracked(() => picked.set(pickChatAmbientBackdropId(undefined, props.modelHint?.())));
       }
       wasActive = next;
+    });
+  }
+
+  if (!props.sessionKey && props.modelHint) {
+    let lastModelKey = modelHintKey(untracked(() => props.modelHint?.()));
+    effect(() => {
+      const hint = props.modelHint!();
+      const nextKey = modelHintKey(hint);
+      if (!nextKey || nextKey === lastModelKey) return;
+      lastModelKey = nextKey;
+      if (untracked(loading)) return;
+      const currentScene = untracked(picked);
+      if (!shouldRealignChatAmbientBackdropForModel(currentScene, hint)) return;
+      untracked(() => picked.set(pickChatAmbientBackdropId(undefined, hint)));
     });
   }
 
@@ -414,7 +442,18 @@ export function ChatAmbientBackdrop(props: {
 
   const presetId = computed<ChatAmbientBackdropId>(() => {
     const key = props.sessionKey?.();
-    if (key) return resolveChatAmbientBackdropSession(key);
+    if (key) {
+      const bound = peekBoundChatAmbientBackdropSession(key);
+      if (bound) return bound;
+      const locked = resolvedFallbackByKey.get(key);
+      if (locked) return locked;
+      const scene = resolveChatAmbientBackdropSession(
+        key,
+        untracked(() => props.modelHint?.()),
+      );
+      resolvedFallbackByKey.set(key, scene);
+      return scene;
+    }
     return picked();
   });
 
