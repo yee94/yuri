@@ -85,6 +85,7 @@ function loadBackdropComponent(options?: {
     });
   };
 
+  const boundSessions = new Map<string, backdropModel.ChatAmbientBackdropId>();
   const modules: Record<string, unknown> = {
     nsh: {
       cleanup: (fn: () => void) => {
@@ -135,9 +136,21 @@ function loadBackdropComponent(options?: {
       colorScheme: () => (dark ? 'dark' : 'light'),
     },
     './chat-ambient-backdrop-preference': {
+      bindChatAmbientBackdropSession: (
+        sessionKey: string | undefined,
+        sceneId: backdropModel.ChatAmbientBackdropId | undefined,
+      ) => {
+        if (sessionKey && sceneId && backdropModel.isChatAmbientBackdropId(sceneId)) {
+          boundSessions.set(sessionKey, sceneId);
+        }
+      },
       chatAmbientBackdropEnabled: () => mobilePref,
       chatAmbientBackdropLoaded: () => mobilePrefLoaded,
       loadChatAmbientBackdropPreference: () => Promise.resolve(),
+      loadChatAmbientBackdropSessions: () => Promise.resolve(),
+      resolveChatAmbientBackdropSession: (sessionKey: string) =>
+        boundSessions.get(sessionKey) ??
+        backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(sessionKey)),
     },
     './desktop-chrome-slot': {
       hasActiveChromeSlot: (slot: string) => activeSlots.has(slot),
@@ -171,6 +184,8 @@ function loadBackdropComponent(options?: {
 
   return {
     ChatAmbientBackdrop: exportsObj.ChatAmbientBackdrop as typeof import('./chat-ambient-backdrop').ChatAmbientBackdrop,
+    bindChatAmbientBackdropSession:
+      exportsObj.bindChatAmbientBackdropSession as typeof import('./chat-ambient-backdrop').bindChatAmbientBackdropSession,
     playCalls,
     stopCalls,
     runEffects: () => {
@@ -373,10 +388,70 @@ describe('ChatAmbientBackdrop', () => {
 
     expect(desktopChat).toContain('<ChatAmbientBackdrop');
     expect(desktopNewSession).toContain('<ChatAmbientBackdrop');
+    expect(desktopNewSession).toContain('bindChatAmbientBackdropSession');
+    expect(desktopNewSession).toContain('onSceneChange');
     expect(mobileChat).toContain('<ChatAmbientBackdrop');
     expect(mobileNewSession).toContain('<ChatAmbientBackdrop');
+    expect(mobileNewSession).toContain('bindChatAmbientBackdropSession');
+    expect(mobileNewSession).toContain('onSceneChange');
     expect(settingsGeneral).toContain('settings-general-ambient-backdrop');
     expect(settingsGeneral).toContain('appearance.chat-ambient-backdrop');
+  });
+
+  it('keeps the draft ambient backdrop scene continuous when handing off to a newly created session', () => {
+    const rt = loadBackdropComponent({ desktop: true, dark: true });
+    let draftScene: backdropModel.ChatAmbientBackdropId | undefined;
+    let draftActive = true;
+
+    const draftTree = rt.ChatAmbientBackdrop({
+      variant: 'welcome',
+      active: () => draftActive,
+      rotateActive: () => draftActive,
+      onSceneChange: id => {
+        draftScene = id;
+      },
+    });
+    collectNodes(draftTree);
+    expect(draftScene).toBeDefined();
+
+    // Rotate the draft scene (false -> true) and confirm onSceneChange reports the latest visible scene.
+    draftActive = false;
+    rt.runEffects();
+    const beforeRotate = draftScene!;
+    draftActive = true;
+    rt.runEffects();
+    expect(draftScene).toBeDefined();
+    expect(draftScene).not.toBe(beforeRotate);
+
+    // Pick a session ID whose deterministic hash would otherwise select a different scene.
+    let newSessionId = 'ses_handoff_0';
+    for (let i = 0; i < 60; i += 1) {
+      const candidate = `ses_handoff_${i}`;
+      const hashed = backdropModel.pickChatAmbientBackdropId(
+        backdropModel.chatAmbientBackdropSeedFromKey(candidate),
+      );
+      if (hashed !== draftScene) {
+        newSessionId = candidate;
+        break;
+      }
+    }
+    expect(
+      backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(newSessionId)),
+    ).not.toBe(draftScene);
+
+    // Bind on creation, then render the chat backdrop for the new session ID.
+    rt.bindChatAmbientBackdropSession(newSessionId, draftScene);
+    const chatNodes = collectNodes(
+      rt.ChatAmbientBackdrop({
+        sessionKey: () => newSessionId,
+        active: () => true,
+      }),
+    );
+    const renderedIds = chatNodes
+      .filter(n => typeof n.props.testID === 'string' && n.props.testID.startsWith('chat-ambient-el-'))
+      .map(n => String(n.props.testID).slice('chat-ambient-el-'.length));
+    const expectedIds = backdropModel.CHAT_AMBIENT_BACKDROP_PROFILES[draftScene!].elements.map(el => el.id);
+    expect(renderedIds).toEqual(expectedIds);
   });
 
   it('persists and rolls back mobile ambient backdrop preference cleanly via Storage', async () => {
@@ -390,35 +465,47 @@ describe('ChatAmbientBackdrop', () => {
         },
       });
     };
-    const code = ts.transpileModule(
-      readFileSync(path.join(root, 'chat-ambient-backdrop-preference.ts'), 'utf8'),
-      {
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          target: ts.ScriptTarget.ES2022,
-        },
-      },
-    ).outputText;
-    const exportsObj: Record<string, unknown> = {};
-    vm.runInNewContext(code, {
-      exports: exportsObj,
-      module: { exports: exportsObj },
-      require: (id: string) => {
-        if (id !== 'nsh') throw new Error(`Unexpected import: ${id}`);
-        return {
-          signal,
-          Storage: {
-            getItem: async (k: string) => store.get(k) ?? null,
-            setItem: async (k: string, v: string) => {
-              if (failWrite) throw new Error('disk-full');
-              store.set(k, v);
-            },
+    const loadPref = (storageOverrides?: {
+      getItem?: (k: string) => Promise<string | null>;
+      setItem?: (k: string, v: string) => Promise<void>;
+    }) => {
+      const code = ts.transpileModule(
+        readFileSync(path.join(root, 'chat-ambient-backdrop-preference.ts'), 'utf8'),
+        {
+          compilerOptions: {
+            module: ts.ModuleKind.CommonJS,
+            target: ts.ScriptTarget.ES2022,
           },
-        };
-      },
-    });
+        },
+      ).outputText;
+      const exportsObj: Record<string, unknown> = {};
+      vm.runInNewContext(code, {
+        exports: exportsObj,
+        module: { exports: exportsObj },
+        require: (id: string) => {
+          if (id === '../ui/src/lib/chatAmbientBackdrop') return backdropModel;
+          if (id !== 'nsh') throw new Error(`Unexpected import: ${id}`);
+          return {
+            signal,
+            untracked: <T,>(fn: () => T) => fn(),
+            Storage: {
+              getItem:
+                storageOverrides?.getItem ??
+                (async (k: string) => store.get(k) ?? null),
+              setItem:
+                storageOverrides?.setItem ??
+                (async (k: string, v: string) => {
+                  if (failWrite) throw new Error('disk-full');
+                  store.set(k, v);
+                }),
+            },
+          };
+        },
+      });
+      return exportsObj as typeof import('./chat-ambient-backdrop-preference');
+    };
 
-    const pref = exportsObj as typeof import('./chat-ambient-backdrop-preference');
+    const pref = loadPref();
     expect(pref.chatAmbientBackdropLoaded()).toBe(false);
     await pref.loadChatAmbientBackdropPreference();
     expect(pref.chatAmbientBackdropLoaded()).toBe(true);
@@ -431,5 +518,72 @@ describe('ChatAmbientBackdrop', () => {
     failWrite = true;
     await expect(pref.setChatAmbientBackdropEnabled(true)).rejects.toThrow('disk-full');
     expect(pref.chatAmbientBackdropEnabled()).toBe(false);
+
+    // Session bindings survive disk-write failure in memory without throwing.
+    pref.bindChatAmbientBackdropSession('ses_disk_fail', 'wind-chime');
+    expect(pref.resolveChatAmbientBackdropSession('ses_disk_fail')).toBe('wind-chime');
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // Normal persistence round-trip, hydration merge with in-flight bind, malformed entry resilience, and LRU cap.
+    failWrite = false;
+    store.set(
+      'yuri.chatAmbientBackdropSessions.v1',
+      JSON.stringify([
+        ['ses_old_valid', 'mist-peaks'],
+        ['ses_bad_scene', 'not-a-scene'],
+        ['', 'whale-deep'],
+        ['ses_race_override', 'bamboo-grove'],
+      ]),
+    );
+    let releaseGet!: () => void;
+    const gate = new Promise<void>(resolve => {
+      releaseGet = resolve;
+    });
+    const pref2 = loadPref({
+      getItem: async (k: string) => {
+        await gate;
+        return store.get(k) ?? null;
+      },
+    });
+
+    // Bind while hydration is still in flight; live bind must win immediately and after hydration finishes.
+    pref2.bindChatAmbientBackdropSession('ses_race_override', 'arcane-magic');
+    pref2.bindChatAmbientBackdropSession('ses_brand_new', 'desk-figurine');
+    expect(pref2.resolveChatAmbientBackdropSession('ses_race_override')).toBe('arcane-magic');
+    expect(pref2.resolveChatAmbientBackdropSession('ses_brand_new')).toBe('desk-figurine');
+
+    releaseGet();
+    await pref2.loadChatAmbientBackdropSessions();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    expect(pref2.resolveChatAmbientBackdropSession('ses_old_valid')).toBe('mist-peaks');
+    expect(pref2.resolveChatAmbientBackdropSession('ses_race_override')).toBe('arcane-magic');
+    expect(pref2.resolveChatAmbientBackdropSession('ses_brand_new')).toBe('desk-figurine');
+
+    // Fresh process reloads merged persisted bindings cleanly.
+    const pref3 = loadPref();
+    await pref3.loadChatAmbientBackdropSessions();
+    expect(pref3.resolveChatAmbientBackdropSession('ses_old_valid')).toBe('mist-peaks');
+    expect(pref3.resolveChatAmbientBackdropSession('ses_race_override')).toBe('arcane-magic');
+    expect(pref3.resolveChatAmbientBackdropSession('ses_brand_new')).toBe('desk-figurine');
+
+    // Malformed Storage payload degrades safely to deterministic hash fallback.
+    store.set('yuri.chatAmbientBackdropSessions.v1', '{broken-json');
+    const pref4 = loadPref();
+    await pref4.loadChatAmbientBackdropSessions();
+    expect(pref4.resolveChatAmbientBackdropSession('ses_fallback_1')).toBe(
+      backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey('ses_fallback_1')),
+    );
+
+    // Bounded LRU trims oldest entries beyond 256 while preserving the most recent bindings.
+    for (let i = 0; i < 270; i += 1) {
+      pref4.bindChatAmbientBackdropSession(`ses_lru_${i}`, 'whale-deep');
+    }
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const persistedRaw = store.get('yuri.chatAmbientBackdropSessions.v1');
+    const persistedEntries = JSON.parse(persistedRaw ?? '[]') as Array<[string, string]>;
+    expect(persistedEntries).toHaveLength(256);
+    expect(persistedEntries[0]?.[0]).toBe('ses_lru_14');
+    expect(persistedEntries[persistedEntries.length - 1]?.[0]).toBe('ses_lru_269');
   });
 });

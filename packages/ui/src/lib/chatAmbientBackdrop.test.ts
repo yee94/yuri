@@ -5,6 +5,7 @@ import {
   CHAT_AMBIENT_BACKDROP_IDS,
   CHAT_AMBIENT_BACKDROP_PROFILES,
   chatAmbientBackdropSeedFromKey,
+  isChatAmbientBackdropId,
   pickChatAmbientBackdropId,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
@@ -129,6 +130,14 @@ describe('chatAmbientBackdrop', () => {
       expect(next).not.toBe(prev);
       prev = next;
     }
+
+    for (const id of CHAT_AMBIENT_BACKDROP_IDS) {
+      expect(isChatAmbientBackdropId(id)).toBe(true);
+    }
+    expect(isChatAmbientBackdropId('unknown-scene')).toBe(false);
+    expect(isChatAmbientBackdropId('')).toBe(false);
+    expect(isChatAmbientBackdropId(null)).toBe(false);
+    expect(isChatAmbientBackdropId(42)).toBe(false);
   });
 
   it('keeps idle opacity whisper-quiet and gently lifts lighting & bead presence during loading', () => {

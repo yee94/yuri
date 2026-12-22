@@ -17,7 +17,6 @@ import {
 import {
   buildChatAmbientArtworkUri,
   CHAT_AMBIENT_BACKDROP_PROFILES,
-  chatAmbientBackdropSeedFromKey,
   pickChatAmbientBackdropId,
   resolveChatAmbientBackdropPresentation,
   resolveChatAmbientElementDimensions,
@@ -31,10 +30,15 @@ import {
 import { nativeAppearance } from './appearance';
 import { colorScheme } from './appearance-colors';
 import {
+  bindChatAmbientBackdropSession,
   chatAmbientBackdropEnabled,
   chatAmbientBackdropLoaded,
   loadChatAmbientBackdropPreference,
+  loadChatAmbientBackdropSessions,
+  resolveChatAmbientBackdropSession,
 } from './chat-ambient-backdrop-preference';
+
+export { bindChatAmbientBackdropSession };
 import { hasActiveChromeSlot } from './desktop-chrome-slot';
 import { desktopPalette } from './desktop-theme';
 
@@ -356,6 +360,8 @@ function SceneElementView(props: {
 export function ChatAmbientBackdrop(props: {
   /** Stable session identifier for deterministic per-session assignment across the 6 scenes. */
   sessionKey?: () => string | undefined;
+  /** Notifies draft hosts of the active scene so they can bind it to a newly created session. */
+  onSceneChange?: (id: ChatAmbientBackdropId) => void;
   /** Whether the conversation is currently generating/loading/sending. */
   loading?: () => boolean;
   /** Whether this conversation view is currently foregrounded and visible. */
@@ -391,6 +397,7 @@ export function ChatAmbientBackdrop(props: {
   if (touchOs) {
     void loadChatAmbientBackdropPreference();
   }
+  void loadChatAmbientBackdropSessions();
 
   const backdropEnabled = computed(() => {
     if (platform?.desktop) {
@@ -407,9 +414,15 @@ export function ChatAmbientBackdrop(props: {
 
   const presetId = computed<ChatAmbientBackdropId>(() => {
     const key = props.sessionKey?.();
-    if (key) return pickChatAmbientBackdropId(chatAmbientBackdropSeedFromKey(key));
+    if (key) return resolveChatAmbientBackdropSession(key);
     return picked();
   });
+
+  if (props.onSceneChange) {
+    effect(() => {
+      props.onSceneChange?.(presetId());
+    });
+  }
 
   const profile = computed(() => CHAT_AMBIENT_BACKDROP_PROFILES[presetId()]);
   const dark = computed(resolveDarkScheme);

@@ -111,7 +111,7 @@ async function pageFixture(uiResponse: (path: string, method?: string, body?: un
     './composer-surface': { nativeComposerSurface: {}, NativeSessionGlass: 'SessionGlass', androidChatComposerSurface: () => ({}) }, './android-composer-glass': { AndroidComposerGlass: 'AndroidComposerGlass' }, './agent-avatar': { NativeAgentAvatar: 'Avatar' }, './message-text': { nativeQuoteBorderColor: () => 'border' }, './composer-inline-chips': await import('./composer-inline-chips'), './glass-surface': { androidFloatingSurface: () => ({}), androidFlatSurface: () => ({}) }, './composer-commands-model': await import('./composer-commands-model'),
     './desktop-theme': { desktopPalette: () => ({ dark: false }), mobileComposerFrostBorderStyle: () => ({}) },
     './desktop-chrome-slot': { DesktopChromeSlot: 'DesktopChromeSlot', hasActiveChromeSlot: () => false },
-    './chat-ambient-backdrop': { ChatAmbientBackdrop: 'ChatAmbientBackdrop' },
+    './chat-ambient-backdrop': { ChatAmbientBackdrop: 'ChatAmbientBackdrop', bindChatAmbientBackdropSession: vi.fn() },
     './welcome-hero-artwork': { WelcomeHeroArtwork: 'WelcomeHeroArtwork' },
     './composer-command-router': await import('./composer-command-router'),
     './attachment-pick': await import('./attachment-pick'),

@@ -39,6 +39,12 @@ export const CHAT_AMBIENT_BACKDROP_IDS = [
 
 export type ChatAmbientBackdropId = (typeof CHAT_AMBIENT_BACKDROP_IDS)[number];
 
+const CHAT_AMBIENT_BACKDROP_ID_SET: ReadonlySet<string> = new Set(CHAT_AMBIENT_BACKDROP_IDS);
+
+export function isChatAmbientBackdropId(value: unknown): value is ChatAmbientBackdropId {
+  return typeof value === 'string' && CHAT_AMBIENT_BACKDROP_ID_SET.has(value);
+}
+
 export type ChatAmbientAnchor =
   | 'fill'
   | 'top-left'

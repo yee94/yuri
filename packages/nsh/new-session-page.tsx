@@ -25,7 +25,8 @@ import { localSessionReferenceCandidates } from './composer-references';
 import { NativeReferencePicker } from './composer-references-controls';
 import { NativeComposerSend } from './composer-send';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
-import { ChatAmbientBackdrop } from './chat-ambient-backdrop';
+import { bindChatAmbientBackdropSession, ChatAmbientBackdrop } from './chat-ambient-backdrop';
+import type { ChatAmbientBackdropId } from '../ui/src/lib/chatAmbientBackdrop';
 import { WelcomeHeroArtwork } from './welcome-hero-artwork';
 import { NativeToast, type ToastMessage } from './error-notice';
 import { Icon } from './Icon';
@@ -189,6 +190,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
   const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null, resume: false, launchTransition: false });
+  let activeBackdropId: ChatAmbientBackdropId | undefined;
   let addProjectRequested = false, openProvidersRequested = false, editor: InputRef | null = null, attachmentStrip: ViewRef | null = null, editorFocused = false, restoreModelKeyboard = false, publishedSelection: string | undefined;
   let rootView: ViewRef | null = null, composerCardRef: ViewRef | null = null, shellPreviewRowRef: ViewRef | null = null;
   let launchSeq = 0, glideMeasureFrame: number | undefined, shellMeasureFrame: number | undefined, onFlightTakeoff: (() => void) | null = null;
@@ -323,6 +325,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     const draftSnapshot = owner.durable.draft();
     const needsPostClearMeasure = pressedFiles.length > 0 || draftSnapshot.includes('\n') || draftSnapshot.length > 48;
     const dockBottomInset = keyboardFrame().height > 0 ? keyboardFrame().height + 12 : safeArea().bottom + 16;
+    const submittedBackdropId = activeBackdropId;
     const keepForeground = async (receipt: Parameters<typeof ownership.transfer>[0]) => { if (current()) return true; await deliverDetachedNewSession(ownership.transfer(receipt, operation), operation, props.deviceChatPreferences); return false; };
     await batch(() => ownership.submit(() => perform(async () => {
       const [beforeRootM, beforeComposerM] = embedded ? await Promise.all([beforeRootPromise ?? null, beforeComposerPromise ?? null]) : [null, null];
@@ -465,7 +468,9 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
           startEmbeddedLaunch({ hasPreview: true, useBubbleFlight: Boolean(animateEmbedded && pressedMeasurement), useShellGlide: false });
         });
       } }, operation);
-      if (!receipt || !(await keepForeground(receipt))) return;
+      if (!receipt) return;
+      bindChatAmbientBackdropSession(receipt.target.id, submittedBackdropId);
+      if (!(await keepForeground(receipt))) return;
       if (embedded && !launchStarted) startEmbeddedLaunch({ hasPreview: false, useBubbleFlight: false, useShellGlide: false });
       if (embedded) await launchTransitionPromise;
       const flight = previewFlight.whenSettled(); if (flight) await flight;
@@ -561,6 +566,9 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       variant="welcome"
       active={current}
       loading={() => owner.submitting() || state.launchTransition()}
+      onSceneChange={id => {
+        activeBackdropId = id;
+      }}
     />
     <DesktopChromeSlot
       slot="window.backdrop"

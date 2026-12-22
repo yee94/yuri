@@ -39,7 +39,8 @@ import { magicCommand } from './composer';
 import { localSessionReferenceCandidates } from './composer-references';
 import { createDesktopComposerController, DESKTOP_SHELL_UNSUPPORTED_MESSAGE } from './desktop-composer-controller';
 import { DesktopChromeSlot } from './desktop-chrome-slot';
-import { ChatAmbientBackdrop } from './chat-ambient-backdrop';
+import { bindChatAmbientBackdropSession, ChatAmbientBackdrop } from './chat-ambient-backdrop';
+import type { ChatAmbientBackdropId } from '../ui/src/lib/chatAmbientBackdrop';
 import { WelcomeHeroArtwork } from './welcome-hero-artwork';
 import {
   DesktopComposerPopups,
@@ -768,6 +769,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     userManuallyPickedAgent: false,
     actionToast: null as DesktopToastMessage | null,
   });
+  let activeBackdropId: ChatAmbientBackdropId | undefined;
 
   const [pickers, setPickers] = createStore({
     open: null as 'model' | 'agent' | null,
@@ -2311,6 +2313,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       ? sessionDraftHost(app.connection(), app.connection()?.id ?? hostID, submitRemote.remote)
       : hostID;
 
+    const submittedBackdropId = activeBackdropId;
     setDraft('submitting', true);
 
     const animateTransition = !untracked(reduceMotion);
@@ -2680,6 +2683,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         const created = remoteCreated
           ? remoteCreated
           : await (targetHost ? targetHost.createSession(sessionTarget) : createSession(sessionTarget));
+        bindChatAmbientBackdropSession((remoteCreated ?? created).id, submittedBackdropId);
         if (!isStillCurrent()) return;
 
         if (sel.agent) {
@@ -3556,6 +3560,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         active={isDraftActive}
         rotateActive={isDraftActive}
         loading={launchTransitionActive}
+        onSceneChange={id => {
+          activeBackdropId = id;
+        }}
       />
       <If when={!miniChat}>
         <DesktopChromeSlot
