@@ -9,6 +9,7 @@ export type RemoteDesktopState = { phase: 'connecting' | 'live' | 'closed' | 'pa
 export type RemoteDesktopCall = (name: string, body: Record<string, unknown>) => Promise<unknown>;
 
 const unit = (v: number) => Number.isFinite(v) && v >= 0 && v <= 1;
+const textChunk = 1024;
 const keys = new Set(['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete', 'Home', 'End', 'PageUp', 'PageDown']);
 const terminalCodes = new Set(['disabled', 'unsupported', 'helper_unavailable', 'authentication_required', 'permission_denied', 'runtime_changed']);
 
@@ -17,8 +18,41 @@ export const validRemoteDesktopInput = (input: RemoteDesktopInput): boolean =>
   input.type === 'release' ? true
     : input.type === 'pointer' ? ['down', 'up', 'move', 'click', 'right'].includes(input.action) && unit(input.x) && unit(input.y)
     : input.type === 'scroll' ? Number.isFinite(input.dx) && Number.isFinite(input.dy) && Math.abs(input.dx) <= 1000 && Math.abs(input.dy) <= 1000
-    : input.type === 'text' ? input.text.length > 0 && input.text.length <= 1024
+    : input.type === 'text' ? input.text.length > 0 && input.text.length <= textChunk
     : input.type === 'key' && keys.has(input.key);
+
+/** The hidden native editor reports its entire value, including edits queued before a clear lands. */
+export function createRemoteDesktopKeyboard(send: (input: RemoteDesktopInput) => void, clearPrefix: (units: number) => void) {
+  let sentUnits = 0, composing = false, pending: string | undefined;
+  const commit = (value: string) => {
+    const previous = sentUnits;
+    sentUnits = value.length;
+    for (let start = previous; start < value.length;) {
+      let end = Math.min(start + textChunk, value.length);
+      if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
+      send({ type: 'text', text: value.slice(start, end) });
+      start = end;
+    }
+    // Only one deletion at a time. Its change event may still contain a later, already sent edit.
+    if (sentUnits && (!previous || sentUnits < previous)) clearPrefix(sentUnits);
+  };
+  return {
+    change(value: string) {
+      if (composing) pending = value;
+      else commit(value);
+    },
+    composition(active: boolean) {
+      composing = active;
+      if (!active && pending !== undefined) {
+        commit(pending);
+        pending = undefined;
+      }
+    },
+    key(key: string) {
+      if (!composing && (key === 'Enter' || (key === 'Backspace' && !sentUnits))) send({ type: 'key', key });
+    },
+  };
+}
 
 const isValidFrame = (e: Record<string, unknown>) =>
   Number.isSafeInteger(e.frame) && Number(e.frame) > 0 && typeof e.source === 'string' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(e.source) && e.source.length <= 700_000

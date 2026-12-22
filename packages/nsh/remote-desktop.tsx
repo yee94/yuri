@@ -6,16 +6,29 @@ import { t } from './i18n';
 import { createActive, createStorageSignal, createStore } from './kit';
 import { native } from './runtime';
 import { createDesktopGestures, type DesktopTransform, type DesktopViewport } from '../ui/src/lib/remote-desktop/gestures';
-import { createRemoteDesktopFrameBuffer, createRemoteDesktopSession, remoteDesktopMessageKey, type RemoteDesktopFrameSlot, type RemoteDesktopState } from './remote-desktop-core';
+import { createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, remoteDesktopMessageKey, type RemoteDesktopFrameSlot, type RemoteDesktopInput, type RemoteDesktopState } from './remote-desktop-core';
 import { decodeRemoteDesktopBarPlace, encodeRemoteDesktopBarPlace, nextRemoteDesktopOrientation, remoteDesktopBarCenter, remoteDesktopBarNearest, remoteDesktopBarVertical, remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea, remoteDesktopUsesNativeOrientation, type RemoteDesktopBarPlace, type RemoteDesktopOrientation, type RemoteDesktopPoint } from './remote-desktop-geometry';
 
 // The row over the keyboard carries the keys a phone keyboard lacks; Backspace and Return come from the keyboard itself.
 const accessoryKeys = [{ key: 'Escape', label: 'esc' }, { key: 'Tab', label: 'tab' }, { key: 'ArrowLeft', label: '←' }, { key: 'ArrowDown', label: '↓' }, { key: 'ArrowUp', label: '↑' }, { key: 'ArrowRight', label: '→' }] as const;
-const white = '#FFFFFF', barMargin = 8, barButtonStyle = { width: 38, height: 38 }, accessoryHeight = 48, textChunk = 1024;
+const white = '#FFFFFF', barMargin = 8, barButtonStyle = { width: 38, height: 38 }, accessoryHeight = 48;
 const barSurface = (): ViewStyle => platform.os === 'android' ? { backgroundColor: '#1C1C1E', borderWidth: 0.5, borderColor: 'rgba(255,255,255,0.14)', ...androidGlassFinish() } : { glassEffect: 'regular', backdropFilter: 'blur(20px)' };
 
 const BarButton = (props: { testID: string; label: string; disabled?: boolean; selected?: boolean; style?: ViewStyle; onPress: () => void; children: JSX.Element }) =>
   <Button testID={props.testID} class="rounded-full items-center justify-center" style={{ ...barButtonStyle, ...props.style }} disabled={props.disabled} selected={props.selected} accessibilityLabel={props.label} onPress={props.onPress}>{props.children}</Button>;
+
+function RemoteDesktopKeyboard(props: { send: (value: RemoteDesktopInput) => void; onBlur: () => void }) {
+  let input: InputRef | null = null;
+  const keyboard = createRemoteDesktopKeyboard(props.send, units => {
+    input?.setSelection(0, units);
+    input?.insertText('');
+  });
+  return <Input testID="remote-desktop-text" ref={v => { input = v; }} autoFocus caret={false}
+    style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0.02, color: 'transparent', borderWidth: 0, padding: 0, backgroundColor: 'transparent' }}
+    ios={{ keyboardAppearance: 'dark' }} autoCorrect={false} autoCapitalize="none" autoComplete="off" returnKeyType="default" submitBehavior="submit" accessibilityLabel={t('remoteDesktop.text')}
+    onChange={e => keyboard.change(e.value)} onCompositionChange={e => keyboard.composition(e.composing)}
+    onKeyPress={e => { if (e.key === 'Backspace') keyboard.key(e.key); }} onSubmit={() => keyboard.key('Enter')} onBlur={props.onBlur} />;
+}
 
 /** Mount in a full-screen native route, above the retained source tab/chat. No WebView. */
 export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: boolean; onOrientationChange?: (orientation: RemoteDesktopOrientation | undefined) => void; onClose: () => void }) {
@@ -27,13 +40,13 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
   const [ui, setUi] = createStore({
     lockedOrientation: undefined as RemoteDesktopOrientation | undefined, state: { phase: 'connecting' } as RemoteDesktopState,
     slot0: undefined as string | undefined, slot1: undefined as string | undefined, visibleSlot: undefined as RemoteDesktopFrameSlot | undefined, activeSlot: undefined as RemoteDesktopFrameSlot | undefined,
-    keyboard: false, draft: '', rotation: 0, size: { width: 1, height: 1 }, region: { width: 1, height: 1 },
+    keyboard: false, rotation: 0, size: { width: 1, height: 1 }, region: { width: 1, height: 1 },
     transform: { scale: 1, x: 0, y: 0 } as DesktopTransform, settling: false, measurementFailed: false, barSize: { width: 44, height: 44 }, dragged: null as RemoteDesktopPoint | null,
   });
   const framePatch = () => { const cur = frameBuffer.state; return { slot0: cur.slots[0]?.source, slot1: cur.slots[1]?.source, visibleSlot: cur.visible, activeSlot: cur.visible ?? cur.loading }; };
 
-  let root: ViewRef | null = null, input: InputRef | null = null, measured = false, pageOrigin = { x: 0, y: 0 }, measurement = 0;
-  let initialPortrait: boolean | undefined, zoomed = false, composing = false, lastPhase: RemoteDesktopState['phase'] = 'connecting';
+  let root: ViewRef | null = null, measured = false, pageOrigin = { x: 0, y: 0 }, measurement = 0;
+  let initialPortrait: boolean | undefined, zoomed = false, lastPhase: RemoteDesktopState['phase'] = 'connecting';
   let barDrag: { start: RemoteDesktopPoint; touch: RemoteDesktopPoint; last: RemoteDesktopPoint; previous: RemoteDesktopPoint; at: number; previousAt: number } | undefined;
   let viewport: DesktopViewport = { width: 1, height: 1, remoteWidth: 1920, remoteHeight: 1080 };
   const pointers = new Set<number>();
@@ -57,7 +70,6 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     apply: (value, settle = false) => { setUi({ settling: settle, transform: value }); const next = value.scale > (zoomed ? 1.01 : 1.05); if (next !== zoomed) { zoomed = next; session.setZoomed(next); } },
   });
   effect(() => { const active = props.active !== false && lifecycle() === 'active', scope = props.scopeKey; untracked(() => { session.setActive(active, scope); if (!active) cancelInteraction(true); }); });
-  effect(() => { const open = ui.keyboard(); untracked(() => { if (open) input?.focus(); else { input?.blur(); composing = false; setUi('draft', ''); } }); });
   cleanup(() => { measurement++; cancelInteraction(); props.onOrientationChange?.(undefined); session.dispose(); });
 
   const live = () => ui.state().phase === 'live' && !ui.measurementFailed(), logical = () => remoteDesktopPageSize(ui.size().width, ui.size().height, ui.rotation());
@@ -107,8 +119,6 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     },
     onResponderTerminate: () => { barDrag = undefined; setUi('dragged', null); }, onResponderTerminationRequest: () => false,
   };
-  // Committed text leaves at once and the hidden field empties; text still being composed stays until it is chosen.
-  const flushDraft = () => { if (composing || !ui.draft()) return; const v = ui.draft(); setUi('draft', ''); for (let i = 0; i < v.length; i += textChunk) void session.send({ type: 'text', text: v.slice(i, i + textChunk) }); };
   const onSlotResult = (slot: RemoteDesktopFrameSlot, ok: boolean) => { const frame = ok ? frameBuffer.loaded(slot) : frameBuffer.failed(slot); if (!frame) return; setUi(framePatch()); if (ok) void session.decoded(frame); else session.decodeFailed(frame); };
 
   return <View testID="remote-desktop-page" class="flex-1 overflow-hidden" style={{ backgroundColor: '#000000' }} ref={v => { root = v; }}
@@ -160,12 +170,7 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
           </Scroll>
         </View>
       </If>
-      <Input testID="remote-desktop-text" ref={v => { input = v; }} value={ui.draft()} caret={false}
-        style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0.02, color: 'transparent', borderWidth: 0, padding: 0, backgroundColor: 'transparent' }}
-        ios={{ keyboardAppearance: 'dark' }} autoCorrect={false} autoCapitalize="none" autoComplete="off" returnKeyType="default" submitBehavior="submit" disabled={!live()} accessibilityLabel={t('remoteDesktop.text')}
-        onChange={e => { setUi('draft', e.value); flushDraft(); }} onCompositionChange={e => { composing = e.composing; if (!e.composing) flushDraft(); }}
-        onKeyPress={e => { if (e.key === 'Backspace' && !ui.draft() && !composing) void session.send({ type: 'key', key: 'Backspace' }); }}
-        onSubmit={() => { if (!composing) { flushDraft(); void session.send({ type: 'key', key: 'Enter' }); } }} onBlur={() => { if (ui.keyboard()) setUi('keyboard', false); }} />
+      <If when={ui.keyboard() && live()}><RemoteDesktopKeyboard send={value => { void session.send(value); }} onBlur={() => setUi('keyboard', false)} /></If>
     </View>
   </View>;
 }

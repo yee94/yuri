@@ -134,6 +134,9 @@ API_AVAILABLE(macos(12.3))
     CGColorSpaceRef _srgbColorSpace;
     IOPMAssertionID _sleepAssertion;
     BOOL _hasSleepAssertion;
+    IOPMAssertionID _wakeAssertion;
+    NSTimeInterval _nextWakeAttempt;
+    BOOL _displayBlank; // Owned by _captureQueue.
 
     // Quartz input state (owned exclusively on _inputQueue).
     CGEventSourceRef _eventSource;
@@ -215,6 +218,14 @@ API_AVAILABLE(macos(12.3))
         CFRelease(_eventSource);
         _eventSource = NULL;
     }
+    [self releaseDisplayAssertions];
+}
+
+- (void)releaseDisplayAssertions {
+    if (_wakeAssertion != kIOPMNullAssertionID) {
+        IOPMAssertionRelease(_wakeAssertion);
+        _wakeAssertion = kIOPMNullAssertionID;
+    }
     if (_hasSleepAssertion) {
         IOPMAssertionRelease(_sleepAssertion);
         _hasSleepAssertion = NO;
@@ -291,14 +302,35 @@ API_AVAILABLE(macos(12.3))
     dispatch_resume(_keepaliveTimer);
 }
 
+- (void)wakeDisplay {
+    // The physical display must wake even at the lock screen. A sleep inhibitor alone cannot turn it on.
+    IOPMAssertionID activity = _wakeAssertion;
+    if (IOPMAssertionDeclareUserActivity(CFSTR("Yuri Remote Desktop"), kIOPMUserActiveLocal, &activity) == kIOReturnSuccess) {
+        _wakeAssertion = activity;
+    }
+}
+
+// After startup all wake requests run on _inputQueue, which stop drains before releasing the assertions.
+- (void)wakeSleepingDisplay {
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (now < _nextWakeAttempt || !CGDisplayIsAsleep(_displayID)) return;
+    [_stateLock lock];
+    BOOL stopped = _stopped;
+    [_stateLock unlock];
+    if (stopped || !CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()) return;
+    _nextWakeAttempt = now + 1.0;
+    [self wakeDisplay];
+}
+
 - (void)start {
     if (!CGPreflightScreenCaptureAccess() || !AXIsProcessTrusted()) {
         [self notifyEnded:"permission_required"];
         return;
     }
 
+    [self wakeDisplay];
     IOReturn assertionErr = IOPMAssertionCreateWithName(
-        kIOPMAssertionTypeNoDisplaySleep,
+        kIOPMAssertPreventUserIdleDisplaySleep,
         kIOPMAssertionLevelOn,
         CFSTR("Yuri Remote Desktop Active"),
         &_sleepAssertion);
@@ -618,6 +650,10 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
             if (statusNum) {
                 NSInteger status = 0;
                 if (CFNumberGetValue(statusNum, kCFNumberNSIntegerType, &status)) {
+                    if (status == SCFrameStatusBlank && !_displayBlank) {
+                        dispatch_async(_inputQueue, ^{ [self wakeSleepingDisplay]; });
+                    }
+                    _displayBlank = status == SCFrameStatusBlank;
                     if (status != SCFrameStatusComplete) {
                         return;
                     }
@@ -660,6 +696,14 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 
 // ---- Quartz Input Injection ----
 
+- (BOOL)canInjectInput {
+    if (!AXIsProcessTrusted()) return NO;
+    if (CGDisplayIsActive(_displayID)) return YES;
+    // Never replay a click or keystroke against whatever becomes focused after wake.
+    [self wakeSleepingDisplay];
+    return NO;
+}
+
 - (void)postMouseType:(CGEventType)type button:(CGMouseButton)button clicks:(int64_t)clicks {
     CGEventRef ev = CGEventCreateMouseEvent(_eventSource, type, _cursorPoint, button);
     if (!ev) return;
@@ -678,7 +722,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 - (void)injectPointerAction:(uint32_t)action x:(double)x y:(double)y {
     if (!isfinite(x) || !isfinite(y) || x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0) return;
     dispatch_async(_inputQueue, ^{
-        if (!AXIsProcessTrusted() || CGDisplayIsActive(self->_displayID) == 0) return;
+        if (![self canInjectInput]) return;
         CGRect bounds = CGDisplayBounds(self->_displayID);
         double maxW = fmax(0.0, bounds.size.width - 1.0);
         double maxH = fmax(0.0, bounds.size.height - 1.0);
@@ -729,7 +773,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     int32_t w1 = (int32_t)llround(fmax(-1000.0, fmin(1000.0, -dy)));
     int32_t w2 = (int32_t)llround(fmax(-1000.0, fmin(1000.0, -dx)));
     dispatch_async(_inputQueue, ^{
-        if (!AXIsProcessTrusted() || CGDisplayIsActive(self->_displayID) == 0) return;
+        if (![self canInjectInput]) return;
         CGEventRef ev = CGEventCreateScrollWheelEvent2(self->_eventSource, kCGScrollEventUnitPixel, 2, w1, w2, 0);
         if (ev) {
             CGEventPost(kCGHIDEventTap, ev);
@@ -740,7 +784,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
 
 - (void)injectKeyCode:(uint16_t)keyCode {
     dispatch_async(_inputQueue, ^{
-        if (!AXIsProcessTrusted() || CGDisplayIsActive(self->_displayID) == 0) return;
+        if (![self canInjectInput]) return;
         CGEventRef down = CGEventCreateKeyboardEvent(self->_eventSource, (CGKeyCode)keyCode, true);
         if (down) {
             CGEventPost(kCGHIDEventTap, down);
@@ -758,7 +802,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     if (!utf16 || len == 0 || len > 1024) return;
     NSData *copy = [NSData dataWithBytes:utf16 length:len * sizeof(uint16_t)];
     dispatch_async(_inputQueue, ^{
-        if (!AXIsProcessTrusted() || CGDisplayIsActive(self->_displayID) == 0) return;
+        if (![self canInjectInput]) return;
         const UniChar *chars = (const UniChar *)copy.bytes;
         UniCharCount count = (UniCharCount)(copy.length / sizeof(uint16_t));
         CGEventRef down = CGEventCreateKeyboardEvent(self->_eventSource, 0, true);
@@ -816,10 +860,7 @@ didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
     dispatch_sync(_inputQueue, ^{
         [self releaseMouseOnInputQueue];
     });
-    if (_hasSleepAssertion) {
-        IOPMAssertionRelease(_sleepAssertion);
-        _hasSleepAssertion = NO;
-    }
+    [self releaseDisplayAssertions];
 }
 
 @end

@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from 'vitest';
-import { createRemoteDesktopFrameBuffer, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
+import { createRemoteDesktopFrameBuffer, createRemoteDesktopKeyboard, createRemoteDesktopSession, remoteDesktopMessageKey, validRemoteDesktopInput, type RemoteDesktopCall, type RemoteDesktopFrame, type RemoteDesktopState } from './remote-desktop-core';
 import { remoteDesktopLocalPoint, remoteDesktopPageSize, remoteDesktopSafeArea } from './remote-desktop-geometry';
 
 function fixture(callImpl: RemoteDesktopCall = async () => true) {
@@ -12,6 +12,53 @@ function fixture(callImpl: RemoteDesktopCall = async () => true) {
   const frame = (id = 1) => emit({ type: 'frame', frame: id, width: 1440, height: 810, source: 'data:image/jpeg;base64,/9j/2Q==' });
   return { session, call, emit, snapshots, state, frame, owner, unsubscribe };
 }
+
+describe('remote desktop hidden keyboard', () => {
+  test('queued edits send only new units while a native clear is in flight', () => {
+    const send = vi.fn(), clear = vi.fn(), keyboard = createRemoteDesktopKeyboard(send, clear);
+    keyboard.change('a');
+    keyboard.change('aa');
+    keyboard.change('aab');
+    expect(clear.mock.calls).toEqual([[1]]);
+    keyboard.change('ab'); // The native deletion removed only the first character.
+    keyboard.change('');
+    expect(clear.mock.calls).toEqual([[1], [2]]);
+    expect(send.mock.calls).toEqual(['a', 'a', 'b'].map(text => [{ type: 'text', text }]));
+    for (let i = 0; i < 100; i++) {
+      keyboard.change('b');
+      keyboard.change('');
+    }
+    expect(send).toHaveBeenCalledTimes(103);
+  });
+
+  test('composition waits for the commit, ignores cancellation and does not repeat it at submit', () => {
+    const send = vi.fn(), clear = vi.fn(), keyboard = createRemoteDesktopKeyboard(send, clear);
+    keyboard.composition(true);
+    keyboard.change('n');
+    keyboard.key('Backspace');
+    keyboard.change('');
+    keyboard.composition(false);
+    keyboard.composition(true);
+    keyboard.change('ni');
+    keyboard.key('Enter');
+    keyboard.change('你');
+    expect(send).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    keyboard.composition(false);
+    keyboard.composition(false);
+    keyboard.change('');
+    keyboard.key('Enter');
+    expect(send.mock.calls).toEqual([[{ type: 'text', text: '你' }], [{ type: 'key', key: 'Enter' }]]);
+  });
+
+  test('long pastes respect the bridge limit without splitting a surrogate pair', () => {
+    const send = vi.fn(), clear = vi.fn(), keyboard = createRemoteDesktopKeyboard(send, clear);
+    const prefix = 'a'.repeat(1023);
+    keyboard.change(prefix + '🙂z');
+    expect(send.mock.calls).toEqual([[{ type: 'text', text: prefix }], [{ type: 'text', text: '🙂z' }]]);
+    expect(clear.mock.calls).toEqual([[1026]]);
+  });
+});
 
 describe('native desktop owner and decode lifecycle (no NSH runtime)', () => {
   test('a hidden/constructed page does no transport work; opening uses only named Swift operations', () => {
