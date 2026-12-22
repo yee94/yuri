@@ -1,7 +1,7 @@
 FROM node:24-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-RUN npm install -g bun@1.3.14
+RUN npm install -g bun@1.5.0
 WORKDIR /source
 COPY package.json bun.lock ./
 COPY patches/ patches/

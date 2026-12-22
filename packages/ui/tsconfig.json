@@ -13,10 +13,9 @@
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "baseUrl": "./src",
     "paths": {
-      "@/*": ["./*"],
-      "@yuriai/ui/*": ["./*"]
+      "@/*": ["./src/*"],
+      "@yuriai/ui/*": ["./src/*"]
     }
   },
   "include": ["src"]

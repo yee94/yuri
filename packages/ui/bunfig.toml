@@ -1,0 +1,4 @@
+[test]
+environment = "happy-dom"
+preload = ["../../scripts/test/ui-setup.ts"]
+pathIgnorePatterns = ["**/assistant-avatar/performance.chrome.test.ts"]

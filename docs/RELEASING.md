@@ -243,7 +243,7 @@ git tag "relay/v$VERSION"
 git push origin "relay/v$VERSION"
 ```
 
-`relay-release.yml` 会校验 tag / 包版本、要求 `NPM_TOKEN`，并用 pinned Bun 1.3.14 / Node 24 做 frozen install 后跑 Relay 全量 Vitest、type-check、lint、Node smoke 与 `npm pack --dry-run` 包契约检查。npm 与 Docker 发布都依赖该测试 job 成功；`release-gate` 纳入测试结果。Docker 复用 `.github/workflows/relay-docker.yml`（`linux/amd64` + `linux/arm64`），并关闭根版本匹配。镜像默认入口仍是 Layer 1，同时携带 Node 24 与 `yuri-push-relay`。Secrets / variables 与完整 release 相同：`NPM_TOKEN`、`DOCKERHUB_TOKEN`、`DOCKERHUB_USERNAME`。普通 `v*` 行为不变。
+`relay-release.yml` 会校验 tag / 包版本、要求 `NPM_TOKEN`，并用 pinned Bun 1.5.0 / Node 24 做 frozen install 后跑 Relay 全量 Vitest、type-check、lint、Node smoke 与 `npm pack --dry-run` 包契约检查。npm 与 Docker 发布都依赖该测试 job 成功；`release-gate` 纳入测试结果。Docker 复用 `.github/workflows/relay-docker.yml`（`linux/amd64` + `linux/arm64`），并关闭根版本匹配。镜像默认入口仍是 Layer 1，同时携带 Node 24 与 `yuri-push-relay`。Secrets / variables 与完整 release 相同：`NPM_TOKEN`、`DOCKERHUB_TOKEN`、`DOCKERHUB_USERNAME`。普通 `v*` 行为不变。
 
 手动验证（不发 npm、Docker 只构建不推送）：
 
@@ -299,7 +299,7 @@ gh workflow run release.yml --repo yee94/yuri --ref main \
 
 恢复入口校验原 Release run、tag commit、桌面双架构 Linux/macOS/Windows、Android、npm 的构建与发布记录。草稿中 Linux 构建或上传未完成时，用恢复分支的 `packages/web/scripts/portable/Dockerfile` 和原 tag 源码重建双架构安装包，冒烟测试及上传成功后才能发布。稳定版还要求 IPA 已成功上传，iOS 仅允许旧的外测送审步骤失败。复用原始 build number 和现有安装包，继续原 commit 的 Relay 镜像、资产完整性校验、正式 Release 和同版本 OTA。若原运行的 NSH Android 任务失败，恢复入口先确认 NSH TestFlight 已分发或原运行明确跳过 iOS，再用原 tag 源码和构建号重跑 NSH Android 的构建、签名和上传。正常发布与恢复共用同一套 finalize 步骤，清理过期 Android 版本化资产，并校验该版本应有的发行资产。恢复运行沿用原 tag。
 
-同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.3.14，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
+同一入口也可恢复 GitHub Release 已公开、但 `finalize-release` 的 `Deploy update service to Vercel` 失败的运行：必须有原运行发布 Release 成功的步骤记录，且唯一失败步骤为该部署。无需撤回 Release、移动 tag 或重复上传 IPA。修复 workflow 后从 `main` 传入原 `resume_run_id`；直接 rerun 旧运行不会加载新的 workflow。稳定版 finalize job 显式安装 Bun 1.5.0，供 Vercel 按 `bun.lock` 打包 Node Functions 时使用，即使更新服务自身没有包依赖也不能省略。
 
 恢复脚本遍历 Release 分页以检查同 tag 是否唯一，但通过 `gh --jq` 只返回目标 tag 的 ID、tag 和 draft 状态；不把历史正文与资产列表传入 Node 子进程缓冲区，避免历史版本增多后触发 `ENOBUFS`。
 

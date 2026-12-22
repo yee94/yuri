@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';

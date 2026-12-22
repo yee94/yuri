@@ -1,0 +1,34 @@
+[lint]
+threads = 4
+ignorePatterns = ["dist/", ".yuri/", "packages/ui/src/lib/assistant-avatar/vendor/"]
+
+[lint.rules]
+# The codebase already marks deliberately-unused bindings with a leading
+# underscore (`_state`, `_reason`, required-but-ignored parameters).
+"@typescript-eslint/no-unused-vars" = ["error", { args = "after-used", argsIgnorePattern = "^_", varsIgnorePattern = "^_", caughtErrorsIgnorePattern = "^_", destructuredArrayIgnorePattern = "^_" }]
+# Path normalization has exactly one home. Warning while existing sites are
+# migrated; promoted to error once the last duplicate is gone.
+"no-restricted-syntax" = [
+  "warn",
+  { selector = "CallExpression[callee.property.name='replace'][arguments.0.regex.pattern='\\\\\\\\']", message = "Use normalizePath / normalizeDirectoryKey from @/lib/pathNormalization instead of converting path separators by hand." },
+  { selector = "CallExpression[callee.property.name='replace'][arguments.0.regex.pattern='^([a-z]):']", message = "Use normalizePath / normalizeDirectoryKey from @/lib/pathNormalization instead of case-folding Windows drive letters by hand." },
+]
+
+[[lint.overrides]]
+files = ["packages/ui/**/*.{ts,tsx}"]
+rules = { "react-hooks/rules-of-hooks" = "error", "react-hooks/exhaustive-deps" = "warn", "react/only-export-components" = ["warn", { allowConstantExport = true }] }
+
+[[lint.overrides]]
+files = ["packages/gateway/**"]
+rules = { "react-hooks/*" = "off", "react/*" = "off" }
+
+[[lint.overrides]]
+files = ["**/lib/pathNormalization.ts"]
+rules = { "no-restricted-syntax" = "off" }
+
+[[lint.overrides]]
+files = [
+  "packages/ui/src/components/chat/ChatInput.tsx",
+  "packages/ui/src/components/chat/useComposerTextareaAutosize.ts",
+]
+rules = { "no-restricted-imports" = ["error", { paths = [{ name = "react", importNames = ["useCallback"], message = "Use @reactuses/core useEvent for event callbacks; useMemo or ordinary functions for render-time selectors and factories." }] }], "no-restricted-properties" = ["error", { property = "useCallback", message = "Use @reactuses/core useEvent for event callbacks; useMemo or ordinary functions for render-time selectors and factories." }] }

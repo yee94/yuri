@@ -27,7 +27,7 @@ download chooser rather than copied release URLs in articles.
 
 ## Local preview
 
-Requires Node.js 24 and Bun 1.3.14 or newer. No new package dependencies are needed.
+Requires Node.js 24 and Bun 1.5.0 or newer. No new package dependencies are needed.
 From the repository root:
 
 ```sh

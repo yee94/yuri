@@ -3,7 +3,7 @@
 Build both languages with `node build.mjs` from this directory. `src/index.template.html`
 owns the page and `src/i18n.mjs` owns Chinese and English copy. Generated entrypoints
 are `dist/index.html` and `dist/en/index.html`. Asset URLs carry content hashes to prevent
-stale scripts and markup from being mixed. Node.js 24 and Bun 1.3.14+ are required
+stale scripts and markup from being mixed. Node.js 24 and Bun 1.5.0+ are required
 at build time: `build.mjs` invokes the Bun Markdown renderer for the handbook.
 No package installation or application runtime is needed to build or serve the
 site; serve `dist/` with any static server. Only referenced public resources

@@ -290,7 +290,7 @@ describe('gui-customization session-skills', () => {
       }
       return Response.json({ data: {} });
     });
-    remoteLeaseJson = vi.fn<(routePath: string, init?: RequestInit) => Promise<any>>(async (routePath: string, init?: RequestInit) => {
+    remoteLeaseJson = vi.fn<(routePath: string, init?: RequestInit) => Promise<any>>(async (routePath: string, _init?: RequestInit) => {
       if (routePath.includes('/archive')) {
         return { session: { id: 'ses_remote1' }, index: { ok: true } };
       }

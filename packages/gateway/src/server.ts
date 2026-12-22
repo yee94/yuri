@@ -697,6 +697,59 @@ function registerStaticAndSpaRoutes(router: GatewayRouter, distDir: string): voi
   );
 }
 
+const HTTP_GZIP_MIN_BYTES = 1024;
+const acceptsGzip = (header: string | null): boolean => {
+  if (!header) return false;
+  for (const part of header.toLowerCase().split(',')) {
+    const [rawEnc, ...params] = part.trim().split(';');
+    if (rawEnc?.trim() !== 'gzip') continue;
+    const qParam = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+    if (!qParam) return true;
+    const q = Number.parseFloat(qParam.slice(2));
+    return Number.isFinite(q) && q > 0;
+  }
+  return false;
+};
+const canGzipJsonResponse = (method: string, pathname: string, reqHeaders: Headers, response: Response): boolean => {
+  if (method === 'HEAD' || reqHeaders.has('x-yuri-relay-connection') || isSsePath(pathname)) return false;
+  if (!acceptsGzip(reqHeaders.get('accept-encoding'))) return false;
+  if (response.status === 204 || response.status === 205 || response.status === 304) return false;
+  if (response.headers.has('content-encoding')) return false;
+  const ct = (response.headers.get('content-type') || '').split(';')[0]?.trim().toLowerCase() || '';
+  return ct === 'application/json' || (ct.startsWith('application/') && ct.endsWith('+json'));
+};
+const maybeGzipResponse = async (
+  method: string,
+  pathname: string,
+  reqHeaders: Headers,
+  response: Response,
+): Promise<Response> => {
+  if (!response.body || !canGzipJsonResponse(method, pathname, reqHeaders, response)) return response;
+  const raw = Buffer.from(await response.arrayBuffer());
+  const headers = new Headers();
+  response.headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (lower === 'content-length' || lower === 'content-encoding') return;
+    headers.set(key, value);
+  });
+  if (raw.byteLength > HTTP_GZIP_MIN_BYTES) {
+    const compressed = await new Promise<Buffer>((resolve, reject) => {
+      zlib.gzip(raw, (err, out) => (err ? reject(err) : resolve(out)));
+    });
+    if (compressed.byteLength < raw.byteLength) {
+      const existingVary = response.headers.get('vary');
+      const varyValues = existingVary ? existingVary.split(',').map((v) => v.trim()).filter(Boolean) : [];
+      if (!varyValues.some((v) => v.toLowerCase() === 'accept-encoding')) varyValues.push('Accept-Encoding');
+      headers.set('Vary', varyValues.join(', '));
+      headers.set('Content-Encoding', 'gzip');
+      headers.set('Content-Length', String(compressed.byteLength));
+      return new Response(new Uint8Array(compressed), { status: response.status, statusText: response.statusText, headers });
+    }
+  }
+  headers.set('Content-Length', String(raw.byteLength));
+  return new Response(new Uint8Array(raw), { status: response.status, statusText: response.statusText, headers });
+};
+
 async function startBunListener(
   host: string,
   port: number,
@@ -827,7 +880,8 @@ async function startBunListener(
       ) {
         srv.timeout(request, 0);
       }
-      return Effect.runPromise(router.handle(request));
+      const response = await Effect.runPromise(router.handle(request));
+      return maybeGzipResponse(request.method.toUpperCase(), url.pathname, request.headers, response);
     },
     websocket: {
       perMessageDeflate: false,
@@ -876,28 +930,6 @@ async function startNodeListener(
       }
     }
     return headers;
-  };
-
-  const HTTP_GZIP_MIN_BYTES = 1024;
-  const acceptsGzip = (header: string | null): boolean => {
-    if (!header) return false;
-    for (const part of header.toLowerCase().split(',')) {
-      const [rawEnc, ...params] = part.trim().split(';');
-      if (rawEnc?.trim() !== 'gzip') continue;
-      const qParam = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
-      if (!qParam) return true;
-      const q = Number.parseFloat(qParam.slice(2));
-      return Number.isFinite(q) && q > 0;
-    }
-    return false;
-  };
-  const canGzipJsonResponse = (method: string, pathname: string, reqHeaders: Headers, response: Response): boolean => {
-    if (method === 'HEAD' || reqHeaders.has('x-yuri-relay-connection') || isSsePath(pathname)) return false;
-    if (!acceptsGzip(reqHeaders.get('accept-encoding'))) return false;
-    if (response.status === 204 || response.status === 205 || response.status === 304) return false;
-    if (response.headers.has('content-encoding')) return false;
-    const ct = (response.headers.get('content-type') || '').split(';')[0]?.trim().toLowerCase() || '';
-    return ct === 'application/json' || (ct.startsWith('application/') && ct.endsWith('+json'));
   };
 
   const srv = http.createServer(async (req, res) => {
@@ -1128,7 +1160,7 @@ export async function startGatewayServer(
   });
 
   const openCodeEndpoint = options.runtimeOptions?.sharedService?.endpointUrl ?? config.opencodeUrl;
-  if (config.runtime !== 'test' && process.env.VITEST !== 'true' && !config.devMode &&
+  if (config.runtime !== 'test' && process.env.VITEST !== 'true' && process.env.NODE_ENV !== 'test' && !config.devMode &&
       (!openCodeEndpoint || URL.canParse(openCodeEndpoint) && isLoopbackHostname(new URL(openCodeEndpoint).hostname))) {
     await installYuriOpenCodeSkill(path.join(defaultConfigLocations().configDir, 'skills')).catch((error) => {
       console.warn('[gateway] could not install the Yuri skill for OpenCode:', errorMessage(error));

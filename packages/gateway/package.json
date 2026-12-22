@@ -16,9 +16,10 @@
   "scripts": {
     "dev": "bun run build:llm-bridge && bun run src/cli.ts",
     "build:llm-bridge": "bun scripts/build-llm-bridge.mjs",
-    "type-check": "tsc --noEmit",
-    "test": "vitest run",
-    "test:bun": "bun test",
+    "type-check": "bun check --no-script",
+    "lint": "bun lint --no-script --threads=4 src",
+    "test": "bun test --isolate=modules --parallel=4",
+    "test:vitest": "vitest run",
     "build:native": "cargo build --release --manifest-path ../gateway-native/Cargo.toml",
     "bench": "bun run bench/compare-node-vs-gateway.ts"
   },

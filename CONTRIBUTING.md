@@ -2,7 +2,7 @@
 
 ## Getting Started
 
-Repository development uses **Bun 1.3.14**, **Node.js 24** (see `.nvmrc`), and **Rust** (edition 2024, for `packages/gateway-native`, `packages/relay-native`, and `packages/nsh/desktop`). For iOS builds, macOS with Xcode 26+ and the pinned NSH CLI (`packages/nsh/README.md`) are required.
+Repository development uses **Bun 1.5.0**, **Node.js 24** (see `.nvmrc`), and **Rust** (edition 2024, for `packages/gateway-native`, `packages/relay-native`, and `packages/nsh/desktop`). For iOS builds, macOS with Xcode 26+ and the pinned NSH CLI (`packages/nsh/README.md`) are required.
 
 ```bash
 git clone https://github.com/yee94/yuri.git

@@ -64,7 +64,7 @@ async function startTcpTarget(handler: (socket: net.Socket) => void): Promise<nu
   return (srv.address() as net.AddressInfo).port;
 }
 
-function packet(id: number, bytes: Uint8Array): Buffer {
+function packet(id: number, bytes: Uint8Array): Buffer<ArrayBuffer> {
   const frame = Buffer.allocUnsafe(bytes.length + 4);
   frame.writeUInt32BE(id, 0);
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).copy(frame, 4);

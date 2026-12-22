@@ -158,6 +158,11 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
     overrides.opencodeUrl ??
     (process.env.YURI_OPENCODE_URL?.trim() || process.env.OPENCODE_SERVER_URL?.trim() || undefined);
 
+  const isTestRuntime =
+    runtime === 'test' ||
+    runtimeEnv.VITEST === 'true' ||
+    runtimeEnv[nodeEnvKey] === 'test';
+
   return {
     port: overrides.port ?? Number(process.env.YURI_PORT || 3456),
     host: overrides.host ?? (process.env.YURI_HOST || '127.0.0.1'),
@@ -179,7 +184,7 @@ export function buildGatewayConfig(overrides: Partial<GatewayConfigData> = {}): 
         opencodeMode,
         opencodeServiceFile,
         opencodeUrl,
-        isolatedForTest: runtime === 'test' || (overrides.opencodeMode === undefined && runtimeEnv.VITEST === 'true'),
+        isolatedForTest: runtime === 'test' || (overrides.opencodeMode === undefined && isTestRuntime),
       }),
     scheduledTasksDbPath: overrides.scheduledTasksDbPath ?? path.join(dataDir, 'scheduled-tasks.sqlite'),
     notificationsDbPath: overrides.notificationsDbPath ?? path.join(dataDir, 'session-unread.sqlite'),

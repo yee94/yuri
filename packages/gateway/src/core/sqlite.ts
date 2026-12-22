@@ -64,6 +64,7 @@ const NON_DDL_SQL_RE = /^\s*(?:BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|PRAGMA)\b
 
 function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sqlite' | 'node:sqlite'): SqliteDb {
   const stmtCache = new Map<string, SqliteStatement>();
+  const liveRawStmts = new Set<Record<string, unknown>>();
 
   const execFn = (sql: string) => {
     if (!NON_DDL_SQL_RE.test(sql)) {
@@ -80,6 +81,9 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
     const cached = stmtCache.get(sql);
     if (cached) return cached;
     const stmt = (raw.prepare as (s: string) => Record<string, unknown>)(sql);
+    if (typeof stmt.finalize === 'function') {
+      liveRawStmts.add(stmt);
+    }
     const wrapped: SqliteStatement = {
       run(...params: unknown[]) {
         const res = (stmt.run as (...p: unknown[]) => Record<string, unknown>)(...params);
@@ -143,6 +147,14 @@ function wrapRawDb(raw: Record<string, unknown>, dbPath: string, engine: 'bun:sq
       if (closed) return;
       closed = true;
       stmtCache.clear();
+      for (const stmt of liveRawStmts) {
+        try {
+          (stmt.finalize as () => void)();
+        } catch {
+          // ignore finalize error
+        }
+      }
+      liveRawStmts.clear();
       try {
         (raw.close as () => void)();
       } catch {

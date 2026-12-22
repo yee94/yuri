@@ -91,7 +91,7 @@
 
 ## 参与开发
 
-需要 Bun 1.3.14、Node.js 24、Rust 以及 OpenCode 2 运行时。
+需要 Bun 1.5.0、Node.js 24、Rust 以及 OpenCode 2 运行时。
 
 ```bash
 git clone https://github.com/yee94/yuri.git

@@ -299,7 +299,7 @@ test('stable release installs pinned Bun before Vercel bundles Node functions', 
   const deployIndex = steps.findIndex(step => step.name === 'Deploy update service to Vercel');
   const bunIndex = steps.findIndex(step => step.uses?.startsWith('oven-sh/setup-bun@'));
   assert.ok(bunIndex >= 0 && bunIndex < deployIndex, 'Vercel function bundling requires Bun on PATH');
-  assert.equal(steps[bunIndex].with['bun-version'], '1.3.14');
+  assert.equal(steps[bunIndex].with['bun-version'], '1.5.0');
 });
 
 test('publishing and rollout retain both majors, channels and referenced bundles', async () => {

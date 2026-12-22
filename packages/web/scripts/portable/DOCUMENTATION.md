@@ -19,7 +19,7 @@ belong to CI, not installation. The package contains Bun's license, dependency
 licenses and the prebuilt gateway/LLM bridge. Speech model downloads remain on
 demand.
 
-Build natively for x64 or arm64 through `Dockerfile` (Bun 1.3.x on Debian 12).
+Build natively for x64 or arm64 through `Dockerfile` (Bun 1.5.x on Debian 12).
 The dependency layer copies the workspace manifests, lockfile, patches and install
 scripts before the source. When adding a workspace, include its manifest here.
 Release CI passes `RELEASE_RUN` to refresh OpenCode discovery and packaging per

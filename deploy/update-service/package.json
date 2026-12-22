@@ -2,7 +2,7 @@
   "name": "@yuriai/update-service",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.3.14",
+  "packageManager": "bun@1.5.0",
   "engines": {
     "node": ">=22.0.0"
   },

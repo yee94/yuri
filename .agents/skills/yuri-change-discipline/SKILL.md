@@ -76,7 +76,7 @@ Do not hide a required architectural migration behind a local heuristic. Do not 
 
 ## Validation Matrix
 
-Use `package.json` scripts and Cargo manifests as the command source of truth. JS/TS tests are Vitest projects (`vitest.config.ts`); focused runs use `bunx vitest run --project <name> <file>`. Rust crates use `cargo test` and `cargo clippy -- -D warnings`. Do not use `bun test` or `node --test` as the JS/TS runner. See root `AGENTS.md` Tests & Validation.
+Use `package.json` scripts and Cargo manifests as the command source of truth. `@yuriai/ui`, `@yuriai/gateway`, and `site` run on Bun 1.5+ `bun test` (`bun run --cwd packages/<pkg> test`); `@yuriai/web`, `@yuriai/nsh`, `@yuriai/relay-native`, `@yuriai/update-service`, and `test:avatar-performance` run on Vitest 4 (`bunx vitest run --project <name> <file>`). Rust crates use `cargo test` and `cargo clippy -- -D warnings`. See root `AGENTS.md` Tests & Validation.
 
 | Change | Minimum validation |
 |---|---|

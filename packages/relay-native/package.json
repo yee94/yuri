@@ -45,7 +45,7 @@
     "test:rust": "cargo test --manifest-path Cargo.toml --workspace",
     "test:vitest": "vitest run",
     "test": "bun run test:rust && bun run build && bun run test:vitest",
-    "type-check": "cargo check --manifest-path Cargo.toml --workspace && cargo check --manifest-path Cargo.toml -p yuri-relay-wasm --target wasm32-unknown-unknown && tsc --noEmit -p worker/tsconfig.json",
+    "type-check": "cargo check --manifest-path Cargo.toml --workspace && cargo check --manifest-path Cargo.toml -p yuri-relay-wasm --target wasm32-unknown-unknown && bun check --no-script -p worker/tsconfig.json",
     "lint": "bun run type-check",
     "worker:dev": "npx --yes wrangler@4.156.1 dev --config wrangler.jsonc --local",
     "worker:build": "bun run build:wasm && npx --yes wrangler@4.156.1 deploy --config wrangler.jsonc --dry-run --outdir dist/worker",

@@ -48,6 +48,7 @@ SECURITY_HARDENING_IMPLEMENTATION_PLAN.md
 build/
 .gradle/
 .*.bun-build
+*.tsbuildinfo
 /app-*.css
 /conversation-markdown-*.js
 

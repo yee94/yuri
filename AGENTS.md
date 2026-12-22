@@ -143,31 +143,34 @@ Pure code-reading or explanation does not require implementation skills unless n
 
 ## Tests
 
-JS/TS workspace tests run on Vitest 4 (`vitest.config.ts` `projects`). Rust crates run on `cargo test`. Do not use `bun test` or `node --test` as the JS/TS runner.
+Primary JS/TS workspace suites (`@yuriai/ui`, `@yuriai/gateway`, `site`) run natively on Bun 1.5+ `bun test` (`bunfig.toml`). Packages requiring Node CLI runtime testing, custom Vite plugins, Chrome CDP, or Node-runtime parity (`@yuriai/web`, `@yuriai/nsh`, `@yuriai/relay-native`, `@yuriai/update-service`, and `@yuriai/ui` `test:avatar-performance`) run on Vitest 4 (`vitest.config.ts`). Rust crates run on `cargo test`.
 
 | Command | Scope |
 |---|---|
-| `bunx vitest run --project <name> <file>` | One Vitest project, optional file (preferred for focused runs) |
-| `bun run --cwd packages/<pkg> test` | That package's full test suite (includes Rust for `relay-native`) |
-| `bun run test:ui` | `@yuriai/ui` |
+| `bun run --cwd packages/<pkg> test` | That package's full test suite (`bun test` for `ui`/`gateway`; Vitest for `web`/`nsh`; Rust + Vitest for `relay-native`) |
+| `bun run --cwd packages/<pkg> test -- <file>` | Focused test run in a `bun test` package |
+| `bunx vitest run --project <name> <file>` | Focused Vitest run (or `test:vitest` for explicit Node.js `node:sqlite` parity in `gateway`) |
+| `bun run test:ui` | `@yuriai/ui` (`bun test --conditions=browser --isolate=modules --parallel=4`) |
 | `bun run test` | Every workspace package `test` script |
 | `cargo test --manifest-path packages/<crate>/Cargo.toml` | Rust crate tests (`gateway-native`, `relay-native`, `nsh/desktop`) |
 
-Vitest project names (`vitest.config.ts`): `@yuriai/ui`, `@yuriai/gateway`, `@yuriai/web`, `yuri-vscode`, `@yuriai/electron`, `@yuriai/mobile`, `@yuriai/nsh`, `@yuriai/relay-server`, `@yuriai/relay-native`, `@yuriai/update-service`.
+Vitest project names (`vitest.config.ts`): `@yuriai/ui`, `@yuriai/gateway`, `@yuriai/web`, `@yuriai/nsh`, `@yuriai/relay-native`, `@yuriai/update-service`.
 
-- New JS/TS tests import from `vitest`. `bun:test` still works through `scripts/test/bun-test-shim.ts`; module mocks that must beat static imports use `vi.hoisted` + `vi.mock`, not `mock.module`.
-- `packages/ui` uses `happy-dom`. Do not read local files with `new URL(..., import.meta.url)` (not a `file:` URL); use `path.join(path.dirname(fileURLToPath(import.meta.url)), ...)`.
-- `packages/gateway` tests use built-in `bun:sqlite` / `node:sqlite` (no `better-sqlite3` ABI step). Note: root `bun run test:vitest` currently still runs legacy `ensure-node-better-sqlite3.mjs` first; prefer `bunx vitest run --project <name>` or `bun run --cwd packages/<pkg> test`.
+- New JS/TS tests import from `vitest` (natively supported by Bun 1.5+ `bun test` and Vitest 4). Module mocks that must beat static imports use `vi.hoisted` + `vi.mock`, not `mock.module`.
+- `packages/ui` uses `happy-dom` (`packages/ui/bunfig.toml`) and `--conditions=browser` (required for `solid-js`). Do not read local files with `new URL(..., import.meta.url)` (not a `file:` URL); use `path.join(path.dirname(fileURLToPath(import.meta.url)), ...)`.
+- `packages/gateway` tests default to `bun test --isolate=modules --parallel=4` (`bun:sqlite` + `bun:ffi`); run `bun run --cwd packages/gateway test:vitest` when explicitly verifying the Node.js `node:sqlite` fallback path.
 - Electron IndexedDB evidence tests spawn a real Electron window: `bun run --cwd packages/electron test:input-draft-indexeddb` / `test:transcript-durable-indexeddb`. Skip them unless that surface changed.
 
 ## Validation
 
 - Legacy identity changes must pass `bun run check:legacy-brand`. Maintain exact path, full-line and count entries in `docs/legacy-brand-exceptions.json`; normal product defaults and writes are not migration exceptions.
 - Repository neutrality: `bun run check:repository-neutrality` must stay green.
+- Bun 1.5+ toolchain contract: `bun run check:bun-toolchain` enforces pinned Bun 1.5+, capped `bun lint --no-script --threads=4`, and rejects retired ESLint/Prettier/Biome packages or configs.
 - Use `package.json` scripts as the command source of truth, noting the current coverage boundaries:
-  - **Lint (`bun run lint`)**: runs `check:legacy-brand`, `check:repository-neutrality`, and ESLint/lint in workspaces that define a `lint` script (`ui`, `web` `src/`, `mobile`, `vscode`, `relay-native`). It does **not** cover `packages/gateway`, `packages/nsh`, `packages/gateway-native`, or `packages/nsh/desktop`. Validate those directly with `bun run --cwd packages/gateway type-check`, `bun run --cwd packages/nsh nsh:check`, and `cargo clippy --manifest-path <Cargo.toml> --all-targets -- -D warnings`.
+  - **Lint (`bun run lint`)**: runs `check:legacy-brand`, `check:repository-neutrality`, `check:bun-toolchain`, and workspace `lint` scripts (`bun lint --no-script --threads=4` configured in root `bunfig.toml` for `ui` and `gateway`, `node --check` for `web`, and Cargo/`bun check` for `relay-native`). It does **not** cover `packages/nsh`, `packages/gateway-native`, or `packages/nsh/desktop`. Validate those directly with `bun run --cwd packages/nsh nsh:check` and `cargo clippy --manifest-path <Cargo.toml> --all-targets -- -D warnings`.
+  - **Type-check (`bun run type-check`)**: uses Bun 1.5+ native `bun check --no-script` for `packages/ui`, `packages/gateway`, and `packages/relay-native/worker`. `packages/nsh` keeps `nsh:check`.
   - **Dead code (`bun run dead-code`)**: runs `knip` on legacy JS/TS workspaces (`ui`, `web`, `vscode`, `electron`, `relay-server`, and `nsh` TS only). It does **not** cover `packages/gateway`, `packages/gateway-native`, `packages/relay-native`, or Rust code (use `cargo clippy` / `rustc` `dead_code` lints for Rust). Treat `bun run dead-code` as an advisory check only when adding/removing/renaming files or exports in covered TS/JS workspaces.
-- Prefer focused Vitest / `cargo test` runs for the touched surface, then the owning package `test` script when the contract is broader.
+- Prefer focused `bun test` / Vitest / `cargo test` runs for the touched surface, then the owning package `test` script when the contract is broader.
 - For docs-only or isolated config changes, run the narrowest relevant validation (`bun run check:legacy-brand`, `bun run check:repository-neutrality`, and `bun run docs:validate` when `packages/docs/` changes).
 - Report exactly what was and was not validated. Static checks alone do not prove runtime, relay, performance, or platform correctness.
 

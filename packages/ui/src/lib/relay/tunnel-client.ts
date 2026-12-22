@@ -63,6 +63,14 @@ const wrapNativeWebSocket = (ws: WebSocket): TunnelWireSocket => {
       return ws.readyState;
     },
     send(data) {
+      if (ArrayBuffer.isView(data)) {
+        ws.send(
+          data.buffer instanceof ArrayBuffer
+            ? (data as ArrayBufferView<ArrayBuffer>)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(),
+        );
+        return;
+      }
       ws.send(data);
     },
     close(code, reason) {
@@ -122,6 +130,14 @@ export const wrapBrowserWebSocket = (ws: WebSocket): RelayTunnelWebSocket => {
     onerror: null,
     onclose: null,
     send(data) {
+      if (ArrayBuffer.isView(data)) {
+        ws.send(
+          data.buffer instanceof ArrayBuffer
+            ? (data as ArrayBufferView<ArrayBuffer>)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice(),
+        );
+        return;
+      }
       ws.send(data);
     },
     close(code, reason) {

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM oven/bun:1.3.14 AS base
+FROM oven/bun:1.5.0 AS base
 WORKDIR /app
 
 FROM base AS deps
@@ -19,7 +19,7 @@ WORKDIR /app
 COPY . .
 RUN bun run build:web
 
-FROM oven/bun:1.3.14 AS runtime
+FROM oven/bun:1.5.0 AS runtime
 WORKDIR /home/yuri
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

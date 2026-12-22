@@ -1,6 +1,6 @@
 type CryptoSource = {
   randomUUID?: () => string;
-  getRandomValues?: (bytes: Uint8Array) => Uint8Array;
+  getRandomValues?: (bytes: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>;
 };
 
 const getCryptoSource = (): CryptoSource | null => {

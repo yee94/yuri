@@ -163,7 +163,7 @@ function listReplayChunksSince(state: ReplayBufferState, lastSeenId: number): Re
   return firstIdx === -1 ? [] : state.chunks.slice(firstIdx);
 }
 
-export function encodeTerminalControlFrame(payload: Record<string, unknown>): Uint8Array {
+export function encodeTerminalControlFrame(payload: Record<string, unknown>): Uint8Array<ArrayBuffer> {
   const jsonBytes = Buffer.from(JSON.stringify(payload), 'utf8');
   const frame = Buffer.allocUnsafe(1 + jsonBytes.length);
   frame[0] = TERMINAL_WS_CONTROL_TAG_JSON;

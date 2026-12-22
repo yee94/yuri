@@ -18,7 +18,6 @@ const CREATE_ASSISTANT_TOOL_NAME = 'create_assistant';
 const DELETE_ASSISTANT_TOOL_NAME = 'delete_assistant';
 const SCHEDULE_TASK_TOOL_NAME = 'schedule_task';
 const LIST_SCHEDULED_TASKS_TOOL_NAME = 'list_scheduled_tasks';
-const UPDATE_SCHEDULED_TASK_TOOL_NAME = 'update_scheduled_task';
 const MESSAGE_ASSISTANT_TOOL_NAME = 'message_assistant';
 const NEW_CONVERSATION_TOOL_NAME = 'new_conversation';
 const CLEAR_CHAT_HISTORY_TOOL_NAME = 'clear_chat_history';

@@ -91,7 +91,7 @@ Files and execution stay on the host. Remote access and scheduled tasks require 
 
 ## Development
 
-Requires Bun 1.3.14, Node.js 24, Rust, and an OpenCode 2 runtime.
+Requires Bun 1.5.0, Node.js 24, Rust, and an OpenCode 2 runtime.
 
 ```bash
 git clone https://github.com/yee94/yuri.git

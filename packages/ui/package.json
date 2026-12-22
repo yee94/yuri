@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsc --noEmit --watch",
-    "build": "tsc --noEmit",
-    "type-check": "tsc --noEmit",
-    "lint": "eslint \"./src/**/*.{ts,tsx}\" --config ../../eslint.config.js",
-    "test": "vitest run",
+    "build": "bun check --no-script",
+    "type-check": "bun check --no-script",
+    "lint": "bun lint --no-script --threads=4 ./src",
+    "test": "bun test --conditions=browser --isolate=modules --parallel=4",
+    "test:vitest": "vitest run",
     "test:avatar-performance": "vitest run --config vitest.avatar-performance.config.ts",
     "test:session-operations": "bun scripts/test-session-operations.mjs"
   },
@@ -105,7 +106,6 @@
     "zustand": "^5.0.8"
   },
   "devDependencies": {
-    "@eslint/js": "^9.33.0",
     "@tailwindcss/postcss": "^4.0.0",
     "@types/node": "^24.3.1",
     "@types/qrcode": "^1.5.5",
@@ -117,16 +117,11 @@
     "concurrently": "^9.2.1",
     "cors": "^2.8.5",
     "cross-env": "^7.0.3",
-    "eslint": "^9.33.0",
-    "eslint-plugin-react-hooks": "^5.2.0",
-    "eslint-plugin-react-refresh": "^0.5.0",
-    "globals": "^16.3.0",
     "nodemon": "^3.1.7",
     "tailwindcss": "^4.0.0",
     "tsx": "^4.20.6",
     "tw-animate-css": "^1.3.8",
     "typescript": "~5.9.0",
-    "typescript-eslint": "^8.39.1",
     "vite": "^8.2.0"
   }
 }
