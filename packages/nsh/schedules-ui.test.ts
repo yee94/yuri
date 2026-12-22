@@ -25,7 +25,7 @@ test('Android task filters and task cards use the same vertical gap', () => {
 test('native scheduled tasks support filters, menus, paging, detail and session navigation', () => {
   const steps = [
     'await app.waitFor("text:Native daily schedule");',
-    'expect(app.spanStyle("text:Schedule").fontSize).toBe(32);',
+    'expect(app.spanStyle("text:Automation").fontSize).toBe(32);',
     'await app.press("id:schedules-fixture-audit");',
     'await app.waitUntil(() => app.texts().some(text => text.startsWith("{\\"requests\\":")));',
     'const filterAudit = JSON.parse(app.texts().find(text => text.startsWith("{\\"requests\\":")));',

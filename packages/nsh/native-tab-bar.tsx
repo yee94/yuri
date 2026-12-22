@@ -1,4 +1,4 @@
-import { colorScheme, computed, effect, host, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, Text, View, type JSX } from 'nsh';
+import { colorScheme, computed, effect, host, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, View, type JSX } from 'nsh';
 import { TabBar } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
@@ -110,13 +110,12 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
         const highlighted = () => props.selectedIndex === index;
         const avatar = computed(() => props.avatar?.index === index ? 'data:image/svg+xml,' + encodeURIComponent(assistantAvatarSvg(props.avatar.seed, eyeColor())) : undefined);
         return <Button testID={props.testID ? `${props.testID}-${index}` : undefined} class="flex-1 items-center justify-center" accessibilityLabel={item.title} role="tab" selected={index === props.selectedIndex}
-          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, gap: 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...(enabled() ? {} : mobilePressTransition('control')) }}
+          style={{ flexBasis: 0, flexGrow: 1, flexShrink: 1, minWidth: 0, height: bar.tabHeight, borderRadius: bar.tabHeight / 2, backgroundColor: highlighted() && !showPlate() ? token('accent') : 'transparent', borderWidth: 0.5, borderColor: 'transparent', ...(enabled() ? {} : mobilePressTransition('control')) }}
           activeStyle={enabled() ? undefined : mobilePressActiveStyle('control')}
           onPress={() => { if (!dragging && (!suppressUntil || performance.now() >= suppressUntil)) props.onChange(index); }}>
           <If when={!!avatar()} else={<Icon name={highlighted() ? filledGlyphs[item.glyph] : item.glyph} size={bar.iconSize} color={highlighted() ? selectedColor() : String(token('foreground'))} opacity={highlighted() ? undefined : 0.55} />}>
             <Image src={avatar()} accessible={false} fadeDuration={0} style={{ width: bar.avatarSize, height: bar.avatarSize }} />
           </If>
-          <Text style={{ fontSize: bar.labelSize, lineHeight: bar.labelLineHeight, fontWeight: highlighted() ? '600' : '500', color: highlighted() ? token('foreground') : `color-mix(in srgb, ${token('foreground')} 55%, transparent)`, numberOfLines: 1 }}>{item.title}</Text>
         </Button>;
       })}
       <If when={showPlate() && host.params?.glassSlider === true}><View accessible={false} style={plateStyle()} /></If>

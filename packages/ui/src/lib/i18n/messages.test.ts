@@ -92,4 +92,17 @@ describe('i18n dictionaries', () => {
     expect(enDict['contextSidebar.stats.assistant']).toBe('Assistant');
     expect(enDict['commandPalette.message.assistant']).toBe('Assistant');
   });
+
+  test('names all scheduled tabs and headers Automation across every locale', () => {
+    expect(enDict['mobile.tabs.scheduled']).toBe('Automation');
+    expect(zhCnDict['mobile.tabs.scheduled']).toBe('自动化');
+    expect(zhTwDict['mobile.tabs.scheduled']).toBe('自動化');
+    for (const dictionary of Object.values(localeDictionaries)) {
+      const expected = dictionary['assistants.settings.automation.title'];
+      expect(expected).toBeTruthy();
+      expect(dictionary['mobile.tabs.scheduled']).toBe(expected);
+      expect(dictionary['sessions.sidebar.header.actions.scheduledTasks']).toBe(expected);
+      expect(dictionary['sessions.scheduledTasks.dialog.title']).toBe(expected);
+    }
+  });
 });

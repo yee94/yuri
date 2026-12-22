@@ -223,7 +223,7 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
     items: [
       { title: '项目', icon: 'folder', glyph: 'folder' },
       { title: '助理', icon: 'sparkles', glyph: 'sparkling' },
-      { title: '计划', icon: 'calendar', glyph: 'calendar' },
+      { title: '自动化', icon: 'calendar', glyph: 'calendar' },
       { title: '设置', icon: 'gearshape', glyph: 'settings-3' },
     ],
   }) as Node;
@@ -244,19 +244,16 @@ it.each([false, true])('Android tabs respect reduced motion (%s) and share compa
   for (const tab of tabs) {
     expect(tab.props.style).toMatchObject(pressMotion.mobilePressTransition('control'));
     expect(tab.props.activeStyle).toEqual(pressMotion.mobilePressActiveStyle('control'));
+    expect(() => find(tab, 'Text')).toThrow('Missing render node: Text');
   }
   const firstTab = tabs[0]!;
-  expect((find(firstTab, 'If').props.else as Node).props).toMatchObject({ name: 'folder-fill', color: 'theme-primary', opacity: undefined });
-  expect((find(tabs[2]!, 'If').props.else as Node).props).toMatchObject({ name: 'calendar', opacity: 0.55 });
+  expect(firstTab.props.accessibilityLabel).toBe('项目');
+  expect((find(firstTab, 'If').props.else as Node).props).toMatchObject({ name: 'folder-fill', size: androidFloatingTabBar.iconSize, color: 'theme-primary', opacity: undefined });
+  expect(find(tabs[1]!, 'Image').props.style).toEqual({ width: androidFloatingTabBar.avatarSize, height: androidFloatingTabBar.avatarSize });
+  expect((find(tabs[2]!, 'If').props.else as Node).props).toMatchObject({ name: 'calendar', size: androidFloatingTabBar.iconSize, opacity: 0.55 });
   expect(firstTab.props.style).toMatchObject({
     height: androidFloatingTabBar.tabHeight,
     borderRadius: androidFloatingTabBar.tabHeight / 2,
-  });
-  const firstLabel = find(firstTab, 'Text');
-  expect(firstLabel.props.style).toMatchObject({
-    fontSize: androidFloatingTabBar.labelSize,
-    lineHeight: androidFloatingTabBar.labelLineHeight,
-    numberOfLines: 1,
   });
 
   const androidOrbTree = androidOrb.UsageDockBar({ active: true, selected: false, onSelect: () => {} }) as Node;

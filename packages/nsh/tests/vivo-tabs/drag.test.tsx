@@ -15,7 +15,7 @@ test('switching back to light restores the selected button fill', async () => {
     };
     checkSurfaces(true);
     expect(isLight(light)).toBe(true);
-    await app.dragAndHold('text:One', { x: 16, y: 0 });
+    await app.dragAndHold('id:tabs-0', { x: 16, y: 0 });
     expect(isLight(fill())).toBe(true);
     await app.drop();
     await app.press('id:theme');
@@ -30,14 +30,14 @@ test('switching back to light restores the selected button fill', async () => {
 test('drag keeps selection steady, commits once on release and preserves the next tap', async () => {
   const app = await open('./App.tsx', { platform: 'android', storage: {} });
   try {
-    const distance = app.layout('text:Three').x - app.layout('text:One').x;
+    const distance = app.layout('id:tabs-2').x - app.layout('id:tabs-0').x;
     const resting = app.viewStyle('id:tabs-0').backgroundColor;
-    await app.dragAndHold('text:One', { x: distance, y: 0 });
+    await app.dragAndHold('id:tabs-0', { x: distance, y: 0 });
     expect(app.viewStyle('id:tabs-0').backgroundColor).toBe(resting);
     expect(app.shows('text:0/0')).toBe(true);
     await app.drop();
     expect(app.texts()).toContain('2/1');
-    await app.press('text:Two');
+    await app.press('id:tabs-1');
     expect(app.texts()).toContain('1/2');
   } finally { app.dispose(); }
 });

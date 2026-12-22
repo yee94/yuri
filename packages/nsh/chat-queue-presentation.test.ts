@@ -76,13 +76,14 @@ test('the production composer keeps Changes/Tasks above the shared queue/Goal sh
   expect(trailing?.getText(source)).toContain('<NativeGoalRow');
 });
 
-test('the mobile queue shell stays separate from the composer instead of using the desktop dock overlap', () => {
+test('the mobile queue/Goal shell docks behind the composer and always reserves the 16pt overlap spacer', () => {
   const source = readFileSync(path.join(directory, 'chat-queue.tsx'), 'utf8');
   const mobileBranch = source.slice(source.indexOf('  return <If when={hasQueue() || !!props.trailingVisible}>'));
-  expect(mobileBranch).toContain('rounded-2xl bg-card/85');
-  expect(mobileBranch).toContain('border border-border/50');
-  expect(mobileBranch).not.toContain('marginBottom: -16');
-  expect(mobileBranch).not.toContain('height: 16, pointerEvents: \'none\'');
+  expect(mobileBranch).toContain('rounded-t-2xl bg-card/85');
+  expect(mobileBranch).toContain('border border-b-0 border-border/50');
+  expect(mobileBranch).toContain('marginBottom: -16');
+  expect(mobileBranch).toContain('<View testID="chat-queue-dock-overlap" accessible={false} style={{ height: 16, pointerEvents: \'none\' }} />');
+  expect(mobileBranch).not.toContain('<If when={hasQueue()}><View accessible={false} style={{ height: 16');
 });
 
 test.each([320, 375, 402, 768, 1024])('native mobile/iPad queue and Goal share one compact shell at %ipt, with a one-line preview and no extra queue heading', width => {
@@ -117,6 +118,9 @@ test.each([320, 375, 402, 768, 1024])('native mobile/iPad queue and Goal share o
     'expect(app.count("id:chat-queue")).toBe(0);',
     'expect(app.count("id:chat-queue-goal-divider")).toBe(0);',
     'expect(app.count("id:chat-queue-shell >> id:chat-goal-row")).toBe(1);',
+    'const goalOnlyOverlap = app.layout("id:chat-queue-dock-overlap"), goalOnlyRow = app.layout("id:chat-goal-row");',
+    'expect(goalOnlyOverlap.height).toBe(16);',
+    'expect(goalOnlyRow.y + goalOnlyRow.height).toBeLessThanOrEqual(goalOnlyOverlap.y);',
     'await app.press("id:hide-goal");',
     'expect(app.count("id:chat-queue-shell")).toBe(0);',
     'await app.press("id:queue-error");',

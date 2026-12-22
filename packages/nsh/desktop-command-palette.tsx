@@ -896,7 +896,7 @@ function DesktopCommandPaletteBody(props: { onOpenDraftMiniChat?: () => void }) 
         category: 'commands',
         title: t('sessions.sidebar.header.actions.scheduledTasks'),
         subtitle: t('settings.page.commands.title'),
-        keywords: 'schedules cron tasks timer automation 计划 定时 任务',
+        keywords: 'schedules cron tasks timer automation 自动化 计划 定时 任务',
         icon: 'time',
         run: () => desktopOpenMainTab('schedule'),
       },

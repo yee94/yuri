@@ -528,7 +528,7 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
   }
 
   return <If when={hasQueue() || !!props.trailingVisible}>
-    <View testID="chat-queue-shell" class="mx-2 rounded-2xl bg-card/85 px-2.5 pt-1.5 border border-border/50">
+    <View testID="chat-queue-shell" class="mx-2 rounded-t-2xl bg-card/85 px-2.5 pt-1.5 border border-b-0 border-border/50" style={{ marginBottom: -16 }}>
       <View class="gap-1 pb-1.5">
         <If when={hasQueue()}><View testID="chat-queue">
           <Scroll
@@ -608,6 +608,7 @@ export function NativeChatQueue(props: { chat: QueueChat; zoom?: () => number; v
         <If when={hasQueue() && props.trailingVisible}><View testID="chat-queue-goal-divider" class="my-0.5 border-t border-border/40" /></If>
         <If when={props.trailingVisible}>{props.trailing}</If>
       </View>
+      <View testID="chat-queue-dock-overlap" accessible={false} style={{ height: 16, pointerEvents: 'none' }} />
     </View>
   </If>;
 }

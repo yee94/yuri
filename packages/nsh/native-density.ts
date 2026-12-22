@@ -11,7 +11,7 @@ export const nativeControlScale = 1.06;
 export const nativeAndroidSpacingScale = 0.98;
 /** Compact Android floating bottom tab bar & detached usage orb geometry (dp). */
 export const androidFloatingTabBar = {
-  height: 54, padding: 4, tabHeight: 46, iconSize: 18, avatarSize: 19, labelSize: 10, labelLineHeight: 12,
+  height: 54, padding: 4, tabHeight: 46, iconSize: 24, avatarSize: 26,
   horizontalInset: 16, topPadding: 4, bottomGap: 4, minBottomPadding: 10, trailingGap: 8,
   orbBarHeights: [6.5, 12, 9] as const, orbBarWidth: 3, orbBarGap: 2, orbBarTrackHeight: 13, orbLabelSize: 9.5, orbLabelLineHeight: 11.5,
 } as const;
