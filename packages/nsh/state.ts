@@ -1810,20 +1810,46 @@ export function createChat(target: ChatTarget, dependencies: {
     }
   }
 
+  const messageShellID = (message: Message) => message.projectionInfo?.nativeType === 'shell' ? text(message.projectionInfo.shellID) : '';
+
   function prepareMessages(next: Message[], streamAtStart: number, retainLive = true) {
     const dropped = new Map<string, Message>();
+    const streamingShellKeys = new Map<string, string>();
+    for (const [key, entry] of streaming) {
+      const sid = messageShellID(entry.message);
+      if (sid) streamingShellKeys.set(sid, key);
+    }
     for (const message of next) {
-      const overlay = streaming.get(message.id);
+      let overlayKey = message.id;
+      let overlay = streaming.get(overlayKey);
+      if (!overlay) {
+        const sid = messageShellID(message);
+        const matchedKey = sid ? streamingShellKeys.get(sid) : undefined;
+        if (matchedKey) {
+          overlayKey = matchedKey;
+          overlay = streaming.get(matchedKey);
+        }
+      }
       if (!overlay) continue;
       if (overlay.revision > streamAtStart && overlay.message.role !== 'user') {
-        if (isSession) { const merged = reconcileStreamOverlay(message, overlay.message); if (merged !== overlay.message) streaming.set(message.id, { message: merged, revision: overlay.revision }); }
+        if (isSession) { const merged = reconcileStreamOverlay(message, overlay.message); if (merged !== overlay.message) streaming.set(overlayKey, { message: merged, revision: overlay.revision }); }
         continue;
       }
-      if (message.projectionInfo?.nativeType === 'shell' && message.projectionInfo.status === 'running' && overlay.message.projectionInfo?.nativeType === 'shell' && overlay.message.projectionInfo.status !== 'running') continue;
+      if (message.projectionInfo?.nativeType === 'shell' && message.projectionInfo.status === 'running' && overlay.message.projectionInfo?.nativeType === 'shell' && overlay.message.projectionInfo.status !== 'running') {
+        if (overlayKey !== message.id) {
+          streaming.delete(overlayKey);
+          streaming.set(message.id, { ...overlay, message: { ...overlay.message, id: message.id } });
+          const sid = messageShellID(message);
+          if (sid) streamingShellKeys.set(sid, message.id);
+        }
+        continue;
+      }
       const incoming = checkpointPart(message), live = incoming?.status === 'running' ? checkpointPart(overlay.message) : undefined;
       // A running history snapshot may not contain the already streamed summary or terminal event.
       if (incoming && live && (live.status !== 'running' || text(live.summary).length > text(incoming.summary).length && text(live.summary).startsWith(text(incoming.summary)))) continue;
-      dropped.set(message.id, overlay.message); streaming.delete(message.id);
+      dropped.set(message.id, overlay.message); streaming.delete(overlayKey);
+      const sid = messageShellID(overlay.message);
+      if (sid && streamingShellKeys.get(sid) === overlayKey) streamingShellKeys.delete(sid);
     }
     const previous = pub.messages(), shown = retainLive ? new Map(previous.map(m => [m.id, m])) : undefined;
     const adopted = shown ? next.map(m => retainStreamedBody(dropped.get(m.id) ?? shown.get(m.id), m)) : next;
@@ -1939,7 +1965,16 @@ export function createChat(target: ChatTarget, dependencies: {
       const first = page.messages[0]!;
       return prepareMessages([...previous.filter(m => authorityMessageIDs.has(m.id) && !pageIDs.has(m.id) && ((m.ordinal ?? 0) < (first.ordinal ?? 0) || m.ordinal === first.ordinal && m.id < first.id)), ...page.messages], streamAtStart);
     }
-    const base = seedProvisionalIDs.size ? previous.filter(m => !seedProvisionalIDs.has(m.id) || pageIDs.has(m.id)) : previous;
+    const pageShellIDs = new Map<string, string>();
+    for (const m of page.messages) { const sid = messageShellID(m); if (sid) pageShellIDs.set(sid, m.id); }
+    const base = previous.filter(m => {
+      if (seedProvisionalIDs.has(m.id) && !pageIDs.has(m.id)) return false;
+      if (!authorityMessageIDs.has(m.id)) {
+        const sid = messageShellID(m);
+        if (sid && pageShellIDs.has(sid) && pageShellIDs.get(sid) !== m.id) return false;
+      }
+      return true;
+    });
     const known = new Set(base.map(m => m.id)), first = page.messages.find(m => known.has(m.id)), boundary = first ? base.findIndex(m => m.id === first.id) : -1;
     return prepareMessages(boundary >= 0 ? [...base.slice(0, boundary), ...page.messages] : mergeMessages(base, page.messages), streamAtStart);
   }

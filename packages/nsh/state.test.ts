@@ -1074,6 +1074,53 @@ describe('native chat authority and lifecycle', () => {
       time: { created: 1000, completed: 1450 },
     });
   });
+  it('retires a mismatched-id shell overlay by shellID instead of pinning a duplicate at the tail', async () => {
+    const state = await import('./state'); await state.loadConnections();
+    const normal = handle;
+    let serverMessages: Record<string, unknown>[] = [];
+    handle = (path, method, body) => {
+      if (path.includes('/message?')) return { data: [...serverMessages].reverse(), cursor: { next: null } };
+      return normal(path, method, body);
+    };
+    const chat = state.createChat(target); await chat.draftReady; await flush();
+    const emitRaw = (payload: Record<string, unknown>) => {
+      for (const listener of harness.listeners.get('runtime.event') ?? []) {
+        listener({ ...issuedStream(harness.call, 'chat'), data: JSON.stringify(payload) });
+      }
+    };
+    // Gateway emitted a synthetic evt_<seq>_<hex> id instead of the upstream durable event id.
+    emitRaw({
+      id: 'evt_42_a1b2c3d4',
+      type: 'session.shell.started',
+      created: 1000,
+      data: { sessionID: 's', shell: { id: 'sh_git_pull', command: 'git pull', status: 'running' } },
+    });
+    emitRaw({
+      id: 'evt_43_a1b2c3d4',
+      type: 'session.shell.ended',
+      created: 1200,
+      data: { sessionID: 's', shell: { id: 'sh_git_pull', command: 'git pull', status: 'exited', exit: 0 }, output: { output: 'Already up to date.\n' } },
+    });
+    expect(chat.messages().filter(m => m.projectionInfo?.nativeType === 'shell')).toHaveLength(1);
+
+    // 1. Lagging HTTP snapshot still reports the real message id as running: re-key in place without duplicating.
+    serverMessages = [
+      { id: 'msg_real_shell', type: 'shell', shellID: 'sh_git_pull', command: 'git pull', status: 'running', time: { created: 1000 } },
+    ];
+    await chat.load(false, ['messages']);
+    expect(chat.messages().map(m => m.id)).toEqual(['msg_real_shell']);
+    expect(chat.messages()[0]?.projectionInfo).toMatchObject({ nativeType: 'shell', shellID: 'sh_git_pull', status: 'exited', exit: 0, output: { output: 'Already up to date.\n' } });
+
+    // 2. Authoritative HTTP snapshot now has the completed shell followed by a later assistant turn.
+    serverMessages = [
+      { id: 'msg_real_shell', type: 'shell', shellID: 'sh_git_pull', command: 'git pull', status: 'exited', exit: 0, output: { output: 'Already up to date.\n' }, time: { created: 1000, completed: 1200 } },
+      { id: 'msg_user_2', type: 'user', parts: [{ type: 'text', text: 'next question' }], time: { created: 2000 } },
+      { id: 'msg_asst_2', type: 'assistant', parts: [{ type: 'text', text: 'next answer' }], finish: 'stop', time: { created: 2100, completed: 2200 } },
+    ];
+    await chat.load(false, ['messages']);
+    expect(chat.messages().map(m => m.id)).toEqual(['msg_real_shell', 'msg_user_2', 'msg_asst_2']);
+    expect(chat.messages().filter(m => m.projectionInfo?.nativeType === 'shell')).toHaveLength(1);
+  });
   it('blocks network admission on durable write failure and keeps draft/attachments intact', async () => {
     const state = await import('./state'); await state.loadConnections(); const chat = state.createChat(target); await chat.draftReady; await flush();
     chat.draft.set('keep this'); harness.setItem.mockRejectedValue(new Error('quota'));

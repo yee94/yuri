@@ -10,7 +10,7 @@ import { Effect, Scope } from 'effect';
 import type { CanonicalEventBusService } from '../../core/event-bus.ts';
 import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
 import type { BuiltinServerHandler } from './opencode-builtin.ts';
-import { stripHopByHopHeaders } from './shared.ts';
+import { PRESERVE_UPSTREAM_EVENT_ID_TYPES, stripHopByHopHeaders } from './shared.ts';
 
 const STARTUP_TIMEOUT_MS = 30_000;
 const HEALTH_POLL_INTERVAL_MS = 150;
@@ -375,7 +375,7 @@ async function startManagedOpenCodeServer(options: ManagedOpenCodeOptions): Prom
     await Effect.runPromise(
       options.bus.publish({
         type,
-        ...(type === 'session.compaction.started' && str(parsed.id) ? { id: str(parsed.id) } : {}),
+        ...(PRESERVE_UPSTREAM_EVENT_ID_TYPES.has(type) && str(parsed.id) ? { id: str(parsed.id) } : {}),
         instanceId: options.instanceId,
         ...(directory ? { directory } : {}),
         ...(sessionId ? { sessionId } : {}),

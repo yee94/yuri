@@ -21,6 +21,17 @@ export function stripHopByHopHeaders(input: Headers): Headers {
 export const runtimeError = (instanceId: string, code: string, message: string, recoverable = true) =>
   new GatewayRuntimeError({ instanceId, code, message, recoverable });
 
+/**
+ * Upstream OpenCode v2 events whose durable `evt_*` ID derives the persisted
+ * `msg_*` message ID in `GET /api/session/:id/message`. Preserving the upstream
+ * ID keeps live overlays aligned with authoritative history snapshots.
+ */
+export const PRESERVE_UPSTREAM_EVENT_ID_TYPES: ReadonlySet<string> = new Set([
+  'session.compaction.started',
+  'session.shell.started',
+  'session.synthetic',
+]);
+
 export function sessionEvents(
   bus: CanonicalEventBusService,
   instanceId: string,

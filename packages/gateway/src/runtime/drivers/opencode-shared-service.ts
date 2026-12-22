@@ -15,7 +15,7 @@ import type { GatewayError } from '../../core/errors.ts';
 import { isSessionGenerateRequest } from '../../core/router.ts';
 import type { AgentRuntimeDriver, RuntimeCapabilities, RuntimeInstance } from '../../core/types.ts';
 import { isRecord, trimTrailingSlashes } from '../../core/values.ts';
-import { openCodeSessionHandle, runtimeError, stripHopByHopHeaders } from './shared.ts';
+import { openCodeSessionHandle, PRESERVE_UPSTREAM_EVENT_ID_TYPES, runtimeError, stripHopByHopHeaders } from './shared.ts';
 import { discoverOpenCodeBinary } from './opencode-managed.ts';
 
 export const SHARED_SERVICE_INSTANCE_ID = 'opencode:shared';
@@ -290,7 +290,7 @@ export function normalizeUpstreamOpenCodeEvent(
   return {
     type,
     instanceId: SHARED_SERVICE_INSTANCE_ID,
-    ...(type === 'session.compaction.started' && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
+    ...(PRESERVE_UPSTREAM_EVENT_ID_TYPES.has(type) && nonEmpty(raw.id) ? { id: nonEmpty(raw.id) } : {}),
     ...(directory ? { directory } : {}),
     ...(sessionId ? { sessionId } : {}),
     properties,

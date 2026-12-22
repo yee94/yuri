@@ -116,6 +116,8 @@ describe('OpenCodeSharedServiceDriver helpers', () => {
 
     const cache = new Map<string, string>();
     expect(normalizeUpstreamOpenCodeEvent({ id: 'evt_checkpoint', type: 'session.compaction.started.1', data: { sessionID: 's', reason: 'auto' } })?.id).toBe('evt_checkpoint');
+    expect(normalizeUpstreamOpenCodeEvent({ id: 'evt_shell_01', type: 'session.shell.started.1', data: { sessionID: 's', shell: { id: 'sh_1', command: 'git pull', status: 'running' } } })?.id).toBe('evt_shell_01');
+    expect(normalizeUpstreamOpenCodeEvent({ id: 'evt_synth_01', type: 'session.synthetic.1', data: { sessionID: 's', text: 'ctx' } })?.id).toBe('evt_synth_01');
     const started = normalizeUpstreamOpenCodeEvent({
       id: 'evt_1',
       type: 'session.execution.started.1',

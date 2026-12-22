@@ -424,6 +424,71 @@ describe("mergeSessionTranscript", () => {
     })
   })
 
+  test("authoritative HTTP shell row replaces a mismatched-id live SSE shell overlay by shellID", () => {
+    const base = mergeSessionTranscript(undefined, SESSION, {
+      type: "http-page",
+      purpose: "initial",
+      page: page([{ info: userMessage("msg_0", 1) }], { complete: true, turnCount: 1 }),
+    }).data!
+
+    const started = {
+      id: "evt_42_a1b2c3d4",
+      type: "session.shell.started",
+      properties: {
+        sessionID: SESSION,
+        shell: { id: "sh_pull", command: "git pull", status: "running" },
+        eventCreated: 10,
+      },
+    } as unknown as Event
+    const ended = {
+      id: "evt_43_a1b2c3d4",
+      type: "session.shell.ended",
+      properties: {
+        sessionID: SESSION,
+        shell: { id: "sh_pull", command: "git pull", status: "exited", exit: 0 },
+        output: { output: "Already up to date.\n" },
+        eventCreated: 15,
+      },
+    } as unknown as Event
+
+    const live = mergeSessionTranscript(base, SESSION, {
+      type: "sse-event-batch",
+      events: [started, ended],
+    }).data!
+    expect(live.pages[0]?.messageOrder).toEqual(["msg_0", "msg_42_a1b2c3d4"])
+
+    const laggingRunning = normalizeSessionProjectionMessage(SESSION, {
+      id: "msg_real_shell", type: "shell", shellID: "sh_pull", command: "git pull", status: "running",
+      time: { created: 10 },
+    })!
+    const afterLagging = mergeSessionTranscript(live, SESSION, {
+      type: "http-page",
+      purpose: "recovery",
+      page: page([{ info: userMessage("msg_0", 1) }, laggingRunning], { complete: true, turnCount: 1 }),
+    }).data!
+    expect(afterLagging.pages[0]?.messageOrder).toEqual(["msg_0", "msg_real_shell"])
+    expect(afterLagging.pages[0]?.partsByMessageID["msg_42_a1b2c3d4"]).toBeUndefined()
+    expect(afterLagging.pages[0]?.partsByMessageID["msg_real_shell"]?.[0]).toMatchObject({
+      shellAction: { status: "completed", output: "Already up to date.\n", shellID: "sh_pull" },
+    })
+
+    const settledShell = normalizeSessionProjectionMessage(SESSION, {
+      id: "msg_real_shell", type: "shell", shellID: "sh_pull", command: "git pull", status: "exited", exit: 0,
+      output: { output: "Already up to date.\n" }, time: { created: 10, completed: 15 },
+    })!
+    const afterNextTurn = mergeSessionTranscript(afterLagging, SESSION, {
+      type: "http-page",
+      purpose: "recovery",
+      page: page([
+        { info: userMessage("msg_0", 1) },
+        settledShell,
+        { info: userMessage("msg_2", 20) },
+        { info: assistantMessage("msg_3") },
+      ], { complete: true, turnCount: 2 }),
+    }).data!
+    expect(afterNextTurn.pages[0]?.messageOrder).toEqual(["msg_0", "msg_real_shell", "msg_2", "msg_3"])
+  })
+
   test("SSE tool lifecycle lands input, output and metadata", () => {
     const first = mergeSessionTranscript(undefined, SESSION, {
       type: "http-page",

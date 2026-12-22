@@ -605,6 +605,16 @@ function upsertMessages(
   )
 }
 
+function shellPartOf(parts: readonly Part[] | undefined): (Part & { type: "text"; shellAction: NonNullable<Extract<Part, { type: "text" }>["shellAction"]> }) | undefined {
+  if (!parts) return undefined
+  for (const part of parts) {
+    if (part.type === "text" && part.shellAction && typeof part.shellAction.shellID === "string" && part.shellAction.shellID.length > 0) {
+      return part as Part & { type: "text"; shellAction: NonNullable<Extract<Part, { type: "text" }>["shellAction"]> }
+    }
+  }
+  return undefined
+}
+
 export function materializeSessionSnapshots(
   state: MaterializedState,
   sessionID: string,
@@ -616,17 +626,65 @@ export function materializeSessionSnapshots(
   const unanchored = options.placeUnanchoredNewMessages ?? "append"
   // Keep page/conversation order. Message ids are identity only — sorting here
   // used to hide a just-sent user turn in the middle of the transcript.
-  const snapshots = records.filter((record) => !!record?.info?.id)
-  const nextMessages = snapshots.map((record) => record.info)
+  const rawSnapshots = records.filter((record) => !!record?.info?.id)
   const existingMessages = state.message[sessionID]
   const currentMessages = existingMessages ?? []
+  const incomingShellOwner = new Map<string, string>()
+  for (const record of rawSnapshots) {
+    const shellID = shellPartOf(record.parts)?.shellAction.shellID
+    if (shellID) incomingShellOwner.set(shellID, record.info.id)
+  }
+  const staleShellMessageIDs = new Set<string>()
+  const staleShellByShellID = new Map<string, { info: Message; part: NonNullable<ReturnType<typeof shellPartOf>> }>()
+  if (incomingShellOwner.size > 0 && currentMessages.length > 0) {
+    for (const message of currentMessages) {
+      const shellPart = shellPartOf(state.part[message.id])
+      const shellID = shellPart?.shellAction.shellID
+      if (!shellID || !shellPart) continue
+      const ownerID = incomingShellOwner.get(shellID)
+      if (!ownerID || ownerID === message.id) continue
+      staleShellMessageIDs.add(message.id)
+      staleShellByShellID.set(shellID, { info: message, part: shellPart })
+    }
+  }
+  const snapshots = staleShellByShellID.size === 0
+    ? rawSnapshots
+    : rawSnapshots.map((record) => {
+      const shellPart = shellPartOf(record.parts)
+      const shellID = shellPart?.shellAction.shellID
+      const stale = shellID ? staleShellByShellID.get(shellID) : undefined
+      if (!stale || !shellPart || shellPart.shellAction.status !== "running" || stale.part.shellAction.status === "running") {
+        return record
+      }
+      const nextInfo = typeof stale.info.time?.completed === "number" && record.info.time?.completed === undefined
+        ? { ...record.info, time: { ...record.info.time, completed: stale.info.time.completed } }
+        : record.info
+      const nextParts = record.parts.map((part) => (
+        part === shellPart
+          ? { ...part, shellAction: { ...stale.part.shellAction, shellID } }
+          : part
+      ))
+      return { info: nextInfo, parts: nextParts }
+    })
+  const dedupedCurrentMessages = staleShellMessageIDs.size > 0
+    ? currentMessages.filter((message) => !staleShellMessageIDs.has(message.id))
+    : currentMessages
+  const nextMessages = snapshots.map((record) => record.info)
   const messages = merge.messages === "upsert"
-    ? upsertMessages(currentMessages, nextMessages, unanchored)
-    : mergeInsertOnlyMessages(currentMessages, nextMessages, unanchored)
+    ? upsertMessages(dedupedCurrentMessages, nextMessages, unanchored)
+    : mergeInsertOnlyMessages(dedupedCurrentMessages, nextMessages, unanchored)
   const messagesChanged = messages !== currentMessages || (existingMessages === undefined && snapshots.length === 0)
 
   let partsChanged = false
   const nextPartState = { ...state.part }
+  if (staleShellMessageIDs.size > 0) {
+    for (const staleID of staleShellMessageIDs) {
+      if (staleID in nextPartState) {
+        delete nextPartState[staleID]
+        partsChanged = true
+      }
+    }
+  }
   const skipMaterializedParts = merge.parts === "skip-existing"
 
   for (const record of snapshots) {
