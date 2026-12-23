@@ -1,0 +1,24 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.7-beta.6",
+  "platforms": {
+    "android": {
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.6"
+    },
+    "ios": {
+      "url": "https://testflight.apple.com/join/rT1dvHjm"
+    }
+  },
+  "package": {
+    "version": "0.4.7-beta.6",
+    "build": 1295,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/62/bundles/yuri-nsh-beta-1295.nshpkg",
+    "sha256": "901fcb0d48d2ff62930cb31b0f4b03ce49f913f39a093d39e0359c52cd0db88a",
+    "size": 22168285,
+    "minRuntime": "0.10.1",
+    "parts": [
+      "diff",
+      "editor"
+    ]
+  }
+}
