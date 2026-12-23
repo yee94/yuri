@@ -127,7 +127,9 @@ if (!skipBundle) {
   // The bundle imports runtime exports (e.g. `nsh:rt`'s `clone`) from the CLI's
   // revision; a newer CLI against the pinned Rust platform crate compiles a
   // bundle the desktop host cannot evaluate, leaving the window stuck at startup.
-  assertNshRevision(nshBin);
+  if (!nshSourceDir) {
+    assertNshRevision(nshBin);
+  }
   const stageParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-stage-'));
   const stageRoot = path.join(stageParent, 'stage');
   try {
