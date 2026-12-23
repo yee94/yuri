@@ -324,7 +324,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - 首页、Bot、计划和设置的一级页共用 `OuterHeader`。标题、操作区、正文起点和滚动折叠消费与移动 WebView 共用的 `packages/ui/src/mobile/mobileTabHeaderGeometry.ts`。NSH 在顶部安全区下方绘制同一条顶栏，滚动视口延伸到顶栏之后。Bot 的引导随列表滚动，计划的筛选随任务或历史滚动。计划切换任务和历史时，各自恢复本身的折叠进度。
-- 助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像。没有可用 Bot 时显示默认图标。iOS 将头像设为系统 `UITabBarItem` 的原色图像，Android 使用 NSH `Image`。头像始终保留原色。Android 悬浮底栏仅展示放大后的图标/头像（省略底部文字并保留 `accessibilityLabel`），普通图标（含助理默认图标）选中时用当前主题的 `primary.base` 填充，取消选中后恢复线框。
+- iOS 和 Android 首页底栏仅展示放大后的图标或头像，保留本地化的 `accessibilityLabel`。助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像。没有可用 Bot 时显示默认图标。iOS 的 `TabAvatar.swift` 将系统 `UITabBarItem` 标题转为无障碍名称，并按该名称和索引匹配原色头像。Android 使用 NSH `Image` 显示原色头像，普通图标（含助理默认图标）选中时用当前主题的 `primary.base` 填充，取消选中后恢复线框。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
 - 已确认有父会话的子 Agent 在设备偏好未知或禁止向子 Agent 发消息时，以本地化只读提示及历史执行身份替换整个输入区。只读提示独立于输入栏折叠和键盘避让，实际高度沿用 transcript 的底部占位；切换到只读会关闭输入附属控件，保留原草稿。允许向子 Agent 发消息时恢复正常输入区。
 - `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。运行状态按原始事件序号或时间拒绝旧帧。活跃集合尚未确认时，项目页也用同一生命周期事件更新已有运行标记。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。

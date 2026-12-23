@@ -15,7 +15,7 @@ const filledGlyphs = {
   folder: 'folder-fill', sparkling: 'sparkling-fill', calendar: 'calendar-fill', 'settings-3': 'settings-3-fill',
 } as const satisfies Record<string, Parameters<typeof Icon>[0]['name']>;
 export interface NativeTabItem { title: string; icon: string; glyph: keyof typeof filledGlyphs }
-const avatarSize = 23, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
+const avatarSize = androidFloatingTabBar.avatarSize, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
 const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string; deselected?: boolean }>('yuri.tabAvatar', { props: ['index', 'png', 'title', 'deselected'] });
 
 async function avatarPng(seed: string, eyes: ReturnType<typeof eyeColor>) {
@@ -51,7 +51,8 @@ export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; it
   if (usesSystemTabBar(platform.os, props.width)) {
     const laidOut = signal(false);
     const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
-    const avatarIndex = () => props.avatar?.index ?? -1, detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
+    // Keep the localized title bound even when there is no avatar, so UIKit updates on language changes.
+    const avatarIndex = () => props.avatar?.index ?? props.items.findIndex(item => item.glyph === 'sparkling'), detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
     return <View class="flex-row items-end" style={{ ...tabBarFrame(props.width), pointerEvents: 'box-none' }}>
       <View class="flex-1 min-w-0" style={{ marginRight: props.trailing ? -12 : 0, pointerEvents: 'box-none' }}>
         {/* An index past the items leaves the glass selection unset until UIKit has valid bounds. */}

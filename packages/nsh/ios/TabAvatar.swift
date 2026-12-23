@@ -13,7 +13,7 @@ import NativeShell
     override func layoutSubviews() { super.layoutSubviews(); changed?() }
 }
 
-/// Changes only the images of the UIKit item owned by the sibling NSH TabBar.
+/// Keeps the sibling NSH TabBar icon-only and supplies the assistant avatar.
 @MainActor private final class TabAvatarOwner: NshComponent {
     private let anchor = TabAvatarAnchor()
     var view: UIView { anchor }
@@ -63,16 +63,29 @@ import NativeShell
         if deselected, let bar, bar.selectedItem != nil {
             bar.selectedItem = nil
         }
-        guard anchor.window != nil, let image, index >= 0 else {
+        guard anchor.window != nil else {
             restore()
             return
         }
         let items = bar?.items ?? []
-        guard items.indices.contains(index), items[index].title == title else {
+        for item in items {
+            // NSH creates new UIKit items on locale changes. Keep their names for VoiceOver.
+            guard let label = item.title, !label.isEmpty else { continue }
+            item.accessibilityLabel = label
+            item.title = nil
+            if let symbol = item.image, symbol.isSymbolImage {
+                item.image = symbol.applyingSymbolConfiguration(.init(pointSize: 24))
+            }
+        }
+        guard !items.isEmpty, index < 0 || (items.indices.contains(index) && items[index].accessibilityLabel == title) else {
             // NSH briefly clears UIKit's items on the first layout and on width changes.
             if retries > 0 {
                 schedule(retries: retries - 1, delay: .milliseconds(30))
             }
+            return
+        }
+        guard let image, index >= 0 else {
+            restore()
             return
         }
         let item = items[index]

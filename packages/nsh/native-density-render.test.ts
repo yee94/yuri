@@ -145,6 +145,22 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });
 
+it('iOS keeps the localized tab name bound to the native owner without a bot avatar', () => {
+  const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'ios') as unknown as typeof import('./native-tab-bar');
+  const render = (title: string) => {
+    const tree = NativeTabBar({ selectedIndex: 0, onChange: vi.fn(), onHeight: vi.fn(), items: [
+      { title: 'Projects', icon: 'folder', glyph: 'folder' },
+      { title, icon: 'sparkles', glyph: 'sparkling' },
+    ] }) as Node;
+    const container = tree.children[0] as Node;
+    const owner = container.children[1] as Node;
+    const renderOwner = owner.type as (props: Node['props']) => Node;
+    return renderOwner(owner.props).props;
+  };
+  expect(render('助理')).toMatchObject({ index: 1, title: '助理', png: '' });
+  expect(render('Assistant')).toMatchObject({ index: 1, title: 'Assistant', png: '' });
+});
+
 it('Android glass tabs track a horizontal drag without navigating until release and cancel cleanly', () => {
   const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'android') as unknown as typeof import('./native-tab-bar');
   const onChange = vi.fn();
