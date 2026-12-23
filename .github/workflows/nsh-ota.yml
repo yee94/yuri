@@ -236,7 +236,7 @@ jobs:
           if [[ "$targets" == both || "$targets" == mobile ]]; then run_mobile=1; fi
           if [[ ("$targets" == both || "$targets" == desktop) && -n "${DESKTOP_OTA_EPOCH:-}" ]]; then run_desktop=1; fi
           [[ "$YURI_NSH_RELEASE_BUILD" =~ ^[1-9][0-9]*$ ]]
-          git fetch origin main
+          git fetch --depth=20 origin main
           previous=$(git show FETCH_HEAD:deploy/update-service/nsh-ota/last-build 2>/dev/null || printf '0')
           [[ "$YURI_NSH_RELEASE_BUILD" -ge "$previous" ]]
 
@@ -257,6 +257,39 @@ jobs:
           elif [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
             [[ "$YURI_NSH_RELEASE_BUILD" -gt "$previous" ]]
           fi
+
+          collect_previous_packages() {
+            local manifest_path=$1 pkg_prefix=$2 out_dir=$3
+            local prev_list=""
+            local seen=":"
+            local count=0
+            local commits=""
+            if commits=$(git log -n 12 --format=%H FETCH_HEAD -- "$manifest_path" 2>/dev/null) && [[ -n "$commits" ]]; then
+              :
+            else
+              commits="FETCH_HEAD"
+            fi
+            mkdir -p "$out_dir"
+            for commit in $commits; do
+              [[ "$count" -lt 3 ]] || break
+              local raw=""
+              raw=$(git show "${commit}:${manifest_path}" 2>/dev/null) || continue
+              local prev_build=""
+              prev_build=$(jq -r '.package.build // empty' <<< "$raw" 2>/dev/null) || continue
+              [[ "$prev_build" =~ ^[1-9][0-9]*$ && "$prev_build" -lt "$YURI_NSH_RELEASE_BUILD" ]] || continue
+              [[ "$seen" == *":${prev_build}:"* ]] && continue
+              seen="${seen}${prev_build}:"
+              local prev_asset="${pkg_prefix}-${CHANNEL}-${prev_build}.nshpkg"
+              local prev_file="${out_dir}/${prev_asset}"
+              if gh release download "nsh-ota-${prev_build}" --pattern "$prev_asset" --output "$prev_file" 2>/dev/null && [[ -s "$prev_file" ]]; then
+                prev_list="${prev_list}${prev_list:+$'\n'}${prev_file}"
+                count=$((count + 1))
+              else
+                rm -f "$prev_file"
+              fi
+            done
+            printf '%s' "$prev_list"
+          }
 
           build_mobile() {
             [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
@@ -297,12 +330,17 @@ jobs:
             if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing.nshpkg" 2>/dev/null; then
               mobile_existing="$RUNNER_TEMP/existing.nshpkg"
             fi
+            mobile_previous_packages=""
+            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+              mobile_previous_packages=$(collect_previous_packages "deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json" "yuri-nsh" "$RUNNER_TEMP/nsh-prev-mobile")
+            fi
             YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH" \
             YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/bundles" \
             YURI_NSH_OTA_INSTALLER_VERSION="$mobile_installer_version" \
             YURI_NSH_ANDROID_INSTALL_URL="$mobile_android_url" \
             YURI_NSH_IOS_INSTALL_URL="$mobile_ios_url" \
             YURI_NSH_OTA_EXISTING_PACKAGE="$mobile_existing" \
+            YURI_NSH_OTA_PREVIOUS_PACKAGES="$mobile_previous_packages" \
               node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
             if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
               YURI_NSH_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH" \
@@ -344,6 +382,10 @@ jobs:
             if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing-desktop.nshpkg" 2>/dev/null; then
               desktop_existing="$RUNNER_TEMP/existing-desktop.nshpkg"
             fi
+            desktop_previous_packages=""
+            if [[ "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
+              desktop_previous_packages=$(collect_previous_packages "deploy/update-service/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/$CHANNEL/latest.json" "yuri-nsh-desktop" "$RUNNER_TEMP/nsh-prev-desktop")
+            fi
             YURI_NSH_DESKTOP_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH" \
             YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
             YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
@@ -351,6 +393,7 @@ jobs:
             YURI_NSH_DESKTOP_RELEASE_ASSETS="$desktop_release_assets" \
             YURI_NSH_DESKTOP_PREVIOUS_MANIFEST="$desktop_previous_manifest" \
             YURI_NSH_OTA_EXISTING_PACKAGE="$desktop_existing" \
+            YURI_NSH_OTA_PREVIOUS_PACKAGES="$desktop_previous_packages" \
               node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-release" --target desktop
             if [[ -n "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
               YURI_NSH_DESKTOP_OTA_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH" \
@@ -396,13 +439,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           targets="${NSH_OTA_TARGETS:-both}"
           artifacts=()
           if [[ "$targets" == both || "$targets" == mobile ]]; then
             artifacts+=("$RUNNER_TEMP/nsh-release/yuri-nsh-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg")
+            for patch in "$RUNNER_TEMP/nsh-release"/*.nshpatch; do
+              artifacts+=("$patch")
+            done
           fi
           if [[ ("$targets" == both || "$targets" == desktop) && -n "${DESKTOP_OTA_EPOCH:-}" ]]; then
             artifacts+=("$RUNNER_TEMP/nsh-desktop-release/yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg")
+            for patch in "$RUNNER_TEMP/nsh-desktop-release"/*.nshpatch; do
+              artifacts+=("$patch")
+            done
           fi
           for artifact in "${artifacts[@]}"; do
             test "$(wc -c < "$artifact")" -lt 25165824

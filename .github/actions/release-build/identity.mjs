@@ -55,6 +55,7 @@ if (kind === 'bun') {
   if (desktop) {
     input('packages/nsh/scripts/build-desktop.mjs');
     input(`${crate}/window-appearance`);
+    input(`${crate}/terminal-cell-press`);
     if (windows) {
       input(`${crate}/windows-input`);
       input('packages/nsh/scripts/windows-app.rc');

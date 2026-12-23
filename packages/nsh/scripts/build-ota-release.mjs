@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { readOtaConfig } from './ota-config.mjs';
@@ -12,12 +13,22 @@ import { stageNativeApplication } from './stage-native-application.mjs';
 
 const rawArgs = process.argv.slice(2);
 const positional = [];
+const previousPackages = (process.env.YURI_NSH_OTA_PREVIOUS_PACKAGES || '')
+  .split(/\r?\n/)
+  .map(value => value.trim())
+  .filter(Boolean);
 let target = process.env.YURI_NSH_OTA_TARGET || 'mobile';
 for (let i = 0; i < rawArgs.length; i += 1) {
   if (rawArgs[i] === '--target') {
     target = rawArgs[++i] || '';
   } else if (rawArgs[i].startsWith('--target=')) {
     target = rawArgs[i].slice('--target='.length);
+  } else if (rawArgs[i] === '--previous-package') {
+    const prev = rawArgs[++i] || '';
+    if (prev) previousPackages.push(prev);
+  } else if (rawArgs[i].startsWith('--previous-package=')) {
+    const prev = rawArgs[i].slice('--previous-package='.length);
+    if (prev) previousPackages.push(prev);
   } else {
     positional.push(rawArgs[i]);
   }
@@ -87,10 +98,25 @@ try {
       execFileSync(nsh, publishArgs, { cwd: stage.cwd, stdio: 'inherit' });
     }
     manifestArgs.push('--package', artifact);
+    for (const previousPackage of previousPackages) {
+      manifestArgs.push('--previous-package', path.resolve(previousPackage));
+    }
   }
 
-  const manifestPath = path.join(output, 'manifest/latest.json');
-  const signaturePath = path.join(output, 'manifest/latest.json.sig');
+  const manifestDir = path.join(output, 'manifest');
+  const manifestPath = path.join(manifestDir, 'latest.json');
+  const signaturePath = path.join(manifestDir, 'latest.json.sig');
+
+  const moveGeneratedPatches = async () => {
+    const entries = await readdir(manifestDir);
+    for (const name of entries) {
+      if (!name.endsWith('.nshpatch')) continue;
+      const src = path.join(manifestDir, name);
+      const dst = path.join(output, name);
+      await rm(dst, { force: true });
+      await rename(src, dst);
+    }
+  };
 
   if (isDesktop) {
     const readJson = async file => file ? JSON.parse(await readFile(path.resolve(file), 'utf8')) : undefined;
@@ -104,7 +130,8 @@ try {
     if (!manifestOnly) {
       if (notes) manifestArgs.push('--notes', path.resolve(notes));
       execFileSync(nsh, ['update-manifest', '--entry', project, '--key', path.resolve(process.env.YURI_NSH_OTA_MANIFEST_SECRET_FILE),
-        '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', path.join(output, 'manifest'), ...manifestArgs], { stdio: 'inherit' });
+        '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', manifestDir, ...manifestArgs], { stdio: 'inherit' });
+      await moveGeneratedPatches();
       manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
       manifest.platforms = { ...(manifest.platforms ?? {}), ...desktopPlatforms };
     } else {
@@ -131,13 +158,35 @@ try {
     if (manifestOnly && manifestArgs.length === 0) throw new Error('A native release must have an install target');
     if (notes) manifestArgs.push('--notes', path.resolve(notes));
     execFileSync(nsh, ['update-manifest', '--entry', project, '--key', path.resolve(process.env.YURI_NSH_OTA_MANIFEST_SECRET_FILE),
-      '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', path.join(output, 'manifest'), ...manifestArgs], { stdio: 'inherit' });
+      '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', manifestDir, ...manifestArgs], { stdio: 'inherit' });
+    await moveGeneratedPatches();
   }
 
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (manifest.version !== installerVersion) throw new Error('NSH manifest does not match the installer version');
   if (!manifestOnly && (manifest.package?.build !== release.build || manifest.package?.version !== release.version || manifest.package.size >= 24 * 1024 * 1024)) {
     throw new Error('NSH manifest package does not match this release or exceeds the distribution size limit');
+  }
+  if (!manifestOnly && Array.isArray(manifest.package?.deltas)) {
+    const baseHref = `${artifactBase.href.replace(/\/$/, '')}/`;
+    const packageName = isDesktop
+      ? `yuri-nsh-desktop-${channel}-${release.build}.nshpkg`
+      : `yuri-nsh-${channel}-${release.build}.nshpkg`;
+    for (const delta of manifest.package.deltas) {
+      if (!delta?.url?.startsWith(baseHref)) throw new Error('NSH delta patch URL must use the configured artifact base');
+      const patchName = delta.url.slice(baseHref.length);
+      if (!patchName.startsWith(`${packageName}.from-`) || !/\.from-[1-9]\d*-[a-f0-9]{12}\.nshpatch$/.test(patchName)) {
+        throw new Error(`Unexpected NSH delta patch name: ${patchName}`);
+      }
+      if (!/^[a-f0-9]{64}$/.test(delta.sha256) || !/^[a-f0-9]{64}$/.test(delta.base) || !/^[a-f0-9]{64}$/.test(delta.result)
+        || !Number.isSafeInteger(delta.size) || delta.size < 1 || delta.size >= 24 * 1024 * 1024) {
+        throw new Error(`Invalid NSH delta metadata for ${patchName}`);
+      }
+      const patchBytes = await readFile(path.join(output, patchName));
+      if (patchBytes.length !== delta.size || createHash('sha256').update(patchBytes).digest('hex') !== delta.sha256) {
+        throw new Error(`NSH delta patch integrity mismatch for ${patchName}`);
+      }
+    }
   }
 } finally {
   await rm(work, { recursive: true, force: true });

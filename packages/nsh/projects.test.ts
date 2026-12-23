@@ -1091,6 +1091,69 @@ describe('native projects authority', () => {
     expect(module.orderedProjectSessions(controller.sessions(), '__tasks__', controller.order(), []).map(r => r.id)).toEqual(['t2', 't3', 't1']);
   });
 
+  it('persists mixed local and remote reorder in __pinned__ and __tasks__ scopes and promotes the remote project', async () => {
+    const controller = module.createProjectsController();
+    app.sessions.set([
+      { id: 'loc-pin', title: 'Local Pin', directory: '/repo', updated: 300 },
+      { id: 'loc-task', title: 'Local Task', directory: '/repo', updated: 250 },
+    ]);
+    controller.pins.set(['loc-pin']);
+    const remotePinId = 'host-a::/srv/agent::rem-pin';
+    const remoteTaskId = 'host-a::/srv/agent::rem-task';
+    let snapshot = { revision: 1, sessionOrderByScope: {} as Record<string, string[]>, sessionOrderActivityByScope: {} as Record<string, Record<string, number>> };
+    handle = (path, method, body) => {
+      if (path === '/api/session-folders/order' && method === 'POST') {
+        const input = body as { scopeKey: string; order: string[]; activity: Record<string, number> };
+        snapshot = {
+          revision: snapshot.revision + 1,
+          sessionOrderByScope: { ...snapshot.sessionOrderByScope, [input.scopeKey]: input.order },
+          sessionOrderActivityByScope: { ...snapshot.sessionOrderActivityByScope, [input.scopeKey]: input.activity },
+        };
+        return snapshot;
+      }
+      if (path === '/api/config/settings' && method === 'PUT') return { ok: true };
+      return snapshot;
+    };
+
+    await controller.reorder(
+      '__pinned__',
+      remotePinId,
+      'loc-pin',
+      ['loc-pin', remotePinId],
+      undefined,
+      [{ id: remotePinId, activity: 200, projectId: 'remote-proj-1' }],
+    );
+    expect(controller.order()?.sessionOrderByScope.__pinned__).toEqual([remotePinId, 'loc-pin']);
+    expect(request).toHaveBeenCalledWith('/api/session-folders/order', 'POST', {
+      scopeKey: '__pinned__',
+      order: [remotePinId, 'loc-pin'],
+      activity: { 'loc-pin': 300, [remotePinId]: 200 },
+      onlyIfAbsent: false,
+    });
+    expect(request).toHaveBeenCalledWith('/api/config/settings', 'PUT', {
+      promoteProjects: { activity: { 'remote-proj-1': expect.any(Number) } },
+    });
+
+    await controller.reorder(
+      '__tasks__',
+      remoteTaskId,
+      'loc-task',
+      ['loc-task', remoteTaskId],
+      undefined,
+      [{ id: remoteTaskId, activity: 150, projectId: 'remote-proj-2' }],
+    );
+    expect(controller.order()?.sessionOrderByScope.__tasks__).toEqual([remoteTaskId, 'loc-task']);
+    expect(request).toHaveBeenCalledWith('/api/session-folders/order', 'POST', {
+      scopeKey: '__tasks__',
+      order: [remoteTaskId, 'loc-task'],
+      activity: { 'loc-task': 250, [remoteTaskId]: 150 },
+      onlyIfAbsent: false,
+    });
+    expect(request).toHaveBeenCalledWith('/api/config/settings', 'PUT', {
+      promoteProjects: { activity: { 'remote-proj-2': expect.any(Number) } },
+    });
+  });
+
   it('adopts new PC sessions and activity order on healthy worktree directories when an unrelated directory failed during sync', async () => {
     const controller = module.createProjectsController(() => true, true);
     const normal = handle;

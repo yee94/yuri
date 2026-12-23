@@ -22,9 +22,9 @@ codegen-units = 16
 strip = "symbols"
 
 [dependencies]
-nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", features = ["js-core", "crypto", "zlib", "websocket", "shader"] }
-nsh-base = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false, features = ["editor", "highlight", "math", "term"] }
-nsh-core = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", features = ["svg", "updater"] }
+nsh-engine = { git = "https://github.com/longbridge/nsh", rev = "02c8f4fbae450c705340178e1ce34e49a44961c8", features = ["js-core", "crypto", "zlib", "websocket", "shader"] }
+nsh-base = { git = "https://github.com/longbridge/nsh", rev = "02c8f4fbae450c705340178e1ce34e49a44961c8", default-features = false, features = ["editor", "highlight", "math", "term"] }
+nsh-core = { git = "https://github.com/longbridge/nsh", rev = "02c8f4fbae450c705340178e1ce34e49a44961c8", features = ["svg", "updater"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "net", "process"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
@@ -43,7 +43,7 @@ log = "0.4"
 env_logger = "0.11"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg"] }
+nsh-platform-macos = { git = "https://github.com/longbridge/nsh", rev = "02c8f4fbae450c705340178e1ce34e49a44961c8", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg"] }
 block2 = "0.6.2"
 dispatch2 = "0.3.1"
 objc2 = "0.6.5"
@@ -94,7 +94,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "b799cb02bf7b01ffec81b2d2df6b42fee56f9b74", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }
+nsh-platform-windows = { git = "https://github.com/longbridge/nsh", rev = "02c8f4fbae450c705340178e1ce34e49a44961c8", default-features = false, features = ["js", "shader", "editor", "highlight", "math", "term", "zlib", "crypto", "websocket", "updater", "svg", "net", "webview", "media"] }
 
 [[test]]
 name = "macos_composer_inline_chips"

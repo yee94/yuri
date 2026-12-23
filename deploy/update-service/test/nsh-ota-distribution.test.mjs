@@ -100,3 +100,73 @@ test('backfills missing intermediate epochs with the signed installer-only manif
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('mirrors signed NSH delta patches alongside full packages and rejects tampered or invalid deltas', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'nsh-delta-distribution-'));
+  const source = path.join(root, 'input');
+  const channel = path.join(source, '65/beta');
+  const output = path.join(root, 'output');
+  const badOutput = path.join(root, 'corrupt');
+  const packageName = 'yuri-nsh-beta-1300.nshpkg';
+  const baseHash = '1'.repeat(64);
+  const resultHash = '2'.repeat(64);
+  const patchName = `${packageName}.from-1299-${baseHash.slice(0, 12)}.nshpatch`;
+  const pkgBytes = Buffer.from('synthetic zstd nshpkg payload');
+  const patchBytes = Buffer.from('synthetic zstd delta patch bytes');
+  const manifest = JSON.stringify({
+    id: 'com.yee94.yuri.nsh',
+    package: {
+      build: 1300,
+      size: pkgBytes.length,
+      sha256: createHash('sha256').update(pkgBytes).digest('hex'),
+      url: `https://updates.example.com/nsh-ota/65/bundles/${packageName}`,
+      deltas: [{
+        from: '0.4.7-beta.10',
+        base: baseHash,
+        result: resultHash,
+        size: patchBytes.length,
+        sha256: createHash('sha256').update(patchBytes).digest('hex'),
+        url: `https://updates.example.com/nsh-ota/65/bundles/${patchName}`,
+      }],
+    },
+  });
+  try {
+    await mkdir(channel, { recursive: true });
+    await writeFile(path.join(channel, 'latest.json'), manifest);
+    await writeFile(path.join(channel, 'latest.json.sig'), 'signature');
+    const assets = new Map([
+      [`https://github.com/yee94/yuri/releases/download/nsh-ota-1300/${packageName}`, pkgBytes],
+      [`https://github.com/yee94/yuri/releases/download/nsh-ota-1300/${patchName}`, patchBytes],
+    ]);
+    const request = vi.fn(async url => new Response(assets.get(url) ?? null, { status: assets.has(url) ? 200 : 404 }));
+    await mirrorNshOta({ source, output, request });
+    expect(await readFile(path.join(output, '65/bundles', packageName))).toEqual(pkgBytes);
+    expect(await readFile(path.join(output, '65/bundles', patchName))).toEqual(patchBytes);
+
+    const corruptRequest = async url => new Response(url.endsWith('.nshpatch') ? Buffer.alloc(patchBytes.length) : pkgBytes);
+    await expect(mirrorNshOta({ source, output: badOutput, request: corruptRequest })).rejects.toThrow('integrity mismatch');
+    await expect(readFile(path.join(badOutput, '65/beta/latest.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const invalidManifest = JSON.stringify({
+      id: 'com.yee94.yuri.nsh',
+      package: {
+        build: 1300,
+        size: pkgBytes.length,
+        sha256: createHash('sha256').update(pkgBytes).digest('hex'),
+        url: `https://updates.example.com/nsh-ota/65/bundles/${packageName}`,
+        deltas: [{
+          from: '0.4.7-beta.10',
+          base: baseHash,
+          result: resultHash,
+          size: patchBytes.length,
+          sha256: createHash('sha256').update(patchBytes).digest('hex'),
+          url: 'https://updates.example.com/nsh-ota/65/bundles/evil.nshpatch',
+        }],
+      },
+    });
+    await writeFile(path.join(channel, 'latest.json'), invalidManifest);
+    await expect(mirrorNshOta({ source, output: path.join(root, 'invalid'), request })).rejects.toThrow('Invalid NSH delta update artifact');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

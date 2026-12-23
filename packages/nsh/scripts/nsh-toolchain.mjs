@@ -5,8 +5,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const nshVersion = '0.10.1';
-export const nshRevision = 'b799cb02bf7b01ffec81b2d2df6b42fee56f9b74';
+export const nshVersion = '0.11.0';
+export const nshRevision = '02c8f4fbae450c705340178e1ce34e49a44961c8';
+export const nshCliReleaseArchives = {
+  'macos-ARM64': {
+    asset: 'nsh-macos-arm64.tar.gz',
+    sha256: '0a226c02f5fed9f2259394f8aabd0ffb5bbdbdf226711ea4be429639ca91761c',
+  },
+  'win-x64': {
+    asset: 'nsh-windows-x86_64.zip',
+    sha256: '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6',
+  },
+};
 const nshExecutableName = process.platform === 'win32' ? 'nsh.exe' : 'nsh';
 export const defaultBundledNshBin = path.join(packageRoot, `.nsh/toolchain/nightly-${nshRevision.slice(0, 7)}/bin/${nshExecutableName}`);
 

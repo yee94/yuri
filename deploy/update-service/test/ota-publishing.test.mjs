@@ -293,6 +293,81 @@ test('NSH OTA publishes both mobile and desktop feeds when desktop epoch is conf
   }
 });
 
+test('NSH OTA collects previous same-epoch packages for delta patches and uploads generated .nshpatch assets', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const upload = workflow.jobs.release.steps.find(step => step.name === 'Publish immutable NSH asset').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-delta-workflow-'));
+  try {
+    const manifestPath = 'deploy/update-service/nsh-ota/65/beta/latest.json';
+    const buildResult = await exec('bash', ['-c', `
+      git() {
+        if [[ "$1" == log ]]; then
+          printf 'commit-a\\ncommit-b\\n'
+        elif [[ "$1" == show ]]; then
+          case "$2" in
+            */last-build) printf '1299\\n' ;;
+            commit-a:${manifestPath}) printf '{"version":"0.4.7-beta.11","package":{"version":"0.4.7-beta.12","build":1299},"platforms":{"android":{"url":"https://example.com/a"}}}' ;;
+            commit-b:${manifestPath}) printf '{"version":"0.4.7-beta.11","package":{"version":"0.4.7-beta.11","build":1298},"platforms":{"android":{"url":"https://example.com/a"}}}' ;;
+            FETCH_HEAD:${manifestPath}) printf '{"version":"0.4.7-beta.11","package":{"version":"0.4.7-beta.12","build":1299},"platforms":{"android":{"url":"https://example.com/a"}}}' ;;
+          esac
+        fi
+      }
+      gh() {
+        if [[ "$1" == release && "$2" == download ]]; then
+          local out=""
+          for ((i=1; i<=$#; i++)); do
+            if [[ "\${!i}" == --output ]]; then
+              local next=$((i + 1))
+              out="\${!next}"
+            fi
+          done
+          printf 'pkg-%s' "$3" > "$out"
+          return 0
+        fi
+        return 1
+      }
+      node() {
+        if [[ "$1" == packages/nsh/scripts/build-ota-release.mjs ]]; then
+          printf '%s\\n' "$YURI_NSH_OTA_PREVIOUS_PACKAGES"
+          mkdir -p "$3"
+          printf 'newpkg' > "$3/yuri-nsh-beta-1300.nshpkg"
+          printf 'patch1' > "$3/yuri-nsh-beta-1300.nshpkg.from-1299-111111111111.nshpatch"
+        else
+          command node "$@"
+        fi
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', OTA_EPOCH: '65', NSH_OTA_TARGETS: 'mobile',
+      OTA_ONLY: '1', OTA_ORIGIN: 'https://example.com', RELEASE_TAG: '', YURI_NSH_OTA_NATIVE_ONLY: '0',
+      GITHUB_REPOSITORY: 'yee94/yuri', YURI_NSH_RELEASE_BUILD: '1300', YURI_NSH_RELEASE_VERSION: '0.4.7-beta.13',
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } });
+    const prevLines = buildResult.stdout.trim().split('\n');
+    assert.deepEqual(prevLines.map(p => path.basename(p)), ['yuri-nsh-beta-1299.nshpkg', 'yuri-nsh-beta-1298.nshpkg']);
+
+    const uploadResult = await exec('bash', ['-c', `
+      git() { printf 'deadbeef\\n'; }
+      gh() {
+        if [[ "$1" == release && "$2" == view ]]; then return 1; fi
+        if [[ "$1" == release && "$2" == create ]]; then
+          printf '%s\\n' "$@"
+          return 0
+        fi
+      }
+      ${upload}
+    `], { cwd: root, env: {
+      ...process.env, RUNNER_TEMP: directory, CHANNEL: 'beta', NSH_OTA_TARGETS: 'mobile',
+      RELEASE_TAG: '', YURI_NSH_RELEASE_BUILD: '1300', YURI_NSH_RELEASE_VERSION: '0.4.7-beta.13',
+    } });
+    assert.match(uploadResult.stdout, /yuri-nsh-beta-1300\.nshpkg\n/);
+    assert.match(uploadResult.stdout, /yuri-nsh-beta-1300\.nshpkg\.from-1299-111111111111\.nshpatch\n/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('stable release installs pinned Bun before Vercel bundles Node functions', async () => {
   const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/release.yml'), 'utf8'));
   const steps = workflow.jobs['finalize-release'].steps;

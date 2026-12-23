@@ -167,16 +167,8 @@ public final class MainActivity extends Activity {
     }
 
     private boolean loadApplicationBundle() {
-        try (java.io.InputStream config = getAssets().open("nsh/assets/nsh-updater.json")) {
-            // The overload is exposed by the OTA SDK. Unconfigured builds can still use the stock AAR.
-            return Boolean.TRUE.equals(NshView.class.getMethod("loadAssetBundle", String.class, boolean.class)
-                    .invoke(nsh, "nsh", true));
-        } catch (java.io.IOException absent) {
-            return nsh.loadAssetBundle("nsh");
-        } catch (ReflectiveOperationException error) {
-            Log.e(TAG, "OTA launcher unavailable", error);
-            return nsh.loadAssetBundle("nsh");
-        }
+        // NSH 0.11+ natively reads nsh/assets/nsh-updater.json and runs downloaded OTA packages on trial.
+        return nsh.loadAssetBundle("nsh");
     }
 
     @Override

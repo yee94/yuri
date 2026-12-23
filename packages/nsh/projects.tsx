@@ -29,7 +29,7 @@ import { formatSessionChangeCounts, readSessionChangeSummary } from '../ui/src/l
 import { formatRelativeShort as relative } from '../ui/src/lib/time-format-core';
 import { readRemoteTaskRunStartedAt } from '../ui/src/lib/remote-projects/summaries';
 import { createProjectsOrderGesture, type ProjectsOrderGeometry, type ProjectsOrderGesturePhase } from './projects-order-gesture';
-import { createProjectsSessionDrag, type ProjectsSessionGeometry, type ProjectsSessionDragProjection, type ProjectsOrderScroll } from './projects-order-touch';
+import { createProjectsSessionDrag, sessionDragHandlers, type ProjectsSessionGeometry, type ProjectsSessionDragProjection, type ProjectsOrderScroll } from './projects-order-touch';
 import { configuredProjectIcon, mergePinnedHomeEntries, projectArchiveRailColors, projectHomeControl, projectHomeDivider, projectHomeDensityGeometry, projectHomeGeometry as geometry, projectHomeSurface, readPinnedSessionBranch, resolvePinnedSessionCheckout, type PinnedHomeEntry, type PinnedSessionCheckout } from './projects-presentation';
 import { projectChevronStyle, ProjectsCollapsible } from './projects-collapsible';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
@@ -363,8 +363,9 @@ export function createProjectsController(active: () => boolean = () => true, tra
     const sameRun = start === undefined ? taskRunObservedAt().has(row.id) : start <= baseline;
     return sameRun ? baseline : activity;
   };
-  const reorder = (scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string) =>
+  const reorder = (scopeKey: string, activeID: string, overID: string, visibleIDs?: readonly string[], projectID?: string, extraItems?: readonly { id: string; activity: number; projectId?: string }[]) =>
     activeID === overID ? Promise.resolve() : withPending(`order:${scopeKey}`, async (req, valid) => {
+      const extras = scopeKey === PINNED_SESSION_ORDER_SCOPE || scopeKey === TASK_SESSION_ORDER_SCOPE ? (extraItems ?? []) : [];
       const resolveRows = (snap: OrderSnapshot | null) => {
         if (projectID) return orderedProjectSessions(projectOwnership().sessionsByProject.get(projectID) ?? [], scopeKey, snap, pins());
         if (scopeKey === PINNED_SESSION_ORDER_SCOPE) { const pinSet = new Set(pins()); return orderedProjectSessions(sessions().filter(r => pinSet.has(r.id)), scopeKey, snap, pins()); }
@@ -373,7 +374,8 @@ export function createProjectsController(active: () => boolean = () => true, tra
         return orderedProjectSessions(sessions().filter(r => normalizePath(r.directory) === norm), norm, snap, pins());
       };
       const buildOrder = (snap: OrderSnapshot | null, rows: ProjectSession[]) => {
-        const rowIds = rows.map(r => r.id), allowed = new Set(rowIds);
+        const localIds = rows.map(r => r.id), allowed = new Set(localIds), rowIds = [...localIds];
+        for (const item of extras) if (!allowed.has(item.id)) { allowed.add(item.id); rowIds.push(item.id); }
         if (!allowed.has(activeID) || !allowed.has(overID)) return null;
         const ids = visibleIDs ? visibleIDs.filter(id => allowed.has(id)) : [...rowIds];
         const from = ids.indexOf(activeID), to = ids.indexOf(overID);
@@ -382,8 +384,9 @@ export function createProjectsController(active: () => boolean = () => true, tra
         const seen = new Set(ids), hidden: string[] = [];
         for (const id of rowIds) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
         for (const id of snap?.sessionOrderByScope[scopeKey] ?? []) if (!seen.has(id)) { seen.add(id); hidden.push(id); }
-        const activity = Object.fromEntries(rows.map((r, i) => [rowIds[i]!, scopeKey === TASK_SESSION_ORDER_SCOPE
+        const activity: Record<string, number> = Object.fromEntries(rows.map((r, i) => [localIds[i]!, scopeKey === TASK_SESSION_ORDER_SCOPE
           ? Math.max(projectSessionActivity(r), taskStartedAt(r) ?? 0) : r.activity ?? sessionActivityAt(r)]));
+        for (const item of extras) if (!(item.id in activity)) activity[item.id] = item.activity;
         return { order: [...ids, ...hidden], activity };
       };
       const confirmedBefore = order(), initialRows = resolveRows(confirmedBefore), initial = buildOrder(confirmedBefore, initialRows);
@@ -406,7 +409,7 @@ export function createProjectsController(active: () => boolean = () => true, tra
         throw failure;
       }
       if (!valid()) return;
-      const owner = projectID ?? projectOwnership().bySessionId.get(activeID)?.projectId;
+      const owner = projectID ?? projectOwnership().bySessionId.get(activeID)?.projectId ?? extras.find(i => i.id === activeID)?.projectId;
       if (owner) await req('/api/config/settings', 'PUT', { promoteProjects: { activity: { [owner]: Date.now() } } });
     });
 
@@ -979,9 +982,11 @@ function ProjectsPinnedGroup(props: {
 }) {
   const geometry: ProjectsSessionGeometry = new Map();
   const overlay = signal<ProjectsSessionDragProjection | null>(null), draggedID = signal<string | null>(null), shifts = signal<ReadonlyMap<string, number>>(new Map());
-  const localRows = computed(() => props.entries().flatMap(e => e.kind === 'local' ? [e.local] : []));
-  const draggedTitle = computed(() => localRows().find(r => r.id === draggedID())?.title ?? '');
-  const firstKey = computed(() => props.entries()[0]?.key), lastKey = computed(() => props.entries().at(-1)?.key), ids = () => localRows().map(r => r.id);
+  const draggedTitle = computed(() => {
+    const id = draggedID(), entry = id ? props.entries().find(e => e.orderId === id) : undefined;
+    return entry ? (entry.kind === 'local' ? entry.local.title : entry.remote.row.title) : '';
+  });
+  const firstKey = computed(() => props.entries()[0]?.key), lastKey = computed(() => props.entries().at(-1)?.key), ids = () => props.entries().map(e => e.orderId);
   const current = () => props.controller.current() && !props.controller.pending().includes(`order:${PINNED_SESSION_ORDER_SCOPE}`);
   const rowMotion = createSessionListMotion({
     items: props.entries,
@@ -996,7 +1001,11 @@ function ProjectsPinnedGroup(props: {
     ids, geometry, scroll: props.scroll.drag, generation: epoch, current, batch, holdMovePx: 4,
     onLift: () => Haptics.impact('light'),
     changed(v) { batch(() => { overlay.set(v); if (draggedID() !== (v?.id ?? null)) draggedID.set(v?.id ?? null); if (shifts() !== v?.shifts) shifts.set(v?.shifts ?? new Map()); }); },
-    commit: (a, o, vis) => { rowMotion.suppressNext(); void props.controller.reorder(PINNED_SESSION_ORDER_SCOPE, a, o, vis); },
+    commit: (a, o, vis) => {
+      rowMotion.suppressNext();
+      const extraItems = props.entries().flatMap(e => e.kind === 'remote' ? [{ id: e.orderId, activity: e.activity, projectId: e.remote.entry.project.id }] : []);
+      void props.controller.reorder(PINNED_SESSION_ORDER_SCOPE, a, o, vis, undefined, extraItems);
+    },
   });
   const unregister = props.scroll.register(drag.cancel);
   effect(() => { const members = ids(), admitted = current(); epoch(); untracked(() => { const keep = new Set(members); for (const id of geometry.keys()) if (!keep.has(id)) geometry.delete(id); if (!admitted) drag.cancel(); else drag.reconcile(members); }); });
@@ -1006,23 +1015,31 @@ function ProjectsPinnedGroup(props: {
       <Each of={rowMotion.entries()} key={e => e.key}>{animated => {
         const item = () => animated().item;
         const first = () => item().key === firstKey(), divider = () => item().key !== lastKey();
+        const remoteDrag = (() => {
+          const orderId = untracked(() => item().orderId);
+          return {
+            dragHandlers: sessionDragHandlers(drag, orderId),
+            dragActive: () => draggedID() === orderId,
+            dragClaimed: () => drag.claimed(orderId),
+            consumeDragClick: () => drag.consumeClick(orderId),
+            cancelDrag: () => drag.cancel(),
+          };
+        })();
         return <SessionListAnimatedRow
           controller={rowMotion}
           itemKey={() => animated().key}
           exiting={() => animated().exiting}
           slotRef={ref => {
             const cur = item();
-            if (cur.kind !== 'local') return;
-            if (ref) geometry.set(cur.local.id, ref);
-            else geometry.delete(cur.local.id);
+            if (ref) geometry.set(cur.orderId, ref);
+            else geometry.delete(cur.orderId);
           }}
           style={() => {
             const cur = item();
-            if (cur.kind !== 'local') return undefined;
-            return { opacity: draggedID() === cur.local.id ? .3 : 1, transform: [{ translateY: shifts().get(cur.local.id) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 };
+            return { opacity: draggedID() === cur.orderId ? .3 : 1, transform: [{ translateY: shifts().get(cur.orderId) ?? 0 }], transitionProperty: 'transform', transitionDuration: draggedID() ? 200 : 0 };
           }}
         >
-          <If when={item().kind === 'local'} else={<RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} compact sidebar={props.sidebar} first={first()} divider={divider()} onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}>
+          <If when={item().kind === 'local'} else={<RemoteProjectCard entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} compact sidebar={props.sidebar} first={first()} divider={divider()} taskDrag={remoteDrag} onOpenRemoteSession={(target, draft) => props.onOpenRemoteSession?.(target, draft)} />}>
             <SessionRow row={item().local!} controller={props.controller} onOpen={props.onOpen} pinnedSubtitle={props.pinnedSubtitle(item().local!)} showRowOptions={props.showRowOptions} drag={drag} dragScope={PINNED_SESSION_ORDER_SCOPE} dragActive={() => draggedID() === item().local!.id} home sidebar={props.sidebar} scroll={props.scroll} first={first()} divider={divider()} />
           </If>
         </SessionListAnimatedRow>;
@@ -1385,8 +1402,8 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
   const taskDragIds = (scope: typeof PINNED_SESSION_ORDER_SCOPE | typeof TASK_SESSION_ORDER_SCOPE | null): string[] => {
     if (!scope || props.filter !== 'active') return [];
     return scope === PINNED_SESSION_ORDER_SCOPE
-      ? display().filter(i => i.pinned && !!i.local).map(i => i.key)
-      : display().filter(i => !i.pinned && !!i.local).map(i => i.key);
+      ? display().filter(i => i.pinned).map(i => i.key)
+      : display().filter(i => !i.pinned).map(i => i.key);
   };
   const taskDragAdmitted = () => props.active && props.filter === 'active' && current() && !st.menuOpen() && !st.renaming()
     && !controller.pending().includes(`order:${PINNED_SESSION_ORDER_SCOPE}`)
@@ -1413,11 +1430,12 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
       if (!scope) return;
       taskMotion.suppressNext();
       const entries = scope === PINNED_SESSION_ORDER_SCOPE
-        ? display().filter(i => i.pinned && !!i.local)
-        : display().filter(i => !i.pinned && !!i.local);
-      const byKey = new Map(entries.map(i => [i.key, i.local!.id]));
+        ? taskRows().filter(i => i.pinned)
+        : taskRows().filter(i => !i.pinned);
+      const byKey = new Map(entries.map(i => [i.key, i.id]));
       const activeId = byKey.get(activeKey), overId = byKey.get(overKey), visibleIds = visibleKeys.map(k => byKey.get(k)).filter((id): id is string => !!id);
-      if (activeId && overId && visibleIds.length > 1) void controller.reorder(scope, activeId, overId, visibleIds);
+      const extraItems = entries.flatMap(i => i.remote ? [{ id: i.id, activity: i.activity, projectId: i.remote.entry.project.id }] : []);
+      if (activeId && overId && visibleIds.length > 1) void controller.reorder(scope, activeId, overId, visibleIds, undefined, extraItems);
     },
   });
   const taskDraggedTitle = computed(() => {
@@ -1461,8 +1479,8 @@ export function ProjectsTaskList(props: { active: boolean; visible?: boolean; co
     <If when={props.onFilter}><View class="flex-row items-center" accessibilityLabel={t('mobile.tasks.status.aria')}><Each of={taskFilters}>{(opt, index) => <Button testID={`projects-task-filter-${opt().id}`} class="relative flex-1 flex-row items-center justify-center gap-1" style={{ height: props.sidebar ? 30 : 36, ...mobilePressTransition('control') }} activeStyle={mobilePressActiveStyle('control')} selected={props.filter === opt().id} accessibilityLabel={t(opt().label)} onPress={() => { if (props.filter !== opt().id) Haptics.impact('light'); setSt('revealed', null); props.onFilter?.(opt().id); }}><If when={index() > 0}><View class="absolute left-0 bg-foreground" style={{ width: 1, height: 12, top: props.sidebar ? 9 : 12, opacity: .14, pointerEvents: 'none' }} /></If><Icon name={opt().icon} size={props.sidebar ? 13 : 14} color={String(token(props.filter === opt().id ? 'foreground' : 'muted-foreground'))} /><Text class={props.filter === opt().id ? 'text-foreground font-medium' : 'text-muted-foreground'} style={{ flexShrink: 1, fontSize: props.sidebar ? 11 : 12, lineHeight: 15, numberOfLines: 1 }}>{t(opt().label)}</Text></Button>}</Each></View></If>
     <View class="flex-col" style={props.sidebar ? undefined : { marginHorizontal: -(props.inset ?? geometry.pageInset) }}><Each of={taskMotion.entries()} key={e => e.key}>{entry => {
       const item = () => entry().item, itemKey = () => entry().key;
-      const scope = () => props.filter !== 'active' || !item().local ? null : item().pinned ? PINNED_SESSION_ORDER_SCOPE : TASK_SESSION_ORDER_SCOPE;
-      const taskDragProps = { dragHandlers: taskDragHandlersFor(scope, itemKey), dragActive: () => taskDraggedKey() === itemKey(), dragMoved: () => taskDrag?.moved(itemKey()) ?? false, consumeDragClick: () => taskDrag?.consumeClick(itemKey()) ?? false, cancelDrag: () => { taskDragScope = null; taskDrag?.cancel(); } };
+      const scope = () => props.filter !== 'active' ? null : item().pinned ? PINNED_SESSION_ORDER_SCOPE : TASK_SESSION_ORDER_SCOPE;
+      const taskDragProps = { dragHandlers: taskDragHandlersFor(scope, itemKey), dragActive: () => taskDraggedKey() === itemKey(), dragClaimed: () => taskDrag?.claimed(itemKey()) ?? false, consumeDragClick: () => taskDrag?.consumeClick(itemKey()) ?? false, cancelDrag: () => { taskDragScope = null; taskDrag?.cancel(); } };
       const content = item().remote && props.remote && props.onOpenRemoteSession
         ? <RemoteProjectCard sidebar={props.sidebar} entry={item().remote!.entry} list={props.remote} taskRow={item().remote!.row} onOpenRemoteSession={props.onOpenRemoteSession} revealed={st.revealed()} onReveal={v => setSt('revealed', v)} selected={target => props.selected ? props.selected({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }) === true : rowSelected(sessionSelectionKey({ kind: 'session', id: target.sessionId, title: target.title, directory: target.directory, remote: target }))} taskDrag={taskDragProps} />
         : (() => {

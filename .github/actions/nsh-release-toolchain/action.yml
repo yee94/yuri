@@ -45,11 +45,16 @@ runs:
           printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
         fi
         revision=$(node --input-type=module -e 'import { nshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshRevision)')
+        version=$(node --input-type=module -e 'import { nshVersion } from "./packages/nsh/scripts/nsh-toolchain.mjs"; console.log(nshVersion)')
+        release_asset=$(node --input-type=module -e 'import { nshCliReleaseArchives } from "./packages/nsh/scripts/nsh-toolchain.mjs"; const e = nshCliReleaseArchives[process.argv[1]]; if (e) console.log(`${e.asset}\t${e.sha256}`);' "$host")
         if ! rustc +stable -vV >/dev/null; then
           rustup toolchain install stable --profile minimal
         fi
         # Cache finished binaries, not compiler intermediates. Bump the schema for incompatible build changes.
-        printf 'revision=%s\nbinary=%s\ncli_key=nsh-cli-v2-%s-%s\n' "$revision" "$binary" "$host" "$revision" >> "$GITHUB_OUTPUT"
+        printf 'revision=%s\nversion=%s\nhost=%s\nbinary=%s\ncli_key=nsh-cli-v2-%s-%s\n' "$revision" "$version" "$host" "$binary" "$host" "$revision" >> "$GITHUB_OUTPUT"
+        if [[ -n "$release_asset" ]]; then
+          printf 'release_asset=%s\nrelease_sha256=%s\n' "${release_asset%%$'\t'*}" "${release_asset#*$'\t'}" >> "$GITHUB_OUTPUT"
+        fi
         if [[ "$PLATFORM" == cli ]]; then exit 0; fi
         recipe=$(node packages/nsh/scripts/build-ota-sdk.mjs --source-hash "$PLATFORM")
         if [[ "$PLATFORM" == android ]]; then recipe="arm64-v8a-$recipe"; fi
@@ -71,8 +76,50 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: bash "$GITHUB_ACTION_PATH/artifact.sh" restore '${{ steps.identity.outputs.cli_key }}' 'bin/${{ steps.identity.outputs.binary }}'
 
+    - name: Download the pinned NSH CLI release archive when available
+      id: release_cli
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true' && steps.identity.outputs.release_asset != ''
+      continue-on-error: true
+      shell: bash
+      env:
+        NSH_VERSION: ${{ steps.identity.outputs.version }}
+        RELEASE_ASSET: ${{ steps.identity.outputs.release_asset }}
+        RELEASE_SHA256: ${{ steps.identity.outputs.release_sha256 }}
+        BINARY: ${{ steps.identity.outputs.binary }}
+      run: |
+        set -euo pipefail
+        tmp=$(mktemp -d "$RUNNER_TEMP/nsh-release-cli.XXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        archive="$tmp/$RELEASE_ASSET"
+        curl -fsSL "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/${RELEASE_ASSET}" -o "$archive"
+        actual=$(node --input-type=module -e 'import { createHash } from "node:crypto"; import { readFileSync } from "node:fs"; console.log(createHash("sha256").update(readFileSync(process.argv[1])).digest("hex"));' "$archive")
+        if [[ "$actual" != "$RELEASE_SHA256" ]]; then
+          echo "NSH release CLI digest mismatch ($actual != $RELEASE_SHA256); falling back to source build" >&2
+          exit 1
+        fi
+        mkdir -p "$tmp/unpacked"
+        if [[ "$RELEASE_ASSET" == *.zip ]]; then
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "$archive" -d "$tmp/unpacked"
+          else
+            /c/Windows/System32/tar.exe -xf "$archive" -C "$tmp/unpacked"
+          fi
+        else
+          tar -xzf "$archive" -C "$tmp/unpacked"
+        fi
+        found=$(find "$tmp/unpacked" -type f -name "$BINARY" | head -n 1)
+        [[ -n "$found" && -f "$found" ]]
+        mkdir -p packages/nsh/.nsh/ci-toolchain/bin
+        cp "$found" "packages/nsh/.nsh/ci-toolchain/bin/$BINARY"
+        chmod +x "packages/nsh/.nsh/ci-toolchain/bin/$BINARY" || true
+        if ! node --input-type=module -e 'import { assertNshRevision } from "./packages/nsh/scripts/nsh-toolchain.mjs"; assertNshRevision(process.argv[1])' "packages/nsh/.nsh/ci-toolchain/bin/$BINARY"; then
+          rm -f "packages/nsh/.nsh/ci-toolchain/bin/$BINARY"
+          exit 1
+        fi
+        echo 'hit=true' >> "$GITHUB_OUTPUT"
+
     - uses: actions/checkout@v4
-      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true'
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true' && steps.release_cli.outputs.hit != 'true'
       with:
         repository: longbridge/nsh
         ref: ${{ steps.identity.outputs.revision }}
@@ -80,7 +127,7 @@ runs:
         persist-credentials: false
 
     - name: Build the pinned NSH CLI on a cache miss
-      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true'
+      if: steps.cli.outputs.cache-hit != 'true' && steps.shared_cli.outputs.hit != 'true' && steps.release_cli.outputs.hit != 'true'
       shell: bash
       env:
         NSH_CHANNEL: nightly

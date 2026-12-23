@@ -17,6 +17,7 @@ export function createHost(player) {
   let extendedTasks = false;
   let releaseActiveRefresh, activeRefresh;
   let resumeFixture = false;
+  let sessionOrder = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
   return { call(name, input) {
     if (name === 'connection.list' && input && Object.keys(input).length === 0) return authority.snapshot();
     if (name === 'runtime.stream' || name === 'runtime.stop') { authority.accept(input); return true; }
@@ -63,6 +64,18 @@ export function createHost(player) {
         settledTask = false;
         return { status: 204, body: null };
       }
+    }
+    if (path === '/api/session-folders/order' && input.method === 'POST') {
+      if (!input.body?.scopeKey || !Array.isArray(input.body?.order)) throw new Error('Invalid session order write');
+      sessionOrder = {
+        revision: sessionOrder.revision + 1,
+        sessionOrderByScope: { ...sessionOrder.sessionOrderByScope, [input.body.scopeKey]: input.body.order },
+        sessionOrderActivityByScope: { ...sessionOrder.sessionOrderActivityByScope, [input.body.scopeKey]: input.body.activity ?? {} },
+      };
+      return { status: 200, body: sessionOrder };
+    }
+    if (path === '/api/config/settings' && input.method === 'PUT' && input.body?.promoteProjects) {
+      return { status: 200, body: { ok: true } };
     }
     if ((input.method || 'GET') !== 'GET' || input.body !== undefined) throw new Error('Unexpected Projects home fixture write');
     const session = { id: 'projects_session', title: 'Native projects conversation', location: { directory: '/repo' }, time: { updated: Date.now() } };
@@ -140,7 +153,7 @@ export function createHost(player) {
         return ready.then(() => ({ status: 200, body }));
       }
     }
-    else if (path === '/api/session-folders/order') body = { revision: 0, sessionOrderByScope: {}, sessionOrderActivityByScope: {} };
+    else if (path === '/api/session-folders/order') body = sessionOrder;
     else if (path.startsWith('/api/yuri/message-queue/worktrees/order')) body = { projectDirectory: '/repo', revision: 2, orderedPaths: ['/repo/second', '/repo/first'] };
     else if (path === '/api/session/active') {
       if (activeRefresh) return activeRefresh.then(() => ({ status: 200, body: { data: {} } }));

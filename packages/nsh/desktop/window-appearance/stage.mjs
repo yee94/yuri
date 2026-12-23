@@ -198,7 +198,12 @@ export function stageWindowAppearance(env, args) {
         let own = self.measure(id)?;
         let key = self.key(id).ok()?;
         let mut out: Option<(f32, f32, f32, f32)> = None;
-        for &c in &self.nodes[key as usize].children {
+        let count = self.nodes[key as usize].children.len();
+        for i in 0..count {
+            let c = self.nodes[key as usize].children[i];
+            if !self.own_child(key, c) {
+                continue;
+            }
             let n = &self.nodes[c as usize];
             if n.is_overlay() || n.layout.is_none() {
                 continue;
@@ -250,7 +255,12 @@ export function stageWindowAppearance(env, args) {
         let (own, scale) = self.measure_bounds_scaled(id)?;
         let key = self.key(id).ok()?;
         let mut out: Option<(f32, f32, f32, f32)> = None;
-        for &c in &self.nodes[key as usize].children {
+        let count = self.nodes[key as usize].children.len();
+        for i in 0..count {
+            let c = self.nodes[key as usize].children[i];
+            if !self.own_child(key, c) {
+                continue;
+            }
             let n = &self.nodes[c as usize];
             if n.is_overlay() || n.layout.is_none() {
                 continue;

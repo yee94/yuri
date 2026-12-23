@@ -557,7 +557,7 @@ test('task settlement works without a capability flag, keeps the card on failure
   });
 }, 60000);
 
-test('task card long press opens More; the rail dismisses and read actions share the unread filter', () => {
+test.each(['ios', 'android'] as const)('task card long press drags to reorder instead of opening More on %s; menu button, swipe rail, and unread filter stay intact', os => {
   const directory = path.dirname(fileURLToPath(import.meta.url));
   const steps = [
     'await app.waitFor("id:projects-home-view");',
@@ -567,8 +567,25 @@ test('task card long press opens More; the rail dismisses and read actions share
     'const newer = "id:projects-task-fixture_extra_0"; await app.waitFor(newer);',
     'const followsNewer = () => app.layout(row).y > app.layout(newer).y;',
     'expect(followsNewer()).toBe(true);',
-    'await app.longPress(row); await app.waitFor("id:projects-task-option-toggleRead");',
-    'await app.press("id:projects-task-options-close");',
+    // Stationary long press never opens the options sheet or the session.
+    'await app.longPress(row);',
+    'expect(app.shows("id:projects-task-option-toggleRead")).toBe(false);',
+    'expect(app.dialogs()).toHaveLength(0);',
+    // Hold + vertical drag lifts the drag overlay and reorders the task above its sibling.
+    'const distance = app.layout(row).y - app.layout(newer).y;',
+    'await app.dragAndHold(row, { x: 0, y: -distance }, { hold: 400 });',
+    'await app.waitFor("id:projects-task-drag-overlay");',
+    'await app.drop();',
+    'await app.waitFor("id:projects-task-drag-overlay", { state: "gone" });',
+    'await app.waitUntil(() => app.layout(row).y < app.layout(newer).y);',
+    'expect(app.shows("id:projects-task-option-toggleRead")).toBe(false);',
+    // Drag back down so subsequent order assertions preserve the original relative position.
+    'await app.dragAndHold(row, { x: 0, y: distance }, { hold: 400 });',
+    'await app.waitFor("id:projects-task-drag-overlay");',
+    'await app.drop();',
+    'await app.waitFor("id:projects-task-drag-overlay", { state: "gone" });',
+    'await app.waitUntil(() => followsNewer());',
+    // Swipe rail and explicit More button still open actions and share the unread filter.
     'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
     'await app.drag(read, {x:80,y:0}); await app.waitFor(read, {state:"gone"});',
     'await app.drag(row, {x:-90,y:0}); await app.waitFor(read);',
@@ -579,9 +596,16 @@ test('task card long press opens More; the rail dismisses and read actions share
     'await app.waitFor(row, {state:"gone"});',
     'await app.press("id:projects-task-filter-active"); await app.waitFor(row);',
     'expect(followsNewer()).toBe(true);',
-  ].join('\n');
+  ];
   withProjectsNativeFixture(directory, 'home', fixture => {
-    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', fixture.entry, '--web-host', fixture.host], { cwd: fixture.directory, input: steps, encoding: 'utf8', timeout: 45000 });
+    const testEntry = `task-drag-${os}.test.tsx`;
+    writeFileSync(path.join(fixture.directory, testEntry), [
+      'import { expect, open, test } from "nsh/test";',
+      `test("task card long press drags to reorder on ${os}", async () => {`,
+      `const app = await open(${JSON.stringify(fixture.entry)}, { platform: ${JSON.stringify(os)} });`,
+      'try {', ...steps, '} finally { app.dispose(); }', '});',
+    ].join('\n'));
+    const result = spawnSync(process.env.NSH_BIN || 'nsh', ['test', testEntry, '--web-host', fixture.host], { cwd: fixture.directory, encoding: 'utf8', timeout: 45000 });
     expect(result.error, result.stdout + result.stderr).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });

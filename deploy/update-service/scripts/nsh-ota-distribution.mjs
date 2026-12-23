@@ -8,6 +8,25 @@ import { pipeline } from 'node:stream/promises';
 const limit = 24 * 1024 * 1024;
 const githubAssets = 'https://github.com/yee94/yuri/releases/download';
 
+async function mirrorAsset({ url, destination, expectedSize, expectedSha256, label, request }) {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  const response = await request(url, { signal: AbortSignal.timeout(90_000) });
+  if (!response.ok || !response.body) throw new Error(`Cannot download NSH release asset ${label}`);
+  try {
+    await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, _encoding, done) {
+      bytes += chunk.length;
+      if (bytes > expectedSize) return done(new Error('NSH release asset exceeds declared size'));
+      hash.update(chunk);
+      done(null, chunk);
+    } }), createWriteStream(destination, { flags: 'wx' }));
+    if (bytes !== expectedSize || hash.digest('hex') !== expectedSha256) throw new Error(`NSH release asset integrity mismatch for ${label}`);
+  } catch (error) {
+    await rm(destination, { force: true });
+    throw error;
+  }
+}
+
 async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request }) {
   const epochs = await readdir(source, { withFileTypes: true }).catch(error => {
     if (error.code === 'ENOENT') return [];
@@ -36,22 +55,43 @@ async function mirrorTarget({ source, output, urlPrefix, packagePrefix, request 
           || !pkg.url.startsWith('https://') || new URL(pkg.url).pathname !== `${urlPrefix}/${epoch.name}/bundles/${name}`) throw new Error('Invalid NSH update artifact');
         const files = path.join(output, epoch.name, 'bundles');
         await mkdir(files, { recursive: true });
-        const destination = path.join(files, name);
-        const hash = createHash('sha256');
-        let bytes = 0;
-        const response = await request(`${githubAssets}/nsh-ota-${pkg.build}/${name}`, { signal: AbortSignal.timeout(90_000) });
-        if (!response.ok || !response.body) throw new Error(`Cannot download NSH release asset ${name}`);
-        try {
-          await pipeline(Readable.fromWeb(response.body), new Transform({ transform(chunk, _encoding, done) {
-            bytes += chunk.length;
-            if (bytes > pkg.size) return done(new Error('NSH release asset exceeds declared size'));
-            hash.update(chunk);
-            done(null, chunk);
-          } }), createWriteStream(destination, { flags: 'wx' }));
-          if (bytes !== pkg.size || hash.digest('hex') !== pkg.sha256) throw new Error(`NSH release asset integrity mismatch for ${name}`);
-        } catch (error) {
-          await rm(destination, { force: true });
-          throw error;
+        await mirrorAsset({
+          url: `${githubAssets}/nsh-ota-${pkg.build}/${name}`,
+          destination: path.join(files, name),
+          expectedSize: pkg.size,
+          expectedSha256: pkg.sha256,
+          label: name,
+          request,
+        });
+        if (Array.isArray(pkg.deltas)) {
+          const seenDeltas = new Set();
+          for (const delta of pkg.deltas) {
+            if (!delta || typeof delta.url !== 'string' || !delta.url.startsWith('https://')) {
+              throw new Error('Invalid NSH delta update artifact');
+            }
+            const deltaUrl = new URL(delta.url);
+            const deltaPrefix = `${urlPrefix}/${epoch.name}/bundles/`;
+            if (!deltaUrl.pathname.startsWith(deltaPrefix)) throw new Error('Invalid NSH delta update artifact');
+            const deltaName = deltaUrl.pathname.slice(deltaPrefix.length);
+            if (!deltaName.startsWith(`${name}.from-`)
+              || !/\.from-[1-9]\d*-[a-f0-9]{12}\.nshpatch$/.test(deltaName)
+              || !/^[a-f0-9]{64}$/.test(delta.sha256)
+              || !/^[a-f0-9]{64}$/.test(delta.base)
+              || !/^[a-f0-9]{64}$/.test(delta.result)
+              || !Number.isSafeInteger(delta.size) || delta.size < 1 || delta.size >= limit) {
+              throw new Error('Invalid NSH delta update artifact');
+            }
+            if (seenDeltas.has(deltaName)) continue;
+            seenDeltas.add(deltaName);
+            await mirrorAsset({
+              url: `${githubAssets}/nsh-ota-${pkg.build}/${deltaName}`,
+              destination: path.join(files, deltaName),
+              expectedSize: delta.size,
+              expectedSha256: delta.sha256,
+              label: deltaName,
+              request,
+            });
+          }
         }
       }
       const destination = path.join(output, epoch.name, channel);

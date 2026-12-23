@@ -6,10 +6,10 @@
 
 ## 工具链与构建
 
-需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.10.1 `b799cb0`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 从锁定提交编译 CLI。TSX 单独编译可直接使用预编译 CLI。
+需要 macOS 和 Xcode 26+。NSH 锁定到 **v0.11.0 `02c8f4f`**。使用该版本的 macOS arm64 CLI 和 iOS Dev embed 包，正式原生壳使用下文的补丁 SDK。CI 优先下载并校验固定哈希的官方 CLI 发布包（无对应发布包时自动回退源码编译）。TSX 单独编译可直接使用预编译 CLI。
 
 ```sh
-# 默认先查找 .nsh/toolchain/nightly-b799cb0/bin/nsh，再查找 PATH；也可以显式指定。
+# 默认先查找 .nsh/toolchain/nightly-02c8f4f/bin/nsh，再查找 PATH；也可以显式指定。
 export NSH_BIN="/path/to/nsh/bin/nsh"
 # 自定义 distribution 布局时指定，否则从 NSH_BIN 推导。
 export NSH_DIST="/path/to/nsh"
@@ -85,7 +85,7 @@ Android SDK 构建和 APK 打包固定使用 `arm64-v8a`。本地只生成 `pack
 
 macOS 和 Windows 正式包复用 Linux 的 `runtimeOnly` 依赖过滤，排除 Gateway 依赖中的 TypeScript 声明文件及其映射、JavaScript Source Map。运行时源码、原生模块、许可证和资源保留。开发包保留依赖中的调试文件。
 
-桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.10.1）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
+桌面端复用同一份 `packages/nsh` 数据层、协议层与业务状态，由跨平台 Rust 宿主 `packages/nsh/desktop/`（macOS AppKit / Windows Win32，基于 NSH 0.11.0）承载，UI 布局与视觉规范对齐现有 Electron PC 客户端（三栏工作区 + 底部 PTY 终端 Dock + 居中设置弹窗 + 命令面板 + 独占 Assistants/Schedules/Usage 视图）。
 
 macOS 桌面构建将 `scripts/macos-app.icns`（由 `assets/brand/yuri/yuri-b-icon-dark-1024.png` 生成）打包为 `Contents/Resources/icon.icns`，并在 `Info.plist` 中声明它。打包后的应用由 macOS 渲染图标，避免手动覆盖 `NSApplication.applicationIconImage` 后丢失 Dock 的系统外观。`desktop:dev` 直接运行未打包的宿主时，启动脚本将同一图标复制到 `desktop/target/Resources/icon.icns`，由 `desktop/src/app_icon.rs` 加载。
 
@@ -144,7 +144,7 @@ Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHEL
 
 兼容现有双端壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版）**只发 NSH OTA**（跳过全部 Rust/原生安装包编译，同时签发移动端 `yuri-nsh-<channel>-<build>.nshpkg` 与桌面端 `yuri-nsh-desktop-<channel>-<build>.nshpkg`）。桌面端（macOS/Windows）在打包时注入 `assets/nsh-updater.json`（`/nsh-ota/desktop/<epoch>/{stable,beta}/latest.json`），冷启动走 `nsh_engine::updates::launch` 验签试运行与自动回退，下载后通过 `restartToPackage()` 重启生效；移动端继续走 `/nsh-ota/<epoch>/` 与 `runtime.reload`。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-ota)。
 
-发布产物是 GitHub prerelease 下的签名 `.nshpkg`。EdgeOne 校验大小和 SHA-256 后提供静态下载及 Range 续传，客户端使用安装包中固定的公钥验证清单和包签名。发布共享现有 `mobile-ota-production` 串行锁。
+发布产物是 GitHub prerelease 下的签名 `.nshpkg`（Format 2 zstd 压缩）及同代际最近历史版本到当前版本的增量补丁 `.nshpatch`（`nsh update-manifest --previous-package` 自动生成并在 `latest.json` 的 `package.deltas` 声明）。EdgeOne 校验大小和 SHA-256 后同步提供 `.nshpkg` 与 `.nshpatch` 的静态下载及 Range 续传；已运行前序 OTA 包的客户端优先下载几十 KB 级 `.nshpatch` 本地重建并验签，任何异常自动回退整包下载。发布共享现有 `mobile-ota-production` 串行锁。
 
 SDK 产物根目录的 `yuri-ota-sdk-{ios,android}` 记录 NSH 版本和对应平台的补丁配方哈希（`node packages/nsh/scripts/build-ota-sdk.mjs --source-hash ios` 或 `--source-hash android`）。`android:build` 和非 Dev 的 `ios:build` 无论是否配置 OTA，都会核对该标记，遇到官方原版或补丁过期的 SDK 时直接报错，以免原生补丁（如半浮层手势交接）被旧 SDK 悄悄丢掉；配方变化后需重新构建对应平台的 SDK。GitHub Actions `Yuri NSH SDK recipe` 在配方或构建脚本变化时分别运行 `--verify-source ios` 和 `--verify-source android`，把两套补丁应用到固定校验值的上游源码上，并跑标记测试，但不编译 Rust 或 Java。
 

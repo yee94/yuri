@@ -56,7 +56,7 @@ export function ProjectsTaskCard(props: {
   current: boolean; selected?: boolean; revealed?: string | null; actions?: readonly TaskRailAction[];
   onReveal?: (id: string | null) => void; onSelect: () => void; onMenu?: () => void; onAction?: (id: TaskRailAction['id']) => void;
   menuItems?: readonly NativeActionMenuItem[]; onMenuSelect?: (id: string) => void;
-  dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragMoved?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
+  dragHandlers?: Record<string, unknown>; dragActive?: () => boolean; dragClaimed?: () => boolean; consumeDragClick?: () => boolean; cancelDrag?: () => void;
   /** Compact PC-sidebar card presentation used inside the wide left sidebar. */
   sidebar?: boolean;
 }) {
@@ -109,21 +109,22 @@ export function ProjectsTaskCard(props: {
     const rest = !released ? start : wasOpen ? (at - start > 10 || vx >= 600 ? 0 : -rail) : (at < -rail * .35 || (vx <= -600 && at <= -rail * .2) ? -rail : 0);
     batch(() => { setSt({ dragging: false, offset: rest }); if (!rest) props.onReveal?.(null); });
   };
+  const dragBlocking = () => props.dragActive?.() === true || props.dragClaimed?.() === true;
   const pan = props.onReveal && PanResponder.create({
     onPanResponderGrant: e => {
+      if (!props.current || dragBlocking()) return abandon();
       props.cancelDrag?.();
       start = st.offset(); base = start + (fingerX === undefined ? 0 : e.pageX - fingerX); grabbed = props.identity; suppress = claimed = true; impactDelivered = false;
-      if (!props.current || props.dragActive?.()) return abandon();
       batch(() => { setSt('dragging', true); props.onReveal?.(props.identity); follow(base); });
     },
-    onPanResponderMove: (_, g) => { if (claimed) (!props.current || props.dragActive?.() || g.numberActiveTouches !== 1) ? abandon() : follow(base + g.dx); },
+    onPanResponderMove: (_, g) => { if (claimed) (!props.current || dragBlocking() || g.numberActiveTouches !== 1) ? abandon() : follow(base + g.dx); },
     onPanResponderRelease: (_, g) => settle(false, g.vx), onPanResponderTerminate: () => settle(true, 0),
     onPanResponderTerminationRequest: () => !claimed, onShouldBlockNativeResponder: () => claimed,
   });
-  const openMenu = () => { if (props.current) { close(); props.onReveal?.(null); props.onMenu?.(); } };
+  const openMenu = () => { if (props.current) { props.cancelDrag?.(); close(); props.onReveal?.(null); props.onMenu?.(); } };
   const waiting = () => props.indicator === 'question' || props.indicator === 'permission', muted = () => String(token('muted-foreground'));
   const compact = () => props.sidebar === true;
-  return <View {...pan?.panHandlers} panActivation={!pan || !props.current || props.dragActive?.() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class={`relative flex-col overflow-hidden ${compact() ? 'rounded-lg' : ''}`} style={compact() ? { marginVertical: 2 } : undefined} testID={`projects-task-row-${props.id}`}
+  return <View {...pan?.panHandlers} panActivation={!pan || !props.current || dragBlocking() ? undefined : props.revealed === props.identity ? swipeActivation : revealActivation} class={`relative flex-col overflow-hidden ${compact() ? 'rounded-lg' : ''}`} style={compact() ? { marginVertical: 2 } : undefined} testID={`projects-task-row-${props.id}`}
     onTouchStart={e => { fingerX = e.pageX; suppress = false; if (props.revealed && props.revealed !== props.identity) props.onReveal?.(null); }}
     onTouchCancel={() => { if (!claimed && st.offset() !== 0) { close(); props.onReveal?.(null); } }}
     onLayout={pan ? e => setSt('width', e.bounds.size.width) : undefined}>
@@ -140,7 +141,6 @@ export function ProjectsTaskCard(props: {
     <View class={`relative flex-col ${st.offset() < 0 ? 'bg-background' : ''}`} style={{ transform: [{ translateX: st.offset() }], transitionProperty: 'transform', transitionDuration: st.dragging() || reduceMotion() ? 0 : 150, transitionTimingFunction: 'ease-out' }}>
       <View {...(props.dragHandlers ?? {})} testID={`projects-task-${props.id}`} class={`relative flex-col ${compact() ? 'rounded-lg' : ''} ${props.selected ? 'bg-accent' : ''}`} role="button" focusable disabled={!props.current}
         accessibilityState={props.selected === undefined ? undefined : { selected: props.selected }} style={{ paddingLeft: compact() ? 8 : bodyInset, paddingRight: compact() ? 8 : inset, paddingVertical: compact() ? 8 : 14, ...mobilePressTransition('card') }} activeStyle={mobilePressActiveStyle('card')}
-        onLongPress={props.onMenu ? () => { if (props.dragMoved?.()) return; props.cancelDrag?.(); if (!suppress) { suppress = true; openMenu(); } } : undefined}
         onPress={() => { if (props.consumeDragClick?.()) return; if (!props.current || suppress) return; if (st.offset()) { close(); props.onReveal?.(null); return; } props.onReveal?.(null); props.onSelect(); }}>
         <If when={!compact()}>
           <View class="absolute items-center justify-center rounded-full overflow-hidden" style={{ width: 40, height: 40, left: inset, top: 14 }} accessible={false}>
@@ -178,7 +178,7 @@ export function ProjectsTaskCard(props: {
         </If>
       </View>
       <If when={props.menuItems && props.onMenuSelect && supportsAnchoredActionMenu()} else={<If when={props.onMenu}><Button testID={`projects-task-menu-${props.id}`} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize, ...mobilePressTransition('icon') }} activeStyle={mobilePressActiveStyle('icon')} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} onPressDown={() => { if (!claimed) suppress = false; }} onPress={() => { if (!suppress) openMenu(); }}><Icon name="more-2" size={compact() ? 13 : 14} color={muted()} /></Button></If>}>
-        <NativeActionMenuButton testID={`projects-task-menu-${props.id}`} title={props.title} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize }} coverOffset={-(compact() ? 26 : actionSize)} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={props.menuItems!} onOpenChange={open => { if (open && st.offset()) { close(); props.onReveal?.(null); } }} onSelect={id => { if (!suppress) props.onMenuSelect?.(id); }}><Icon name="more-2" size={compact() ? 13 : 14} color={muted()} /></NativeActionMenuButton>
+        <NativeActionMenuButton testID={`projects-task-menu-${props.id}`} title={props.title} class="absolute right-0 items-center justify-center rounded-full" style={{ top: compact() ? 2 : 4, width: compact() ? 26 : actionSize, height: compact() ? 26 : actionSize }} coverOffset={-(compact() ? 26 : actionSize)} disabled={!props.current} accessibilityLabel={t('sessions.sidebar.session.menu.label')} items={props.menuItems!} onOpenChange={open => { if (open) { props.cancelDrag?.(); if (st.offset()) { close(); props.onReveal?.(null); } } }} onSelect={id => { if (!suppress) props.onMenuSelect?.(id); }}><Icon name="more-2" size={compact() ? 13 : 14} color={muted()} /></NativeActionMenuButton>
       </If>
       <If when={!compact()}><View class="absolute bottom-0 right-0" style={{ left: bodyInset, height: 1, backgroundColor: `color-mix(in srgb, ${token('foreground')} 7%, transparent)`, pointerEvents: 'none' }} /></If>
     </View>

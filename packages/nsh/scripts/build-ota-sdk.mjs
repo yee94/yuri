@@ -14,7 +14,7 @@ if (!['ios', 'android'].includes(platform) || (recipeOnly ? args.length > 1
   throw new Error('Usage: node build-ota-sdk.mjs ios | android [arm64-v8a] | --source-hash [ios|android] | --verify-source [ios|android]');
 }
 const output = fileURLToPath(new URL('../.nsh/', import.meta.url));
-const archiveHash = 'ccdf29dfb08d502a8759aec6001a0d1f193fd98e6ea76437d490318fc0a60e60';
+const archiveHash = '22a43f32f5fac5b3c96f397f5e32047b8d1344b47e557d6a038e87c9a9dd3d7f';
 const patches = [];
 
 // Upstream's packaged launchers already own verification, trial and rollback.
@@ -59,16 +59,18 @@ edit('crates/nsh-core/src/runtime/updater.rs', `    pub(super) async fn check_pa
 
 edit('crates/nsh-core/src/core/list.rs', `        if threshold != self.follow_end {
             self.follow_end = threshold;
-            self.anchored_end = f32::NAN;
+            if !self.bottom() && !self.inverted {
+                self.anchored_end = f32::NAN;
+            }
             self.dirty = true;
         }`, `        if threshold != self.follow_end {
             let enabling = self.follow_end.is_none() && threshold.is_some();
             self.follow_end = threshold;
-            self.anchored_end = if enabling && !self.inverted && self.viewport > 0.0 {
-                self.own_end()
-            } else {
-                f32::NAN
-            };
+            if enabling && !self.inverted && self.viewport > 0.0 {
+                self.anchored_end = self.own_end();
+            } else if !self.bottom() && !self.inverted {
+                self.anchored_end = f32::NAN;
+            }
             self.dirty = true;
         }`);
 edit('crates/nsh-core/src/core/list.rs', `            if bottom && !self.anchored_end.is_nan() && self.last_row_being_measured() {
@@ -89,25 +91,7 @@ edit('crates/nsh-core/src/core/list.rs', `            let delta = end - self.off
             }
             if self.follow_end_animated && self.follow_end.is_some() && !opening {`);
 
-if (platform === 'ios') {
-  edit('crates/nsh-platform-ios/src/embed.rs', `        let bundle = read.map_err(|err| format!("cannot read bundle {}: {err}", path.display()))?;
-        app.view.set_asset_base(
-            path.parent()
-                .map(|dir| AssetBase::Directory(dir.join("assets"))),
-        );
-        app.view.load(bundle);`, `        let bundle = read.map_err(|err| format!("cannot read bundle {}: {err}", path.display()))?;
-        let directory = path.parent();
-        if let Some(resources) = directory.filter(|dir| crate::in_app_bundle(path) && dir.join("assets/nsh-updater.json").is_file()) {
-            let support = SurfaceOptions::default().support_dir;
-            let launch = nsh_engine::updates::launch(bundle, resources, support.as_deref(), &crate::host_profile());
-            app.view.set_asset_base(Some(AssetBase::Directory(launch.assets)));
-            app.view.load(launch.bundle);
-        } else {
-            app.view.set_asset_base(directory.map(|dir| AssetBase::Directory(dir.join("assets"))));
-            app.view.load(bundle);
-        }`);
-} else {
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', '    boolean loadAssetBundle(String dir, boolean packages)', '    public boolean loadAssetBundle(String dir, boolean packages)');
+if (platform === 'android') {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/NshView.java', `    /** The view's activity reported \`state\` (\`lifecycle()\`'s values). */
     private void activityState(Activity activity, int state) {
         if (activity != activity(getContext())) return;`, `    private java.util.function.BooleanSupplier hostPresentation;
@@ -229,6 +213,7 @@ if (platform === 'ios') {
         }
         e.gradients = gradients(b, density);
         e.masks = gradients(b, density);
+        e.clipText = b.getInt() != 0;
         e.filters = filters(b, density);
         e.backdrop = filters(b, density);`, `        int shadows = b.getInt();
         if (shadows > 0) {
@@ -258,6 +243,7 @@ if (platform === 'ios') {
         }
         e.gradients = gradients(b, density);
         e.masks = gradients(b, density);
+        e.clipText = b.getInt() != 0;
         e.filters = filters(b, density);
         e.filters.blur = 0;
         e.filters.shadow = false;
@@ -313,6 +299,7 @@ if (platform === 'ios') {
   // Keep upward flings alive when anchoring expands content above the viewport; otherwise OverScroller hits minX=0 and stalls early.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java', `        void start(int pos, int velocity, int max, boolean bounces) {
             bounded = bounces;
+            smooth = false;
             this.max = Math.max(0, max);
             dir = Integer.signum(velocity);
             shift = 0;
@@ -330,6 +317,7 @@ if (platform === 'ios') {
             }
         }`, `        void start(int pos, int velocity, int max, boolean bounces) {
             bounded = false;
+            smooth = false;
             shift = 0;
             last = 0;
             // Always track relative fling deltas against the live scroll position so mid-fling content expansion
@@ -448,8 +436,8 @@ if (platform === 'ios') {
         }
     }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
-    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);',
-    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);');
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding);\n        if (fading) scroller.invalidate();',
+    '        scroller.setOverScrollMode(bounces ? OVER_SCROLL_IF_CONTENT_SCROLLS : OVER_SCROLL_NEVER);\n        scroller.setPadding(insetLeft, insetTop, insetRight, insetBottom + keyboardPadding + sheetPadding);\n        if (fading) scroller.invalidate();');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/ScrollBox.java',
     `        int end = horizontal ? barRight : barBottom + keyboardPadding;
         // How far to move the bar across, towards the content: the horizontal bar sits at the bottom, the vertical
@@ -852,12 +840,14 @@ impl Detents {
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                @Override
                 public void onAnimationEnd(Animator animation) {
                     if (f.mover == animation) f.mover = null;
+                    if (v instanceof Box) ((Box) v).followEnded(animation);
                 }`, `                @Override
                 public void onAnimationEnd(Animator animation) {
                     if (f.mover == animation) {
                         f.mover = null;
                         if (v instanceof Box) ((Box) v).syncCollapsed();
                     }
+                    if (v instanceof Box) ((Box) v).followEnded(animation);
                 }`);
   // Use drawRect / drawRoundRect for uniform-radius gradients too so HWUI avoids generic path masks.
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Decor.java', `        Path box = rounded() ? shape(b, 0, path()) : null;
@@ -967,15 +957,16 @@ impl Detents {
         return true;
     }`);
   // Allow HWUI to skip Box.onDraw / background drawing when a Box has no decoration, ripple, or shader.
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `        setBackground(decor);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/Box.java', `        decor.decorate(this);
         setWillNotDraw(false);
-    }`, `        setBackground(decor);
+    }`, `        decor.decorate(this);
         setWillNotDraw(true);
     }
 
     void syncWillNotDraw() {
         boolean needsDraw = shader
                 || decor.hasAnyDecoration()
+                || decor.clipPath != null
                 || getForeground() != null
                 || (getBackground() != null && getBackground() != decor);
         if (willNotDraw() == needsDraw) setWillNotDraw(!needsDraw);
@@ -984,8 +975,8 @@ impl Detents {
     '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);',
     '        shaderInputs = on ? inputs : 0;\n        shaderOverflow = Math.round(Math.max(0, overflow) * mounter.density);\n        syncWillNotDraw();');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java',
-    '            ((Box) v).updateClip();\n        } else if (v instanceof ScrollBox) {',
-    '            ((Box) v).updateClip();\n            ((Box) v).syncWillNotDraw();\n        } else if (v instanceof ScrollBox) {');
+    '            ((Box) v).setStyleClip(overflow || decor != null && decor.pressesGlass());\n        } else if (v instanceof ScrollBox) {',
+    '            ((Box) v).setStyleClip(overflow || decor != null && decor.pressesGlass());\n            ((Box) v).syncWillNotDraw();\n        } else if (v instanceof ScrollBox) {');
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `            if (changed) {
                 decor.fill = fill;
                 for (int i = 0; i < 4; i++) decor.borderColors[i] = look.border(d.borderColors[i]);
@@ -1002,10 +993,18 @@ impl Detents {
             v.setForeground(ripple);
         } else {
             v.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {decor, ripple}));
+            if (mask == null) {
+                v.addOnAttachStateChangeListener(Decor.UNBOUNDED_RIPPLE);
+                if (v.isAttachedToWindow()) Decor.UNBOUNDED_RIPPLE.onViewAttachedToWindow(v);
+            }
         }`, `        if (f.rippleForeground) {
             v.setForeground(ripple);
         } else {
             v.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {decor, ripple}));
+            if (mask == null) {
+                v.addOnAttachStateChangeListener(Decor.UNBOUNDED_RIPPLE);
+                if (v.isAttachedToWindow()) Decor.UNBOUNDED_RIPPLE.onViewAttachedToWindow(v);
+            }
         }
         if (v instanceof Box) ((Box) v).syncWillNotDraw();`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/Mounter.java', `                if (colors) {
@@ -1474,63 +1473,77 @@ import android.view.animation.DecelerateInterpolator;`);
             place(lower, upper, (float) x.getAnimatedValue(), w, fade);
             invalidate();
         });`);
-  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    /** Predictive back: the gesture started. */
-    void backStarted() {
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    void backStarted() {
+        dragEnded = null;
+        if (backCancel != null) backCancel.end();
         if (!canSwipe() || transition != null || navTransition != null || navPending != null) return;
         backProgress = 0;
-        ScreenBox lower = shown.get(shown.size() - 2);
+        ScreenBox lower = shown.get(shown.size() - 2), upper = top();
+        gestureUpper = upper;
+        gestureLower = lower;
         lower.setVisibility(VISIBLE);
         lower.setAlpha(1);
         // As in \`animate\`: the screens follow the finger as layers.
         slideLayer(lower);
-        slideLayer(top());
-        place(lower, top(), 0, getWidth(), false);
-        tell(top(), Native.TRANSITION_START, true);
+        slideLayer(upper);
+        startFlight(upper, lower, 0);
+        place(lower, upper, 0, getWidth(), upper.animation == 1);
+        tell(upper, Native.TRANSITION_START, true);
     }
 
     /** Predictive back: the finger moved (\`progress\` 0..1). */
     void backProgressed(float progress) {
         if (backProgress < 0) return;
         backProgress = progress;
-        // Follow the finger part of the way, like the system animation.
-        place(shown.get(shown.size() - 2), top(), progress * 0.4f, getWidth(), false);
+        // A fade follows the finger all the way; a slide part of the way, like the system animation.
+        boolean fade = gestureUpper.animation == 1;
+        place(gestureLower, gestureUpper, fade ? progress : progress * 0.4f, getWidth(), fade);
     }
 
-    /** Predictive back: the gesture was abandoned. */
+    /**
+     * Predictive back: the gesture was abandoned, or let go without popping this stack (a modal or the app's
+     * listener took the press, or the page keeps the user): the page goes back into place.
+     */
     void backCancelled() {
+        dragEnded = null;
         if (backProgress < 0) return;
         backProgress = -1;
+        ScreenBox lower = gestureLower, upper = gestureUpper;
+        gestureUpper = gestureLower = null;
+        boolean fade = upper.animation == 1;
+        if (orphaned != null) {
+            // The app already took the page out: it goes on leaving, from
+            // where the finger left it, and its heroes with it.
+            List<ScreenBox> leaving = orphaned;
+            orphaned = null;
+            animate(lower, upper, false, fade, placed, leaving, true);
+            return;
+        }
         List<ScreenBox> none = new ArrayList<>();
-        ScreenBox lower = shown.get(shown.size() - 2), upper = top();
-        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(upper.getTranslationX() / Math.max(1, getWidth()), 0);
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(placed, 0);
         a.setDuration(200);
-        a.addUpdateListener(x -> place(lower, upper, (float) x.getAnimatedValue(), getWidth(), false));
-        a.addListener(new AnimatorListenerAdapter() {
-            @Override
-            public void onAnimationEnd(Animator animation) {
-                settle(none);
-            }
-        });
-        a.start();
-        tell(upper, Native.GESTURE_CANCEL, true);
-    }`, `    /** Predictive back: the gesture started. */
-    void backStarted() {
+        a.addUpdateListener(x -> place(lower, upper, (float) x.getAnimatedValue(), getWidth(), fade));`, `    void backStarted() {
         abortContentSwipe();
+        dragEnded = null;
+        if (backCancel != null) backCancel.end();
         if (transition != null) {
             transition.cancel();
             transition = null;
         }
         if (!canSwipe() || transition != null || navTransition != null || navPending != null) return;
         backProgress = 0;
-        ScreenBox lower = shown.get(shown.size() - 2);
+        ScreenBox lower = shown.get(shown.size() - 2), upper = top();
+        gestureUpper = upper;
+        gestureLower = lower;
         lower.setVisibility(VISIBLE);
         lower.setAlpha(1);
         ensureLowerSized(lower);
         // As in \`animate\`: the screens follow the finger as layers.
         slideLayer(lower);
-        slideLayer(top());
-        place(lower, top(), 0, getWidth(), false);
-        tell(top(), Native.TRANSITION_START, true);
+        slideLayer(upper);
+        startFlight(upper, lower, 0);
+        place(lower, upper, 0, getWidth(), upper.animation == 1);
+        tell(upper, Native.TRANSITION_START, true);
         invalidate();
     }
 
@@ -1538,20 +1551,38 @@ import android.view.animation.DecelerateInterpolator;`);
     void backProgressed(float progress) {
         if (backProgress < 0) return;
         backProgress = progress;
-        // Follow the finger part of the way, like the system animation.
-        place(shown.get(shown.size() - 2), top(), progress * 0.4f, getWidth(), false);
+        // A fade follows the finger all the way; a slide part of the way, like the system animation.
+        boolean fade = gestureUpper.animation == 1;
+        place(gestureLower, gestureUpper, fade ? progress : progress * 0.4f, getWidth(), fade);
         invalidate();
     }
 
-    /** Predictive back: the gesture was abandoned. */
+    /**
+     * Predictive back: the gesture was abandoned, or let go without popping this stack (a modal or the app's
+     * listener took the press, or the page keeps the user): the page goes back into place.
+     */
     void backCancelled() {
+        dragEnded = null;
         if (backProgress < 0) return;
         backProgress = -1;
-        ScreenBox upper = top();
-        float progress = upper != null ? upper.getTranslationX() / Math.max(1, getWidth()) : 0f;
-        cancelContentSwipeFrom(progress);
-        if (upper != null) tell(upper, Native.GESTURE_CANCEL, true);
-    }`);
+        ScreenBox lower = gestureLower, upper = gestureUpper;
+        gestureUpper = gestureLower = null;
+        boolean fade = upper.animation == 1;
+        if (orphaned != null) {
+            // The app already took the page out: it goes on leaving, from
+            // where the finger left it, and its heroes with it.
+            List<ScreenBox> leaving = orphaned;
+            orphaned = null;
+            animate(lower, upper, false, fade, placed, leaving, true);
+            return;
+        }
+        List<ScreenBox> none = new ArrayList<>();
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(placed, 0);
+        a.setDuration(200);
+        a.addUpdateListener(x -> {
+            place(lower, upper, (float) x.getAnimatedValue(), getWidth(), fade);
+            invalidate();
+        });`);
 }
 
 // xtask embeds its checkout path and reads build products directly from it.
