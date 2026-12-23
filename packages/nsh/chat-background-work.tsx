@@ -72,8 +72,8 @@ function isBackgroundWorkLifecycleActive(desktop: boolean): boolean {
   return desktop ? state !== 'background' : state === 'active';
 }
 
-export function NativeBackgroundShellLabel(props: { id: string; directory: string; command: string; active: boolean }) {
-  const query = createQuery<string>({ key: () => (!props.command ? ['chat-bg-shell', props.directory, props.id] : null), active: () => props.active && !props.command, staleTime: Number.POSITIVE_INFINITY, queryFn: async ({ request }) => text(record(unwrap(await request(`/api/shell/${encodeURIComponent(props.id)}?location%5Bdirectory%5D=${encodeURIComponent(props.directory)}`))).command) });
+export function NativeBackgroundShellLabel(props: { id: string; directory: string; command: string; active: boolean; remote?: ChatTarget['remote'] }) {
+  const query = createQuery<string>({ remote: props.remote, key: () => (!props.command ? ['chat-bg-shell', props.directory, props.id] : null), active: () => props.active && !props.command, staleTime: Number.POSITIVE_INFINITY, queryFn: async ({ request }) => text(record(unwrap(await request(buildShellInfoPath(props.id, props.directory)))).command) });
   return <Text class="min-w-0 flex-1 font-mono text-foreground" style={{ fontSize: 13, numberOfLines: 1 }}>{props.command || query.data() || t('chat.workStatus.shell.untitled')}</Text>;
 }
 
@@ -106,6 +106,7 @@ function DesktopLiveDot(props: { size?: number }) {
 }
 
 function DesktopShellRow(props: {
+  remote?: ChatTarget['remote'];
   id: string;
   directory: string;
   command: string;
@@ -121,6 +122,7 @@ function DesktopShellRow(props: {
   const alive = createActive(undefined, false);
   const stopping = signal(false);
   const query = createQuery<string>({
+    remote: props.remote,
     key: () => (!props.command ? ['chat-bg-shell', props.directory, props.id] : null),
     active: () => props.open && props.active && !props.command,
     staleTime: Number.POSITIVE_INFINITY,
@@ -297,6 +299,8 @@ function sameDesktopDisplay(a: DesktopPillSnapshot, b: DesktopPillSnapshot): boo
 }
 
 export function NativeChatBackgroundWork(props: {
+  remote?: ChatTarget['remote'];
+  remoteShells?: () => readonly WorkShell[];
   sessionID?: string;
   directory: string;
   active: boolean;
@@ -312,6 +316,11 @@ export function NativeChatBackgroundWork(props: {
   const candidates = computed(() => {
     if (props.work) return { isLive: false, agents: [] as WorkAgent[], shells: [] as WorkShell[] };
     const isLive = props.active && isBackgroundWorkLifecycleActive(desktop);
+    if (props.remote) {
+      const blocking = new Set((props.messages?.() ?? []).flatMap(m => messageWork(m).blockingShells));
+      const shells = isLive ? props.remoteShells?.() ?? [] : [];
+      return { isLive, agents: [] as WorkAgent[], shells: shells.filter(s => s.sessionID === props.sessionID && !blocking.has(s.id)) };
+    }
     const { executing, identities, shells } = sessionWork();
     if (!isLive || (!executing.size && !shells.length && ![...settled()].some(k => k.startsWith('agent:')))) {
       return { isLive, agents: [] as WorkAgent[], shells: [] as WorkShell[] };
@@ -398,7 +407,7 @@ export function NativeChatBackgroundWork(props: {
 
   if (desktop) {
     const p = () => desktopPalette();
-    const lane = createScopeLane({ active: () => props.active, requireLifecycleActive: false });
+    const lane = createScopeLane({ active: () => props.active, remote: props.remote, requireLifecycleActive: false });
     const popoverOpen = computed(() => open() && props.active && props.expanded && visible());
     const nowTick = signal(Date.now());
     createInterval(
@@ -683,6 +692,7 @@ export function NativeChatBackgroundWork(props: {
                     <Each of={shells()} key={s => s.id}>
                       {shell => (
                         <DesktopShellRow
+                          remote={props.remote}
                           id={shell().id}
                           directory={shell().directory}
                           command={shell().command}
@@ -692,9 +702,11 @@ export function NativeChatBackgroundWork(props: {
                           now={nowTick}
                           lane={lane.lane}
                           onInspect={resolvedCommand => {
+                            if (!props.active || !lane.lane()?.current()) return;
                             const cur = shell();
                             open.set(false);
                             desktopOpenShellLogTab({
+                              remote: props.remote,
                               id: cur.id,
                               directory: cur.directory,
                               command: resolvedCommand || cur.command,
@@ -756,7 +768,7 @@ export function NativeChatBackgroundWork(props: {
         <If when={shells().length > 0}>
           <Text class="px-4 pb-1 pt-3 text-xs text-muted-foreground">{t('chat.workStatus.section.shells')}</Text>
           <Each of={shells()} key={s => s.id}>{shell => (
-            <View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4">{shellFace(28)}<NativeBackgroundShellLabel id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>
+            <View testID={`background-shell-${shell().id}`} class="min-h-12 flex-row items-center gap-3 px-4">{shellFace(28)}<NativeBackgroundShellLabel remote={props.remote} id={shell().id} directory={shell().directory} command={shell().command} active={open() && props.active} /></View>
           )}</Each>
         </If>
       </Scroll>

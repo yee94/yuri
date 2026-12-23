@@ -230,13 +230,17 @@ export function DesktopTerminalDock() {
   );
   createInterval(() => nowTick.set(Date.now()), () => (hasLiveShellTimer() ? 1000 : false), { active: alive });
 
-  function currentRemoteTarget(): RemoteRuntimeTarget | undefined {
-    const activeChat = untracked(desktopState.activeChat);
-    if (activeChat?.kind === 'session' && activeChat.remote) return activeChat.remote;
+  const selectedRemote = computed(() => {
+    const activeChat = desktopState.activeChat();
+    if (activeChat) return activeChat.remote;
     return typeof desktopState.draftRemoteProject === 'function'
-      ? untracked(desktopState.draftRemoteProject)?.remote
+      ? desktopState.draftRemoteProject()?.remote
       : undefined;
-  }
+  });
+  const currentRemoteTarget = () => untracked(selectedRemote);
+  const hostKey = (remote?: RemoteRuntimeTarget) =>
+    JSON.stringify(remote ? [remote.hubId, remote.hostId, remote.instanceId, remote.scopeGeneration] : null);
+  const shellHost = computed(() => hostKey(selectedRemote()));
 
   function encodeRemoteTargetPayload(remote?: RemoteRuntimeTarget): Record<string, unknown> | undefined {
     if (!remote) return undefined;
@@ -304,7 +308,7 @@ export function DesktopTerminalDock() {
     const existingWorkspace = untracked(dock.workspaceShells).find(item => item.id === shellId);
     const existingRecent = untracked(dock.recentShells).find(item => item.id === shellId);
     const existingTab = untracked(dock.tabs).find(
-      item => item.kind === 'shellLog' && item.shellLog?.shellId === shellId,
+      item => item.kind === 'shellLog' && hostKey(item.remote) === untracked(shellHost) && item.shellLog?.shellId === shellId,
     );
     if (existingWorkspace) {
       setDock('workspaceShells', prev => prev.filter(item => item.id !== shellId));
@@ -335,11 +339,10 @@ export function DesktopTerminalDock() {
     }
   }
 
-  async function hostRuntimeRequest(path: string, method = 'GET', body?: unknown): Promise<unknown> {
+  async function hostRuntimeRequest(path: string, method = 'GET', body?: unknown, remote: RemoteRuntimeTarget | null = currentRemoteTarget() ?? null): Promise<unknown> {
     const scope = app.runtimeScope();
     if (!scope || !host.available()) throw new Error('Runtime unavailable');
     const verb = method.toUpperCase();
-    const remote = currentRemoteTarget();
     const raw = remote
       ? await host.call('runtime.remoteRequest', shake({
           expectedHost: scope,
@@ -423,7 +426,7 @@ export function DesktopTerminalDock() {
   );
   const currentTabs = computed(() => {
     const scope = scopeKey();
-    return dock.tabs().filter(item => item.scopeKey === scope);
+    return dock.tabs().filter(item => item.scopeKey === scope && (item.kind !== 'shellLog' || hostKey(item.remote) === shellHost()));
   });
   const activeId = computed(() => {
     const scope = scopeKey();
@@ -439,6 +442,7 @@ export function DesktopTerminalDock() {
 
   // Live background shells from sessionWork + workspace /api/shell + remembered recent shells
   const liveSessionShells = computed<DesktopShellSummary[]>(() => {
+    if (selectedRemote()) return [];
     const work = typeof sessionWork === 'function' ? sessionWork() : null;
     if (!work) return [];
     const activeChat = desktopState.activeChat();
@@ -489,7 +493,7 @@ export function DesktopTerminalDock() {
     }
     // Also reflect authoritative live status from any open shellLog tabs
     for (const tab of dock.tabs()) {
-      if (tab.kind !== 'shellLog' || !tab.shellLog) continue;
+      if (tab.kind !== 'shellLog' || !tab.shellLog || hostKey(tab.remote) !== shellHost()) continue;
       const sl = tab.shellLog;
       const prev = byId.get(sl.shellId);
       byId.set(sl.shellId, {
@@ -519,19 +523,31 @@ export function DesktopTerminalDock() {
     () => mergedBackgroundShells().filter(item => item.status === 'running').length,
   );
 
+  let shellRead = 0;
+  let previousShellHost = untracked(shellHost);
+  effect(() => {
+    const next = shellHost();
+    if (next === previousShellHost) return;
+    previousShellHost = next;
+    shellRead++;
+    endedShellIds.clear();
+    stoppingShellIds.clear();
+    setDock({ workspaceShells: [], recentShells: [], shellsMenuOpen: false, shellsLoading: false });
+  });
   async function refreshWorkspaceShells() {
     if (!alive() || !host.available() || !app.runtimeScope()) return;
+    const read = ++shellRead;
     const dir = untracked(directory);
     setDock('shellsLoading', true);
     try {
       const list = await fetchWorkspaceShells(hostRuntimeRequest, dir);
-      if (!alive()) return;
+      if (!alive() || read !== shellRead) return;
       setDock('workspaceShells', list);
       for (const item of list) rememberRecentShell(item);
     } catch {
       // Keep last known shells on transient error
     } finally {
-      if (alive()) setDock('shellsLoading', false);
+      if (alive() && read === shellRead) setDock('shellsLoading', false);
     }
   }
 
@@ -1103,7 +1119,8 @@ export function DesktopTerminalDock() {
       directory: req.directory,
       initialCommand: req.command,
       fallbackOutput: req.fallbackOutput,
-      request: hostRuntimeRequest,
+      // A stream (including DELETE) must never follow the currently focused chat.
+      request: (path, method, body) => hostRuntimeRequest(path, method, body, req.remote ?? null),
       onReset: () => {
         pendingBuffers.delete(tabId);
         refs.get(tabId)?.reset();
@@ -1141,6 +1158,7 @@ export function DesktopTerminalDock() {
             },
           }),
         );
+        if (hostKey(req.remote) !== untracked(shellHost)) return;
         rememberRecentShell({
           id: req.id,
           directory: req.directory,
@@ -1171,7 +1189,7 @@ export function DesktopTerminalDock() {
       setDesktopTerminalFocused(true, ownerWindowId);
     }
     const existing = untracked(dock.tabs).find(
-      item => item.kind === 'shellLog' && item.scopeKey === targetScope && item.shellLog?.shellId === req.id,
+      item => item.kind === 'shellLog' && item.scopeKey === targetScope && hostKey(item.remote) === hostKey(req.remote) && item.shellLog?.shellId === req.id,
     );
     if (existing) {
       setActiveIdForScope(targetScope, existing.id);
@@ -1202,6 +1220,7 @@ export function DesktopTerminalDock() {
     const nextTab: DesktopTerminalTab = {
       id: localId,
       kind: 'shellLog',
+      remote: req.remote,
       scopeKey: targetScope,
       sessionId: null,
       title,
@@ -1248,6 +1267,7 @@ export function DesktopTerminalDock() {
     if (!alive()) return;
     stoppingShellIds.delete(shellId);
     if (ok) {
+      if (hostKey(tab.remote) !== untracked(shellHost)) return;
       markWorkspaceShellEnded(shellId, 'cancelled');
       void refreshWorkspaceShells();
       return;
@@ -1264,21 +1284,26 @@ export function DesktopTerminalDock() {
   async function stopBackgroundShellRow(item: DesktopShellSummary) {
     if (item.status !== 'running' || stoppingShellIds.has(item.id)) return;
     const matchingTab = untracked(dock.tabs).find(
-      tab => tab.kind === 'shellLog' && tab.shellLog?.shellId === item.id,
+      tab => tab.kind === 'shellLog' && hostKey(tab.remote) === untracked(shellHost) && tab.shellLog?.shellId === item.id,
     );
     if (matchingTab) {
       await stopShellLogTab(matchingTab);
       return;
     }
+    const owner = untracked(shellHost);
+    const remoteTarget = currentRemoteTarget() ?? null;
+    const pinnedRequest = (path: string, method = 'GET', body?: unknown) =>
+      hostRuntimeRequest(path, method, body, remoteTarget);
     stoppingShellIds.add(item.id);
     const ok = typeof stopWorkspaceShell === 'function'
-      ? await stopWorkspaceShell(hostRuntimeRequest, item.id, item.directory)
-      : await hostRuntimeRequest(
+      ? await stopWorkspaceShell(pinnedRequest, item.id, item.directory)
+      : await pinnedRequest(
           `/api/shell/${encodeURIComponent(item.id)}${item.directory ? `?location%5Bdirectory%5D=${encodeURIComponent(item.directory)}` : ''}`,
           'DELETE',
         ).then(() => true, () => false);
     if (!alive()) return;
     stoppingShellIds.delete(item.id);
+    if (owner !== untracked(shellHost)) return;
     if (ok) {
       markWorkspaceShellEnded(item.id, 'cancelled');
       void refreshWorkspaceShells();
@@ -1409,6 +1434,7 @@ export function DesktopTerminalDock() {
     const open = desktopState.bottomTerminalOpen();
     const visible = desktopState.activeMainTab() === 'chat';
     const dir = directory();
+    shellHost();
     const scope = app.runtimeScope();
     if (!open || !visible || !scope || !dir) return;
     untracked(() => {
@@ -1440,9 +1466,9 @@ export function DesktopTerminalDock() {
           const isKilled = event.type === 'shell.deleted' || text(event.body.status).toLowerCase() === 'killed';
           const nextStatus: 'cancelled' | 'exited' = isKilled ? 'cancelled' : 'exited';
           stoppingShellIds.delete(shellId);
-          markWorkspaceShellEnded(shellId, nextStatus, exitCode);
+          if (!currentRemoteTarget()) markWorkspaceShellEnded(shellId, nextStatus, exitCode);
           for (const tab of untracked(dock.tabs)) {
-            if (tab.kind === 'shellLog' && tab.shellLog?.shellId === shellId) {
+            if (tab.kind === 'shellLog' && !tab.remote && tab.shellLog?.shellId === shellId) {
               shellLogControllers.get(tab.id)?.markExternalExit?.({ status: nextStatus, exitCode });
             }
           }
@@ -1466,6 +1492,7 @@ export function DesktopTerminalDock() {
     const key = conn ? `${conn.id}:${conn.authorizationID ?? ''}` : '';
     if (lastConnKey && key !== lastConnKey) {
       connEpoch++;
+      shellRead++;
       untracked(() => {
         dismissFileActionMenu();
         clearTerminalHoverLink();
@@ -2078,6 +2105,7 @@ export function DesktopTerminalDock() {
                               const cur = item();
                               setDock('shellsMenuOpen', false);
                               openShellLogTab({
+                                remote: currentRemoteTarget(),
                                 id: cur.id,
                                 directory: cur.directory,
                                 command: cur.command,
