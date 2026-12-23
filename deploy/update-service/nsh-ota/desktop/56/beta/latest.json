@@ -1,16 +1,36 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.7-beta.10",
+  "version": "0.4.7-beta.12",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.10/Yuri-0.4.7-beta.10-mac-arm64.tar.gz",
-      "sha256": "ec45072e83e1a8c4b27349cb2b25e7e147d3778e1436a7ac03ecc2cc0e028cbd",
-      "size": 117957524
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.12/Yuri-0.4.7-beta.12-mac-arm64.tar.gz",
+      "sha256": "d266c1bb8af5da564648db4e246fdf7b8e822c54ab84407e90676a46058d3c5b",
+      "size": 118728451,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.10",
+          "base": "259703ee05e8b3c42fa69ced295133f3823fb9fc2794c2dd80a8b3c43b61d9d9",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.12/Yuri-0.4.7-beta.12-macos-aarch64.from-0.4.7-beta.10.patch",
+          "sha256": "2d17541497c52438cabb1d2078e9cf45abcb097420a658e23683abf80f2b357e",
+          "size": 10488533,
+          "result": "9cbfe3e2445c51e44591c645aacaeb2adf41ce1866b07de1c89efa4b1bbd0130"
+        }
+      ]
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.10/Yuri-0.4.7-beta.10-win-x64.zip",
-      "sha256": "eebbb344a9d89d98493dc78049374c471b7d32dc4c8e2ad2545cb58e462e6521",
-      "size": 141336198
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.12/Yuri-0.4.7-beta.12-win-x64.zip",
+      "sha256": "aa55167ff7b573bd7c16d24c8aba5c0554cf26c52002d749bcff47bb47a296b8",
+      "size": 142341197,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.10",
+          "base": "89aa3e6ba9856b8a783b3f828e0c083b29f2428fe60b618fdf11586690915d0c",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.12/Yuri-0.4.7-beta.12-windows-x86_64.from-0.4.7-beta.10.patch",
+          "sha256": "d7f4900541d17c750301cf179d1f0c3e951184e2a048a286548fa2f2251ba309",
+          "size": 12628377,
+          "result": "a2943ebe4145413cc1a3251055f3f7108613f543d550f1715eb76ecaa86ed90c"
+        }
+      ]
     }
   }
 }
