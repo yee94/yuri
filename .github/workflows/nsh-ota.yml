@@ -294,6 +294,8 @@ jobs:
           build_mobile() {
             [[ "$OTA_EPOCH" =~ ^[1-9][0-9]*$ ]]
             mobile_installer_version=""
+            mobile_release_assets=""
+            mobile_previous_manifest=""
             mobile_android_url="${YURI_NSH_ANDROID_INSTALL_URL:-}"
             mobile_ios_url="${YURI_NSH_IOS_INSTALL_URL:-}"
             if [[ "$OTA_ONLY" == 1 ]]; then
@@ -315,6 +317,7 @@ jobs:
               )
               mobile_android_url=$(jq -r '.platforms.android.url // empty' "$manifest")
               mobile_ios_url=$(jq -r '.platforms.ios.url // empty' "$manifest")
+              mobile_previous_manifest="$manifest"
             fi
             if [[ "$YURI_NSH_RELEASE_BUILD" == "$previous" && "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
               existing="deploy/update-service/nsh-ota/$OTA_EPOCH/$CHANNEL/latest.json"
@@ -322,6 +325,10 @@ jobs:
               if [[ "$CHANNEL" == stable ]]; then sibling=beta; fi
               manifest=$(git show "FETCH_HEAD:$existing" 2>/dev/null || git show "FETCH_HEAD:deploy/update-service/nsh-ota/$OTA_EPOCH/$sibling/latest.json")
               jq -e --arg version "$YURI_NSH_RELEASE_VERSION" '.version == $version and .package == null' <<< "$manifest" >/dev/null
+            fi
+            if [[ -n "$RELEASE_TAG" || "$YURI_NSH_OTA_NATIVE_ONLY" == 1 ]]; then
+              mobile_release_assets="$RUNNER_TEMP/nsh-mobile-release-assets.json"
+              gh api "repos/$GITHUB_REPOSITORY/releases/tags/${RELEASE_TAG:-v$YURI_NSH_RELEASE_VERSION}" > "$mobile_release_assets"
             fi
             if [[ -n "$RELEASE_TAG" ]]; then
               mobile_android_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG"
@@ -339,6 +346,8 @@ jobs:
             YURI_NSH_OTA_INSTALLER_VERSION="$mobile_installer_version" \
             YURI_NSH_ANDROID_INSTALL_URL="$mobile_android_url" \
             YURI_NSH_IOS_INSTALL_URL="$mobile_ios_url" \
+            YURI_NSH_MOBILE_RELEASE_ASSETS="$mobile_release_assets" \
+            YURI_NSH_MOBILE_PREVIOUS_MANIFEST="$mobile_previous_manifest" \
             YURI_NSH_OTA_EXISTING_PACKAGE="$mobile_existing" \
             YURI_NSH_OTA_PREVIOUS_PACKAGES="$mobile_previous_packages" \
               node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-release"
@@ -347,6 +356,7 @@ jobs:
               YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/$OTA_EPOCH/bundles" \
               YURI_NSH_ANDROID_INSTALL_URL="$mobile_android_url" \
               YURI_NSH_IOS_INSTALL_URL="$mobile_ios_url" \
+              YURI_NSH_MOBILE_RELEASE_ASSETS="$mobile_release_assets" \
               YURI_NSH_OTA_NATIVE_ONLY=1 \
                 node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-installers"
             fi
@@ -357,6 +367,7 @@ jobs:
             desktop_installer_version=""
             desktop_release_assets=""
             desktop_previous_manifest=""
+            desktop_archive_deltas=""
             if [[ -z "$RELEASE_TAG" && "$YURI_NSH_OTA_NATIVE_ONLY" == 0 ]]; then
               dmanifest="$RUNNER_TEMP/current-nsh-desktop.json"
               git show "FETCH_HEAD:deploy/update-service/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/$CHANNEL/latest.json" > "$dmanifest"
@@ -378,6 +389,48 @@ jobs:
               desktop_release_assets="$RUNNER_TEMP/nsh-desktop-release-assets.json"
               gh api "repos/$GITHUB_REPOSITORY/releases/tags/${RELEASE_TAG:-v$YURI_NSH_RELEASE_VERSION}" > "$desktop_release_assets"
             fi
+            if [[ -n "$RELEASE_TAG" ]]; then
+              prev_desktop_version=""
+              for candidate_epoch in "$DESKTOP_OTA_EPOCH" "$((DESKTOP_OTA_EPOCH - 1))"; do
+                [[ "$candidate_epoch" -ge 1 ]] || continue
+                prev_raw=$(git show "FETCH_HEAD:deploy/update-service/nsh-ota/desktop/${candidate_epoch}/${CHANNEL}/latest.json" 2>/dev/null || true)
+                [[ -n "$prev_raw" ]] || continue
+                cand_ver=$(jq -r '.version // empty' <<< "$prev_raw" 2>/dev/null || true)
+                if [[ -n "$cand_ver" && "$cand_ver" != "$YURI_NSH_RELEASE_VERSION" ]]; then
+                  prev_desktop_version="$cand_ver"
+                  break
+                fi
+              done
+              if [[ -n "$prev_desktop_version" ]]; then
+                cur_dir="$RUNNER_TEMP/nsh-desktop-cur"
+                prev_dir="$RUNNER_TEMP/nsh-desktop-prev"
+                delta_dir="$RUNNER_TEMP/nsh-desktop-deltas"
+                mkdir -p "$cur_dir" "$prev_dir" "$delta_dir"
+                for pair in "Yuri-${YURI_NSH_RELEASE_VERSION}-mac-arm64.tar.gz:Yuri-${prev_desktop_version}-mac-arm64.tar.gz" \
+                            "Yuri-${YURI_NSH_RELEASE_VERSION}-win-x64.zip:Yuri-${prev_desktop_version}-win-x64.zip"; do
+                  cur_name=${pair%%:*}
+                  prev_name=${pair#*:}
+                  if gh release download "v${prev_desktop_version}" --pattern "$prev_name" --output "$prev_dir/$prev_name" 2>/dev/null \
+                    && [[ -s "$prev_dir/$prev_name" ]] \
+                    && gh release download "$RELEASE_TAG" --pattern "$cur_name" --output "$cur_dir/$cur_name" 2>/dev/null \
+                    && [[ -s "$cur_dir/$cur_name" ]]; then
+                    :
+                  else
+                    rm -f "$prev_dir/$prev_name" "$cur_dir/$cur_name"
+                  fi
+                done
+                if YURI_NSH_DESKTOP_PREVIOUS_VERSION="$prev_desktop_version" \
+                  YURI_NSH_DESKTOP_DELTA_BASE_URL="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG" \
+                  YURI_NSH_DESKTOP_CURRENT_DIR="$cur_dir" \
+                  YURI_NSH_DESKTOP_PREVIOUS_DIR="$prev_dir" \
+                  node packages/nsh/scripts/build-desktop-deltas.mjs "$delta_dir" \
+                  && [[ -f "$delta_dir/deltas.json" ]]; then
+                  desktop_archive_deltas="$delta_dir/deltas.json"
+                else
+                  rm -rf "$delta_dir"
+                fi
+              fi
+            fi
             desktop_existing=""
             if [[ "$tag_exists" == 1 ]] && gh release download "$tag" --pattern "yuri-nsh-desktop-$CHANNEL-$YURI_NSH_RELEASE_BUILD.nshpkg" --output "$RUNNER_TEMP/existing-desktop.nshpkg" 2>/dev/null; then
               desktop_existing="$RUNNER_TEMP/existing-desktop.nshpkg"
@@ -392,6 +445,7 @@ jobs:
             YURI_NSH_OTA_INSTALLER_VERSION="$desktop_installer_version" \
             YURI_NSH_DESKTOP_RELEASE_ASSETS="$desktop_release_assets" \
             YURI_NSH_DESKTOP_PREVIOUS_MANIFEST="$desktop_previous_manifest" \
+            YURI_NSH_DESKTOP_ARCHIVE_DELTAS="$desktop_archive_deltas" \
             YURI_NSH_OTA_EXISTING_PACKAGE="$desktop_existing" \
             YURI_NSH_OTA_PREVIOUS_PACKAGES="$desktop_previous_packages" \
               node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-release" --target desktop
@@ -400,6 +454,7 @@ jobs:
               YURI_NSH_OTA_ARTIFACT_BASE="${OTA_ORIGIN%/}/nsh-ota/desktop/$DESKTOP_OTA_EPOCH/bundles" \
               YURI_NSH_OTA_SHELL_FINGERPRINT="$YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT" \
               YURI_NSH_DESKTOP_RELEASE_ASSETS="$desktop_release_assets" \
+              YURI_NSH_DESKTOP_ARCHIVE_DELTAS="$desktop_archive_deltas" \
               YURI_NSH_OTA_NATIVE_ONLY=1 \
                 node packages/nsh/scripts/build-ota-release.mjs "$CHANNEL" "$RUNNER_TEMP/nsh-desktop-installers" --target desktop
             fi
@@ -473,6 +528,17 @@ jobs:
           if [[ -n "$RELEASE_TAG" ]]; then
             gh release upload "$RELEASE_TAG" "${artifacts[@]}" --clobber
           fi
+      - name: Upload desktop binary delta patches to release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          patches=("$RUNNER_TEMP/nsh-desktop-deltas"/*.patch)
+          if [[ "${#patches[@]}" -gt 0 ]]; then
+            gh release upload "$RELEASE_TAG" "${patches[@]}" --clobber
+          fi
       - name: Publish signed channel and verify EdgeOne
         env:
           EDGEONE_DEPLOY_HOOK: ${{ secrets.YURI_EDGEONE_DEPLOY_HOOK }}
@@ -537,6 +603,8 @@ jobs:
             local target=$1
             if [[ "$target" == "${dfolder:-}" ]]; then
               node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target" --desktop-archives
+            elif [[ "$target" == "${folder:-}" ]]; then
+              node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target" --mobile-archives
             else
               node packages/nsh/scripts/verify-ota-distribution.mjs "${OTA_ORIGIN%/}/nsh-ota/${target#"$feeds/"}" "$target"
             fi

@@ -36,7 +36,7 @@ test('NSH OTA-only derives the installer version separately from the active pack
           esac
         fi
       }
-      gh() { return 1; }
+      gh() { [[ "$1" == api ]]; }
       node() {
         if [[ "$1" == packages/nsh/scripts/build-ota-release.mjs ]]; then
           printf '%s\\n' "\${YURI_NSH_OTA_INSTALLER_VERSION:-}" "$YURI_NSH_ANDROID_INSTALL_URL"
@@ -363,6 +363,77 @@ test('NSH OTA collects previous same-epoch packages for delta patches and upload
     } });
     assert.match(uploadResult.stdout, /yuri-nsh-beta-1300\.nshpkg\n/);
     assert.match(uploadResult.stdout, /yuri-nsh-beta-1300\.nshpkg\.from-1299-111111111111\.nshpatch\n/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('NSH full release populates Android APK release metadata and generates/uploads desktop binary delta patches', async () => {
+  const workflow = parseYaml(await readFile(path.join(root, '.github/workflows/nsh-ota.yml'), 'utf8'));
+  const build = workflow.jobs.release.steps.find(step => step.name === 'Build signed package and manifest').run;
+  const uploadDeltas = workflow.jobs.release.steps.find(step => step.name === 'Upload desktop binary delta patches to release').run;
+  const directory = await mkdtemp(path.join(tmpdir(), 'nsh-full-release-deltas-'));
+  const calls = path.join(directory, 'calls.log');
+  try {
+    await exec('bash', ['-c', `
+      git() {
+        if [[ "$1" == show ]]; then
+          case "$2" in
+            */last-build) printf '1299\\n' ;;
+            FETCH_HEAD:deploy/update-service/nsh-ota/desktop/84/beta/latest.json) printf '{"version":"0.4.7-beta.11"}' ;;
+          esac
+        fi
+      }
+      gh() {
+        if [[ "$1" == api ]]; then
+          printf '{"tag_name":"v0.4.7-beta.12","draft":false,"assets":[]}'
+          return 0
+        fi
+        if [[ "$1" == release && "$2" == download ]]; then
+          local out=""
+          for ((i=1; i<=$#; i++)); do
+            if [[ "\${!i}" == --output ]]; then
+              local next=$((i + 1))
+              out="\${!next}"
+            fi
+          done
+          printf 'archive-%s' "$3" > "$out"
+          return 0
+        fi
+        return 1
+      }
+      node() {
+        if [[ "$1" == packages/nsh/scripts/build-desktop-deltas.mjs ]]; then
+          mkdir -p "$2"
+          printf '{"macos-aarch64":[{"from":"0.4.7-beta.11"}]}' > "$2/deltas.json"
+          printf 'binpatch' > "$2/Yuri-0.4.7-beta.12-macos-aarch64.from-0.4.7-beta.11.patch"
+          printf 'deltas:%s\\n' "$YURI_NSH_DESKTOP_PREVIOUS_VERSION" >> "$CALLS"
+        elif [[ "$1" == packages/nsh/scripts/build-ota-release.mjs ]]; then
+          printf 'build:%s:native=%s:mobrel=%s:deskdeltas=%s\\n' "$3" "$YURI_NSH_OTA_NATIVE_ONLY" "\${YURI_NSH_MOBILE_RELEASE_ASSETS:+yes}" "\${YURI_NSH_DESKTOP_ARCHIVE_DELTAS:+yes}" >> "$CALLS"
+        else
+          command node "$@"
+        fi
+      }
+      ${build}
+    `], { cwd: root, env: {
+      ...process.env, RUNNER_TEMP: directory, CALLS: calls, CHANNEL: 'beta', OTA_EPOCH: '65', DESKTOP_OTA_EPOCH: '85',
+      NSH_OTA_TARGETS: 'both', OTA_ONLY: '0', OTA_ORIGIN: 'https://example.com', RELEASE_TAG: 'v0.4.7-beta.12',
+      YURI_NSH_OTA_NATIVE_ONLY: '0', GITHUB_REPOSITORY: 'yee94/yuri', YURI_NSH_RELEASE_BUILD: '1300',
+      YURI_NSH_RELEASE_VERSION: '0.4.7-beta.12', YURI_NSH_DESKTOP_OTA_SHELL_FINGERPRINT: 'fp-desktop',
+      MANIFEST_SECRET: 'fixture', RELEASE_SECRET: 'fixture', RELEASE_CERT: 'fixture',
+    } });
+    const log = (await readFile(calls, 'utf8')).trim().split('\n');
+    assert.ok(log.includes('deltas:0.4.7-beta.11'));
+    assert.ok(log.some(l => l.includes('nsh-release:native=0:mobrel=yes:')));
+    assert.ok(log.some(l => l.includes('nsh-installers:native=1:mobrel=yes:')));
+    assert.ok(log.some(l => l.includes('nsh-desktop-release:native=0:') && l.includes('deskdeltas=yes')));
+    assert.ok(log.some(l => l.includes('nsh-desktop-installers:native=1:') && l.includes('deskdeltas=yes')));
+
+    const uploadRes = await exec('bash', ['-c', `
+      gh() { printf '%s\\n' "$@"; }
+      ${uploadDeltas}
+    `], { cwd: root, env: { ...process.env, RUNNER_TEMP: directory, RELEASE_TAG: 'v0.4.7-beta.12' } });
+    assert.match(uploadRes.stdout, /upload\nv0\.4\.7-beta\.12\n.*Yuri-0\.4\.7-beta\.12-macos-aarch64\.from-0\.4\.7-beta\.11\.patch\n--clobber/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

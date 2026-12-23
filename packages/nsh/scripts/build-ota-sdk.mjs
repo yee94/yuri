@@ -173,14 +173,19 @@ if (platform === 'android') {
         f.bottom = b;
     }
 
-    @Override public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (!focused && glassMotion != null) glassMotion.reset();
-    }
-
     @Override public void setAlpha(float alpha) {
         super.setAlpha(alpha);
         if (decor.androidGlass != null) decor.androidGlass.onAlpha(this, alpha);
+    }`);
+  edit(`${androidJava}/Box.java`, `    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        if (!hasWindowFocus) cancelCustomComposition();
+        super.onWindowFocusChanged(hasWindowFocus);
+    }`, `    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        if (!hasWindowFocus) cancelCustomComposition();
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus && glassMotion != null) glassMotion.reset();
     }`);
   edit(`${androidJava}/Box.java`, `    @Override
     public void onVisibilityAggregated(boolean isVisible) {
@@ -1320,16 +1325,6 @@ import android.view.animation.DecelerateInterpolator;`);
     }
 
     @Override
-    protected void onDetachedFromWindow() {
-        abortContentSwipe();
-        if (transition != null) {
-            transition.cancel();
-            transition = null;
-        }
-        super.onDetachedFromWindow();
-    }
-
-    @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent e) {
         int action = e.getActionMasked();
         // Under a sibling that takes touches there, the touch is that one's (Box.covered).
@@ -1426,6 +1421,30 @@ import android.view.animation.DecelerateInterpolator;`);
             default:
                 return true;
         }
+    }`);
+  edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `    @Override
+    protected void onDetachedFromWindow() {
+        if (backProgress >= 0) backCancelled();
+        if (backCancel != null) backCancel.end();
+        // As in \`pop()\`: \`end()\` on an animator not running starts and ends it again.
+        if (flight != null && transition != null && transition.isRunning()) transition.end();
+        if (flight != null) flightEnded(flight.page);
+        mounter.dropKept();
+        super.onDetachedFromWindow();
+    }`, `    @Override
+    protected void onDetachedFromWindow() {
+        abortContentSwipe();
+        if (backProgress >= 0) backCancelled();
+        if (backCancel != null) backCancel.end();
+        // As in \`pop()\`: \`end()\` on an animator not running starts and ends it again.
+        if (flight != null && transition != null && transition.isRunning()) transition.end();
+        if (flight != null) flightEnded(flight.page);
+        if (transition != null) {
+            transition.cancel();
+            transition = null;
+        }
+        mounter.dropKept();
+        super.onDetachedFromWindow();
     }`);
   edit('crates/nsh-platform-android/java/com/longbridge/nsh/StackBox.java', `        if (desired.equals(shown)) return;
         // A change through a shader still running ends first: its screens`, `        if (desired.equals(shown)) return;

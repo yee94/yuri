@@ -100,7 +100,7 @@ OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立�
 
 | 路径 | 内容 |
 | --- | --- |
-| `AndroidManifest.xml` | 包名、权限、`MainActivity`、`yuri://` 深链 |
+| `AndroidManifest.xml` | 包名、权限（含 `REQUEST_INSTALL_PACKAGES`）、`UpdateApkProvider`、`MainActivity`、`yuri://` 深链 |
 | `src/com/yee94/yuri/nsh/` | 全部 Java 源码，包名 `com.yee94.yuri.nsh` |
 | `res/` | 主题、启动页、图标 |
 | `tests/` | JVM 单测（无 JUnit），用 `javac` + `java` 直接运行 |

@@ -4,6 +4,12 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.7-beta.12] - 2026-12-24
+
+- 🤖 接入 Android 应用内 APK 自更新：声明 `REQUEST_INSTALL_PACKAGES` 与只读 `UpdateApkProvider`，完整发布清单写入 `android-aarch64` 直链与摘要，后续 Android 跨壳升级可在应用内断点续传下载并直接拉起系统安装器覆盖安装（旧壳自动回退浏览器链接）。
+- 📦 接入桌面端整包二进制增量补丁（`nsh update-manifest --previous`）：macOS ARM64 与 Windows x64 完整发布自动生成 `*.patch` 差量补丁并附带校验门禁，客户端优先拉取增量补丁，异常无缝回退整包。
+- 🔧 修复 NSH 0.11.0 Android SDK 补丁在 `Box.onWindowFocusChanged` 与 `StackBox.onDetachedFromWindow` 中的重复方法定义问题。
+
 ## [0.4.7-beta.11] - 2026-12-23
 
 - ⚡ 升级原生运行时到 NSH 0.11.0：显著降低桌面与移动端 CPU/内存占用与列表滚动延迟，支持渐变文字（`bg-clip-text`）、锁屏/耳机系统媒体控制（`MediaSession`）、窗口截图隐藏与无重启扩展热更新，并兼容适配各平台原生补丁。

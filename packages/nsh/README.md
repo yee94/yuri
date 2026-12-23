@@ -140,7 +140,9 @@ NSH 的 iOS、Android、macOS 和 Windows 复用 Yuri 的 `yuri://` 路由。可
 
 Beta 先升级壳时，用 `YURI_NSH_OTA_BETA_EPOCH` 和 `YURI_NSH_OTA_BETA_SHELL_FINGERPRINT` 配置新代际。新壳读取带签名包的清单，旧壳读取只带安装链接的清单。稳定版继续读取通用代际配置。
 
-完整发布的 Android 安装入口使用该版本的 GitHub Release 页面。点「关于」里的升级操作会在外部浏览器打开页面。`YuriNative-<version>-android-arm64.apk` 仅支持 ARM64 设备。
+完整发布的 Android 清单同时写入 `platforms.android`（GitHub Release 页面链接，兼容旧壳）与 `platforms['android-aarch64']`（`YuriNative-<version>-android-arm64.apk` 的直链、大小与 SHA-256 摘要）。具备 `REQUEST_INSTALL_PACKAGES` 权限与只读 `com.longbridge.nsh.UpdateApkProvider` 的 Android 新壳跨代际升级时，可直接通过 `nsh/updater` 在应用内断点续传下载、校验摘要与包名并拉起系统包安装器覆盖安装（未授权时引导开启「安装未知应用」并保留已下载 APK 供重试）；旧壳自动回退至外部浏览器打开 Release 页面。`YuriNative-<version>-android-arm64.apk` 仅支持 ARM64 设备。
+
+完整发布桌面端时，CI 同时调用 `packages/nsh/scripts/build-desktop-deltas.mjs`（基于 `nsh update-manifest --previous`）为 macOS ARM64 与 Windows x64 生成从上一完整版本到当前版本的二进制增量补丁（`*.patch`），上传至对应 Release 并在 `platforms['macos-aarch64'].deltas` / `platforms['windows-x86_64'].deltas` 中声明；桌面客户端升级整包时优先拉取增量补丁，校验失败或基线不符时自动无缝回退整包下载。
 
 兼容现有双端壳的改动可通过 `nsh-beta/vX.Y.Z-beta.N`（Beta）或 `nsh-stable/vX.Y.Z`（稳定版）**只发 NSH OTA**（跳过全部 Rust/原生安装包编译，同时签发移动端 `yuri-nsh-<channel>-<build>.nshpkg` 与桌面端 `yuri-nsh-desktop-<channel>-<build>.nshpkg`）。桌面端（macOS/Windows）在打包时注入 `assets/nsh-updater.json`（`/nsh-ota/desktop/<epoch>/{stable,beta}/latest.json`），冷启动走 `nsh_engine::updates::launch` 验签试运行与自动回退，下载后通过 `restartToPackage()` 重启生效；移动端继续走 `/nsh-ota/<epoch>/` 与 `runtime.reload`。标签和版本准备见[发布手册](../../docs/RELEASING.md#仅-nsh-ota)。
 

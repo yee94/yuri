@@ -65,6 +65,7 @@ function createReactiveHarness() {
 function loadReactiveClientUpdate(options: {
   runtimeReload?: boolean;
   desktop?: boolean;
+  os?: 'ios' | 'android' | 'macos';
   windows?: boolean;
   shellVersion?: string;
   runningPackageVersion?: string | null;
@@ -74,6 +75,7 @@ function loadReactiveClientUpdate(options: {
   releaseFetch?: releaseMetadata.ReleaseFetch;
   download?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
   downloadUpdate?: (onProgress?: (p: { received: number; total?: number }) => void) => Promise<void>;
+  installAndRestart?: () => Promise<void>;
   reload?: () => Promise<unknown>;
   restartToPackage?: () => Promise<void>;
   checkForUpdate?: () => Promise<unknown>;
@@ -104,7 +106,9 @@ function loadReactiveClientUpdate(options: {
     }
     onProgress?.({ received: 100, total: 100 });
   });
-  const installAndRestart = vi.fn(async () => {});
+  const installAndRestart = vi.fn(async () => {
+    if (options.installAndRestart) await options.installAndRestart();
+  });
   const installOnQuit = vi.fn(async () => {});
   const restart = vi.fn();
   const nativeCall = vi.fn(async (name: string, _data?: Record<string, unknown>) => {
@@ -136,7 +140,7 @@ function loadReactiveClientUpdate(options: {
       host,
       locale: () => 'zh-CN',
       openUrl,
-      platform: options.desktop ? { desktop: true, os: 'macos' } : { desktop: false, os: 'ios' },
+      platform: options.desktop ? { desktop: true, os: options.os ?? 'macos' } : { desktop: false, os: options.os ?? 'ios' },
       signal: reactive.signal,
       Storage: {
         getItem: async (key: string) => storage.get(key) ?? null,
@@ -584,6 +588,66 @@ describe('settings-client-update restart & notification flow', () => {
     await ticks();
     expect(env.restartToPackage).toHaveBeenCalledTimes(1);
     expect(env.nativeCall).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('android direct-APK update downloads in-app, invokes installAndRestart, and stays retryable on cancel or permission denial', async () => {
+    let failPermission = true;
+    const notices: ToastMessage[] = [];
+    const env = loadReactiveClientUpdate({
+      os: 'android',
+      runtimeReload: true,
+      checkForPackage: async () => null,
+      checkForUpdate: async () => ({
+        version: '0.4.7-beta.12',
+        url: 'https://github.com/yee94/yuri/releases/download/v0.4.7-beta.12/YuriNative-0.4.7-beta.12-android-arm64.apk',
+        notes: 'Android APK update',
+        canInstall: true,
+        shell: true,
+      }),
+      installAndRestart: async () => {
+        if (failPermission) {
+          const err = new Error('install permission was not granted') as Error & { code?: string };
+          err.code = 'ERR_NSH_UPDATE_PERMISSION_REQUIRED';
+          throw err;
+        }
+      },
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, msg => notices.push(msg));
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(client.offer()).toMatchObject({ kind: 'installer', update: { version: '0.4.7-beta.12', canInstall: true } });
+    expect(client.canRestart()).toBe(true);
+
+    // Download APK in-app (never opens external browser URL).
+    client.updateNow();
+    await ticks();
+    expect(env.downloadUpdate).toHaveBeenCalledTimes(1);
+    expect(env.openUrl).not.toHaveBeenCalled();
+    expect(client.phase()).toBe('ready');
+    expect(client.actionLabel()).toBe('updateDialog.actions.updateNow');
+
+    // Permission denied keeps ready state and allows retrying without re-downloading.
+    await client.restart();
+    await ticks();
+    expect(env.installAndRestart).toHaveBeenCalledTimes(1);
+    expect(env.nativeCall).not.toHaveBeenCalled();
+    expect(client.phase()).toBe('ready');
+    expect(client.canRestart()).toBe(true);
+    expect(notices.at(-1)?.kind).toBe('error');
+
+    // Granting permission opens Android's system package installer and resolves cleanly back to ready.
+    failPermission = false;
+    await client.restart();
+    await ticks();
+    expect(env.installAndRestart).toHaveBeenCalledTimes(2);
+    expect(env.nativeCall).not.toHaveBeenCalled();
+    expect(client.phase()).toBe('ready');
+    expect(client.canRestart()).toBe(true);
     env.reactive.dispose();
   });
 

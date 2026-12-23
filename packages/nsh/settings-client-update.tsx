@@ -43,7 +43,14 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
   const updateLocale = () => language() === 'system' ? locale() : language();
   const desktopRestart = () => !fixture && platform?.desktop === true
     && (shared.offer()?.kind === 'installer' ? typeof installAndRestart === 'function' : typeof restartToPackage === 'function');
-  const canRestart = () => !fixture && !shared.reloadFailed() && ((host.available() && host.params?.runtimeReload === true) || desktopRestart());
+  const androidApkInstall = () => {
+    const offer = shared.offer();
+    return !fixture && platform?.os === 'android'
+      && offer?.kind === 'installer'
+      && offer.update.canInstall === true
+      && typeof installAndRestart === 'function';
+  };
+  const canRestart = () => !fixture && !shared.reloadFailed() && ((host.available() && host.params?.runtimeReload === true) || desktopRestart() || androidApkInstall());
   const runningVersion = () => runningPackage()?.version ?? shell?.version ?? undefined;
   const readChannel = (): Promise<Channel> => shared.channel() ? Promise.resolve(shared.channel()!) : (reading ??= Storage.getItem(prefKey).then(v => { const s: Channel = v === 'beta' || v == null && shell?.version?.includes('-beta.') ? 'beta' : 'stable'; setShared('channel', s); return s; }).finally(() => { reading = undefined; }));
   effect(() => { if (active()) untracked(() => { void readChannel().catch(() => { if (!busy()) setShared('phase', 'checkFailed'); }); }); });
@@ -164,9 +171,15 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
         await restartDesktopUpdate(offer);
         return;
       }
+      if (androidApkInstall()) {
+        await installAndRestart();
+        // Android resolves once the system package installer opens; reset to ready so a canceled install can retry.
+        setShared({ reloadFailed: false, phase: 'ready' });
+        return;
+      }
       if (await native<boolean>('runtime.reload') !== true) throw new Error('reload_unavailable');
     } catch {
-      if (host.params?.platform === 'windows') {
+      if (host.params?.platform === 'windows' || androidApkInstall()) {
         setShared({ reloadFailed: false, phase: 'ready' });
         if (active()) notify({ kind: 'error', title: t('updateDialog.error.updateFailed') });
         return;
@@ -184,6 +197,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
     });
   });
 
+  const readyActionKey = () => androidApkInstall() ? 'updateDialog.actions.updateNow' : 'updateDialog.actions.restartToUpdate';
   const status = () => shared.phase() === 'ready' ? t(canRestart() ? 'settings.nsh.about.clientUpdateReadyRestart' : 'settings.nsh.about.clientUpdateReady') : PHASE_STATUS[shared.phase()] ? t(PHASE_STATUS[shared.phase()]!) : undefined;
   const actionLabel = () => {
     const p = shared.phase(), sel = shared.offer();
@@ -191,15 +205,15 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       const pct = shared.progress();
       return typeof pct === 'number' ? `${t('updateDialog.status.downloading')} ${pct}%` : t('updateDialog.status.downloading');
     }
-    return p === 'checking' || p === 'restarting' ? t(PHASE_STATUS[p]!) : p === 'ready' ? t(canRestart() ? 'updateDialog.actions.restartToUpdate' : 'settings.nsh.about.clientUpdated')
+    return p === 'checking' || p === 'restarting' ? t(PHASE_STATUS[p]!) : p === 'ready' ? t(canRestart() ? readyActionKey() : 'settings.nsh.about.clientUpdated')
       : sel ? t(sel.kind === 'installer' ? 'settings.yuri.about.actions.installNativeToVersion' : 'settings.yuri.about.actions.applyOtaToVersion', { version: sel.update.version }) : t('settings.yuri.about.actions.checkForUpdates');
   };
   const dialogAction = () => {
     const sel = shared.offer(), p = shared.phase();
     if (p === 'ready' || p === 'restarting') return canRestart()
-      ? { label: t(p === 'restarting' ? 'updateDialog.status.updating' : 'updateDialog.actions.restartToUpdate'), testID: 'about-client-restart', disabled: p === 'restarting', press: () => { void restart(); } }
+      ? { label: t(p === 'restarting' ? 'updateDialog.status.updating' : readyActionKey()), testID: 'about-client-restart', disabled: p === 'restarting', press: () => { void restart(); } }
       : { label: t('settings.nsh.about.clientUpdated'), testID: 'about-client-done', press: () => setOpen(false) };
-    return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : platform?.desktop === true ? 'updateDialog.actions.downloadUpdate' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
+    return sel && p !== 'downloading' ? { label: t(sel.kind === 'package' ? 'updateDialog.actions.applyOtaNow' : (platform?.desktop === true || sel.update.canInstall) ? 'updateDialog.actions.downloadUpdate' : 'settings.yuri.about.actions.update'), testID: 'about-client-confirm', press: () => { void apply(sel); } } : undefined;
   };
   const dialog = () => {
     const sel = () => shared.offer(), rangeNotes = () => { const q = notesQuery(), v = shared.releaseNotes(); return q && v?.key === q.key ? v.notes : null; };
@@ -268,9 +282,11 @@ export function NativeClientUpdateNotice(props: { active: () => boolean; ready: 
       setShared('readyNoticeVersion', null);
       if (p !== 'ready') return;
       const restartable = client.canRestart();
+      const offer = client.offer();
+      const apkInstall = platform?.os === 'android' && offer?.kind === 'installer' && offer.update.canInstall === true;
       setState({ kind: 'ready', notice: { kind: 'success', icon: 'check', title: t('settings.nsh.about.clientUpdateReadyTitle'),
         description: restartable ? t('settings.nsh.about.clientUpdateReadyDescription', { version }) : t('settings.nsh.about.clientUpdateReady'),
-        action: restartable ? { label: t('updateDialog.actions.restartToUpdate'), onPress: () => { clear(); void client.restart(); } } : { label: t('settings.nsh.about.clientUpdated'), onPress: clear },
+        action: restartable ? { label: t(apkInstall ? 'updateDialog.actions.updateNow' : 'updateDialog.actions.restartToUpdate'), onPress: () => { clear(); void client.restart(); } } : { label: t('settings.nsh.about.clientUpdated'), onPress: clear },
         dismiss: { label: t('updateDialog.actions.later'), onPress: clear } } });
     });
   });

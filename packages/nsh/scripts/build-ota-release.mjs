@@ -7,6 +7,7 @@ import { readOtaConfig } from './ota-config.mjs';
 import { compactOtaI18n } from './compact-ota-i18n.mjs';
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest } from './desktop-ota-config.mjs';
 import { desktopUpdatePlatforms } from './desktop-update-assets.mjs';
+import { mobileAndroidApkPlatforms } from './mobile-update-assets.mjs';
 import { assertNshRevision, nshVersion, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { otaShellFingerprint } from './ota-shell-fingerprint.mjs';
 import { stageNativeApplication } from './stage-native-application.mjs';
@@ -125,6 +126,7 @@ try {
     const desktopPlatforms = desktopUpdatePlatforms(installerVersion, {
       release: desktopRelease,
       previous: await readJson(process.env.YURI_NSH_DESKTOP_PREVIOUS_MANIFEST),
+      deltas: await readJson(process.env.YURI_NSH_DESKTOP_ARCHIVE_DELTAS),
     });
     let manifest;
     if (!manifestOnly) {
@@ -149,6 +151,11 @@ try {
     await writeFile(manifestPath, manifestBytes);
     await writeFile(signaturePath, signature);
   } else {
+    const readJson = async file => file ? JSON.parse(await readFile(path.resolve(file), 'utf8')) : undefined;
+    const androidApkPlatforms = mobileAndroidApkPlatforms(installerVersion, {
+      release: await readJson(process.env.YURI_NSH_MOBILE_RELEASE_ASSETS),
+      previous: await readJson(process.env.YURI_NSH_MOBILE_PREVIOUS_MANIFEST),
+    });
     for (const platform of ['ios', 'android']) {
       const url = process.env[`YURI_NSH_${platform.toUpperCase()}_INSTALL_URL`];
       if (url) {
@@ -160,6 +167,15 @@ try {
     execFileSync(nsh, ['update-manifest', '--entry', project, '--key', path.resolve(process.env.YURI_NSH_OTA_MANIFEST_SECRET_FILE),
       '--base-url', artifactBase.href.replace(/\/$/, ''), '--out', manifestDir, ...manifestArgs], { stdio: 'inherit' });
     await moveGeneratedPatches();
+    if (Object.keys(androidApkPlatforms).length > 0) {
+      const updated = JSON.parse(await readFile(manifestPath, 'utf8'));
+      updated.platforms = { ...(updated.platforms ?? {}), ...androidApkPlatforms };
+      const manifestBytes = Buffer.from(JSON.stringify(updated, null, 2));
+      const secret = await readFile(path.resolve(process.env.YURI_NSH_OTA_MANIFEST_SECRET_FILE), 'utf8');
+      const signature = signUpdaterManifest(secret, manifestBytes, release.updater.publicKey);
+      await writeFile(manifestPath, manifestBytes);
+      await writeFile(signaturePath, signature);
+    }
   }
 
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));

@@ -6,21 +6,64 @@ import { expect, test } from 'vitest';
 import { assertOtaSdk, otaSdkMarker, readOtaConfig, writeShellOtaConfig } from './scripts/ota-config.mjs';
 import { desktopOtaShellFingerprint, readDesktopOtaConfig, signUpdaterManifest, writeDesktopOtaConfig } from './scripts/desktop-ota-config.mjs';
 import { desktopUpdatePlatforms } from './scripts/desktop-update-assets.mjs';
+import { mobileAndroidApkPlatforms } from './scripts/mobile-update-assets.mjs';
 
-test('desktop full releases require both archives and OTA-only releases retain verified archive entries', () => {
+test('desktop full releases require both archives and OTA-only releases retain verified archive entries and binary deltas', () => {
   const version = '0.4.0-beta.51';
+  const prevVersion = '0.4.0-beta.50';
   const names = [`Yuri-${version}-mac-arm64.tar.gz`, `Yuri-${version}-win-x64.zip`];
   const assets = names.map(name => ({ name, browser_download_url: `https://example.com/download/${name}`, state: 'uploaded', size: 1234, digest: `sha256:${'a'.repeat(64)}` }));
   const release = { tag_name: `v${version}`, draft: false, assets };
-  const platforms = desktopUpdatePlatforms(version, { release });
+  const macDelta = {
+    from: prevVersion,
+    base: '1'.repeat(64),
+    url: `https://example.com/download/Yuri-${version}-macos-aarch64.from-${prevVersion}.patch`,
+    sha256: '2'.repeat(64),
+    size: 512,
+    result: '3'.repeat(64),
+  };
+  const platforms = desktopUpdatePlatforms(version, { release, deltas: { 'macos-aarch64': [macDelta] } });
   expect(platforms).toEqual({
-    'macos-aarch64': { url: assets[0].browser_download_url, sha256: 'a'.repeat(64), size: 1234 },
+    'macos-aarch64': { url: assets[0].browser_download_url, sha256: 'a'.repeat(64), size: 1234, deltas: [macDelta] },
     'windows-x86_64': { url: assets[1].browser_download_url, sha256: 'a'.repeat(64), size: 1234 },
   });
   expect(desktopUpdatePlatforms(version, { previous: { version, platforms } })).toEqual(platforms);
   expect(desktopUpdatePlatforms(version, { previous: { version, platforms: { 'windows-x86_64': { url: 'https://example.com/release' } } } })).toEqual({});
+  expect(() => desktopUpdatePlatforms(version, { release, deltas: { 'macos-aarch64': [{ ...macDelta, url: 'https://example.com/download/evil.patch' }] } })).toThrow('Invalid desktop update delta');
   expect(() => desktopUpdatePlatforms(version, { release: { ...release, assets: assets.slice(0, 1) } })).toThrow('archive or digest missing');
   expect(() => desktopUpdatePlatforms(version, { release: { ...release, draft: true } })).toThrow('published');
+});
+
+test('mobile full releases expose verified android-aarch64 APK entries and OTA-only releases preserve them', async () => {
+  const version = '0.4.7-beta.12';
+  const arm64 = {
+    name: `YuriNative-${version}-android-arm64.apk`,
+    browser_download_url: `https://github.com/yee94/yuri/releases/download/v${version}/YuriNative-${version}-android-arm64.apk`,
+    state: 'uploaded',
+    size: 28_000_000,
+    digest: `sha256:${'b'.repeat(64)}`,
+  };
+  const release = { tag_name: `v${version}`, draft: false, assets: [arm64] };
+  const platforms = mobileAndroidApkPlatforms(version, { release });
+  expect(platforms).toEqual({
+    'android-aarch64': { url: arm64.browser_download_url, sha256: 'b'.repeat(64), size: 28_000_000 },
+  });
+  expect(mobileAndroidApkPlatforms(version, { previous: { version, platforms } })).toEqual(platforms);
+  expect(mobileAndroidApkPlatforms(version, { previous: { version, platforms: { android: { url: 'https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.12' } } } })).toEqual({});
+
+  const legacy = { ...arm64, name: `YuriNative-${version}-android.apk`, browser_download_url: `https://github.com/yee94/yuri/releases/download/v${version}/YuriNative-${version}-android.apk` };
+  expect(mobileAndroidApkPlatforms(version, { release: { ...release, assets: [legacy] } })).toEqual({
+    'android-aarch64': { url: legacy.browser_download_url, sha256: 'b'.repeat(64), size: 28_000_000 },
+  });
+  expect(() => mobileAndroidApkPlatforms(version, { release: { ...release, draft: true } })).toThrow('published');
+  expect(() => mobileAndroidApkPlatforms(version, { release: { ...release, assets: [] } })).toThrow('APK missing');
+
+  const manifest = await readFile(new URL('./android/AndroidManifest.xml', import.meta.url), 'utf8');
+  expect(manifest).toContain('android.permission.REQUEST_INSTALL_PACKAGES');
+  expect(manifest).toContain('android:name="com.longbridge.nsh.UpdateApkProvider"');
+  expect(manifest).toContain('android:authorities="com.yee94.yuri.nsh.nsh-updater"');
+  expect(manifest).toContain('android:exported="false"');
+  expect(manifest).toContain('android:grantUriPermissions="true"');
 });
 import { nshVersion } from './scripts/nsh-toolchain.mjs';
 
