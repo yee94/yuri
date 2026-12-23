@@ -72,6 +72,7 @@ import {
 } from './assistants-send-flight';
 import { AssistantProcessing, AssistantTranscriptRow } from './assistants-workspace';
 import { NativeAttachmentCard } from './attachment-card';
+import { MAX_DRAFT_ATTACHMENTS, remainingAttachmentSlots } from './attachments';
 import {
   nativeAttachmentAudio,
   nativeAttachmentImage,
@@ -228,6 +229,8 @@ import {
   desktopVoiceRecordingPlaceholder,
 } from './desktop-voice';
 import { NativeChatBackgroundWork } from './chat-background-work';
+import { createSessionPermissionAutoAccept } from './permission-auto-accept';
+import { PermissionAutoAcceptToggle } from './permission-auto-accept-toggle';
 import { DesktopWorkStatusPanel } from './desktop-work-status';
 import { DesktopPromptNavigatorRail } from './desktop-prompt-navigator';
 import {
@@ -877,6 +880,15 @@ export function DesktopChat(props: DesktopChatProps) {
     catalogModels: initialCatalogModels,
     modelInfo: initialModelInfo,
     sessionRow: (initialPrefetchedSession ?? {}) as Row,
+  });
+
+  const permissionAutoAccept = createSessionPermissionAutoAccept({
+    sessionID: () => (session ? props.target.id : ''),
+    directory: () => props.target.directory,
+    active: () => session && viewActive() && !readOnlyPrompt(),
+    agentID: () => meta.modelInfo().agentLabel || undefined,
+    sessionRow: () => meta.sessionRow(),
+    remote: props.target.remote,
   });
 
   const toastTimer = createTimeout();
@@ -3683,22 +3695,26 @@ export function DesktopChat(props: DesktopChatProps) {
     payload: unknown,
     selection?: PasteSelectionRange,
     preCaptured?: ReturnType<NonNullable<typeof chat.captureAttachment>>,
-  ): boolean {
+  ): { adopted: boolean; truncated: boolean } {
     if (assistantSurface()) {
       const adoption = preCaptured ?? chat.captureAttachment?.();
-      if (!adoption) return false;
-      if (adoption.adopt(payload)) {
+      if (!adoption) return { adopted: false, truncated: false };
+      const adopted = adoption.adopt(payload);
+      const truncated = adoption.truncated?.() ?? false;
+      if (adopted) {
         focusComposerNow();
-        return true;
+        return { adopted: true, truncated };
       }
       adoption.retire();
-      return false;
+      return { adopted: false, truncated };
     }
     const adoption = preCaptured ?? chat.captureAttachment?.(undefined, selection, { includeIconSlot: false });
-    if (!adoption) return false;
-    if (!adoption.adopt(payload)) {
+    if (!adoption) return { adopted: false, truncated: false };
+    const adopted = adoption.adopt(payload);
+    const truncated = adoption.truncated?.() ?? false;
+    if (!adopted) {
       adoption.retire();
-      return false;
+      return { adopted: false, truncated };
     }
     const caret = adoption.caret();
     if (caret !== undefined) {
@@ -3706,12 +3722,17 @@ export function DesktopChat(props: DesktopChatProps) {
     } else {
       focusComposerNow();
     }
-    return true;
+    return { adopted: true, truncated };
   }
 
   async function handlePickAttachment() {
     const scope = app.runtimeScope();
     if (!scope || readOnlyPrompt()) return;
+    const remaining = remainingAttachmentSlots(untracked(chat.attachments).length);
+    if (remaining <= 0) {
+      showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+      return;
+    }
     const operation = chat.captureOperation();
     const selection = composerSelection;
     const adoption = chat.captureAttachment?.(undefined, selection, { includeIconSlot: false });
@@ -3720,17 +3741,31 @@ export function DesktopChat(props: DesktopChatProps) {
       const picked = await native('runtime.pickAttachment', {
         expectedHost: scope,
         mode: 'file',
+        maxCount: remaining,
       });
       if (!picked) return;
       if (!operation.current()) {
         discardStagedResults(picked, scope);
         return;
       }
-      adopted = adoptAttachmentPayload(picked, selection, adoption);
-      if (!adopted) discardStagedResults(picked, scope);
-    } catch {
+      const outcome = adoptAttachmentPayload(picked, selection, adoption);
+      adopted = outcome.adopted;
+      if (!adopted) {
+        discardStagedResults(picked, scope);
+        if (outcome.truncated) {
+          showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+        }
+      } else if (outcome.truncated) {
+        showActionToast(t('chat.chatInput.toast.attachmentsTruncated', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+      }
+    } catch (failure) {
       if (operation.current()) {
-        showActionToast(t('chat.chatInput.toast.attachFileFailed'), 'error');
+        const msg = failure instanceof Error ? failure.message : String(failure);
+        if (msg.includes('attachment_file_limit') || msg.includes('attachment_photo_limit')) {
+          showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+        } else {
+          showActionToast(t('chat.chatInput.toast.attachFileFailed'), 'error');
+        }
       }
     } finally {
       if (!adopted) adoption?.retire();
@@ -3778,7 +3813,8 @@ export function DesktopChat(props: DesktopChatProps) {
   async function handlePasteAttachment(event: PasteEvent) {
     const scope = app.runtimeScope();
     const remotePaste = isRemoteDesktopPasteTarget(untracked(app.connection), props.target.remote);
-    const plan = planDesktopPaste(event, { remote: remotePaste });
+    const remaining = remainingAttachmentSlots(untracked(chat.attachments).length);
+    const plan = planDesktopPaste(event, { remote: remotePaste, maxAttachments: remaining });
     if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!readOnlyPrompt()) {
         if (plan.textToInsert) {
@@ -3814,7 +3850,9 @@ export function DesktopChat(props: DesktopChatProps) {
             }
           }
         }
-        if (plan.hasTooLarge) {
+        if (plan.truncated) {
+          showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+        } else if (plan.hasTooLarge) {
           showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
         }
       }
@@ -3859,7 +3897,9 @@ export function DesktopChat(props: DesktopChatProps) {
       targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection, remotePaste) ?? targetSelection;
     }
     if (!plan.hasFiles) {
-      if (plan.hasTooLarge) {
+      if (plan.truncated) {
+        showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+      } else if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
       return;
@@ -3867,6 +3907,7 @@ export function DesktopChat(props: DesktopChatProps) {
     if (!scope) return;
     const operation = chat.captureOperation();
     let adopted = false;
+    let adoptedTruncated = false;
     try {
       const result = await stagePastedAttachments(event, scope, undefined, plan);
       if (!operation.current()) {
@@ -3880,12 +3921,19 @@ export function DesktopChat(props: DesktopChatProps) {
         const selection = assistantSurface()
           ? undefined
           : clampPasteSelection(displayedDraft(), targetSelection);
-        adopted = adoptAttachmentPayload(result.staged, selection);
+        const outcome = adoptAttachmentPayload(result.staged, selection);
+        adopted = outcome.adopted;
+        adoptedTruncated = outcome.truncated;
         if (!adopted) {
           discardStagedResults(result.staged, scope);
         }
       }
-      if (plan.hasTooLarge) {
+      if (plan.truncated || result.truncated || adoptedTruncated) {
+        showActionToast(
+          t(adopted ? 'chat.chatInput.toast.attachmentsTruncated' : 'chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }),
+          'info',
+        );
+      } else if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
     } catch (failure) {
@@ -5627,28 +5675,38 @@ export function DesktopChat(props: DesktopChatProps) {
                     <View
                       ref={v => { composerAttachmentStrip = v; }}
                       testID="desktop-composer-attachments"
-                      style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+                      style={{ width: '100%' }}
                     >
-                      <Each
-                        of={displayedAttachments()}
-                        key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+                      <Scroll
+                        horizontal
+                        bounces={false}
+                        scrollbar={false}
+                        scrollsToTop={false}
+                        style={{ width: '100%' }}
                       >
-                        {att => (
-                          <NativeAttachmentCard
-                            file={att()}
-                            target={props.target}
-                            compact
-                            current={statusCurrent}
-                            removeDisabled={chat.sending() || readOnlyPrompt()}
-                            removeTestID={`desktop-remove-attachment-${att().name}`}
-                            onOpen={() => openDesktopAttachment(att())}
-                            onRemove={() => {
-                              chat.removeAttachment(att());
-                              composerInputRef?.focus();
-                            }}
-                          />
-                        )}
-                      </Each>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                          <Each
+                            of={displayedAttachments()}
+                            key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+                          >
+                            {att => (
+                              <NativeAttachmentCard
+                                file={att()}
+                                target={props.target}
+                                compact
+                                current={statusCurrent}
+                                removeDisabled={chat.sending() || readOnlyPrompt()}
+                                removeTestID={`desktop-remove-attachment-${att().name}`}
+                                onOpen={() => openDesktopAttachment(att())}
+                                onRemove={() => {
+                                  chat.removeAttachment(att());
+                                  composerInputRef?.focus();
+                                }}
+                              />
+                            )}
+                          </Each>
+                        </View>
+                      </Scroll>
                     </View>
                   </If>
                   <If when={!desktopUsesInlineChips()}>
@@ -5859,6 +5917,15 @@ export function DesktopChat(props: DesktopChatProps) {
                         controller={composer}
                         dimmed={dictation.active()}
                       />
+                      <If when={session && !readOnlyPrompt()}>
+                        <PermissionAutoAcceptToggle
+                          testID="desktop-composer-permission-auto-accept"
+                          controller={permissionAutoAccept}
+                          disabled={readOnlyPrompt()}
+                          dimmed={dictation.active()}
+                          onToggleError={() => showActionToast(t('chat.chatInput.toast.togglePermissionAutoAcceptFailed'), 'error')}
+                        />
+                      </If>
                       <If when={session && goalEnabled() && (chat.goal.state().armed || !!chat.goal.state().goal)}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, opacity: dictation.active() ? 0.4 : 1 }}>
                           <NativeGoalChip owner={chat.goal} enabled={goalEnabled()} />
@@ -6189,28 +6256,38 @@ export function DesktopChat(props: DesktopChatProps) {
                 <View
                   ref={v => { composerAttachmentStrip = v; }}
                   testID="desktop-composer-attachments"
-                  style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+                  style={{ width: '100%' }}
                 >
-                  <Each
-                    of={displayedAttachments()}
-                    key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+                  <Scroll
+                    horizontal
+                    bounces={false}
+                    scrollbar={false}
+                    scrollsToTop={false}
+                    style={{ width: '100%' }}
                   >
-                    {att => (
-                      <NativeAttachmentCard
-                        file={att()}
-                        target={props.target}
-                        compact
-                        current={statusCurrent}
-                        removeDisabled={chat.sending() || readOnlyPrompt()}
-                        removeTestID={`desktop-remove-attachment-${att().name}`}
-                        onOpen={() => openDesktopAttachment(att())}
-                        onRemove={() => {
-                          chat.removeAttachment(att());
-                          composerInputRef?.focus();
-                        }}
-                      />
-                    )}
-                  </Each>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Each
+                        of={displayedAttachments()}
+                        key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+                      >
+                        {att => (
+                          <NativeAttachmentCard
+                            file={att()}
+                            target={props.target}
+                            compact
+                            current={statusCurrent}
+                            removeDisabled={chat.sending() || readOnlyPrompt()}
+                            removeTestID={`desktop-remove-attachment-${att().name}`}
+                            onOpen={() => openDesktopAttachment(att())}
+                            onRemove={() => {
+                              chat.removeAttachment(att());
+                              composerInputRef?.focus();
+                            }}
+                          />
+                        )}
+                      </Each>
+                    </View>
+                  </Scroll>
                 </View>
               </If>
               <If when={!desktopUsesInlineChips()}>

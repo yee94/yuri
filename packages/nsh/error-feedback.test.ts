@@ -91,6 +91,8 @@ describe('error feedback recovery contract', () => {
 
   it('classifies attachment and remote scope failures with safe allowlisted diagnostic codes only', () => {
     expect(feedbackErrorKey({ message: 'attachment_too_large' })).toBe('chat.chatInput.toast.attachmentsTooLarge');
+    expect(feedbackErrorKey({ message: 'attachment_file_limit' })).toBe('chat.chatInput.toast.attachmentLimitReached');
+    expect(feedbackErrorKey({ message: 'attachment_photo_limit' })).toBe('chat.chatInput.toast.attachmentLimitReached');
     expect(feedbackErrorKey({ message: 'attachment_read_failed' })).toBe('chat.chatInput.toast.attachFileFailed');
     expect(feedbackErrorKey({ message: 'attachment_empty' })).toBe('chat.chatInput.toast.attachFileFailed');
     expect(feedbackErrorKey({ message: 'attachment_upload_failed:HTTP 400' })).toBe('chat.chatInput.toast.attachFileFailed');

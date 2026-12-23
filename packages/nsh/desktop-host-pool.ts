@@ -23,6 +23,7 @@ import {
   type Session,
 } from './model';
 import { createProjectsAttention, createProjectsAttentionSource, isProjectsAttentionEvent, projectsAttention } from './projects-attention';
+import { onPermissionAutoAcceptEvent } from './permission-auto-accept';
 import { onQuestionDelegateEvent } from './question-delegate-store';
 import { bindRemoteRequest, bindRequest, native, type ConnectionSnapshot, type RemoteRuntimeTarget } from './runtime';
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
@@ -1330,6 +1331,7 @@ function createDesktopHostPool() {
 
       if (event.key === 'global') {
         runWithHostRuntime(instance, () => onQuestionDelegateEvent(event));
+        runWithHostRuntime(instance, () => onPermissionAutoAcceptEvent(event));
       }
 
       if (eventSubscribers.size > 0) {

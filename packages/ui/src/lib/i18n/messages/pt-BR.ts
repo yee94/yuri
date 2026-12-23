@@ -2414,6 +2414,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.weighFailed": "Não foi possível comparar as opções",
   "chat.chatInput.toast.exploreFailed": "Não foi possível iniciar o tour",
   "chat.chatInput.toast.attachmentsTooLarge": "Os anexos são grandes demais para enviar. Tente reduzir a quantidade ou o tamanho das imagens.",
+  "chat.chatInput.toast.attachmentLimitReached": "Você pode anexar até {max} arquivos por mensagem.",
+  "chat.chatInput.toast.attachmentsTruncated": "Até {max} arquivos por mensagem. Os arquivos excedentes foram ignorados.",
   "chat.chatInput.toast.sendAttachmentsFailed": "Não foi possível enviar os anexos. Tente com menos arquivos ou imagens menores.",
   "chat.chatInput.toast.messageSendFailed": "A mensagem não pôde ser enviada. Os anexos foram restaurados.",
   "chat.chatInput.toast.resendFailedFirst": "Primeiro reenvie ou edite a mensagem não enviada.",

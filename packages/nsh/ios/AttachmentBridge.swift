@@ -28,6 +28,8 @@ private struct NativeAttachment: Sendable {
     private var invalidated = false
     private var uploadTask: Task<Any, Error>?
     private var allowsMultiple = false
+    private var activeBatchLimit = AttachmentBridge.batchLimit
+    private var truncated = false
     private var photoResults: [PHPickerResult] = []
     private var documentURLs: [URL] = []
     private struct ReceiptOwner {
@@ -192,6 +194,9 @@ private struct NativeAttachment: Sendable {
         dismissalComplete = false
         pickerResult = nil
         allowsMultiple = (kind == "images" || kind == "files") && args["assistantID"] == nil
+        let requestedLimit = (args["maxCount"] as? NSNumber)?.intValue
+        activeBatchLimit = requestedLimit.map { max(1, min(Self.batchLimit, $0)) } ?? Self.batchLimit
+        truncated = false
         defer {
             if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
             backgroundObserver = nil
@@ -201,6 +206,8 @@ private struct NativeAttachment: Sendable {
             expectedHost = nil
             uploadTask = nil
             allowsMultiple = false
+            activeBatchLimit = Self.batchLimit
+            truncated = false
             photoResults = []
             documentURLs = []
         }
@@ -232,14 +239,14 @@ private struct NativeAttachment: Sendable {
                 if kind == "images" {
                     var configuration = PHPickerConfiguration()
                     configuration.filter = .images
-                    configuration.selectionLimit = allowsMultiple ? Self.batchLimit : 1
-                    if #available(iOS 15, *), allowsMultiple { configuration.selection = .ordered }
+                    configuration.selectionLimit = allowsMultiple ? activeBatchLimit : 1
+                    if #available(iOS 15, *), allowsMultiple && activeBatchLimit > 1 { configuration.selection = .ordered }
                     configuration.preferredAssetRepresentationMode = .current
                     let photos = PHPickerViewController(configuration: configuration)
                     photos.delegate = self; picker = photos
                 } else {
                     let documents = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
-                    documents.allowsMultipleSelection = allowsMultiple; documents.delegate = self; picker = documents
+                    documents.allowsMultipleSelection = allowsMultiple && activeBatchLimit > 1; documents.delegate = self; picker = documents
                 }
                 presentedPicker = picker
                 backgroundObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -251,6 +258,7 @@ private struct NativeAttachment: Sendable {
         }, onCancel: { [weak self] in Task { @MainActor in self?.cancel(ticket) } })
         let photos = photoResults
         let documents = documentURLs
+        let wasTruncated = truncated
         guard attachment != nil || !photos.isEmpty || !documents.isEmpty else {
             if let receipt = receipts[requestID] { try await receipt.operation.retire(); receipts.removeValue(forKey: requestID); confirmRetirement(requestID) }
             return nil
@@ -258,7 +266,10 @@ private struct NativeAttachment: Sendable {
         try Task.checkCancellation()
         guard !invalidated else { throw CancellationError() }
         let work = Task<Any, Error> {
-            if let attachment { return try await upload(attachment.data, attachment.name, attachment.mime) }
+            if let attachment {
+                let single = try await upload(attachment.data, attachment.name, attachment.mime)
+                return wasTruncated ? (["attachments": [single], "truncated": true] as [String: Any]) : single
+            }
             var uploaded: [[String: Any]] = []
             var firstFailure: Error?
             if !photos.isEmpty {
@@ -290,7 +301,12 @@ private struct NativeAttachment: Sendable {
             }
             if let firstFailure {
                 guard !uploaded.isEmpty else { throw firstFailure }
-                return ["attachments": uploaded, "incomplete": true] as [String: Any]
+                var result: [String: Any] = ["attachments": uploaded, "incomplete": true]
+                if wasTruncated { result["truncated"] = true }
+                return result
+            }
+            if wasTruncated {
+                return ["attachments": uploaded, "truncated": true] as [String: Any]
             }
             return uploaded
         }
@@ -418,11 +434,12 @@ private struct NativeAttachment: Sendable {
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard controller === presentedPicker, let ticket = operation else { return }
         if allowsMultiple && urls.count > 1 {
-            if urls.count > Self.batchLimit {
-                finish(.failure(NativeFailure.message("attachment_file_limit")), ticket: ticket)
-                return
+            if urls.count > activeBatchLimit {
+                truncated = true
+                documentURLs = Array(urls.prefix(activeBatchLimit))
+            } else {
+                documentURLs = urls
             }
-            documentURLs = urls
             finish(.success(nil), ticket: ticket)
             return
         }
@@ -438,7 +455,12 @@ private struct NativeAttachment: Sendable {
         guard picker === presentedPicker, let ticket = operation else { return }
         dismissPicker(ticket)
         if allowsMultiple && results.count > 1 {
-            photoResults = Array(results.prefix(Self.batchLimit))
+            if results.count > activeBatchLimit {
+                truncated = true
+                photoResults = Array(results.prefix(activeBatchLimit))
+            } else {
+                photoResults = results
+            }
             finish(.success(nil), ticket: ticket)
             return
         }

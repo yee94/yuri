@@ -1,11 +1,11 @@
 import type { PasteEvent } from 'nsh';
-import { filePathFromUri, localAttachmentURI, MAX_INLINE_IMAGE_BYTES } from './attachments';
+import { extractPickedAttachmentBatch, filePathFromUri, localAttachmentURI, MAX_DRAFT_ATTACHMENTS, MAX_INLINE_IMAGE_BYTES } from './attachments';
 import { record, text } from './model';
 import type { RuntimeScope } from './runtime-scope';
 import { native } from './runtime';
 
 /** Matches the host's attachment batch and binary upload limits. */
-const MAX_PASTED_FILES = 10;
+const MAX_PASTED_FILES = MAX_DRAFT_ATTACHMENTS;
 /** Raster images up to 20 MiB auto-attach on paste; larger local files fall back to path references. */
 export const DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES = MAX_INLINE_IMAGE_BYTES;
 export const DESKTOP_PASTE_MAX_BYTES = 25 * 1024 * 1024;
@@ -19,6 +19,7 @@ export type PastedPathEntry = { path: string; isDirectory: boolean };
 export type DesktopPastePlan = {
   hasFiles: boolean;
   hasTooLarge: boolean;
+  truncated: boolean;
   textToInsert: string;
   pathsToInsert: PastedPathEntry[];
   attachFiles: File[];
@@ -29,6 +30,7 @@ export type DesktopPastePlan = {
 export type StagedPasteResult = {
   staged: unknown[];
   fallbackPaths: PastedPathEntry[];
+  truncated?: boolean;
 };
 
 const RASTER_IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?)$/i;
@@ -166,6 +168,8 @@ function appendUniquePathEntry(list: PastedPathEntry[], seen: Set<string>, entry
 export type DesktopPasteOptions = {
   /** When true, pasted local files (bytes or file:// URIs) are staged for upload instead of downgraded to unreachable local paths. */
   remote?: boolean;
+  /** Remaining draft attachment slots (0..MAX_DRAFT_ATTACHMENTS). Defaults to MAX_DRAFT_ATTACHMENTS. */
+  maxAttachments?: number;
 };
 
 function isLoopbackHostUrl(rawUrl?: string): boolean {
@@ -204,6 +208,10 @@ export function isRemoteDesktopPasteTarget(
  */
 export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOptions): DesktopPastePlan {
   const remote = options?.remote === true;
+  const maxAttachments =
+    options?.maxAttachments !== undefined && Number.isFinite(options.maxAttachments)
+      ? Math.max(0, Math.min(MAX_PASTED_FILES, Math.floor(options.maxAttachments)))
+      : MAX_PASTED_FILES;
   const rawText = event.text ?? '';
   const validUris = (event.uris ?? []).filter((uri): uri is string => typeof uri === 'string' && uri.trim().length > 0);
   const rawFiles = event.files ?? [];
@@ -213,6 +221,7 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     return {
       hasFiles: false,
       hasTooLarge: false,
+      truncated: false,
       textToInsert: rawText,
       pathsToInsert: [],
       attachFiles: [],
@@ -273,6 +282,7 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
   const attachFiles: File[] = [];
   const attachedFileNames = new Set<string>();
   let hasAttachedRasterImageBytes = false;
+  let truncated = false;
 
   for (const file of rawFiles) {
     const isRaster = isRasterImageFile(file);
@@ -281,14 +291,15 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
 
     if (isRaster) {
       if (size > 0 && size <= DESKTOP_PASTE_IMAGE_ATTACHMENT_MAX_BYTES) {
-        if (attachFiles.length < MAX_PASTED_FILES) {
+        if (attachFiles.length < maxAttachments) {
           attachFiles.push(file);
           hasAttachedRasterImageBytes = true;
           const base = normalizeNameKey(file.name);
           if (base) attachedFileNames.add(base);
           if (remote && matchedUri) attachedUris.add(matchedUri);
-        } else if (matchedUri && !remote) {
-          forcedPathUris.add(matchedUri);
+        } else {
+          truncated = true;
+          if (matchedUri) attachedUris.add(matchedUri);
         }
       } else if (matchedUri) {
         if (remote) {
@@ -303,11 +314,13 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
         }
       } else if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
         // Pure in-memory image (20-25 MiB) with no local path on disk; state.ts handles >20 MiB on send.
-        if (attachFiles.length < MAX_PASTED_FILES) {
+        if (attachFiles.length < maxAttachments) {
           attachFiles.push(file);
           hasAttachedRasterImageBytes = true;
           const base = normalizeNameKey(file.name);
           if (base) attachedFileNames.add(base);
+        } else {
+          truncated = true;
         }
       } else {
         hasUnmatchedTooLarge = true;
@@ -319,13 +332,16 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     // or stage oversized files that have a local file:// URI from disk up to DESKTOP_REMOTE_FILE_MAX_BYTES.
     if (remote) {
       if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
-        if (attachFiles.length < MAX_PASTED_FILES) {
+        if (attachFiles.length < maxAttachments) {
           attachFiles.push(file);
           const base = normalizeNameKey(file.name);
           if (base) attachedFileNames.add(base);
           if (matchedUri) attachedUris.add(matchedUri);
           continue;
         }
+        truncated = true;
+        if (matchedUri) attachedUris.add(matchedUri);
+        continue;
       } else if (matchedUri && size > 0 && size <= DESKTOP_REMOTE_FILE_MAX_BYTES) {
         // Stream from disk via URI instead of encoding >25 MiB through JS base64.
         continue;
@@ -343,10 +359,12 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
     }
     if (validUris.length === 0) {
       if (size > 0 && size <= DESKTOP_PASTE_MAX_BYTES) {
-        if (attachFiles.length < MAX_PASTED_FILES) {
+        if (attachFiles.length < maxAttachments) {
           attachFiles.push(file);
           const base = normalizeNameKey(file.name);
           if (base) attachedFileNames.add(base);
+        } else {
+          truncated = true;
         }
       } else {
         hasUnmatchedTooLarge = true;
@@ -382,10 +400,18 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
       !entry.isDirectory &&
       (isRasterImageUri(uri) || isTempClipboardBlobUri(uri));
 
-    if (eligibleForImageAttachment && totalStaged < MAX_PASTED_FILES) {
-      candidateImageUris.push(uri);
-    } else if (remote && !entry.isDirectory && !forcedPathUris.has(uri) && totalStaged < MAX_PASTED_FILES) {
-      candidateFileUris.push(uri);
+    if (eligibleForImageAttachment) {
+      if (totalStaged < maxAttachments) {
+        candidateImageUris.push(uri);
+      } else {
+        truncated = true;
+      }
+    } else if (remote && !entry.isDirectory && !forcedPathUris.has(uri)) {
+      if (totalStaged < maxAttachments) {
+        candidateFileUris.push(uri);
+      } else {
+        truncated = true;
+      }
     } else {
       appendUniquePathEntry(pathsToInsert, seenPaths, entry);
     }
@@ -398,6 +424,7 @@ export function planDesktopPaste(event: PasteEvent, options?: DesktopPasteOption
   return {
     hasFiles,
     hasTooLarge: hasUnmatchedTooLarge,
+    truncated,
     textToInsert,
     pathsToInsert,
     attachFiles,
@@ -631,7 +658,7 @@ function parseStageResult(raw: unknown, candidateImageUris: readonly string[], h
           if (p) fallbackPaths.push({ path: p, isDirectory: row.isDirectory === true });
         }
       }
-      return { staged, fallbackPaths };
+      return { staged, fallbackPaths, ...(obj.truncated === true ? { truncated: true } : {}) };
     }
     // Single contact attachment descriptor returned by native.
     return { staged: [raw], fallbackPaths: [] };
@@ -720,7 +747,8 @@ export async function stagePastedAttachments(
 
 /** Releases staged local-attachment handles returned by native when adoption is aborted. */
 export function discardStagedResults(staged: unknown, expectedHost: RuntimeScope) {
-  const items = Array.isArray(staged) ? staged : staged ? [staged] : [];
+  const unpacked = extractPickedAttachmentBatch(staged).items;
+  const items = Array.isArray(unpacked) ? unpacked : unpacked ? [unpacked] : [];
   for (const item of items) {
     const uri = text(record(item).uri);
     if (uri && localAttachmentURI(uri)) {

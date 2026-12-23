@@ -15,7 +15,7 @@ import { assistantPath, bindRemoteRequest, bindRequest, connectionSnapshotFrom, 
 import { runtimeScopeFrom, sameRuntimeScope, type RuntimeScope } from './runtime-scope';
 import { createRemoteChatStream } from './remote-chat-stream';
 import { openDraft, sameAttachment } from './drafts';
-import { appendPromptAttachmentReminders, contactDescriptor, contactSendParts, filePathFromUri, isOversizedHostFileReference, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
+import { appendPromptAttachmentReminders, clampAttachmentsToLimit, contactDescriptor, contactSendParts, discardLocalAttachments, extractPickedAttachmentBatch, filePathFromUri, isOversizedHostFileReference, localAttachmentURI, partitionSessionPromptFiles, pickedAttachmentFrom, pickedAttachmentsFrom, sessionFiles, validateSessionDraftFiles } from './attachments';
 import { inboxDraft, inboxRequeueBody, planInboxReorder } from './inbox';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { openNativeHistoryLane } from './transcript-actions-lane';
@@ -1442,29 +1442,41 @@ export function createChat(target: ChatTarget, dependencies: {
     const lane = operationLane, expectedHost = lane.scope ? Object.freeze({ ...lane.scope }) : null, capturedTarget = Object.freeze({ ...target });
     const revision = durable.revision(), draftRevision = durable.draftRevision(), capturedGeneration = contactGeneration;
     const pageOperation = `attachment_${owner}_${++attachmentOperation}`, authoritative = !isAssistant || messagesResolved() && isNonNegInt(capturedGeneration);
-    let checkpoint: number | undefined, adoptionWrite: Promise<void> | undefined, caret: number | undefined, caretRevision: number | undefined, settled = false;
+    let checkpoint: number | undefined, adoptionWrite: Promise<void> | undefined, caret: number | undefined, caretRevision: number | undefined, settled = false, truncated = false;
     const valid = (stagedLocal = false) => !settled && (stagedLocal || authoritative) && !!expectedHost && expectedHost.hostID === connectionID && laneForeground(lane) && pub.active() && !subagentPromptReadOnly() && durable.status() === 'ready'
       && target.kind === capturedTarget.kind && target.id === capturedTarget.id && target.directory === capturedTarget.directory
       && (!page || page.current() && sameRuntimeScope(page.scope, expectedHost)) && durable.revision() === revision && durable.draftRevision() === draftRevision
       && (stagedLocal || !isAssistant || messagesResolved() && contactGeneration === capturedGeneration);
     function adopt(value: unknown, restoringRevision?: number) {
-      const stagedLocal = isAssistant && value !== null && (
-        Array.isArray(value)
-          ? value.length > 0 && value.every(v => typeof record(v).uri === 'string' && localAttachmentURI(record(v).uri as string))
-          : typeof record(value).uri === 'string' && localAttachmentURI(record(value).uri as string)
+      const unpacked = extractPickedAttachmentBatch(value);
+      const payload = unpacked.items;
+      const stagedLocal = isAssistant && payload !== null && (
+        Array.isArray(payload)
+          ? payload.length > 0 && payload.every(v => typeof record(v).uri === 'string' && localAttachmentURI(record(v).uri as string))
+          : typeof record(payload).uri === 'string' && localAttachmentURI(record(payload).uri as string)
       );
-      if (!valid(stagedLocal) || value === null) return false;
+      if (!valid(stagedLocal) || payload === null) return false;
       let files: Attachment[];
-      try { files = pickedAttachmentsFrom(value, { hostID: durable.scope.host, target: capturedTarget, ...(isAssistant && !stagedLocal ? { contactGeneration: capturedGeneration } : {}) }); } catch { return false; }
+      try { files = pickedAttachmentsFrom(payload, { hostID: durable.scope.host, target: capturedTarget, ...(isAssistant && !stagedLocal ? { contactGeneration: capturedGeneration } : {}) }); } catch { return false; }
       if (restoringRevision !== undefined && restoringRevision !== checkpoint) {
         // An ACK/storage interruption may leave this exact descriptor already
         // persisted. Confirm it without appending a second attachment.
         if (!files.every(f => attachments().some(e => sameAttachment(e, f)))) return false;
-      } else { caret = durable.addPickedAttachments(files, selection, citationOptions); caretRevision = durable.draftRevision(); }
+      } else {
+        const { accepted, dropped, truncated: clamped } = clampAttachmentsToLimit(attachments().length, files);
+        truncated = unpacked.truncated || clamped;
+        if (dropped.length && expectedHost) {
+          discardLocalAttachments(dropped, uri => native('runtime.discardStagedAttachment', { uri, expectedHost }));
+        }
+        if (!accepted.length) return false;
+        caret = durable.addPickedAttachments(accepted, selection, citationOptions);
+        caretRevision = durable.draftRevision();
+      }
       settled = true; adoptionWrite = durable.flush(); void adoptionWrite.catch(() => {}); return true;
     }
     return {
       expectedHost, target: capturedTarget, current: valid, caret: () => caretRevision === durable.draftRevision() ? caret : undefined,
+      truncated: () => truncated,
       retire() { settled = true; }, adopt, recover: (value: unknown, savedRevision: number) => adopt(value, savedRevision),
       async commit() { try { await adoptionWrite; } catch { await durable.retry(); } if (durable.status() !== 'ready') throw new Error('attachment_receipt_storage_failed'); },
       async prepare() {

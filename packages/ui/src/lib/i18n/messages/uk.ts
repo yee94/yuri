@@ -2414,6 +2414,8 @@ export const dict: Record<I18nKey, string> = {
   "chat.chatInput.toast.weighFailed": "Не вдалося зважити варіанти",
   "chat.chatInput.toast.exploreFailed": "Не вдалося розпочати огляд",
   "chat.chatInput.toast.attachmentsTooLarge": "Вкладені файли завеликі для надсилання. Спробуйте зменшити кількість або розмір зображень.",
+  "chat.chatInput.toast.attachmentLimitReached": "До одного повідомлення можна прикріпити щонайбільше {max} файлів.",
+  "chat.chatInput.toast.attachmentsTruncated": "Щонайбільше {max} файлів у повідомленні. Зайві файли пропущено.",
   "chat.chatInput.toast.sendAttachmentsFailed": "Не вдалося надіслати вкладення. Спробуйте зменшити кількість файлів або зображень.",
   "chat.chatInput.toast.messageSendFailed": "Не вдалося надіслати повідомлення. Вкладення відновлено.",
   "chat.chatInput.toast.resendFailedFirst": "Спершу надішліть ще раз або відредагуйте ненадіслане повідомлення.",

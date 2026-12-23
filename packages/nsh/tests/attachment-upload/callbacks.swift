@@ -98,7 +98,27 @@ enum NativeFailure: Error { case message(String) }
         let limitPicker = presenter.presentedViewController as! UIDocumentPickerViewController
         bridge.documentPicker(limitPicker, didPickDocumentsAt: Array(repeating: docA, count: 11))
         await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
-        do { _ = try await tooManyFiles.value; fatalError("file limit must fail") } catch { }
+        let truncatedResult = try await tooManyFiles.value as? [String: Any]
+        let truncatedList = truncatedResult?["attachments"] as? [[String: String]]
+        precondition(truncatedResult?["truncated"] as? Bool == true && truncatedList?.count == 10, "over-limit files must truncate to 10 with truncated flag")
+
+        let cappedPhotos = Task { try await bridge.pick(["kind": "images", "requestId": "photo-capped", "expectedHost": scope.publicValue, "maxCount": 3]) }
+        await until { presenter.presentedViewController != nil }
+        let cappedPhotoPicker = presenter.presentedViewController as! PHPickerViewController
+        precondition(cappedPhotoPicker.configuration.selectionLimit == 3, "photo picker must honor maxCount")
+        bridge.picker(cappedPhotoPicker, didFinishPicking: [])
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        let cappedPhotosResult = try await cappedPhotos.value
+        precondition(cappedPhotosResult == nil)
+
+        let singleSlotFiles = Task { try await bridge.pick(["kind": "files", "requestId": "file-single-slot", "expectedHost": scope.publicValue, "maxCount": 1]) }
+        await until { presenter.presentedViewController != nil }
+        let singleSlotPicker = presenter.presentedViewController as! UIDocumentPickerViewController
+        precondition(!singleSlotPicker.allowsMultipleSelection, "single remaining slot must disable multi-select")
+        bridge.documentPickerWasCancelled(singleSlotPicker)
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        let singleSlotResult = try await singleSlotFiles.value
+        precondition(singleSlotResult == nil)
         var providerSettled = false, uploads = 0
         runtime.upload = { _, _, _ in uploads += 1; return [:] }
         let waiting = Task { defer { providerSettled = true }; return try await bridge.pick(args("provider-wait")) }

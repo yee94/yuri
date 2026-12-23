@@ -103,11 +103,15 @@ export function WelcomeHeroArtwork(props: {
     props.height ?? (platform.desktop ? DEFAULT_DESKTOP_HEIGHT : DEFAULT_MOBILE_HEIGHT);
   const baseOpacity = () => props.opacity ?? DEFAULT_OPACITY;
 
-  const canAnimate = () =>
-    !hasActiveChromeSlot('welcome.hero') &&
-    active() &&
-    lifecycle() === 'active' &&
-    !reduceMotion();
+  const motionEnabled = computed(
+    () => !hasActiveChromeSlot('welcome.hero') && !reduceMotion(),
+  );
+  const canAnimate = computed(
+    () =>
+      motionEnabled() &&
+      active() &&
+      lifecycle() !== 'background',
+  );
 
   const entranceMotion = createMotion(
     untracked(reduceMotion)
@@ -127,12 +131,29 @@ export function WelcomeHeroArtwork(props: {
   const twinkleMotion = createMotion({ initial: { opacity: 0 } });
 
   let previousArtworkId = untracked(artworkId);
+  let runningArtworkId: WelcomeGreetingArtworkId | null = null;
+  let hasStarted = false;
 
   effect(() => {
     const id = artworkId();
+    const enabled = motionEnabled();
+    if (!enabled) {
+      runningArtworkId = null;
+      if (hasStarted) {
+        hasStarted = false;
+        floatMotion.stop();
+        floatMotion.reset?.();
+        twinkleMotion.stop();
+        twinkleMotion.reset?.();
+      }
+      return;
+    }
     if (!canAnimate()) {
-      floatMotion.stop();
-      twinkleMotion.stop();
+      if (runningArtworkId !== null) {
+        runningArtworkId = null;
+        floatMotion.stop();
+        twinkleMotion.stop();
+      }
       return;
     }
 
@@ -149,6 +170,10 @@ export function WelcomeHeroArtwork(props: {
         { duration: 300, easing: 'easeOut' },
       );
     }
+
+    if (runningArtworkId === id) return;
+    runningArtworkId = id;
+    hasStarted = true;
 
     const profile = WELCOME_GREETING_MOTION_PROFILES[id];
 
@@ -169,14 +194,11 @@ export function WelcomeHeroArtwork(props: {
       },
       { duration: 3400, easing: 'easeInOut', iterations: 'infinite', delay: 400 },
     );
-
-    return () => {
-      floatMotion.stop();
-      twinkleMotion.stop();
-    };
   });
 
   cleanup(() => {
+    runningArtworkId = null;
+    hasStarted = false;
     entranceMotion.stop();
     floatMotion.stop();
     twinkleMotion.stop();
@@ -220,7 +242,7 @@ export function WelcomeHeroArtwork(props: {
               height: height(),
               position: 'relative',
               pointerEvents: 'none',
-              ...(canAnimate() ? entranceMotion.style : {}),
+              ...(motionEnabled() ? entranceMotion.style : {}),
             }}
           >
             <View
@@ -230,7 +252,7 @@ export function WelcomeHeroArtwork(props: {
                 height: height(),
                 position: 'relative',
                 pointerEvents: 'none',
-                ...(canAnimate() ? floatMotion.style : {}),
+                ...(motionEnabled() ? floatMotion.style : {}),
               }}
             >
               <Image
@@ -244,7 +266,7 @@ export function WelcomeHeroArtwork(props: {
                   pointerEvents: 'none',
                 }}
               />
-              <If when={canAnimate()}>
+              <If when={motionEnabled()}>
                 <View accessible={false} style={twinkleStyle()}>
                   <Image
                     testID="welcome-hero-default-sparkle"

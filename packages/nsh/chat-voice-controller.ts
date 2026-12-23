@@ -5,6 +5,7 @@ import { isDisplayedRouteOnTop, retainedChatRoute, revealChatRoute, topDisplayed
 import { inSidePane, wideLayout } from './wide-layout';
 import { prewarmDirectAsr } from './asr-direct-runner';
 import { createAttachmentPick } from './attachment-pick';
+import { MAX_DRAFT_ATTACHMENTS, remainingAttachmentSlots } from './attachments';
 import { createChatHoldToTalk } from './chat-hold-to-talk';
 import { createLiveDraftDictation, draftWithTranscript } from './live-draft-dictation';
 import { t } from './i18n';
@@ -37,12 +38,14 @@ export type ChatVoiceDeps = {
   focusEditor: (caret?: number) => void; referenceSelection: () => { start: number; end: number } | undefined;
   composerHeight: Accessor<number>; transcriptRef: Accessor<ListRef | null>; coldOpeningRows: Accessor<readonly NativeBodyRow[]>;
   indexOfRow: (key: string) => number | undefined; setFollowing: (value: boolean) => void; hasSessionResource: () => boolean;
-  showChatError: (key: ChatErrorKey) => void;
+  showChatError: (key: ChatErrorKey, params?: Parameters<typeof t>[1]) => void;
+  showChatInfo?: (key: ChatErrorKey, params?: Parameters<typeof t>[1]) => void;
   /** Called inside the read-only transition effect so Chat can close sibling overlays/chrome. */
   onReadOnlyPrompt?: () => void;
 };
 
 const attachmentErrors: ReadonlyArray<[RegExp, ChatErrorKey]> = [
+  [/attachment_(file|photo)_limit/, 'chat.chatInput.toast.attachmentLimitReached'],
   [/attachment_original_authorization_unavailable/, 'chat.attachments.originalAuthorizationUnavailable'],
   [/attachment_upload_pending_capacity/, 'chat.attachments.pendingCapacity'],
   [/attachment_receipt_storage_failed/, 'chat.attachments.receiptStorageFailed'],
@@ -175,11 +178,22 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
     cleanup(keymap.bind('enter', () => { untracked(() => holdToTalk.finishInline('edit')); }, { when: 'always', overFocused: true }));
   });
 
+  const notifyAttachmentLimit = (key: 'chat.chatInput.toast.attachmentLimitReached' | 'chat.chatInput.toast.attachmentsTruncated') => {
+    (deps.showChatInfo ?? deps.showChatError)(key, { max: MAX_DRAFT_ATTACHMENTS });
+  };
   const attachmentPicker = createAttachmentPick({
     target, current: () => !deps.readOnlyPrompt() && current() && chat.active() && lifecycle() === 'active', call: native,
     // Keep the NSH signal receiver bound via closure; passing attaching.set directly fails in the native engine.
     busy: value => deps.attaching.set(value),
-    failed: (phase, failure, retirement) => { if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); else if (current() && chat.active()) deps.showChatError(attachmentFailureKey(phase, String(failure ?? ''))); },
+    truncated: () => { if (current() && chat.active()) notifyAttachmentLimit('chat.chatInput.toast.attachmentsTruncated'); },
+    failed: (phase, failure, retirement) => {
+      if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending');
+      else if (current() && chat.active()) {
+        const key = attachmentFailureKey(phase, String(failure ?? ''));
+        if (key === 'chat.chatInput.toast.attachmentLimitReached') notifyAttachmentLimit(key);
+        else deps.showChatError(key);
+      }
+    },
   });
   effect(() => { deps.readOnlyPrompt(); chat.active(); lifecycle(); operations.operation(); untracked(attachmentPicker.sync); });
   effect(() => { if (deps.readOnlyPrompt()) untracked(() => { holdToTalk.cancel(); deps.onReadOnlyPrompt?.(); }); });
@@ -188,9 +202,14 @@ export function createChatVoiceController(deps: ChatVoiceDeps) {
 
   async function attach(kind: 'files' | 'images', lane: PageOperation = operations.capture()) {
     if (deps.readOnlyPrompt() || deps.attaching() || deps.inputMode() === 'shell' || !lane.current() || !chat.active()) return;
+    const remaining = remainingAttachmentSlots(untracked(chat.attachments).length);
+    if (remaining <= 0) {
+      notifyAttachmentLimit('chat.chatInput.toast.attachmentLimitReached');
+      return;
+    }
     const selection = chat.captureAttachment(lane, deps.referenceSelection());
     if (!selection.expectedHost || !sameRuntimeScope(selection.expectedHost, lane.scope) || selection.target.kind !== target.kind || selection.target.id !== target.id) { selection.retire(); deps.showChatError('common.unavailable'); return; }
-    const added = await attachmentPicker.pick(lane, kind, selection);
+    const added = await attachmentPicker.pick(lane, kind, selection, { maxCount: remaining });
     if (added && !wideLayout() && lane.current() && deps.canEditDraft() && deps.inputMode() !== 'shell' && !deps.recording()) deps.focusEditor(selection.caret());
   }
 

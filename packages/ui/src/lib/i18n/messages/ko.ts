@@ -2454,6 +2454,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.weighFailed': '옵션을 비교하지 못했습니다',
   'chat.chatInput.toast.exploreFailed': '둘러보기를 시작하지 못했습니다',
   'chat.chatInput.toast.attachmentsTooLarge': '첨부 파일이 너무 커서 보낼 수 없습니다. 이미지 수나 크기를 줄여 보세요.',
+  'chat.chatInput.toast.attachmentLimitReached': '메시지당 최대 {max}개의 파일만 첨부할 수 있습니다.',
+  'chat.chatInput.toast.attachmentsTruncated': '메시지당 최대 {max}개의 파일만 첨부할 수 있습니다. 초과된 파일은 제외되었습니다.',
   'chat.chatInput.toast.sendAttachmentsFailed': '첨부 파일 전송 실패. 파일 수나 이미지 크기를 줄여 보세요.',
   'chat.chatInput.toast.messageSendFailed': '메시지 전송에 실패했습니다. 첨부 파일을 복원했습니다.',
   'chat.chatInput.toast.resendFailedFirst': '보내지 못한 메시지를 먼저 다시 보내거나 편집하세요.',

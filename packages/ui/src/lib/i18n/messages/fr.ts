@@ -2156,6 +2156,8 @@ export const dict = {
   'chat.chatInput.toast.summaryFailed': 'Échec de la génération du résumé',
   'chat.chatInput.toast.reviewFailed': 'Échec de l\'examen des modifications',
   'chat.chatInput.toast.attachmentsTooLarge': 'Les pièces jointes sont trop volumineuses pour être envoyées. Veuillez essayer de réduire le nombre ou la taille des images.',
+  'chat.chatInput.toast.attachmentLimitReached': 'Vous pouvez joindre jusqu\'à {max} fichiers par message.',
+  'chat.chatInput.toast.attachmentsTruncated': 'Jusqu\'à {max} fichiers par message. Les fichiers en trop ont été ignorés.',
   'chat.chatInput.toast.sendAttachmentsFailed': 'Échec de l\'envoi des pièces jointes. Essayez moins de fichiers ou des images plus petites.',
   'chat.chatInput.toast.messageSendFailed': 'Le message n\'a pas pu être envoyé. Pièces jointes restaurées.',
   'chat.chatInput.toast.resendFailedFirst': 'Renvoyez ou modifiez d’abord le message non envoyé.',

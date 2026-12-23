@@ -52,7 +52,7 @@ function loadBackdropComponent(options?: {
   dark?: boolean;
   activeSlots?: readonly string[];
   reduceMotion?: boolean;
-  lifecycleState?: 'active' | 'background';
+  lifecycleState?: 'active' | 'inactive' | 'background';
   viewport?: { width: number; height: number };
   insets?: { top: number; bottom: number; left: number; right: number };
   desktopEnabled?: boolean | null;
@@ -74,6 +74,7 @@ function loadBackdropComponent(options?: {
   const cleanups: Array<() => void> = [];
   const playCalls: Array<{ motionIndex: number; frames: unknown; opts: Record<string, unknown> }> = [];
   const stopCalls: number[] = [];
+  const resetCalls: number[] = [];
   let motionSeq = 0;
 
   const signal = <T,>(initial: T) => {
@@ -102,6 +103,9 @@ function loadBackdropComponent(options?: {
           },
           stop: () => {
             stopCalls.push(index);
+          },
+          reset: () => {
+            resetCalls.push(index);
           },
         };
       },
@@ -195,6 +199,7 @@ function loadBackdropComponent(options?: {
       exportsObj.bindChatAmbientBackdropSession as typeof import('./chat-ambient-backdrop').bindChatAmbientBackdropSession,
     playCalls,
     stopCalls,
+    resetCalls,
     runEffects: () => {
       for (const fn of effects) fn();
     },
@@ -204,7 +209,7 @@ function loadBackdropComponent(options?: {
     setReduced: (next: boolean) => {
       reduced = next;
     },
-    setLifecycle: (next: 'active' | 'background') => {
+    setLifecycle: (next: 'active' | 'inactive' | 'background') => {
       appLifecycle = next;
     },
     setDesktopEnabled: (next: boolean | null) => {
@@ -384,6 +389,70 @@ describe('ChatAmbientBackdrop', () => {
     const reducedRt = loadBackdropComponent({ desktop: true, reduceMotion: true });
     collectNodes(reducedRt.ChatAmbientBackdrop({ sessionKey: () => 'ses_reduced_test' }));
     expect(reducedRt.playCalls).toHaveLength(0);
+  });
+
+  it('keeps ambient motion continuous across window blur/focus (active <-> inactive) and preserves motion.style while paused', () => {
+    let whaleSessionKey = 'ses_focus_blur_0';
+    for (let i = 0; i < 60; i += 1) {
+      const candidate = `ses_focus_blur_${i}`;
+      if (
+        backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(candidate)) ===
+        'whale-deep'
+      ) {
+        whaleSessionKey = candidate;
+        break;
+      }
+    }
+
+    const rt = loadBackdropComponent({ desktop: true, dark: true, lifecycleState: 'active' });
+    const renderView = () =>
+      collectNodes(
+        rt.ChatAmbientBackdrop({
+          sessionKey: () => whaleSessionKey,
+          active: () => true,
+        }),
+      );
+    const activeNodes = renderView();
+    const initialPlays = rt.playCalls.length;
+    const initialStops = rt.stopCalls.length;
+    expect(initialPlays).toBeGreaterThanOrEqual(4);
+
+    // Desktop window blur (`active` -> `inactive`) and refocus (`inactive` -> `active`)
+    // must keep the visible backdrop animating without stopping, resetting, or restarting from frame 0.
+    rt.setLifecycle('inactive');
+    rt.runEffects();
+    expect(rt.playCalls).toHaveLength(initialPlays);
+    expect(rt.stopCalls).toHaveLength(initialStops);
+    expect(rt.resetCalls).toHaveLength(0);
+
+    rt.setLifecycle('active');
+    rt.runEffects();
+    expect(rt.playCalls).toHaveLength(initialPlays);
+    expect(rt.stopCalls).toHaveLength(initialStops);
+
+    // True backgrounding pauses playback in place while keeping motion.style attached so views never snap back to origin.
+    rt.setLifecycle('background');
+    rt.runEffects();
+    expect(rt.stopCalls.length).toBeGreaterThan(initialStops);
+    expect(rt.resetCalls).toHaveLength(0);
+
+    const rigNode = activeNodes.find(n => n.props.testID === 'chat-ambient-rig-whale-hero');
+    expect((rigNode?.props.style as Record<string, unknown>)?.__motionIndex).toBeTypeOf('number');
+    const partNode = activeNodes.find(n => n.props.testID === 'chat-ambient-part-whale-hero-tail');
+    expect((partNode?.props.style as Record<string, unknown>)?.__motionIndex).toBeTypeOf('number');
+
+    // Enabling reduceMotion stops and resets motions cleanly back to rest.
+    rt.setLifecycle('active');
+    rt.runEffects();
+    const playsAfterResume = rt.playCalls.length;
+    expect(playsAfterResume).toBeGreaterThan(initialPlays);
+
+    rt.setReduced(true);
+    rt.runEffects();
+    expect(rt.resetCalls.length).toBeGreaterThan(0);
+    const reducedNodes = renderView();
+    const reducedRig = reducedNodes.find(n => n.props.testID === 'chat-ambient-rig-whale-hero');
+    expect((reducedRig?.props.style as Record<string, unknown>)?.__motionIndex).toBeUndefined();
   });
 
   it('wires ChatAmbientBackdrop across desktop & mobile chat, new-session, and General settings toggle', () => {

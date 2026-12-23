@@ -470,4 +470,31 @@ describe('native durable draft storage boundary', () => {
     clearComposerClipboardForTest();
     clearComposerHistoryForTest();
   });
+
+  it('caps cumulative addPickedAttachments at 10 files across repeated batches', async () => {
+    const { openDraft } = await import('./drafts');
+    const store = openDraft('host', { ...target, id: 'session-attachment-cap' });
+    stores.push(store);
+    await store.ready;
+
+    const batch = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        uri: `local-attachment:${String(start + i).padStart(8, '0')}-1111-4111-8111-111111111111`,
+        name: `file-${start + i}.txt`,
+        mime: 'text/plain',
+      }));
+
+    store.addPickedAttachments(batch(1, 7), { start: 0, end: 0 }, { includeIconSlot: false });
+    expect(store.attachments()).toHaveLength(7);
+
+    store.addPickedAttachments(batch(8, 6), undefined, { includeIconSlot: false });
+    expect(store.attachments()).toHaveLength(10);
+    expect(store.attachments().map(f => f.name)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `file-${i + 1}.txt`),
+    );
+
+    const caret = store.addPickedAttachments(batch(20, 3), undefined, { includeIconSlot: false });
+    expect(caret).toBeUndefined();
+    expect(store.attachments()).toHaveLength(10);
+  });
 });

@@ -2,6 +2,7 @@ import { desktopWindowAcceptsKeys } from './desktop-window-keyboard';
 import { shake } from 'radashi';
 import { batch, cleanup, computed, createMotion, effect, keymap, reduceMotion, Scroll, signal, Text, untracked, View, windowSize, type InputRef, type PasteEvent, type ViewRef } from 'nsh';
 import { hasMacGlass } from './glass-surface';
+import { type RuntimeScope } from './runtime-scope';
 import {
   clampPasteSelection,
   DESKTOP_PASTE_MAX_BYTES,
@@ -30,7 +31,7 @@ import { sanitizeBranchNameInput, slugifyWorktreeName } from '../ui/src/lib/work
 import { NativeAttachmentCard } from './attachment-card';
 import { nativeAppearance } from './appearance';
 import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText } from './assistants-send-flight';
-import { localAttachmentURI } from './attachments';
+import { clampAttachmentsToLimit, extractPickedAttachmentBatch, localAttachmentURI, MAX_DRAFT_ATTACHMENTS, remainingAttachmentSlots } from './attachments';
 import { deliverAttachmentCitations } from './composer-attachments';
 import { applyComposerPaste, stashComposerCopy } from './composer-clipboard';
 import { openDraft } from './drafts';
@@ -2000,21 +2001,38 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   async function handlePickAttachment() {
     const currentLane = untracked(lane.lane);
     if (!currentLane?.scope || draft.submitting()) return;
+    const remaining = remainingAttachmentSlots(untracked(newSessionDraft.attachments).length);
+    if (remaining <= 0) {
+      showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+      return;
+    }
     const selection = draftSelection;
     try {
       const picked = await native('runtime.pickAttachment', {
         expectedHost: currentLane.scope,
         mode: 'file',
+        maxCount: remaining,
       });
       if (!picked) return;
       if (!alive() || !currentLane.current()) {
         discardStagedResults(picked, currentLane.scope);
         return;
       }
-      addDraftAttachments(picked, selection);
-    } catch {
+      const outcome = addDraftAttachments(picked, selection, currentLane.scope);
+      if (outcome.truncated) {
+        showActionToast(
+          t(outcome.added > 0 ? 'chat.chatInput.toast.attachmentsTruncated' : 'chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }),
+          'info',
+        );
+      }
+    } catch (failure) {
       if (alive() && currentLane.current()) {
-        showActionToast(t('chat.chatInput.toast.attachFileFailed'), 'error');
+        const msg = failure instanceof Error ? failure.message : String(failure);
+        if (msg.includes('attachment_file_limit') || msg.includes('attachment_photo_limit')) {
+          showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+        } else {
+          showActionToast(t('chat.chatInput.toast.attachFileFailed'), 'error');
+        }
       }
     }
   }
@@ -2050,7 +2068,8 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
   async function handlePasteAttachment(event: PasteEvent) {
     const currentLane = untracked(lane.lane);
     const remotePaste = isRemoteDesktopPasteTarget(untracked(app.connection), untracked(remoteDraft));
-    const plan = planDesktopPaste(event, { remote: remotePaste });
+    const remaining = remainingAttachmentSlots(untracked(newSessionDraft.attachments).length);
+    const plan = planDesktopPaste(event, { remote: remotePaste, maxAttachments: remaining });
     if (!plan.hasFiles && plan.pathsToInsert.length === 0) {
       if (!draft.submitting()) {
         if (plan.textToInsert) {
@@ -2083,7 +2102,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
             newSessionDraft.setText(spliced.text);
           }
         }
-        if (plan.hasTooLarge) {
+        if (plan.truncated) {
+          showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+        } else if (plan.hasTooLarge) {
           showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'error');
         }
       }
@@ -2125,7 +2146,9 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       targetSelection = applyPastedPaths(plan.pathsToInsert, targetSelection, remotePaste) ?? targetSelection;
     }
     if (!plan.hasFiles) {
-      if (plan.hasTooLarge) {
+      if (plan.truncated) {
+        showActionToast(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }), 'info');
+      } else if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
       return;
@@ -2140,11 +2163,20 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
       if (result.fallbackPaths.length > 0) {
         targetSelection = applyPastedPaths(result.fallbackPaths, targetSelection, remotePaste) ?? targetSelection;
       }
+      let addedCount = 0;
+      let adoptedTruncated = false;
       if (result.staged.length > 0) {
         const selection = clampPasteSelection(untracked(newSessionDraft.text), targetSelection);
-        addDraftAttachments(result.staged, selection);
+        const outcome = addDraftAttachments(result.staged, selection, currentLane.scope);
+        addedCount = outcome.added;
+        adoptedTruncated = outcome.truncated;
       }
-      if (plan.hasTooLarge) {
+      if (plan.truncated || result.truncated || adoptedTruncated) {
+        showActionToast(
+          t(addedCount > 0 ? 'chat.chatInput.toast.attachmentsTruncated' : 'chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }),
+          'info',
+        );
+      } else if (plan.hasTooLarge) {
         showActionToast(t('chat.chatInput.toast.attachmentsTooLarge'), 'info');
       }
     } catch (failure) {
@@ -2162,20 +2194,32 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
     }
   }
 
-  function addDraftAttachments(picked: unknown, selection?: PasteSelectionRange) {
-    const items = Array.isArray(picked) ? picked : [picked];
+  function addDraftAttachments(
+    picked: unknown,
+    selection?: PasteSelectionRange,
+    expectedHost?: RuntimeScope,
+  ): { added: number; truncated: boolean } {
+    const unpacked = extractPickedAttachmentBatch(picked);
+    const items = Array.isArray(unpacked.items) ? unpacked.items : [unpacked.items];
+    const existing = untracked(newSessionDraft.attachments);
+    const existingUris = new Set(existing.map(a => (a.kind === 'contact' ? a.attachmentID : a.uri)));
     const next: Attachment[] = [];
     for (const raw of items) {
       const row = record(raw);
       const uri = text(row.uri);
       const name = text(row.name);
       const mime = text(row.mime) || 'application/octet-stream';
-      if (uri && name) {
+      if (uri && name && !existingUris.has(uri)) {
+        existingUris.add(uri);
         next.push({ kind: 'session', uri, name, mime });
       }
     }
-    if (next.length > 0) {
-      const caret = newSessionDraft.addPickedAttachments(next, selection);
+    const { accepted, dropped, truncated } = clampAttachmentsToLimit(existing.length, next);
+    if (dropped.length > 0 && expectedHost) {
+      discardStagedResults(dropped, expectedHost);
+    }
+    if (accepted.length > 0) {
+      const caret = newSessionDraft.addPickedAttachments(accepted, selection);
       if (caret !== undefined) {
         draftSelection = { start: caret, end: caret };
         draftSelectedRange.set({ start: caret });
@@ -2185,6 +2229,7 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
         draftInputRef?.focus();
       }
     }
+    return { added: accepted.length, truncated: unpacked.truncated || truncated };
   }
 
   function removeAttachment(target: Attachment) {
@@ -4502,24 +4547,34 @@ function DesktopNewSessionWelcomeBody(props?: DesktopNewSessionWelcomeProps) {
                 draftAttachmentsRef = r;
               }}
               testID="desktop-new-session-attachments"
-              style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}
+              style={{ width: '100%' }}
             >
-              <Each
-                of={displayedDraftAttachments()}
-                key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+              <Scroll
+                horizontal
+                bounces={false}
+                scrollbar={false}
+                scrollsToTop={false}
+                style={{ width: '100%' }}
               >
-                {att => (
-                  <NativeAttachmentCard
-                    file={att()}
-                    target={draftAttachmentTarget()}
-                    compact
-                    current={alive}
-                    removeDisabled={draft.submitting()}
-                    removeTestID={`new-session-remove-attachment-${att().name}`}
-                    onRemove={() => removeAttachment(att())}
-                  />
-                )}
-              </Each>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <Each
+                    of={displayedDraftAttachments()}
+                    key={att => (att.kind === 'contact' ? att.attachmentID : att.uri || att.name)}
+                  >
+                    {att => (
+                      <NativeAttachmentCard
+                        file={att()}
+                        target={draftAttachmentTarget()}
+                        compact
+                        current={alive}
+                        removeDisabled={draft.submitting()}
+                        removeTestID={`new-session-remove-attachment-${att().name}`}
+                        onRemove={() => removeAttachment(att())}
+                      />
+                    )}
+                  </Each>
+                </View>
+              </Scroll>
             </View>
           </If>
           <If when={!composer.isShellMode()}>

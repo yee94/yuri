@@ -174,8 +174,21 @@ test('production Android attachment picker reopens after runtime invalidation an
             android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData(eleven);
             bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
           };
-          String limitError = reject(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")));
-          if (!"attachment_file_limit".equals(limitError)) throw new AssertionError("expected attachment_file_limit, got " + limitError);
+          Object truncatedObj = call(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")));
+          if (!(truncatedObj instanceof Map<?,?> truncated) || !Boolean.TRUE.equals(truncated.get("truncated")) || !(truncated.get("attachments") instanceof List<?> truncatedFiles) || truncatedFiles.size() != 10) throw new AssertionError("over-limit files must truncate to 10 with truncated flag: " + truncatedObj);
+          activity.onPick = () -> {
+            android.net.Uri[] five = new android.net.Uri[5];
+            Arrays.fill(five, new android.net.Uri());
+            android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData(five);
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          Object cappedObj = call(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease"),"maxCount",2));
+          if (!(cappedObj instanceof Map<?,?> capped) || !Boolean.TRUE.equals(capped.get("truncated")) || !(capped.get("attachments") instanceof List<?> cappedFiles) || cappedFiles.size() != 2) throw new AssertionError("custom maxCount must truncate to 2: " + cappedObj);
+          activity.onPick = () -> {
+            if (activity.lastIntent.allowMultiple) throw new AssertionError("maxCount=1 must disable multi-select");
+            bridge.onActivityResult(0x5101,0,null);
+          };
+          if (call(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease"),"maxCount",1)) != null) throw new AssertionError("cancelled single-slot pick must resolve null");
           activity.onPick = () -> {
             if (activity.lastIntent.allowMultiple) throw new AssertionError("assistant file picker must stay single-select");
             bridge.onActivityResult(0x5101,0,null);

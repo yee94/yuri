@@ -1,7 +1,7 @@
 import { batch, effect, signal, untracked, type Signal } from 'nsh';
 import { draftStorage } from './draft-storage';
 import { record, type Attachment, type ChatTarget, type CompiledSubmission, type QueueEdit, type Submission } from './model';
-import { attachmentFrom, discardLocalAttachments, localAttachmentURI, sameAttachmentValue, type AttachmentOwner } from './attachments';
+import { attachmentFrom, clampAttachmentsToLimit, discardLocalAttachments, localAttachmentURI, sameAttachmentValue, type AttachmentOwner } from './attachments';
 import { insertAttachmentCitations, reconcileAttachmentCitations, removeAttachmentCitation } from './composer-attachments';
 import { forgetAttachmentUriFromComposerClipboard, isAttachmentUriInComposerClipboard, rememberComposerSnapshot } from './composer-clipboard';
 import { isAttachmentUriInComposerHistory } from './composer-history';
@@ -196,8 +196,11 @@ export function openDraft(hostID: string, target: ChatTarget, options: { persist
   const pendingSend = pendingField.value, queueEdit = editField.value;
 
   const addPickedAttachments = (files: Attachment[], selection?: { start: number; end: number }, citationOptions?: { includeIconSlot?: boolean }) => {
-    if (target.kind !== 'session') { attachments.set([...untracked(attachments), ...files]); return; }
-    const inserted = insertAttachmentCitations(untracked(document), untracked(attachments), files, selection, citationOptions);
+    const existing = untracked(attachments);
+    const { accepted } = clampAttachmentsToLimit(existing.length, files);
+    if (!accepted.length) return undefined;
+    if (target.kind !== 'session') { attachments.set([...existing, ...accepted]); return; }
+    const inserted = insertAttachmentCitations(untracked(document), existing, accepted, selection, citationOptions);
     batch(() => { writeDocument({ ...inserted.document, scope }); filesField.value.set(inserted.files); });
     syncClipboardSnapshot();
     return inserted.caret;

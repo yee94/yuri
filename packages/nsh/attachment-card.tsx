@@ -144,7 +144,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
       : Math.max(1, paneSize().width - 32);
     return Math.max(1, Math.floor(bound));
   };
-  return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'}>
+  return <View testID="native-attachment" focusable={platform.desktop && props.onRemove ? false : undefined} class={cropped() ? 'max-w-full' : 'w-full min-w-0'} style={props.compact ? { flexShrink: 0 } : undefined}>
     <If when={image() && !(props.target.remote && source().kind === 'unavailable')} else={
       <Button testID="attachment-file-open" disabled={!canOpen()} onPress={() => { if (canOpen()) props.onOpen?.(); }} class={props.messageThumbnail ? 'min-h-0 flex-row items-center gap-1.5 px-2.5 py-1 rounded-lg border' : `flex-row items-center gap-2.5 px-3 py-2 rounded-xl${platform.desktop && props.onRemove ? ' pr-8' : ''}`} style={{
         ...(props.messageThumbnail ? { borderColor: `color-mix(in srgb, ${token('border')} 30%, transparent)`, backgroundColor: `color-mix(in srgb, ${token('muted')} 30%, transparent)` } : { backgroundColor: token('secondary') }),
@@ -155,7 +155,7 @@ function AttachmentCardOwner(props: AttachmentCardProps) {
             <Icon name={audio() ? 'file-music' : 'play'} size={props.messageThumbnail ? 11 : 13} />
           </View>
         </If>
-        <Text class="text-sm" style={{ color: token('foreground'), ...(props.messageThumbnail ? { maxWidth: 140 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
+        <Text class="text-sm" style={{ color: token('foreground'), ...(props.messageThumbnail ? { maxWidth: 140 } : props.compact ? { maxWidth: 200 } : {}), flexShrink: 1, numberOfLines: 1, textOverflow: 'ellipsis-middle' }}>{name()}</Text>
       </Button>}>
       <View style={{ maxWidth: '100%', alignSelf: 'flex-start' }}>
         <NativeContentImage testID="attachment-image" src={src()} label={name()} active={active()} current={active} compact={cropped()} messageGallery={props.messageGallery} galleryKey={props.galleryKey} galleryOrder={props.galleryOrder} galleryEligible={active() && source().kind !== 'unavailable' && source().kind !== 'local'} hidePendingIcon={!props.compact} radius={props.messageThumbnail ? 10 : contact() ? 18 : undefined} thumbnailPosition={cropped() || state.content()?.kind === 'svg' ? 'center' : 'left'} frameClass={props.messageThumbnail ? 'border' : undefined} frameStyle={props.messageThumbnail ? messageThumbnailStyle() : undefined} width={state.content()?.width ?? (typeof props.file.width === 'number' ? props.file.width : undefined)} height={state.content()?.height ?? (typeof props.file.height === 'number' ? props.file.height : undefined)} frameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : defaultFrameWidth()} maxFrameWidth={props.messageThumbnail ? 96 : props.compact ? 64 : maxFrameWidth()} frameHeight={props.messageThumbnail ? 96 : props.compact ? 64 : 160} showLoadingPlaceholder={!props.compact && !state.error() && (source().kind === 'direct' || (!props.target.remote && ['file', 'contact', 'local'].includes(source().kind)))} renderImageInThumbnail={!platform.desktop && state.content()?.kind === 'svg'} renderImage={renderImage()} save={imageSaver()} saveKey={`${scope?.hostID ?? ''}\n${sourceKey() ?? name()}`} />

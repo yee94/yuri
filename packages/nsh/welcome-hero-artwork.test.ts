@@ -31,7 +31,7 @@ function loadWelcomeHero(options?: {
   dark?: boolean;
   hasThemeHeroSlot?: boolean;
   reduceMotion?: boolean;
-  lifecycleState?: 'active' | 'background';
+  lifecycleState?: 'active' | 'inactive' | 'background';
 }) {
   const desktop = options?.desktop ?? false;
   const dark = options?.dark ?? true;
@@ -147,7 +147,7 @@ function loadWelcomeHero(options?: {
     setReduced: (next: boolean) => {
       reduced = next;
     },
-    setLifecycle: (next: 'active' | 'background') => {
+    setLifecycle: (next: 'active' | 'inactive' | 'background') => {
       appLifecycle = next;
     },
     runEffects: () => effects.forEach(fn => fn()),
@@ -242,6 +242,28 @@ describe('WelcomeHeroArtwork', () => {
       n => n.props.testID === 'welcome-hero-default-artwork',
     );
     expect(first?.props.src).toBe(second?.props.src);
+  });
+
+  it('keeps welcome hero motion and sparkle continuous across window blur/focus (active <-> inactive) and pauses only in background', () => {
+    const ctx = loadWelcomeHero({ desktop: true, dark: true, lifecycleState: 'active' });
+    const nodes = collectNodes(ctx.WelcomeHeroArtwork({ active: () => true }));
+    expect(nodes.some(n => n.props.testID === 'welcome-hero-default-sparkle')).toBe(true);
+    const initialPlays = ctx.playCalls.length;
+    const initialStops = ctx.getStopCount();
+
+    ctx.setLifecycle('inactive');
+    ctx.runEffects();
+    expect(ctx.playCalls).toHaveLength(initialPlays);
+    expect(ctx.getStopCount()).toBe(initialStops);
+
+    ctx.setLifecycle('active');
+    ctx.runEffects();
+    expect(ctx.playCalls).toHaveLength(initialPlays);
+    expect(ctx.getStopCount()).toBe(initialStops);
+
+    ctx.setLifecycle('background');
+    ctx.runEffects();
+    expect(ctx.getStopCount()).toBeGreaterThan(initialStops);
   });
 
   it('wires WelcomeHeroArtwork into mobile new-session, mobile empty chat, and desktop new-session pages', () => {

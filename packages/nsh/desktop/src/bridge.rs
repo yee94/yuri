@@ -1008,6 +1008,14 @@ where
 
 const MAX_ATTACHMENT_BATCH: usize = 10;
 
+fn parse_attachment_max_count(args: &Value) -> usize {
+    args.get("maxCount")
+        .and_then(Value::as_u64)
+        .filter(|&v| v > 0)
+        .map(|v| (v as usize).min(MAX_ATTACHMENT_BATCH))
+        .unwrap_or(MAX_ATTACHMENT_BATCH)
+}
+
 fn is_valid_mime(raw: &str) -> bool {
     let trimmed = raw.trim();
     let Some((top, sub)) = trimmed.split_once('/') else {
@@ -1208,6 +1216,7 @@ struct FallbackPastedPath {
 struct CollectedPastedAttachments {
     staged: Vec<StagedAttachment>,
     fallback_paths: Vec<FallbackPastedPath>,
+    truncated: bool,
 }
 
 fn is_raster_image_mime(mime: &str) -> bool {
@@ -1242,8 +1251,10 @@ fn collect_pasted_attachments_classified(
         .map(|v| v.min(PROMPT_ATTACHMENT_UPLOAD_LIMIT))
         .unwrap_or(RESOURCE_BINARY_LIMIT as u64);
 
+    let max_count = parse_attachment_max_count(args);
     let mut staged = Vec::new();
     let mut fallback_paths = Vec::new();
+    let mut truncated = false;
     let cleanup_all = |items: &[StagedAttachment]| {
         for item in items {
             cleanup_staged_temp(item);
@@ -1255,7 +1266,8 @@ fn collect_pasted_attachments_classified(
         .into_iter()
         .flatten()
     {
-        if staged.len() >= MAX_ATTACHMENT_BATCH {
+        if staged.len() >= max_count {
+            truncated = true;
             break;
         }
         let encoded = file.get("base64").and_then(Value::as_str).unwrap_or("");
@@ -1341,12 +1353,15 @@ fn collect_pasted_attachments_classified(
             if !is_raster_image_mime(&mime)
                 || meta.len() == 0
                 || meta.len() > uri_max_bytes
-                || staged.len() >= MAX_ATTACHMENT_BATCH
             {
                 fallback_paths.push(FallbackPastedPath {
                     path: path.to_string_lossy().into_owned(),
                     is_directory: false,
                 });
+                continue;
+            }
+            if staged.len() >= max_count {
+                truncated = true;
                 continue;
             }
             staged.push(StagedAttachment {
@@ -1365,7 +1380,8 @@ fn collect_pasted_attachments_classified(
             }
             continue;
         }
-        if staged.len() >= MAX_ATTACHMENT_BATCH {
+        if staged.len() >= max_count {
+            truncated = true;
             break;
         }
         if path.is_file() {
@@ -1392,6 +1408,7 @@ fn collect_pasted_attachments_classified(
     Ok(CollectedPastedAttachments {
         staged,
         fallback_paths,
+        truncated,
     })
 }
 
@@ -2698,15 +2715,17 @@ pub fn register(
                     .and_then(Value::as_str)
                     .unwrap_or("files");
                 let images_only = kind == "images" || kind == "photo";
+                let max_count = parse_attachment_max_count(&args);
                 let paths = tokio::task::spawn_blocking(move || pick_local_files(images_only))
                     .await
                     .ok()
                     .and_then(Result::ok)
                     .unwrap_or_default();
 
+                let truncated = paths.len() > max_count;
                 let entries: Vec<StagedAttachment> = paths
                     .into_iter()
-                    .take(MAX_ATTACHMENT_BATCH)
+                    .take(max_count)
                     .map(|path| {
                         let mime = guess_mime(&path).to_owned();
                         StagedAttachment {
@@ -2737,7 +2756,12 @@ pub fn register(
                             }
                         }
                     }
-                    if uploaded.len() == 1 {
+                    if truncated {
+                        call.resolve(json!({
+                            "attachments": uploaded,
+                            "truncated": true,
+                        }));
+                    } else if uploaded.len() == 1 {
                         call.resolve(uploaded.into_iter().next().unwrap_or(Value::Null));
                     } else {
                         call.resolve(Value::Array(uploaded));
@@ -2750,7 +2774,14 @@ pub fn register(
                     .into_iter()
                     .map(|entry| stage_local_file(&mut guard, entry))
                     .collect();
-                call.resolve(Value::Array(picked));
+                if truncated {
+                    call.resolve(json!({
+                        "attachments": picked,
+                        "truncated": true,
+                    }));
+                } else {
+                    call.resolve(Value::Array(picked));
+                }
             }
         });
     }
@@ -2806,6 +2837,7 @@ pub fn register(
                     };
                     let entries = collected.staged;
                     let fallback_paths = collected.fallback_paths;
+                    let truncated = collected.truncated;
                     if entries.is_empty() && !(classify_uris && assistant_id.is_none()) {
                         call.resolve(Value::Null);
                         return;
@@ -2839,7 +2871,12 @@ pub fn register(
                             call.reject(err);
                             return;
                         }
-                        if uploaded.len() == 1 {
+                        if truncated {
+                            call.resolve(json!({
+                                "attachments": uploaded,
+                                "truncated": true,
+                            }));
+                        } else if uploaded.len() == 1 {
                             call.resolve(uploaded.into_iter().next().unwrap_or(Value::Null));
                         } else {
                             call.resolve(Value::Array(uploaded));
@@ -2865,6 +2902,12 @@ pub fn register(
                         call.resolve(json!({
                             "staged": staged,
                             "fallbackPaths": fallbacks,
+                            "truncated": truncated,
+                        }));
+                    } else if truncated {
+                        call.resolve(json!({
+                            "attachments": staged,
+                            "truncated": true,
                         }));
                     } else {
                         call.resolve(Value::Array(staged));
@@ -6009,6 +6052,19 @@ mod tests {
         assert_eq!(collected.staged[0].path, zip_path);
         assert_eq!(collected.fallback_paths.len(), 1);
         assert!(collected.fallback_paths[0].is_directory);
+        assert!(!collected.truncated);
+
+        let capped = collect_pasted_attachments_classified(&json!({
+            "files": [],
+            "uris": [to_url(&zip_path), to_url(&zip_path), to_url(&zip_path)],
+            "imageOnlyUris": false,
+            "classifyUris": true,
+            "fileMaxBytes": super::PROMPT_ATTACHMENT_UPLOAD_LIMIT,
+            "maxCount": 2,
+        }))
+        .expect("stage capped remote zips");
+        assert_eq!(capped.staged.len(), 2);
+        assert!(capped.truncated);
 
         let too_large = collect_pasted_attachments_classified(&json!({
             "files": [],

@@ -1,10 +1,13 @@
 import { expect, it } from 'vitest';
 import {
+  MAX_DRAFT_ATTACHMENTS,
   MAX_INLINE_HOST_FILE_BYTES,
   MAX_INLINE_IMAGE_BYTES,
   appendPromptAttachmentReminders,
   attachmentFrom,
+  clampAttachmentsToLimit,
   contactSendParts,
+  extractPickedAttachmentBatch,
   filePathFromUri,
   isImagePromptAttachment,
   isOversizedHostFileReference,
@@ -12,6 +15,7 @@ import {
   partitionSessionPromptFiles,
   pickedAttachmentFrom,
   promptAttachmentReferenceReminder,
+  remainingAttachmentSlots,
   sameAttachmentValue,
   sessionFiles,
 } from './attachments';
@@ -84,4 +88,44 @@ it('allows staged local-attachment drafts for assistants while keeping arbitrary
   expect(() => attachmentFrom({ ...staged, uri: 'file:///tmp/shot.png' }, owner)).toThrow('invalid_session_attachment');
   expect(() => attachmentFrom({ ...staged, attachmentID: 'att_hybrid' }, owner)).toThrow('invalid_session_attachment');
   expect(() => contactSendParts([staged], owner)).toThrow();
+});
+
+it('enforces the 10-attachment draft limit and unpacks truncated/incomplete pick envelopes', () => {
+  expect(MAX_DRAFT_ATTACHMENTS).toBe(10);
+  expect(remainingAttachmentSlots(0)).toBe(10);
+  expect(remainingAttachmentSlots(7)).toBe(3);
+  expect(remainingAttachmentSlots(10)).toBe(0);
+  expect(remainingAttachmentSlots(33)).toBe(0);
+
+  expect(clampAttachmentsToLimit(7, ['a', 'b', 'c', 'd', 'e'])).toEqual({
+    accepted: ['a', 'b', 'c'],
+    dropped: ['d', 'e'],
+    truncated: true,
+  });
+  expect(clampAttachmentsToLimit(10, ['a'])).toEqual({
+    accepted: [],
+    dropped: ['a'],
+    truncated: true,
+  });
+  expect(clampAttachmentsToLimit(4, ['a', 'b'])).toEqual({
+    accepted: ['a', 'b'],
+    dropped: [],
+    truncated: false,
+  });
+
+  expect(extractPickedAttachmentBatch({ attachments: ['x'], truncated: true })).toEqual({
+    items: ['x'],
+    truncated: true,
+    incomplete: false,
+  });
+  expect(extractPickedAttachmentBatch({ attachments: ['x'], incomplete: true, truncated: true })).toEqual({
+    items: ['x'],
+    truncated: true,
+    incomplete: true,
+  });
+  expect(extractPickedAttachmentBatch(['x'])).toEqual({
+    items: ['x'],
+    truncated: false,
+    incomplete: false,
+  });
 });

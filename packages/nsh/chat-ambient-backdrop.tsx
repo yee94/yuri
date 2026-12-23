@@ -149,6 +149,7 @@ function ScenePartView(props: {
   part: () => ChatAmbientScenePart;
   fit: 'contain' | 'cover' | 'fill';
   dark: () => boolean;
+  motionEnabled: () => boolean;
   canAnimate: () => boolean;
   loading: () => boolean;
   testID?: string;
@@ -156,25 +157,38 @@ function ScenePartView(props: {
   const hasMotion = () => Boolean(props.part().idle && props.part().loading);
   const motion = createMotion();
   let runningKey = '';
+  let hasStarted = false;
 
   effect(() => {
     const part = props.part();
     const track = props.loading() ? part.loading : part.idle;
+    const enabled = props.motionEnabled();
     const allowed = props.canAnimate() && Boolean(track);
     const id = props.sceneId();
+    if (!enabled) {
+      runningKey = '';
+      if (hasStarted) {
+        hasStarted = false;
+        motion.stop();
+        motion.reset?.();
+      }
+      return;
+    }
     const nextKey = allowed ? `${id}:${part.id}:${props.loading() ? 'loading' : 'idle'}` : '';
     if (nextKey === runningKey) return;
     runningKey = nextKey;
 
     if (!allowed || !track) {
-      motion.stop();
+      if (hasStarted) motion.stop();
       return;
     }
+    hasStarted = true;
     playTrack(motion, track);
   });
 
   cleanup(() => {
     runningKey = '';
+    hasStarted = false;
     motion.stop();
   });
 
@@ -194,7 +208,7 @@ function ScenePartView(props: {
         bottom: 0,
         pointerEvents: 'none',
         ...(props.part().transformOrigin ? { transformOrigin: props.part().transformOrigin } : {}),
-        ...(props.canAnimate() && hasMotion() ? motion.style : {}),
+        ...(props.motionEnabled() && hasMotion() ? motion.style : {}),
       }}
     >
       <Image
@@ -218,6 +232,7 @@ function SceneElementView(props: {
   stageSize: () => Readonly<{ width: number; height: number }>;
   compact: () => boolean;
   dark: () => boolean;
+  motionEnabled: () => boolean;
   canAnimate: () => boolean;
   loading: () => boolean;
   roleOpacity: (role: ChatAmbientElementRole) => number;
@@ -226,26 +241,39 @@ function SceneElementView(props: {
   const el = props.element;
   const rigMotion = createMotion();
   let rigRunningKey = '';
+  let rigHasStarted = false;
 
   effect(() => {
     const element = el();
     const rig = element.rigMotion;
     const track = rig ? (props.loading() ? rig.loading : rig.idle) : undefined;
+    const enabled = props.motionEnabled();
     const allowed = props.canAnimate() && Boolean(track);
     const id = props.sceneId();
+    if (!enabled) {
+      rigRunningKey = '';
+      if (rigHasStarted) {
+        rigHasStarted = false;
+        rigMotion.stop();
+        rigMotion.reset?.();
+      }
+      return;
+    }
     const nextKey = allowed ? `${id}:${element.id}:rig:${props.loading() ? 'loading' : 'idle'}` : '';
     if (nextKey === rigRunningKey) return;
     rigRunningKey = nextKey;
 
     if (!allowed || !track) {
-      rigMotion.stop();
+      if (rigHasStarted) rigMotion.stop();
       return;
     }
+    rigHasStarted = true;
     playTrack(rigMotion, track);
   });
 
   cleanup(() => {
     rigRunningKey = '';
+    rigHasStarted = false;
     rigMotion.stop();
   });
 
@@ -265,6 +293,7 @@ function SceneElementView(props: {
           part={part}
           fit={el().fit}
           dark={props.dark}
+          motionEnabled={props.motionEnabled}
           canAnimate={props.canAnimate}
           loading={props.loading}
           testID={`chat-ambient-part-${el().id}-${part().id}`}
@@ -290,7 +319,7 @@ function SceneElementView(props: {
           bottom: 0,
           pointerEvents: 'none',
           ...(rig.transformOrigin ? { transformOrigin: rig.transformOrigin } : {}),
-          ...(props.canAnimate() ? rigMotion.style : {}),
+          ...(props.motionEnabled() ? rigMotion.style : {}),
         }}
       >
         {partsNode}
@@ -501,12 +530,13 @@ export function ChatAmbientBackdrop(props: {
     }),
   );
 
+  const motionEnabled = computed(() => visible() && presentation().animate);
+
   const canAnimate = computed(
     () =>
-      visible() &&
+      motionEnabled() &&
       active() &&
-      lifecycle() === 'active' &&
-      presentation().animate,
+      lifecycle() !== 'background',
   );
 
   const opacityTransition = (): ViewStyle => {
@@ -568,6 +598,7 @@ export function ChatAmbientBackdrop(props: {
               stageSize={viewport}
               compact={compact}
               dark={dark}
+              motionEnabled={motionEnabled}
               canAnimate={canAnimate}
               loading={loading}
               roleOpacity={roleOpacity}
@@ -595,6 +626,7 @@ export function ChatAmbientBackdrop(props: {
                 stageSize={stageSize}
                 compact={compact}
                 dark={dark}
+                motionEnabled={motionEnabled}
                 canAnimate={canAnimate}
                 loading={loading}
                 roleOpacity={roleOpacity}

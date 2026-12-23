@@ -2450,6 +2450,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.weighFailed': '比較検討に失敗しました',
   'chat.chatInput.toast.exploreFailed': 'ツアーの開始に失敗しました',
   'chat.chatInput.toast.attachmentsTooLarge': '添付ファイルが大きすぎて送信できません。画像の数またはサイズを減らしてください。',
+  'chat.chatInput.toast.attachmentLimitReached': '1件のメッセージに添付できるファイルは最大 {max} 件です。',
+  'chat.chatInput.toast.attachmentsTruncated': '1件のメッセージに添付できるのは最大 {max} 件です。上限を超えたファイルは除外されました。',
   'chat.chatInput.toast.sendAttachmentsFailed': '添付ファイルの送信に失敗しました。ファイルを減らすかサイズを小さくしてください。',
   'chat.chatInput.toast.messageSendFailed': 'メッセージの送信に失敗しました。添付ファイルは復元されました。',
   'chat.chatInput.toast.resendFailedFirst': '未送信のメッセージを先に再送信または編集してください。',

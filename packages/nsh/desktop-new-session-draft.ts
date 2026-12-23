@@ -1,6 +1,7 @@
 import { batch, cleanup, computed, effect, signal, untracked } from 'nsh';
 import { normalizePath } from '../ui/src/lib/pathNormalization';
 import { deriveNewSessionDraftID } from '../ui/src/sync/input-draft-types';
+import { clampAttachmentsToLimit } from './attachments';
 import {
   insertAttachmentCitations,
   reconcileAttachmentCitations,
@@ -210,11 +211,10 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
     const existingUris = new Set(
       existing.map(a => (a.kind === 'contact' ? a.attachmentID : a.uri)),
     );
-    const merged = [
-      ...existing,
-      ...items.filter(a => a.kind !== 'contact' && !existingUris.has(a.uri)),
-    ];
-    if (merged.length === existing.length) return;
+    const unique = items.filter(a => a.kind !== 'contact' && !existingUris.has(a.uri));
+    const { accepted } = clampAttachmentsToLimit(existing.length, unique);
+    if (accepted.length === 0) return;
+    const merged = [...existing, ...accepted];
     if (current) {
       current.attachments.set(merged);
     } else {
@@ -234,14 +234,15 @@ export function createDesktopNewSessionDraft(options: DesktopNewSessionDraftOpti
       existing.map(a => (a.kind === 'contact' ? a.attachmentID : a.uri)),
     );
     const unique = items.filter(a => a.kind !== 'contact' && !existingUris.has(a.uri));
-    if (unique.length === 0) return undefined;
+    const { accepted } = clampAttachmentsToLimit(existing.length, unique);
+    if (accepted.length === 0) return undefined;
     if (current) {
-      return current.addPickedAttachments(unique, selection, { includeIconSlot: false });
+      return current.addPickedAttachments(accepted, selection, { includeIconSlot: false });
     }
     const inserted = insertAttachmentCitations(
       { text: untracked(fallbackText), references: [] },
       existing,
-      unique,
+      accepted,
       selection,
       { includeIconSlot: false },
     );

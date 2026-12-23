@@ -632,4 +632,27 @@ describe('desktop attachment citation lifecycle (no unrendered em-space slot)', 
     expect(isRemoteDesktopPasteTarget({ id: 'office', url: 'http://10.0.0.5:3456', transport: 'direct' }, undefined)).toBe(true);
     expect(isRemoteDesktopPasteTarget({ id: 'local', url: 'http://127.0.0.1:3456', transport: 'direct' }, { hostId: 'h1' })).toBe(true);
   });
+
+  it('truncates pasted images and remote files against remaining maxAttachments slots', () => {
+    const images = Array.from({ length: 5 }, (_, i) =>
+      makeFakeFile(`shot-${i + 1}.png`, 'image/png', new Uint8Array([1, 2, 3])),
+    );
+    const partial = planDesktopPaste(makePasteEvent({ files: images }), { maxAttachments: 2 });
+    expect(partial.hasFiles).toBe(true);
+    expect(partial.truncated).toBe(true);
+    expect(partial.attachFiles.map(f => f.name)).toEqual(['shot-1.png', 'shot-2.png']);
+
+    const full = planDesktopPaste(makePasteEvent({ files: images }), { maxAttachments: 0 });
+    expect(full.hasFiles).toBe(false);
+    expect(full.truncated).toBe(true);
+    expect(full.attachFiles).toEqual([]);
+    expect(full.pathsToInsert).toEqual([]);
+
+    const remoteUris = Array.from({ length: 4 }, (_, i) => `file:///Users/demo/file-${i + 1}.pdf`);
+    const remotePlan = planDesktopPaste(makePasteEvent({ uris: remoteUris }), { remote: true, maxAttachments: 2 });
+    expect(remotePlan.hasFiles).toBe(true);
+    expect(remotePlan.truncated).toBe(true);
+    expect(remotePlan.candidateFileUris).toEqual(remoteUris.slice(0, 2));
+    expect(remotePlan.pathsToInsert).toEqual([]);
+  });
 });

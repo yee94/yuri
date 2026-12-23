@@ -343,4 +343,26 @@ describe('desktop-new-session-draft', () => {
     expect(pasted!.files).toEqual([{ ...img, name: 'image-1.png' }]);
     clearComposerClipboardForTest();
   });
+
+  it('caps cumulative attachments at 10 in fallback and active new-session drafts', async () => {
+    const { createDesktopNewSessionDraft } = await import('./desktop-new-session-draft');
+    const draft = createDesktopNewSessionDraft({
+      scope: () => null,
+      persistChatDraft: () => true,
+    });
+    const makeFiles = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        kind: 'session' as const,
+        uri: `local-attachment:${String(start + i).padStart(8, '0')}-2222-4222-8222-222222222222`,
+        name: `doc-${start + i}.pdf`,
+        mime: 'application/pdf',
+      }));
+
+    draft.addPickedAttachments(makeFiles(1, 6));
+    draft.addPickedAttachments(makeFiles(7, 8));
+    expect(draft.attachments()).toHaveLength(10);
+
+    draft.addAttachments(makeFiles(20, 4));
+    expect(draft.attachments()).toHaveLength(10);
+  });
 });

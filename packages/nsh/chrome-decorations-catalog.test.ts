@@ -38,9 +38,10 @@ function collectNodes(value: unknown): TestNode[] {
   return [node, ...node.children.flatMap(collectNodes)];
 }
 
-function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme; reduceMotion?: boolean; hostID?: string; os?: 'macos' | 'windows' | 'ios' | 'android' }) {
+function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme; reduceMotion?: boolean; hostID?: string; os?: 'macos' | 'windows' | 'ios' | 'android'; lifecycleState?: 'active' | 'inactive' | 'background' }) {
   const storage = new Map<string, string>();
   const motions: unknown[] = [];
+  const effects: Array<() => void> = [];
   const counters = {
     createMotion: 0,
     effect: 0,
@@ -48,8 +49,11 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     storageSet: 0,
     storageRemove: 0,
     signalSets: 0,
+    motionStops: 0,
+    motionResets: 0,
   };
-  const reduced = options.reduceMotion ?? false;
+  let reduced = options.reduceMotion ?? false;
+  let appLifecycle: 'active' | 'inactive' | 'background' = options.lifecycleState ?? 'active';
   let activeThemeId = options.themeId ?? 'christmas-dark';
   let activeTheme: Theme | undefined = options.activeTheme;
 
@@ -74,10 +78,17 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     },
     createMotion: () => {
       counters.createMotion += 1;
-      return { style: {}, play: (frames: unknown) => motions.push(frames), stop: () => {} };
+      const idx = counters.createMotion;
+      return {
+        style: { __chromeMotion: idx },
+        play: (frames: unknown) => motions.push(frames),
+        stop: () => { counters.motionStops += 1; },
+        reset: () => { counters.motionResets += 1; },
+      };
     },
     effect: (fn: () => void) => {
       counters.effect += 1;
+      effects.push(fn);
       fn();
     },
     token: (name: string) => ({
@@ -88,7 +99,7 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
       background: '#1A1A1A',
     }[name] ?? '#DEDEDE'),
     Image: 'Image',
-    lifecycle: () => 'active',
+    lifecycle: () => appLifecycle,
     platform: { os: options.os ?? 'macos' },
     reduceMotion: () => reduced,
     View: 'View',
@@ -166,6 +177,9 @@ function loadChromeSlotRuntime(options: { themeId?: string; activeTheme?: Theme;
     counters,
     setThemeId: (id: string) => { activeThemeId = id; },
     setActiveTheme: (theme: Theme | undefined) => { activeTheme = theme; },
+    setLifecycle: (next: 'active' | 'inactive' | 'background') => { appLifecycle = next; },
+    setReduced: (next: boolean) => { reduced = next; },
+    runEffects: () => { for (const fn of effects) fn(); },
   };
 }
 
@@ -439,5 +453,33 @@ describe('chrome-decorations-catalog and DesktopChromeSlot', () => {
     expect(rt.counters.signalSets).toBe(setsBeforeLayout + 1);
     onLayout({ bounds: { size: { width: 390, height: 420 } } });
     expect(rt.counters.signalSets).toBe(setsBeforeLayout + 1);
+  });
+
+  it('keeps desktop backdrop chrome ambient motion continuous across blur/focus (active <-> inactive) and pauses in place on background', () => {
+    const rt = loadChromeSlotRuntime({ themeId: 'christmas-dark', os: 'macos', lifecycleState: 'active' });
+    collectNodes(rt.slotMod.DesktopChromeSlot({ slot: 'workspace.backdrop', active: () => true }));
+    const initialPlays = rt.motions.length;
+    const initialStops = rt.counters.motionStops;
+    expect(initialPlays).toBeGreaterThan(0);
+
+    rt.setLifecycle('inactive');
+    rt.runEffects();
+    expect(rt.motions).toHaveLength(initialPlays);
+    expect(rt.counters.motionStops).toBe(initialStops);
+    expect(rt.counters.motionResets).toBe(0);
+
+    rt.setLifecycle('active');
+    rt.runEffects();
+    expect(rt.motions).toHaveLength(initialPlays);
+    expect(rt.counters.motionStops).toBe(initialStops);
+
+    rt.setLifecycle('background');
+    rt.runEffects();
+    expect(rt.counters.motionStops).toBeGreaterThan(initialStops);
+    expect(rt.counters.motionResets).toBe(0);
+
+    rt.setReduced(true);
+    rt.runEffects();
+    expect(rt.counters.motionResets).toBeGreaterThan(0);
   });
 });

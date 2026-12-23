@@ -271,12 +271,22 @@ function ChromeSlotLayerView(props: {
   }
   const hasAmbientMotion = !mobile && !layer.triggerOnly && !!(layer.motion || layer.stateMotions);
   const hasBurstMotion = !!(layer.triggerOnly || layer.onPress || layer.triggerMotion);
-  const ambient = hasAmbientMotion ? createMotion() : null;
-  const burst = hasBurstMotion ? createMotion(layer.triggerOnly ? { initial: { opacity: 0 } } : undefined) : null;
-  // Keep mobile chrome steady and loaded once without continuous blinking/drifting loops.
-  const moving = () => hasAmbientMotion && props.active() && lifecycle() === 'active' && !reduceMotion();
   const unmaskedScale = layer.mask && !supportsMaskImage() ? 0.65 : 1;
   const quietScale = (props.quiet && layer.quietOpacity !== undefined ? layer.quietOpacity : 1) * unmaskedScale;
+  const initialAmbientOpacity =
+    layer.opacity !== undefined
+      ? layer.opacity * quietScale
+      : props.quiet && layer.quietOpacity !== undefined
+        ? layer.quietOpacity
+        : undefined;
+  const ambient = hasAmbientMotion
+    ? createMotion(initialAmbientOpacity !== undefined ? { initial: { opacity: initialAmbientOpacity } } : undefined)
+    : null;
+  const burst = hasBurstMotion ? createMotion(layer.triggerOnly ? { initial: { opacity: 0 } } : undefined) : null;
+  // Keep mobile chrome steady and loaded once without continuous blinking/drifting loops.
+  // Desktop visible-but-unfocused (`inactive`) windows keep animating smoothly and only pause in `background`.
+  const ambientMotionEnabled = memo(() => hasAmbientMotion && !reduceMotion());
+  const moving = memo(() => ambientMotionEnabled() && props.active() && lifecycle() !== 'background');
 
   const activeAmbientSpec = (): GuiChromeStateStyle | undefined => {
     if (layer.stateMotions) {
@@ -289,14 +299,35 @@ function ChromeSlotLayerView(props: {
   };
 
   if (ambient) {
+    let runningSpec: GuiChromeMotionSpec | null = null;
+    let hasStarted = false;
     effect(() => {
       const spec = activeAmbientSpec();
-      if (!moving() || !isMotionSpec(spec)) {
-        ambient.stop();
+      if (!ambientMotionEnabled() || !isMotionSpec(spec)) {
+        runningSpec = null;
+        if (hasStarted) {
+          hasStarted = false;
+          ambient.stop();
+          ambient.reset?.();
+        }
         return;
       }
+      if (!moving()) {
+        if (runningSpec !== null) {
+          runningSpec = null;
+          ambient.stop();
+        }
+        return;
+      }
+      if (runningSpec === spec) return;
+      runningSpec = spec;
+      hasStarted = true;
       playMotionSpec(ambient, scaleKeyframesOpacity(spec, quietScale));
-      return () => { ambient.stop(); };
+    });
+    effect(() => () => {
+      runningSpec = null;
+      hasStarted = false;
+      ambient.stop();
     });
   }
 
@@ -327,7 +358,7 @@ function ChromeSlotLayerView(props: {
     if (spec && !isMotionSpec(spec)) {
       return spec.opacity * quietScale;
     }
-    if (moving() && isMotionSpec(spec)) return undefined;
+    if (ambientMotionEnabled() && isMotionSpec(spec)) return undefined;
     if (layer.opacity !== undefined) return layer.opacity * quietScale;
     if (props.quiet && layer.quietOpacity !== undefined) return layer.quietOpacity;
     return undefined;
@@ -367,7 +398,7 @@ function ChromeSlotLayerView(props: {
   const outerStyle = (): ViewStyle => {
     const op = staticOpacity();
     const spec = hasAmbientMotion ? activeAmbientSpec() : undefined;
-    const useAmbientStyle = !!ambient && moving() && isMotionSpec(spec);
+    const useAmbientStyle = !!ambient && ambientMotionEnabled() && isMotionSpec(spec);
     const mask = maskImg();
     return {
       ...anchorStyle,

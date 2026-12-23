@@ -2420,6 +2420,8 @@ export const dict: Record<I18nKey, string> = {
   'chat.chatInput.toast.weighFailed': '无法权衡方案',
   'chat.chatInput.toast.exploreFailed': '无法开始导览',
   'chat.chatInput.toast.attachmentsTooLarge': '附件过大，无法发送。请减少图片数量或大小。',
+  'chat.chatInput.toast.attachmentLimitReached': '每条消息最多只能附加 {max} 个文件。',
+  'chat.chatInput.toast.attachmentsTruncated': '每条消息最多附加 {max} 个文件，超出部分已忽略。',
   'chat.chatInput.toast.sendAttachmentsFailed': '发送附件失败。请尝试更少文件或更小图片。',
   'chat.chatInput.toast.messageSendFailed': '消息发送失败，附件已恢复。',
   'chat.chatInput.toast.resendFailedFirst': '请先重新发送或编辑未发送的消息。',

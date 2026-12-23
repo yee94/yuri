@@ -2455,6 +2455,8 @@ export const dict = {
   'chat.chatInput.toast.weighFailed': 'Failed to weigh options',
   'chat.chatInput.toast.exploreFailed': 'Failed to start the tour',
   'chat.chatInput.toast.attachmentsTooLarge': 'Attachments are too large to send. Please try reducing the number or size of images.',
+  'chat.chatInput.toast.attachmentLimitReached': 'You can attach up to {max} files per message.',
+  'chat.chatInput.toast.attachmentsTruncated': 'Up to {max} files per message. Extra files were skipped.',
   'chat.chatInput.toast.sendAttachmentsFailed': 'Failed to send attachments. Try fewer files or smaller images.',
   'chat.chatInput.toast.messageSendFailed': 'Message failed to send. Attachments restored.',
   'chat.chatInput.toast.resendFailedFirst': 'Resend or edit the unsent message first.',

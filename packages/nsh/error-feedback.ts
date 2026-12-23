@@ -11,6 +11,9 @@ export function feedbackErrorKey(error: unknown) {
   if (typeof f.message === 'string') {
     const msg = f.message.trim();
     if (msg === 'attachment_too_large') return 'chat.chatInput.toast.attachmentsTooLarge';
+    if (msg === 'attachment_file_limit' || msg === 'attachment_photo_limit') {
+      return 'chat.chatInput.toast.attachmentLimitReached';
+    }
     if (
       msg === 'attachment_read_failed' ||
       msg === 'attachment_empty' ||

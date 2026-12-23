@@ -9,12 +9,12 @@ async function fixture(target: { kind: 'session' | 'assistant'; id: string } = {
   let visible = true, valid = true;
   const scope = { hostID: 'A', lease: 'opaque-A-1' }, operation = { scope, current: () => valid };
   const call = vi.fn(async (_name: string, _body: Record<string, unknown>, _options?: { timeout: number }): Promise<unknown> => null);
-  const busy = vi.fn(), receive = vi.fn(), failed = vi.fn();
-  const input = { target, current: () => visible, call, busy, receive, failed };
-  return { picker: createAttachmentPick(input), create: () => createAttachmentPick(input), call, busy, receive, failed, operation,
+  const busy = vi.fn(), receive = vi.fn(), truncated = vi.fn(), failed = vi.fn();
+  const input = { target, current: () => visible, call, busy, receive, truncated, failed };
+  return { picker: createAttachmentPick(input), create: () => createAttachmentPick(input), call, busy, receive, truncated, failed, operation,
     visible: (value: boolean) => { visible = value; }, valid: (value: boolean) => { valid = value; } };
 }
-it('adopts successful photos and files in order and reports an incomplete batch', async () => {
+it('adopts successful photos and files in order and reports an incomplete or truncated batch', async () => {
   const f = await fixture();
   const photos = ['first', 'second'].map(name => ({ uri: `file:///${name}.png`, name: `${name}.png`, mime: 'image/png' }));
   f.call.mockResolvedValueOnce({ attachments: photos, incomplete: true });
@@ -24,11 +24,22 @@ it('adopts successful photos and files in order and reports an incomplete batch'
 
   f.receive.mockClear();
   f.failed.mockClear();
+  f.truncated.mockClear();
   const docs = ['a', 'b'].map(name => ({ uri: `local-attachment:11111111-1111-4111-8111-11111111111${name === 'a' ? '1' : '2'}`, name: `${name}.pdf`, mime: 'application/pdf' }));
   f.call.mockResolvedValueOnce({ attachments: docs, incomplete: true });
   expect(await f.picker.pick(f.operation, 'files')).toBe(true);
   expect(f.receive.mock.calls).toEqual(docs.map(doc => [doc]));
   expect(f.failed).toHaveBeenCalledWith('pick');
+
+  f.receive.mockClear();
+  f.failed.mockClear();
+  f.truncated.mockClear();
+  f.call.mockResolvedValueOnce({ attachments: docs, truncated: true });
+  expect(await f.picker.pick(f.operation, 'files', undefined, { maxCount: 2 })).toBe(true);
+  expect(f.call.mock.calls.at(-1)?.[1]).toMatchObject({ kind: 'files', maxCount: 2 });
+  expect(f.receive.mock.calls).toEqual(docs.map(doc => [doc]));
+  expect(f.truncated).toHaveBeenCalledTimes(1);
+  expect(f.failed).not.toHaveBeenCalled();
 });
 it('captures immutable scope once and uses unique bounded IDs without Web Crypto', async () => {
   const f = await fixture(), gate = deferred<unknown>();

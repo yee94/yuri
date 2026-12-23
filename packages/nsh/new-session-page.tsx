@@ -10,7 +10,7 @@ import { nativeDensity } from './appearance';
 import { createNativeSendFlight, NativeSendFlightRow, NativeSubmittedComposerText, type NativeSendFlightSource } from './assistants-send-flight';
 import { NativeAttachmentCard } from './attachment-card';
 import { createAttachmentPick } from './attachment-pick';
-import { pickedAttachmentsFrom } from './attachments';
+import { clampAttachmentsToLimit, discardLocalAttachments, MAX_DRAFT_ATTACHMENTS, pickedAttachmentsFrom, remainingAttachmentSlots } from './attachments';
 import { catalogHydrationRevision, stableCatalogScope } from './catalog-persistence';
 import { NativeComposerSelectionControls } from './chat-composer-selection';
 import { createComposerOutsideTap } from './chat-chrome';
@@ -182,11 +182,11 @@ export function NativeNewSessionPage(props: NativeNewSessionPageProps) {
   return <Page testID="new-session-page" title={t('mobile.menu.newSession')} headerBackTitle="" headerTransparent headerShadowVisible={false} headerClass="text-foreground tint-foreground" overlayContent class="flex-1 bg-background" popOnSwipe={!current() || !state.starterGesture()} onDismiss={() => { setState('starterGesture', false); void state.ownership()?.disposePage().catch(() => {}); props.onBack?.(); }}>
     <If when={inDetailPane()}><DetailPaneHeader title="" leading={props.headerLeading} /></If>
     <NativeToast testID="new-session-branch-complete" message={state.branchNotice()} active={current()} /><NativeToast testID="new-session-open-notice" message={state.notice()} active={current()} />
-    <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader deviceChatPreferences={props.deviceChatPreferences} />}</Each>
+    <Each of={state.ownership() ? [state.ownership()!] : []}>{entry => <NewSessionBody ownership={entry()} active={current} visible={() => alive() && props.active} projects={() => props.projects ?? app.projects()} switching={state.switching} onChangeProject={changeProject} onOpenChat={props.onOpenChat} onOpenProviders={props.onOpenProviders} onSelection={props.onSelection} onStarterGestureChange={active => setState('starterGesture', active)} onBranchNotice={message => setState('branchNotice', message)} transparentHeader deviceChatPreferences={props.deviceChatPreferences} />}</Each>
   </Page>;
 }
 
-function NewSessionBody(props: { ownership: Ownership; active: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
+function NewSessionBody(props: { ownership: Ownership; active: () => boolean; visible: () => boolean; projects: () => Project[]; switching: () => boolean; onChangeProject: (project: Project | undefined, directory: string, remote?: RemoteProjectDraftTarget) => Promise<void>; onOpenChat: NativeNewSessionPageProps['onOpenChat']; onOpenProviders?: NativeNewSessionPageProps['onOpenProviders']; onSelection?: NativeNewSessionPageProps['onSelection']; onStarterGestureChange?: (active: boolean) => void; onBranchNotice: (message: ToastMessage) => void; transparentHeader?: boolean; deviceChatPreferences?: NativeNewSessionPageProps['deviceChatPreferences'] }) {
   const ownership = props.ownership, owner = ownership.owner, remote = owner.remoteProject?.remote;
   const request: ReturnType<typeof owner.captureOperation>['request'] = async (path, method, body) => owner.captureOperation().request(path, method, body);
   const [state, setState] = createStore({ panel: null as 'model' | 'agent' | 'project' | 'branch' | null, mode: 'normal' as 'normal' | 'shell', branchBusy: false, addingProject: false, notice: null as ToastMessage | null, pending: false, attaching: false, recording: false, commands: [] as Row[], anchor: null as ViewRef | null, preview: null as ReturnType<typeof nativeBodyRows>[number] | null, resume: false, launchTransition: false });
@@ -195,12 +195,12 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   let rootView: ViewRef | null = null, composerCardRef: ViewRef | null = null, shellPreviewRowRef: ViewRef | null = null;
   let launchSeq = 0, glideMeasureFrame: number | undefined, shellMeasureFrame: number | undefined, onFlightTakeoff: (() => void) | null = null;
   let pendingProject: { project: Project | undefined; directory: string; remote?: RemoteProjectDraftTarget } | undefined;
-  const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching();
+  const alive = createActive(() => true, false), current = () => alive() && props.active() && owner.current() && !props.switching(), backdropActive = () => alive() && props.visible() && owner.current() && !props.switching();
   const previewTarget: ChatTarget = { kind: 'session', id: 'new-session-draft', title: '', directory: owner.directory, ...(remote ? { remote } : {}) };
   const previewMode = createChatModeAdapter(previewTarget, { transcriptDensity: () => nativeDensity().chat.transcript });
   const embedded = inDetailPane(), columnInset = () => embedded ? detailColumnInset(paneSize().width, false) : 0;
   const headerInset = () => embedded ? detailHeaderHeight(platform.os, safeArea().top) : props.transparentHeader && platform.os === 'ios' ? safeArea().top + chatHeaderLayout.top + chatHeaderLayout.contentHeight : androidNavigationHeaderTopInset();
-  const previewFlight = createNativeSendFlight(false), showError = (title: string) => setState('notice', { kind: 'error', title });
+  const previewFlight = createNativeSendFlight(false), showError = (title: string) => setState('notice', { kind: 'error', title }), showInfo = (title: string) => setState('notice', { kind: 'info', title });
   const welcomeTopChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
   const welcomeBottomChromeMotion = createMotion({ initial: { opacity: 1, translateY: 0 } });
   const composerGlideMotion = createMotion({ initial: { translateY: 0 } });
@@ -212,7 +212,17 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const showDraftAttachments = () => { const row = state.preview(); return !row || previewFlight.awaitsReveal(row.head.id); };
   // Chat derives the same establishing label and turn clock for this input ID, so the handoff repaints nothing.
   const previewStatus = createNativeReplyStatusPresentation(() => { const row = state.preview(); return row ? nativeSessionReplyStatus(row, { sending: false, pendingID: row.head.id, establishing: true, live: false, sessionID: '', translate: t }) : null; }, current);
-  const attachmentPicker = createAttachmentPick({ target: previewTarget, current, call: native, busy: value => setState('attaching', value), failed: (phase, failure, retirement) => { if (current()) showError(newSessionText('operationFailed')); if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending'); } });
+  const attachmentPicker = createAttachmentPick({
+    target: previewTarget, current, call: native, busy: value => setState('attaching', value),
+    truncated: () => { if (current()) showInfo(t('chat.chatInput.toast.attachmentsTruncated', { max: MAX_DRAFT_ATTACHMENTS })); },
+    failed: (phase, failure, retirement) => {
+      if (current()) {
+        if (/attachment_(file|photo)_limit/.test(String(failure ?? ''))) showInfo(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+        else showError(newSessionText('operationFailed'));
+      }
+      if (phase === 'cancel' && retirement) reportOwnedError(failure, retirement, 'chat.attachments.retirementPending');
+    },
+  });
   const selectionEnabled = () => current() && owner.phase() === 'draft' && !owner.submitting();
   const openPanel = (value: 'model' | 'agent' | 'project' | 'branch') => { if (state.panel() === value) return; restoreModelKeyboard = !wideLayout() && value === 'model' && editorFocused && keyboardFrame().height > 0; Keyboard.dismiss(); setState('panel', value); };
   const restoreModelPanelKeyboard = (value: string) => { if (value !== 'model' || state.panel()) return; const shouldRestore = restoreModelKeyboard; restoreModelKeyboard = false; if (!wideLayout() && shouldRestore && selectionEnabled() && !editorFocused) keyboard.focus(); };
@@ -496,13 +506,31 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   const attachDisabled = () => !current() || !!state.preview() || state.attaching() || state.mode() === 'shell' || owner.durable.status() !== 'ready';
   async function attach(kind: 'images' | 'files') {
     if (attachDisabled()) return;
+    const remaining = remainingAttachmentSlots(untracked(owner.durable.attachments).length);
+    if (remaining <= 0) {
+      showInfo(t('chat.chatInput.toast.attachmentLimitReached', { max: MAX_DRAFT_ATTACHMENTS }));
+      return;
+    }
     const captured = owner.captureOperation(); if (!captured.scope) return;
     const attachmentOwner = { hostID: captured.scope.hostID, target: previewTarget }, selection = keyboard.selection(), revision = owner.durable.draftRevision();
-    let caret: number | undefined, insertedRevision: number | undefined;
+    let caret: number | undefined, insertedRevision: number | undefined, wasTruncated = false;
     const added = await attachmentPicker.pick(captured, kind, {
-      adopt(raw) { let files; try { files = pickedAttachmentsFrom(raw, attachmentOwner); } catch { return false; } caret = owner.durable.addPickedAttachments(files, revision === owner.durable.draftRevision() ? selection : undefined); insertedRevision = owner.durable.draftRevision(); return true; },
+      adopt(raw) {
+        let files;
+        try { files = pickedAttachmentsFrom(raw, attachmentOwner); } catch { return false; }
+        const { accepted, dropped, truncated } = clampAttachmentsToLimit(untracked(owner.durable.attachments).length, files);
+        wasTruncated = truncated;
+        if (dropped.length) {
+          discardLocalAttachments(dropped, uri => native('runtime.discardStagedAttachment', { uri, expectedHost: captured.scope! }));
+        }
+        if (!accepted.length) return false;
+        caret = owner.durable.addPickedAttachments(accepted, revision === owner.durable.draftRevision() ? selection : undefined);
+        insertedRevision = owner.durable.draftRevision();
+        return true;
+      },
+      truncated: () => wasTruncated,
       retire() {},
-    });
+    }, { maxCount: remaining });
     if (!added || wideLayout() || !captured.current() || !current() || state.panel() || state.mode() !== 'normal' || state.recording()) return;
     if (caret !== undefined && insertedRevision === owner.durable.draftRevision()) keyboard.restoreSelection(caret, true); else keyboard.focus();
   }
@@ -547,7 +575,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
       shellMode={state.mode() === 'shell'}
       shellExitTestID="new-session-normal-mode"
       onExitShellMode={() => setState('mode', 'normal')}
-      accessories={<View ref={node => { attachmentStrip = node; }} class="flex-row flex-wrap gap-2"><Each of={showDraftAttachments() ? owner.durable.attachments() : []}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View>}>
+      accessories={<View ref={node => { attachmentStrip = node; }} class="w-full"><If when={showDraftAttachments() && owner.durable.attachments().length > 0}><Scroll horizontal bounces={false} scrollbar={false} scrollsToTop={false} keyboardShouldPersistTaps="handled" class="w-full"><View class="flex-row items-center gap-2"><Each of={owner.durable.attachments()}>{attachment => <NativeAttachmentCard file={attachment()} target={previewTarget} compact current={current} removeDisabled={owner.submitting()} removeTestID={`new-session-remove-attachment-${attachment().name}`} onRemove={() => owner.durable.removeAttachment(attachment())} />}</Each></View></Scroll></If></View>}>
       <NativeNewSessionSelection owner={owner} catalog={catalog} active={selectionEnabled} onOpen={openPanel} onError={() => showError(newSessionText('operationFailed'))} />
       <NativeComposerSend filledWhenDisabled active={current()} dictation={wideLayout() ? undefined : voice.dictation} dictationTouch={wideLayout() ? undefined : voice.micTouch} dictationID="send-dictation" optimistic={!!state.preview() || state.launchTransition()} hasContent={hasContent()} inFlight={owner.submitting()} disabled={sendDisabled()} onPress={() => { void submit(); }} />
     </NativeSessionComposer>
@@ -564,7 +592,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
   return <View ref={node => { rootView = node; if (embedded) previewFlight.transcriptRef(node); }} class="flex-1" style={{ position: 'relative' }}>
     <ChatAmbientBackdrop
       variant="welcome"
-      active={current}
+      active={backdropActive}
       loading={() => owner.submitting() || state.launchTransition()}
       modelHint={() => {
         const m = owner.selection().model;
@@ -576,13 +604,13 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
     />
     <DesktopChromeSlot
       slot="window.backdrop"
-      active={current}
+      active={backdropActive}
       lazy
       containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
     />
     <DesktopChromeSlot
       slot="workspace.backdrop"
-      active={current}
+      active={backdropActive}
       lazy
       compact
       containerStyle={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', overflow: 'hidden', pointerEvents: 'none' }}
@@ -594,7 +622,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <View accessibilityElementsHidden={state.launchTransition()} style={{ ...(state.launchTransition() ? welcomeTopChromeMotion.style : {}), pointerEvents: state.launchTransition() ? 'none' : 'auto' }}>
           <View class="items-center" style={{ marginBottom: 20 }}>
             <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
-              <WelcomeHeroArtwork active={() => current() && !state.launchTransition() && keyboardFrame().height === 0} lazy />
+              <WelcomeHeroArtwork active={() => backdropActive() && !state.launchTransition() && keyboardFrame().height === 0} lazy />
             </View>
             <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
           </View>
@@ -613,7 +641,7 @@ function NewSessionBody(props: { ownership: Ownership; active: () => boolean; pr
         <If when={state.preview()} else={<Scroll testID="new-session-scroll" class="flex-1" keyboardDismissMode="interactive" contentClass="grow justify-center px-6 py-4 gap-4" contentStyle={{ ...nativeDensity().chat.welcome, paddingTop: nativeDensity().chat.welcome.paddingVertical + headerInset() }}>
           <View class="items-center">
             <View style={{ display: keyboardFrame().height === 0 ? 'flex' : 'none', marginBottom: 12 }}>
-              <WelcomeHeroArtwork active={() => current() && keyboardFrame().height === 0} lazy />
+              <WelcomeHeroArtwork active={() => backdropActive() && keyboardFrame().height === 0} lazy />
             </View>
             <Text class="text-foreground" style={{ fontSize: 30, lineHeight: 36, fontWeight: '400', letterSpacing: -0.75, textAlign: 'center', maxWidth: 448 }}><If when={projectTitleIndex() >= 0} else={welcomeTitle()}>{welcomeTitle().slice(0, projectTitleIndex())}<Text style={{ fontWeight: '500' }}>{owner.project.name}</Text>{welcomeTitle().slice(projectTitleIndex() + owner.project.name.length)}</If></Text>
             <If when={!remote}><NativeNewSessionStarters owner={owner} active={() => selectionEnabled() && !state.panel()} visible={() => owner.phase() === 'draft' && keyboardFrame().height === 0} onGestureActiveChange={props.onStarterGestureChange} onSubmit={onStarterSubmit} /></If>

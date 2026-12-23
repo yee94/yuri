@@ -3,7 +3,25 @@ import { wrapSystemReminder } from '../ui/src/lib/systemReminder';
 
 export const MAX_INLINE_IMAGE_BYTES = 20 * 1024 * 1024;
 export const MAX_INLINE_HOST_FILE_BYTES = 1_000_000;
+export const MAX_DRAFT_ATTACHMENTS = 10;
 const IMAGE_FILENAME_PATTERN = /\.(?:png|jpe?g|gif|webp|svg|avif|bmp|heic|heif|tiff?)$/i;
+
+export const remainingAttachmentSlots = (currentCount: number): number =>
+  Math.max(0, MAX_DRAFT_ATTACHMENTS - Math.max(0, Math.floor(currentCount)));
+
+export function clampAttachmentsToLimit<T>(existingCount: number, incoming: readonly T[]): { accepted: T[]; dropped: T[]; truncated: boolean } {
+  const remaining = remainingAttachmentSlots(existingCount);
+  if (incoming.length <= remaining) return { accepted: [...incoming], dropped: [], truncated: false };
+  return { accepted: incoming.slice(0, remaining), dropped: incoming.slice(remaining), truncated: true };
+}
+
+export function extractPickedAttachmentBatch(raw: unknown): { items: unknown; truncated: boolean; incomplete: boolean } {
+  const envelope = record(raw);
+  if (Array.isArray(envelope.attachments) && (envelope.truncated === true || envelope.incomplete === true)) {
+    return { items: envelope.attachments, truncated: envelope.truncated === true, incomplete: envelope.incomplete === true };
+  }
+  return { items: raw, truncated: false, incomplete: false };
+}
 
 export type AttachmentOwner = Readonly<{ hostID: string; target: Pick<ChatTarget, 'kind' | 'id'>; contactGeneration?: number }>;
 const mimePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/i;
@@ -57,7 +75,7 @@ export function pickedAttachmentFrom(value: unknown, owner: AttachmentOwner): At
 }
 export function pickedAttachmentsFrom(value: unknown, owner: AttachmentOwner): Attachment[] {
   if (!Array.isArray(value)) return [pickedAttachmentFrom(value, owner)];
-  if (!value.length || value.length > 10) throw new Error('invalid_attachment_batch');
+  if (!value.length || value.length > MAX_DRAFT_ATTACHMENTS) throw new Error('invalid_attachment_batch');
   if (owner.target.kind !== 'session' && !value.every(file => typeof record(file).uri === 'string' && localAttachmentURI(record(file).uri as string))) {
     throw new Error('invalid_attachment_batch');
   }
