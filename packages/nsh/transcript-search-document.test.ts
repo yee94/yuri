@@ -113,12 +113,50 @@ describe('transcript-search-document', () => {
         {
           type: 'highlight',
           color: lightColors.active,
-          content: [{ type: 'underline', content: [{ type: 'code', code: 'Needle' }] }],
+          content: [{ type: 'underline', content: [{ type: 'text', text: 'Needle' }] }],
         },
         { type: 'code', code: 'Suffix' },
       ]);
       expect(spellInlines(p.content)).toBe('prefixNeedleSuffix');
     }
+  });
+
+  test.each([
+    ['dark', true],
+    ['light', false],
+  ])('keeps matched inline code readable in %s mode: highlight never wraps a code/keyboard span (#269)', (_name, dark) => {
+    const colors = resolveTranscriptFindHighlightColors(dark);
+    const doc: TextViewDocument = {
+      blocks: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'version ' },
+            { type: 'code', code: 'v1.4.2' },
+            { type: 'text', text: ' and ' },
+            { type: 'keyboard', text: 'v1.4.2' },
+          ],
+        },
+      ],
+    };
+    const res = highlightTextViewDocument(doc, 'v1.4.2', { activeOccurrence: 1, colors });
+    expect(res.matchCount).toBe(2);
+    const p = res.document.blocks[0];
+    expect(p?.type).toBe('paragraph');
+    if (p?.type !== 'paragraph') return;
+    expect(spellInlines(p.content)).toBe('version v1.4.2 and v1.4.2');
+    // Code/keyboard spans paint their own background over the highlight's and inherit its dark ink,
+    // so a highlighted match must be plain text that shows the highlight background itself.
+    const highlighted = p.content.filter(node => node.type === 'highlight');
+    expect(highlighted).toEqual([
+      { type: 'highlight', color: colors.match, content: [{ type: 'text', text: 'v1.4.2' }] },
+      {
+        type: 'highlight',
+        color: colors.active,
+        content: [{ type: 'underline', content: [{ type: 'text', text: 'v1.4.2' }] }],
+      },
+    ]);
+    expect(p.content.some(node => node.type === 'code' || node.type === 'keyboard')).toBe(false);
   });
 
   test('populates codeBlock.content only for matching fenced code blocks while spelling exact code', () => {

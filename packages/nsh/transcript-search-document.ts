@@ -344,9 +344,9 @@ function highlightInlines(
             state.hasActiveAnchor = true;
             out.push({ type: 'custom', name: anchorName });
           }
-          out.push(
-            wrapHighlight([makeInlineLeaf(inline, leaf.slice(span.start, span.end))], span.active, colors),
-          );
+          // A matched slice is always a plain text leaf: `code`/`keyboard` spans paint their own background over the
+          // highlight while inheriting its `ink_on` text color, which leaves dark ink on a dark code background.
+          out.push(wrapHighlight([{ type: 'text', text: leaf.slice(span.start, span.end) }], span.active, colors));
           cursor = span.end;
         }
         if (cursor < leaf.length) {
