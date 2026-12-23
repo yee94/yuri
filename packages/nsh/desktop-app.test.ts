@@ -2080,9 +2080,10 @@ describe('Yuri NSH Desktop PC client', () => {
         expect(button.x + button.width).toBeLessThanOrEqual(1280 - 3 * 46);
       };
       checkCaption("desktop-header-right-panel-button");
+      checkCaption("desktop-header-more-button");
       await app.press("id:test-enter-fullscreen");
       await app.waitUntil(() => app.window("main").state()?.mode === "fullScreen");
-      await app.waitUntil(() => app.layout("id:desktop-header-right-panel-button").x > 1280 - 3 * 46);
+      await app.waitUntil(() => app.layout("id:desktop-header-more-button").x > 1280 - 3 * 46);
       await app.press("id:test-exit-fullscreen");
       await app.waitUntil(() => app.window("main").state()?.mode === "normal");
 
@@ -2090,6 +2091,7 @@ describe('Yuri NSH Desktop PC client', () => {
       await app.press("Desktop smoke session");
       await app.waitFor("Welcome to Yuri Desktop NSH");
       checkCaption("desktop-header-right-panel-button");
+      checkCaption("desktop-header-more-button");
       await app.keyboard.press("ctrl+p");
       await app.waitFor("id:desktop-command-palette");
       await app.keyboard.press("escape");
@@ -2098,6 +2100,7 @@ describe('Yuri NSH Desktop PC client', () => {
       // The session header spans both panes. Panel actions stay below native caption buttons.
       const checkPanel = () => {
         checkCaption("desktop-header-right-panel-button");
+        checkCaption("desktop-header-more-button");
         const header = app.layout("id:desktop-header");
         expect(header.x + header.width).toBe(1280);
         for (const id of ["desktop-workbench-close", "desktop-workbench-expand", "desktop-right-rail-files"]) {
@@ -3533,6 +3536,88 @@ describe('Yuri NSH Desktop PC client', () => {
         return Boolean(box && Math.abs(box.width - collapsedPill.width) <= 1 && (detailBox === null || detailBox.width <= 1));
       }, { timeout: 1500 });
     `, { platform: 'macos' });
+  }, 60_000);
+
+  test.each(['macos', 'windows'] as const)('places the overflow menu trigger at the far right of the top-right capsule and renders its popover cleanly inside the viewport on %s', platform => {
+    runDesktopSmoke(`
+      await app.setViewport(1280, 800);
+      await app.waitFor("Desktop smoke session");
+      await app.press("Desktop smoke session");
+      await app.waitFor("id:desktop-header-more-button");
+
+      const assertMoreMenuGeometry = async () => {
+        const capsule = app.layout("id:desktop-header-right-capsule");
+        const moreBtn = app.layout("id:desktop-header-more-button");
+        const rightPanelBtn = app.layout("id:desktop-header-right-panel-button");
+        const workStatusBtn = app.layout("id:desktop-header-work-status-toggle");
+        const contextPill = app.layout("id:desktop-header-context-usage");
+        const openInApp = app.layout("id:desktop-header-open-in-app");
+
+        expect(capsule).not.toBeNull();
+        expect(moreBtn).not.toBeNull();
+        expect(rightPanelBtn).not.toBeNull();
+        expect(moreBtn.x).toBeGreaterThan(rightPanelBtn.x + rightPanelBtn.width - 1);
+        if (workStatusBtn) expect(moreBtn.x).toBeGreaterThan(workStatusBtn.x);
+        if (contextPill) expect(moreBtn.x).toBeGreaterThan(contextPill.x);
+        if (openInApp) expect(moreBtn.x).toBeGreaterThan(openInApp.x);
+        // Rightmost item inside capsule (5px horizontal padding).
+        expect(Math.abs((capsule.x + capsule.width) - (moreBtn.x + moreBtn.width) - 5)).toBeLessThanOrEqual(1);
+
+        await app.press("id:desktop-header-more-button");
+        await app.waitFor("id:desktop-header-more-menu");
+
+        const menu = app.layout("id:desktop-header-more-menu");
+        expect(menu).not.toBeNull();
+        expect(menu.width).toBeGreaterThanOrEqual(220);
+        expect(menu.width).toBeLessThanOrEqual(320);
+        expect(menu.height).toBeGreaterThanOrEqual(120);
+        // Popover sits below trigger and stays cleanly inside the viewport with margin >= 8px.
+        expect(menu.y).toBeGreaterThan(moreBtn.y + moreBtn.height);
+        expect(menu.x).toBeGreaterThanOrEqual(8);
+        expect(menu.x + menu.width + 6).toBeLessThanOrEqual(1280 - 8 + 1);
+        expect(menu.y + menu.height + 6).toBeLessThanOrEqual(800 - 8 + 1);
+        // Right-aligned with trigger's right edge (6px popup padding).
+        expect(Math.abs((menu.x + menu.width + 6) - (moreBtn.x + moreBtn.width))).toBeLessThanOrEqual(2);
+
+        // All four menu actions render cleanly inside the menu bounds without clipping or overlap.
+        const rowIds = [
+          "id:desktop-header-menu-services",
+          "id:desktop-header-menu-usage",
+          "id:desktop-header-menu-terminal",
+          "id:desktop-header-menu-browser",
+        ];
+        let prevBottom = -1;
+        for (const rowId of rowIds) {
+          const row = app.layout(rowId);
+          expect(row).not.toBeNull();
+          expect(row.width).toBeGreaterThanOrEqual(200);
+          expect(row.height).toBeGreaterThanOrEqual(28);
+          expect(row.x).toBeGreaterThanOrEqual(menu.x - 1);
+          expect(row.x + row.width).toBeLessThanOrEqual(menu.x + menu.width + 1);
+          expect(row.y).toBeGreaterThanOrEqual(prevBottom);
+          prevBottom = row.y + row.height;
+        }
+      };
+
+      // 1. Workbench closed
+      await assertMoreMenuGeometry();
+      await app.keyboard.press("escape");
+      await app.waitFor("id:desktop-header-more-menu", { state: "gone" });
+
+      // 2. Workbench open (tighter right header inset on macOS)
+      await app.press("id:desktop-header-right-panel-button");
+      await app.waitFor("id:desktop-workbench");
+      await assertMoreMenuGeometry();
+
+      // 3. Selecting an action closes the overflow menu and opens Services popover cleanly
+      await app.press("id:desktop-header-menu-services");
+      await app.waitFor("id:desktop-header-more-menu", { state: "gone" });
+      await app.waitFor("id:desktop-services-popover");
+      const services = app.layout("id:desktop-services-popover");
+      expect(services).not.toBeNull();
+      expect(services.x).toBeGreaterThanOrEqual(8);
+      expect(services.x + services.width).toBeLessThanOrEqual(1280);
+    `, { platform });
   }, 60_000);
 
   test.each(['macos', 'windows'] as const)('renames a single-clicked sidebar session on Enter in Projects, Tasks, and Settled views without focus or window conflicts on %s', platform => {

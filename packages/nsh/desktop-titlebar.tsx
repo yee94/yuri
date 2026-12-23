@@ -1571,14 +1571,14 @@ export function DesktopHeader(props: {
         </Popover>
       </View>
 
-      {/* Top-Right Controls — exact 1:1 order and geometry with Electron Header.tsx:
-          1. Session overflow menu (···)
-          2. ContextUsageDisplay (subtle ring + hover/pressed % and used/limit)
-          3. WorkStatusToggle (settings-2)
-          4. OpenInAppButton (48x28 split pill with real app icon + chevron)
-          5. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
-          6. Right workbench panel toggle (folder-3)
-          7. DesktopGitHubControl (24x24 circular avatar / account switcher) */}
+      {/* Top-Right Controls:
+          1. ContextUsageDisplay (subtle ring + hover/pressed % and used/limit)
+          2. WorkStatusToggle (settings-2)
+          3. OpenInAppButton (48x28 split pill with real app icon + chevron)
+          4. DesktopCurrentHostButton (48x28 pill with connection-* icon + chevron) + Services Popover
+          5. Right workbench panel toggle (folder-3)
+          6. DesktopGitHubControl (24x24 circular avatar / account switcher)
+          7. Session overflow menu (···) */}
       <View
         desktop={{ windowDrag: false }}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, paddingLeft: 8 }}
@@ -1596,121 +1596,7 @@ export function DesktopHeader(props: {
             gap: 2,
           }}
         >
-        {/* 1. Session overflow menu (···) */}
-        <Popover
-          open={header.moreMenuOpen()}
-          placement="bottom"
-          align="end"
-          offset={6}
-          margin={8}
-          closeOnEscape
-          closeOnPressOutside
-          onOpenChange={e => setHeader('moreMenuOpen', e.open)}
-          popupStyle={{ ...desktopGlassPopoverStyle(14), minWidth: 232, padding: 6, ...glassPopoverTransition('top right') }}
-          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
-          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
-          trigger={
-            <View
-              testID="desktop-header-more-button"
-              role="button"
-              accessibilityLabel={t('header.actions.sessionMenuAria')}
-              style={{
-                width: 28,
-                height: 28,
-                ...desktopGlassSelectionStyle(header.moreMenuOpen(), 14),
-                alignItems: 'center',
-                justifyContent: 'center',
-                ...DESKTOP_BTN_TRANSITION,
-              }}
-              hoverStyle={header.moreMenuOpen() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-              activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
-            >
-              <Icon name="more-2" size={17} color={toolbarInk()} />
-            </View>
-          }
-        >
-          <View testID="desktop-header-more-menu" style={{ gap: 1 }}>
-            <Button
-              testID="desktop-header-menu-services"
-              style={glassMenuRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => openServicesFromMenu('instance')}
-            >
-              <Icon name="stack" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-                {t('header.actions.sessionMenu.servicesWithInstance', { current: currentInstanceLabel() })}
-              </Text>
-              <DesktopShortcutKbd
-                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_services_menu'))}
-                variant="hint"
-              />
-            </Button>
-
-            <Button
-              testID="desktop-header-menu-usage"
-              style={glassMenuRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => openServicesFromMenu('usage')}
-            >
-              <Icon name="timer" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('header.actions.sessionMenu.viewUsage')}
-              </Text>
-              <DesktopShortcutKbd
-                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('open_usage'))}
-                variant="hint"
-              />
-            </Button>
-
-            <GlassDivider />
-
-            <Button
-              testID="desktop-header-menu-terminal"
-              style={glassMenuRowStyle()}
-              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
-              onPress={() => runMoreAction(desktopToggleBottomTerminal)}
-            >
-              <Icon name="terminal-box" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('header.actions.toggleTerminalPanel')}
-              </Text>
-              <DesktopShortcutKbd
-                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_terminal'))}
-                variant="hint"
-              />
-            </Button>
-
-            <Button
-              testID="desktop-header-menu-browser"
-              style={{ ...glassMenuRowStyle(), ...desktopGlassSelectionStyle(isBrowserTabActive(), 8) }}
-              hoverStyle={isBrowserTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
-              onPress={() =>
-                runMoreAction(() =>
-                  desktopToggleBrowserTab(
-                    activeDir(),
-                    t('contextPanel.mode.browser'),
-                    undefined,
-                    activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
-                  ),
-                )
-              }
-            >
-              <Icon name="global" size={14} color={p().mutedForeground} />
-              <Text style={{ flex: 1, fontSize: 13, color: p().foreground }}>
-                {t('contextPanel.browser.open')}
-              </Text>
-              <DesktopShortcutKbd
-                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('open_browser_panel'))}
-                variant="hint"
-              />
-              <If when={isBrowserTabActive()}>
-                <Icon name="check" size={14} color={p().foreground} />
-              </If>
-            </Button>
-          </View>
-        </Popover>
-
-        {/* 2. Subtle Context Usage Ring (reveals % + used / limit on hover or when open) */}
+        {/* 1. Subtle Context Usage Ring (reveals % + used / limit on hover or when open) */}
         <If when={showContextUsage()}>
           <DesktopContextUsagePill
             ringSrc={contextRingSrc}
@@ -1722,7 +1608,7 @@ export function DesktopHeader(props: {
           />
         </If>
 
-        {/* 3. WorkStatusToggle (settings-2) */}
+        {/* 2. WorkStatusToggle (settings-2) */}
         <If when={activeChat()?.kind === 'session'}>
           <Button
             testID="desktop-header-work-status-toggle"
@@ -1736,12 +1622,12 @@ export function DesktopHeader(props: {
           </Button>
         </If>
 
-        {/* 4. OpenInAppButton (48x28 bordered split pill with real app icons) */}
+        {/* 3. OpenInAppButton (48x28 bordered split pill with real app icons) */}
         <If when={isLocalHost() && !!activeDir() && !activeChat()?.remote}>
           <DesktopOpenInAppButton directory={activeDir} />
         </If>
 
-        {/* 5. DesktopCurrentHostButton + shared Services Popover (Instance / Usage / MCP) */}
+        {/* 4. DesktopCurrentHostButton + shared Services Popover (Instance / Usage / MCP) */}
         <Popover
           open={desktopState.servicesMenuOpen()}
           placement="bottom"
@@ -1800,7 +1686,7 @@ export function DesktopHeader(props: {
           </View>
         </Popover>
 
-        {/* 6. Right Sidebar / Workbench Panel toggle (folder-3) */}
+        {/* 5. Right Sidebar / Workbench Panel toggle (folder-3) */}
         <Button
           testID="desktop-header-right-panel-button"
           accessibilityLabel={t('contextPanel.actions.togglePanel')}
@@ -1812,8 +1698,122 @@ export function DesktopHeader(props: {
           <Icon name="folder-3" size={16} color={desktopState.contextPanelOpen() ? p().foreground : toolbarInk()} />
         </Button>
 
-        {/* 7. GitHub account avatar / multi-account switcher */}
+        {/* 6. GitHub account avatar / multi-account switcher */}
         <DesktopGitHubControl />
+
+        {/* 7. Session overflow menu (···) */}
+        <Popover
+          open={header.moreMenuOpen()}
+          placement="bottom"
+          align="end"
+          offset={6}
+          margin={8}
+          closeOnEscape
+          closeOnPressOutside
+          onOpenChange={e => setHeader('moreMenuOpen', e.open)}
+          popupStyle={{ ...desktopGlassPopoverStyle(14), minWidth: 232, maxWidth: 320, padding: 6, ...glassPopoverTransition('top right') }}
+          popupStartingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          popupEndingClass={DESKTOP_GLASS_POPOVER_FADE_CLASS}
+          trigger={
+            <View
+              testID="desktop-header-more-button"
+              role="button"
+              accessibilityLabel={t('header.actions.sessionMenuAria')}
+              style={{
+                width: 28,
+                height: 28,
+                ...desktopGlassSelectionStyle(header.moreMenuOpen(), 14),
+                alignItems: 'center',
+                justifyContent: 'center',
+                ...DESKTOP_BTN_TRANSITION,
+              }}
+              hoverStyle={header.moreMenuOpen() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+              activeStyle={desktopGlassToolbarCapsuleActiveStyle()}
+            >
+              <Icon name="more-2" size={17} color={toolbarInk()} />
+            </View>
+          }
+        >
+          <View testID="desktop-header-more-menu" style={{ gap: 1 }}>
+            <Button
+              testID="desktop-header-menu-services"
+              style={glassMenuRowStyle()}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => openServicesFromMenu('instance')}
+            >
+              <Icon name="stack" size={14} color={p().mutedForeground} />
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {t('header.actions.sessionMenu.servicesWithInstance', { current: currentInstanceLabel() })}
+              </Text>
+              <DesktopShortcutKbd
+                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_services_menu'))}
+                variant="hint"
+              />
+            </Button>
+
+            <Button
+              testID="desktop-header-menu-usage"
+              style={glassMenuRowStyle()}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => openServicesFromMenu('usage')}
+            >
+              <Icon name="timer" size={14} color={p().mutedForeground} />
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {t('header.actions.sessionMenu.viewUsage')}
+              </Text>
+              <DesktopShortcutKbd
+                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('open_usage'))}
+                variant="hint"
+              />
+            </Button>
+
+            <GlassDivider />
+
+            <Button
+              testID="desktop-header-menu-terminal"
+              style={glassMenuRowStyle()}
+              hoverStyle={{ backgroundColor: desktopGlassHoverFill() }}
+              onPress={() => runMoreAction(desktopToggleBottomTerminal)}
+            >
+              <Icon name="terminal-box" size={14} color={p().mutedForeground} />
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {t('header.actions.toggleTerminalPanel')}
+              </Text>
+              <DesktopShortcutKbd
+                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('toggle_terminal'))}
+                variant="hint"
+              />
+            </Button>
+
+            <Button
+              testID="desktop-header-menu-browser"
+              style={{ ...glassMenuRowStyle(), ...desktopGlassSelectionStyle(isBrowserTabActive(), 8) }}
+              hoverStyle={isBrowserTabActive() ? undefined : { backgroundColor: desktopGlassHoverFill() }}
+              onPress={() =>
+                runMoreAction(() =>
+                  desktopToggleBrowserTab(
+                    activeDir(),
+                    t('contextPanel.mode.browser'),
+                    undefined,
+                    activeChat()?.remote ?? desktopState.draftRemoteProject()?.remote,
+                  ),
+                )
+              }
+            >
+              <Icon name="global" size={14} color={p().mutedForeground} />
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 13, color: p().foreground, numberOfLines: 1, textOverflow: 'ellipsis' }}>
+                {t('contextPanel.browser.open')}
+              </Text>
+              <DesktopShortcutKbd
+                shortcut={formatDesktopShortcutDisplay(getEffectiveDesktopShortcutCombo('open_browser_panel'))}
+                variant="hint"
+              />
+              <If when={isBrowserTabActive()}>
+                <Icon name="check" size={14} color={p().foreground} />
+              </If>
+            </Button>
+          </View>
+        </Popover>
         </View>
 
       </View>
