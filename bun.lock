@@ -101,7 +101,7 @@
     },
     "packages/ui": {
       "name": "@yuriai/ui",
-      "version": "0.4.7-beta.4",
+      "version": "0.4.7-beta.7",
       "dependencies": {
         "@aparajita/capacitor-secure-storage": "^8.0.0",
         "@base-ui/react": "^1.4.0",
@@ -216,7 +216,7 @@
     },
     "packages/web": {
       "name": "@yuriai/web",
-      "version": "0.4.7-beta.4",
+      "version": "0.4.7-beta.7",
       "bin": {
         "yuri": "./bin/cli.js",
       },
@@ -301,11 +301,11 @@
         "zustand": "^5.0.8",
       },
       "optionalDependencies": {
-        "@yuriai/gateway-native-darwin-arm64": "0.4.7-beta.4",
-        "@yuriai/gateway-native-darwin-x64": "0.4.7-beta.4",
-        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.7-beta.4",
-        "@yuriai/gateway-native-linux-x64-gnu": "0.4.7-beta.4",
-        "@yuriai/gateway-native-win32-x64": "0.4.7-beta.4",
+        "@yuriai/gateway-native-darwin-arm64": "0.4.7-beta.7",
+        "@yuriai/gateway-native-darwin-x64": "0.4.7-beta.7",
+        "@yuriai/gateway-native-linux-arm64-gnu": "0.4.7-beta.7",
+        "@yuriai/gateway-native-linux-x64-gnu": "0.4.7-beta.7",
+        "@yuriai/gateway-native-win32-x64": "0.4.7-beta.7",
       },
     },
   },
@@ -1511,15 +1511,15 @@
 
     "@yuriai/gateway": ["@yuriai/gateway@workspace:packages/gateway"],
 
-    "@yuriai/gateway-native-darwin-arm64": ["@yuriai/gateway-native-darwin-arm64@0.4.7-beta.4", "", { "os": "darwin", "cpu": "arm64" }, "sha512-4tX0exsNHTxPprrtyrGJ2/VOAtw+tHlmHZQQMrVZxWZyoUHbOp1mhde56mgWr8ipjD/JL4myCqrLZeb9a/60AA=="],
+    "@yuriai/gateway-native-darwin-arm64": ["@yuriai/gateway-native-darwin-arm64@0.4.7-beta.7", "", { "os": "darwin", "cpu": "arm64" }, "sha512-TV+TZ1bNwFL0c65W/CdsY3RHWLauGqB4p/OI/AkXzmA6+9B9RQrv1feOofGWFQc3CLyAyoYSomjwzp7t4BbF5g=="],
 
-    "@yuriai/gateway-native-darwin-x64": ["@yuriai/gateway-native-darwin-x64@0.4.7-beta.4", "", { "os": "darwin", "cpu": "x64" }, "sha512-arluezj9EcaoyCZyHOPmqIlkn3Wm3Va8AXVnbIuqikRKkEbDActOhbnp/fCYhvJE0Zmk2udi/cHXtaD6grZBLA=="],
+    "@yuriai/gateway-native-darwin-x64": ["@yuriai/gateway-native-darwin-x64@0.4.7-beta.7", "", { "os": "darwin", "cpu": "x64" }, "sha512-q0bOMdf7Bg6HvI1OKEWRRTzuDzj71N3mxbbwEgdrTW+a4U+Zs25Lf8ADTH7Dw1I5JJ+oUKIEnr6Snz9XK/YuuQ=="],
 
-    "@yuriai/gateway-native-linux-arm64-gnu": ["@yuriai/gateway-native-linux-arm64-gnu@0.4.7-beta.4", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-jvolSwvccGAmxTta804r3i7l/FAh4oOsv8L3gDp+lCib5s1oNuVJb6WdkBdMnpR3pZpx1nPMxV+qbGgvDp0F8Q=="],
+    "@yuriai/gateway-native-linux-arm64-gnu": ["@yuriai/gateway-native-linux-arm64-gnu@0.4.7-beta.7", "", { "os": "linux", "cpu": "arm64", "libc": "glibc" }, "sha512-M5Vcu3PSrxRNw0hef9YbSkqX7+iSrW4yHCidPaLqwWo8IiMVZ3vop6F520xrHlbm7zMa8Cd38yO6skIBKyAaww=="],
 
-    "@yuriai/gateway-native-linux-x64-gnu": ["@yuriai/gateway-native-linux-x64-gnu@0.4.7-beta.4", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-awVMdsis+KSMwrjTKlJN+W73nuVYAccGWLEwE9+JAfikcV52OwVUVoU12WtdPexBx60OpF58Vi3yNsoDGd2q5g=="],
+    "@yuriai/gateway-native-linux-x64-gnu": ["@yuriai/gateway-native-linux-x64-gnu@0.4.7-beta.7", "", { "os": "linux", "cpu": "x64", "libc": "glibc" }, "sha512-1w+gjXxYEnlcmxv2e4FnaUNGF23x1iL5ArIIr2oVqgJv/c7KMn/NTo9qyltdAz78rh10Kg07IaOTM9kuGQDb7g=="],
 
-    "@yuriai/gateway-native-win32-x64": ["@yuriai/gateway-native-win32-x64@0.4.7-beta.4", "", { "os": "win32", "cpu": "x64" }, "sha512-yz1Qy2gGopTA3bnCFtCi456n/Ha7ZF2Ymepw5dfJHukMLjWrN6oUo+Earw6sVf6AzLd8nicKhxiEqRoQbbyHDQ=="],
+    "@yuriai/gateway-native-win32-x64": ["@yuriai/gateway-native-win32-x64@0.4.7-beta.7", "", { "os": "win32", "cpu": "x64" }, "sha512-KL9gdbUQ8kdS7ZHccNuUkvIdXnHmc0J1sTwuYw21gGkt4osqEUbN/nRz49qjUxtKEiTTF3O3rbNWJzxUbGy/0g=="],
 
     "@yuriai/nsh": ["@yuriai/nsh@workspace:packages/nsh"],
 
