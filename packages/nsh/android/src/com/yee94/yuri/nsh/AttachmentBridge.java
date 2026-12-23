@@ -43,7 +43,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
     private static final String TAG = "YuriNsh";
     private static final int REQUEST = 0x5101;
     private static final int MAX_RECEIPTS = 64;
-    private static final int MAX_PHOTOS = 10;
+    private static final int MAX_BATCH = 10;
     private static final int MAX_BYTES = 25 * 1024 * 1024;
     private static final int MAX_ICON_BYTES = 5 * 1024 * 1024;
     private static final String PROJECT_ICON = "project-icon";
@@ -102,7 +102,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         final String requestID;
         final String kind;
         final HostLease.Scope expected;
-        final boolean multiplePhotos;
+        final boolean multiple;
         final CompletableFuture<List<Uri>> picked = new CompletableFuture<>();
         volatile boolean cancelled;
         volatile AttachmentRuntime.Operation operation;
@@ -113,11 +113,11 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
             if (value != null) value.release();
         }
 
-        Session(String requestID, String kind, HostLease.Scope expected, boolean multiplePhotos) {
+        Session(String requestID, String kind, HostLease.Scope expected, boolean multiple) {
             this.requestID = requestID;
             this.kind = kind;
             this.expected = expected;
-            this.multiplePhotos = multiplePhotos;
+            this.multiple = multiple;
         }
     }
 
@@ -204,16 +204,17 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         List<Uri> selected = new ArrayList<>();
         if (resultCode == Activity.RESULT_OK && data != null) {
             android.content.ClipData clip = data.getClipData();
-            if (current.multiplePhotos && clip != null) {
-                if (clip.getItemCount() > MAX_PHOTOS) {
-                    current.picked.completeExceptionally(new Failure("attachment_photo_limit"));
+            if (current.multiple && clip != null && clip.getItemCount() > 0) {
+                if (clip.getItemCount() > MAX_BATCH) {
+                    current.picked.completeExceptionally(new Failure("images".equals(current.kind) ? "attachment_photo_limit" : "attachment_file_limit"));
                     return true;
                 }
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri uri = clip.getItemAt(i).getUri();
                     if (uri != null) selected.add(uri);
                 }
-            } else if (data.getData() != null) selected.add(data.getData());
+            }
+            if (selected.isEmpty() && data.getData() != null) selected.add(data.getData());
         }
         current.picked.complete(selected);
         return true;
@@ -329,7 +330,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
                     throw new AttachmentUploadPolicy.Failure(AttachmentUploadPolicy.Failure.CAPACITY);
                 }
             }
-            next = new Session(requestID, (String) kind, expected, "images".equals(kind) && assistantValue == null);
+            next = new Session(requestID, (String) kind, expected, ("images".equals(kind) || "files".equals(kind)) && assistantValue == null);
             session = next;
         }
         try {
@@ -364,7 +365,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
                 return null;
             }
             if (invalidated || next.cancelled) throw new Cancelled();
-            if (picked.size() > 1) return stagePhotos(next, host, picked);
+            if (next.multiple && picked.size() > 1) return stageBatch(next, host, picked);
             NativeAttachment attachment = read(picked.get(0), projectIcon ? MAX_ICON_BYTES : MAX_BYTES);
             if (projectIcon) {
                 if (invalidated || next.cancelled) throw new Cancelled();
@@ -396,7 +397,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         }
     }
 
-    private Object stagePhotos(Session next, AttachmentRuntime host, List<Uri> picked) throws Exception {
+    private Object stageBatch(Session next, AttachmentRuntime host, List<Uri> picked) throws Exception {
         List<Map<String, Object>> staged = new ArrayList<>();
         Exception firstFailure = null;
         try {
@@ -504,7 +505,7 @@ public final class AttachmentBridge implements NativeHandlers.Bridge, NativeHand
         if (PROJECT_ICON.equals(next.kind)) {
             intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/png", "image/jpeg", "image/svg+xml" });
         }
-        if (next.multiplePhotos) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        if (next.multiple) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         CompletableFuture<Void> launched = new CompletableFuture<>();
         NativeHandlers.post(() -> {

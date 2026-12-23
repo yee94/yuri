@@ -30,7 +30,11 @@ enum NativeFailure: Error { case message(String) }
             await until { presenter.presentedViewController != nil }
             let old = presenter.presentedViewController!
             if kind == "images" { bridge.picker(old as! PHPickerViewController, didFinishPicking: []) }
-            else if kind == "files" { bridge.documentPickerWasCancelled(old as! UIDocumentPickerViewController) }
+            else if kind == "files" {
+                let docPicker = old as! UIDocumentPickerViewController
+                precondition(!docPicker.allowsMultipleSelection, "assistant file picker must stay single-select")
+                bridge.documentPickerWasCancelled(docPicker)
+            }
             else { try bridge.cancelPick(args(kind)) }
             for _ in 0..<20 { await Task.yield() }
             precondition(!settled, "continuation settled before actual dismiss completion")
@@ -68,6 +72,33 @@ enum NativeFailure: Error { case message(String) }
             } as? [String: String]
             precondition(upload?["name"] == descriptor["name"])
         }
+        let docA = file.deletingLastPathComponent().appendingPathComponent("alpha.txt")
+        let docB = file.deletingLastPathComponent().appendingPathComponent("beta.txt")
+        let missingDoc = file.deletingLastPathComponent().appendingPathComponent("missing.txt")
+        try Data("alpha".utf8).write(to: docA)
+        try Data("beta".utf8).write(to: docB)
+        let fileBatch = Task { try await bridge.pick(["kind": "files", "requestId": "file-batch", "expectedHost": scope.publicValue]) }
+        await until { presenter.presentedViewController != nil }
+        let filePicker = presenter.presentedViewController as! UIDocumentPickerViewController
+        precondition(filePicker.allowsMultipleSelection, "session file picker must allow multiple selection")
+        bridge.documentPicker(filePicker, didPickDocumentsAt: [docA, docB])
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        let stagedFiles = try await fileBatch.value as? [[String: String]]
+        precondition(stagedFiles?.compactMap { $0["name"] } == ["alpha.txt", "beta.txt"])
+        let partialFiles = Task { try await bridge.pick(["kind": "files", "requestId": "file-partial", "expectedHost": scope.publicValue]) }
+        await until { presenter.presentedViewController != nil }
+        let partialPicker = presenter.presentedViewController as! UIDocumentPickerViewController
+        bridge.documentPicker(partialPicker, didPickDocumentsAt: [docA, missingDoc])
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        let partialResult = try await partialFiles.value as? [String: Any]
+        let partialList = partialResult?["attachments"] as? [[String: String]]
+        precondition(partialResult?["incomplete"] as? Bool == true && partialList?.compactMap { $0["name"] } == ["alpha.txt"])
+        let tooManyFiles = Task { try await bridge.pick(["kind": "files", "requestId": "file-limit", "expectedHost": scope.publicValue]) }
+        await until { presenter.presentedViewController != nil }
+        let limitPicker = presenter.presentedViewController as! UIDocumentPickerViewController
+        bridge.documentPicker(limitPicker, didPickDocumentsAt: Array(repeating: docA, count: 11))
+        await until { !AttachmentUIKit.dismissals.isEmpty }; AttachmentUIKit.completeDismissal()
+        do { _ = try await tooManyFiles.value; fatalError("file limit must fail") } catch { }
         var providerSettled = false, uploads = 0
         runtime.upload = { _, _, _ in uploads += 1; return [:] }
         let waiting = Task { defer { providerSettled = true }; return try await bridge.pick(args("provider-wait")) }

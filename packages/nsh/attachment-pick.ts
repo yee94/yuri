@@ -93,7 +93,7 @@ export function createAttachmentPick(input: { target: Pick<ChatTarget, 'kind' | 
       const raw = await input.call('runtime.pickAttachment', { kind, requestId: token.requestId, expectedHost, ...(target.kind === 'assistant' ? { assistantID: target.id, ...context } : {}) }, { timeout: 0 });
       if (!current(token)) { discardRejected(token, raw); pendingCleanup.set(token.requestId, token); if (!await cancelExact(token)) cancelFailed(token); return false; }
       if (raw === null) return false;
-      const batch = kind === 'images' && target.kind === 'session' ? record(raw) : {};
+      const batch = (kind === 'images' || kind === 'files') && target.kind === 'session' ? record(raw) : {};
       if (batch.incomplete === true && Array.isArray(batch.attachments)) { const adopted = await finish(token, batch.attachments); if (adopted && input.current() && operation.current()) input.failed('pick'); return adopted; }
       return await finish(token, raw);
     } catch (failure) {

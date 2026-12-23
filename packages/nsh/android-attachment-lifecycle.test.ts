@@ -13,12 +13,12 @@ test('production Android attachment picker reopens after runtime invalidation an
     'android/app/Activity.java': `package android.app;
       public class Activity {
         public static final int RESULT_OK = -1;
-        public final java.io.File folder; public Runnable onPick; public int launches;
+        public final java.io.File folder; public Runnable onPick; public int launches; public android.content.Intent lastIntent;
         public Activity(java.io.File folder) { this.folder = folder; }
         public java.io.File getFilesDir() { return folder; }
         public String getPackageName() { return "fixture"; }
         public android.content.ContentResolver getContentResolver() { return new android.content.ContentResolver(); }
-        public void startActivityForResult(android.content.Intent intent, int request) { launches++; onPick.run(); }
+        public void startActivityForResult(android.content.Intent intent, int request) { launches++; lastIntent = intent; onPick.run(); }
       }`,
     'android/content/Intent.java': `package android.content;
       public class Intent {
@@ -27,25 +27,38 @@ test('production Android attachment picker reopens after runtime invalidation an
         public static final int FLAG_GRANT_READ_URI_PERMISSION=1;
         public android.net.Uri data;
         public ClipData clip;
+        public boolean allowMultiple;
         public Intent(String action) {} public Intent addCategory(String value) { return this; }
         public Intent setType(String value) { return this; } public Intent addFlags(int value) { return this; }
         public android.net.Uri getData() { return data; }
         public ClipData getClipData() { return clip; }
-        public Intent putExtra(String key, boolean value) { return this; }
+        public Intent putExtra(String key, boolean value) { if (EXTRA_ALLOW_MULTIPLE.equals(key)) allowMultiple = value; return this; }
         public Intent putExtra(String key, String[] value) { return this; }
       }`,
     'android/content/ClipData.java': `package android.content;
       public class ClipData {
-        public int getItemCount() { return 2; }
-        public Item getItemAt(int index) { return new Item(); }
-        public static class Item { public android.net.Uri getUri() { return new android.net.Uri(); } }
+        public final android.net.Uri[] uris;
+        public ClipData() { this(new android.net.Uri[] { new android.net.Uri(), new android.net.Uri() }); }
+        public ClipData(android.net.Uri... uris) { this.uris = uris; }
+        public int getItemCount() { return uris.length; }
+        public Item getItemAt(int index) { return new Item(uris[index]); }
+        public static class Item {
+          final android.net.Uri uri;
+          public Item(android.net.Uri uri) { this.uri = uri; }
+          public android.net.Uri getUri() { return uri; }
+        }
       }`,
-    'android/net/Uri.java': 'package android.net; public class Uri {}',
+    'android/net/Uri.java': `package android.net;
+      public class Uri {
+        public final boolean unreadable;
+        public Uri() { this(false); }
+        public Uri(boolean unreadable) { this.unreadable = unreadable; }
+      }`,
     'android/content/ContentResolver.java': `package android.content;
       public class ContentResolver {
         public String getType(android.net.Uri uri) { return "text/plain"; }
         public android.database.Cursor query(android.net.Uri uri, String[] projection, String selection, String[] args, String sort) { return null; }
-        public java.io.InputStream openInputStream(android.net.Uri uri) { return new java.io.ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
+        public java.io.InputStream openInputStream(android.net.Uri uri) { return uri != null && uri.unreadable ? null : new java.io.ByteArrayInputStream("fixture".getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
       }`,
     'android/util/Log.java': 'package android.util; public class Log { public static int w(String tag, String message, Throwable error) { return 0; } }',
     'android/util/Base64.java': 'package android.util; public class Base64 { public static final int NO_WRAP=2; public static String encodeToString(byte[] data, int flags) { return java.util.Base64.getEncoder().encodeToString(data); } }',
@@ -85,12 +98,22 @@ test('production Android attachment picker reopens after runtime invalidation an
             if (!scope.hostID.equals("fixture") || !new String(data,java.nio.charset.StandardCharsets.UTF_8).equals("fixture") || !mime.equals("text/plain")) throw new AssertionError("picker descriptor mismatch");
             return Map.of("uri","file:///fixture.txt","name",name,"mime",mime);
           }
-          public AttachmentRuntime.Operation contactOperation(HostLease.Scope s,String id,Integer g,String r,AttachmentReceiptJournal.DraftContext c,AttachmentReceiptJournal j) { throw new AssertionError(); }
+          public AttachmentRuntime.Operation contactOperation(HostLease.Scope s,String id,Integer g,String r,AttachmentReceiptJournal.DraftContext c,AttachmentReceiptJournal j) {
+            return new AttachmentRuntime.Operation((d,n,m) -> Map.of(), () -> Map.of(), () -> {}, a -> {}, () -> false);
+          }
           public AttachmentRuntime.Operation restoreOperation(AttachmentReceiptJournal.Record r,HostLease.Scope s,AttachmentReceiptJournal j) { throw new AssertionError(); }
         }
         static Object pick(com.longbridge.nsh.NshView view) throws Exception { return pick(view, "files"); }
         static Object pick(com.longbridge.nsh.NshView view, String kind) throws Exception {
           return call(view,"runtime.pickAttachment",Map.of("kind",kind,"requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")));
+        }
+        static String reject(com.longbridge.nsh.NshView view, String handler, Map<String,Object> input) throws Exception {
+          CompletableFuture<String> done = new CompletableFuture<>();
+          view.handlers.get(handler).call(input,new com.longbridge.nsh.NshHostReply() {
+            public void resolve(Object value) { done.completeExceptionally(new AssertionError("expected rejection, got " + value)); }
+            public void reject(String error) { done.complete(error); }
+          });
+          return done.get(2,TimeUnit.SECONDS);
         }
         static Object call(com.longbridge.nsh.NshView view, String handler, Map<String,Object> input) throws Exception {
           CompletableFuture<Object> done = new CompletableFuture<>();
@@ -125,8 +148,41 @@ test('production Android attachment picker reopens after runtime invalidation an
             android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData();
             bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
           };
-          if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 1) throw new AssertionError("photo batch must stage without uploading");
+          if (!((pick(view, "images")) instanceof List<?> batch) || batch.size() != 2 || runtime.uploads != 1 || !activity.lastIntent.allowMultiple) throw new AssertionError("photo batch must stage without uploading");
           activity.onPick = () -> {
+            if (!activity.lastIntent.allowMultiple) throw new AssertionError("session file picker must allow multiple");
+            android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData();
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          if (!((pick(view, "files")) instanceof List<?> fileBatch) || fileBatch.size() != 2 || runtime.uploads != 1) throw new AssertionError("file batch must stage without uploading");
+          activity.onPick = () -> {
+            android.content.Intent result = new android.content.Intent("result");
+            result.clip = new android.content.ClipData(new android.net.Uri(), new android.net.Uri(true));
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          if (!((pick(view, "files")) instanceof Map<?,?> partial) || !Boolean.TRUE.equals(partial.get("incomplete")) || !(partial.get("attachments") instanceof List<?> partialFiles) || partialFiles.size() != 1) throw new AssertionError("partial file batch must keep succeeded files");
+          activity.onPick = () -> {
+            android.content.Intent result = new android.content.Intent("result");
+            result.clip = new android.content.ClipData(new android.net.Uri[0]);
+            result.data = new android.net.Uri();
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          if (!(pick(view, "files") instanceof Map<?,?> fallbackFile) || !fallbackFile.get("uri").toString().startsWith("local-attachment:")) throw new AssertionError("empty clip must fall back to intent data");
+          activity.onPick = () -> {
+            android.net.Uri[] eleven = new android.net.Uri[11];
+            Arrays.fill(eleven, new android.net.Uri());
+            android.content.Intent result = new android.content.Intent("result"); result.clip = new android.content.ClipData(eleven);
+            bridge.onActivityResult(0x5101,android.app.Activity.RESULT_OK,result);
+          };
+          String limitError = reject(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease")));
+          if (!"attachment_file_limit".equals(limitError)) throw new AssertionError("expected attachment_file_limit, got " + limitError);
+          activity.onPick = () -> {
+            if (activity.lastIntent.allowMultiple) throw new AssertionError("assistant file picker must stay single-select");
+            bridge.onActivityResult(0x5101,0,null);
+          };
+          if (call(view,"runtime.pickAttachment",Map.of("kind","files","requestId",UUID.randomUUID().toString(),"expectedHost",Map.of("hostID","fixture","lease","lease"),"assistantID","bot","contactGeneration",1,"draftIdentity","draft","draftRevision",1,"pageOperation","page_1")) != null) throw new AssertionError("cancelled assistant pick must resolve null");
+          activity.onPick = () -> {
+            if (activity.lastIntent.allowMultiple) throw new AssertionError("icon picker must stay single-select");
             if (!ForegroundHold.held()) throw new AssertionError("icon picker must preserve the foreground lease");
             bridge.onActivityResult(0x5101,0,null);
           };

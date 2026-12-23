@@ -170,7 +170,7 @@ Projects 的 Apps 库存和完整目录在独立 WK 中离屏读取。库存只�
 ## Attachments
 
 `runtime.pickAttachment({kind: 'images' | 'files'})` uses PHPicker or the document
-picker. Cancellation returns `null`. A regular session can select up to ten photos in order. Selections return opaque `local-attachment:` draft references backed by protected app-private files. `runtime.previewStagedAttachment` decodes a bounded local thumbnail. Multiple selections return an array, or `{attachments, incomplete: true}` after a partial local import.
+picker. Cancellation returns `null`. A regular session can select up to ten photos or files in order. Selections return opaque `local-attachment:` draft references backed by protected app-private files. `runtime.previewStagedAttachment` decodes a bounded local thumbnail. Multiple selections return an array, or `{attachments, incomplete: true}` after a partial local import.
 Original bytes stay native. Swift reads regular files with no-follow semantics,
 rejects directories/symlinks/empty files and limits reads to 25 MiB. On submission,
 `runtime.uploadStagedAttachment` hashes the data with SHA-256 and sends a raw PUT to

@@ -120,7 +120,7 @@ OriginOS 会话顶栏的返回、标题胶囊与菜单按钮各自保持独立�
 | `navigation.keyboard-handoff` | 窗口临时接管已可见的输入法，首条消息换页后由会话编辑器接管焦点 |
 | `feedback.layout` | 只读顶部 inset/平台 Toolbar 几何 |
 | `schedule.dateContext` | IANA 时区偏移与 DST transition，`java.time` |
-| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片多选（最多 10 张），逐张校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS。项目图标单选复用前台保留，读取不超过 5 MiB，直接返回选中的字节与类型 |
+| `runtime.pickAttachment` / `cancelAttachment` / `reconcileAttachment` / `acknowledgeAttachment` / `pendingAttachments` | `ACTION_OPEN_DOCUMENT`，普通会话照片和文件多选（最多 10 个），逐个校验并存入设备私有草稿目录，部分失败保留成功结果。Bot 继续用 receipt journal 与阶段 CAS。项目图标单选复用前台保留，读取不超过 5 MiB，直接返回选中的字节与类型 |
 | `runtime.uploadStagedAttachment` / `previewStagedAttachment` / `discardStagedAttachment` | 普通会话只在提交时上传本机草稿附件，沿用 25 MiB 校验、SHA-256 和目标 Host 授权。图片预览读取本机缩略图，草稿移除后释放设备副本 |
 | `camera.scan` | `QrScanner` 提供 Camera2 预览、取景框和左上角圆形返回。`backLabel` 从客户端字典传入。取消、权限和扫码结果仍交给原连接流程 |
 
