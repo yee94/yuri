@@ -1231,12 +1231,29 @@ async function main() {
   process.stdin.on('close', () => { void shutdown(); });
 }
 
+function stripWindowsVerbatimPrefix(value) {
+  if (/^\\\\\?\\unc\\/i.test(value)) {
+    return `\\\\${value.slice(8)}`;
+  }
+  if (value.startsWith('\\\\?\\')) {
+    return value.slice(4);
+  }
+  return value;
+}
+
+export function comparableEntryPath(value, platform = process.platform, resolvePath = path.resolve) {
+  // Windows canonicalized paths carry a verbatim prefix (`\\?\F:\...`); Node 26 keeps
+  // it in argv while `__filename` is plain, so strip it before comparing.
+  const plain = stripWindowsVerbatimPrefix(resolvePath(stripWindowsVerbatimPrefix(value)));
+  return platform === 'win32' ? plain.toLowerCase() : plain;
+}
+
 function isMainEntry() {
   if (!process.argv[1]) return false;
   try {
-    return fs.realpathSync(process.argv[1]) === fs.realpathSync(__filename);
+    return comparableEntryPath(fs.realpathSync(process.argv[1])) === comparableEntryPath(fs.realpathSync(__filename));
   } catch {
-    return path.resolve(process.argv[1]) === __filename;
+    return comparableEntryPath(process.argv[1]) === comparableEntryPath(__filename);
   }
 }
 

@@ -3,7 +3,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
+import { assertNshRevision, nshRevision, resolveNshExecutable } from './nsh-toolchain.mjs';
 import { readDesktopOtaConfig, writeDesktopOtaConfig } from './desktop-ota-config.mjs';
 import { stageWindowsTerminal, verifyWindowsTerminal } from './windows-terminal.mjs';
 
@@ -124,6 +124,12 @@ const guiPreviewDir = path.join(outRoot, 'gui-plugin-preview');
 if (!skipBundle) {
   const { stageNativeApplication, validateNativeApplicationBundle } = await import('./stage-native-application.mjs');
   const nshBin = await resolveDesktopNshBin();
+  // The bundle imports runtime exports (e.g. `nsh:rt`'s `clone`) from the CLI's
+  // revision; a newer CLI against the pinned Rust platform crate compiles a
+  // bundle the desktop host cannot evaluate, leaving the window stuck at startup.
+  if (!nshSourceDir) {
+    assertNshRevision(nshBin);
+  }
   const stageParent = mkdtempSync(path.join(tmpdir(), 'yuri-nsh-desktop-stage-'));
   const stageRoot = path.join(stageParent, 'stage');
   try {

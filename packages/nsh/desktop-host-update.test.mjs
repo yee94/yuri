@@ -205,3 +205,17 @@ test.each(['installer', 'ota'])('the desktop Gateway applies and verifies an exa
     await rm(dataDir, { recursive: true, force: true });
   }
 }, 20_000);
+
+test('comparableEntryPath normalizes Windows verbatim prefixes and case while preserving POSIX case', async () => {
+  const { comparableEntryPath } = await import('./desktop/local-server.mjs');
+  expect(comparableEntryPath('\\\\?\\F:\\Yuri\\server\\local-server.mjs', 'win32', path.win32.resolve))
+    .toBe(comparableEntryPath('f:/yuri/server/local-server.mjs', 'win32', path.win32.resolve));
+  expect(comparableEntryPath('\\\\?\\F:/Yuri/server/local-server.mjs', 'win32', path.win32.resolve))
+    .toBe('f:\\yuri\\server\\local-server.mjs');
+  expect(comparableEntryPath('\\\\?\\UNC\\Files\\Share\\local-server.mjs', 'win32', path.win32.resolve))
+    .toBe('\\\\files\\share\\local-server.mjs');
+  expect(comparableEntryPath('/Users/Dev/Local-Server.mjs', 'darwin', path.posix.resolve))
+    .toBe('/Users/Dev/Local-Server.mjs');
+  expect(comparableEntryPath('/Users/Dev/Local-Server.mjs', 'darwin', path.posix.resolve))
+    .not.toBe(comparableEntryPath('/users/dev/local-server.mjs', 'darwin', path.posix.resolve));
+});
