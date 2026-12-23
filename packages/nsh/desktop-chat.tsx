@@ -465,7 +465,7 @@ function DesktopTranscriptSkeleton(props: {
     }
     void pulse.play(
       { keyframes: [{ offset: 0, opacity: 0.45 }, { offset: 0.5, opacity: 0.85 }, { offset: 1, opacity: 0.45 }] },
-      { duration: 1400, easing: 'easeInOut', iterations: 'infinite' },
+      { duration: 1400, easing: 'easeInOut', iterations: 'infinite', frameRate: 24 },
     );
   });
   cleanup(() => pulse.stop());
@@ -4423,7 +4423,7 @@ export function DesktopChat(props: DesktopChatProps) {
         flexDirection: 'column',
       }}
     >
-      <If when={session && !assistantSurface() && !contextPanel()}>
+      <If when={session && !assistantSurface() && !contextPanel() && viewActive()}>
         <ChatAmbientBackdrop
           sessionKey={() => props.target.id}
           modelHint={() => {
@@ -4444,7 +4444,7 @@ export function DesktopChat(props: DesktopChatProps) {
           active={viewActive}
         />
       </If>
-      <If when={!props.miniChat}>
+      <If when={!props.miniChat && viewActive()}>
         <DesktopChromeSlot
           slot="workspace.backdrop"
           active={viewActive}

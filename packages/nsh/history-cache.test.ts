@@ -496,19 +496,23 @@ it('stores settled bulky tool output as the Host slim part on disk only, and wri
   await cache.write('scope', { messages: [message('user', 'user'), tooling, running], cursor: null, complete: true, revert: null }, () => true);
   expect(cache.peek('scope')?.messages[1]).toBe(tooling);
   const slot = [...storage.values.keys()].find(name => name.includes(':record:'))!;
-  // Only the running message keeps the image: content, tools and contextRaw, without a contextContent copy.
-  expect(storage.values.get(slot)!.split(image.data).length - 1).toBe(3);
+  // Only the running message keeps the image, deduplicated once on disk instead of 3x across content/tools/contextRaw.
+  expect(storage.values.get(slot)!.split(image.data).length - 1).toBe(1);
   const restored = (await createNativeHistoryCache(storage).read('scope'))!;
   const [, cold, live] = restored.messages;
   const big = cold.content!.find(part => part.id === 'big')!;
   expect(big.slim).toBe(true); expect(big.state).toEqual({ status: 'completed', title: 'shot.png', input: { filePath: 'shot.png' } });
   expect(cold.tools.find(part => part.id === 'big')?.slim).toBe(true);
-  expect((cold.contextRaw!.parts as Array<Record<string, unknown>>).find(part => part.id === 'big')?.slim).toBe(true);
+  expect(cold.tools.find(part => part.id === 'big')).toBe(big);
+  expect((cold.contextRaw!.parts as Array<Record<string, unknown>>).find(part => part.id === 'big')).toBe(big);
   expect(cold.content!.find(part => part.id === 'small')?.slim).toBeUndefined();
   expect(cold.content!.find(part => part.id === 'edit')?.slim).toBeUndefined();
   expect(cold.contextContent).toBe(cold.content);
-  // A message still running keeps its whole output.
-  expect(live.content!.find(part => part.id === 'big')?.slim).toBeUndefined();
+  // A message still running keeps its whole output across content, tools, and contextRaw with shared references.
+  const liveBig = live.content!.find(part => part.id === 'big')!;
+  expect(liveBig.slim).toBeUndefined();
+  expect(live.tools.find(part => part.id === 'big')).toBe(liveBig);
+  expect((live.contextRaw!.parts as Array<Record<string, unknown>>).find(part => part.id === 'big')).toBe(liveBig);
 });
 it('keeps the latest loaded window whole in memory and evicts older sessions first', async () => {
   const storage = storageFixture(), cache = createNativeHistoryCache(storage, { sessions: 4, bytes: 60_000, durableSessions: 4 });
@@ -607,4 +611,65 @@ it('slims oversized snapshot.files on disk while preserving authoritative fileCo
   expect(restoredSnap?.files).toHaveLength(50);
   expect(restoredSnap?.fileCount).toBe(5000);
   expect(restoredSnap?.filesTruncated).toBe(true);
+});
+
+it('deduplicates tools, files, and contextRaw parts on disk, slims bulky settled skill/bash tools, stays v1 backward compatible, and skips redundant MRU index writes', async () => {
+  const storage = storageFixture(), cache = createNativeHistoryCache(storage);
+  const skillBody = 'S'.repeat(30_000), bashBody = 'B'.repeat(25_000), textBody = 'T'.repeat(8_000);
+  const raw = {
+    id: 'msg-dedup',
+    type: 'assistant',
+    time: { created: 1, completed: 2 },
+    tokens: { input: 1000, output: 200 },
+    parts: [
+      { id: 't1', type: 'text', text: textBody },
+      { id: 'sk1', type: 'tool', tool: 'skill', state: { status: 'completed', title: 'yuri', output: skillBody } },
+      { id: 'sh1', type: 'tool', tool: 'bash', state: { status: 'completed', title: 'ls', output: bashBody } },
+      { id: 'ed1', type: 'tool', tool: 'edit', state: { status: 'completed', title: 'a.ts', output: 'E'.repeat(20_000) } },
+    ],
+  };
+  const msg = messageFrom(raw)!;
+  await cache.write('scope', { messages: [message('u1', 'user'), msg], cursor: null, complete: true, revert: null }, () => true);
+
+  const slot = [...storage.values.keys()].find(name => name.includes(':record:'))!;
+  const rawDisk = storage.values.get(slot)!;
+  // Bulky settled skill/bash are slimmed on disk; edit stays inline but written only once (not 3x).
+  expect(rawDisk).not.toContain(skillBody);
+  expect(rawDisk).not.toContain(bashBody);
+  expect(rawDisk.split('E'.repeat(20_000)).length - 1).toBe(1);
+  // Text body is written only once (deduplicated from both message.text and contextRaw.parts).
+  expect(rawDisk.split(textBody).length - 1).toBe(1);
+
+  const cold = createNativeHistoryCache(storage);
+  const writesBeforeRead = storage.setItem.mock.calls.length;
+  const restored = (await cold.read('scope'))!;
+  // Already MRU entry: read() skips redundant index rewrite.
+  expect(storage.setItem.mock.calls.length).toBe(writesBeforeRead);
+
+  const m = restored.messages[1]!;
+  expect(m.tools.map(t => t.id)).toEqual(['sk1', 'sh1', 'ed1']);
+  expect(m.tools[0]!.slim).toBe(true);
+  expect(m.tools[1]!.slim).toBe(true);
+  expect(m.tools[2]!.slim).toBeUndefined();
+  expect(m.tools[2]).toBe(m.content![3]);
+  // contextRaw.parts restores exact structure (text without injected ordinal + shared tool refs).
+  const restoredParts = m.contextRaw!.parts as Array<Record<string, unknown>>;
+  expect(restoredParts).toHaveLength(4);
+  expect(restoredParts[0]).toEqual({ id: 't1', type: 'text', text: textBody });
+  expect('ordinal' in restoredParts[0]!).toBe(false);
+  expect(restoredParts[3]).toBe(m.content![3]);
+
+  // Legacy v1 record without derivedToolsIDs / compactRaw still reads identically.
+  const legacyRaw = JSON.stringify({
+    version: 1,
+    key: 'legacy',
+    snapshot: { messages: [message('legacy-1')], cursor: null, complete: true, revert: null },
+  });
+  const legacySlot = 'nsh:history-cache:v1:record:legacy-slot';
+  storage.values.set(legacySlot, legacyRaw);
+  const idx = JSON.parse(storage.values.get('nsh:history-cache:v1:index')!);
+  idx.entries.unshift({ key: 'legacy', slot: legacySlot, bytes: legacyRaw.length });
+  storage.values.set('nsh:history-cache:v1:index', JSON.stringify(idx));
+  const legacyRestored = await createNativeHistoryCache(storage).read('legacy');
+  expect(legacyRestored?.messages[0]?.id).toBe('legacy-1');
 });

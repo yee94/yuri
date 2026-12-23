@@ -19,6 +19,10 @@ const mocks = vi.hoisted(() => {
   const storageMap = new Map<string, string>();
   const nativeCalls: Array<{ name: string; body: Record<string, unknown> }> = [];
   const closedWindowIds: string[] = [];
+  const shownWindowIds: string[] = [];
+  const focusedWindowIds: string[] = [];
+  const minimizedWindowIds = new Set<string>();
+  const unavailableWindowIds = new Set<string>();
   const placementsByWindow = new Map<string, unknown>();
   const restoredPlacements = new Map<string, unknown>();
   const activePool = new Map<string, { connectionId: string; refreshed: number }>();
@@ -32,6 +36,10 @@ const mocks = vi.hoisted(() => {
     storageMap,
     nativeCalls,
     closedWindowIds,
+    shownWindowIds,
+    focusedWindowIds,
+    minimizedWindowIds,
+    unavailableWindowIds,
     placementsByWindow,
     restoredPlacements,
     activePool,
@@ -50,6 +58,10 @@ vi.mock('nsh', () => ({
   cleanup: () => {},
   batch: (fn: () => void) => fn(),
   untracked: <T,>(fn: () => T) => fn(),
+  platform: { os: 'macos', desktop: true },
+  colorScheme: () => 'dark',
+  reduceMotion: () => false,
+  token: (name: string) => name,
   Storage: {
     getItem: async (k: string) => mocks.storageMap.get(k) ?? null,
     setItem: async (k: string, v: string) => {
@@ -62,6 +74,7 @@ vi.mock('nsh', () => ({
   host: {
     available: () => true,
     on: () => () => {},
+    params: {},
     call: async (name: string, body: Record<string, unknown> = {}) => {
       mocks.nativeCalls.push({ name, body });
       return await mocks.state.nativeHandler(name, body);
@@ -72,18 +85,28 @@ vi.mock('nsh', () => ({
 vi.mock('nsh/desktop', () => ({
   isAvailable: true,
   Window: {
-    get: (id: string) => ({
-      id,
-      state: () => ({ placement: mocks.placementsByWindow.get(id) }),
-      focus: () => {},
-      show: () => {},
-      close: () => {
-        mocks.closedWindowIds.push(id);
-      },
-      setPlacement: (p: unknown) => {
-        mocks.restoredPlacements.set(id, p);
-      },
-    }),
+    get: (id: string) =>
+      mocks.unavailableWindowIds.has(id)
+        ? null
+        : {
+            id,
+            state: () => ({
+              placement: mocks.placementsByWindow.get(id),
+              minimized: mocks.minimizedWindowIds.has(id),
+            }),
+            focus: () => {
+              mocks.focusedWindowIds.push(id);
+            },
+            show: () => {
+              mocks.shownWindowIds.push(id);
+            },
+            close: () => {
+              mocks.closedWindowIds.push(id);
+            },
+            setPlacement: (p: unknown) => {
+              mocks.restoredPlacements.set(id, p);
+            },
+          },
   },
 }));
 
@@ -153,8 +176,10 @@ vi.mock('./desktop-host-pool', () => ({
 
 import {
   closeDesktopMainWindow,
+  focusAnyOpenDesktopWindow,
   handleDesktopQuitFreeze,
   openNewDesktopWindow,
+  primaryDesktopWindowOpen,
   registerMiniChatWindowOwner,
   resetDesktopWindowManagerForTest,
   restoreDesktopWindowSessionOnStartup,
@@ -180,6 +205,10 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     mocks.storageMap.clear();
     mocks.nativeCalls.length = 0;
     mocks.closedWindowIds.length = 0;
+    mocks.shownWindowIds.length = 0;
+    mocks.focusedWindowIds.length = 0;
+    mocks.minimizedWindowIds.clear();
+    mocks.unavailableWindowIds.clear();
     mocks.placementsByWindow.clear();
     mocks.restoredPlacements.clear();
     unfreezeDesktopWindowSession();
@@ -578,5 +607,71 @@ describe('desktop-window-manager multi-window, multi-host & quit/restart restora
     expect(mocks.nativeCalls.some(c => c.name === 'desktop.ssh.connect' && c.body.id === 'devbox')).toBe(true);
     expect(mocks.nativeCalls.some(c => c.name === 'connection.activate' && c.body.id === 'ssh:devbox')).toBe(true);
     expect(mainWin.boundConnectionId()).toBe('ssh:devbox');
+  });
+
+  test('Dock reopen focuses open or minimized windows and reopens the last closed workspace when no windows remain', () => {
+    const placement = { mode: 'normal', bounds: { x: 120, y: 80, width: 1320, height: 840 } };
+    openNewDesktopWindow({
+      windowId: 'main',
+      connectionId: 'relay-1',
+      mainTab: 'assistant',
+      activeChat: { kind: 'session', id: 'ses-dock', title: 'Dock Session', directory: '/repo' },
+      placement,
+    });
+    mocks.placementsByWindow.set('main', placement);
+
+    // 1. Minimized window: Dock reopen focuses directly without redundant show() (macOS direct_restore).
+    mocks.shownWindowIds.length = 0;
+    mocks.focusedWindowIds.length = 0;
+    mocks.minimizedWindowIds.add('main');
+    expect(focusAnyOpenDesktopWindow()).toBe('main');
+    expect(mocks.shownWindowIds).toEqual([]);
+    expect(mocks.focusedWindowIds).toEqual(['main']);
+    mocks.minimizedWindowIds.delete('main');
+
+    // 2. Closing main while secondary stays open: Dock reopen focuses secondary, never hidden main.
+    const secondId = openNewDesktopWindow({ connectionId: 'local' });
+    closeDesktopMainWindow('main');
+    expect(primaryDesktopWindowOpen()).toBe(false);
+    mocks.shownWindowIds.length = 0;
+    mocks.focusedWindowIds.length = 0;
+    expect(focusAnyOpenDesktopWindow()).toBe(secondId);
+    expect(mocks.shownWindowIds).toEqual([secondId]);
+    expect(mocks.focusedWindowIds).toEqual([secondId]);
+
+    // 3. Closing the last remaining window: Dock reopen reuses hidden main window with lastClosedWindow state.
+    const secondPlacement = { mode: 'normal', bounds: { x: 200, y: 140, width: 1200, height: 780 } };
+    mocks.placementsByWindow.set(secondId, secondPlacement);
+    getDesktopWindowState(secondId)?.setState({
+      activeMainTab: 'chat',
+      activeChat: { kind: 'session', id: 'ses-last', title: 'Last Closed', directory: '/last' },
+    });
+    closeDesktopMainWindow(secondId);
+    expect(listDesktopWindowIds()).toEqual([]);
+    mocks.focusedWindowIds.length = 0;
+    mocks.restoredPlacements.clear();
+
+    // 3b. Even if a background global reader recreates `main` in windowRegistry while primary is closed,
+    // Dock reopen must still recognize zero open windows and remount primary instead of showing a blank window.
+    createDesktopWindowState('main');
+    expect(listDesktopWindowIds()).toContain('main');
+    expect(primaryDesktopWindowOpen()).toBe(false);
+
+    const reopenedId = focusAnyOpenDesktopWindow();
+    expect(reopenedId).toBe('main');
+    expect(primaryDesktopWindowOpen()).toBe(true);
+    expect(getDesktopWindowState('main')?.boundConnectionId()).toBe('local');
+    expect(getDesktopWindowState('main')?.state.activeChat()?.id).toBe('ses-last');
+    expect(mocks.restoredPlacements.get('main')).toEqual(secondPlacement);
+    expect(mocks.focusedWindowIds).toContain('main');
+
+    // 4. If main WindowRef is permanently unavailable, Dock reopen falls back to a fresh secondary window.
+    closeDesktopMainWindow('main');
+    mocks.unavailableWindowIds.add('main');
+    const fallbackId = focusAnyOpenDesktopWindow();
+    expect(fallbackId).not.toBeNull();
+    expect(fallbackId).not.toBe('main');
+    expect(secondaryDesktopWindowIds()).toContain(fallbackId);
+    expect(getDesktopWindowState(fallbackId!)?.state.activeChat()?.id).toBe('ses-last');
   });
 });

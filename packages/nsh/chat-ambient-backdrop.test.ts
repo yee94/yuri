@@ -792,4 +792,56 @@ describe('ChatAmbientBackdrop', () => {
     expect(persistedEntries[0]?.[0]).toBe('ses_lru_14');
     expect(persistedEntries[persistedEntries.length - 1]?.[0]).toBe('ses_lru_269');
   });
+
+  it('caps full-bleed SVG layout boxes for GPU scaling and paces infinite backdrop tracks with bounded frameRate', () => {
+    let whaleSessionKey = 'ses_perf_whale_0';
+    for (let i = 0; i < 60; i += 1) {
+      const candidate = `ses_perf_whale_${i}`;
+      if (
+        backdropModel.pickChatAmbientBackdropId(backdropModel.chatAmbientBackdropSeedFromKey(candidate)) ===
+        'whale-deep'
+      ) {
+        whaleSessionKey = candidate;
+        break;
+      }
+    }
+
+    const rt = loadBackdropComponent({
+      desktop: true,
+      dark: true,
+      viewport: { width: 1440, height: 900 },
+    });
+    const nodes = collectNodes(
+      rt.ChatAmbientBackdrop({
+        sessionKey: () => whaleSessionKey,
+        active: () => true,
+      }),
+    );
+
+    // Every infinite ambient motion explicitly sets a capped frameRate (15fps wash/glint, 24fps art).
+    expect(rt.playCalls.length).toBeGreaterThanOrEqual(4);
+    for (const call of rt.playCalls) {
+      expect([15, 24]).toContain(call.opts.frameRate);
+    }
+
+    // Full-bleed light & glint Images lay out in a compact box (<= 256pt / <= 512pt) and GPU-scale to fill the viewport.
+    const shimmerPart = nodes.find(n => n.props.testID === 'chat-ambient-part-surface-shimmer-shafts-a');
+    const shimmerImg = shimmerPart ? collectNodes(shimmerPart.children).find(n => n.type === 'Image') : undefined;
+    const shimmerStyle = shimmerImg?.props.style as Record<string, unknown> | undefined;
+    expect(Number(shimmerStyle?.width)).toBeLessThanOrEqual(256);
+    expect(Number(shimmerStyle?.height)).toBeLessThanOrEqual(256);
+    expect(shimmerStyle?.transformOrigin).toBe('0% 0%');
+    expect(Array.isArray(shimmerStyle?.transform)).toBe(true);
+
+    const glintPart = nodes.find(n => n.props.testID === 'chat-ambient-part-caustic-glints-glints-a');
+    const glintImg = glintPart ? collectNodes(glintPart.children).find(n => n.type === 'Image') : undefined;
+    const glintStyle = glintImg?.props.style as Record<string, unknown> | undefined;
+    expect(Number(glintStyle?.width)).toBeLessThanOrEqual(512);
+    expect(Number(glintStyle?.height)).toBeLessThanOrEqual(512);
+    expect(glintStyle?.transformOrigin).toBe('0% 0%');
+
+    // Hidden retained chats unmount ChatAmbientBackdrop so IOSurface leases are released while off-screen.
+    const desktopChat = readFileSync(path.join(root, 'desktop-chat.tsx'), 'utf8');
+    expect(desktopChat).toContain('session && !assistantSurface() && !contextPanel() && viewActive()');
+  });
 });

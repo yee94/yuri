@@ -180,7 +180,7 @@ export function WelcomeHeroArtwork(props: {
     floatMotion.stop();
     void floatMotion.play(
       { keyframes: [...profile.keyframes] },
-      { duration: profile.duration, easing: 'easeInOut', iterations: 'infinite' },
+      { duration: profile.duration, easing: 'easeInOut', iterations: 'infinite', frameRate: 24 },
     );
 
     twinkleMotion.stop();
@@ -192,7 +192,7 @@ export function WelcomeHeroArtwork(props: {
           { opacity: 0.08, scale: 0.72 },
         ],
       },
-      { duration: 3400, easing: 'easeInOut', iterations: 'infinite', delay: 400 },
+      { duration: 3400, easing: 'easeInOut', iterations: 'infinite', delay: 400, frameRate: 24 },
     );
   });
 

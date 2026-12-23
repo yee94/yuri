@@ -310,6 +310,7 @@ function createPreviewLinePulse(delayMs: number) {
       delay: delayMs,
       easing: 'easeInOut',
       iterations: 'infinite',
+      frameRate: 24,
     });
     return () => {
       void opacity.stop();

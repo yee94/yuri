@@ -67,7 +67,7 @@ function AndroidLoadingDots(props: { active?: boolean }) {
       return;
     }
     const loop = (m: typeof breath, low: number, high: number, duration: number) =>
-      void m.play({ keyframes: [{ offset: 0, opacity: low }, { offset: .5, opacity: high }, { offset: 1, opacity: low }], duration, iterations: 'infinite', easing: 'easeInOut' });
+      void m.play({ keyframes: [{ offset: 0, opacity: low }, { offset: .5, opacity: high }, { offset: 1, opacity: low }], duration, iterations: 'infinite', easing: 'easeInOut', frameRate: 24 });
     loop(breath, .55, 1, 1900); loop(first, 1, 0, 4200); loop(second, 0, 1, 4200);
     return stopAll;
   });

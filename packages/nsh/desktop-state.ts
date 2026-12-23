@@ -1602,6 +1602,10 @@ export function setDesktopWindowSessionRestoring(restoring: boolean): void {
   windowSessionRestoring = Boolean(restoring);
 }
 
+export function isDesktopWindowSessionRestoring(): boolean {
+  return windowSessionRestoring;
+}
+
 export function planDesktopWindowRestore(
   savedEntries: readonly PersistedDesktopWindowEntry[],
   availableConnectionIds: Iterable<string>,

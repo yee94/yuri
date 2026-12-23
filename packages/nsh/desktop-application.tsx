@@ -99,8 +99,12 @@ import {
   focusAnyOpenDesktopWindow,
   getDesktopWindowRef,
   handleDesktopQuitFreeze,
+  hasCompletedInitialDesktopStartup,
   listMiniChatWindowOwners,
+  listOpenDesktopWindowIds,
+  markInitialDesktopStartupCompleted,
   openNewDesktopWindow,
+  primaryDesktopWindowOpen,
   registerDesktopWindowRef,
   restoreDesktopWindowSessionOnStartup,
   secondaryDesktopWindowIds,
@@ -201,6 +205,7 @@ import {
   desktopZoomOut,
   getDesktopWindowState,
   getFocusedDesktopWindowId,
+  isDesktopWindowSessionRestoring,
   listDesktopWindowIds,
   persistDesktopWindowSession,
   runWithDesktopWindowState,
@@ -282,7 +287,12 @@ function runInFocusedDesktopWindow(work: () => void) {
 }
 
 const openNewWindowFromMenu = () => {
-  openNewDesktopWindow();
+  const canReuseMain =
+    listDesktopWindowIds().length === 0 &&
+    !untracked(primaryDesktopWindowOpen) &&
+    isDesktopAvailable &&
+    Boolean(Window.get('main'));
+  openNewDesktopWindow(canReuseMain ? { windowId: 'main' } : {});
 };
 
 const openNewSessionFromMenu = () => runInFocusedDesktopWindow(() => {
@@ -869,7 +879,21 @@ function YuriDesktopShell(props: {
     const win = hostWin;
     registerDesktopWindowRef(props.windowId, win);
     // The implicit first window has no <Window onOpenChange> callback.
+    // Intercept closePress with `closeOnPress: false` so hiding it frees all React/NSH views
+    // while keeping implicit.node anchored at ROOT_ID (preventing focus loss in secondary windows
+    // and enabling instant macOS Dock reopen). On Windows/Linux, quit once the last window closes.
     if (props.isPrimaryWindow) {
+      cleanup(
+        win.on('closePress', () => {
+          cancelDesktopQuitShortcut(props.windowId);
+          closeDesktopMainWindow(props.windowId);
+          if (platform.os !== 'macos' && listOpenDesktopWindowIds().length === 0) {
+            Application.quit();
+            return;
+          }
+          win.hide();
+        }),
+      );
       cleanup(win.on('close', () => closeDesktopMainWindow(props.windowId)));
     }
     cleanup(() => {
@@ -906,6 +930,7 @@ function YuriDesktopShell(props: {
         conn && conn.id !== 'local' && conn.label ? `${brandTitle} — ${conn.label}` : brandTitle;
       win.set({
         title: windowTitle,
+        ...(props.isPrimaryWindow ? { closeOnPress: false } : {}),
         ...(platform.os === 'macos' ? { backdrop: 'sidebar' as const } : {}),
         titleBar: {
           style: 'hidden',
@@ -1130,7 +1155,7 @@ function YuriDesktopShell(props: {
 
   // Bootstrap layout persistence, language, connections, and managed local Yuri server
   const initializeDesktop = async () => {
-    if (!props.isPrimaryWindow) {
+    if (!props.isPrimaryWindow || hasCompletedInitialDesktopStartup()) {
       await Promise.all([
         winState.hydrateLayout(),
         untracked(deviceChatPreferences) === null
@@ -1185,6 +1210,7 @@ function YuriDesktopShell(props: {
       ensureLocalReady: ensureLocalServerReady,
       connectRemotePrimary: connectRemoteStartup,
     });
+    markInitialDesktopStartupCompleted();
   };
   void run(initializeDesktop, { retry: initializeDesktop, current: () => true });
   effect(() => winState.setState('deepLinkReady', boot.phase() === 'ready'));
@@ -2647,7 +2673,7 @@ function YuriDesktopShell(props: {
           <NativeActionSheetHost />
         </View>
       </If>
-      <If when={props.isPrimaryWindow && isDesktopAvailable}>
+      <If when={(props.isPrimaryWindow || (!primaryDesktopWindowOpen() && secondaryDesktopWindowIds()[0] === props.windowId)) && isDesktopAvailable}>
         <NativeClientUpdateNotice
           active={() => true}
           ready={() => boot.phase() === 'ready'}
@@ -2946,7 +2972,7 @@ export function YuriDesktopApp() {
       if (lastFocused && getDesktopWindowRef(lastFocused)?.state()?.visible === true) {
         return lastFocused;
       }
-      for (const id of listDesktopWindowIds()) {
+      for (const id of listOpenDesktopWindowIds()) {
         if (getDesktopWindowRef(id)?.state()?.visible === true) return id;
       }
       for (const miniId of listMiniChatWindowOwners().keys()) {
@@ -2961,6 +2987,9 @@ export function YuriDesktopApp() {
         resolveOwner: resolveQuitHintWindowId,
       }),
     );
+
+    // Keep macOS alive in the Dock when all windows close (reopening on Dock click); quit on Windows/Linux.
+    Application.setQuitMode?.('platform');
 
     // Freeze and persist all open windows + their bound connections before OS closes windows sequentially on Quit.
     cleanup(
@@ -2988,7 +3017,9 @@ export function YuriDesktopApp() {
 
   return (
     <View style={{ flex: 1, width: '100%', height: '100%' }}>
-      <DesktopWindowRoot windowId="main" isPrimaryWindow />
+      <If when={primaryDesktopWindowOpen()}>
+        <DesktopWindowRoot windowId="main" isPrimaryWindow />
+      </If>
       <If when={isDesktopAvailable}>
         <Each of={secondaryDesktopWindowIds()} key={id => id}>
           {windowId => {
@@ -3022,6 +3053,9 @@ export function YuriDesktopApp() {
                       // Ignore stale placements on altered displays.
                     }
                   }
+                  if (!isDesktopWindowSessionRestoring()) {
+                    node.focus();
+                  }
                 }}
                 onFocusChange={e => {
                   const focused = Boolean(e.focused);
@@ -3043,6 +3077,9 @@ export function YuriDesktopApp() {
                   if (!e.open) {
                     cancelDesktopQuitShortcut(id);
                     closeDesktopMainWindow(id);
+                    if (platform.os !== 'macos' && listOpenDesktopWindowIds().length === 0) {
+                      Application.quit();
+                    }
                   }
                 }}
               >

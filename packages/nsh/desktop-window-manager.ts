@@ -37,14 +37,35 @@ export function desktopInstanceChoices(): readonly DesktopInstanceChoice[] {
   return connections.some(conn => conn.id === 'local') ? connections : [LOCAL_INSTANCE_CHOICE, ...connections];
 }
 
+const primaryWindowOpenSignal = signal(true);
 const secondaryWindowIdsSignal = signal<string[]>([]);
 let nextWindowSequence = 2;
 let lastClosedWindow: PersistedDesktopWindowEntry | undefined;
+let initialDesktopStartupDone = false;
 
 const windowRefs = new Map<string, WindowRef>();
 const miniChatOwners = new Map<string, string>(); // miniChatWindowId -> connectionId
 
+export const primaryDesktopWindowOpen = primaryWindowOpenSignal;
 export const secondaryDesktopWindowIds = secondaryWindowIdsSignal;
+export function listOpenDesktopWindowIds(): string[] {
+  const openIds: string[] = [];
+  if (untracked(primaryWindowOpenSignal)) {
+    openIds.push(MAIN_WINDOW_ID);
+  }
+  for (const id of untracked(secondaryWindowIdsSignal)) {
+    if (id !== MAIN_WINDOW_ID && !openIds.includes(id)) {
+      openIds.push(id);
+    }
+  }
+  return openIds;
+}
+export function hasCompletedInitialDesktopStartup(): boolean {
+  return initialDesktopStartupDone;
+}
+export function markInitialDesktopStartupCompleted(): void {
+  initialDesktopStartupDone = true;
+}
 
 export function allocateDesktopWindowId(): string {
   const existing = new Set<string>([
@@ -172,10 +193,24 @@ export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): st
     } else if (isDesktopAvailable) {
       Window.get(windowId)?.focus();
     }
-  } else if (isDesktopAvailable) {
-    Window.get(MAIN_WINDOW_ID)?.focus();
+  } else {
+    primaryWindowOpenSignal.set(true);
+    if (isDesktopAvailable) {
+      const mainRef = Window.get(MAIN_WINDOW_ID);
+      if (mainRef) {
+        if (options.placement) {
+          try {
+            mainRef.setPlacement(options.placement as WindowPlacement);
+          } catch {
+            // Placement may be stale on changed display topology.
+          }
+        }
+        presentDesktopWindowRef(mainRef);
+      }
+    }
   }
 
+  lastClosedWindow = undefined;
   setFocusedDesktopWindowId(windowId);
   if (options.persist !== false) {
     void persistDesktopWindowSession();
@@ -184,18 +219,36 @@ export function openNewDesktopWindow(options: OpenDesktopWindowOptions = {}): st
 }
 
 export function closeDesktopMainWindow(windowId: string): void {
+  const openBeforeClose = listOpenDesktopWindowIds();
   const win = getDesktopWindowState(windowId);
-  if (!win) return;
-  lastClosedWindow = listDesktopWindowIds().length === 1 ? collectOpenDesktopWindowSessionEntries()[0] : undefined;
-  void win.flushPersistLayout();
+  if (!win && !openBeforeClose.includes(windowId)) return;
+  syncDesktopWindowPlacement(windowId);
+  const openEntries = collectOpenDesktopWindowSessionEntries().filter(entry =>
+    openBeforeClose.includes(entry.windowId),
+  );
+  lastClosedWindow =
+    openBeforeClose.length === 1 && openBeforeClose[0] === windowId
+      ? openEntries.find(entry => entry.windowId === windowId) ?? openEntries[0]
+      : undefined;
+  void win?.flushPersistLayout();
   windowRefs.delete(windowId);
-  const current = untracked(secondaryWindowIdsSignal);
-  if (current.includes(windowId)) {
-    secondaryWindowIdsSignal.set(current.filter(id => id !== windowId));
+  if (windowId === MAIN_WINDOW_ID) {
+    primaryWindowOpenSignal.set(false);
+  } else {
+    const current = untracked(secondaryWindowIdsSignal);
+    if (current.includes(windowId)) {
+      secondaryWindowIdsSignal.set(current.filter(id => id !== windowId));
+    }
   }
   disposeDesktopWindowState(windowId);
   void flushAllDrafts().catch(() => {});
-  void persistDesktopWindowSession(lastClosedWindow ? [lastClosedWindow] : undefined);
+  const remainingOpen = new Set(listOpenDesktopWindowIds());
+  const remainingEntries = collectOpenDesktopWindowSessionEntries().filter(entry =>
+    remainingOpen.has(entry.windowId),
+  );
+  void persistDesktopWindowSession(
+    remainingEntries.length > 0 ? remainingEntries : lastClosedWindow ? [lastClosedWindow] : undefined,
+  );
 }
 
 export async function switchDesktopWindowConnection(
@@ -263,7 +316,8 @@ export async function switchDesktopWindowConnection(
 
 export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowEntry[]> {
   captureAllWindowPlacements();
-  const entries = collectOpenDesktopWindowSessionEntries();
+  const openIds = new Set(listOpenDesktopWindowIds());
+  const entries = collectOpenDesktopWindowSessionEntries().filter(entry => openIds.has(entry.windowId));
   if (!entries.length && lastClosedWindow) entries.push(lastClosedWindow);
   await Promise.all([
     freezeDesktopWindowSessionForQuit(entries),
@@ -273,24 +327,49 @@ export async function handleDesktopQuitFreeze(): Promise<PersistedDesktopWindowE
   return entries;
 }
 
-export function focusAnyOpenDesktopWindow(): void {
-  if (!isDesktopAvailable) return;
-  const preferredId = getFocusedDesktopWindowId() ?? MAIN_WINDOW_ID;
-  const target = getDesktopWindowRef(preferredId) ?? Window.get(MAIN_WINDOW_ID);
-  if (target) {
-    target.show();
-    target.focus();
+function presentDesktopWindowRef(ref: WindowRef): void {
+  if (ref.state()?.minimized) {
+    // `focus()` alone uses macOS direct_restore (deminiaturize + makeKeyWindow) without stepped Dock frames.
+    ref.focus();
     return;
   }
-  const openIds = listDesktopWindowIds();
-  for (const id of openIds) {
+  ref.show();
+  ref.focus();
+}
+
+export function focusAnyOpenDesktopWindow(): string | null {
+  if (!isDesktopAvailable) return null;
+  const openIds = listOpenDesktopWindowIds();
+  const preferredId = getFocusedDesktopWindowId();
+  const candidates = [
+    ...(preferredId && openIds.includes(preferredId) ? [preferredId] : []),
+    ...openIds.filter(id => id !== preferredId),
+  ];
+  for (const id of candidates) {
     const ref = getDesktopWindowRef(id);
     if (ref) {
-      ref.show();
-      ref.focus();
-      return;
+      presentDesktopWindowRef(ref);
+      setFocusedDesktopWindowId(id);
+      return id;
     }
   }
+
+  // All workspace windows were closed (macOS keep-alive / Dock reopen): reopen the last closed workspace.
+  // Reuse the hidden implicit main window when still alive so implicit.node stays anchored at ROOT_ID.
+  const last = lastClosedWindow;
+  const fallbackConnectionId =
+    last?.connectionId ??
+    untracked(app.connection)?.id ??
+    desktopHostPool.activeConnectionIds()[0] ??
+    'local';
+  const canReuseMain = !untracked(primaryWindowOpenSignal) && Boolean(Window.get(MAIN_WINDOW_ID));
+  return openNewDesktopWindow({
+    ...(canReuseMain ? { windowId: MAIN_WINDOW_ID } : {}),
+    connectionId: fallbackConnectionId,
+    ...(last?.mainTab ? { mainTab: last.mainTab } : {}),
+    ...(last?.activeChat !== undefined ? { activeChat: last.activeChat as ChatTarget | null } : {}),
+    ...(last?.placement !== undefined ? { placement: last.placement } : {}),
+  });
 }
 
 export type DesktopRestoreExecutionResult = {
@@ -470,6 +549,8 @@ export async function restoreDesktopWindowSessionOnStartup(options: {
 
 export function resetDesktopWindowManagerForTest(): void {
   lastClosedWindow = undefined;
+  initialDesktopStartupDone = false;
+  primaryWindowOpenSignal.set(true);
   secondaryWindowIdsSignal.set([]);
   nextWindowSequence = 2;
   windowRefs.clear();

@@ -46,6 +46,36 @@ import { hasActiveChromeSlot } from './desktop-chrome-slot';
 import { desktopPalette } from './desktop-theme';
 
 const COMPACT_LAYOUT_BREAKPOINT = 600;
+// Cap full-bleed SVG layout boxes so NSH rasterizes soft washes at 512px and glints at 1024px
+// (instead of 4096px Retina IOSurfaces) while CoreAnimation GPU-scales them to fill the viewport.
+const FULL_BLEED_LIGHT_MAX_LOGICAL_SIDE = 256;
+const FULL_BLEED_GLINT_MAX_LOGICAL_SIDE = 512;
+// Ambient scenes move < 2 pt/s over 8s–26s cycles; exact divisors of 120Hz ProMotion stay sub-pixel smooth
+// while avoiding 120Hz WindowServer compositing when idle.
+const AMBIENT_WASH_FRAME_RATE = 15;
+const AMBIENT_ART_FRAME_RATE = 24;
+
+function frameRateForRole(role: ChatAmbientElementRole): number {
+  return role === 'light' || role === 'glint' ? AMBIENT_WASH_FRAME_RATE : AMBIENT_ART_FRAME_RATE;
+}
+
+function fullBleedRenderBounds(
+  role: ChatAmbientElementRole,
+  vp: Readonly<{ width: number; height: number }>,
+): Readonly<{ width: number; height: number; scaleX: number; scaleY: number }> | undefined {
+  const maxSide = role === 'light' ? FULL_BLEED_LIGHT_MAX_LOGICAL_SIDE : FULL_BLEED_GLINT_MAX_LOGICAL_SIDE;
+  const longest = Math.max(vp.width, vp.height);
+  if (!(longest > maxSide) || vp.width <= 0 || vp.height <= 0) return undefined;
+  const scale = longest / maxSide;
+  const width = Math.max(1, Math.round(vp.width / scale));
+  const height = Math.max(1, Math.round(vp.height / scale));
+  return {
+    width,
+    height,
+    scaleX: vp.width / width,
+    scaleY: vp.height / height,
+  };
+}
 
 function isTouchSurface(): boolean {
   const os = platform?.os;
@@ -80,7 +110,11 @@ function readSafeInsets(): Readonly<{ top: number; bottom: number; left: number;
   return { top: 0, bottom: 0, left: 0, right: 0 };
 }
 
-function playTrack(motion: ReturnType<typeof createMotion>, track: ChatAmbientMotionTrack): void {
+function playTrack(
+  motion: ReturnType<typeof createMotion>,
+  track: ChatAmbientMotionTrack,
+  frameRate: number,
+): void {
   motion.stop();
   void motion.play(
     { keyframes: [...track.keyframes] },
@@ -88,6 +122,7 @@ function playTrack(motion: ReturnType<typeof createMotion>, track: ChatAmbientMo
       duration: track.duration,
       easing: track.easing ?? 'easeInOut',
       iterations: 'infinite',
+      frameRate,
       ...(track.delay !== undefined ? { delay: track.delay } : {}),
     },
   );
@@ -147,7 +182,9 @@ function buildElementPositionStyle(
 function ScenePartView(props: {
   sceneId: () => ChatAmbientBackdropId;
   part: () => ChatAmbientScenePart;
+  role: ChatAmbientElementRole;
   fit: 'contain' | 'cover' | 'fill';
+  fullBleedBounds?: () => Readonly<{ width: number; height: number; scaleX: number; scaleY: number }> | undefined;
   dark: () => boolean;
   motionEnabled: () => boolean;
   canAnimate: () => boolean;
@@ -183,7 +220,7 @@ function ScenePartView(props: {
       return;
     }
     hasStarted = true;
-    playTrack(motion, track);
+    playTrack(motion, track, frameRateForRole(props.role));
   });
 
   cleanup(() => {
@@ -195,6 +232,29 @@ function ScenePartView(props: {
   const src = computed(() =>
     buildChatAmbientArtworkUri(props.sceneId(), props.part().artworkKey, props.dark()),
   );
+
+  const imageStyle = () => {
+    const scaled = props.fullBleedBounds?.();
+    if (scaled) {
+      return {
+        position: 'absolute' as const,
+        top: 0,
+        left: 0,
+        width: scaled.width,
+        height: scaled.height,
+        transformOrigin: '0% 0%',
+        transform: [{ scaleX: scaled.scaleX }, { scaleY: scaled.scaleY }],
+        objectFit: props.fit,
+        pointerEvents: 'none' as const,
+      };
+    }
+    return {
+      width: '100%' as const,
+      height: '100%' as const,
+      objectFit: props.fit,
+      pointerEvents: 'none' as const,
+    };
+  };
 
   return (
     <View
@@ -215,12 +275,7 @@ function ScenePartView(props: {
         accessible={false}
         fadeDuration={0}
         src={src()}
-        style={{
-          width: '100%',
-          height: '100%',
-          objectFit: props.fit,
-          pointerEvents: 'none',
-        }}
+        style={imageStyle()}
       />
     </View>
   );
@@ -268,7 +323,7 @@ function SceneElementView(props: {
       return;
     }
     rigHasStarted = true;
-    playTrack(rigMotion, track);
+    playTrack(rigMotion, track, frameRateForRole(element.role));
   });
 
   cleanup(() => {
@@ -283,6 +338,11 @@ function SceneElementView(props: {
     const vp = props.stageSize();
     return resolveChatAmbientElementDimensions(spec, vp.width, vp.height, props.compact());
   });
+  const fullBleedBounds = computed(() => {
+    const element = el();
+    if (element.anchor !== 'fill') return undefined;
+    return fullBleedRenderBounds(element.role, props.stageSize());
+  });
   const centered = () => el().anchor === 'top-center' || el().anchor === 'bottom-center';
 
   const partsNode = (
@@ -291,7 +351,9 @@ function SceneElementView(props: {
         <ScenePartView
           sceneId={props.sceneId}
           part={part}
+          role={el().role}
           fit={el().fit}
+          fullBleedBounds={fullBleedBounds}
           dark={props.dark}
           motionEnabled={props.motionEnabled}
           canAnimate={props.canAnimate}
