@@ -2357,7 +2357,7 @@ export function desktopOpenShellLogTab(request: DesktopShellLogRequest) {
   request = {
     ...request,
     scopeKey: request.scopeKey ?? desktopTerminalScopeKey(target, state.draftDirectory),
-    remote: request.remote ?? target?.remote,
+    remote: 'remote' in request ? request.remote : target?.remote,
   };
   const windowId = win.windowId;
   const listeners = desktopShellLogListeners.get(windowId);

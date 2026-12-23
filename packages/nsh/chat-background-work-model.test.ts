@@ -21,16 +21,26 @@ const harness = vi.hoisted(() => {
     };
     return Object.assign(read, { set });
   };
+  let currentCleanups: Array<() => void> = cleanups;
+  const registerCleanup = (fn: () => void) => { currentCleanups.push(fn); };
   const effect = (fn: () => void | (() => void)) => {
     let teardown: void | (() => void);
-    const run = () => {
+    let scopedCleanups: Array<() => void> = [];
+    const disposeScoped = () => {
       if (typeof teardown === 'function') teardown();
+      teardown = undefined;
+      for (const fn of scopedCleanups.splice(0)) fn();
+    };
+    const run = () => {
+      disposeScoped();
       const prev = currentEffect;
+      const prevCleanups = currentCleanups;
       currentEffect = run;
-      try { teardown = fn(); } finally { currentEffect = prev; }
+      currentCleanups = scopedCleanups;
+      try { teardown = fn(); } finally { currentEffect = prev; currentCleanups = prevCleanups; }
     };
     run();
-    cleanups.push(() => { if (typeof teardown === 'function') teardown(); });
+    cleanups.push(disposeScoped);
   };
   const computed = <T,>(fn: () => T) => fn;
   const untracked = <T,>(fn: () => T) => {
@@ -40,25 +50,43 @@ const harness = vi.hoisted(() => {
   };
   const emptyWork = { authoritative: false, executing: new Set<string>(), running: new Set<string>(), executionStartedAt: new Map<string, number>(), runStartedAt: new Map<string, number>(), identities: new Map(), shells: [] };
   const sessionWork = createSignal(emptyWork);
+  const connection = createSignal<{ id: string; url: string; authorizationID?: string } | null>({ id: 'local', url: 'http://127.0.0.1:3456' });
+  const runtimeScope = createSignal<{ hostID: string; lease: string } | null>({ hostID: 'host', lease: 'lease' });
+  const epoch = createSignal(1);
+  let remoteRequestImpl: ((path: string) => Promise<unknown>) | null = null;
+  let remoteEventObserver: { onEvent?: (e: { payload: Record<string, unknown>; directory?: string }) => void; onConnected?: () => void } | null = null;
   const reset = () => {
     for (const fn of cleanups.splice(0)) fn();
     life = 'active';
     sessionWork.set(emptyWork);
+    connection.set({ id: 'local', url: 'http://127.0.0.1:3456' });
+    runtimeScope.set({ hostID: 'host', lease: 'lease' });
+    epoch.set(1);
+    remoteRequestImpl = null;
+    remoteEventObserver = null;
   };
   return {
     createSignal,
     effect,
     computed,
     untracked,
-    cleanup: (fn: () => void) => { cleanups.push(fn); },
+    cleanup: (fn: () => void) => { if (currentCleanups !== cleanups) registerCleanup(fn); else cleanups.push(fn); },
     lifecycle: () => life,
     setLifecycle: (v: string) => { life = v; },
     sessionWork,
+    connection,
+    runtimeScope,
+    epoch,
+    setRemoteRequest: (fn: ((path: string) => Promise<unknown>) | null) => { remoteRequestImpl = fn; },
+    getRemoteRequest: () => remoteRequestImpl,
+    setRemoteObserver: (obs: typeof remoteEventObserver) => { remoteEventObserver = obs; },
+    getRemoteObserver: () => remoteEventObserver,
     reset,
   };
 });
 
 vi.mock('nsh', () => ({
+  batch: <T,>(fn: () => T) => fn(),
   cleanup: harness.cleanup,
   colorScheme: () => 'dark',
   computed: harness.computed,
@@ -79,7 +107,26 @@ vi.mock('./Icon', () => ({ Icon: 'Icon' }));
 vi.mock('./i18n', () => ({ t: (k: string, params?: Record<string, unknown>) => params?.count !== undefined ? `${k}:${params.count}` : k }));
 vi.mock('./native-sheet', () => ({ NativeSheet: 'NativeSheet' }));
 vi.mock('./confirm-dialog', () => ({ showNativeConfirm: () => Promise.resolve(false) }));
-vi.mock('./state', () => ({ sessionWork: harness.sessionWork }));
+vi.mock('./runtime', () => ({
+  observeRemoteEvents: (_scope: unknown, _remote: unknown, observer: { onEvent?: (e: { payload: Record<string, unknown>; directory?: string }) => void; onConnected?: () => void }) => {
+    harness.setRemoteObserver(observer);
+    return () => { if (harness.getRemoteObserver() === observer) harness.setRemoteObserver(null); };
+  },
+}));
+vi.mock('./state', () => ({
+  sessionWork: harness.sessionWork,
+  app: { connection: harness.connection, runtimeScope: harness.runtimeScope },
+  epoch: harness.epoch,
+  captureHostOperation: () => ({
+    scope: harness.runtimeScope(),
+    generation: harness.epoch(),
+    current: () => harness.runtimeScope() !== null,
+    request: (path: string) => {
+      const fn = harness.getRemoteRequest();
+      return fn ? fn(path) : Promise.resolve({ data: [] });
+    },
+  }),
+}));
 
 const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 
@@ -247,4 +294,69 @@ test('older owning turns keep scoped counts, unrelated older turns stay zero, la
   expect(work.countForRow(rowA1)).toBe(1);
   expect(work.countForRow(rowA2)).toBe(0);
   expect(work.countForRow(rowA3)).toBe(2);
+});
+
+test('createRemoteShells avoids idle polling, reacts to shell events, and preserves last shells on transient failure', async () => {
+  vi.useFakeTimers();
+  const { createRemoteShells } = await import('./chat-background-work-model');
+  const { queryClient } = await import('./kit');
+  queryClient.clear();
+
+  let fetchCalls = 0;
+  let nextResponse: 'empty' | 'running' | 'fail' = 'empty';
+  harness.setRemoteRequest(async () => {
+    fetchCalls++;
+    if (nextResponse === 'fail') throw new Error('relay timeout');
+    if (nextResponse === 'empty') return { data: [] };
+    return {
+      data: [{
+        id: 'sh_remote_1',
+        status: 'running',
+        command: 'bun dev',
+        time: { started: 100 },
+        metadata: { sessionID: 'ses_remote', background: true, callID: 'call_1' },
+      }],
+    };
+  });
+
+  const remoteTarget: ChatTarget = {
+    kind: 'session',
+    id: 'ses_remote',
+    title: 'Remote',
+    directory: '/srv/app',
+    remote: { hubId: 'hub', hostId: 'linux', instanceId: 'inst' },
+  };
+  const shells = createRemoteShells(remoteTarget, () => true)!;
+  await flush();
+
+  // Initial authoritative empty fetch performs zero background polling while idle.
+  expect(fetchCalls).toBe(1);
+  expect(shells()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetchCalls).toBe(1);
+
+  // SSE shell.created invalidates and loads the running detached command.
+  nextResponse = 'running';
+  harness.getRemoteObserver()?.onEvent?.({ payload: { type: 'shell.created' }, directory: '/srv/app' });
+  await vi.advanceTimersByTimeAsync(200);
+  await flush();
+  expect(fetchCalls).toBe(2);
+  expect(shells().map(s => s.id)).toEqual(['sh_remote_1']);
+
+  // While a shell is running, the 15s fallback recheck fires; transient errors keep the last shells visible.
+  nextResponse = 'fail';
+  await vi.advanceTimersByTimeAsync(15_100);
+  await flush();
+  expect(fetchCalls).toBe(3);
+  expect(shells().map(s => s.id)).toEqual(['sh_remote_1']);
+
+  // Once exited and cleared, fallback polling stops again.
+  nextResponse = 'empty';
+  harness.getRemoteObserver()?.onEvent?.({ payload: { type: 'shell.exited' }, directory: '/srv/app' });
+  await vi.advanceTimersByTimeAsync(200);
+  await flush();
+  expect(fetchCalls).toBe(4);
+  expect(shells()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fetchCalls).toBe(4);
 });

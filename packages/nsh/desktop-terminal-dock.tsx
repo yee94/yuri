@@ -1291,10 +1291,13 @@ export function DesktopTerminalDock() {
       return;
     }
     const owner = untracked(shellHost);
+    const remoteTarget = currentRemoteTarget() ?? null;
+    const pinnedRequest = (path: string, method = 'GET', body?: unknown) =>
+      hostRuntimeRequest(path, method, body, remoteTarget);
     stoppingShellIds.add(item.id);
     const ok = typeof stopWorkspaceShell === 'function'
-      ? await stopWorkspaceShell(hostRuntimeRequest, item.id, item.directory)
-      : await hostRuntimeRequest(
+      ? await stopWorkspaceShell(pinnedRequest, item.id, item.directory)
+      : await pinnedRequest(
           `/api/shell/${encodeURIComponent(item.id)}${item.directory ? `?location%5Bdirectory%5D=${encodeURIComponent(item.directory)}` : ''}`,
           'DELETE',
         ).then(() => true, () => false);

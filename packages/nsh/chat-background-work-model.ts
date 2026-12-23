@@ -17,11 +17,14 @@ const CHILDREN_STALE_MS = 10_000;
 // sessionWork index. Share one read between the chat pill and the work panel.
 export function createRemoteShells(target: ChatTarget, active: () => boolean) {
   if (!target.remote || !target.directory) return undefined;
+  // Mirror local session-work: only poll every 15s while a shell is running to repair
+  // dropped exit events; idle remote chats rely on SSE invalidation with zero polling.
+  const hasShells = signal(false);
   const query = createQuery<ReturnType<typeof sessionWork>['shells']>({
     remote: target.remote,
     active,
     key: () => ['remote-session-shells', target.directory, target.id],
-    staleTime: 0,
+    staleTime: CHILDREN_STALE_MS,
     keepPreviousData: false,
     invalidateOn: {
       match: event => {
@@ -29,8 +32,7 @@ export function createRemoteShells(target: ChatTarget, active: () => boolean) {
         return /^shell\.(created|exited|deleted)(\.\d+)?$/.test(type);
       },
     },
-    // Reconcile dropped events and reconnects without polling hidden chats.
-    refetchInterval: 15_000,
+    refetchInterval: () => (hasShells() ? 15_000 : false),
     queryFn: async ({ request }) => {
       const rows = unwrap(await request(`/api/shell?location%5Bdirectory%5D=${encodeURIComponent(target.directory)}`));
       if (!Array.isArray(rows)) throw new Error('Invalid shell inventory');
@@ -40,7 +42,11 @@ export function createRemoteShells(target: ChatTarget, active: () => boolean) {
       });
     },
   });
-  return () => query.lane.current() && !query.error() ? query.data() ?? [] : [];
+  effect(() => {
+    hasShells.set(query.lane.current() && (query.data()?.length ?? 0) > 0);
+  });
+  // Preserve last authoritative shells on transient fetch failure rather than flashing empty.
+  return () => (query.lane.current() ? query.data() ?? [] : []);
 }
 const workParts = new WeakMap<Message, { tasks: ReturnType<typeof projectTranscriptSubagents>; blockingShells: string[] }>();
 
