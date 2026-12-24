@@ -4,6 +4,10 @@ Yuri 的版本更新记录。
 
 ## [Unreleased]
 
+## [0.4.7-beta.17] - 2026-12-24
+
+- 🔧 修复 Windows 桌面端远程桌面编译缺少 `icodecapi.h`（`ICodecAPI`）、Direct2D `DrawBitmap` 插值模式与参数签名及 `uuid.lib` 链接库的问题。
+
 ## [0.4.7-beta.16] - 2026-12-24
 
 - 🔧 修复 macOS 桌面端编译链接远程桌面原生模块缺少 `clang_rt.osx` 符号及 Windows 桌面端编译缺少 MSVC/Windows SDK 头文件路径的问题。

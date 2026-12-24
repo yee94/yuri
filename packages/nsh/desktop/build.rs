@@ -208,6 +208,7 @@ fn compile_windows_remote_desktop() {
         "gdi32",
         "ole32",
         "oleaut32",
+        "uuid",
         "windowscodecs",
         "iphlpapi",
         "ws2_32",

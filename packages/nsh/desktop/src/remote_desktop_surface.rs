@@ -296,8 +296,8 @@ mod platform_surface {
         D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
     };
     use nsh_platform_windows::windows::Win32::Graphics::Direct2D::{
-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_OPTIONS_NONE,
-        D2D1_BITMAP_PROPERTIES1, ID2D1DeviceContext,
+        D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_LINEAR,
+        ID2D1DeviceContext,
     };
     use nsh_platform_windows::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use nsh_platform_windows::{ComponentContext, Components, NativeComponent};
@@ -583,7 +583,8 @@ mod platform_surface {
                         &bitmap,
                         Some(&dest),
                         1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                        D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
                         None,
                     );
                 }
