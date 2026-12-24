@@ -1,29 +1,36 @@
 {
   "id": "com.yee94.yuri.nsh",
-  "version": "0.4.7-beta.17",
+  "version": "0.4.7-beta.18",
   "platforms": {
     "macos-aarch64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.17/Yuri-0.4.7-beta.17-mac-arm64.tar.gz",
-      "sha256": "35f0d1b74b86ce34c9b4f92c39dcd89c593ae349ea478ea917cee8202bb970db",
-      "size": 118950970
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.18/Yuri-0.4.7-beta.18-mac-arm64.tar.gz",
+      "sha256": "5551eb9a1ebb5d06695cf5466af6110f6e91fd5ec189afabe8fbc5ef775b5474",
+      "size": 118980513,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.17",
+          "base": "32a2a2168d4b7e9b95075058d78d0b442c7896cdee8009ea3972fde1ad1d9264",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.18/Yuri-0.4.7-beta.18-macos-aarch64.from-0.4.7-beta.17.patch",
+          "sha256": "eec981a410a4236412fb8a99947dcdd5654b33a4454c0077714ad24d70695eee",
+          "size": 5820636,
+          "result": "fc12802641305ec4ae860379509dc22c5d700cc15664d7cad8549d6c0be7b132"
+        }
+      ]
     },
     "windows-x86_64": {
-      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.17/Yuri-0.4.7-beta.17-win-x64.zip",
-      "sha256": "d7a5e28e5f62e6e0b901ef1a6a4162479e34cfd3ee75d6961338ae047c1419b3",
-      "size": 142334636
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.18/Yuri-0.4.7-beta.18-win-x64.zip",
+      "sha256": "abf083f9dc78ec1f97bb5adb074ecfb5b179228653cfdfd5464de0c6a5015aad",
+      "size": 142370127,
+      "deltas": [
+        {
+          "from": "0.4.7-beta.17",
+          "base": "872a9d533fe699546392fe2f0ec60c6d1cebedfedc3035e8186284fd9555ae5c",
+          "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.18/Yuri-0.4.7-beta.18-windows-x86_64.from-0.4.7-beta.17.patch",
+          "sha256": "2ee89407784650211ed9c5002e6c8e9ba4caea8e49ca21b88def01fc3d119ffc",
+          "size": 5635114,
+          "result": "0c4c48c3f0bcf7bb88d36bc5d1f382e4d2602de99baae7b3a5aa09bf20443848"
+        }
+      ]
     }
-  },
-  "package": {
-    "version": "0.4.7-beta.17",
-    "build": 1305,
-    "url": "https://yuri-updates.xiaobe.top/nsh-ota/desktop/87/bundles/yuri-nsh-desktop-beta-1305.nshpkg",
-    "sha256": "d63490856667707b0ce00e8297b899b9c90001058f555aea607fc341d6220c2d",
-    "size": 6177736,
-    "minRuntime": "0.11.0",
-    "parts": [
-      "diff",
-      "editor",
-      "term"
-    ]
   }
 }

@@ -1,0 +1,29 @@
+{
+  "id": "com.yee94.yuri.nsh",
+  "version": "0.4.7-beta.18",
+  "platforms": {
+    "android": {
+      "url": "https://github.com/yee94/yuri/releases/tag/v0.4.7-beta.18"
+    },
+    "ios": {
+      "url": "https://testflight.apple.com/join/rT1dvHjm"
+    },
+    "android-aarch64": {
+      "url": "https://github.com/yee94/yuri/releases/download/v0.4.7-beta.18/YuriNative-0.4.7-beta.18-android-arm64.apk",
+      "sha256": "c77381e281a9210df607a27b720ed2a890042b112ae5c997913219b913ea6a6b",
+      "size": 57222439
+    }
+  },
+  "package": {
+    "version": "0.4.7-beta.18",
+    "build": 1306,
+    "url": "https://yuri-updates.xiaobe.top/nsh-ota/68/bundles/yuri-nsh-beta-1306.nshpkg",
+    "sha256": "8ac4b34bb695c88be1549a40e47b4a14f549d1d0debce0b68ff16bd082182c8f",
+    "size": 5783393,
+    "minRuntime": "0.11.0",
+    "parts": [
+      "diff",
+      "editor"
+    ]
+  }
+}
