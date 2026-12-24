@@ -74,9 +74,50 @@ fn find_msvc_tool(tool_name: &str) -> PathBuf {
     PathBuf::from(tool_name)
 }
 
+#[cfg(target_os = "windows")]
+fn find_msvc_include_dirs(cxx: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_if_dir = |p: PathBuf| {
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(vc_dir) = env::var_os("VCToolsInstallDir") {
+        push_if_dir(PathBuf::from(vc_dir).join("include"));
+    }
+    if let Some(vc_root) = cxx
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+    {
+        push_if_dir(vc_root.join("include"));
+    }
+    if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
+        let kits_include = PathBuf::from(pf86).join("Windows Kits/10/Include");
+        if let Ok(entries) = std::fs::read_dir(kits_include)
+            && let Some(sdk_ver) = entries
+                .flatten()
+                .map(|d| d.path())
+                .filter(|p| p.join("um/winsock2.h").is_file() && p.join("ucrt/stdio.h").is_file())
+                .max()
+        {
+            for sub in ["ucrt", "um", "shared", "winrt", "cppwinrt"] {
+                push_if_dir(sdk_ver.join(sub));
+            }
+        }
+    }
+    dirs
+}
+
 #[cfg(not(target_os = "windows"))]
 fn find_msvc_tool(tool_name: &str) -> PathBuf {
     PathBuf::from(tool_name)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_msvc_include_dirs(_cxx: &std::path::Path) -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn compile_windows_remote_desktop() {
@@ -117,9 +158,12 @@ fn compile_windows_remote_desktop() {
     } else {
         let mut fo = std::ffi::OsString::from("/Fo");
         fo.push(&object);
-        Command::new(&cxx)
-            .args(["/nologo", "/std:c++17", "/O2", "/EHsc", "/MD", "/W3", "/DUNICODE", "/D_UNICODE", "/c"])
-            .arg(&fo)
+        let mut cmd = Command::new(&cxx);
+        cmd.args(["/nologo", "/std:c++17", "/O2", "/EHsc", "/MD", "/W3", "/DUNICODE", "/D_UNICODE", "/c"]);
+        for inc in find_msvc_include_dirs(&cxx) {
+            cmd.arg("/I").arg(inc);
+        }
+        cmd.arg(&fo)
             .arg(&source)
             .status()
             .expect("Failed to execute MSVC cl.exe for native/windows_remote_desktop.cpp")
@@ -159,9 +203,11 @@ fn compile_windows_remote_desktop() {
         "mfplat",
         "mf",
         "mfuuid",
+        "strmiids",
         "user32",
         "gdi32",
         "ole32",
+        "oleaut32",
         "windowscodecs",
         "iphlpapi",
         "ws2_32",
@@ -249,6 +295,17 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=yuri_macos_remote_desktop");
+    // Static ObjC objects compiled with @available(...) reference ___isPlatformVersionAtLeast
+    // from Clang's compiler-rt archive.
+    if let Ok(output) = Command::new("clang").arg("--print-resource-dir").output()
+        && output.status.success()
+    {
+        let rt_dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).join("lib/darwin");
+        if rt_dir.join("libclang_rt.osx.a").is_file() {
+            println!("cargo:rustc-link-search=native={}", rt_dir.display());
+            println!("cargo:rustc-link-lib=static=clang_rt.osx");
+        }
+    }
     // Weak-link ScreenCaptureKit so binary stays loadable even if inspected on older macOS;
     // runtime checks @available(macOS 12.3, *).
     println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
