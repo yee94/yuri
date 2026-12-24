@@ -117,7 +117,12 @@ export function startRelayHostClient(deps: RelayHostClientDeps) {
             fetch: deps.fetch,
             dial: deps.dial,
             getBufferedAmount: () => socket?.bufferedAmount?.() ?? 0,
-            sendFrame: (frame, immediate) => (batcher ? batcher.enqueue(frame, immediate) : sendEncrypted(frame)),
+            sendFrame: (frame, immediate) => {
+              if (batcher) batcher.enqueue(frame, immediate);
+              else sendEncrypted(frame);
+              // A low-latency sender must see the encrypted socket's actual backlog.
+              if (immediate) return outbound;
+            },
           });
           socket!.send(action.replyText);
         }

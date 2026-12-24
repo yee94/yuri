@@ -28,6 +28,9 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Native zero-copy remote desktop video surface ({@code yuri.remoteDesktop.surface}).
@@ -66,6 +69,12 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
     private boolean waitingForKeyframe = true;
     private long lastKeyframeRequestMs;
     private long presentationUs;
+    private final ScheduledExecutorService outputWorker = Executors.newSingleThreadScheduledExecutor();
+    private final MediaCodec.BufferInfo outputInfo = new MediaCodec.BufferInfo();
+    private long renderedUs;
+    private long lastProgressMs;
+    private boolean drainScheduled;
+    private volatile MediaCodec presentedCodec;
 
     // Presentation metadata guarded on main thread
     private int videoWidth;
@@ -73,7 +82,7 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
     private int lastReportedWidth;
     private int lastReportedHeight;
     private boolean reportedFirstFrame;
-    private long presentationGeneration;
+    private volatile long presentationGeneration;
 
     private RemoteDesktopSurface(Context context, Emitter emit) {
         this.emit = emit;
@@ -108,6 +117,7 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
         owner = null;
         if (previous != null) RemoteDesktopBridge.unregisterSurface(previous, this);
         releaseDecoderAndSurface();
+        outputWorker.shutdownNow();
         postMain(() -> {
             presentationGeneration++;
             container.clearBitmap();
@@ -234,11 +244,6 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
             }
         }
 
-        String codecName = codecType == 0x01 ? "h264" : "hevc";
-        int reportedW = width;
-        int reportedH = height;
-        boolean queued;
-
         synchronized (decoderLock) {
             if (!isActive() || outputSurface == null || !outputSurface.isValid()) {
                 return false;
@@ -294,10 +299,14 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
                     drainOutputLocked();
                     inputIndex = codec.dequeueInputBuffer(5_000L);
                 }
-                if (inputIndex < 0) return false;
+                if (inputIndex < 0) {
+                    waitingForKeyframe = true;
+                    requestKeyframeIfNeeded(false);
+                    return false;
+                }
 
                 ByteBuffer inputBuffer = codec.getInputBuffer(inputIndex);
-                if (inputBuffer == null) return false;
+                if (inputBuffer == null) throw new IllegalStateException();
                 inputBuffer.clear();
                 if (inputBuffer.remaining() < length) {
                     // Reconfigure with larger input buffer budget if an unusually large IDR arrives.
@@ -307,15 +316,12 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
                     return false;
                 }
                 inputBuffer.put(data, offset, length);
+                if (renderedUs == presentationUs) lastProgressMs = SystemClock.elapsedRealtime();
                 presentationUs += 16_667L;
                 int bufferFlags = isKeyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                 codec.queueInputBuffer(inputIndex, 0, length, presentationUs, bufferFlags);
-                int[] outputDims = drainOutputLocked();
-                if (outputDims != null && outputDims[0] > 0 && outputDims[1] > 0) {
-                    reportedW = outputDims[0];
-                    reportedH = outputDims[1];
-                }
-                queued = true;
+                scheduleDrainLocked(0);
+                return true;
             } catch (IllegalStateException | IllegalArgumentException failure) {
                 releaseCodecLocked();
                 waitingForKeyframe = true;
@@ -324,19 +330,6 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
             }
         }
 
-        if (queued) {
-            final int fw = reportedW;
-            final int fh = reportedH;
-            postMain(() -> {
-                if (!isActive()) return;
-                container.clearBitmap();
-                container.setImageVisible(false);
-                container.setVideoVisible(true);
-                container.updateAspect(fw, fh);
-                reportFrameDisplayed(fw, fh, codecName);
-            });
-        }
-        return queued;
     }
 
     @Override public boolean deliverJpegFrame(byte[] data, int offset, int length, int width, int height) {
@@ -361,6 +354,9 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
         }
         final int finalW = width > 0 ? width : decodedW;
         final int finalH = height > 0 ? height : decodedH;
+        synchronized (decoderLock) {
+            if (codec != null) releaseCodecLocked();
+        }
         final long gen = presentationGeneration;
         postMain(() -> {
             if (!isActive() || presentationGeneration != gen) {
@@ -412,29 +408,69 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
         }
     }
 
-    private int[] drainOutputLocked() {
-        if (codec == null) return null;
-        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        int[] dims = null;
+    // MediaCodec can finish the final frame after input has stopped. Only poll while a
+    // submitted timestamp is outstanding, never on the UI or network reader thread.
+    private void scheduleDrainLocked(int delayMs) {
+        if (drainScheduled || !isActive()) return;
+        drainScheduled = true;
+        outputWorker.schedule(() -> {
+            synchronized (decoderLock) {
+                drainScheduled = false;
+                if (codec == null || !isActive()) return;
+                try {
+                    drainOutputLocked();
+                    if (renderedUs >= presentationUs) return;
+                    if (SystemClock.elapsedRealtime() - lastProgressMs < 500) {
+                        scheduleDrainLocked(3);
+                        return;
+                    }
+                } catch (IllegalStateException | IllegalArgumentException failure) {
+                    // Reset below, including on a decoder that stops producing output.
+                }
+                releaseCodecLocked();
+                waitingForKeyframe = true;
+                requestKeyframeIfNeeded(true);
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    private void drainOutputLocked() {
+        int newest = -1;
         while (true) {
-            int outIndex = codec.dequeueOutputBuffer(info, 0L);
+            int outIndex = codec.dequeueOutputBuffer(outputInfo, 0L);
             if (outIndex >= 0) {
-                codec.releaseOutputBuffer(outIndex, true);
+                if (newest >= 0) codec.releaseOutputBuffer(newest, false);
+                newest = outIndex;
+                renderedUs = outputInfo.presentationTimeUs;
             } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                MediaFormat outFormat = codec.getOutputFormat();
-                int w = outFormat.containsKey(MediaFormat.KEY_WIDTH) ? outFormat.getInteger(MediaFormat.KEY_WIDTH) : 0;
-                int h = outFormat.containsKey(MediaFormat.KEY_HEIGHT) ? outFormat.getInteger(MediaFormat.KEY_HEIGHT) : 0;
-                if (w > 0 && h > 0) dims = new int[] { w, h };
+                continue;
             } else {
                 break;
             }
         }
-        return dims;
+        if (newest < 0) return;
+        codec.releaseOutputBuffer(newest, true);
+        lastProgressMs = SystemClock.elapsedRealtime();
+        if (presentedCodec == codec) return;
+        final MediaCodec source = codec;
+        presentedCodec = source;
+        final int width = configuredWidth, height = configuredHeight;
+        final String name = activeCodecType == 1 ? "h264" : "hevc";
+        postMain(() -> {
+            if (!isActive() || presentedCodec != source) return;
+            container.clearBitmap();
+            container.setImageVisible(false);
+            container.setVideoVisible(true);
+            container.updateAspect(width, height);
+            reportFrameDisplayed(width, height, name);
+        });
     }
 
     private void releaseCodecLocked() {
         MediaCodec current = codec;
         codec = null;
+        presentedCodec = null;
+        renderedUs = presentationUs = 0;
         activeCodecType = 0;
         configuredWidth = 0;
         configuredHeight = 0;
@@ -568,7 +604,8 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
             textureView = new TextureView(context);
             textureView.setOpaque(false);
             textureView.setSurfaceTextureListener(this);
-            textureView.setVisibility(View.GONE);
+            // TextureView must participate in layout before the first decoder buffer arrives.
+            textureView.setAlpha(0f);
             LayoutParams texParams = new LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -587,8 +624,8 @@ public final class RemoteDesktopSurface implements NshComponent, RemoteDesktopBr
         }
 
         void setVideoVisible(boolean visible) {
-            int next = visible ? View.VISIBLE : View.GONE;
-            if (textureView.getVisibility() != next) textureView.setVisibility(next);
+            float next = visible ? 1f : 0f;
+            if (textureView.getAlpha() != next) textureView.setAlpha(next);
         }
 
         void setImageVisible(boolean visible) {

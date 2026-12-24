@@ -931,7 +931,7 @@ export function createProjectsScroll() {
 type ProjectsScroll = ReturnType<typeof createProjectsScroll>;
 /** Task cards only carry a selected state while wide; phones keep it undefined. */
 const wideRowSelected = (target: ChatTarget) => wideLayout() ? rowSelected(sessionSelectionKey(target)) : undefined;
-type ShowRowOptions = (kind: 'session' | 'project', title: string, items: ProjectsRowMenuItem[], current: () => boolean) => Promise<{ action?: string }>;
+type ShowRowOptions = (kind: 'session' | 'project', title: string, items: ProjectsRowMenuItem[], current: () => boolean, titleLeading?: () => JSX.Element) => Promise<{ action?: string }>;
 
 function ProjectsSessionGroup(props: { controller: Controller; scope: string; projectID?: string; rows: () => ProjectSession[]; scroll: ProjectsScroll; onOpen: ProjectsNavigation['onOpenChat']; subtitle?: (row: ProjectSession) => string; branch?: (row: ProjectSession) => string | null; home?: boolean; sidebar?: boolean; pagination?: boolean; showRowOptions?: ShowRowOptions }) {
   const capScope = props.scope, capProjectID = props.projectID, geometry: ProjectsSessionGeometry = new Map();
@@ -1151,7 +1151,7 @@ function SessionRow(props: { row: ProjectSession; controller: Controller; onOpen
       <If when={!(sb() && renaming())} else={() => <ProjectsSidebarRenameInput testID={`project-session-rename-${props.row.id}`} value={title()} pending={props.controller.pending().includes(props.row.id)} inset={sbInset()} minHeight={sbHeight()} onChange={v => title.set(v)} onCommit={commitInlineRename} onSmartTitle={() => { void (async () => { if (renaming()?.() && await props.controller.smartTitle(props.row)) renaming.set(null); })(); }} />}><>
       <View testID={`project-session-touch-${props.dragScope ?? 'plain'}-${props.row.id}`} class="flex-1" onTouchStartCapture={e => props.drag?.start(props.row.id, e)} onTouchMoveCapture={e => props.drag?.move(props.row.id, e)} onTouchEndCapture={e => props.drag?.finish(props.row.id, e)} onTouchCancelCapture={() => props.drag?.cancel()} onMoveShouldSetResponderCapture={() => props.drag?.claimed(props.row.id) ?? false} onResponderGrant={() => props.drag?.claimed(props.row.id) ?? false} onResponderMove={e => props.drag?.move(props.row.id, e)} onResponderRelease={e => props.drag?.finish(props.row.id, e)} onResponderTerminate={() => props.drag?.cancel()} onResponderTerminationRequest={() => !props.drag?.claimed(props.row.id)}>
         <Button testID={`project-session-${props.row.id}`} class={props.home ? 'flex-1 flex-row items-center bg-transparent' : 'flex-1 flex-row items-center gap-2 px-3 py-3 min-h-12'} style={sb() ? { minHeight: sbHeight(), paddingLeft: sbInset(), paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : props.home ? { minHeight: homeGeometry().rowHeight, ...homeGeometry().sessionMain, ...mobilePressTransition('row') } : { ...nativeDensity().forms.session, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!props.drag?.claimed(props.row.id)) { swiped = false; if (!offset()) prefetchSessionHistory({ kind: 'session', ...props.row }); } }} onPress={() => { if (props.drag?.consumeClick(props.row.id) || swiped) { swiped = false; return; } if (offset()) return closeRail(); Haptics.impact('light'); props.scroll?.dismissSwipe(); props.controller.markViewed(props.row.id); props.onOpen({ kind: 'session', ...props.row }); }}>
-          <If when={!sb()}><ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} /></If>
+          <If when={!sb()}><ProjectsSessionIndicator indicator={indicator()} sessionID={props.row.id} active={props.controller.current()} pinned={!!props.pinnedSubtitle || pinned()} /></If>
           <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
             <View class="flex-row items-center" style={{ gap: 6 * nativeDensity().scale }}><If when={sb() && indicator() === 'completed-unread'}><ProjectsSidebarUnreadDot sessionID={props.row.id} /></If><If when={sb() && (!!props.pinnedSubtitle || (!running() && pinned()))}><Icon name="pushpin" size={12} color={mutedIcon()} /></If><NativeShimmerText active={titleGenerating()} text={props.row.title.trim() || t('mobile.sessions.untitled')} class={sb() ? `text-foreground ${selected() ? 'font-medium' : 'font-normal'}` : props.home ? `text-foreground ${unread() ? 'font-semibold' : 'font-medium'}` : `text-sm font-medium ${props.controller.attention().currentSessionID === props.row.id ? 'text-primary' : 'text-foreground'}`} shimmerBaseColor={String(token('muted-foreground'))} highlightColor={String(token(props.home || props.controller.attention().currentSessionID !== props.row.id ? 'foreground' : 'primary'))} style={{ numberOfLines: 1, flexShrink: 1, color: token(props.home || props.controller.attention().currentSessionID !== props.row.id ? 'foreground' : 'primary'), ...(sb() ? { fontSize: 13, lineHeight: 17 } : props.home ? geometry.sessionTitle : {}) }} current={props.controller.current} /><If when={!sb() && !!props.row.changes}><Text class="shrink-0 text-muted-foreground" style={props.home ? geometry.sessionMeta : { fontSize: 12 }}>{props.row.changes}</Text></If></View>
             <If when={props.pinnedSubtitle} else={<If when={props.subtitle} else={props.branch ? <View testID={`project-session-branch-${props.row.id}`} class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={mutedIcon()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...geometry.branch, numberOfLines: 1 }}>{props.branch}</Text></View> : null}><Text class="text-muted-foreground" style={{ numberOfLines: 1, ...(props.home ? geometry.sessionMeta : { fontSize: 12 }) }}>{props.subtitle}</Text></If>}>{pinned => <ProjectsPinnedSubtitle sessionID={props.row.id} projectLabel={pinned().projectLabel} checkout={pinned().checkout} />}</If>
@@ -1514,7 +1514,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
       });
     },
   });
-  type RowOptions = { kind: 'project' | 'session'; title: string; items: ProjectsRowMenuItem[]; height: number; current: () => boolean };
+  type RowOptions = { kind: 'project' | 'session'; title: string; titleLeading?: () => JSX.Element; items: ProjectsRowMenuItem[]; height: number; current: () => boolean };
   const [ui, setUi] = createStore({ pinnedClosed: false, searching: false, term: '', newChat: false, newSessionPending: false, homeView: 'projects' as 'projects' | 'tasks', projectsMounted: true, tasksVisited: false, taskFilter: 'active' as TaskFilter, archiveRefresh: 0, optionsOpen: false, rowOptions: null as RowOptions | null });
   const remote = createRemoteProjectsList(() => !!props.onOpenRemoteSession && props.active !== false && !ui.searching(), () => ui.homeView() === 'tasks' && ui.taskFilter() === 'archived');
   const pull = createPullToRefresh(() => { setUi('archiveRefresh', ui.archiveRefresh() + 1); return Promise.all([controller.refresh(), remote.refresh()]); }, { active: () => !disposed });
@@ -1523,7 +1523,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
   void Storage.getItem('yuri.mobile.homeView').then(v => { if (!disposed && !viewChanged && v === 'tasks') setUi({ tasksVisited: true, projectsMounted: false, homeView: 'tasks' }); }).catch(() => {});
   cleanup(() => { disposed = true; const r = resolveOptions; resolveOptions = undefined; r?.({}); });
 
-  const showRowOptions: ShowRowOptions = (kind, title, items, current) => { const avail = () => ui.homeView() === 'projects' && current(); if (ui.rowOptions() || !avail()) return Promise.resolve({}); setUi('rowOptions', { kind, title, items, height: rowMenuContentHeight(items), current: avail }); return new Promise(resolve => { resolveOptions = resolve; setUi('optionsOpen', true); }); };
+  const showRowOptions: ShowRowOptions = (kind, title, items, current, titleLeading) => { const avail = () => ui.homeView() === 'projects' && current(); if (ui.rowOptions() || !avail()) return Promise.resolve({}); setUi('rowOptions', { kind, title, titleLeading, items, height: rowMenuContentHeight(items), current: avail }); return new Promise(resolve => { resolveOptions = resolve; setUi('optionsOpen', true); }); };
   const pickOption = (item: ProjectsRowMenuItem) => { if (ui.optionsOpen() && !item.disabled && ui.rowOptions()?.current()) { optionResult = item.id; setUi('optionsOpen', false); } };
   const dismissOptions = () => { optionResult = undefined; setUi('optionsOpen', false); };
   const finishOptions = () => { const resolve = resolveOptions, res = ui.rowOptions()?.current() ? { action: optionResult } : {}; resolveOptions = undefined; optionResult = undefined; setUi('rowOptions', null); resolve?.(res); };
@@ -1610,7 +1610,27 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     const op = controller.captureWorktreeOperation(), current = () => op.current() && ui.homeView() === 'projects' && app.projects().some(i => i.id === project.id && i.path === project.path);
     const gitRepository = await controller.loadRepository(project); if (!current()) return;
     const all = buildProjectHeaderMenu(project, gitRepository === true, current);
-    const res = await showRowOptions('project', project.name, all, current);
+    const titleLeading = () => (
+      <View
+        testID="projects-menu-project-avatar"
+        class="shrink-0 items-center justify-center rounded-full overflow-hidden"
+        style={{
+          width: 24,
+          height: 24,
+          backgroundColor: `color-mix(in srgb, ${token('muted')} 65%, transparent)`,
+          borderWidth: 0.5,
+          borderColor: `color-mix(in srgb, ${token('foreground')} 8%, transparent)`,
+        }}
+      >
+        <NativeProjectIcon
+          project={project}
+          size={16}
+          active={current()}
+          fallback={<Icon name={configuredProjectIcon(project.icon) ?? (getWorkspacePaths(project).length > 1 ? 'folders' : 'code-box')} size={14} color={mutedIcon()} />}
+        />
+      </View>
+    );
+    const res = await showRowOptions('project', project.name, all, current, titleLeading);
     if (current()) all.find(i => i.id === res.action)?.onClick();
   }
   const openNewSession = () => { if (controller.current()) { if (props.onNewSession) props.onNewSession(); else setUi('newChat', true); } };
@@ -1751,7 +1771,7 @@ export function ProjectsHome(props: ProjectsHomeProps) {
     </Scroll>
     <If when={sb()}>{props.sidebarChrome?.footer()}</If>
     <ProjectsArchiveToast controller={controller} active={!ui.searching()} onOpenArchivedSessions={props.onOpenArchivedSessions} />
-    <If when={!!ui.rowOptions()}><ProjectsRowMenu kind={ui.rowOptions()?.kind} open={ui.optionsOpen()} title={ui.rowOptions()?.title ?? ''} contentHeight={ui.rowOptions()?.height ?? 0} items={ui.rowOptions()?.items ?? []} onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} /></If>
+    <If when={!!ui.rowOptions()}><ProjectsRowMenu kind={ui.rowOptions()?.kind} open={ui.optionsOpen()} title={ui.rowOptions()?.title ?? ''} titleLeading={ui.rowOptions()?.titleLeading} contentHeight={ui.rowOptions()?.height ?? 0} items={ui.rowOptions()?.items ?? []} onDismiss={dismissOptions} onClose={finishOptions} onPick={pickOption} /></If>
     <Sheet open={ui.searching()} detents={[.85]} viewportDetents onOpenChange={e => { if (!e.open) closeSearch(); }} closeOnSwipe popupClass="bg-background rounded-t-3xl p-4 gap-3" popupStyle={{ paddingBottom: 0 }}>
       <View class="flex-row items-center gap-2" style={nativeDensity().forms.inline}><Input testID="projects-search" class={`flex-1 ${field}`} style={nativeDensity().settings.field} value={ui.term()} placeholder={t('mobile.sessions.search.placeholder')} onChange={e => { setUi('term', e.value); debouncedSearch.run(); }} /><Button testID="projects-search-close" class={quiet} style={nativeDensity().forms.quiet} accessibilityLabel={t('mobile.surface.closeAria')} onPress={closeSearch}><Icon name="close" size={20} /></Button></View>
       <If when={controller.error()}><Text class="text-destructive text-sm">{controller.error()}</Text></If><If when={controller.notice()}><Text class="text-sm text-muted-foreground">{controller.notice()}</Text></If>

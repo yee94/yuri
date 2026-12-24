@@ -337,13 +337,14 @@ describe('desktop sidebar topbar fullscreen left alignment', () => {
 });
 
 function extractConnectedDeviceHelpers(): {
+  probeDesktopTargets: (targets: { id: string; label: string }[], check: (id: string) => Promise<boolean>, publish: (rows: { id: string }[]) => void) => () => void;
   parseDesktopConnectedDevices: (raw: unknown) => Array<{ id: string; label: string; devicePlatform?: string }>;
   desktopConnectedDeviceIcon: (devicePlatform?: string) => 'device-ios' | 'device-android' | 'device-desktop';
 } {
   const start = sidebarSource.indexOf('export type DesktopConnectedDevice');
   const end = sidebarSource.indexOf('\nfunction desktopFooterButtonStyle', start);
   if (start < 0 || end < 0) throw new Error('Desktop connected device helpers not found');
-  const snippet = sidebarSource.slice(start, end);
+  const snippet = `${sidebarSource.slice(start, end)}\nexports.probeDesktopTargets = probeDesktopTargets;`;
   const compiled = ts.transpileModule(snippet, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023 },
   }).outputText;
@@ -352,9 +353,27 @@ function extractConnectedDeviceHelpers(): {
   return mod.exports as ReturnType<typeof extractConnectedDeviceHelpers>;
 }
 
-const { parseDesktopConnectedDevices, desktopConnectedDeviceIcon } = extractConnectedDeviceHelpers();
+const { parseDesktopConnectedDevices, desktopConnectedDeviceIcon, probeDesktopTargets } = extractConnectedDeviceHelpers();
 
 describe('desktop sidebar footer parity with Electron SidebarFooter & DeviceConnections', () => {
+  it('exposes only confirmed remote hosts without waiting for offline peers or publishing after close', async () => {
+    const checked: string[] = [], snapshots: string[][] = [];
+    let resolveLate!: (enabled: boolean) => void;
+    const late = new Promise<boolean>(resolve => { resolveLate = resolve; });
+    const stop = probeDesktopTargets(['local', 'slow', 'offline', 'disabled', 'ready'].map(id => ({ id, label: id })), id => {
+      checked.push(id);
+      if (id === 'slow') return late;
+      if (id === 'offline') return Promise.reject(new Error('offline'));
+      return Promise.resolve(id === 'ready');
+    }, rows => snapshots.push(rows.map(row => row.id)));
+    await Promise.resolve();
+    expect(checked).toEqual(['slow', 'offline', 'disabled', 'ready']);
+    expect(snapshots).toEqual([['ready']]);
+    stop();
+    resolveLate(true);
+    await Promise.resolve();
+    expect(snapshots).toEqual([['ready']]);
+  });
   it('filters connected remote devices identically to Electron DeviceConnections', () => {
     const parsed = parseDesktopConnectedDevices({
       currentClientId: 'self-client',

@@ -771,6 +771,81 @@ fn pointer_action_code(action: &str) -> Option<u32> {
 
 // ---- Platform Backend Abstraction ----
 
+// One budget spans the native callback, the session loop and both network writers.
+// Control messages and the single ACK-gated JPEG do not consume video capacity.
+#[derive(Debug, Default)]
+struct VideoFlow {
+    pending: usize,
+    discard: bool,
+    need_key: bool,
+}
+
+#[derive(Debug)]
+struct QueuedVideo {
+    bytes: Vec<u8>,
+    queued: Instant,
+    flow: Arc<Mutex<VideoFlow>>,
+    events: mpsc::UnboundedSender<platform_rd::NativeEvent>,
+}
+
+impl QueuedVideo {
+    fn admit(
+        bytes: &[u8],
+        flow: &Arc<Mutex<VideoFlow>>,
+        events: &mpsc::UnboundedSender<platform_rd::NativeEvent>,
+    ) -> Option<Self> {
+        let mut state = flow.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pending >= 3 {
+            state.discard = true;
+        }
+        if state.discard || (state.need_key && !bytes.get(4).is_some_and(|flags| flags & 1 != 0)) {
+            return None;
+        }
+        state.pending += 1;
+        state.need_key = false;
+        drop(state);
+        Some(Self { bytes: bytes.to_vec(), queued: Instant::now(), flow: flow.clone(), events: events.clone() })
+    }
+
+    fn current(&self) -> bool {
+        let mut state = self.flow.lock().unwrap_or_else(|e| e.into_inner());
+        if self.queued.elapsed() > Duration::from_millis(150) {
+            state.discard = true;
+        }
+        !state.discard
+    }
+}
+
+impl Drop for QueuedVideo {
+    fn drop(&mut self) {
+        let mut state = self.flow.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending -= 1;
+        if state.pending == 0 && state.discard {
+            state.discard = false;
+            state.need_key = true;
+            drop(state);
+            let _ = self.events.send(platform_rd::NativeEvent::Refresh);
+        }
+    }
+}
+
+enum Outbound {
+    Json(Vec<u8>),
+    Jpeg(Vec<u8>),
+    Video(QueuedVideo),
+}
+
+impl Outbound {
+    fn frame(&self) -> Option<(u8, &[u8])> {
+        match self {
+            Self::Json(bytes) => Some((FRAME_TYPE_JSON, bytes)),
+            Self::Jpeg(bytes) => Some((FRAME_TYPE_JPEG, bytes)),
+            Self::Video(frame) if frame.current() => Some((FRAME_TYPE_VIDEO, &frame.bytes)),
+            Self::Video(_) => None,
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod platform_rd {
     use std::ffi::{CStr, c_char, c_void};
@@ -791,7 +866,8 @@ mod platform_rd {
             virtual_display: bool,
         },
         Frame(Vec<u8>),
-        Video(Vec<u8>),
+        Video(super::QueuedVideo),
+        Refresh,
         Ended(String),
     }
 
@@ -974,6 +1050,7 @@ mod platform_rd {
 
     struct CallbackContext {
         tx: mpsc::UnboundedSender<NativeEvent>,
+        video: Arc<std::sync::Mutex<super::VideoFlow>>,
         closed: AtomicBool,
     }
 
@@ -1025,8 +1102,10 @@ mod platform_rd {
         if ctx.closed.load(Ordering::Acquire) {
             return;
         }
-        let frame = unsafe { slice::from_raw_parts(bytes, len) }.to_vec();
-        let _ = ctx.tx.send(NativeEvent::Video(frame));
+        let bytes = unsafe { slice::from_raw_parts(bytes, len) };
+        if let Some(frame) = super::QueuedVideo::admit(bytes, &ctx.video, &ctx.tx) {
+            let _ = ctx.tx.send(NativeEvent::Video(frame));
+        }
     }
 
     extern "C" fn on_ended(user_data: *mut c_void, code: *const c_char) {
@@ -1064,6 +1143,7 @@ mod platform_rd {
             let (tx, rx) = mpsc::unbounded_channel();
             let ctx = Box::new(CallbackContext {
                 tx,
+                video: Default::default(),
                 closed: AtomicBool::new(false),
             });
             let ctx_ptr = Box::into_raw(ctx);
@@ -1304,7 +1384,8 @@ mod platform_rd {
             virtual_display: bool,
         },
         Frame(Vec<u8>),
-        Video(Vec<u8>),
+        Video(super::QueuedVideo),
+        Refresh,
         Ended(String),
     }
 
@@ -1453,7 +1534,7 @@ async fn read_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> std::io::Result<
 // ---- Host E2EE LAN Direct Fast-Path Acceptor ----
 
 type DirectChannelPair = (
-    mpsc::UnboundedSender<(u8, Vec<u8>)>,
+    mpsc::UnboundedSender<Outbound>,
     mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
 );
 
@@ -1537,7 +1618,7 @@ async fn start_direct_lan_offer() -> Option<DirectOfferHandle> {
         }
 
         let (mut rd, mut wr) = socket.into_split();
-        let (dir_out_tx, mut dir_out_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+        let (dir_out_tx, mut dir_out_rx) = mpsc::unbounded_channel::<Outbound>();
         let (dir_in_tx, dir_in_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
 
         if ready_tx.send((dir_out_tx, dir_in_rx)).is_err() {
@@ -1545,8 +1626,9 @@ async fn start_direct_lan_offer() -> Option<DirectOfferHandle> {
         }
 
         let write_loop = tokio::spawn(async move {
-            while let Some((kind, payload)) = dir_out_rx.recv().await {
-                if write_direct_record(&mut wr, &mut tx_cipher, kind, &payload)
+            while let Some(message) = dir_out_rx.recv().await {
+                let Some((kind, payload)) = message.frame() else { continue };
+                if write_direct_record(&mut wr, &mut tx_cipher, kind, payload)
                     .await
                     .is_err()
                 {
@@ -1808,6 +1890,7 @@ async fn accept_loop(host: Arc<RemoteDesktopHost>, listener: TcpListener) {
 }
 
 struct ParsedHello {
+    viewport: (u32, u32, f64),
     prefer_h264: bool,
     cursor_mode: u8,
     quality: QualityPreset,
@@ -1848,6 +1931,7 @@ fn parse_hello(val: &Value) -> ParsedHello {
         .unwrap_or(1.0);
     let norm = normalize_remote_resolution(vw, vh, scale, device_kind, quality);
     ParsedHello {
+        viewport: (vw, vh, scale),
         prefer_h264,
         cursor_mode,
         quality,
@@ -1923,7 +2007,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     let mut current_quality = initial_hello
         .as_ref()
         .map_or(QualityPreset::Auto, |h| h.quality);
-    let mut current_viewport = (1440u32, 900u32, 1.0f64);
+    let mut current_viewport = initial_hello.as_ref().map_or((1440, 900, 1.0), |h| h.viewport);
     let mut last_virtual_display = true;
     let mut last_codec_str = "h264";
 
@@ -1969,13 +2053,14 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
         }
     };
 
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outbound>();
     let writer_closed = Arc::new(AtomicBool::new(false));
     let writer_closed_clone = Arc::clone(&writer_closed);
 
     let writer_task = tokio::spawn(async move {
-        while let Some((kind, payload)) = out_rx.recv().await {
-            if write_frame(&mut writer, kind, &payload).await.is_err() {
+        while let Some(message) = out_rx.recv().await {
+            let Some((kind, payload)) = message.frame() else { continue };
+            if write_frame(&mut writer, kind, payload).await.is_err() {
                 break;
             }
         }
@@ -1997,7 +2082,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     // Optional E2EE LAN Direct acceptor for v2 sessions.
     let mut direct_offer_handle: Option<DirectOfferHandle> = start_direct_lan_offer().await;
     let mut direct_offer_sent = false;
-    let mut direct_out_tx: Option<mpsc::UnboundedSender<(u8, Vec<u8>)>> = None;
+    let mut direct_out_tx: Option<mpsc::UnboundedSender<Outbound>> = None;
     let mut direct_in_rx: Option<mpsc::UnboundedReceiver<(u8, Vec<u8>)>> = None;
 
     let mut last_frame_sent_at: Option<Instant> = None;
@@ -2009,15 +2094,11 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
     );
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-    let send_control_json = |tx_ws: &mpsc::UnboundedSender<(u8, Vec<u8>)>,
-                             tx_direct: &Option<mpsc::UnboundedSender<(u8, Vec<u8>)>>,
+    let send_control_json = |tx_ws: &mpsc::UnboundedSender<Outbound>,
+                             tx_direct: &Option<mpsc::UnboundedSender<Outbound>>,
                              val: &Value| {
         if let Ok(bytes) = serde_json::to_vec(val) {
-            if let Some(dtx) = tx_direct {
-                let _ = dtx.send((FRAME_TYPE_JSON, bytes));
-            } else {
-                let _ = tx_ws.send((FRAME_TYPE_JSON, bytes));
-            }
+            let _ = tx_direct.as_ref().unwrap_or(tx_ws).send(Outbound::Json(bytes));
         }
     };
 
@@ -2028,8 +2109,8 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                                   current_quality: &mut QualityPreset,
                                   current_viewport: &mut (u32, u32, f64),
                                   last_frame_sent_at: &mut Option<Instant>,
-                                  out_tx: &mpsc::UnboundedSender<(u8, Vec<u8>)>,
-                                  direct_out_tx: &Option<mpsc::UnboundedSender<(u8, Vec<u8>)>>| {
+                                  out_tx: &mpsc::UnboundedSender<Outbound>,
+                                  direct_out_tx: &Option<mpsc::UnboundedSender<Outbound>>| {
         let Some(msg_type) = val.get("type").and_then(Value::as_str) else {
             return;
         };
@@ -2112,6 +2193,7 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
             }
             "quality" => {
                 let preset = QualityPreset::parse(val.get("preset").and_then(Value::as_str));
+                if preset == *current_quality { return; }
                 *current_quality = preset;
                 let norm = normalize_remote_resolution(
                     current_viewport.0,
@@ -2380,25 +2462,23 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
                         stat_frames = stat_frames.saturating_add(1);
                         stat_bytes = stat_bytes.saturating_add(jpeg_bytes.len() as u64);
                         last_frame_sent_at = Some(Instant::now());
-                        if let Some(ref dtx) = direct_out_tx {
-                            if dtx.send((FRAME_TYPE_JPEG, jpeg_bytes)).is_err() {
-                                direct_out_tx = None;
-                                direct_in_rx = None;
-                            }
-                        } else if out_tx.send((FRAME_TYPE_JPEG, jpeg_bytes)).is_err() {
-                            break;
+                        let destination = direct_out_tx.as_ref().unwrap_or(&out_tx);
+                        if let Err(failed) = destination.send(Outbound::Jpeg(jpeg_bytes)) {
+                            direct_out_tx = None;
+                            direct_in_rx = None;
+                            if out_tx.send(failed.0).is_err() { break; }
                         }
                     }
-                    Some(platform_rd::NativeEvent::Video(video_bytes)) => {
+                    Some(platform_rd::NativeEvent::Refresh) => native_session.force_keyframe(),
+                    Some(platform_rd::NativeEvent::Video(video)) => {
                         stat_frames = stat_frames.saturating_add(1);
-                        stat_bytes = stat_bytes.saturating_add(video_bytes.len() as u64);
-                        if let Some(ref dtx) = direct_out_tx {
-                            if dtx.send((FRAME_TYPE_VIDEO, video_bytes)).is_err() {
-                                direct_out_tx = None;
-                                direct_in_rx = None;
-                            }
-                        } else if out_tx.send((FRAME_TYPE_VIDEO, video_bytes)).is_err() {
-                            break;
+                        stat_bytes = stat_bytes.saturating_add(video.bytes.len() as u64);
+                        let destination = direct_out_tx.as_ref().unwrap_or(&out_tx);
+                        if destination.send(Outbound::Video(video)).is_err() {
+                            if direct_out_tx.take().is_none() { break; }
+                            direct_in_rx = None;
+                            direct_offer_handle = None;
+                            native_session.force_keyframe();
                         }
                     }
                     Some(platform_rd::NativeEvent::Ended(code)) => {
@@ -2456,6 +2536,27 @@ async fn handle_stream_connection(host: Arc<RemoteDesktopHost>, mut stream: TcpS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_writer_discards_old_chain_and_requests_one_fresh_keyframe() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let flow = Arc::new(Mutex::new(VideoFlow::default()));
+        let make = |flags| QueuedVideo::admit(&[b'Y', b'R', 1, 1, flags], &flow, &tx);
+        let queue = [make(1).unwrap(), make(0).unwrap(), make(0).unwrap()];
+        for _ in 0..120 { assert!(make(0).is_none()); }
+        assert!(queue.iter().all(|packet| !packet.current()));
+        assert!(rx.try_recv().is_err());
+        drop(queue);
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::Refresh)));
+        assert!(rx.try_recv().is_err());
+        assert!(make(0).is_none());
+        assert!(make(1).unwrap().current());
+        let mut delayed = make(0).unwrap();
+        delayed.queued -= Duration::from_millis(200);
+        assert!(!delayed.current());
+        drop(delayed);
+        assert!(matches!(rx.try_recv(), Ok(platform_rd::NativeEvent::Refresh)));
+    }
 
     #[test]
     fn maps_navigation_keys_and_pointer_actions() {

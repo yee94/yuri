@@ -8,6 +8,7 @@ import { Icon } from './Icon';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
+import { contentSheetDetentFraction } from './sheet-presentation';
 import {
   DESKTOP_GLASS_POPOVER_FADE_STYLE,
   DESKTOP_GLASS_POPOVER_TRANSITION,
@@ -29,6 +30,7 @@ export type NativeActionMenuItem = {
 
 export type NativeActionSheetOptions = {
   title: string;
+  titleLeading?: () => JSX.Element;
   items: readonly NativeActionMenuItem[];
   testID?: string;
 };
@@ -182,7 +184,7 @@ export function NativeActionSheetHost() {
   return <If when={active()}>{entry => {
     const items = () => entry().options.items;
     const groups = computed(() => groupActionMenuItems(items()));
-    const detents = () => [Math.min(.72, (actionSheetContentHeight(items()) + safeArea().bottom) / Math.max(1, windowSize().height)), .98];
+    const detents = () => [contentSheetDetentFraction(actionSheetContentHeight(items()), windowSize().height, safeArea().bottom, platform.os, { max: .72 }), .98];
     const baseID = () => entry().options.testID || 'native-action-sheet';
     return <NativeSheet
       testID={baseID()}
@@ -198,8 +200,11 @@ export function NativeActionSheetHost() {
       popupClass="bg-background rounded-t-2xl overflow-hidden"
       popupStyle={platform.os === 'android' ? undefined : { paddingTop: grabberSpace }}
     >
-      <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16 }}>
-        <Text testID={`${baseID()}-title`} class="flex-1 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{entry().options.title}</Text>
+      <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16, gap: 10 }}>
+        <View class="flex-1 min-w-0 flex-row items-center" style={{ gap: 8 }}>
+          <If when={!!entry().options.titleLeading}>{() => entry().options.titleLeading!()}</If>
+          <Text testID={`${baseID()}-title`} class="flex-1 min-w-0 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{entry().options.title}</Text>
+        </View>
         <Button testID={`${baseID()}-close`} class="size-9 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={() => dismiss(entry(), null)}>
           <Icon name="close" size={20} color={token('muted-foreground')} />
         </Button>

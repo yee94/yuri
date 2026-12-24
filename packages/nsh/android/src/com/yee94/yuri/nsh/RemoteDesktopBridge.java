@@ -406,6 +406,10 @@ public final class RemoteDesktopBridge {
         final String owner;
         final RemoteDesktopTransport transport;
         final Object writeLock = new Object();
+        final Object videoLock = new Object();
+        long lastVideoSeq = -1;
+        boolean needVideoKey;
+        long lastVideoProgress;
         Thread task;
         ScheduledFuture<?> heartbeat;
         ScheduledFuture<?> frameDeadline;
@@ -521,9 +525,9 @@ public final class RemoteDesktopBridge {
             Session value = owned(data);
             boolean live;
             synchronized (lock) {
-                live = value.live;
+                live = value.live && (value.lastVideoProgress == 0 || activityUptime() - value.lastVideoProgress < 2_000);
             }
-            if (!live) throw RemoteDesktopFailure.of("connection_failed");
+            if (!live) return false;
             Map<String, Object> message = projectInput(data);
             String msgType = String.valueOf(message.get("type"));
             boolean isCoalescable = ("pointer".equals(msgType) && "move".equals(message.get("action")))
@@ -906,6 +910,9 @@ public final class RemoteDesktopBridge {
         synchronized (lock) {
             value.attempt++;
             value.live = false;
+            value.lastVideoSeq = -1;
+            value.needVideoKey = false;
+            value.lastVideoProgress = 0;
             value.pendingFrame = null;
             value.syncingZoom = false;
             value.helloSent = false;
@@ -1102,19 +1109,7 @@ public final class RemoteDesktopBridge {
                         sendHello(value, attempt);
                     }
                     while (current(value, attempt)) {
-                        Object message;
-                        try {
-                            message = socket.receive(30_000);
-                        } catch (RemoteDesktopFailure failure) {
-                            boolean directHealthy;
-                            synchronized (lock) {
-                                directHealthy = "connection_failed".equals(failure.code)
-                                        && value.direct != null
-                                        && value.attemptError == null;
-                            }
-                            if (directHealthy) continue;
-                            throw failure;
-                        }
+                        Object message = socket.receive(30_000);
                         if (!current(value, attempt)) break;
                         receive(message, value, attempt);
                     }
@@ -1193,6 +1188,21 @@ public final class RemoteDesktopBridge {
             value.heartbeat = scheduler.scheduleAtFixedRate(() -> {
                 if (!current(value, attempt)) return;
                 try {
+                    long age;
+                    boolean stalled;
+                    synchronized (lock) {
+                        age = value.lastVideoProgress == 0 ? 0 : activityUptime() - value.lastVideoProgress;
+                        stalled = value.live && age >= 2_000;
+                        if (stalled) {
+                            value.live = false;
+                            value.needVideoKey = true;
+                        }
+                    }
+                    if (age >= 6_000) {
+                        failAttempt(value, attempt, "connection_failed");
+                        return;
+                    }
+                    if (stalled) recoverVideo(value, attempt);
                     Map<String, Object> ping = new LinkedHashMap<>();
                     ping.put("type", "ping");
                     ping.put("ts", activityUptime());
@@ -1200,7 +1210,7 @@ public final class RemoteDesktopBridge {
                 } catch (RemoteDesktopFailure failure) {
                     failAttempt(value, attempt, "connection_failed");
                 }
-            }, 5, 5, TimeUnit.SECONDS);
+            }, 1, 1, TimeUnit.SECONDS);
         }
     }
 
@@ -1269,7 +1279,10 @@ public final class RemoteDesktopBridge {
                 throw RemoteDesktopFailure.of("invalid_message");
             }
             if (data.length >= 16 && data[0] == 0x59 && data[1] == 0x52) {
-                receiveYRFrame(data, value, attempt);
+                // The direct reader and the tunnel reader may overlap at handover.
+                synchronized (value.videoLock) {
+                    if (current(value, attempt)) receiveYRFrame(data, value, attempt);
+                }
                 return;
             }
             boolean preferVideo;
@@ -1291,14 +1304,16 @@ public final class RemoteDesktopBridge {
                 if (!delivered) return;
                 rearmFrameDeadline(value, attempt);
                 recordFrameMetrics(data.length, value);
-                if (fallback) {
-                    send(Map.of("type", "ack"), value, attempt);
-                    if (!current(value, attempt)) throw RemoteDesktopFailure.of("connection_failed");
-                }
+                // A v2 encoder can also fall back to the ACK-gated raw JPEG stream.
+                send(Map.of("type", "ack"), value, attempt);
+                if (!current(value, attempt)) throw RemoteDesktopFailure.of("connection_failed");
                 boolean becameLive = false;
                 synchronized (lock) {
                     value.failures = 0;
                     value.activeCodec = "jpeg";
+                    value.lastVideoProgress = 0;
+                    value.lastVideoSeq = -1;
+                    value.needVideoKey = false;
                     if (!value.live) {
                         value.live = true;
                         becameLive = true;
@@ -1446,12 +1461,21 @@ public final class RemoteDesktopBridge {
                 if (rtt <= 60_000L) {
                     synchronized (lock) {
                         value.rttMs = (int) rtt;
+                        if (rtt < 2_000 && value.lastVideoSeq >= 0 && !value.needVideoKey) {
+                            value.lastVideoProgress = activityUptime();
+                        }
                     }
                 }
             }
         } else if (!type.equals("ice")) {
             throw RemoteDesktopFailure.of("invalid_message");
         }
+    }
+
+    private void recoverVideo(Session value, long attempt) throws RemoteDesktopFailure {
+        state(value, "connecting", null);
+        send(Map.of("type", "release"), value, attempt);
+        requestKeyframe(value.owner);
     }
 
     private void receiveYRFrame(byte[] data, Session value, long attempt) throws RemoteDesktopFailure {
@@ -1475,6 +1499,24 @@ public final class RemoteDesktopBridge {
             throw RemoteDesktopFailure.of("invalid_message");
         }
         boolean virtualDisplayActive = (flags & 0x04) != 0;
+        boolean missingReference;
+        boolean requestKey = false;
+        synchronized (lock) {
+            if (!current(value, attempt)) return;
+            long step = value.lastVideoSeq < 0 ? 1 : (seq - value.lastVideoSeq) & 0xffff_ffffL;
+            if (step == 0 || step >= 0x8000_0000L) return;
+            value.lastVideoSeq = seq;
+            missingReference = codecByte != 3 && (flags & 1) == 0 && (step != 1 || value.needVideoKey);
+            if (missingReference && !value.needVideoKey) {
+                value.live = false;
+                requestKey = true;
+            }
+            value.needVideoKey = missingReference;
+        }
+        if (missingReference) {
+            if (requestKey) recoverVideo(value, attempt);
+            return;
+        }
         boolean dimensionsChanged;
         boolean codecChanged;
         synchronized (lock) {
@@ -1486,16 +1528,25 @@ public final class RemoteDesktopBridge {
             value.virtualDisplay = virtualDisplayActive;
         }
 
-        rearmFrameDeadline(value, attempt);
-        recordFrameMetrics(data.length, value);
-
         SurfaceSink surface = activeSurface(value.owner);
         if (surface == null) return;
         boolean delivered = surface.deliverVideoFrame(codecByte, flags, width, height, seq, data, 16, data.length - 16);
-        if (!delivered) return;
+        if (!current(value, attempt)) return;
+        if (!delivered) {
+            synchronized (lock) {
+                if (!value.live) return;
+                value.live = false;
+                value.needVideoKey = true;
+            }
+            recoverVideo(value, attempt);
+            return;
+        }
+        rearmFrameDeadline(value, attempt);
+        recordFrameMetrics(data.length, value);
 
         boolean becameLive = false;
         synchronized (lock) {
+            value.lastVideoProgress = activityUptime();
             value.failures = 0;
             if (!value.live) {
                 value.live = true;
@@ -1622,8 +1673,8 @@ public final class RemoteDesktopBridge {
                     channel.close();
                     if (fellBack) {
                         state(value, liveNow ? "live" : "connecting", null);
-                        // Seamless reconnect over normal transport (Relay/Direct WS) if direct drops mid-session.
-                        failAttempt(value, attempt, "connection_failed");
+                        // Keep the authenticated session and its virtual display on the WS path.
+                        requestKeyframe(value.owner);
                     }
                 }
             }, "yuri-desktop-direct-" + value.owner);
@@ -1688,7 +1739,10 @@ public final class RemoteDesktopBridge {
                 if (text.getBytes(StandardCharsets.UTF_8).length > 96 * 1024) {
                     throw RemoteDesktopFailure.of("invalid_message");
                 }
-                if (direct != null) direct.sendText(text);
+                if (direct != null) {
+                    direct.sendText(text);
+                    if (socket != null && "ping".equals(message.get("type"))) socket.send("{\"type\":\"ping\"}");
+                }
                 else if (socket != null) socket.send(text);
                 else throw RemoteDesktopFailure.of("connection_failed");
                 if (!current(value, attempt)) throw RemoteDesktopFailure.of("connection_failed");

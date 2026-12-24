@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "theme": "../../theme.json",
   "capabilities": {
-    "host": ["runtime.request", "remoteDesktop.open", "remoteDesktop.close", "remoteDesktop.input", "remoteDesktop.view", "remoteDesktop.ack"]
+    "host": ["runtime.request", "remoteDesktop.open", "remoteDesktop.close", "remoteDesktop.input", "remoteDesktop.view", "remoteDesktop.ack", "remoteDesktop.quality", "remoteDesktop.cursorMode", "remoteDesktop.resize"]
   }
 }

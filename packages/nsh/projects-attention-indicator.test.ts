@@ -11,7 +11,7 @@ const source = readFileSync(path.join(root, 'projects-attention-indicator.tsx'),
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React, target: ts.ScriptTarget.ES2023 } }).outputText;
 type Node = { type: string | ((props: Record<string, unknown>) => Node); props: Record<string, unknown>; children: Node[] };
 function fixture(options?: { lifecycle?: string; reduceMotion?: boolean; motionInFlight?: boolean }) {
-  const exports: { ProjectsSessionIndicator?: (props: { indicator: MobileSessionIndicator; sessionID: string; active?: boolean }) => Node } = {};
+  const exports: { ProjectsSessionIndicator?: (props: { indicator: MobileSessionIndicator; sessionID: string; active?: boolean; pinned?: boolean }) => Node } = {};
   const colors: Record<string, string> = { border: '#111111', 'muted-foreground': '#777777', destructive: '#ee1111' };
   const imports: Record<string, unknown> = { nsh: { Image: 'Image', View: 'View', token: (name: string) => colors[name], colorScheme: () => 'dark', lifecycle: () => options?.lifecycle ?? 'active', reduceMotion: () => options?.reduceMotion ?? false },
     './Icon': { Icon: 'Icon' }, './i18n': { t: (key: string) => key }, './appearance': { nativeAgentPaletteTokens: () => ({ '--status-warning': '#cccc11', '--status-info': '#1111ee' }) },
@@ -23,7 +23,7 @@ function fixture(options?: { lifecycle?: string; reduceMotion?: boolean; motionI
   vm.runInNewContext(compiled, { exports, require: (id: string) => { if (!(id in imports)) throw new Error(id); return imports[id]; }, React, If });
   const collect = (node: Node | Node[] | undefined): Node[] => !node ? [] : Array.isArray(node) ? node.flatMap(collect)
     : typeof node.type === 'function' ? collect(node.type(node.props)) : [node, ...node.children.flatMap(collect)];
-  return (indicator: MobileSessionIndicator, active?: boolean) => collect(exports.ProjectsSessionIndicator!({ indicator, sessionID: 'root', active }));
+  return (indicator: MobileSessionIndicator, active?: boolean, pinned?: boolean) => collect(exports.ProjectsSessionIndicator!({ indicator, sessionID: 'root', active, pinned }));
 }
 describe('native Projects Web indicator parity without an engine', () => {
   it('uses the real question/shield artwork, semantic status colors and existing accessible labels', () => {
@@ -54,6 +54,24 @@ describe('native Projects Web indicator parity without an engine', () => {
     expect(fixture({ lifecycle: 'background' })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
     expect(fixture({ reduceMotion: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
     expect(fixture({ motionInFlight: true })('running').some(node => node.props.class === 'animate-spin')).toBe(false);
+  });
+  it('shows pushpin in the dot slot when pinned and not blocked or running, yielding to loading/blocking states', () => {
+    const render = fixture();
+    const pinnedIdle = render('idle', true, true);
+    expect(pinnedIdle[0].props.accessibilityLabel).toBe('sessions.sidebar.session.status.pinned');
+    expect(pinnedIdle.find(node => node.type === 'Icon')?.props).toMatchObject({ name: 'pushpin', size: 12, color: '#777777' });
+    expect(pinnedIdle.some(node => node.props.class === 'rounded-full')).toBe(false);
+
+    const pinnedUnread = render('completed-unread', true, true);
+    expect(pinnedUnread[0].props.accessibilityLabel).toBe('sessions.sidebar.session.status.unread');
+    expect(pinnedUnread.find(node => node.type === 'Icon')?.props).toMatchObject({ name: 'pushpin', size: 12, color: '#1111ee' });
+
+    const pinnedRunning = render('running', true, true);
+    expect(pinnedRunning.some(node => node.type === 'Image')).toBe(true);
+    expect(pinnedRunning.some(node => node.type === 'Icon')).toBe(false);
+
+    const pinnedQuestion = render('question', true, true);
+    expect(pinnedQuestion.find(node => node.type === 'Icon')?.props).toMatchObject({ name: 'question', size: 14 });
   });
   it('reuses translated labels in every one of the ten shipped languages', async () => {
     const locales = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'fr', 'es', 'pl', 'pt-BR', 'uk'];

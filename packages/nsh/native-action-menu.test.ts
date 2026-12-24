@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { contentSheetDetentFraction } from './sheet-presentation';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
@@ -97,6 +98,7 @@ function loadActionMenu(options: { os?: 'ios' | 'android' | 'macos' | 'windows';
       if (id === './i18n') return { t: (key: string) => key };
       if (id === './desktop-state') return desktopState;
       if (id === './native-sheet') return { androidSheetGrabberHeight: 24, NativeSheet: 'NativeSheet' };
+      if (id === './sheet-presentation') return { contentSheetDetentFraction };
       if (id === './glass-surface') return {
         androidGlass: () => options.androidGlass === true,
         androidGlassMotion: () => options.androidGlass === true,
@@ -297,6 +299,14 @@ describe('native-action-menu', () => {
     expect(sheet.props.closeOnSwipe).toBe(true);
     expect(sheet.props.viewportDetents).toBe(true);
     expect(Array.isArray(sheet.props.detents)).toBe(true);
+    expect((sheet.props.detents as number[])[0]).toBeCloseTo(
+      mod.actionSheetContentHeight([
+        { id: 'run', label: 'Run now', icon: 'play' },
+        { id: 'pause', label: 'Pause', icon: 'pause', disabled: true },
+        { id: 'delete', label: 'Delete', icon: 'delete-bin', role: 'destructive' },
+      ]) / 844,
+      5,
+    );
 
     // Disabled item does nothing
     const disabledOption = findNodes(openNodes, n => n.props.testID === 'task-more-sheet-option-pause')[0];

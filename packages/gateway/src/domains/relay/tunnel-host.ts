@@ -7,6 +7,7 @@ import { Effect } from 'effect';
 import type { NativeEngineService } from '../../core/native-engine.ts';
 import { isAllowedWsPath } from '../../core/router.ts';
 import { hasCrlf } from '../auth/security.ts';
+import { createVideoFlow, isDependentVideoStream } from '../ops/remote-desktop-video.ts';
 import { dialUpstreamSocket, type DialUpstreamSocket, type UpstreamSocket } from '../realtime/upstream-ws.ts';
 
 export const TunnelFrameType = {
@@ -72,7 +73,7 @@ type PendingHttpBody = {
 
 type TunnelStream =
   | { kind: 'http'; abort: AbortController; body: ReadableStreamDefaultController<Uint8Array> | null; started: boolean; pending: PendingHttpBody | null }
-  | { kind: 'ws'; socket: UpstreamSocket; opened: boolean };
+  | { kind: 'ws'; socket: UpstreamSocket; opened: boolean; video?: ReturnType<typeof createVideoFlow> };
 
 export interface TunnelHostDeps {
   readonly engine: NativeEngineService;
@@ -109,6 +110,8 @@ export function createTunnelHost(deps: TunnelHostDeps) {
   };
   const abort = (streamId: number, reason: string) => send(TunnelFrameType.StreamAbort, streamId, json({ reason }));
   const drop = (streamId: number) => {
+    const stream = streams.get(streamId);
+    if (stream?.kind === 'ws') stream.video?.cancel();
     streams.delete(streamId);
     fragments.delete(streamId);
   };
@@ -240,6 +243,13 @@ export function createTunnelHost(deps: TunnelHostDeps) {
     let stream: Extract<TunnelStream, { kind: 'ws' }> | null = null;
     const alive = () => stream !== null && streams.get(streamId) === stream;
     const immediate = isImmediateWsPath(request.path);
+    let queuedVideo = 0;
+    const video = request.path === '/api/remote-desktop/ws' ? createVideoFlow(
+      () => queuedVideo >= 3 ? Infinity : (deps.getBufferedAmount?.() ?? 0),
+      () => {
+        if (alive() && stream?.socket.isOpen()) guard(() => stream?.socket.send('{"type":"keyframe"}'));
+      },
+    ) : undefined;
     try {
       const socket = (deps.dial ?? dialUpstreamSocket)(
         localUrl('ws', request),
@@ -251,8 +261,25 @@ export function createTunnelHost(deps: TunnelHostDeps) {
             void send(TunnelFrameType.WsOpened, streamId, json(protocol ? { protocol } : {}));
           },
           message: (data) => {
+            if (!alive()) return;
             const text = typeof data === 'string';
             const bytes = text ? encoder.encode(data) : data;
+            if (video && !text && isDependentVideoStream(bytes)) {
+              const ticket = video.admit(bytes);
+              if (ticket === undefined) return;
+              queuedVideo++;
+              wsOutbound = wsOutbound.then(async () => {
+                try {
+                  if (!alive() || !video.current(ticket)) return;
+                  await sendBody(TunnelFrameType.WsBinary, streamId, bytes, alive, true, true);
+                } catch {
+                  if (alive()) video.recover();
+                } finally {
+                  queuedVideo--;
+                }
+              });
+              return;
+            }
             wsOutbound = wsOutbound
               .then(() => sendBody(text ? TunnelFrameType.WsText : TunnelFrameType.WsBinary, streamId, bytes, alive, true, immediate))
               .catch(() => {});
@@ -272,7 +299,7 @@ export function createTunnelHost(deps: TunnelHostDeps) {
           },
         },
       );
-      stream = { kind: 'ws', socket, opened: false };
+      stream = { kind: 'ws', socket, opened: false, video };
       streams.set(streamId, stream);
     } catch {
       void abort(streamId, 'ws dial failed');

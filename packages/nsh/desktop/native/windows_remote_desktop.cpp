@@ -291,8 +291,8 @@ static uint32_t fps_for_quality(uint8_t quality) {
 static uint32_t bitrate_for_quality(uint8_t quality, uint32_t w, uint32_t h) {
     double pixels = static_cast<double>(w) * static_cast<double>(h);
     double ratio = std::max(0.5, std::min(2.5, pixels / (1920.0 * 1080.0)));
-    double base = 5000000.0;
-    if (quality == YURI_RD_QUALITY_HIGH) base = 10000000.0;
+    double base = 10000000.0;
+    if (quality == YURI_RD_QUALITY_HIGH) base = 20000000.0;
     else if (quality == YURI_RD_QUALITY_SAVER) base = 2000000.0;
     return static_cast<uint32_t>(std::llround(base * ratio));
 }
@@ -569,7 +569,7 @@ public:
             out_data.dwStreamID = 0;
             ComPtr<IMFSample> out_sample;
             if (!mft_provides) {
-                DWORD buf_size = std::max<DWORD>(stream_info.cbSize, 512 * 1024);
+                DWORD buf_size = std::max<DWORD>(stream_info.cbSize, static_cast<DWORD>(YURI_RD_MAX_VIDEO_FRAME_BYTES));
                 ComPtr<IMFMediaBuffer> out_buf;
                 if (FAILED(MFCreateMemoryBuffer(buf_size, &out_buf))) return false;
                 if (FAILED(MFCreateSample(&out_sample))) return false;
@@ -675,7 +675,7 @@ private:
 
             VARIANT gop{};
             gop.vt = VT_UI4;
-            gop.ulVal = fps * 2;
+            gop.ulVal = fps;
             api->SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
 
             codec_api_ = api;
@@ -834,7 +834,8 @@ public:
     void resize(uint32_t logical_w, uint32_t logical_h, bool hi_dpi, uint32_t max_pixel_w, uint32_t max_pixel_h) {
         if (logical_w == 0 || logical_h == 0) return;
         std::lock_guard<std::mutex> lock(state_mu_);
-        if (stopped_) return;
+        if (stopped_ || (logical_w_ == logical_w && logical_h_ == logical_h && hi_dpi_ == hi_dpi &&
+            max_pixel_w_ == max_pixel_w && max_pixel_h_ == max_pixel_h)) return;
         logical_w_ = logical_w & ~1u;
         logical_h_ = logical_h & ~1u;
         hi_dpi_ = hi_dpi;
@@ -1270,6 +1271,7 @@ private:
         std::vector<uint8_t> bgra_buf;
         std::vector<uint8_t> nv12_buf;
         std::vector<uint8_t> last_nv12;
+        auto last_capture = std::chrono::steady_clock::now();
         bool ready_sent = false;
 
         while (true) {
@@ -1314,6 +1316,7 @@ private:
             uint32_t sw = 0, sh = 0;
             compute_stream_dims(src_w, src_h, use_h264 || max_pw > 0, zoomed, max_pw, max_ph, sw, sh);
             if (!ready_sent || sw != cur_stream_w || sh != cur_stream_h) {
+                if (sw != cur_stream_w || sh != cur_stream_h) last_nv12.clear();
                 cur_stream_w = sw;
                 cur_stream_h = sh;
                 if (use_h264) {
@@ -1334,6 +1337,9 @@ private:
                 continue;
             }
 
+            if (use_h264 && !last_nv12.empty() && std::chrono::steady_clock::now() - last_capture >= std::chrono::seconds(4)) {
+                force_kf = true;
+            }
             if (force_kf && use_h264) {
                 encoder.request_keyframe();
             }
@@ -1368,6 +1374,7 @@ private:
                     }
                     dupl->ReleaseFrame();
                 } else if (force_kf && !last_nv12.empty() && use_h264) {
+                    last_capture = std::chrono::steady_clock::now();
                     // Static screen + explicit keyframe request: re-encode cached frame immediately.
                     std::vector<uint8_t> annex_b;
                     bool is_kf = false, has_ps = false;
@@ -1395,10 +1402,11 @@ private:
                     d3d_ctx->Unmap(staging.Get(), 0);
                     staging_mapped = false;
                 }
-                last_nv12 = nv12_buf;
+                last_capture = std::chrono::steady_clock::now();
+                last_nv12.swap(nv12_buf);
                 std::vector<uint8_t> annex_b;
                 bool is_kf = false, has_ps = false;
-                if (encoder.encode_nv12(nv12_buf.data(), nv12_buf.size(), annex_b, is_kf, has_ps)) {
+                if (encoder.encode_nv12(last_nv12.data(), last_nv12.size(), annex_b, is_kf, has_ps)) {
                     send_yr_h264(annex_b, cur_stream_w, cur_stream_h, is_kf, has_ps, ++video_seq);
                 }
             } else {
@@ -1437,7 +1445,10 @@ private:
         bool has_sps_pps,
         uint32_t seq
     ) {
-        if (annex_b.empty() || 16 + annex_b.size() > YURI_RD_MAX_VIDEO_FRAME_BYTES) return;
+        if (annex_b.empty() || 16 + annex_b.size() > YURI_RD_MAX_VIDEO_FRAME_BYTES) {
+            if (!is_kf) force_keyframe();
+            return;
+        }
         std::vector<uint8_t> pkt(16 + annex_b.size());
         pkt[0] = 'Y';
         pkt[1] = 'R';

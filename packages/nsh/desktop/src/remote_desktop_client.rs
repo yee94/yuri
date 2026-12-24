@@ -385,23 +385,37 @@ impl RemoteDesktopClientManager {
         })
     }
 
+    fn resolve_target(&self, id: Option<&str>) -> Result<(SavedConnection, Option<RelayTunnel>), String> {
+        let mut guard = self.bridge_state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut target = if let Some(hid) = id {
+            guard.resolve_connection_by_id(hid)?
+        } else {
+            guard.selected_and_tunnel()?
+        };
+        // If targeting an SSH host with an active forwarded URL, ensure we use it.
+        if let Some(ref ssh_id) = target.0.ssh_host_id
+            && let Some(active_url) = self.ssh_manager.active_connected_url(ssh_id)
+        {
+            target.0.url = active_url;
+        }
+        Ok(target)
+    }
+
+    pub async fn available(&self, id: &str) -> Result<bool, String> {
+        if id.is_empty() || id == "local" { return Ok(false); }
+        let (conn, tunnel) = self.resolve_target(Some(id))?;
+        if conn.id != id { return Ok(false); }
+        let (status, _, _, bytes) = perform_http_raw(
+            &conn, tunnel, "/api/remote-desktop", "GET", None, HashMap::new(), 5,
+        ).await?;
+        if status != 200 { return Err("host_unavailable".to_owned()); }
+        let body: Value = serde_json::from_slice(&bytes).map_err(|_| "invalid_message".to_owned())?;
+        Ok(body["supported"] == true && body["enabled"] == true)
+    }
+
     pub fn open(self: &Arc<Self>, args: &Value) -> Result<(), String> {
         let opts = OpenOptions::parse(args).map_err(str::to_owned)?;
-        let (conn, tunnel) = {
-            let mut guard = self.bridge_state.lock().unwrap_or_else(|e| e.into_inner());
-            let mut target = if let Some(ref hid) = opts.host_id {
-                guard.resolve_connection_by_id(hid)?
-            } else {
-                guard.selected_and_tunnel()?
-            };
-            // If targeting an SSH host with an active forwarded URL, ensure we use it.
-            if let Some(ref ssh_id) = target.0.ssh_host_id
-                && let Some(active_url) = self.ssh_manager.active_connected_url(ssh_id)
-            {
-                target.0.url = active_url;
-            }
-            target
-        };
+        let (conn, tunnel) = self.resolve_target(opts.host_id.as_deref())?;
 
         let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         if map.contains_key(&opts.owner) {
@@ -628,7 +642,7 @@ enum RemoteSocket {
     },
     Direct {
         tx: mpsc::UnboundedSender<String>,
-        rx: mpsc::UnboundedReceiver<WsMsg>,
+        rx: mpsc::Receiver<WsMsg>,
         task: tokio::task::JoinHandle<()>,
     },
 }
@@ -726,7 +740,7 @@ async fn open_remote_socket(
 
     let (mut sink, mut stream) = ws.split();
     let (tx, mut out_rx) = mpsc::unbounded_channel::<String>();
-    let (in_tx, in_rx) = mpsc::unbounded_channel::<WsMsg>();
+    let (in_tx, in_rx) = mpsc::channel::<WsMsg>(4);
 
     let task = tokio::spawn(async move {
         let writer = tokio::spawn(async move {
@@ -739,23 +753,23 @@ async fn open_remote_socket(
         while let Some(next) = stream.next().await {
             match next {
                 Ok(Message::Text(text)) => {
-                    if in_tx.send(WsMsg::Text(text.to_string())).is_err() {
+                    if in_tx.send(WsMsg::Text(text.to_string())).await.is_err() {
                         break;
                     }
                 }
                 Ok(Message::Binary(bytes)) => {
-                    if in_tx.send(WsMsg::Binary(bytes.to_vec())).is_err() {
+                    if in_tx.send(WsMsg::Binary(bytes.to_vec())).await.is_err() {
                         break;
                     }
                 }
                 Ok(Message::Close(frame)) => {
                     let code = frame.map(|f| u16::from(f.code)).unwrap_or(1000);
-                    let _ = in_tx.send(WsMsg::Closed(code));
+                    let _ = in_tx.send(WsMsg::Closed(code)).await;
                     break;
                 }
                 Ok(_) => {}
                 Err(_) => {
-                    let _ = in_tx.send(WsMsg::Closed(1006));
+                    let _ = in_tx.send(WsMsg::Closed(1006)).await;
                     break;
                 }
             }
@@ -774,7 +788,7 @@ async fn open_remote_socket(
 
 type DirectRaceResult = (
     mpsc::UnboundedSender<(u8, Vec<u8>)>,
-    mpsc::UnboundedReceiver<(u8, Vec<u8>)>,
+    mpsc::Receiver<(u8, Vec<u8>)>,
     tokio::task::JoinHandle<()>,
 );
 type DirectRaceRx = tokio::sync::oneshot::Receiver<Option<DirectRaceResult>>;
@@ -832,7 +846,7 @@ async fn race_direct_lan_upgrade(
 
     let (mut rd, mut wr) = sock.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
-    let (in_tx, in_rx) = mpsc::unbounded_channel::<(u8, Vec<u8>)>();
+    let (in_tx, in_rx) = mpsc::channel::<(u8, Vec<u8>)>(4);
     let task = tokio::spawn(async move {
         let writer = tokio::spawn(async move {
             while let Some((kind, body)) = out_rx.recv().await {
@@ -845,7 +859,7 @@ async fn race_direct_lan_upgrade(
             }
         });
         while let Ok(Some((kind, body))) = read_direct_record(&mut rd, &mut rx_cipher).await {
-            if in_tx.send((kind, body)).is_err() {
+            if in_tx.send((kind, body)).await.is_err() {
                 break;
             }
         }
@@ -858,6 +872,7 @@ async fn race_direct_lan_upgrade(
 
 #[derive(Default)]
 struct LiveMeta {
+    video: VideoSequence,
     codec: Option<String>,
     transport: String,
     platform: Option<String>,
@@ -870,6 +885,27 @@ struct LiveMeta {
     rtt_ms: Option<u64>,
     last_fps: Option<u32>,
     last_bitrate_kbps: Option<u32>,
+}
+
+#[derive(Default)]
+struct VideoSequence {
+    last: Option<u32>,
+    waiting: bool,
+    last_progress: Option<Instant>,
+}
+
+impl VideoSequence {
+    fn stalled(&self) -> bool {
+        self.last_progress.is_some_and(|at| at.elapsed() >= Duration::from_secs(2))
+    }
+
+    fn accept(&mut self, seq: u32, independent: bool) -> bool {
+        let step = self.last.map_or(1, |last| seq.wrapping_sub(last));
+        if step == 0 || step >= 0x8000_0000 { return false; }
+        self.last = Some(seq);
+        self.waiting = !independent && (self.waiting || step != 1);
+        !self.waiting
+    }
 }
 
 fn emit_state(host: &HostChannel, owner: &str, phase: &str, code: Option<&str>, meta: &LiveMeta) {
@@ -930,6 +966,7 @@ async fn run_viewer_session(
 
     loop {
         meta.transport = "tunnel".to_owned();
+        meta.video = VideoSequence::default();
         emit_state(&host, &owner, "connecting", last_error.as_deref(), &meta);
 
         // 1) Probe GET /api/remote-desktop
@@ -1036,7 +1073,7 @@ async fn run_viewer_session(
         }
 
         let mut direct_out_tx: Option<mpsc::UnboundedSender<(u8, Vec<u8>)>> = None;
-        let mut direct_in_rx: Option<mpsc::UnboundedReceiver<(u8, Vec<u8>)>> = None;
+        let mut direct_in_rx: Option<mpsc::Receiver<(u8, Vec<u8>)>> = None;
         let mut direct_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut direct_race_rx: Option<DirectRaceRx> = None;
         let mut desired_zoom = opts.zoomed;
@@ -1050,8 +1087,8 @@ async fn run_viewer_session(
         let mut bytes_counter: u64 = 0;
         let mut stats_window = Instant::now();
         let mut heartbeat = tokio::time::interval_at(
-            tokio::time::Instant::now() + Duration::from_secs(5),
-            Duration::from_secs(5),
+            tokio::time::Instant::now() + Duration::from_secs(1),
+            Duration::from_secs(1),
         );
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -1076,8 +1113,20 @@ async fn run_viewer_session(
         loop {
             tokio::select! {
                 _ = heartbeat.tick() => {
+                    if is_live && meta.video.stalled() {
+                        is_live = false;
+                        meta.video.waiting = true;
+                        emit_state(&host, &owner, "connecting", None, &meta);
+                        let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "release" }));
+                        let _ = send_json_out(&ws, &direct_out_tx, &json!({ "type": "keyframe" }));
+                    }
+                    if meta.video.last_progress.is_some_and(|at| at.elapsed() >= Duration::from_secs(6)) {
+                        attempt_error = Some("connection_failed".to_owned());
+                        break;
+                    }
                     let ping = json!({ "type": "ping", "ts": now_ms() });
-                    if send_json_out(&ws, &direct_out_tx, &ping).is_err() {
+                    if send_json_out(&ws, &direct_out_tx, &ping).is_err()
+                        || (direct_out_tx.is_some() && ws.send_text(r#"{"type":"ping"}"#).is_err()) {
                         attempt_error = Some("connection_failed".to_owned());
                         break;
                     }
@@ -1090,6 +1139,9 @@ async fn run_viewer_session(
                     };
                     match cmd {
                         ClientCommand::SendJson(val) => {
+                            if (!is_live || meta.video.stalled()) && matches!(val["type"].as_str(), Some("pointer" | "scroll" | "key" | "keyEvent" | "text" | "clipboard")) {
+                                continue;
+                            }
                             let _ = send_json_out(&ws, &direct_out_tx, &val);
                         }
                         ClientCommand::SetZoom(zoomed) => {
@@ -1437,6 +1489,9 @@ fn handle_server_text(
         "pong" => {
             if let Some(ts) = obj.get("ts").and_then(Value::as_u64) {
                 let rtt = now_ms().saturating_sub(ts);
+                if rtt < 2_000 && meta.video.last.is_some() && !meta.video.waiting {
+                    meta.video.last_progress = Some(Instant::now());
+                }
                 if rtt < 30_000 {
                     meta.rtt_ms = Some(rtt);
                 }
@@ -1482,6 +1537,23 @@ fn handle_server_binary(
 
     // 1) v2 "YR" framed video packet (H.264 / HEVC / JPEG)
     if let Some(hdr) = parse_yr_header(bytes) {
+        let was_waiting = meta.video.waiting;
+        if !meta.video.accept(hdr.seq, hdr.flags & 1 != 0 || hdr.codec == 3) {
+            if !was_waiting && meta.video.waiting {
+                *is_live = false;
+                emit_state(host, owner, "connecting", None, meta);
+                let request = r#"{"type":"keyframe"}"#;
+                let release = r#"{"type":"release"}"#;
+                if let Some(tx) = direct_out_tx {
+                    let _ = tx.send((FRAME_TYPE_JSON, release.as_bytes().to_vec()));
+                    let _ = tx.send((FRAME_TYPE_JSON, request.as_bytes().to_vec()));
+                } else {
+                    let _ = ws.send_text(release);
+                    let _ = ws.send_text(request);
+                }
+            }
+            return;
+        }
         let payload = &bytes[16..];
         let codec_str = codec_label(hdr.codec);
         let vdisp = (hdr.flags & 0x04) != 0;
@@ -1497,6 +1569,7 @@ fn handle_server_binary(
                 owner, hdr.codec, hdr.flags, hdr.width, hdr.height, payload,
             );
             if pushed {
+                meta.video.last_progress = Some(Instant::now());
                 *failures = 0;
                 let became_live = !*is_live;
                 if became_live {
@@ -1552,6 +1625,7 @@ fn handle_server_binary(
 
     // 2) v1 raw JPEG frame (0xFF 0xD8...)
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        meta.video = VideoSequence::default();
         let (w, h) = parse_jpeg_dimensions(bytes)
             .unwrap_or((meta.width.unwrap_or(1440), meta.height.unwrap_or(900)));
         meta.codec = Some("jpeg".to_owned());
@@ -1619,6 +1693,25 @@ fn handle_server_binary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_handover_rejects_late_frames_and_recovers_only_at_keyframe() {
+        let mut video = VideoSequence::default();
+        assert!(!video.stalled());
+        video.last_progress = Some(Instant::now() - Duration::from_secs(3));
+        assert!(video.stalled());
+        assert!(video.accept(u32::MAX, true));
+        assert!(video.accept(0, false));
+        assert!(!video.accept(0, false));
+        assert!(!video.accept(u32::MAX, true));
+        assert!(!video.waiting);
+        assert!(!video.accept(2, false));
+        assert!(video.waiting);
+        assert!(!video.accept(1, true));
+        assert!(!video.accept(3, false));
+        assert!(video.accept(5, true));
+        assert!(video.accept(6, false));
+    }
 
     #[test]
     fn parses_yr_header_and_rejects_invalid_magic() {

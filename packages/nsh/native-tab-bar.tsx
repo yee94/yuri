@@ -1,7 +1,8 @@
 import { colorScheme, computed, effect, host, Image, nativeComponent, OffscreenCanvas, Path2D, platform, safeArea, signal, token, View, type JSX } from 'nsh';
-import { TabBar } from 'nsh/mobile';
+import { Icon as TabBarIcon, TabBar, type TabBarItem } from 'nsh/mobile';
 import { Button } from 'nsh/base';
 import { Icon } from './Icon';
+import { iconSpriteData } from '../ui/src/components/icon/sprite';
 import { androidFloatingSurface, androidGlassMotion } from './glass-surface';
 import { nativeAppearance } from './appearance';
 import { nativeWebThemeForVariant } from './appearance-core';
@@ -16,6 +17,18 @@ const filledGlyphs = {
 } as const satisfies Record<string, Parameters<typeof Icon>[0]['name']>;
 export interface NativeTabItem { title: string; icon: string; glyph: keyof typeof filledGlyphs }
 const avatarSize = androidFloatingTabBar.avatarSize, eyeColor = () => colorScheme() === 'dark' ? 'black' : 'white';
+// NSH rasterizes iOS TabBar SVGs into a 24pt template slot; padding the viewBox scales the glyph slightly smaller (~20.6pt).
+const IOS_TAB_ICON_VIEWBOX = '-2 -2 28 28';
+const IOS_TAB_ICON_STROKE = 1.9;
+const iosTabIconCache = new Map<keyof typeof iconSpriteData, string>();
+function iosTabIconSvg(name: keyof typeof iconSpriteData): string {
+  const cached = iosTabIconCache.get(name);
+  if (cached) return cached;
+  const paths = iconSpriteData[name].replace(/currentColor/g, '#000000');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="${IOS_TAB_ICON_VIEWBOX}" fill="none" stroke="#000000" stroke-width="${IOS_TAB_ICON_STROKE}" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  iosTabIconCache.set(name, svg);
+  return svg;
+}
 const TabAvatarImage = nativeComponent<{ index: number; png: string; title: string; deselected?: boolean }>('yuri.tabAvatar', { props: ['index', 'png', 'title', 'deselected'] });
 
 async function avatarPng(seed: string, eyes: ReturnType<typeof eyeColor>) {
@@ -50,13 +63,23 @@ function SystemTabAvatar(props: { seed?: string; index: number; title: string; d
 export function NativeTabBar(props: { testID?: string; nativeGlass?: boolean; items: NativeTabItem[]; avatar?: { index: number; seed: string }; selectedIndex: number; onChange: (index: number) => void; onHeight: (height: number) => void; trailing?: JSX.Element; /** Limits the bar to the two-pane list column instead of the whole screen. */ width?: number }) {
   if (usesSystemTabBar(platform.os, props.width)) {
     const laidOut = signal(false);
-    const items = computed(() => props.items.map(({ title, icon }) => ({ title, icon })));
     // Keep the localized title bound even when there is no avatar, so UIKit updates on language changes.
-    const avatarIndex = () => props.avatar?.index ?? props.items.findIndex(item => item.glyph === 'sparkling'), detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
+    const hasAvatar = () => !!props.avatar?.seed;
+    const avatarIndex = () => props.avatar?.index ?? props.items.findIndex(item => item.glyph === 'sparkling');
+    const detached = () => props.selectedIndex < 0 || props.selectedIndex >= props.items.length;
+    const items = computed<TabBarItem[]>(() => props.items.map(({ title, glyph }, index) => (
+      hasAvatar() && index === avatarIndex()
+        ? { title }
+        : {
+            title,
+            icon: <TabBarIcon svg={iosTabIconSvg(glyph)} />,
+            selectedIcon: <TabBarIcon svg={iosTabIconSvg(filledGlyphs[glyph])} />,
+          }
+    )));
     return <View class="flex-row items-end" style={{ ...tabBarFrame(props.width), pointerEvents: 'box-none' }}>
       <View class="flex-1 min-w-0" style={{ marginRight: props.trailing ? -12 : 0, pointerEvents: 'box-none' }}>
         {/* An index past the items leaves the glass selection unset until UIKit has valid bounds. */}
-        <TabBar testID={props.testID} style={{ backgroundColor: 'transparent' }}
+        <TabBar testID={props.testID} labelVisibility="hidden" style={{ backgroundColor: 'transparent' }}
           items={items()} selectedIndex={!laidOut() || detached() ? items().length : props.selectedIndex} onChange={e => props.onChange(e.index)}
           onLayout={e => {
             const { width, height } = e.bounds.size;

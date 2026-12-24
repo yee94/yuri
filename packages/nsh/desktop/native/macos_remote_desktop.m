@@ -826,9 +826,9 @@ static int32_t yuri_rd_fps_for_quality(uint8_t quality) {
 static int32_t yuri_rd_bitrate_for_quality(uint8_t quality, size_t w, size_t h) {
     double pixels = (double)w * (double)h;
     double ratio = fmax(0.5, fmin(2.5, pixels / (1920.0 * 1080.0)));
-    double base = 5000000.0;
+    double base = 10000000.0;
     if (quality == YURI_RD_QUALITY_HIGH) {
-        base = 10000000.0;
+        base = 20000000.0;
     } else if (quality == YURI_RD_QUALITY_SAVER) {
         base = 2000000.0;
     }
@@ -910,6 +910,8 @@ API_AVAILABLE(macos(12.3))
     uint32_t _videoSeq;
     int64_t _vtFrameIndex;
     BOOL _forceNextKeyframe;
+    BOOL _needsVideoSync;
+    NSTimeInterval _lastVideoTime;
 
     // Bounded single-frame cache for exact duplicate skip & silent-screen keepalive (v1 JPEG).
     NSData *_lastSentJpeg;
@@ -1004,10 +1006,13 @@ static void yuri_rd_vt_output_cb(
     CMSampleBufferRef sampleBuffer
 ) {
     (void)sourceFrameRefCon;
-    (void)infoFlags;
-    if (status != noErr || !sampleBuffer || !outputCallbackRefCon) return;
+    if (!outputCallbackRefCon) return;
     if (@available(macOS 12.3, *)) {
         YuriRemoteDesktopSession *session = (__bridge YuriRemoteDesktopSession *)outputCallbackRefCon;
+        if (status != noErr || !sampleBuffer || (infoFlags & kVTEncodeInfo_FrameDropped)) {
+            [session handleEncodedSampleBuffer:NULL];
+            return;
+        }
         [session handleEncodedSampleBuffer:sampleBuffer];
     }
 }
@@ -1763,34 +1768,34 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     }
     [self teardownVtSessionOnEncodeQueue];
 
-    NSDictionary *encoderSpec = @{
-        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
-    };
     VTCompressionSessionRef session = NULL;
-    OSStatus err = VTCompressionSessionCreate(
-        kCFAllocatorDefault,
-        (int32_t)width,
-        (int32_t)height,
-        kCMVideoCodecType_H264,
-        (__bridge CFDictionaryRef)encoderSpec,
-        NULL,
-        NULL,
-        yuri_rd_vt_output_cb,
-        (__bridge void *)self,
-        &session);
-    if (err != noErr || !session) {
-        return NO;
+    BOOL lowLatency = YES;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        lowLatency = attempt == 0;
+        NSDictionary *encoderSpec = @{
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder : @YES,
+            (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl : @(lowLatency),
+        };
+        OSStatus err = VTCompressionSessionCreate(
+            kCFAllocatorDefault, (int32_t)width, (int32_t)height, kCMVideoCodecType_H264,
+            (__bridge CFDictionaryRef)encoderSpec, NULL, NULL, yuri_rd_vt_output_cb,
+            (__bridge void *)self, &session);
+        if (err == noErr && session) break;
+        if (session) CFRelease(session);
+        session = NULL;
     }
+    if (!session) return NO;
 
     int32_t fps = yuri_rd_fps_for_quality(quality);
     int32_t bitrate = yuri_rd_bitrate_for_quality(quality, width, height);
-    int32_t gop = fps * 2;
-    double gopDuration = 2.0;
+    int32_t gop = fps;
+    double gopDuration = 1.0;
     int32_t maxDelay = 1;
 
     VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-    VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
+    VTSessionSetProperty(session, kVTCompressionPropertyKey_ProfileLevel,
+        lowLatency ? kVTProfileLevel_H264_High_AutoLevel : kVTProfileLevel_H264_Main_AutoLevel);
     VTSessionSetProperty(session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFTypeRef)@(fps));
     VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFTypeRef)@(gop));
     VTSessionSetProperty(session, kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, (__bridge CFTypeRef)@(gopDuration));
@@ -1815,7 +1820,10 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
 
 - (void)handleEncodedSampleBuffer:(CMSampleBufferRef)sampleBuffer {
     @autoreleasepool {
-        if (!CMSampleBufferDataIsReady(sampleBuffer)) return;
+        if (!sampleBuffer || !CMSampleBufferDataIsReady(sampleBuffer)) {
+            [self recoverVideo];
+            return;
+        }
 
         BOOL isKeyframe = YES;
         CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
@@ -1880,6 +1888,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         }
 
         if (packet.length <= 16 || packet.length > YURI_RD_MAX_VIDEO_FRAME_BYTES) {
+            [self recoverVideo];
             return;
         }
 
@@ -1887,10 +1896,22 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         uint16_t frameW = (uint16_t)_vtWidth;
         uint16_t frameH = (uint16_t)_vtHeight;
         [_stateLock lock];
-        BOOL stopped = _stopped || !_streaming || !_useH264;
+        BOOL stopped = _stopped || !_streaming || !_useH264 || (_needsVideoSync && !isKeyframe);
+        BOOL recovered = !stopped && _needsVideoSync;
+        if (!stopped) {
+            _needsVideoSync = NO;
+            _lastVideoTime = NSProcessInfo.processInfo.systemUptime;
+        }
         vdisp = _virtualDisplayActive;
         [_stateLock unlock];
         if (stopped) return;
+        if (recovered) {
+            dispatch_async(_encodeQueue, ^{
+                if (@available(macOS 13.0, *)) {
+                    if (self->_vtSession) VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@0);
+                }
+            });
+        }
 
         _videoSeq += 1;
         uint8_t *hdr = (uint8_t *)packet.mutableBytes;
@@ -1913,6 +1934,28 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
 
         [self invokeVideoBytes:(const uint8_t *)packet.bytes len:packet.length];
     }
+}
+
+- (void)recoverVideo {
+    [_stateLock lock];
+    if (_stopped || !_streaming || !_useH264 || _needsVideoSync) {
+        [_stateLock unlock];
+        return;
+    }
+    _needsVideoSync = YES;
+    [_stateLock unlock];
+    // Bound only the replacement IDR after an oversized scene change. Restore
+    // normal rate control as soon as a decodable reference is available.
+    dispatch_async(_encodeQueue, ^{
+        [self->_stateLock lock];
+        BOOL retry = self->_needsVideoSync && !self->_stopped && self->_streaming && self->_useH264;
+        [self->_stateLock unlock];
+        if (!retry) return;
+        if (@available(macOS 13.0, *)) {
+            if (self->_vtSession) VTSessionSetProperty(self->_vtSession, kVTCompressionPropertyKey_MinAllowedFrameQP, (__bridge CFTypeRef)@48);
+        }
+        [self forceKeyframe];
+    });
 }
 
 - (void)startKeepaliveTimer {
@@ -2272,7 +2315,8 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     SCStreamConfiguration *nextConfig = nil;
 
     [_stateLock lock];
-    if (_stopped) {
+    if (_stopped || (_requestedLogicalW == logicalW && _requestedLogicalH == logicalH &&
+        _requestedHiDPI == hiDPI && _maxPixelW == maxPixelW && _maxPixelH == maxPixelH)) {
         [_stateLock unlock];
         return;
     }
@@ -2369,7 +2413,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
     SCStream *stream = nil;
     SCStreamConfiguration *nextConfig = nil;
     [_stateLock lock];
-    if (_stopped) {
+    if (_stopped || (_qualityPreset == qualityPreset && _maxPixelW == maxPixelW && _maxPixelH == maxPixelH)) {
         [_stateLock unlock];
         return;
     }
@@ -2404,7 +2448,9 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         BOOL shouldEncode = NO;
         uint8_t quality = YURI_RD_QUALITY_AUTO;
         [_stateLock lock];
-        if (!self->_stopped && self->_streaming && self->_useH264 && self->_lastEncodedBuffer != NULL) {
+        if (!self->_stopped && self->_streaming && self->_useH264 && !self->_latestBuffer &&
+            self->_lastEncodedBuffer && CVPixelBufferGetWidth(self->_lastEncodedBuffer) == self->_streamWidth &&
+            CVPixelBufferGetHeight(self->_lastEncodedBuffer) == self->_streamHeight) {
             cached = CVPixelBufferRetain(self->_lastEncodedBuffer);
             quality = self->_qualityPreset;
             shouldEncode = YES;
@@ -2656,6 +2702,8 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 
         [_stateLock lock];
+        BOOL refreshVideo = !_stopped && _streaming && _useH264 && !_encoding && _lastEncodedBuffer &&
+            (_needsVideoSync || now - _lastVideoTime >= 4.0);
         if (!_stopped && _streaming && !_useH264 && !_awaitingAck && !_encoding && _lastSentJpeg != nil) {
             if ((now - _lastSentTime) >= YURI_RD_KEEPALIVE_SECONDS) {
                 cached = _lastSentJpeg;
@@ -2665,6 +2713,7 @@ static CGEventRef yuri_rd_local_exit_event_tap_cb(
         }
         [_stateLock unlock];
 
+        if (refreshVideo) [self forceKeyframe];
         if (cached) {
             [self invokeFrameBytes:(const uint8_t *)cached.bytes len:cached.length];
         }

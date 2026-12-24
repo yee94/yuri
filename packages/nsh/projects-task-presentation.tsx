@@ -1,4 +1,4 @@
-import { colorScheme, computed, effect, Image, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type InputRef } from 'nsh';
+import { colorScheme, computed, effect, Image, lifecycle, platform, safeArea, Scroll, signal, Text, token, untracked, View, windowSize, type InputRef, type JSX } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import type { MobileMenuItem } from '../ui/src/mobile/sessionMenuModel';
@@ -8,6 +8,7 @@ import { Icon } from './Icon';
 import { nativeDensity } from './appearance';
 import { t } from './i18n';
 import { androidSheetGrabberHeight, NativeSheet } from './native-sheet';
+import { contentSheetDetentFraction } from './sheet-presentation';
 import { mobilePressActiveStyle, mobilePressTransition } from './mobile-press-motion';
 import { projectHomeGeometry, type PinnedSessionCheckout } from './projects-presentation';
 import { DesktopChromeSlot, hasActiveChromeSlot } from './desktop-chrome-slot';
@@ -146,13 +147,16 @@ const groupsFor = (items: readonly ProjectsRowMenuItem[]) => items.reduce<Projec
 export const rowMenuContentHeight = (items: readonly ProjectsRowMenuItem[]) =>
   (platform.os === 'android' ? androidSheetGrabberHeight : grabberSpace) + headerHeight + headerGap + items.length * rowHeight + Math.max(0, groupsFor(items).length - 1) * sectionGap + inset;
 
-export function ProjectsRowMenu(props: { open: boolean; title: string; items: readonly ProjectsRowMenuItem[]; contentHeight: number; kind?: keyof typeof menuIDs; onDismiss: () => void; onClose: () => void; onPick: (item: ProjectsRowMenuItem) => void }) {
+export function ProjectsRowMenu(props: { open: boolean; title: string; titleLeading?: () => JSX.Element; items: readonly ProjectsRowMenuItem[]; contentHeight: number; kind?: keyof typeof menuIDs; onDismiss: () => void; onClose: () => void; onPick: (item: ProjectsRowMenuItem) => void }) {
   const project = () => props.kind === 'project', dark = () => colorScheme() === 'dark', ids = () => menuIDs[props.kind ?? 'task'], groups = computed(() => groupsFor(props.items));
-  const detents = () => [Math.min(.72, (props.contentHeight + safeArea().bottom) / Math.max(1, windowSize().height)), .98];
+  const detents = () => [contentSheetDetentFraction(props.contentHeight, windowSize().height, safeArea().bottom, platform.os, { max: .72 }), .98];
   return <NativeSheet testID={ids().sheet} open={props.open} detents={detents()} viewportDetents closeOnSwipe accessibilityLabel={props.title} grabberAccessibilityLabel={t('mobile.sessions.sheet.resizeAria')}
     onOpenChange={e => { if (!e.open && props.open) props.onDismiss(); }} onCancel={props.onDismiss} onClose={props.onClose} popupClass="bg-background rounded-t-2xl overflow-hidden" popupStyle={platform.os === 'android' ? undefined : { paddingTop: grabberSpace }}>
-    <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16 }}>
-      <Text class="flex-1 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{props.title}</Text>
+    <View class="flex-row items-center justify-between shrink-0" style={{ height: headerHeight, marginBottom: headerGap, paddingHorizontal: 16, gap: 10 }}>
+      <View class="flex-1 min-w-0 flex-row items-center" style={{ gap: 8 }}>
+        <If when={!!props.titleLeading}>{() => props.titleLeading!()}</If>
+        <Text class="flex-1 min-w-0 font-semibold text-foreground" style={{ fontSize: 14, lineHeight: 20, numberOfLines: 1 }}>{props.title}</Text>
+      </View>
       <Button testID={ids().close} class="size-9 items-center justify-center rounded-full" style={mobilePressTransition('icon')} activeStyle={mobilePressActiveStyle('icon')} accessibilityLabel={t('mobile.surface.closeAria')} onPress={props.onDismiss}><Icon name="close" size={20} color={token('muted-foreground')} /></Button>
     </View>
     <Scroll class="flex-1" contentClass="flex-col" contentStyle={{ gap: sectionGap, paddingHorizontal: inset, paddingBottom: inset + safeArea().bottom }}>
@@ -202,8 +206,7 @@ export function ProjectsRenameSheet(props: {
     const errorHeight = props.error ? 24 + 6 : 0;
     const smartHeight = props.onSmartTitle ? renameGap + renameSmartTitleHeight : 0;
     const contentHeight = topSpace + renameHeaderHeight + renameGap + renameInputHeight + errorHeight + smartHeight + renameBottomInset;
-    const fraction = (contentHeight + Math.max(16, safeArea().bottom)) / Math.max(1, windowSize().height);
-    return [Math.min(0.65, Math.max(0.24, fraction))];
+    return [contentSheetDetentFraction(contentHeight, windowSize().height, safeArea().bottom, platform.os, { min: 0.24, max: 0.65 })];
   };
   const submitSave = () => {
     if (!canSave()) return;

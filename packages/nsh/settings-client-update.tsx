@@ -12,6 +12,7 @@ import { checkClientInstaller, checkClientPackage, desktopHostUpdateBusy, instal
 type Channel = 'stable' | 'beta';
 type Phase = 'idle' | 'checking' | 'downloading' | 'ready' | 'restarting' | 'current' | 'checkFailed' | 'downloadFailed';
 const prefKey = 'yuri.clientUpdate.channel', dismissedKey = 'yuri.clientUpdate.dismissedVersion';
+const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/rT1dvHjm';
 const DESKTOP_BACKGROUND_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 const canAutoDownload = (offer: Offer) => offer.kind === 'package' || offer.update.canInstall;
 
@@ -94,7 +95,7 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       } catch (error) {
         primaryError = error;
       }
-      if (!found && (!primaryError || platform?.desktop === true)) {
+      if (!found) {
         try {
           const appUpdate = await checkClientInstaller(updateOpts);
           // `shell`: the running OTA package already covers this version and only the installed app is older.
@@ -111,8 +112,8 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
       if (primaryError) {
         if (platform?.desktop === true) throw primaryError;
         // Degrade gracefully when an epoch OTA feed is missing/unreachable: discover the latest
-        // public release and offer an explicit GitHub Release installer download link instead of
-        // stranding the user on "unable to check updates". Never executes unsigned packages.
+        // public release and offer TestFlight on iOS or an explicit GitHub Release download link on
+        // Android instead of stranding the user on "unable to check updates". Never executes unsigned packages.
         const current = runningVersion();
         const fallback = current ? await discoverPublicRelease(current, next).catch(() => null) : null;
         if (!fallback) throw primaryError;
@@ -120,7 +121,9 @@ export function createSettingsClientUpdate(active: () => boolean, notify: (messa
           kind: 'installer',
           update: {
             version: fallback.version,
-            url: `https://github.com/yee94/yuri/releases/tag/v${fallback.version}`,
+            url: platform?.os === 'ios'
+              ? IOS_TESTFLIGHT_URL
+              : `https://github.com/yee94/yuri/releases/tag/v${fallback.version}`,
             notes: fallback.notes,
             canInstall: false,
             shell: true,

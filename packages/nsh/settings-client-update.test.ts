@@ -725,9 +725,13 @@ describe('settings-client-update restart & notification flow', () => {
     env.reactive.dispose();
   });
 
-  test('mobile opens the official installer page when the signed epoch feed fails and a newer release exists', async () => {
+  test.each([
+    { os: 'ios' as const, expectedUrl: 'https://testflight.apple.com/join/rT1dvHjm' },
+    { os: 'android' as const, expectedUrl: 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44' },
+  ])('mobile ($os) opens the platform installer page when the signed epoch feed fails and a newer release exists', async ({ os, expectedUrl }) => {
     const notifications: ToastMessage[] = [];
     const env = loadReactiveClientUpdate({
+      os,
       checkForPackage: async () => { throw new Error('HTTP 404'); },
       discoverPublicRelease: async () => ({ version: '0.4.0-beta.44', notes: '## [0.4.0-beta.44]\n- Notes' }),
     });
@@ -744,20 +748,49 @@ describe('settings-client-update restart & notification flow', () => {
       kind: 'installer',
       update: {
         version: '0.4.0-beta.44',
-        url: 'https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44',
+        url: expectedUrl,
         canInstall: false,
       },
     });
     expect(notifications).toEqual([]);
 
-    // Confirming opens the official GitHub Release page and never attempts unsigned OTA download.
+    // Confirming opens TestFlight on iOS or the GitHub Release page on Android and never attempts unsigned OTA download.
     await client.pressUpdate();
     await ticks();
     const action = env.getSheet()?.action as { press(): void };
     action.press();
     await ticks();
-    expect(env.openUrl).toHaveBeenCalledExactlyOnceWith('https://github.com/yee94/yuri/releases/tag/v0.4.0-beta.44');
+    expect(env.openUrl).toHaveBeenCalledExactlyOnceWith(expectedUrl);
     expect(env.downloadPackage).not.toHaveBeenCalled();
+    env.reactive.dispose();
+  });
+
+  test('iOS prefers the signed TestFlight installer offer over public fallback when package check fails', async () => {
+    const testflightUrl = 'https://testflight.apple.com/join/rT1dvHjm';
+    const env = loadReactiveClientUpdate({
+      os: 'ios',
+      checkForPackage: async () => { throw new Error('package_unavailable'); },
+      checkForUpdate: async () => ({ version: '0.4.7-beta.13', url: testflightUrl, notes: 'Native update', canInstall: false, shell: true }),
+      discoverPublicRelease: async () => ({ version: '0.4.7-beta.13', notes: 'Fallback notes' }),
+    });
+    const active = env.reactive.signal(true);
+    const client = env.mod.createSettingsClientUpdate(active, () => {});
+    client.dialog();
+    await ticks();
+
+    await client.pressUpdate();
+    await ticks();
+    expect(env.discoverPublicRelease).not.toHaveBeenCalled();
+    expect(client.offer()).toMatchObject({
+      kind: 'installer',
+      update: { version: '0.4.7-beta.13', url: testflightUrl, canInstall: false },
+    });
+
+    await client.pressUpdate();
+    await ticks();
+    (env.getSheet()?.action as { press(): void }).press();
+    await ticks();
+    expect(env.openUrl).toHaveBeenCalledExactlyOnceWith(testflightUrl);
     env.reactive.dispose();
   });
 

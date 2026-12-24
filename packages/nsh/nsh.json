@@ -170,6 +170,7 @@
       "desktop.localServer.installOpenCode",
       "desktop.hostUpdate.reply",
       "desktop.remoteDesktop.status",
+      "desktop.remoteDesktop.available",
       "desktop.remoteDesktop.setEnabled",
       "desktop.remoteDesktop.setDisplayMode",
       "desktop.remoteDesktop.requestPermission",

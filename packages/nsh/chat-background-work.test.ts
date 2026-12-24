@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { contentSheetDetentFraction } from './sheet-presentation';
 import { mergeWorkStatusSubagents, projectTranscriptSubagents } from '../ui/src/components/chat/work-status/workStatusSubagents';
 import { buildShellInfoPath, formatShellDuration, isShellNotFoundError, summarizeShellCommand } from './desktop-shell-log';
 import { createTestNshRuntime } from './kit/test-signals';
@@ -231,6 +232,7 @@ function loadBackgroundWork(options: {
         };
       }
       if (id === './Icon') return { Icon: 'Icon' };
+      if (id === './sheet-presentation') return { contentSheetDetentFraction };
       if (id === './i18n') {
         return {
           t: (key: string, params?: Record<string, unknown>) =>

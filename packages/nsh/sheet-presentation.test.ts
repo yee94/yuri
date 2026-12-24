@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
+import { contentSheetDetentFraction, createSheetPresentation, systemSheetContentStyle, systemSheetOpeningDetents, systemSheetPreferredWidth, wideSheetPopupStyle, type SheetPresentation } from './sheet-presentation';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -106,4 +106,11 @@ test('cancel during appearance and disposal never resurrect a controller', () =>
   expect(states.at(-1)).toBeNull();
   owner.request(true); owner.dispose(); owner.request(true); owner.dismissed(2);
   expect(states.at(-1)).toBeNull();
+});
+
+test('contentSheetDetentFraction omits bottom safe area on iOS (UIKit adds it) and includes it on Android', () => {
+  expect(contentSheetDetentFraction(400, 800, 34, 'ios', { max: 0.72 })).toBeCloseTo(0.5, 5);
+  expect(contentSheetDetentFraction(400, 800, 34, 'android', { max: 0.72 })).toBeCloseTo(434 / 800, 5);
+  expect(contentSheetDetentFraction(700, 800, 34, 'ios', { max: 0.72 })).toBe(0.72);
+  expect(contentSheetDetentFraction(100, 800, 34, 'ios', { min: 0.24, max: 0.65 })).toBe(0.24);
 });

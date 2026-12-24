@@ -372,6 +372,8 @@ export function createRemoteDesktopSession(options: {
       }
     },
     async setCursorMode(mode: RemoteDesktopCursorMode): Promise<boolean> {
+      if (mode === currentCursorMode) return !!owner && current(owner);
+      const previous = currentCursorMode;
       currentCursorMode = mode;
       const id = owner;
       if (!id || !current(id)) return false;
@@ -379,10 +381,13 @@ export function createRemoteDesktopSession(options: {
         await options.call('remoteDesktop.cursorMode', { owner: id, mode });
         return current(id);
       } catch {
+        if (current(id) && currentCursorMode === mode) currentCursorMode = previous;
         return false;
       }
     },
     async setQuality(preset: RemoteDesktopQuality): Promise<boolean> {
+      if (preset === currentQuality) return !!owner && current(owner);
+      const previous = currentQuality;
       currentQuality = preset;
       const id = owner;
       if (!id || !current(id)) return false;
@@ -390,6 +395,7 @@ export function createRemoteDesktopSession(options: {
         await options.call('remoteDesktop.quality', { owner: id, preset });
         return current(id);
       } catch {
+        if (current(id) && currentQuality === preset) currentQuality = previous;
         return false;
       }
     },

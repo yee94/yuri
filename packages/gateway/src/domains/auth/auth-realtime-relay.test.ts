@@ -1153,6 +1153,45 @@ describe('relay tunnel', () => {
     expect(isTunnelWsPathAllowed('/api/other/ws')).toBe(false);
   });
 
+  it('discards queued desktop deltas under pressure and resumes at a complete keyframe', async () => {
+    const h = await harness();
+    let peer!: UpstreamSocketEvents;
+    const upstream: (string | Uint8Array)[] = [];
+    const frames: number[] = [];
+    let buffered = 0;
+    const tunnel = createTunnelHost({
+      engine: h.engine,
+      connectionId: 'desktop',
+      getLocalPort: () => 4321,
+      getBufferedAmount: () => buffered,
+      authorizeRequest: async () => true,
+      dial: (_url, _options, events) => {
+        peer = events;
+        return { send: data => upstream.push(data), close: () => {}, isOpen: () => true };
+      },
+      sendFrame: frame => { frames.push(Effect.runSync(h.engine.decodeTunnelFrame(frame)).frameType); },
+    });
+    const open = new TextEncoder().encode(JSON.stringify({ path: '/api/remote-desktop/ws', query: '' }));
+    await tunnel.handleFrame(Effect.runSync(h.engine.encodeTunnelFrame(TunnelFrameType.WsOpen, 1, open)));
+    peer.open('');
+    const delta = new Uint8Array(32);
+    delta.set([89, 82, 1, 1, 0]);
+    for (let i = 0; i < 60; i++) peer.message(delta);
+    buffered = 512 * 1024;
+    peer.message('{"type":"stats"}');
+    await vi.waitFor(() => expect(frames).toEqual([TunnelFrameType.WsOpened, TunnelFrameType.WsText]));
+    expect(upstream).toHaveLength(0);
+    buffered = 0;
+    await vi.waitFor(() => expect(upstream).toEqual(['{"type":"keyframe"}']));
+    peer.message(delta);
+    const key = new Uint8Array(80_000);
+    key.set([89, 82, 1, 1, 3]);
+    peer.message(key);
+    peer.message(delta);
+    await vi.waitFor(() => expect(frames.slice(2)).toEqual([9, 9, 9]));
+    tunnel.close();
+  });
+
   it('forwards without injecting credentials and compresses only large JSON', async () => {
     const h = await harness();
     const large = JSON.stringify({ value: 'x'.repeat(4000) });

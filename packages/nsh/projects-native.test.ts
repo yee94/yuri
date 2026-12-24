@@ -707,6 +707,7 @@ test('production project menu shares Web labels and icon order and preserves ext
       'const labels = ["New Session", "New worktree", "Sync sessions", "Edit", "Worktrees", "Files", "Changes", "Close project"];',
       'const texts = app.texts(); for (let i = 1; i < labels.length; i++) expect(texts.indexOf(labels[i])).toBeGreaterThan(texts.indexOf(labels[i-1]));',
       'for (const icon of ["add", "node-tree", "refresh", "pencil-ai", "close", "folder", "git-branch"]) expect(app.shows(`id:projects-option-icon-${icon} >> nth=0`)).toBe(true);',
+      'expect(app.shows("id:projects-menu-project-avatar")).toBe(true);',
       'expect(app.shows("id:projects-action-options-close")).toBe(true);',
       'await app.press("id:projects-action-options-close"); await app.waitFor("id:projects-action-options", {state: "gone"});',
     ].join('\n');

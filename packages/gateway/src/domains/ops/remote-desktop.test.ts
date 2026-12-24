@@ -509,6 +509,21 @@ describe('createRemoteDesktopService', () => {
     expect(forwardedFrame[1]).toBe(0x52);
     expect(startOpts!.send(new Uint8Array(1024 * 1024 + 1))).toBe(false);
 
+    let buffered = 512 * 1024;
+    Object.assign(client.ws, { getBufferedAmount: () => buffered });
+    const delta = yrFrame.slice(0, 32);
+    delta[4] = 4;
+    const before = handled.length;
+    for (let i = 0; i < 60; i++) expect(startOpts!.send(delta)).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(handled).toHaveLength(before);
+    buffered = 0;
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    expect(handled.slice(before)).toEqual([{ type: 'keyframe' }]);
+    expect(startOpts!.send(delta)).toBe(false);
+    expect(startOpts!.send(yrFrame)).toBe(true);
+    expect(startOpts!.send(delta)).toBe(true);
+
     svc.stopAll();
   });
 

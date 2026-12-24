@@ -3,12 +3,14 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { createHostHandshake, exportPublicKeyJwk, generateEcdhKeyPair } from '../web/server/lib/relay/e2ee.js';
-import { createTunnelHost } from '../web/server/lib/relay/tunnel-host.js';
+import { require as loadTS } from 'tsx/cjs/api';
+import { engine, generateKeys, handshake } from './tests/relay-fixture.mjs';
+
+const { createTunnelHost } = loadTS('../gateway/src/domains/relay/tunnel-host.ts', import.meta.url);
 
 const { WebSocketServer } = createRequire(new URL('../web/package.json', import.meta.url))('ws');
 
-const keys = await generateEcdhKeyPair(), publicKey = await exportPublicKeyJwk(keys.publicKey);
+const keys = await generateKeys(), publicKey = keys.publicJwk;
 let redirects = 0, directWS = 0, relayWS = 0;
 let globalRequests = 0;
 const globals = new Map();
@@ -51,14 +53,15 @@ wss.on('connection', (ws, _req, state) => {
     state.inbound = state.inbound.then(async () => {
       if (typeof message === 'string') {
         const action = await state.handshake.handleText(message); if (action.type !== 'established') return;
-        state.channel = action.channel;
+        state.channel = action;
         state.host = createTunnelHost({
+          engine,
           connectionId: 'terminal-fixture',
           getLocalPort: () => server.address().port,
           getBufferedAmount: () => ws.bufferedAmount,
           authorizeRequest: async req => {
-            if (req.headers.upgrade === 'websocket') return state.scenario !== 'auth-denied' && new URL(req.url, `http://127.0.0.1:${server.address().port}`).searchParams.get('yuri_url_token') === `loopback-scoped:${state.scenario}`;
-            return (req.headers.Authorization ?? req.headers.authorization) === `Bearer loopback-terminal:${state.scenario}`;
+            if (req.headers.get('upgrade') === 'websocket') return state.scenario !== 'auth-denied' && new URL(req.url, `http://127.0.0.1:${server.address().port}`).searchParams.get('yuri_url_token') === `loopback-scoped:${state.scenario}`;
+            return req.headers.get('authorization') === `Bearer loopback-terminal:${state.scenario}`;
           },
           sendFrame: frame => {
             state.outbound = state.outbound.then(async () => ws.send(await state.channel.encryptor.encrypt(frame), { binary: true }));
@@ -132,7 +135,7 @@ server.on('upgrade', (req, socket, head) => {
   };
   if (url.pathname.startsWith('/relay/')) {
     assert.equal(req.headers.authorization ?? null, null);
-    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'relay', scenario: url.pathname.split('/').at(-1), handshake: createHostHandshake(keys.privateKey), inbound: Promise.resolve(), outbound: Promise.resolve() }));
+    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'relay', scenario: url.pathname.split('/').at(-1), handshake: handshake(keys), inbound: Promise.resolve(), outbound: Promise.resolve() }));
     return;
   }
   const bearer = req.headers.authorization;

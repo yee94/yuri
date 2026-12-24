@@ -280,6 +280,11 @@ import NativeShell
             emit("error", ["code": "unsupported_codec"])
             return false
         }
+        if jpegTask != nil {
+            jpegTask?.cancel()
+            jpegTask = nil
+            generation &+= 1
+        }
 
         if activeCodec != codec {
             flushDisplayLayer(removeImage: true)
@@ -415,8 +420,7 @@ import NativeShell
             return false
         }
 
-        presentSampleBuffer(sampleBuffer, width: width, height: height, codec: "h264", formatDescription: formatDescription)
-        return true
+        return presentSampleBuffer(sampleBuffer, width: width, height: height, codec: "h264", formatDescription: formatDescription)
     }
 
     private func enqueueHEVC(slices: [Data], flags: UInt8, width: Int, height: Int) -> Bool {
@@ -501,8 +505,7 @@ import NativeShell
             return false
         }
 
-        presentSampleBuffer(sampleBuffer, width: width, height: height, codec: "hevc", formatDescription: formatDescription)
-        return true
+        return presentSampleBuffer(sampleBuffer, width: width, height: height, codec: "hevc", formatDescription: formatDescription)
     }
 
     private func presentSampleBuffer(
@@ -511,7 +514,7 @@ import NativeShell
         height: Int,
         codec: String,
         formatDescription: CMVideoFormatDescription
-    ) {
+    ) -> Bool {
         if !imageView.isHidden {
             imageView.isHidden = true
             imageView.image = nil
@@ -534,13 +537,14 @@ import NativeShell
             flushDisplayLayer(removeImage: false)
             waitingForKeyframe = true
             requestKeyframeIfNeeded(force: false)
-            return
+            return false
         }
 
         let dims = CMVideoFormatDescriptionGetDimensions(formatDescription)
         let resolvedWidth = width > 0 ? width : Int(dims.width)
         let resolvedHeight = height > 0 ? height : Int(dims.height)
         reportFrameDisplayed(width: resolvedWidth, height: resolvedHeight, codec: codec)
+        return true
     }
 
     private func reportFrameDisplayed(width: Int, height: Int, codec: String) {

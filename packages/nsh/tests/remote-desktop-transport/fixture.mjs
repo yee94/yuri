@@ -2,14 +2,26 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createRequire } from 'node:module';
-import { createHostHandshake, exportPublicKeyJwk, generateEcdhKeyPair } from '../../../web/server/lib/relay/e2ee.js';
-import { createTunnelHost } from '../../../web/server/lib/relay/tunnel-host.js';
-import { decodeTunnelFrame, encodeJsonPayload, encodeTunnelFrame } from '../../../web/server/lib/relay/tunnel-codec.js';
+import { require as loadTS } from 'tsx/cjs/api';
 
-const { WebSocketServer } = createRequire(new URL('../../../web/package.json', import.meta.url))('ws');
+const { createTunnelHost } = loadTS('../../../gateway/src/domains/relay/tunnel-host.ts', import.meta.url);
+const { engine, generateKeys, handshake, decodeTunnelFrame, encodeTunnelFrame } = await import('../relay-fixture.mjs');
 
-const keys = await generateEcdhKeyPair();
-const publicKey = await exportPublicKeyJwk(keys.publicKey);
+const { WebSocket, WebSocketServer } = createRequire(new URL('../../../web/package.json', import.meta.url))('ws');
+
+// Exercise the legacy status-only upgrade rejection wire that native clients still consume.
+function dialWithUpgradeStatus(url, options, events) {
+  const socket = new WebSocket(url, options.protocols, { headers: options.headers });
+  socket.on('open', () => events.open(socket.protocol));
+  socket.on('message', (data, binary) => events.message(binary ? data : data.toString()));
+  socket.on('error', error => events.close(1011, error.message));
+  socket.on('close', (code, reason) => events.close(code, reason.toString()));
+  return { send: data => socket.send(data), close: () => socket.close(), isOpen: () => socket.readyState === WebSocket.OPEN };
+}
+
+const keys = await generateKeys();
+const publicKey = keys.publicJwk;
+const encodeJsonPayload = value => new TextEncoder().encode(JSON.stringify(value));
 let relayConnections = 0;
 let urlMints = 0;
 const binary = Buffer.from(Array.from({ length: 300_000 }, (_, index) => index % 251));
@@ -52,15 +64,17 @@ wss.on('connection', (ws, _req, data) => {
         const action = await data.handshake.handleText(message);
         if (action.type !== 'established') return;
         assert.equal(action.batch, false);
-        data.channel = action.channel;
+        data.channel = action;
         data.host = createTunnelHost({
+          engine,
+          ...(statuses[data.scenario] ? { dial: dialWithUpgradeStatus } : {}),
           connectionId: 'native-fixture',
           getLocalPort: () => server.address().port,
           getBufferedAmount: () => ws.bufferedAmount,
           authorizeRequest: async req => {
             const uri = new URL(req.url, originFor(server.address().port));
-            if (req.headers.upgrade === 'websocket') return ['/api/remote-desktop/ws', '/api/dictation/ws'].includes(uri.pathname) && uri.searchParams.get('yuri_url_token') === `fixture-url-${data.scenario}` && data.scenario !== 'unpaired';
-            return req.headers.Authorization === `Bearer fixture-only:relay:${data.scenario}` || req.headers.authorization === `Bearer fixture-only:relay:${data.scenario}`;
+            if (req.headers.get('upgrade') === 'websocket') return ['/api/remote-desktop/ws', '/api/dictation/ws'].includes(uri.pathname) && uri.searchParams.get('yuri_url_token') === `fixture-url-${data.scenario}` && data.scenario !== 'unpaired';
+            return req.headers.get('authorization') === `Bearer fixture-only:relay:${data.scenario}`;
           },
           sendFrame: frame => {
             const decoded = decodeTunnelFrame(frame);
@@ -146,7 +160,7 @@ server.on('upgrade', async (req, socket, head) => {
     const scenario = url.pathname.split('/').at(-1);
     if (scenario === 'carrier-redirect') return reject(302, `Location: ${origin}/redirect-target\r\n`);
     relayConnections++;
-    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'relay', scenario, handshake: createHostHandshake(keys.privateKey), inbound: Promise.resolve(), outbound: Promise.resolve() }));
+    wss.handleUpgrade(req, socket, head, ws => wss.emit('connection', ws, req, { kind: 'relay', scenario, handshake: handshake(keys), inbound: Promise.resolve(), outbound: Promise.resolve() }));
     return;
   }
   const bearer = req.headers.authorization;

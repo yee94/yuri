@@ -34,6 +34,7 @@ import { createActive, createInterval, createQuery, createScopeLane, createTimeo
 import { record, text, unwrap, type ChatTarget, type Message } from './model';
 import { navigationIconActionClass } from './navigation-actions';
 import { NativeSheet } from './native-sheet';
+import { contentSheetDetentFraction } from './sheet-presentation';
 import { sessionWork } from './state';
 import { NativeShimmerText } from './text-motion';
 import { messageWork, type ChatBackgroundWork } from './chat-background-work-model';
@@ -401,7 +402,7 @@ export function NativeChatBackgroundWork(props: {
     prevFaces = next;
     return next;
   });
-  const sheetHeight = () => Math.min(.65, Math.max(.24, (76 + 48 * count() + (agents().length && shells().length ? 52 : 26) + safeArea().bottom) / windowSize().height));
+  const sheetHeight = () => contentSheetDetentFraction(76 + 48 * count() + (agents().length && shells().length ? 52 : 26), windowSize().height, safeArea().bottom, platform.os, { min: .24, max: .65 });
   const labelFor = (v: string) => v.trim() || t('chat.workStatus.subagent.untitled');
   const shellFace = (size: number) => <View class="items-center justify-center rounded-sm bg-muted" style={{ width: size, height: size }}><Icon name="terminal" size={size <= 24 ? 14 : 16} /></View>;
 

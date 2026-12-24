@@ -5180,6 +5180,20 @@ pub fn register(
         });
     }
 
+    {
+        let rdc = Arc::clone(&rd_client);
+        handle_async(host, "desktop.remoteDesktop.available", rt.clone(), move |call| {
+            let client = Arc::clone(&rdc);
+            async move {
+                let id = call.data().get("hostId").and_then(Value::as_str).unwrap_or("").to_owned();
+                match client.available(&id).await {
+                    Ok(available) => call.resolve(json!(available)),
+                    Err(code) => call.reject(code),
+                }
+            }
+        });
+    }
+
     // ---- Native macOS Remote Desktop host settings & permissions ----
     {
         let rd = Arc::clone(&remote_desktop_host);

@@ -35,6 +35,25 @@ export function systemSheetPreferredWidth(wide: boolean, windowWidth: number, si
   return wide ? wideSheetFrame(windowWidth, size).width : 0;
 }
 
+/**
+ * Convert content height (excluding bottom safe area) into a `viewportDetents` fraction.
+ * iOS 16+ `UISheetPresentationController.Detent.custom` returns height within the safe area
+ * (UIKit adds `safeAreaInsets.bottom` when edge-attached), whereas Android sheets size against
+ * the full viewport height including bottom safe area.
+ */
+export function contentSheetDetentFraction(
+  contentHeight: number,
+  windowHeight: number,
+  bottomSafeArea: number,
+  os: string | undefined,
+  bounds: { min?: number; max: number },
+): number {
+  const extraBottom = os === 'ios' ? 0 : Math.max(0, bottomSafeArea);
+  const raw = (Math.max(0, contentHeight) + extraBottom) / Math.max(1, windowHeight);
+  const capped = Math.min(bounds.max, raw);
+  return bounds.min !== undefined ? Math.max(bounds.min, capped) : capped;
+}
+
 export type SheetPresentation = Readonly<{ generation: number; phase: 'opening' | 'open' | 'closing' }>;
 
 /** The presented UIKit controller owns completion; intent never recycles a closing root. */

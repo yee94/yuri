@@ -324,7 +324,7 @@ Windows 上，`desktopWorkStatusFits` 按窗口逻辑宽度减去已展开的左
 - 初始化连接页在读取已保存实例前查询设备的 `camera.canScan`；没有摄像头时显示连接链接入口。能力读取不请求摄像头权限，权限仍由实际扫码动作处理。
 - Home 的系统 TabBar 叠放在页面底部，背景保持透明；各 Tab 的滚动视口延伸到 bar 后，只有滚动内容尾部使用 `onLayout` 提供的实际 bar 高度留白，不在外层增加实色 safe-area 栏。UIKit 的 navigation/tab appearance 使用系统默认材质、透明底色和无分隔线，不另画背景视图。
 - 首页、Bot、计划和设置的一级页共用 `OuterHeader`。标题、操作区、正文起点和滚动折叠消费与移动 WebView 共用的 `packages/ui/src/mobile/mobileTabHeaderGeometry.ts`。NSH 在顶部安全区下方绘制同一条顶栏，滚动视口延伸到顶栏之后。Bot 的引导随列表滚动，计划的筛选随任务或历史滚动。计划切换任务和历史时，各自恢复本身的折叠进度。
-- iOS 和 Android 首页底栏仅展示放大后的图标或头像，保留本地化的 `accessibilityLabel`。助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像。没有可用 Bot 时显示默认图标。iOS 的 `TabAvatar.swift` 将系统 `UITabBarItem` 标题转为无障碍名称，并按该名称和索引匹配原色头像。Android 使用 NSH `Image` 显示原色头像，普通图标（含助理默认图标）选中时用当前主题的 `primary.base` 填充，取消选中后恢复线框。
+- iOS 和 Android 首页底栏仅展示图标或头像，保留本地化的 `accessibilityLabel`，并共用同一组线框/实心 SVG 图标（未选中线框、选中实心）。助理页签使用当前 Host 的 Bot 快照和 Web 共用的导航排序，显示最近有消息的启用 Bot 的静态彩色头像；没有可用 Bot 时显示默认图标。iOS 的系统 `TabBar` 使用 `labelVisibility="hidden"` 与收紧 `viewBox`（`-2 -2 28 28`）的模板 SVG（`icon` / `selectedIcon`）以匹配 iOS 尺寸并由 UIKit 着色，有 Bot 头像时该页签省略 SVG 由 `TabAvatar.swift` 按无障碍名称与索引贴上原色头像。Android 使用 NSH `Image` 显示原色头像，普通图标（含助理默认图标）选中时用当前主题的 `primary.base` 填充，取消选中后恢复线框。
 - Chat 与新会话的键盘避让由 `env(keyboard-inset-height)` 原生执行，输入区域与键盘保留 12pt 设计间距；键盘隐藏时使用页面自己的 `env(safe-area-inset-bottom)`。JS 不再用键盘高度/时长驱动布局动画。展开输入框仍可见的前半段收起过程保留子控件触摸；透明 chrome 容器使用 `box-none`。
 - 已确认有父会话的子 Agent 在设备偏好未知或禁止向子 Agent 发消息时，以本地化只读提示及历史执行身份替换整个输入区。只读提示独立于输入栏折叠和键盘避让，实际高度沿用 transcript 的底部占位；切换到只读会关闭输入附属控件，保留原草稿。允许向子 Agent 发消息时恢复正常输入区。
 - `session-work.ts` 按前台 Host 租约维护 OpenCode 活跃会话、子会话归属和 Agent shell 清单。项目与任务行显示自身和后代的运行状态，执行、停止与发送仍读当前会话自己的状态。先读取活跃集合与已启动 Location 的 shell 清单，再在现有产品事件流上合并生命周期，断线后重新读取。运行状态按原始事件序号或时间拒绝旧帧。活跃集合尚未确认时，项目页也用同一生命周期事件更新已有运行标记。父子关系仅在有活跃工作的会话上补读，shell 列表刷新失败时保留原 Location 快照。
@@ -605,6 +605,12 @@ macOS 桌面输入框长按听写时，500ms 阈值一到就用鼠标的最新�
 - 远程桌面键盘只在展开且连接可用时挂载。隐藏输入框上报完整文本，页面按已发送的 UTF-16 长度仅转发新增部分，并在原生输入框中删除已发送的前缀。输入法组字结束后才提交，关闭键盘或断线时丢弃未提交内容，重连不重放。PC 主控端额外支持完整 W3C 硬件 `keyEvent`（含跨系统 `Ctrl ↔ Cmd` 互换）与双向剪贴板同步。
 - macOS 宿主在会话认证和屏幕录制、辅助功能权限检查通过后，先请求点亮显示器，再开始采集。共享期间阻止显示器空闲休眠。若采集报告黑屏或输入到达时发现显示器已休眠，宿主再次请求亮屏，丢弃当时的鼠标或键盘事件，避免误操作。结束会话时释放两类电源断言。唤醒显示器不会解锁系统。
 - NSH 桌面宿主（macOS & Windows）内置原生远程桌面服务端（`desktop/native/macos_remote_desktop.m`、`desktop/native/windows_remote_desktop.cpp`、`desktop/src/remote_desktop.rs`）：每次会话始终优先分配独立虚拟显示器并收敛全部桌面窗口到该虚拟屏（macOS 默认 `curtain` 屏保接管模式：通过 `CGVirtualDisplay` 创建会话级 HiDPI 虚拟屏并用 Session 级镜像汇聚全部窗口/全屏 Space/菜单栏/Dock，同时在本机叠加带 SVG 插画与「退出远程控制」按钮的全屏隐私屏保且经 `SCContentFilter` 从远端画面中排除，本机 `CGEventTap` 支持按钮点击或双按 `Esc`/`⌃⌥Esc` 随时退出并发送 `local_disconnected` 终止码；亦支持 `blackout` 软断开物理屏与 `extend` 扩展屏模式，断开或异常退出自动恢复原多屏布局；Windows 有 VDD 驱动时通过 CCD `SetDisplayConfig` 仅启用虚拟屏汇聚全部窗口并在断连恢复原拓扑，缺失时回落物理屏分辨率匹配并自动恢复；手机端与 Android 小屏自动归一化至舒适可读桌面分辨率）；支持硬件 H.264（macOS `VideoToolbox` / Windows `Media Foundation`）编码与 JPEG 降级，以及完整键鼠/滚轮/剪贴板注入。通过一次性 32 字节票据认证的 loopback 二进制 TCP 通道（支持 `0x01` JSON / `0x02` JPEG / `0x03` `"YR"` 视频帧，上限 1 MiB）连接 `local-server.mjs`，再由 `packages/gateway/src/domains/ops/remote-desktop.ts` 提供 `GET /api/remote-desktop` 与 `/api/remote-desktop/ws`。设置入口位于桌面「设置 → 远程实例 → 远程桌面」（`desktop-remote-desktop-section.tsx`，支持 macOS 与 Windows，可切换接管模式）。
+
+### 远程桌面的画面更新与设备入口
+
+- 桌面侧栏「设备连接」打开时，`desktop.remoteDesktop.available` 分别用保存的出站连接认证并读取目标的 `GET /api/remote-desktop`。只给 `supported && enabled` 的目标显示「远程桌面」，打开既有独立窗口，不激活实例或改变最近使用顺序。`/api/client-auth/clients` 的入站设备只提供在线状态。实际打开仍要通过授权、权限和占用检查。
+- 画质和光标模式随 `hello` 发送，只有偏好变化才重发。H.264 自动、高清、省流档的 1080p 基准分别为 10、20、2 Mbps，像素倍率限制在 0.5 到 2.5。原生发送端最多保留 3 个在途视频帧，积压或等待超过 150 ms 时放弃受影响的参考帧链，排空后要求关键帧。JPEG 仍逐帧确认，包括 v2 协商后硬件编码失败的回退。
+- 同一连接尝试的直连与 WebSocket 共用 32 位帧序号。忽略迟到和重复的帧，缺少参考帧时暂停输入并请求关键帧。直连时也保持网关 WebSocket 心跳。视频通道连续 2 秒没有有效视频或带时间戳的及时心跳回复时停止输入，在心跳检查时释放按键并请求关键帧，6 秒没有进展则重连。Android 保持 `TextureView` 参与布局，有待显示帧时在后台取出解码结果，最后一次更新不依赖下一帧。
 
 ## Wire contracts
 

@@ -44,6 +44,7 @@ import { configuredProjectIcon } from './projects-presentation';
 import { resolveProjectAccentColor } from './settings-projects-core';
 import type { RemoteProjectEntry, RemoteProjectSessionTarget } from './projects-remote-catalog';
 import { bindRemoteRequest, native, query, sessionPath } from './runtime';
+import { openDesktopRemoteDesktopWindow } from './desktop-remote-desktop-window';
 import { app, epoch, invalidateSessionHistoryCache, prefetchSessionHistory, projectLayoutOrder, projectSortOrder, refresh, run, sessionIndexCheckouts, sessionIndexDirectories, sessionIndexPins, sessionIndexSupportsTaskSettle, type SessionWorkSnapshot } from './state';
 import {
   useDesktopWindowState,
@@ -1071,6 +1072,25 @@ export function desktopConnectedDeviceIcon(devicePlatform?: string): 'device-ios
   return 'device-desktop';
 }
 
+// Inbound client IDs are not credentials for opening a connection in the opposite direction.
+function probeDesktopTargets(
+  connections: readonly { id: string; label: string }[],
+  available: (hostId: string) => Promise<boolean>,
+  publish: (targets: DesktopConnectedDevice[]) => void,
+) {
+  const targets = connections.filter(c => c.id && c.id !== 'local');
+  const confirmed = new Set<string>();
+  let active = true;
+  for (const target of targets) {
+    void available(target.id).then(ok => {
+      if (!active || ok !== true) return;
+      confirmed.add(target.id);
+      publish(targets.filter(c => confirmed.has(c.id)).map(({ id, label }) => ({ id, label: label || id })));
+    }, () => { /* Offline targets do not block other saved hosts. */ });
+  }
+  return () => { active = false; };
+}
+
 function desktopFooterButtonStyle(active: boolean) {
   const p = desktopPalette();
   return {
@@ -1131,6 +1151,7 @@ function DesktopDeviceConnectionsButton() {
     error: boolean;
     loaded: boolean;
     devices: DesktopConnectedDevice[];
+    desktops: DesktopConnectedDevice[];
   }>({
     open: false,
     hovered: false,
@@ -1138,10 +1159,21 @@ function DesktopDeviceConnectionsButton() {
     error: false,
     loaded: false,
     devices: [],
+    desktops: [],
   });
 
   const hostLane = createDesktopHostLane(() => st.open());
   let flightId = 0;
+
+  effect(() => {
+    if (!st.open()) return;
+    const connections = app.connections();
+    setSt('desktops', []);
+    cleanup(probeDesktopTargets(connections,
+      hostId => native<boolean>('desktop.remoteDesktop.available', { hostId }),
+      targets => setSt('desktops', targets),
+    ));
+  });
 
   const stopRetire = hostLane.onRetire(() => {
     flightId++;
@@ -1237,15 +1269,39 @@ function DesktopDeviceConnectionsButton() {
           <Text style={{ fontSize: 13, fontWeight: '500', color: p().foreground }}>
             {t('settings.remoteInstances.quick.title')}
           </Text>
-          <If when={st.devices().length > 0}>
+          <If when={st.devices().length + st.desktops().length > 0}>
             <Text style={{ fontSize: 11, color: p().mutedForeground, fontVariant: ['tabular-nums'] }}>
-              {String(st.devices().length)}
+              {String(st.devices().length + st.desktops().length)}
             </Text>
           </If>
         </View>
 
         <Scroll style={{ maxHeight: 256 }}>
           <View style={{ paddingHorizontal: 12, paddingBottom: 8, gap: 4 }}>
+            <Each of={st.desktops()} key={target => target.id}>
+              {target => (
+                <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingVertical: 6, gap: 10 }}>
+                  <Icon name="device-desktop" size={20} strokeWidth={DESKTOP_FOOTER_ICON_STROKE} color={p().mutedForeground} />
+                  <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: '500', color: p().foreground, numberOfLines: 1 }}>
+                    {target().label}
+                  </Text>
+                  <Button
+                    testID={`desktop-device-connections-remote-${target().id}`}
+                    accessibilityLabel={`${t('remoteDesktop.title')} · ${target().label}`}
+                    style={desktopButtonStyle('secondary', 'sm')}
+                    hoverStyle={desktopButtonHoverStyle('secondary')}
+                    activeStyle={DESKTOP_BUTTON_ACTIVE_STYLE}
+                    onPress={() => {
+                      const { id, label } = target();
+                      setSt('open', false);
+                      openDesktopRemoteDesktopWindow({ hostId: id, label });
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '500', color: p().foreground }}>{t('remoteDesktop.title')}</Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
             <If when={st.loading() && !st.loaded()}>
               <Text style={{ paddingHorizontal: 8, paddingVertical: 12, fontSize: 12, color: p().mutedForeground }}>
                 {t('common.loading')}
@@ -1256,7 +1312,7 @@ function DesktopDeviceConnectionsButton() {
                 {t('settings.remoteInstances.quick.error')}
               </Text>
             </If>
-            <If when={!st.error() && st.loaded() && st.devices().length === 0}>
+            <If when={!st.error() && st.loaded() && st.devices().length === 0 && st.desktops().length === 0}>
               <View style={{ alignItems: 'center', paddingHorizontal: 16, paddingTop: 20, paddingBottom: 16 }}>
                 <View style={{ marginBottom: 14 }}>
                   <Icon

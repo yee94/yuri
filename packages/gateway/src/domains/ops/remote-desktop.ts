@@ -2,6 +2,7 @@ import { guard } from 'radashi';
 import type { GatewayConfigData, RemoteDesktopAdapter, RemoteDesktopSession } from '../../core/config.ts';
 import type { GatewayRouter, GatewayWebSocket, RouteContext } from '../../core/router.ts';
 import { json, route } from '../workspace/http.ts';
+import { createVideoFlow, isDependentVideoStream } from './remote-desktop-video.ts';
 
 export const REMOTE_DESKTOP_HTTP_PATH = '/api/remote-desktop';
 export const REMOTE_DESKTOP_WS_PATH = '/api/remote-desktop/ws';
@@ -536,6 +537,13 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
         ws.data.remoteDesktopConn = conn;
         rearmIdleTimer(conn);
 
+        const flow = createVideoFlow(() => ws.getBufferedAmount?.() ?? 0, () => {
+          if (conn.closed) return;
+          if (conn.session) forwardMessage(conn, { type: 'keyframe' });
+          else conn.pending.push({ type: 'keyframe' });
+        });
+        abort.signal.addEventListener('abort', flow.cancel, { once: true });
+
         const sendToClient = (payload: Record<string, unknown> | Uint8Array | ArrayBuffer): boolean => {
           if (conn.closed) return false;
           if (payload instanceof Uint8Array || payload instanceof ArrayBuffer) {
@@ -543,7 +551,11 @@ export function createRemoteDesktopService(deps: RemoteDesktopServiceDeps) {
             if (bytes.byteLength === 0 || bytes.byteLength > MAX_REMOTE_DESKTOP_FRAME_BYTES) {
               return false;
             }
-            return guard(() => ws.send(bytes) !== false) ?? false;
+            const video = isDependentVideoStream(bytes);
+            if (video && flow.admit(bytes) === undefined) return false;
+            const sent = guard(() => ws.send(bytes) !== false) ?? false;
+            if (video && !sent) flow.recover();
+            return sent;
           }
           if (!isPlainRecord(payload)) return false;
           return guard(() => {

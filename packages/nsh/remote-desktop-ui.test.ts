@@ -16,7 +16,7 @@ function run(steps: string[], options: { rejectInput?: boolean; expectedInput?: 
   const fixture = path.join(temporary, 'host.js');
   writeFileSync(fixture, `export function createHost(player) {
     const expected = ${JSON.stringify(options.expectedInput ?? null)};
-    let current, opens = 0, closes = 0, acks = 0, inputs = 0, views = 0, matched = true;
+    let current, opens = 0, closes = 0, acks = 0, inputs = 0, views = 0, matched = true, quality = 0, cursor = 0;
     return { call(name, args) {
       if (name === 'remoteDesktop.open') {
         if (current) throw new Error('Previous owner was not released');
@@ -26,8 +26,15 @@ function run(steps: string[], options: { rejectInput?: boolean; expectedInput?: 
         return true;
       }
       if (name === 'remoteDesktop.close') { if (current === args.owner) { current = null; closes++; } return true; }
-      if (name === 'runtime.request') return { opens, closes, acks, inputs, views, matched };
+      if (name === 'runtime.request') return { opens, closes, acks, inputs, views, matched, quality, cursor };
       if (args.owner !== current) throw new Error('Stale owner');
+      if (name === 'remoteDesktop.resize') return true;
+      if (name === 'remoteDesktop.cursorMode') { cursor++; return true; }
+      if (name === 'remoteDesktop.quality') {
+        // A reconfigured encoder sends ready, which the bridge delivers as live metadata.
+        if (++quality <= 8) setTimeout(() => player.hostEvent('remoteDesktop.event', { owner: args.owner, type: 'state', phase: 'live', codec: 'h264' }), 5);
+        return true;
+      }
       if (name === 'remoteDesktop.ack') { acks++; player.hostEvent('remoteDesktop.event', { owner: args.owner, type: 'state', phase: 'live' }); return true; }
       if (name === 'remoteDesktop.input') {
         if (expected && expected[inputs] !== (args.input.type === 'text' ? args.input.text : '<' + args.input.key + '>')) matched = false;
@@ -48,6 +55,18 @@ function run(steps: string[], options: { rejectInput?: boolean; expectedInput?: 
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 }
+
+test('live metadata never reconfigures the encoder and each quality change is sent once', () => {
+  run([
+    'await app.press("id:remote-desktop-quality");',
+    'await app.wait(300);',
+    'await app.press("id:fixture-inspect");',
+    `await app.waitUntil(() => app.texts().some(text => text.includes('"quality":')));`,
+    `const counters = JSON.parse(app.texts().find(text => text.includes('"quality":')));`,
+    'expect(counters.quality).toBe(1);',
+    'expect(counters.cursor).toBe(0);',
+  ], { expectedInput: [] });
+}, 75_000);
 
 test('native desktop sends each edit once, including repeated letters, paste and keyboard actions', () => {
   const expectedInput = ['a', 'b', 'b', 'C', '<Backspace>', '中文🙂', '<Enter>'];

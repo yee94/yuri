@@ -497,7 +497,27 @@ export function RemoteProjectCard(props: {
     if (ui.pending() || !props.list.current()) return;
     Haptics.impact('light');
     const entry = props.entry;
-    const { action } = await showNativeActionSheet({ title: label(), items: buildProjectMenuItemsList() });
+    const titleLeading = () => (
+      <View
+        testID="projects-menu-project-avatar"
+        class="shrink-0 items-center justify-center rounded-full overflow-hidden"
+        style={{
+          width: 24,
+          height: 24,
+          backgroundColor: iconBg() ?? `color-mix(in srgb, ${token('muted')} 65%, transparent)`,
+          borderWidth: 0.5,
+          borderColor: `color-mix(in srgb, ${token('foreground')} 8%, transparent)`,
+        }}
+      >
+        <NativeProjectIcon
+          project={mark()}
+          active={state().online && props.list.current()}
+          size={16}
+          fallback={<Icon name={configuredProjectIcon(project().icon ?? undefined) ?? ((project().paths?.length ?? 0) > 1 ? 'folders' : 'code-box')} size={14} color={taskProjectIconColor(project().color ?? undefined)} />}
+        />
+      </View>
+    );
+    const { action } = await showNativeActionSheet({ title: label(), titleLeading, items: buildProjectMenuItemsList() });
     if (!props.list.current() || entry.key !== props.entry.key || ui.pending()) return;
     await runProjectMenuAction(action);
   }
@@ -685,7 +705,7 @@ export function RemoteProjectCard(props: {
                 <View ref={ref => geometry.set(node().key, ref)} class={`flex-row items-center ${sidebarMode() ? `rounded-lg ${rowActive() ? 'bg-accent' : ''}` : ''}`} style={{ ...(sidebarMode() ? { marginVertical: 1 } : {}), opacity: ui.draggedKey() === node().key ? .3 : 1, transform: [{ translateY: ui.shifts()?.get(node().key) ?? 0 }], transitionProperty: 'transform', transitionDuration: ui.draggedKey() ? 200 : android ? 1 : 0 }}>
                   <View class="min-w-0 flex-1" {...sessionDragHandlers(drag, node().key, () => { dragTarget = props.entry.target; })}>
                     <Button testID={`projects-remote-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center gap-2" accessibilityState={{ disabled: !state().online, selected: ui.selection() ? ui.selection()?.has(sessionKey(row())) : rowActive() }} accessibilityLabel={title()} disabled={!state().online} activeStyle={mobilePressActiveStyle('row')} onPressDown={() => { if (!drag?.claimed(node().key) && !ui.selection() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (drag?.consumeClick(node().key)) return; if (ui.selection()) { if (!ui.pending() && state().online) { Haptics.impact('light'); toggleSelected(row()); } } else openSession(row()); }} style={sidebarMode() ? { minHeight: branch() ? 42 : 32, paddingLeft: projectsSidebarRowInset + 12 * Math.min(6, node().depth), paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : { minHeight: dimensions().rowHeight, ...dimensions().sessionMain, paddingLeft: dimensions().sessionMain.paddingLeft + 12 * Math.min(6, node().depth), ...mobilePressTransition('row') }}>
-                      <If when={ui.selection()?.has(sessionKey(row()))} else={sidebarMode() ? null : <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
+                      <If when={ui.selection()?.has(sessionKey(row()))} else={sidebarMode() ? null : <ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} pinned={pinned().has(row().id)} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} />}><Icon name="check" size={16} color={token('foreground')} /></If>
                       <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
                         <If when={sidebarMode()} else={<NativeShimmerText active={titleGenerating()} text={title()} class={`text-foreground ${unread(row().id)?.unreadCount || rowActive() ? 'font-medium' : 'font-normal'}`} shimmerBaseColor={muted()} highlightColor={String(token('foreground'))} style={{ ...projectHomeGeometry.sessionTitle, numberOfLines: 1, color: token('foreground') }} current={props.list.current} />}>
                           <View class="flex-row items-center min-w-0" style={{ gap: 6 }}>
@@ -696,7 +716,6 @@ export function RemoteProjectCard(props: {
                         </If>
                         <If when={branch()}><View class="flex-row items-center min-w-0" style={{ gap: 4 * nativeDensity().scale, opacity: .7 }}><Icon name="git-branch" size={10 * nativeDensity().scale} color={muted()} /><Text class="flex-1 min-w-0 text-muted-foreground" style={{ ...projectHomeGeometry.branch, numberOfLines: 1 }}>{branch()}</Text></View></If>
                       </View>
-                      <If when={!sidebarMode() && pinned().has(row().id)}><Icon name="pushpin" size={12} color={muted()} /></If>
                       <If when={sidebarMode()} else={<If when={row().updated > 0}><Text class="shrink-0 text-muted-foreground" style={projectHomeGeometry.sessionMeta}>{formatRelativeShort(row().updated)}</Text></If>}><ProjectsSidebarTrailingStatus sessionID={row().id} active={props.list.current()} time={row().updated > 0 ? formatRelativeShort(row().updated) : ''} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: !!unread(row().id)?.unreadCount, hasPendingQuestion: false, hasPendingPermission: false })} /></If>
                     </Button>
                   </View>
@@ -751,7 +770,7 @@ export function RemoteProjectCard(props: {
           <View class={`flex-row items-center ${sidebarMode() && pinnedActive() ? 'bg-accent' : 'bg-transparent'}`} style={{ minHeight: sidebarMode() ? 42 : dimensions().rowHeight }}>
             <View class="min-w-0 flex-1" {...(props.taskDrag?.dragHandlers ?? {})}>
               <Button testID={`projects-remote-pinned-session-${project().id}-${row().id}`} class="flex-1 flex-row items-center bg-transparent" style={sidebarMode() ? { minHeight: 42, paddingLeft: 8, paddingRight: 4, paddingVertical: 4, gap: 6, ...mobilePressTransition('row') } : { minHeight: dimensions().rowHeight, ...dimensions().sessionMain, ...mobilePressTransition('row') }} activeStyle={mobilePressActiveStyle('row')} disabled={!state().online} accessibilityState={{ disabled: !state().online }} onPressDown={() => { if (!props.taskDrag?.dragClaimed?.() && state().online) prefetchRemoteRow(row()); }} onPress={() => { if (props.taskDrag?.consumeDragClick?.()) return; openSession(row()); }}>
-                <If when={!sidebarMode()}><ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} /></If>
+                <If when={!sidebarMode()}><ProjectsSessionIndicator sessionID={row().id} active={props.list.current()} pinned indicator={resolveMobileSessionIndicator({ running: running(row().id), unread: hasUnread(), hasPendingQuestion: false, hasPendingPermission: false })} /></If>
                 <View class="flex-1 min-w-0" style={{ gap: 2 * nativeDensity().scale }}>
                   <View class="flex-row items-center" style={{ gap: 4 * nativeDensity().scale }}>
                     <Icon name="computer" size={11 * nativeDensity().scale} color={muted()} style={{ flexShrink: 0 }} />

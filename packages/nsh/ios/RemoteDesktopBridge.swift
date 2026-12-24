@@ -436,6 +436,13 @@ private actor RemoteDesktopDirectChannel {
         var attempt = UUID()
         var attemptError: String?
         var frameSequence = 0
+        var lastVideoSeq: UInt32?
+        var needVideoKey = false
+        var lastVideoProgress: TimeInterval?
+        var videoStalled: Bool {
+            guard let lastVideoProgress else { return false }
+            return ProcessInfo.processInfo.systemUptime - lastVideoProgress >= 2
+        }
         var pendingFrame: Int?
         var live = false
         var failures = 0
@@ -512,7 +519,7 @@ private actor RemoteDesktopDirectChannel {
         app.handle("remoteDesktop.input") { [weak self] input async throws -> Any? in
             guard let self else { throw CancellationError() }
             let value = try self.owned(input)
-            guard value.live else { throw RemoteDesktopBridgeFailure(code: "connection_failed") }
+            guard value.live, !value.videoStalled else { return false }
             guard let message = (input as? [String: Any])?["input"] as? [String: Any] else {
                 throw RemoteDesktopBridgeFailure(code: "invalid_message")
             }
@@ -788,6 +795,7 @@ private actor RemoteDesktopDirectChannel {
     }
     private func stopAttempt(_ value: Session) {
         value.attempt = UUID(); value.live = false; value.pendingFrame = nil; value.syncingZoom = false
+        value.lastVideoSeq = nil; value.needVideoKey = false; value.lastVideoProgress = nil
         value.helloSent = false; value.transportKind = "tunnel"
         value.heartbeat?.cancel(); value.heartbeat = nil
         value.frameDeadline?.cancel(); value.frameDeadline = nil
@@ -859,8 +867,13 @@ private actor RemoteDesktopDirectChannel {
                 value.socket = socket
                 value.heartbeat = Task { [weak self, weak value] in
                     while !Task.isCancelled {
-                        do { try await Task.sleep(nanoseconds: 5_000_000_000) } catch { return }
+                        do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
                         guard let self, let value, self.current(value, token) else { return }
+                        if value.live && value.videoStalled { self.recoverVideo(value, token) }
+                        if let progress = value.lastVideoProgress, ProcessInfo.processInfo.systemUptime - progress >= 6 {
+                            self.failAttempt(value, token, "connection_failed")
+                            return
+                        }
                         let ts = Int64(ProcessInfo.processInfo.systemUptime * 1000)
                         do { try await self.send(["type": "ping", "ts": ts], value, token) }
                         catch { self.failAttempt(value, token, "connection_failed"); return }
@@ -880,14 +893,9 @@ private actor RemoteDesktopDirectChannel {
                 }
 
                 while current(value, token) {
-                    do {
-                        let message = try await DesktopDeadline<RemoteDesktopWireMessage>(discard: { _ in }).run(seconds: 30) { try await socket.receive() }
-                        guard current(value, token) else { break }
-                        try await receive(message, value, token)
-                    } catch let failure as RemoteDesktopBridgeFailure where failure.code == "connection_failed" && value.direct != nil && value.attemptError == nil {
-                        // Direct LAN channel is carrying frames/pings; ignore idle WS read deadline.
-                        continue
-                    }
+                    let message = try await DesktopDeadline<RemoteDesktopWireMessage>(discard: { _ in }).run(seconds: 30) { try await socket.receive() }
+                    guard current(value, token) else { break }
+                    try await receive(message, value, token)
                 }
                 throw RemoteDesktopBridgeFailure(code: value.attemptError ?? "connection_failed")
             } catch {
@@ -1019,6 +1027,9 @@ private actor RemoteDesktopDirectChannel {
                     let nowMs = ProcessInfo.processInfo.systemUptime * 1000
                     let rtt = Int(max(0, round(nowMs - ts)))
                     if rtt <= 60_000 { value.rttMs = rtt }
+                    if rtt < 2_000, value.lastVideoSeq != nil, !value.needVideoKey {
+                        value.lastVideoProgress = ProcessInfo.processInfo.systemUptime
+                    }
                 }
             } else if type != "ice" {
                 throw RemoteDesktopBridgeFailure(code: "invalid_message")
@@ -1043,12 +1054,14 @@ private actor RemoteDesktopDirectChannel {
                     height: value.videoHeight
                 )
                 guard delivered else { return }
+                value.lastVideoProgress = nil
+                value.needVideoKey = false
+                value.lastVideoSeq = nil
                 frameDeadline(value, token)
                 recordFrameMetrics(byteCount: data.count, value: value)
-                if value.fallback {
-                    try await send(["type": "ack"], value, token)
-                    guard current(value, token) else { throw CancellationError() }
-                }
+                // Raw JPEG is ACK-gated even after a v2 hardware encoder fallback.
+                try await send(["type": "ack"], value, token)
+                guard current(value, token) else { throw CancellationError() }
                 let becameLive = !value.live
                 value.failures = 0
                 value.activeCodec = "jpeg"
@@ -1078,6 +1091,17 @@ private actor RemoteDesktopDirectChannel {
             app?.send("remoteDesktop.event", ["owner": value.owner, "type": "frame", "frame": value.frameSequence, "width": decoded.0, "height": decoded.1, "source": decoded.2])
         }
     }
+    private func recoverVideo(_ value: Session, _ token: UUID) {
+        guard !value.needVideoKey else { return }
+        value.needVideoKey = true
+        value.live = false
+        state(value, "connecting")
+        Task { [weak self, weak value] in
+            guard let self, let value, self.current(value, token) else { return }
+            try? await self.send(["type": "release"], value, token)
+            if value.needVideoKey { try? await self.send(["type": "keyframe"], value, token) }
+        }
+    }
     private func receiveYRFrame(_ data: Data, _ value: Session, _ token: UUID) throws {
         let base = data.startIndex
         let version = data[base + 2]
@@ -1100,6 +1124,14 @@ private actor RemoteDesktopDirectChannel {
         guard width > 0, width <= 7680, height > 0, height <= 4320, data.count > 16 else {
             throw RemoteDesktopBridgeFailure(code: "invalid_message")
         }
+        let step = value.lastVideoSeq.map { seq &- $0 } ?? 1
+        guard step > 0, step < 0x8000_0000 else { return }
+        value.lastVideoSeq = seq
+        if codecByte != 3, flags & 1 == 0, step != 1 || value.needVideoKey {
+            recoverVideo(value, token)
+            return
+        }
+        value.needVideoKey = false
         let payload = data.subdata(in: (base + 16)..<data.endIndex)
         let virtualDisplayActive = (flags & 0x04) != 0
         let dimensionsChanged = value.videoWidth != width || value.videoHeight != height
@@ -1108,9 +1140,6 @@ private actor RemoteDesktopDirectChannel {
         value.videoHeight = height
         value.activeCodec = codecName
         value.virtualDisplay = virtualDisplayActive
-
-        frameDeadline(value, token)
-        recordFrameMetrics(byteCount: data.count, value: value)
 
         let delivered = RemoteDesktopSurfaceRegistry.shared.deliverVideoFrame(
             owner: value.owner,
@@ -1121,8 +1150,13 @@ private actor RemoteDesktopDirectChannel {
             seq: seq,
             payload: payload
         )
-        guard delivered else { return }
-
+        guard delivered else {
+            if value.live { recoverVideo(value, token) }
+            return
+        }
+        value.lastVideoProgress = ProcessInfo.processInfo.systemUptime
+        frameDeadline(value, token)
+        recordFrameMetrics(byteCount: data.count, value: value)
         let becameLive = !value.live
         value.failures = 0
         if becameLive {
@@ -1227,8 +1261,7 @@ private actor RemoteDesktopDirectChannel {
                                 value.transportKind = "tunnel"
                                 if let dropped { Task { await dropped.close() } }
                                 self.state(value, value.live ? "live" : "connecting")
-                                // Seamless reconnect over normal transport (Relay/Direct WS) if direct drops mid-session.
-                                self.failAttempt(value, token, "connection_failed")
+                                Task { try? await self.send(["type": "keyframe"], value, token) }
                             }
                             break
                         }
@@ -1261,6 +1294,9 @@ private actor RemoteDesktopDirectChannel {
             if let direct = value.direct {
                 try await DesktopDeadline<Void>(discard: { _ in }).run(seconds: 10) {
                     try await direct.sendText(text)
+                    if message["type"] as? String == "ping", let socket = value.socket {
+                        try await socket.send(#"{"type":"ping"}"#)
+                    }
                 }
             } else if let socket = value.socket {
                 try await DesktopDeadline<Void>(discard: { _ in }).run(seconds: 10) {

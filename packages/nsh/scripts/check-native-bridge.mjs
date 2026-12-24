@@ -8,8 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHostHandshake, exportPublicKeyJwk, generateEcdhKeyPair } from '../../web/server/lib/relay/e2ee.js';
-import { encodeTunnelFrame, decodeTunnelFrame } from '../../web/server/lib/relay/tunnel-codec.js';
+import { generateKeys, handshake, encodeTunnelFrame, decodeTunnelFrame } from '../tests/relay-fixture.mjs';
 
 if (typeof Bun === 'undefined') throw new Error('Run with bun: the native Relay fixture uses Bun.serve WebSockets without installing dependencies');
 
@@ -195,11 +194,11 @@ const server = createServer(async (req, res) => {
 });
 server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const keys = await generateEcdhKeyPair();
+const keys = await generateKeys();
 const wire = Bun.serve({
   hostname: '127.0.0.1', port: 0,
   fetch(req, instance) {
-    if (instance.upgrade(req, { data: { handshake: createHostHandshake(keys.privateKey), incoming: Promise.resolve(), outgoing: Promise.resolve(), streams: new Map() } })) {
+    if (instance.upgrade(req, { data: { handshake: handshake(keys), incoming: Promise.resolve(), outgoing: Promise.resolve(), streams: new Map() } })) {
       relayUpgrades += 1;
       return;
     }
@@ -216,7 +215,7 @@ const wire = Bun.serve({
         if (typeof message === 'string') {
           const result = await state.handshake.handleText(message);
           if (result.type !== 'established' || result.batch !== false) throw new Error('Unexpected native handshake');
-          state.channel = result.channel; socket.send(result.replyText); return;
+          state.channel = result; socket.send(result.replyText); return;
         }
         const frame = decodeTunnelFrame(await state.channel.decryptor.decrypt(message));
         const { frameType: type, streamId: id, payload } = frame;
@@ -245,7 +244,7 @@ const wire = Bun.serve({
 });
 const relayPayload = { v: 2, pairingId: 'native_fixture_pair', secret: 'fixture-one-time-secret', candidates: [
   { type: 'lan', url: `http://127.0.0.1:${blackhole.address().port}`, priority: 1 },
-  { type: 'relay', relayUrl: `ws://127.0.0.1:${wire.port}`, serverId: 'native_fixture', hostEncPubJwk: await exportPublicKeyJwk(keys.publicKey), priority: 30 },
+  { type: 'relay', relayUrl: `ws://127.0.0.1:${wire.port}`, serverId: 'native_fixture', hostEncPubJwk: keys.publicJwk, priority: 30 },
 ] };
 const relayLink = `yuri://connect?v=2&p=${Buffer.from(JSON.stringify(relayPayload)).toString('base64url')}`;
 function run(command, args) {

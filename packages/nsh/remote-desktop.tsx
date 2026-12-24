@@ -1,4 +1,4 @@
-import { cleanup, Clipboard, effect, host, Image, keyboardFrame, lifecycle, pixelRatio, platform, reduceMotion, safeArea, Scroll, Text, untracked, View, type GestureResponderEvent, type InputRef, type JSX, type TouchPoint, type ViewRef, type ViewStyle } from 'nsh';
+import { cleanup, Clipboard, computed, effect, host, Image, keyboardFrame, lifecycle, pixelRatio, platform, reduceMotion, safeArea, Scroll, Text, untracked, View, type GestureResponderEvent, type InputRef, type JSX, type TouchPoint, type ViewRef, type ViewStyle } from 'nsh';
 import { Button, Input } from 'nsh/base';
 import { Haptics } from 'nsh/mobile';
 import { Icon } from './Icon';
@@ -310,17 +310,18 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     }, 150);
   };
 
+  const streaming = computed(() => ui.state().phase === 'live');
   effect(() => { const active = props.active !== false && lifecycle() === 'active', scope = props.scopeKey; untracked(() => { session.setActive(active, scope); if (!active) cancelInteraction(true); }); });
   effect(() => {
     const currentMode = mode();
-    const isLive = ui.state().phase === 'live';
+    const isLive = streaming();
     untracked(() => {
       if (isLive) void session.setCursorMode(currentMode === 'trackpad' ? 'local' : 'host');
     });
   });
   effect(() => {
     const q = quality();
-    const isLive = ui.state().phase === 'live';
+    const isLive = streaming();
     untracked(() => {
       if (isLive) void session.setQuality(q);
     });
@@ -329,7 +330,7 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
   effect(() => {
     const page = logical();
     const q = quality();
-    const isLive = ui.state().phase === 'live';
+    const isLive = streaming();
     untracked(() => {
       if (page.width >= 200 && page.height >= 200) {
         const nextLandscape = page.width >= page.height;
@@ -351,7 +352,7 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     session.dispose();
   });
 
-  const live = () => ui.state().phase === 'live' && !ui.measurementFailed();
+  const live = () => streaming() && !ui.measurementFailed();
   const inset = () => remoteDesktopSafeArea(safeArea(), ui.rotation());
   // The system keyboard inset is physical-bottom; a rotated page keeps its row at the logical bottom instead.
   const softKeyboard = () => ui.keyboard() && !ui.rotation() && keyboardFrame().height > 0;
@@ -386,7 +387,6 @@ export function NativeRemoteDesktopPage(props: { scopeKey: string; active?: bool
     const idx = QUALITY_CYCLE.indexOf(quality());
     const next = QUALITY_CYCLE[(idx + 1) % QUALITY_CYCLE.length];
     setQuality(next);
-    void session.setQuality(next);
   };
   const qualityLabel = () => {
     const q = quality();

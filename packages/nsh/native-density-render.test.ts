@@ -21,7 +21,19 @@ function load(file: string, padding: number, os?: 'ios' | 'android') {
   }).outputText, { exports, jsx, performance, If: 'If', Each: 'Each', require(id: string) {
     if (id === 'nsh' || id === './appearance-colors') return { View: 'View', Text: 'Text', Image: 'Image', token: () => '#ffffffff', colorScheme: () => 'dark', platform: { os: platformOs, version: platformOs === 'ios' ? '26' : '15' }, safeArea: () => ({ top: 0, bottom: 16, left: 0, right: 0 }), lifecycle: () => 'active', nativeComponent: (name: string) => name, reduceMotion: () => true, computed: (read: () => unknown) => read, effect: () => {}, untracked: <T>(read: () => T) => read(), cleanup: () => {}, signal: <T>(value: T) => Object.assign(() => value, { set(next: T) { value = next; } }) };
     if (id === 'nsh/base') return { Button: 'Button', Input: 'Input', Switch: 'Switch' };
-    if (id === 'nsh/mobile') return { TabBar: 'TabBar' };
+    if (id === 'nsh/mobile') return { TabBar: 'TabBar', Icon: 'TabBarIcon' };
+    if (id === '../ui/src/components/icon/sprite') return {
+      iconSpriteData: {
+        folder: '<path d="folder"/>',
+        'folder-fill': '<path fill="currentColor" d="folder-fill"/>',
+        sparkling: '<path d="sparkling"/>',
+        'sparkling-fill': '<path fill="currentColor" d="sparkling-fill"/>',
+        calendar: '<path d="calendar"/>',
+        'calendar-fill': '<path fill="currentColor" d="calendar-fill"/>',
+        'settings-3': '<path d="settings-3"/>',
+        'settings-3-fill': '<path fill="currentColor" d="settings-3-fill"/>',
+      },
+    };
     if (id === './native-select') return { NativeSelect: 'NativeSelect' };
     if (id === './native-switch') return { NativeSwitch: 'Switch' };
     if (id === './appearance') return { nativeDensity: () => nativeLayoutDensity(padding, os), nativeChatTextStyle: () => ({ fontSize: 13 }), nativeAppearance: { current: () => null } };
@@ -145,20 +157,45 @@ it.each([50, 100, 105, 200])('send/stop %s%% share spacing geometry and retain d
   (sendButton.props.onPress as () => void)(); expect(send).toHaveBeenCalledOnce();
 });
 
-it('iOS keeps the localized tab name bound to the native owner without a bot avatar', () => {
+it('iOS keeps the localized tab name bound to the native owner without a bot avatar and aligns outline/filled SVGs with Android', () => {
   const { NativeTabBar } = load('native-tab-bar.tsx', 100, 'ios') as unknown as typeof import('./native-tab-bar');
-  const render = (title: string) => {
-    const tree = NativeTabBar({ selectedIndex: 0, onChange: vi.fn(), onHeight: vi.fn(), items: [
+  const render = (title: string, avatar?: { index: number; seed: string }) => {
+    const tree = NativeTabBar({ selectedIndex: 0, onChange: vi.fn(), onHeight: vi.fn(), avatar, items: [
       { title: 'Projects', icon: 'folder', glyph: 'folder' },
       { title, icon: 'sparkles', glyph: 'sparkling' },
+      { title: 'Scheduled', icon: 'calendar', glyph: 'calendar' },
+      { title: 'Settings', icon: 'gearshape', glyph: 'settings-3' },
     ] }) as Node;
     const container = tree.children[0] as Node;
+    const tabBar = container.children[0] as Node;
     const owner = container.children[1] as Node;
     const renderOwner = owner.type as (props: Node['props']) => Node;
-    return renderOwner(owner.props).props;
+    return { tabBar, owner: renderOwner(owner.props).props };
   };
-  expect(render('助理')).toMatchObject({ index: 1, title: '助理', png: '' });
-  expect(render('Assistant')).toMatchObject({ index: 1, title: 'Assistant', png: '' });
+  const zh = render('助理');
+  expect(zh.owner).toMatchObject({ index: 1, title: '助理', png: '' });
+  expect(render('Assistant').owner).toMatchObject({ index: 1, title: 'Assistant', png: '' });
+  expect(zh.tabBar.props.labelVisibility).toBe('hidden');
+  const tabItems = zh.tabBar.props.items as Array<{ title: string; icon?: Node; selectedIcon?: Node }>;
+  expect(tabItems).toHaveLength(4);
+  for (const [idx, [outline, filled]] of [
+    ['folder', 'folder-fill'],
+    ['sparkling', 'sparkling-fill'],
+    ['calendar', 'calendar-fill'],
+    ['settings-3', 'settings-3-fill'],
+  ].entries()) {
+    expect(tabItems[idx]!.icon?.type).toBe('TabBarIcon');
+    expect(String(tabItems[idx]!.icon?.props.svg)).toContain(`viewBox="-2 -2 28 28"`);
+    expect(String(tabItems[idx]!.icon?.props.svg)).toContain(`d="${outline}"`);
+    expect(tabItems[idx]!.selectedIcon?.type).toBe('TabBarIcon');
+    expect(String(tabItems[idx]!.selectedIcon?.props.svg)).toContain(`viewBox="-2 -2 28 28"`);
+    expect(String(tabItems[idx]!.selectedIcon?.props.svg)).toContain(`d="${filled}"`);
+  }
+  const withAvatar = render('助理', { index: 1, seed: 'bot-a' });
+  const avatarItems = withAvatar.tabBar.props.items as Array<{ title: string; icon?: Node; selectedIcon?: Node }>;
+  expect(avatarItems[0]!.icon?.type).toBe('TabBarIcon');
+  expect(avatarItems[1]).toEqual({ title: '助理' });
+  expect(avatarItems[2]!.selectedIcon?.type).toBe('TabBarIcon');
 });
 
 it('Android glass tabs track a horizontal drag without navigating until release and cancel cleanly', () => {
